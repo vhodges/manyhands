@@ -72,10 +72,19 @@ Queues are 1 to many to repos
 
 ## The Excution Environment
 
+Each agent loop gets it's own:
+
+- Clone(s)
+- Manyhands data directory (eg dispatcher sets XDG_CONFIG_HOME for each agent loop) 
+
 ## The dispatcher
 
 ## The agent loop
 
 Rewrite the shell script as Rust code.  The issued prompt should come from configuration of the agent.
 
-It should do the equivalent to a poll once at the top of each loop
+It should do the equivalent to a poll once at the top of each loop to pull in new tickets, comments and changes.
+
+It should find an ticket to work on using the filter/query configured for the agent and the ticket workflow state machine.
+
+It should shell out to dispatch the agent with the configured prompt template with ticket id.
