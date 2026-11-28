@@ -134,6 +134,58 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
 - Minor (deferred): (m1) the Rust-only `validate_cleanup` rules have no failing test: the cleanup category only at a stoppable step, and the primary branch valid for the remote. (m2) Promotion's `validate_direct` and `validate_pull_request` do not refuse `RemoteDeleting` or the cleanup columns; P2 and `permits` cover it. (m4) The promote `begin_record` test asserts only `is_err`, and promotion `refuse_record`'s `continues` check is untested. (m5) Digest decoding is duplicated. (m6) `try_row` duplicates `branch_row`. (m7) The doc-comment slip above.
 - Task 7: complete (commits 779ea705..77544e62, review clean after 1 fix round, 6 Minor parked).
 
+## Task 8: Prepare, Preview, Registrations And A Cleanup With No Remote
+
+- BASE `305f6382`; main unchanged. Built to the approved checkpoint (Appendix B): §8, the Task 8 parts of §2.1 and §2.2, §2.4 without the fenced branch, §3, §4.1 for no remote, and §10's Task 8 row.
+- Implementer (Sonnet 5.5, high): commit `661c36a7` "context cleanup: prepare, preview and a cleanup with no remote". It adds `Command::ContextCleanup` and the two `LifecycleVerb`s, `CleanupTicket` and `CleanupDocument`. The observation is in a new `promotion/cleanup_observe.rs`, the runner's no-remote path in `promotion/cleanup_run.rs` (`run_cleanup_lifecycle`), and the tests in `promotion/cleanup_tests.rs`, run for both kinds. The DTOs, schemas, CLI, goldens, help, the `cli-contract.md` taxonomy row and the `autonomy.md` cells complete it. A confirm with a remote answers `recovery_required` until Task 9.
+- Rulings on the implementer's concerns:
+  - **Ruling 8-1:** `ContextCleanupMutationDto` carries two fields beyond CC17's list. `pending` is `cancelled`, `recovery_required` or `configuration_changed`, and null when finished. `configuration` is `{remote, primary_branch}`, set exactly when `pending` is `configuration_changed`. `from_stored` enforces the pairing; the schema checker's keyword subset has no `oneOf`, so the schema states it in a description, as other schemas do. Why: the fields are the machine-readable form of decision 16's "naming the cause", and the checkpoint's human line needs the names. Cost if wrong: two fields to drop before release. Amendment D-7, for Task 14's contract text.
+  - **Ruling 8-2:** `operation list` names `context cleanup` for every unfinished cleanup record it lists, taken from the record's action (`read/status.rs` `cleanup_named`).
+  - **Ruling 8-3:** the preview carries no `root`, because CC7 lists none.
+  - **Ruling 8-4:** the golden `mutation_v1/context_cleanup_preview.json` is added, because `every_bound_command_has_a_golden` requires one.
+  - **Ruling 8-5:** coverage added before review: CC4 by a pending-setup run, first-time and a change; CC5's `history_unknown`, `primary_missing`, `local_operation_pending` and a multi-blocker order row; and R-41. A local synchronization cannot begin under a cleanup record, because `local_sync::record::admit` refuses it. So both reachable orders are pinned: a begin under the record is refused and the run completes, and a run after a begun synchronization answers `recovery_required` with nothing removed. These fixes are commit `d4e86043`.
+- Review 1 (Opus 5.5): spec ❌, 0 Critical, 3 Important, about 12 Minor. The Important findings: a finished `operation resume` of a cleanup replayed as `internal_error`; `pending_work` copied the close's checks; and CC8's digest rows were partial. Further rulings:
+  - **Ruling 8-6:** three Minors are spec gaps and joined the round: `PrimaryCopy::Open` was untested; R11's way out was in the wrong order; and the CC2 assertion was empty.
+  - **Ruling 8-7,** on the reviewer's design question: `unheld` lists `R`'s entries when the branch was observed deleted at an `R` other than `L` and the local primary does not hold `R`'s content, even when `L`'s proof passes. CC7's "empty when the proof passes" is read as every such tip's proof passing. Why: R-43's stated purpose is that "the preview can list commits someone else pushed before the forge deleted the branch", and the cleanup deletes this clone's only reference to them. Cost if wrong: a rare preview lists entries the owner did not want listed. The other error loses commits. A consequence: an undecidable proof of `R` alone now answers `recovery_required`, as CC6 says. Amendment D-8, for the design's CC7 text at closure.
+  - **Ruling 8-8:** E-23's `operation list` and resume rows are met by the new `context_cleanup_is_listed_and_resumed` tests.
+- Fix round 1: commit `5a0e624b`. Scoped re-review (Sonnet 5.5): 7 of 7 addressed, no new breakage, 2 Minor that follow from Ruling 8-7. The fixes:
+  - a `Command::OperationResume` arm for `context_cleanup` in `from_stored`, pinned by sending the same resume twice;
+  - `continued_a_lifecycle`, so a resumed cleanup prints its human lines;
+  - one `closure/observe.rs` `pending_local_work` shared by the close and the cleanup;
+  - a digest test with a row per CC8 field (9 stubs, 9 reds);
+  - an `Open` ticket row;
+  - R11's way out as `repo.inspect`, then `request.retry`;
+  - CC2 asserted exactly;
+  - the R-43 row.
+- Tests: all by exact name, red first against recorded stubs per row. Except where noted they are `--lib`, so the SSH tier needs no target for this task.
+  - `repository::closure::run_tests::context_cleanup_prepare_outcomes` and its promotion counterpart;
+  - `…::context_cleanup_runs_with_no_remote` and `…::context_cleanup_is_listed_and_resumed`, both kinds;
+  - the dto `context_cleanup_tests` row;
+  - `repository::promotion::cleanup_observe::tests::the_digest_binds_each_field_of_the_consent_and_not_the_primary_commit`;
+  - the close's `closure::observe::tests` `local_operation_pending`, `every_blocker_is_reported_in_fixed_order`, `pending_local_operation_blocks` and `pending_comment_publication_blocks`;
+  - `--bin manyhands-cli` `lifecycle::tests::a_resumed_cleanup_says_what_became_of_the_remote_branch`;
+  - `tests/cli`: the goldens' writers, the inventory, skills and help tests;
+  - `tests/mutation_contract.rs` and `tests/read_contract.rs` (the data-root and enumeration tests), and `tests/mutation_confirmation` conformance.
+  - The static gates and the desktop compile check are clean. The reds not available: E-45's inventory row is declarative, and CC17's post-cleanup state fails at CC2 first.
+- Named edits E-8 to E-12, E-19 (the forced arms in `tests/support/mutation.rs` and `tests/support/repair.rs`) and E-30. Logged:
+  - E-43: `mutation/command.rs` `a_promotion_and_a_closure_are_confirmed_operations_with_safe_points` gains `ContextCleanup`.
+  - E-44: `the_published_names_are_the_ones_records_hold` gains an assertion.
+  - E-45: `tests/cli/inventory.rs`'s `operation resume` DATA row gains `context_cleanup_mutation`.
+- Carried to Task 9:
+  - remove the interim `recovery_required` for a remote in `run_cleanup_lifecycle` (in `begin` and in the existing-record branch);
+  - credentials in `Session::cleanup_context`;
+  - `request cancel` through `cancel_parent` (CC25, §9's `context_cleanup_stops_and_crashes`);
+  - the in-transaction K-22 re-check (`cleanup_run.rs`, about 579), untested: pin it with a `BeforeCompletion` hook;
+  - `mapped` turns every `RepositoryBusy` into `Busy` and drops its holder (CC11), and it labels busy and request-mismatch stops `pending: recovery_required`;
+  - `pull_request_promotion_holder` against `cleanup_holder` (from Task 7).
+- Minor (deferred):
+  - (m3) `from_stored` accepts `pending: null` with `remote_branch: null`.
+  - (m4) Duplicated code: `begin_cleanup_record` appears twice; `unheld_change` copies `lifecycle_verb.rs` 370-384; `unheld_fields` copies `closure/observe.rs`.
+  - (m6) `cli-contract.md` and the catalog describe the remote delete that Task 9 lands.
+  - (m7) `tests/mutation_confirmation/conformance.rs`'s row text names another document's item but uses `TICKET_B`.
+  - (m8) An `R` proof refused other than `ContentMismatch` (undecidable) has no row of its own.
+- Task 8: complete (commits 305f6382..5a0e624b, review clean after 1 fix round, 5 Minor parked, 6 items carried to Task 9).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
