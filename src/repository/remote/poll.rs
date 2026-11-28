@@ -217,6 +217,38 @@ fn poll_materialized_target(
     Ok(linked)
 }
 
+/// The root checkout, as the poll's guard for the primary reads it (design
+/// Part F). It is `OnCleanPrimary` exactly when a poll may move the primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootCheckout {
+    OnCleanPrimary,
+    NotOnPrimary,
+    Dirty,
+    Conflicted,
+}
+
+/// The root checkout as a poll reads it before it classifies the primary
+/// (R-16): the same `guarded_target` the primary's classification starts
+/// with, so what is reported and what a poll does cannot drift. A path the
+/// poll cannot open as the primary's checkout (another branch, a detached
+/// HEAD, a primary held by another worktree or missing) is `NotOnPrimary`. A
+/// checkout with an operation in progress or a conflict is `Conflicted`. One
+/// with changes, untracked files, or an index that does not describe HEAD's
+/// tree is `Dirty`.
+pub fn root_checkout(root: &Path, primary: &str) -> RootCheckout {
+    match guarded_target(root, primary, &SynchronizationTarget::Primary) {
+        Ok(_) => RootCheckout::OnCleanPrimary,
+        Err((PollDisposition::Conflicted, _)) => RootCheckout::Conflicted,
+        // A target Git opened but could not prove clean (its index does not
+        // describe HEAD's tree) is `inaccessible` with its tip; R-16 reads it
+        // as changes.
+        Err((PollDisposition::Dirty | PollDisposition::Inaccessible, Some(_))) => {
+            RootCheckout::Dirty
+        }
+        Err(_) => RootCheckout::NotOnPrimary,
+    }
+}
+
 /// What an unadvertised target means, from its previous fetch evidence. The
 /// primary (no evidence) stays unknown.
 pub(super) fn absent_tracking_state(
@@ -229,6 +261,32 @@ pub(super) fn absent_tracking_state(
         Some(super::RemotePublicationEvidence::NeverPublished) => PollTrackingState::Unpublished,
         _ => PollTrackingState::HistoryUnknown,
     }
+}
+
+/// The guard a poll puts on a target before it reads or moves it: the poll's
+/// ownership proof, the branch's tip, and a clean checkout. A refusal is the
+/// disposition the poll reports and the tip, when one was read. The primary's
+/// classification and `root_checkout` both start here.
+fn guarded_target(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+) -> Result<(git2::Repository, git2::Oid), (PollDisposition, Option<git2::Oid>)> {
+    let Ok(linked) = poll_materialized_target(root, primary, target) else {
+        return Err((PollDisposition::Inaccessible, None));
+    };
+    let Ok(local) = sync::local_oid(&linked) else {
+        return Err((PollDisposition::Inaccessible, None));
+    };
+    if let Err(error) = sync::require_clean_target(&linked, target) {
+        let disposition = match error {
+            SynchronizationError::WorktreeConflicted { .. } => PollDisposition::Conflicted,
+            SynchronizationError::WorktreeNotClean { .. } => PollDisposition::Dirty,
+            _ => PollDisposition::Inaccessible,
+        };
+        return Err((disposition, Some(local)));
+    }
+    Ok((linked, local))
 }
 
 pub(super) fn classify_local_target(
@@ -257,20 +315,10 @@ pub(super) fn classify_local_target(
             return Ok(unchanged(PollDisposition::Unpublished, None));
         }
     };
-    let Ok(linked) = poll_materialized_target(root, primary, target) else {
-        return Ok(unchanged(PollDisposition::Inaccessible, None));
+    let (linked, local) = match guarded_target(root, primary, target) {
+        Ok(guarded) => guarded,
+        Err((disposition, local_oid)) => return Ok(unchanged(disposition, local_oid)),
     };
-    let Ok(local) = sync::local_oid(&linked) else {
-        return Ok(unchanged(PollDisposition::Inaccessible, None));
-    };
-    if let Err(error) = sync::require_clean_target(&linked, target) {
-        let disposition = match error {
-            SynchronizationError::WorktreeConflicted { .. } => PollDisposition::Conflicted,
-            SynchronizationError::WorktreeNotClean { .. } => PollDisposition::Dirty,
-            _ => PollDisposition::Inaccessible,
-        };
-        return Ok(unchanged(disposition, Some(local)));
-    }
     let relation = classify_relation(local, incoming, |a, b| linked.graph_descendant_of(b, a))
         .map_err(|_| SynchronizationError::RecoveryRequired)?;
     Ok(match relation {

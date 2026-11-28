@@ -5274,6 +5274,165 @@ fn poll_wrong_or_detached_head_and_primary_not_at_root_are_inaccessible() {
     }
 }
 
+/// Part F, R-16: the root checkout is the poll's own guard for the primary,
+/// so what `root_checkout` says and what the poll's classification of the
+/// primary says are one reading. Each case names both, and the last assert
+/// ties them: a poll moves the primary exactly when the checkout is
+/// `OnCleanPrimary`.
+#[test]
+fn root_checkout_is_the_poll_s_guard() {
+    use RootCheckout::{Conflicted, Dirty, NotOnPrimary, OnCleanPrimary};
+    let mut wrong = Vec::new();
+    for (case, primary, expected, disposition) in [
+        (
+            "on the primary, clean",
+            "main",
+            OnCleanPrimary,
+            PollDisposition::Current,
+        ),
+        (
+            "on another branch",
+            "main",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        (
+            "detached",
+            "main",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        (
+            "primary held by another worktree",
+            "main",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        (
+            "primary does not exist",
+            "trunk",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        ("a modified file", "main", Dirty, PollDisposition::Dirty),
+        ("a staged file", "main", Dirty, PollDisposition::Dirty),
+        ("an untracked file", "main", Dirty, PollDisposition::Dirty),
+        (
+            "an untracked directory",
+            "main",
+            Dirty,
+            PollDisposition::Dirty,
+        ),
+        (
+            "a merge in progress",
+            "main",
+            Conflicted,
+            PollDisposition::Conflicted,
+        ),
+        (
+            "a conflicted index",
+            "main",
+            Conflicted,
+            PollDisposition::Conflicted,
+        ),
+        (
+            "an ignored file only",
+            "main",
+            OnCleanPrimary,
+            PollDisposition::Current,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let r = &f.repository;
+        let elsewhere = || {
+            r.branch("elsewhere", &r.find_commit(f.old).unwrap(), false)
+                .unwrap();
+        };
+        match case {
+            "on another branch" => {
+                elsewhere();
+                r.set_head("refs/heads/elsewhere").unwrap();
+            }
+            "detached" => r.set_head_detached(f.old).unwrap(),
+            "primary held by another worktree" => {
+                elsewhere();
+                r.set_head("refs/heads/elsewhere").unwrap();
+                let reference = r.find_reference("refs/heads/main").unwrap();
+                let path = f.root.join(".manyhands/worktrees/primary");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let mut options = git2::WorktreeAddOptions::new();
+                options.reference(Some(&reference));
+                r.worktree("primary", &path, Some(&options)).unwrap();
+            }
+            "a modified file" | "a staged file" => {
+                fs::write(f.root.join("file"), b"dirty").unwrap();
+                if case == "a staged file" {
+                    let mut i = r.index().unwrap();
+                    i.add_path(Path::new("file")).unwrap();
+                    i.write().unwrap();
+                }
+            }
+            "an untracked file" => fs::write(f.root.join("untracked"), b"untracked").unwrap(),
+            "an untracked directory" => {
+                fs::create_dir(f.root.join("dir")).unwrap();
+                fs::write(f.root.join("dir/untracked"), b"untracked").unwrap();
+            }
+            "a merge in progress" => {
+                fs::write(r.path().join("MERGE_HEAD"), format!("{}\n", f.old)).unwrap()
+            }
+            "a conflicted index" => {
+                let mut i = r.index().unwrap();
+                let mut e = i.get_path(Path::new("file"), 0).unwrap();
+                i.remove_path(Path::new("file")).unwrap();
+                e.flags = (e.flags & !0x3000) | 0x1000;
+                i.add(&e).unwrap();
+                i.write().unwrap();
+            }
+            "an ignored file only" => fs::write(f.root.join("ignored"), b"ignored").unwrap(),
+            _ => {}
+        }
+        let before = snapshot(&f.root, r);
+        let checkout = root_checkout(&f.root, primary);
+        if checkout != expected {
+            wrong.push(format!("{case}: {checkout:?}, expected {expected:?}"));
+        }
+        let polled = classify_local_target(
+            &f.root,
+            primary,
+            &SynchronizationTarget::Primary,
+            PollTrackingState::Present(f.old),
+        )
+        .unwrap();
+        let LocalPollClassification::Unchanged {
+            disposition: seen, ..
+        } = polled
+        else {
+            panic!("{case}: the primary was not left unchanged: {polled:?}")
+        };
+        if seen != disposition {
+            wrong.push(format!(
+                "{case}: the poll read {seen:?}, expected {disposition:?}"
+            ));
+        }
+        // The two readings agree: a poll reads the primary's own guard
+        // (`Current` here) exactly when the checkout is on a clean primary.
+        let guard_passed = !matches!(
+            seen,
+            PollDisposition::Inaccessible | PollDisposition::Dirty | PollDisposition::Conflicted
+        );
+        if guard_passed != (checkout == OnCleanPrimary) {
+            wrong.push(format!("{case}: {checkout:?} disagrees with {seen:?}"));
+        }
+        // Reading the checkout changes nothing.
+        if snapshot(&f.root, r) != before {
+            wrong.push(format!(
+                "{case}: reading the checkout changed the repository"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn poll_missing_and_unregistered_contexts_are_inaccessible_and_unchanged() {
     for case in ["missing", "unregistered", "wrong", "detached"] {

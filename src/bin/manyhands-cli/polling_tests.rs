@@ -398,6 +398,200 @@ fn a_stop_with_a_report_prints_its_targets_on_stderr() {
     assert_eq!(output.status, 4);
 }
 
+/// A repository on `main` with one commit, as a poll's root.
+fn root_on_main() -> (tempfile::TempDir, String, git2::Repository) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(&root, &options).unwrap();
+    std::fs::write(root.join("file"), "old\n").unwrap();
+    let mut index = repository.index().unwrap();
+    index.add_path(std::path::Path::new("file")).unwrap();
+    index.write().unwrap();
+    let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    repository
+        .commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
+        .unwrap();
+    drop(tree);
+    (directory, root.to_str().unwrap().to_owned(), repository)
+}
+
+fn primary_target(name: &str, disposition: PollTargetDisposition) -> PollTargetDto {
+    PollTargetDto {
+        target: Some(format!("refs/heads/{name}")),
+        kind: None,
+        item_id: None,
+        disposition,
+        before_oid: Some(OID.into()),
+        after_oid: Some(OID.into()),
+    }
+}
+
+fn context_target() -> PollTargetDto {
+    PollTargetDto {
+        target: Some("refs/heads/manyhands/ticket/01M8G1CXKNG56HZ4NFMKNAE3G7".into()),
+        kind: Some(ItemDtoKind::Ticket),
+        item_id: Some("01M8G1CXKNG56HZ4NFMKNAE3G7".into()),
+        disposition: PollTargetDisposition::Current,
+        before_oid: Some(OID.into()),
+        after_oid: Some(OID.into()),
+    }
+}
+
+/// Part F (R-18, R-44): a root that is not on a clean primary adds a line
+/// after the primary's own lines, read from the checkout as it is when the
+/// answer is rendered, not from the disposition the poll recorded.
+#[test]
+fn the_poll_warns_when_the_root_is_off_the_primary() {
+    const LINE: &str =
+        "  merges into main are not noticed until the root is on main with no changes\n";
+    #[derive(Clone, Copy)]
+    enum Root {
+        Clean,
+        OnAnotherBranch,
+        Untracked,
+    }
+    let mut wrong = Vec::new();
+    for (case, root, targets, warned) in [
+        (
+            "clean on the primary",
+            Root::Clean,
+            vec![primary_target("main", PollTargetDisposition::Current)],
+            false,
+        ),
+        (
+            "another branch",
+            Root::OnAnotherBranch,
+            vec![primary_target("main", PollTargetDisposition::Inaccessible)],
+            true,
+        ),
+        (
+            "another branch, the poll recorded current",
+            Root::OnAnotherBranch,
+            vec![primary_target("main", PollTargetDisposition::Current)],
+            true,
+        ),
+        (
+            "an untracked file",
+            Root::Untracked,
+            vec![primary_target("main", PollTargetDisposition::Dirty)],
+            true,
+        ),
+        // `inaccessible` also comes from the obstruction scan: the checkout
+        // is clean on the primary, so there is nothing to say.
+        (
+            "inaccessible from the obstruction scan",
+            Root::Clean,
+            vec![primary_target("main", PollTargetDisposition::Inaccessible)],
+            false,
+        ),
+        (
+            "dirty, the poll recorded fast-forwarded",
+            Root::Untracked,
+            vec![primary_target("main", PollTargetDisposition::FastForwarded)],
+            true,
+        ),
+        // No target names the primary: there is no branch to name.
+        (
+            "no primary target",
+            Root::OnAnotherBranch,
+            vec![context_target()],
+            false,
+        ),
+        ("no targets", Root::OnAnotherBranch, vec![], false),
+        (
+            "a malformed target",
+            Root::OnAnotherBranch,
+            vec![malformed()],
+            false,
+        ),
+    ] {
+        let (_guard, path, repository) = root_on_main();
+        match root {
+            Root::Clean => {}
+            Root::OnAnotherBranch => {
+                let head = repository.head().unwrap().peel_to_commit().unwrap();
+                repository.branch("elsewhere", &head, false).unwrap();
+                repository.set_head("refs/heads/elsewhere").unwrap();
+            }
+            Root::Untracked => {
+                std::fs::write(std::path::Path::new(&path).join("untracked"), "untracked\n")
+                    .unwrap()
+            }
+        }
+        let mut envelope = poll_envelope(ResultCode::Ok, targets);
+        envelope.scope.repository = Some(path.clone());
+        let output = once_output(&envelope, false, ROOT);
+        let text = stdout(&output);
+        if text.contains("merges into") != warned {
+            wrong.push(format!("{case}: warned={warned}, output {text:?}"));
+        }
+        if warned && !text.contains(LINE) && text.contains("merges into") {
+            wrong.push(format!("{case}: the line is not the design's: {text:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // The line follows the primary's own lines and comes before the next
+    // target's.
+    let (_guard, path, repository) = root_on_main();
+    let head = repository.head().unwrap().peel_to_commit().unwrap();
+    repository.branch("elsewhere", &head, false).unwrap();
+    repository.set_head("refs/heads/elsewhere").unwrap();
+    let mut envelope = poll_envelope(
+        ResultCode::Ok,
+        vec![
+            primary_target("main", PollTargetDisposition::Inaccessible),
+            context_target(),
+        ],
+    );
+    envelope.scope.repository = Some(path.clone());
+    let output = once_output(&envelope, false, ROOT);
+    let text = stdout(&output);
+    let lines: Vec<_> = text.lines().collect();
+    let primary = lines
+        .iter()
+        .position(|line| line.starts_with("target: refs/heads/main "))
+        .unwrap();
+    assert_eq!(
+        lines[primary + 1],
+        format!("  {}", PollTargetDisposition::Inaccessible.guidance())
+    );
+    assert_eq!(
+        lines[primary + 2],
+        "  merges into main are not noticed until the root is on main with no changes"
+    );
+    assert!(lines[primary + 3].starts_with("target: refs/heads/manyhands/ticket/"));
+
+    // A primary's name is escaped as any other name is.
+    let mut envelope = poll_envelope(
+        ResultCode::Ok,
+        vec![primary_target(
+            "a\u{1b}[31mb",
+            PollTargetDisposition::Inaccessible,
+        )],
+    );
+    envelope.scope.repository = Some(path);
+    let output = once_output(&envelope, false, ROOT);
+    let text = stdout(&output);
+    assert!(text.contains("merges into "), "{text:?}");
+    no_raw_control(text);
+
+    // The JSON answer does not change: the line is a human line.
+    let output = crate::mutate::finish(
+        true,
+        crate::mutate::Driven::Executed {
+            envelope: Box::new(envelope),
+            supplied: false,
+        },
+        |_| unreachable!("no prepare"),
+        |envelope, supplied| once_output(envelope, supplied, ROOT),
+    );
+    assert!(!stdout(&output).contains("merges into"));
+}
+
 #[test]
 fn retirement_report_distinguishes_as_of_cut_from_current_child_actions() {
     use manyhands::repository::{

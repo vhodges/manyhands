@@ -35,6 +35,8 @@
         "parent_cycle",
         "operations_unreadable",
         "setup_unreadable",
+        "primary_not_checked_out",
+        "primary_dirty",
         "unknown_problem"
       ]
     },

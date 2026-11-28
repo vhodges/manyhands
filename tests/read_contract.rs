@@ -2814,6 +2814,29 @@ fn add_fixture_remotes(fixture: &support::TestRepository) {
         "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"publish\"\n",
     )
     .unwrap();
+    // Committed, so the root is on a clean primary and `repo inspect` has
+    // nothing to say about the checkout (design E-20).
+    let mut index = fixture.repository.index().unwrap();
+    index.add_path(Path::new(".manyhands/config.toml")).unwrap();
+    index.write().unwrap();
+    let tree = fixture
+        .repository
+        .find_tree(index.write_tree().unwrap())
+        .unwrap();
+    let signature =
+        git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+    let parent = fixture.repository.head().unwrap().peel_to_commit().unwrap();
+    fixture
+        .repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Select the publication remote",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
 }
 
 #[test]
