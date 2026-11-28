@@ -258,6 +258,47 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
 - Scoped re-review 2 (Sonnet 5.5): addressed, no new findings.
 - Task 9: complete (commits 45d1d577..e5f8325b, review clean after 2 fix rounds, 9 Minor parked, 1 item carried to Task 10).
 
+## Task 10: Abandon
+
+- BASE `dc4a4086`; main unchanged. Built to the approved checkpoint (Appendix B): §7, (a0) and B1, and §10's Task 10 row.
+- Implementer (Sonnet 5.5, high): commit `29bb6759` "context cleanup: abandon".
+  - `bridges/abandon.rs` gains `abandonable_cleanup` (`NotACleanup`, `Ended`, `Done`, `Pending`) and `abandon_cleanup`. Under the repository lease, in one Immediate transaction, `abandon_cleanup` re-reads the standing, checks the holder's liveness, marks the record `abandoned`/`external_change`, ends an active or fenced row with `end_parent_row`, and finishes the request through the new `records::finish_cleanup_request` without releasing it (R-36).
+  - `mutation/bind/abandon.rs` asks `Found::Cleanup` first. Its preview names `action` `close` or `promote` and `state` the step (`confirmed`, `remote_deleting`, or `abandoned` for a stranded row only). The digest binds the operation, kind, step, and the row's phase, epoch and generation.
+  - `reservation::abandonable` and `remote/reservation.rs` are unchanged, and no STOP trigger arose.
+  - The fenced stop's offered `operation.abandon` (R10, from Task 9) is followed in a row exactly as offered.
+- Rulings:
+  - **Ruling 10-1:** `operation_mutation.schema.json`'s `action` gains `close` and `promote`, as the preview's does (7-1), and `tests/read_contract.rs` `abandoned_actions()` gains them too. Why: the abandon's answer reports the record's action, and the addition is additive. Cost if wrong: none beyond 7-1's.
+  - **Ruling 10-2:** the implementation was written before its tests. Step 2's red was taken against a stub that returns `NotACleanup`, which is BASE's binding. Why: for the reachable rows, that is the evidence a test-first red gives. Cost if wrong: a row that only the true BASE would fail is not shown separately.
+  - Interpretations the review accepted: a reservation row in phase `failed` is ended, as `remote/state.rs` and the poll code treat it; `Done` carries the holding request's ID, so its refusal names it; `Ended` records whether the record was abandoned or completed.
+- Edits beyond the named ones, all reported and none weakening an assertion:
+  - E-48: d20 (`closure/run_pull_request_tests.rs`) adds only assertions: `operation abandon` of the pull-request close answers `operation_not_found`, and of its child `invalid_input`, as on BASE.
+  - E-49: `tests/read_contract.rs` `abandoned_actions()` (Ruling 10-1).
+  - `HAND_OFF_LIVE_PID` is widened to `pub(in super::super)`.
+  - `Subject::leave_lifecycle_unfinished` is added to the cleanup test trait.
+  - E-17 is met by the new tests, as Appendix A §6 found.
+- Review (Opus 5.5) of `dc4a4086..29bb6759`: spec ✅, quality Approved, 0 Critical, 0 Important, 10 Minor, no STOP trigger, and no defect found in the code. The ⚠️ items are resolved: Ruling 10-2 stands; the docs and skills belong to Task 14 (D-1, D-4); the output schemas' values are pinned by the enumeration test (m11).
+- Tests, by exact name, with no SSH case:
+  - `repository::{closure,promotion}::run_tests::context_cleanup_abandon`;
+  - d20; `holds_cancellation_and_listing`;
+  - `read_contract` `published_enumerations_list_exactly_the_registered_values`;
+  - the abandon contract golden;
+  - `tests/cli`'s abandon-after-the-row-moved test and the retirement abandon test.
+  - The static gates are clean.
+  - `mutation_remote` `c4_resume_cancelled_with_work_owed` is unchanged and runs in Task 15's SSH tier.
+- Minor (deferred), for the final review:
+  - (m1) `abandons` stops at its first failing row, so stub C's later fenced rows and B3's later rows were never shown red.
+  - (m2) "At `remote_deleted` or later" is pinned only at `remote_deleted`. Rows at `worktree_removing`, `worktree_removed` and `branch_deleted` would pin decision 13. Recommended before merge.
+  - (m3) The "generation" move also changes the phase.
+  - (m4) The record's refusal is asserted only as `is_some()`.
+  - (m5) The busy "in the call" case checks a recovery list the test built itself.
+  - (m6) No row pins `reservation::abandonable` false for a cleanup's own row, which is E-17's clause. Recommended before merge.
+  - (m7) Three duplications: `lifecycle_action`, `cleanup_step_name`, and `finish_cleanup_request`'s query.
+  - (m8) An abandoned record whose row is `interrupted` reads `Ended` and keeps the row. This is a narrow race, with a fence landing before the R-40 self-check. Triage it with Task 9's (m2).
+  - (m9) Test cost and size: the stale world is built twice, and `abandons` is about 530 lines.
+  - (m10) R-36's purpose, that a setting change is no longer refused after the abandon, has no row.
+  - (m11) No test validates a cleanup abandon's preview or answer against the output schemas.
+- Task 10: complete (commits dc4a4086..29bb6759, review clean, 11 Minor parked).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
