@@ -326,6 +326,36 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - (m5) The tables take about 18 s and 22 s.
 - Task 11: complete (commits f2dc630b..2afd66dd, review clean, 5 Minor parked).
 
+## Task 12: The Checkout Warning
+
+- BASE `1d25a259`; main unchanged. Implementer (Sonnet 5.5, high): commit `429196cd` "inspect and poll: warn when the root is off the primary".
+  - `remote::root_checkout` and `RootCheckout` (`OnCleanPrimary`, `NotOnPrimary`, `Dirty`, `Conflicted`) call `guarded_target`, a function extracted from the poll's guard that the poll now calls too, so the two cannot drift (R-16). The helper is re-exported from `remote/mod.rs` and `src/repository.rs`.
+  - `repo inspect` (`read/admin.rs`, `read/pending_setup.rs` `checkout_primary`) adds `primary_not_checked_out` or `primary_dirty` to `configuration.problems`, with a null path. It does this only when the registry knows a publication remote or a setup is pending, and takes the primary from the registry or the setup record (R-17).
+  - `ProblemCode` gains the two codes, with Part F's guidance verbatim, and `problem.schema.json` and `index_problem.schema.json` gain them too.
+  - `poll once`'s human output prints `  merges into <primary> are not noticed until the root is on <primary> with no changes` after the primary target, read fresh from the checkout as the CLI renders it (R-44). The JSON and every golden are unchanged.
+- Rulings:
+  - **Ruling 12-1:** `poll once --retire-completed`'s human output prints the warning line too, after its embedded poll's primary target. Why: Part F names `poll once`'s human output with no exception, and R-44 reads the line from the checkout, not from the frozen report. Cost if wrong: one line and one row. Commit `fd9aa751`.
+  - **Ruling 12-2:** reading the checkout through the poll's `require_clean_target` may write an unreferenced tree object when the index differs from HEAD, and `repo inspect` can do this too. Why: R-16 requires the poll's own guard and reads an index unequal to HEAD's tree as `primary_dirty`, and git's gc prunes the object. Cost if wrong: a read verb writes one loose object.
+  - **Ruling 12-3:** `checkout_primary` prefers the registry's known primary to the setup record's. Why: a change setup's record copies the current configuration's primary (`setup/change.rs:427`) and requires it checked out (262), so the two agree; a first-time setup has no known remote, so the record's is used. Cost if wrong: none while those hold.
+- Tests, by exact name, each new row red first against a recorded stub:
+  - `repository::remote::poll::tests::root_checkout_is_the_poll_s_guard`. It checks 12 checkouts and, on every row, that `root_checkout` agrees with `classify_local_target` and that the read changes nothing. Ten rows go red against a stub that always answers `OnCleanPrimary`; clean and ignored-only go red against one that always answers `NotOnPrimary`.
+  - `tests/read_repository.rs` `repo_inspect_warns_when_the_root_is_off_the_primary`. Its 10 warning rows go red with no inspect code. Its 4 no-warning rows (no remote, three times, and a completed setup) go red against a `checkout_primary` stub that always answers `main`.
+  - `--bin manyhands-cli` `polling::tests::the_poll_warns_when_the_root_is_off_the_primary`, which goes red with no code; its clean and obstruction rows go red against an always-warn stub.
+  - `polling::tests::the_retiring_poll_warns_when_the_root_is_off_the_primary`, which goes red with no code (Ruling 12-1).
+  - `read_contract` `every_problem_matches_the_problem_schema` and `every_index_problem_matches_its_schema`, both red without the schema edit.
+  - `published_enumerations_list_exactly_the_registered_values`, `repo_inspect_matches_its_schema_and_golden` and `remote_list_matches_its_schema_and_golden` pass, and no golden changed.
+  - The static gates are clean.
+- Named edits: E-26 (`src/results_tests.rs`'s name list) and E-20 (`add_fixture_remotes` commits its configuration). E-8 needed no `contract_enumerations` row, because problem codes derive from `ProblemCode::ALL`.
+- Review (Opus 5.5) of `1d25a259..fd9aa751`: spec ✅, quality Approved, 0 Critical, 0 Important, 6 Minor. The reviewer found no existing assertion on `configuration.problems` that the new codes would reach.
+- Minor (deferred), for the final review:
+  - (m1) The `(Inaccessible, Some(_)) => Dirty` arm has no row. It also covers an unreadable index, where the guidance is wrong, though that is how the poll reads it too.
+  - (m2) `report`'s `Option<&str>` root is now always `Some`.
+  - (m3) A scope fallback is repeated three times.
+  - (m4) An unreadable polling-state row gives no warning and no problem code.
+  - (m5) The pending-setup fixture uses raw SQL.
+  - (m6) The retiring poll's live line prints under the frozen report's heading.
+- Task 12: complete (commits 1d25a259..fd9aa751, review clean, 6 Minor parked).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
