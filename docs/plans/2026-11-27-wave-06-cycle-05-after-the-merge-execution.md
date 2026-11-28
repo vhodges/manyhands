@@ -299,6 +299,33 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - (m11) No test validates a cleanup abandon's preview or answer against the output schemas.
 - Task 10: complete (commits dc4a4086..29bb6759, review clean, 11 Minor parked).
 
+## Task 11: The Owner's Lifecycles
+
+- BASE `f2dc630b`; main unchanged. Implementer (Sonnet 5.5, high): commit `2afd66dd` "test: the lifecycles after a merge", changing only `closure/run_pull_request_lifecycle_tests.rs` and `promotion/run_pull_request_lifecycle_tests.rs`.
+- Tests:
+  - `repository::closure::run_tests::pull_request::lifecycles::a_ticket_after_its_merge`: 8 rows.
+  - `repository::promotion::run_tests::pull_request::lifecycles::a_document_after_its_merge`: 16 rows, covering a new document and an edit of a merged one.
+  - The rows cover each merge style, with the branch deleted at the merge and with it kept; the poll's `merged` entry and `merged_at`; a ticket's made-ready dependent; and the retirement of a deleted branch.
+  - A kept branch reads `merged` and ends by `context cleanup`.
+  - In the squash-then-moved-on case, a ticket reads `unheld`, and its cleanup preview lists what the primary branch does not hold. A document reads as it does today (K-6). Both end through the cleanup's preview and confirm.
+  - A `Peer` clone made after the merge has no `merged_at`.
+  - Both pass on the code of Tasks 1 to 10. Each row runs under `catch_unwind`, so a run names every row that fails.
+- Stubs:
+  - The poll's pre-Cycle classification turns the kept `merged` rows and the ticket `unheld` rows red. The document's moved-on rows stay green, as K-6 says.
+  - `merged_at` taken from every parent turns the merge-commit rows red in both tables.
+  - A clone given a `merged_at` turns all 8 ticket rows red.
+- No defect was found in Tasks 1 to 10. Under R-3, a new document's `merged_at` is the time of the newest first-parent branch commit that changed its file, so the test computes it with a `changed_document` helper.
+- The forge's merge commit is now stamped 3600 s after the branch's commits, through `merge_commit_at` on both `Forge`s and `moves_on` on the document's. `merge_commit`'s behaviour is unchanged.
+- Not shown red by any stub: the squash and fast-forward `merged_at` against the merge-commit rule, and the cleanup assertions, which Tasks 7 to 10's tables pin.
+- Review (Sonnet 5.5): spec ✅, quality Approved, 0 Critical, 0 Important, 5 Minor.
+- Minor (deferred), for the final review:
+  - (m1) The two `cleaned_up` helpers duplicate about 50 lines.
+  - (m2) The moved-on and squash `merged_at` expectations tie with the branch commits' second, so a wrong time would pass.
+  - (m3) A comment should say that the CC tables cover the binding of the confirm's preview.
+  - (m4) The last ticket assertion has no case message.
+  - (m5) The tables take about 18 s and 22 s.
+- Task 11: complete (commits f2dc630b..2afd66dd, review clean, 5 Minor parked).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
