@@ -709,6 +709,10 @@ pub fn cleanup_output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> O
 
 /// The human output of a result of these verbs.
 pub fn output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
+    // An `operation resume` that finished a cleanup answers as it would.
+    if let Some(MutationDataDto::ContextCleanup(_)) = &envelope.data {
+        return cleanup_output(envelope, supplied);
+    }
     if let Some(MutationDataDto::PullRequestClosure(data)) = &envelope.data {
         return branch_output(envelope, data, supplied);
     }

@@ -20,7 +20,6 @@ use crate::{
     repository::{
         AuthoringKind, PathChange, RemoteSnapshot, RepositoryError, RepositoryErrorKind,
         RepositoryOperation, RepositoryService,
-        bridges::abandon::authoring_item,
         closure::observe::ticket_path,
         context_retirement::proof::{self, PrimaryCopy, ProofRefusal, UnheldEntry},
         remote::observation::endpoint_digest_of,
@@ -349,45 +348,8 @@ fn pending_work(
     kind: AuthoringKind,
     item: &ItemId,
 ) -> Result<PendingWork, RepositoryError> {
-    let item_text = item.to_string();
-    let mut statement = tx
-        .prepare(
-            "SELECT target FROM operation_records
-              WHERE root_path=(SELECT root_path FROM repositories WHERE id=?1)
-                AND (state!='completed' OR completed_step='comment_registration_pending')",
-        )
-        .map_err(RepositoryError::sqlite)?;
-    let targets = statement
-        .query_map([repository_id], |row| row.get::<_, Option<String>>(0))
-        .map_err(RepositoryError::sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(RepositoryError::sqlite)?;
-    let local_operation = targets
-        .iter()
-        .any(|target| authoring_item(target.as_deref()).as_deref() == Some(item_text.as_str()))
-        || crate::repository::local_sync::record::unfinished_context(tx, repository_id, item)?;
-    let comment_publication = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM comment_publication_bindings b
-                JOIN operation_records o ON o.id=b.local_record_id
-               WHERE b.kind=?3 AND b.item_ulid=?2
-                 AND o.root_path=(SELECT root_path FROM repositories WHERE id=?1)
-                 AND ((o.state!='completed' OR o.completed_step='comment_registration_pending')
-                      OR EXISTS(SELECT 1 FROM remote_operation_records r
-                                 WHERE r.repository_id=?1 AND r.operation_ulid=b.synchronization_ulid
-                                   AND (r.phase NOT IN ('completed','interrupted','cancelled','failed')
-                                        OR (r.action IN ('synchronize_context','synchronize_primary')
-                                            AND r.phase IN ('interrupted','failed'))
-                                        OR r.index_pending=1
-                                        OR r.reconciliation_required=1))))",
-            rusqlite::params![
-                repository_id,
-                item_text,
-                crate::repository::authoring_kind_segment(&kind)
-            ],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(RepositoryError::sqlite)?;
+    let (local_operation, comment_publication) =
+        crate::repository::closure::observe::pending_local_work(tx, repository_id, kind, item)?;
     Ok(PendingWork {
         local_operation,
         comment_publication,
@@ -542,32 +504,30 @@ fn observe_git(
         // An unblocked observation always has every fact above.
         return Err(undecidable(root));
     };
-    let unheld = match proof::preservation(repository, context_oid, primary_oid, kind, item) {
-        Ok(_) => Vec::new(),
-        Err(ProofRefusal::ContentMismatch) => {
-            let mut entries: BTreeMap<Vec<u8>, PathChange> = BTreeMap::new();
-            let mut gather = |tip: Oid| -> Result<(), RepositoryError> {
+    // What the primary does not hold, by path, of each tip the retirement would
+    // leave unreferenced whose proof fails: `L`, and a branch observed deleted
+    // at another `R`, whose commits the tracking ref's deletion drops (R-22,
+    // R-43). Both passing lists nothing.
+    let mut tips = vec![context_oid];
+    tips.extend(tracking_context.filter(|tip| observed_deleted && *tip != context_oid));
+    let mut entries: BTreeMap<Vec<u8>, PathChange> = BTreeMap::new();
+    for tip in tips {
+        match proof::preservation(repository, tip, primary_oid, kind, item) {
+            Ok(_) => {}
+            Err(ProofRefusal::ContentMismatch) => {
                 for entry in proof::unheld_entries(repository, tip, primary_oid)
                     .map_err(|_| undecidable(root))?
                 {
                     entries.entry(entry.path).or_insert(entry.change);
                 }
-                Ok(())
-            };
-            gather(context_oid)?;
-            // A branch observed deleted at another `R` joins its entries (R-22).
-            if let Some(tip) =
-                tracking_context.filter(|tip| observed_deleted && *tip != context_oid)
-            {
-                gather(tip)?;
             }
-            entries
-                .into_iter()
-                .map(|(path, change)| UnheldEntry { path, change })
-                .collect()
+            Err(_) => return Err(undecidable(root)),
         }
-        Err(_) => return Err(undecidable(root)),
-    };
+    }
+    let unheld: Vec<UnheldEntry> = entries
+        .into_iter()
+        .map(|(path, change)| UnheldEntry { path, change })
+        .collect();
     let remote = config.publication_remote.clone();
     let endpoint_digest = remote
         .as_deref()
@@ -587,4 +547,77 @@ fn observe_git(
     };
     preview.expectation = expectation_of(&preview);
     Ok(ContextCleanupPreflight::Ready(preview))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn oid(digit: char) -> Oid {
+        Oid::from_str(&digit.to_string().repeat(40)).unwrap()
+    }
+
+    fn base() -> ContextCleanupPreview {
+        ContextCleanupPreview {
+            kind: AuthoringKind::Document,
+            item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            context_branch: "manyhands/document/01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            primary_branch: "main".into(),
+            primary_oid: oid('a'),
+            publication_remote: Some("origin".into()),
+            endpoint_digest: Some([7; 32]),
+            context_oid: oid('b'),
+            tracking_context: Some(oid('c')),
+            unheld: vec![UnheldEntry {
+                path: b"extra.txt".to_vec(),
+                change: PathChange::Added,
+            }],
+            expectation: ContextCleanupExpectation([0; 32]),
+        }
+    }
+
+    /// CC8: the digest answers each field it binds, and not the primary's
+    /// commit.
+    #[test]
+    fn the_digest_binds_each_field_of_the_consent_and_not_the_primary_commit() {
+        type Change = fn(&mut ContextCleanupPreview);
+        let binds: [(&str, Change); 14] = [
+            ("kind", |p| p.kind = AuthoringKind::Ticket),
+            ("item", |p| {
+                p.item_id = "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+            }),
+            ("L", |p| p.context_oid = oid('d')),
+            ("R changed", |p| p.tracking_context = Some(oid('d'))),
+            ("R absent", |p| p.tracking_context = None),
+            ("unheld path", |p| p.unheld[0].path = b"other.txt".to_vec()),
+            ("unheld change", |p| {
+                p.unheld[0].change = PathChange::Deleted
+            }),
+            ("unheld entry added", |p| {
+                p.unheld.push(UnheldEntry {
+                    path: b"more.txt".to_vec(),
+                    change: PathChange::Added,
+                });
+            }),
+            ("unheld emptied", |p| p.unheld.clear()),
+            ("remote name", |p| {
+                p.publication_remote = Some("upstream".into())
+            }),
+            ("no remote", |p| p.publication_remote = None),
+            ("endpoints", |p| p.endpoint_digest = Some([8; 32])),
+            ("no endpoints", |p| p.endpoint_digest = None),
+            ("primary branch", |p| p.primary_branch = "trunk".into()),
+        ];
+        let before = expectation_of(&base());
+        for (field, change) in binds {
+            let mut preview = base();
+            change(&mut preview);
+            assert_ne!(expectation_of(&preview), before, "{field} is bound");
+        }
+        // The primary's commit, and what only shows the consent, are not.
+        let mut moved = base();
+        moved.primary_oid = oid('e');
+        moved.context_branch = "elsewhere".into();
+        assert_eq!(expectation_of(&moved), before, "the primary's commit");
+    }
 }

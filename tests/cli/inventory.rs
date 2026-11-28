@@ -259,6 +259,7 @@ const DATA: &[(&str, &[&str])] = &[
             "lifecycle_mutation",
             "pull_request_closure_mutation",
             "context_retirement_mutation",
+            "context_cleanup_mutation",
         ],
     ),
     (

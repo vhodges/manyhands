@@ -1571,7 +1571,9 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
             // The configuration is looked at, and restored, before the same
             // request goes on (K-22).
             Stop::ConfigurationChanged { .. } => {
-                then_inspect(outcome::same_request(accepted.request_id), accepted)
+                let mut actions = outcome::inspect_the_root_it_lies_in(&accepted.root());
+                actions.push(outcome::same_request(accepted.request_id));
+                actions
             }
             _ => standing_recovery(code, accepted),
         };

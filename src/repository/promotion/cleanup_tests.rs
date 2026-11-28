@@ -546,6 +546,31 @@ pub(in super::super) fn prepare_outcomes<S: Subject>(
         assert_eq!(records(&s), 0, "CC5 {row}");
         assert!(paths(&s) == [true, true], "CC5 {row}: nothing is removed");
     }
+    // CC5, a ticket the local primary holds still open (the primary is the
+    // context's tip, with no closure) is not done on the primary either; a
+    // document it holds by its ID is.
+    if S::KIND == AuthoringKind::Ticket {
+        let s = make();
+        let head = tip(&s);
+        s.repo()
+            .reference("refs/heads/main", head, true, "fixture")
+            .unwrap();
+        s.repo()
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        let answer = prepared(&s);
+        assert_eq!(
+            answered_blockers(&answer),
+            ["not_done_on_primary"],
+            "CC5 open: {answer:?}"
+        );
+        assert_eq!(
+            names(&blockers(&s)),
+            ["not_done_on_primary"],
+            "CC5 open: the domain's blockers"
+        );
+        assert_eq!(records(&s), 0, "CC5 open");
+    }
     // CC6: the proof cannot be decided. A shallow repository is one; nothing is
     // recorded.
     {
@@ -652,6 +677,92 @@ pub(in super::super) fn prepare_outcomes<S: Subject>(
         assert_eq!(details.unheld.len(), 1);
         assert_eq!(details.unheld[0].path, "extra.txt");
         assert_eq!(details.unheld[0].change.as_str(), "added");
+    }
+    // CC7, R-22 and R-43: the branch observed deleted at an `R` other than `L`
+    // that holds a commit the primary lacks. `L`'s own proof passes, and the
+    // preview still lists what `R` holds, since the tracking ref's deletion
+    // drops this clone's only reference to it.
+    {
+        let s = with_remote();
+        s.merge_into_primary();
+        let l = tip(&s);
+        let on_l = s.repo().find_commit(l).unwrap();
+        let mut tree = s.repo().treebuilder(Some(&on_l.tree().unwrap())).unwrap();
+        let blob = s.repo().blob(b"pushed by someone else\n").unwrap();
+        tree.insert("pushed.txt", blob, 0o100644).unwrap();
+        let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+        let pushed = s
+            .repo()
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "pushed",
+                &s.repo().find_tree(tree.write().unwrap()).unwrap(),
+                &[&on_l],
+            )
+            .unwrap();
+        s.track(pushed);
+        // Not yet deleted: the remote's copy is ahead of the context.
+        assert_eq!(names(&blockers(&s)), ["context_behind_remote"], "CC7 R-43");
+        let segment = crate::repository::authoring_kind_segment(&S::KIND);
+        state::with_transaction(s.service(), s.root(), |tx, _| {
+            // The remote no longer advertises the branch.
+            tx.execute(
+                "DELETE FROM remote_ref_observations WHERE remote_ref=?1",
+                [context_ref(&s)],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT OR REPLACE INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,publication_evidence,state,observed_at,last_advertised_oid)
+                 SELECT id,?1,?2,?3,?4,'observed_published','remotely_deleted',0,?5 FROM repositories",
+                rusqlite::params![
+                    context_ref(&s),
+                    format!(
+                        "refs/remotes/origin/{}",
+                        context_ref(&s).trim_start_matches("refs/heads/")
+                    ),
+                    segment,
+                    s.id().to_string(),
+                    pushed.to_string()
+                ],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let preview = ready(&s);
+        assert_eq!(preview.tracking_context(), Some(pushed), "CC7 R-43");
+        let listed: Vec<(String, u8)> = preview
+            .unheld()
+            .iter()
+            .map(|entry| {
+                (
+                    String::from_utf8(entry.path.clone()).unwrap(),
+                    entry.change as u8,
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [("pushed.txt".to_owned(), 0)],
+            "CC7 R-43: R's entries"
+        );
+        // The digest binds the list: with `R` held, nothing is listed.
+        let with_list = preview.expectation();
+        let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+        let primary = s.repo().head().unwrap().peel_to_commit().unwrap();
+        let mut index = s.repo().index().unwrap();
+        std::fs::write(s.root().join("pushed.txt"), "pushed by someone else\n").unwrap();
+        index.add_path(Path::new("pushed.txt")).unwrap();
+        index.write().unwrap();
+        let tree = s.repo().find_tree(index.write_tree().unwrap()).unwrap();
+        s.repo()
+            .commit(Some("HEAD"), &sig, &sig, "holds it", &tree, &[&primary])
+            .unwrap();
+        let held = ready(&s);
+        assert!(held.unheld().is_empty(), "CC7 R-43: the primary holds it");
+        assert_ne!(held.expectation(), with_list, "CC7 R-43: bound");
     }
     // CC8: the digest binds the context's tip, the unheld entries, the remote's
     // tip, the remote and its endpoints; not the primary's commit.
@@ -792,11 +903,24 @@ pub(in super::super) fn prepare_outcomes<S: Subject>(
         // The same request again replays the stored outcome.
         let replayed = run(&s, op, preview.expectation()).unwrap();
         assert_eq!(replayed, result, "CC17 {squash}: replay");
-        // The retired item is CC2 on a new prepare.
+        // The retired item is CC2 on a new prepare, once the index holds the
+        // item as the primary has it: blocked, its context missing.
+        s.service()
+            .refresh_repository(crate::repository::RefreshRepositoryRequest {
+                root: s.root().into(),
+                operation_id: OperationId::new(),
+            })
+            .unwrap();
         let answer = prepared(&s);
-        assert!(
-            answer.data.is_some() || answer.code == ResultCode::ItemNotFound,
+        assert_eq!(
+            answer.code,
+            ResultCode::RecoveryRequired,
             "CC17 {squash}: {answer:?}"
+        );
+        assert_eq!(
+            answered_blockers(&answer),
+            ["context_missing"],
+            "CC17 {squash}"
         );
     }
 }
@@ -1126,6 +1250,50 @@ pub(in super::super) fn listed_and_resumed<S: Subject>(make: impl Fn() -> S) {
     {
         let s = make();
         let op = begun(&s, None);
+        let request = RequestId::new();
+        let resume = || {
+            s.service().execute(
+                crate::repository::MutationCall {
+                    request_id: request,
+                    confirmation: None,
+                    mutation: Mutation::OperationResume(crate::repository::OperationResumeInput {
+                        root: s.root().into(),
+                        operation_id: op,
+                    }),
+                },
+                &mut crate::repository::keys::SessionCredentials::new(
+                    crate::repository::promotion::run_tests::NoCredentials,
+                ),
+                &mut crate::repository::NoProgress,
+                &CancellationToken::new(),
+            )
+        };
+        let answer = resume();
+        assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
+        assert!(
+            matches!(&answer.data, Some(MutationDataDto::ContextCleanup(data))
+                if data.operation_id == op.to_string()
+                    && data.remote_branch == Some(crate::repository::ContextCleanupRemoteBranch::Unneeded)),
+            "{answer:?}"
+        );
+        assert_eq!(stored(&s, op).step(), ParentStep::Complete);
+        assert!(paths(&s) == [false, false]);
+        // The same request again replays what it stored, as it answered.
+        let replayed = resume();
+        assert_eq!(replayed.code, ResultCode::Ok, "replay: {replayed:?}");
+        assert_eq!(
+            serde_json::to_value(&replayed.data).unwrap(),
+            serde_json::to_value(&answer.data).unwrap(),
+            "replay"
+        );
+    }
+    // R11: a resume that finds the configuration changed names it, and offers
+    // the resume first, as every resume does, then a look at the repository.
+    {
+        let s = make();
+        let op = begun(&s, None);
+        advance_to_worktree_removing(&s, op);
+        set_registry_plan(&s, Some("origin"), Some("main"));
         let answer = s.service().execute(
             crate::repository::MutationCall {
                 request_id: RequestId::new(),
@@ -1141,14 +1309,94 @@ pub(in super::super) fn listed_and_resumed<S: Subject>(make: impl Fn() -> S) {
             &mut crate::repository::NoProgress,
             &CancellationToken::new(),
         );
-        assert_eq!(answer.code, ResultCode::Ok, "{answer:?}");
         assert!(
             matches!(&answer.data, Some(MutationDataDto::ContextCleanup(data))
-                if data.operation_id == op.to_string()
-                    && data.remote_branch == Some(crate::repository::ContextCleanupRemoteBranch::Unneeded)),
-            "{answer:?}"
+                if data.pending == Some(crate::repository::ContextCleanupPending::ConfigurationChanged)),
+            "R11 resume: {answer:?}"
         );
-        assert_eq!(stored(&s, op).step(), ParentStep::Complete);
-        assert!(paths(&s) == [false, false]);
+        let way_out: Vec<_> = answer.recovery.iter().map(|action| action.action).collect();
+        assert_eq!(
+            way_out,
+            [
+                RecoveryActionKind::OperationResume,
+                RecoveryActionKind::RepoInspect
+            ],
+            "R11 resume: {answer:?}"
+        );
+    }
+    // R11 through the request: the confirm stops at its removal, the
+    // configuration changes, and the same request, sent again, is told so: its
+    // way out looks at the repository (`repo inspect`), then sends the request
+    // again (`request retry`), in that order.
+    {
+        let s = make();
+        s.merge_into_primary();
+        let preview = prepared(&s);
+        let confirmation = preview
+            .data
+            .as_ref()
+            .and_then(PrepareDataDto::preview)
+            .unwrap()
+            .confirmation_id
+            .clone();
+        let request = RequestId::new();
+        let confirm = || {
+            s.service().execute(
+                crate::repository::MutationCall {
+                    request_id: request,
+                    confirmation: Some(
+                        crate::repository::ConfirmationId::parse(&confirmation).unwrap(),
+                    ),
+                    mutation: mutation(&s, s.id()),
+                },
+                &mut crate::repository::keys::SessionCredentials::new(
+                    crate::repository::promotion::run_tests::NoCredentials,
+                ),
+                &mut crate::repository::NoProgress,
+                &CancellationToken::new(),
+            )
+        };
+        // An unsaved line appears once the record is written, so the removal
+        // stops on it with the record at `worktree_removing`.
+        let file = worktree(&s).join(s.item_file());
+        let original = std::fs::read_to_string(&file).unwrap();
+        let unsaved = format!("{original}an unsaved line\n");
+        let root = std::fs::canonicalize(s.root()).unwrap();
+        super::run_tests::HOOKS.with(|hooks| {
+            let file = file.clone();
+            hooks.borrow_mut().insert(
+                root,
+                Box::new(move |_, point| {
+                    if point == FailurePoint::AfterConfirmed {
+                        std::fs::write(&file, &unsaved).unwrap();
+                    }
+                }),
+            );
+        });
+        let stopped = confirm();
+        super::run_tests::HOOKS.with(|hooks| hooks.borrow_mut().clear());
+        assert_eq!(
+            stopped.code,
+            ResultCode::RecoveryRequired,
+            "R11: {stopped:?}"
+        );
+        std::fs::write(&file, original).unwrap();
+        set_registry_plan(&s, Some("origin"), Some("main"));
+        let answer = confirm();
+        assert!(
+            matches!(&answer.data, Some(MutationDataDto::ContextCleanup(data))
+                if data.pending == Some(crate::repository::ContextCleanupPending::ConfigurationChanged)),
+            "R11: {answer:?}"
+        );
+        let way_out: Vec<_> = answer.recovery.iter().map(|action| action.action).collect();
+        assert_eq!(
+            way_out,
+            [
+                RecoveryActionKind::RepoInspect,
+                RecoveryActionKind::RequestRetry
+            ],
+            "R11: {answer:?}"
+        );
+        assert!(paths(&s) == [true, true], "R11: nothing is removed");
     }
 }

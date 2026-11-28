@@ -3525,6 +3525,14 @@ impl MutationDataDto {
                 PullRequestPromotionMutationDto::from_stored(stored)
                     .map(|data| Self::PullRequestPromotion(Box::new(data)))
             }
+            // So does one that finished a context cleanup, by its own tag.
+            Command::OperationResume
+                if stored.get("type").and_then(|t| t.as_str())
+                    == Some(ContextCleanupMutationType::ContextCleanup.as_str()) =>
+            {
+                ContextCleanupMutationDto::from_stored(stored)
+                    .map(|data| Self::ContextCleanup(Box::new(data)))
+            }
             Command::DocumentCreate | Command::DocumentSave | Command::DocumentMove => {
                 DocumentMutationDto::from_stored(stored).map(Self::Document)
             }
@@ -4322,6 +4330,10 @@ mod context_cleanup_tests {
             MutationDataDto::from_stored(Command::ContextCleanup, &valid).expect("a cleanup");
         let again = serde_json::to_value(&stored).unwrap();
         assert_eq!(again, valid);
+        // An `operation resume` that finished the cleanup stores it as it is.
+        let resumed = MutationDataDto::from_stored(Command::OperationResume, &valid)
+            .expect("a resumed cleanup");
+        assert_eq!(serde_json::to_value(&resumed).unwrap(), valid);
         // A stop names why, and what the configuration began with.
         let stopped = serde_json::json!({
             "type": "context_cleanup", "kind": "ticket",

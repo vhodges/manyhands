@@ -596,27 +596,17 @@ pub(in super::super) fn revalidate_observation_under_lease(
     )
 }
 
-/// C12. `operation_records.item_id` is null for most lifecycle rows, and for
-/// every row an older build wrote: a row's ticket comes from its target
-/// (R-T0-4), parsed by the abandon bridge's own parser. A comment binding is
-/// unfinished while its local row or its publication's remote row is.
-///
-/// A branch observation (`branch`: a pull-request close, or a withdraw) also
-/// reads a live synchronization of the ticket's context, which the direct
-/// close meets only at its confirm. The unfinished record's own children are
-/// left out: the binding's `held` answers for those, and a foreign
-/// synchronization alone is `busy` (R23).
-///
-/// `history` is the root and the plan of a pull-request close with a
-/// publication remote, whose new-branch situations read the remote history
-/// of the ticket's branch in this transaction (Part F).
-fn pending_work(
+/// The local work of C12 that names an item, for either kind: a local
+/// operation (the targets of its unfinished journal rows, and an unfinished
+/// local synchronization of its context) and a comment of the item whose
+/// publication is unfinished. A direct close's prepare and a cleanup's read
+/// it here, so that they block on the same checks.
+pub(in super::super) fn pending_local_work(
     tx: &rusqlite::Transaction<'_>,
     repository_id: i64,
+    kind: crate::repository::AuthoringKind,
     item: &ItemId,
-    branch: bool,
-    history: Option<(&Path, &RemoteRefPlan)>,
-) -> Result<PendingWork, RepositoryError> {
+) -> Result<(bool, bool), RepositoryError> {
     let item_text = item.to_string();
     let mut statement = tx
         .prepare(
@@ -638,7 +628,7 @@ fn pending_work(
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM comment_publication_bindings b
                 JOIN operation_records o ON o.id=b.local_record_id
-               WHERE b.kind='ticket' AND b.item_ulid=?2
+               WHERE b.kind=?3 AND b.item_ulid=?2
                  AND o.root_path=(SELECT root_path FROM repositories WHERE id=?1)
                  AND ((o.state!='completed' OR o.completed_step='comment_registration_pending')
                       OR EXISTS(SELECT 1 FROM remote_operation_records r
@@ -648,10 +638,40 @@ fn pending_work(
                                             AND r.phase IN ('interrupted','failed'))
                                         OR r.index_pending=1
                                         OR r.reconciliation_required=1))))",
-            rusqlite::params![repository_id, item_text],
+            rusqlite::params![
+                repository_id,
+                item_text,
+                crate::repository::authoring_kind_segment(&kind)
+            ],
             |row| row.get::<_, bool>(0),
         )
         .map_err(RepositoryError::sqlite)?;
+    Ok((local_operation, comment_publication))
+}
+
+/// C12. `operation_records.item_id` is null for most lifecycle rows, and for
+/// every row an older build wrote: a row's ticket comes from its target
+/// (R-T0-4), parsed by the abandon bridge's own parser. A comment binding is
+/// unfinished while its local row or its publication's remote row is.
+///
+/// A branch observation (`branch`: a pull-request close, or a withdraw) also
+/// reads a live synchronization of the ticket's context, which the direct
+/// close meets only at its confirm. The unfinished record's own children are
+/// left out: the binding's `held` answers for those, and a foreign
+/// synchronization alone is `busy` (R23).
+///
+/// `history` is the root and the plan of a pull-request close with a
+/// publication remote, whose new-branch situations read the remote history
+/// of the ticket's branch in this transaction (Part F).
+fn pending_work(
+    tx: &rusqlite::Transaction<'_>,
+    repository_id: i64,
+    item: &ItemId,
+    branch: bool,
+    history: Option<(&Path, &RemoteRefPlan)>,
+) -> Result<PendingWork, RepositoryError> {
+    let (local_operation, comment_publication) =
+        pending_local_work(tx, repository_id, KIND.authoring(), item)?;
     let synchronization = if branch {
         foreign_synchronization(tx, repository_id, item)?
     } else {
