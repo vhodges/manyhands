@@ -186,6 +186,78 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - (m8) An `R` proof refused other than `ContentMismatch` (undecidable) has no row of its own.
 - Task 8: complete (commits 305f6382..5a0e624b, review clean after 1 fix round, 5 Minor parked, 6 items carried to Task 9).
 
+## Task 9: The Remote Confirm, Stops, Fence, Holds And Replay
+
+- BASE `45d1d577`; main unchanged. Built to the approved checkpoint (Appendix B): §2.2's (a0), (a) and (c) to (f), §2.3 to §6, §9's rows for CC10 to CC25 and CC27 to CC31, and §10's Task 9 row.
+- Implementer (Sonnet 5.5, high): commit `4f3e2b7b` "context cleanup: the confirm with a remote".
+  - `PromotionIo::delete` takes a before-send hook and returns `RemoteDeletion` (`Absent`, `Moved`, `Held`, `Sent`).
+  - A new `advertise` method, which fails closed by default.
+  - All 22 implementers and `FakeIo` changed (E-40).
+  - The direct runner's hook is the plain `AfterAdvertisement` safe point, so its calls and order are unchanged.
+  - `run_cleanup_lifecycle` drives the third path in `promotion/cleanup_run.rs`, which replaces Task 8's interim answer.
+  - `complete_record` has the fenced completion, with `end_parent_row` extracted from `supersede`.
+  - `finish_parent`'s join gives `cancelled` for an abandoned cleanup record, the only rule change in `remote/reservation.rs`.
+  - `remote/sync.rs` gains a pass-through, `remote_safe_point_then`.
+  - `cleanup_holder` is checked at the four retirement sites.
+  - `Session::cleanup_context` takes the credentials.
+  - `Stop::Fenced` answers with `repo.inspect`, then `operation.abandon`.
+  - Every row went red against a recorded stub, 34 in all, the six the brief names among them.
+  - No STOP trigger arose.
+- Rulings:
+  - **Ruling 9-1:** a cleanup that stops `busy` or `poll_yielding` carries `pending` `busy` or `poll_yielding`, two new `ContextCleanupPending` values, in place of `recovery_required`; null still means finished. Why: 8-1's field names why the record is left unfinished, and CC11 needs no recovery, only the same request once the reservation is free. Cost if wrong: two enum values to rename or drop before release. Extends amendment D-7. Commit `7aadcd0c`.
+  - **Ruling 9-2:** `remote_holder_works` is `pub(in super::super)`, not the checkpoint's `pub(in crate::repository)`. Why: the integration targets mount `src/` as `production::repository`, where the checkpoint's path does not compile. Cost if wrong: none in behavior.
+  - **Ruling 9-3:** a busy answer that names its holder keeps the blocker as its whole `data`, so `pending: busy` shows only when no holder is named. Why: CC11 says "as `item sync` answers it", and that is how `item sync`'s busy answer is built (`reply.rs`). Cost if wrong: if a cleanup's busy answer should carry its own data, `reply.rs` changes for every verb, which is an owner question.
+  - **Ruling 9-4:** review Minor 3 joined round 1 as a spec fix. The R-40 self-check now runs right after reserving and before `safe(BeforeTransport)`, as checkpoint §2.2(c) orders it. Why: the late check could leave a row in a reservation phase under a terminal record, which CC31 forbids. Cost if wrong: one reorder and one row.
+  - **Ruling 9-5:** the report's "as today" exemptions. CC24 stands, since it went red through a stub. CC29 went into Important 3. CC3's hold of a cleanup record is new behavior, so it got one red run. Why: global-constraints exempts only Part D's rows. Cost if wrong: one stub run.
+  - **Ruling 9-6, withdrawn:** I first left `authority.rs:458` (`claim_initial`'s backstop) untested, believing no test seam reached it. The re-review showed that `context_retirement/handoff.rs` `observe_eligible` reaches it, and round 2 added the row.
+  - **Ruling 9-7:** CC29's "with and without its row" is one case for the setup check. Why: the check reads the two parent tables and the accepted requests, never the reservation row. Cost if wrong: none.
+  - **Ruling 9-8:** Important 1's row (iv) asserts the domain's `Fenced(op)`. The binding's `operation.abandon` answer is the same arm at every step, and the R10 row at `confirmed` pins it. Cost if wrong: a step-specific binding regression would go unseen.
+- Review 1 (Opus 5.5) of `45d1d577..7aadcd0c`: spec ❌, 0 Critical, 3 Important, 9 Minor, no STOP trigger, no defect found in the code itself. All three Important findings were requirements with no row:
+  - the checkpoint §3 endpoint rule and an in-run fence;
+  - CC28's poll retirement path;
+  - CC29's pull-request setup change.
+- Fix round 1: commit `704291ef`. It added rows for:
+  - the URL changed at `remote_deleting` and at `confirmed` with the row held;
+  - a fence inside the delete, caught by `after_error`;
+  - a fence between runs at `remote_deleting`;
+  - the poll's skip and `context retire`, with no row and with a fenced row, with three of the four `cleanup_holder` sites red-run alone;
+  - the pull-request setup change refused, red against dropping `?9`, and `remote remove`'s exact error and blocker;
+  - Ruling 9-4's reorder;
+  - Ruling 9-5's red run.
+
+  Scoped re-review (Sonnet 5.5): 4 addressed, 1 open (the backstop, see 9-6), 1 Minor.
+- Fix round 2: commit `e5f8325b`. A row begins a cleanup record through `observe_eligible` between the poll's capture and its claim. It is red against removing `authority.rs:458`'s clause alone, for both kinds.
+- Tests, all by exact name, `--lib`, with no SSH case:
+  - `repository::{closure,promotion}::run_tests::context_cleanup_confirm_outcomes`;
+  - `…::context_cleanup_stops_and_crashes`;
+  - `…::context_cleanup_holds_its_item_and_the_repository`;
+  - Task 8's six cleanup tests;
+  - `setup::change::tests::remote_select_takes_the_path_of_the_design`;
+  - `context_retirement::execution_tests::mutation_tests::a_candidate_captured_before_the_record_began_is_refused_at_its_claim`;
+  - `read_contract` `published_enumerations_list_exactly_the_registered_values`;
+  - the dto test of a cleanup's stored data;
+  - the `mutation_contract` target;
+  - before the last `FakeIo` additions, the 173 tests that E-40's signature change reaches.
+
+  The static gates are clean. The changed paths (`remote/`, `promotion/`, `closure/`, `context_retirement/`) put `ssh_transport`, `remote_observation`, `remote_synchronization`, `remote_merge_recovery`, `remote_polling`, `cli_remote`, `document_promotion` and `ticket_closure` in Task 15's SSH tier, and the 173 and the `context_retirement` tests in its fast tier.
+- Edits beyond the named ones, all reported, none weakening an assertion:
+  - E-46: `cleanup_tests.rs` `run_with` passes credentials, forced by the signature change.
+  - E-47: `promotion/run_tests.rs`'s `NoSleep`, `OnlyTheHandOff`, `WAIT_POLICY` and `transport_error` widened to `pub(in super::super)`.
+- Plan deviations (M8), as the checkpoint lists them: `remote/sync.rs` `remote_safe_point_then`; `promotion/cleanup_run.rs` in place of `run.rs`; `bridges/abandon.rs`'s visibility.
+- Carried to Task 10: R10 offers `operation.abandon` for a fenced cleanup, which the verb accepts only once Task 10 lands.
+- Minor (deferred), for the final review:
+  - (m1) The (a0) live-process row uses pid 1 and the real process table (`cleanup_tests.rs`, about 2871), so it is likely red on native Windows. Inject `OnlyTheHandOff`/`HAND_OFF_LIVE_PID`. Recommended before merge.
+  - (m2) Four "is the row fenced" predicates differ slightly: `row_standing`, `after_error` and `owned_or_fenced` in `cleanup_run.rs`, and `fenced_row` in `lifecycle_record.rs`. Use one helper.
+  - (m4) A fence between `Sent(Deleted)` and the following `safe(AfterAdvertisement)` leaves the record at `remote_deleting`. The re-run then answers `Fenced` and abandon, though the branch was deleted. This matches CC30's reading of the durable step.
+  - (m5) CC10 with a remote covers 3 of its 7 differences against a held row.
+  - (m6) CC27 with a reservation row (`operation list`, and `operation resume` of a remote cleanup) is not exercised.
+  - (m7) `ended` answers `Halt::Refused` without looking at the owner. Fold `Refused` and `RefusedHeld` on the owner.
+  - (m8) The fence table names two fences. Name in the row that both key verbs call `invalidate_key_selection`.
+  - (m9) Deliberate panics print "the process is lost", as elsewhere in the suite. No action.
+  - (m10) The R-40 row creates a trigger with raw SQL on `remote_operation_records`.
+- Scoped re-review 2 (Sonnet 5.5): addressed, no new findings.
+- Task 9: complete (commits 45d1d577..e5f8325b, review clean after 2 fix rounds, 9 Minor parked, 1 item carried to Task 10).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
