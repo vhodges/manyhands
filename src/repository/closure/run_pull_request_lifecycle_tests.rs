@@ -9,6 +9,7 @@
 //! close, and that no synchronization targeted the primary (A11).
 use super::*;
 use crate::canonical::Integration;
+use crate::repository::promotion::record::RemoteBranchOutcome;
 use crate::repository::{
     CancellationToken, ClosureFilter, ItemDto, Mutation, MutationCall, NoProgress, PathChange,
     PollOnceInput, ReadinessFilter, ReadinessReasonCode as Reason, RequestId,
@@ -72,12 +73,26 @@ impl Forge {
     /// the branch's tree.
     fn merge_commit(&self, branch: Oid) -> Oid {
         let sig = git2::Signature::now("Forge", "forge@example.invalid").unwrap();
+        self.merge_commit_signed(branch, &sig)
+    }
+    /// The merge commit, made at `seconds`: a merge long after the branch's
+    /// commits, as a pull request's is.
+    fn merge_commit_at(&self, branch: Oid, seconds: i64) -> Oid {
+        let sig = git2::Signature::new(
+            "Forge",
+            "forge@example.invalid",
+            &git2::Time::new(seconds, 0),
+        )
+        .unwrap();
+        self.merge_commit_signed(branch, &sig)
+    }
+    fn merge_commit_signed(&self, branch: Oid, sig: &git2::Signature<'_>) -> Oid {
         let tree = self.bare.find_commit(branch).unwrap().tree().unwrap();
         self.bare
             .commit(
                 Some("refs/heads/main"),
-                &sig,
-                &sig,
+                sig,
+                sig,
                 "Merge pull request",
                 &tree,
                 &[
@@ -1219,4 +1234,274 @@ fn a_retiring_poll_lists_its_arrivals() {
         serde_json::json!([]),
         "{again}"
     );
+}
+
+/// The entry of a poll's `targets` for the ticket, whatever the poll was.
+fn disposition_of(value: &serde_json::Value) -> String {
+    let poll = value["data"].get("poll").unwrap_or(&value["data"]);
+    poll["targets"]
+        .as_array()
+        .and_then(|targets| targets.iter().find(|t| t["item_id"] == ID))
+        .unwrap_or_else(|| panic!("the ticket context is a poll target: {value}"))["disposition"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The oid the ticket's context was retired at, if it has been.
+fn retired_at(p: &PullRequest) -> Option<String> {
+    p.f.db()
+        .query_row(
+            "SELECT retired_oid FROM retired_contexts WHERE item_id=?1",
+            [ID],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+/// One row of the owner's lifecycle after the forge's merge: how it merged,
+/// whether the forge kept the branch, and whether the primary moved on after
+/// a squash.
+#[derive(Clone, Copy, Debug)]
+struct After {
+    style: Merge,
+    kept: bool,
+    moved_on: bool,
+}
+
+/// `context cleanup` of the ticket, driven as its confirm is: the preview and
+/// then the run, over a transport that only records what it was asked.
+/// Returns the preview's answer, what the run sent and its outcome.
+fn cleaned_up(
+    p: &PullRequest,
+    case: &str,
+) -> (
+    Box<crate::repository::ContextCleanupPreviewDto>,
+    crate::repository::promotion::run_tests::FakeIo,
+    RemoteBranchOutcome,
+) {
+    use crate::repository::{
+        ContextCleanupInput, PrepareDataDto, PreviewDetailsDto,
+        promotion::{
+            cleanup_observe::{ContextCleanupPreflight, PreviewContextCleanupRequest},
+            cleanup_run::{CleanupContextRequest, ContextCleanupResult, run_cleanup_lifecycle},
+            lifecycle::CancellationProbe,
+            run::Unobserved,
+        },
+    };
+    // The preview, as the person is shown it.
+    let answer =
+        p.f.service
+            .prepare(&Mutation::ContextCleanup(ContextCleanupInput {
+                root: p.f.root().into(),
+                id: id(),
+            }));
+    let details = match answer.data.as_ref().and_then(PrepareDataDto::preview) {
+        Some(preview) => match &preview.details {
+            PreviewDetailsDto::ContextCleanup(details) => details.clone(),
+            other => panic!("{case}: {other:?}"),
+        },
+        None => panic!("{case}: no preview: {answer:?}"),
+    };
+    // The confirm, over what the preview bound.
+    let ContextCleanupPreflight::Ready(preview) =
+        p.f.service
+            .preview_context_cleanup(PreviewContextCleanupRequest {
+                root: p.f.root().into(),
+                kind: AuthoringKind::Ticket,
+                item_id: id(),
+            })
+            .unwrap()
+    else {
+        panic!("{case}: the cleanup is not ready");
+    };
+    let mut io = FakeIo::default();
+    let result = run_cleanup_lifecycle::<TicketCleanup>(
+        &p.f.service,
+        CleanupContextRequest {
+            root: p.f.root().into(),
+            kind: AuthoringKind::Ticket,
+            operation_id: OperationId::new(),
+            item_id: id(),
+            expected: preview.expectation(),
+        },
+        Some(CancellationProbe::new(
+            CancellationToken::new(),
+            RequestId::new(),
+        )),
+        &mut io,
+        &mut Unobserved,
+    );
+    let outcome = match result {
+        Ok(
+            ContextCleanupResult::Complete(outcome)
+            | ContextCleanupResult::IndexPending(crate::repository::IndexPending {
+                authoritative: outcome,
+                ..
+            }),
+        ) => outcome.remote_branch(),
+        Err(error) => panic!("{case}: the cleanup did not finish: {error:?}"),
+    };
+    (details, io, outcome)
+}
+
+/// A1 and A3, the owner's case after a forge merge, for a ticket: close it
+/// in a pull-request repository, then the forge merges (a merge commit, a
+/// squash or a fast-forward) and deletes the branch or keeps it, and a
+/// retiring poll lists the ticket with its `merged_at` and the dependent it
+/// made ready. A deleted branch reads `closed` and is retired; a kept one
+/// reads `merged` and ends by `context cleanup`, which deletes the remote's
+/// branch. After a squash the primary moved on from, the ticket reads
+/// `unheld` whether the branch is kept or deleted, and the cleanup's preview
+/// lists what the primary does not hold. A second clone made after the merge
+/// has no `merged_at`, and its poll lists nothing.
+#[test]
+fn a_ticket_after_its_merge() {
+    let mut rows = Vec::new();
+    for style in Merge::ALL {
+        for kept in [false, true] {
+            rows.push(After {
+                style,
+                kept,
+                moved_on: false,
+            });
+        }
+    }
+    for kept in [false, true] {
+        rows.push(After {
+            style: Merge::Squash,
+            kept,
+            moved_on: true,
+        });
+    }
+    // Every row runs, and every row that fails is named.
+    let mut red = Vec::new();
+    for row in rows {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after(row))).is_err() {
+            red.push(format!("{row:?}"));
+        }
+    }
+    assert!(red.is_empty(), "rows that failed:\n{}", red.join("\n"));
+}
+
+/// One row of the table.
+fn after(row: After) {
+    let case = format!("{row:?}");
+    let mut p = PullRequest::new();
+    p.add_dependent();
+    let (p, forge) = prepared(p);
+    let (_, closure) = closed_and_published(&p, &forge);
+    assert_eq!(p.dependent_reasons(), [Reason::ClosingDependency], "{case}");
+
+    // The forge merges, and deletes the branch or keeps it; a squash may
+    // be followed by a commit that edits the ticket again.
+    let merged = match row.style {
+        // A pull request is merged long after its commits were made, so
+        // the merge commit's time is not the closure commit's.
+        Merge::Commit => {
+            let made = forge.bare.find_commit(closure).unwrap().time().seconds();
+            forge.merge_commit_at(closure, made + 3_600)
+        }
+        style => style.on(&forge, closure),
+    };
+    if !row.kept {
+        forge.delete_branch();
+    }
+    let primary = if row.moved_on {
+        forge.moves_on("the primary moved on")
+    } else {
+        merged
+    };
+
+    // The poll lists the arrival, with when it merged and the dependent
+    // it made ready. The time is the newest first-parent commit of the
+    // range that changed the ticket's file (R-3): the merge itself, or
+    // the commit that moved on after it.
+    let arrival = if row.moved_on { primary } else { merged };
+    let value = forge.poll(&p);
+    assert_eq!(p.f.primary(), primary, "{case}");
+    assert_eq!(
+        value["data"]["poll"]["merged"],
+        serde_json::json!([merged_entry(&forge, arrival)]),
+        "{case}: {value}"
+    );
+    assert_eq!(p.dependent_reasons(), [], "{case}");
+    let at = rfc3339(forge.bare.find_commit(arrival).unwrap().time().seconds());
+    let closed = p.shown().closure.expect("a closure");
+    assert_eq!(closed.state, ClosureState::Closed, "{case}");
+    assert_eq!(closed.merged_at.as_deref(), Some(at.as_str()), "{case}");
+
+    // What the context reads, and whether the poll retired it.
+    let expected = match (row.moved_on, row.kept) {
+        (true, _) => "unheld",
+        (false, true) => "merged",
+        (false, false) => "closed",
+    };
+    assert_eq!(disposition_of(&value), expected, "{case}: {value}");
+    let retiring = expected == "closed";
+    if retiring {
+        assert_retired_by(&value, &case);
+        assert!(p.f.repo.find_reference(&context_ref()).is_err(), "{case}");
+        assert!(!p.worktree().exists(), "{case}");
+        assert_eq!(p.link(), None, "{case}");
+    } else {
+        assert!(
+            value["data"]["retirements"]
+                .as_array()
+                .is_none_or(|retirements| retirements.is_empty()),
+            "{case}: {value}"
+        );
+        p.nothing_retired();
+        assert_eq!(retired_at(&p), None, "{case}");
+    }
+
+    // A second clone made after the merge: no `merged_at`, and its poll
+    // lists no arrival.
+    let peer = Peer::of(&forge);
+    let polled = peer.poll(&forge);
+    assert_eq!(
+        polled["data"]["poll"]["merged"],
+        serde_json::json!([]),
+        "{case}: the second clone: {polled}"
+    );
+    let second = peer.shown().closure.expect("a closure");
+    assert_eq!(second.state, ClosureState::Closed, "{case}: second clone");
+    assert_eq!(second.merged_at, None, "{case}: second clone");
+
+    if retiring {
+        return;
+    }
+    // The person ends it through `context cleanup`.
+    let (details, io, remote_branch) = cleaned_up(&p, &case);
+    let listed: Vec<(String, &str)> = details
+        .unheld
+        .iter()
+        .map(|entry| (entry.path.clone(), entry.change.as_str()))
+        .collect();
+    let held = if row.moved_on {
+        vec![(ticket(), "modified")]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(listed, held, "{case}: what the primary does not hold");
+    {
+        let calls = io.calls.borrow();
+        if row.kept {
+            assert_eq!(remote_branch, RemoteBranchOutcome::Deleted, "{case}");
+            assert_eq!((calls.deletes, calls.sent), (1, 1), "{case}");
+            assert_eq!(
+                calls.guards,
+                [closure],
+                "{case}: guarded by the remote's tip"
+            );
+        } else {
+            assert_eq!(remote_branch, RemoteBranchOutcome::Unneeded, "{case}");
+            assert_eq!((calls.deletes, calls.sent), (0, 0), "{case}");
+        }
+    }
+    assert!(p.f.repo.find_reference(&context_ref()).is_err(), "{case}");
+    assert!(!p.worktree().exists(), "{case}");
+    assert_eq!(retired_at(&p), Some(closure.to_string()), "{case}");
+    assert_eq!(p.f.primary(), primary, "{case}: the cleanup left it");
+    assert_eq!(p.shown().closure.unwrap().state, ClosureState::Closed);
 }
