@@ -614,14 +614,9 @@ fn drive<C: CleanupLifecycle, I: PromotionIo>(
                 })
                 .map_err(mapped_busy)?;
             *owner = Some(held(taken)?);
-            run::safe(
-                service,
-                root,
-                owner.as_ref().unwrap(),
-                RemoteOperationSafePoint::BeforeTransport,
-            )
-            .map_err(Halt::Stopped)?;
-            // R3: an abandon landed before the reservation existed.
+            // R3: an abandon landed before the reservation existed. It is
+            // found before the safe point, which may refuse and leave the
+            // row in a reservation phase under a record that ended (R-40).
             let op = r.operation_id();
             let ended = state::with_transaction(service, root, |tx, id| {
                 reservation::owned(service, tx, id, owner.as_ref().unwrap())?;
@@ -636,6 +631,13 @@ fn drive<C: CleanupLifecycle, I: PromotionIo>(
             if ended {
                 return Err(Halt::Answer(ContextCleanupError::ExternalChange));
             }
+            run::safe(
+                service,
+                root,
+                owner.as_ref().unwrap(),
+                RemoteOperationSafePoint::BeforeTransport,
+            )
+            .map_err(Halt::Stopped)?;
             reserved = Some(Reserved {
                 configuration: frozen,
                 plan: plan.clone(),
