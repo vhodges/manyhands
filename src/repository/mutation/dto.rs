@@ -601,6 +601,12 @@ impl ContextCleanupMutationDto {
                 })
             }
         };
+        // The two are set together: a configuration is what a configuration
+        // that changed under the cleanup is restored to, and only then.
+        if configuration.is_some() != (pending == Some(ContextCleanupPending::ConfigurationChanged))
+        {
+            return None;
+        }
         Some(Self {
             r#type: known(
                 &ContextCleanupMutationType::ALL,
@@ -4341,8 +4347,29 @@ mod context_cleanup_tests {
         let mut extra = valid.clone();
         extra["source"] = "private".into();
         assert!(ContextCleanupMutationDto::from_stored(&extra).is_none());
-        let mut open = valid;
+        let mut open = valid.clone();
         open["configuration"] = serde_json::json!({"remote": "origin"});
         assert!(ContextCleanupMutationDto::from_stored(&open).is_none());
+        // The configuration and the pending reason are set together, both
+        // ways: a configuration with another reason or none, and the reason
+        // `configuration_changed` without one.
+        let began = serde_json::json!({"remote": null, "primary_branch": "main"});
+        for (pending, configuration) in [
+            (serde_json::json!(null), began.clone()),
+            (serde_json::json!("cancelled"), began.clone()),
+            (serde_json::json!("recovery_required"), began),
+            (
+                serde_json::json!("configuration_changed"),
+                serde_json::json!(null),
+            ),
+        ] {
+            let mut unpaired = valid.clone();
+            unpaired["pending"] = pending.clone();
+            unpaired["configuration"] = configuration.clone();
+            assert!(
+                ContextCleanupMutationDto::from_stored(&unpaired).is_none(),
+                "{pending} with {configuration}"
+            );
+        }
     }
 }

@@ -20,11 +20,13 @@ use super::{
 use crate::{
     canonical::ItemId,
     repository::{
-        AuthoringKind, CancellationToken, ContextCleanupInput, Mutation, MutationDataDto,
-        OperationId, PrepareDataDto, PreviewDetailsDto, PreviewEffect, RepositoryService,
-        RequestId, remote::state,
+        AuthoringKind, CancellationToken, ContextCleanupInput, FailurePoint, Mutation,
+        MutationDataDto, OperationId, PrepareDataDto, PreviewDetailsDto, PreviewEffect,
+        RepositoryService, RequestId,
+        remote::state,
+        setup::record::{self as setup_record, SetupKind, SetupRecord},
     },
-    results::{Envelope, RecoveryActionKind, ResultCode},
+    results::{Envelope, Outcome, RecoveryActionKind, ResultCode},
 };
 use git2::Oid;
 use std::path::Path;
@@ -220,6 +222,91 @@ fn answered_blockers(envelope: &Envelope<PrepareDataDto>) -> Vec<String> {
     }
 }
 
+/// A local operation of the item that is not finished: the journal row a
+/// stopped save leaves, whose target names the item (C12).
+fn local_operation_pending<S: Subject>(s: &S) {
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        tx.execute(
+            "INSERT INTO operation_records(repository_id,root_path,operation_ulid,action,target,state,observed_at)
+             SELECT id,root_path,?1,'save_ticket',?2,'created',0 FROM repositories WHERE id=?3",
+            rusqlite::params![
+                OperationId::new().to_string(),
+                format!(
+                    "authoring-context-v1/{}/{}/Edit\0",
+                    crate::repository::authoring_kind_segment(&S::KIND),
+                    s.id()
+                ),
+                id
+            ],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The remote's copy of the branch is unobserved and its history is unknown: no
+/// remote-tracking tip, and the poll's flag that the history cannot be told.
+fn history_unknown<S: Subject>(s: &S) {
+    let tracking = format!(
+        "refs/remotes/origin/{}",
+        context_ref(s).trim_start_matches("refs/heads/")
+    );
+    s.repo()
+        .find_reference(&tracking)
+        .unwrap()
+        .delete()
+        .unwrap();
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        tx.execute(
+            "UPDATE remote_polling_state SET history_unknown=1 WHERE repository_id=?1",
+            [id],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A setup that is recorded and that the local primary does not hold yet (a
+/// primary branch that does not exist): `kind` is its first-time or change.
+fn pending_setup<S: Subject>(s: &S, kind: SetupKind) {
+    let record = SetupRecord {
+        setup_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        kind,
+        remote_name: "origin".into(),
+        primary_branch: "trunk".into(),
+        endpoint_digest: [7; 32],
+        configuration:
+            b"format_version = 2\nprimary_branch = \"trunk\"\npublication_remote = \"origin\"\n"
+                .to_vec(),
+        base_configuration_oid: (kind == SetupKind::Change)
+            .then(|| Oid::from_str(&"1".repeat(40)).unwrap()),
+        base_oid: None,
+        commit_oid: None,
+        published_oid: None,
+        request_id: RequestId::new(),
+        created_at: 1_700_000_000,
+    };
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        setup_record::delete(tx, id)?;
+        setup_record::insert(tx, id, &record)
+    })
+    .unwrap();
+}
+
+/// How many confirmations the registry holds.
+fn confirmations<S: Subject>(s: &S) -> i64 {
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        Ok(tx
+            .query_row("SELECT count(*) FROM confirmation_records", [], |row| {
+                row.get(0)
+            })
+            .unwrap())
+    })
+    .unwrap()
+}
+
 /// Table rows CC1 to CC9: the prepare's answer, its preview and its effects,
 /// every blocker in order, the digest's response to each field it binds, and
 /// what a confirm that differs does. `with_remote` makes the subject in a
@@ -297,6 +384,28 @@ pub(in super::super) fn prepare_outcomes<S: Subject>(
         );
         assert_eq!(records(&s), 1, "CC3");
     }
+    // CC4: a recorded setup the local primary does not hold yet refuses the
+    // prepare, first-time or a change, with nothing recorded and no consent made.
+    for kind in [SetupKind::Enable, SetupKind::Change] {
+        let s = make();
+        s.merge_into_primary();
+        pending_setup(&s, kind);
+        let consents = confirmations(&s);
+        let answer = prepared(&s);
+        assert_eq!(
+            answer.code,
+            ResultCode::SetupPending,
+            "CC4 {kind:?}: {answer:?}"
+        );
+        assert_eq!(answer.outcome, Outcome::Blocked, "CC4 {kind:?}");
+        assert!(answer.data.is_none(), "CC4 {kind:?}");
+        assert_eq!(records(&s), 0, "CC4 {kind:?}");
+        assert_eq!(confirmations(&s), consents, "CC4 {kind:?}: no consent");
+        assert!(
+            paths(&s) == [true, true],
+            "CC4 {kind:?}: nothing is removed"
+        );
+    }
     // CC5: the blockers, each in its place, and every one of them. Rows are the
     // setup, and the blockers it gives.
     type Setup<'a, S> = (&'static str, &'a dyn Fn(&S), &'static [&'static str]);
@@ -314,7 +423,7 @@ pub(in super::super) fn prepare_outcomes<S: Subject>(
         s.repo().branch("elsewhere", &head, false).unwrap();
         s.repo().set_head("refs/heads/elsewhere").unwrap();
     };
-    let rows: [Setup<'_, S>; 6] = [
+    let rows: [Setup<'_, S>; 10] = [
         ("not merged", &|_| {}, &["not_done_on_primary"]),
         (
             "context dirty",
@@ -347,6 +456,50 @@ pub(in super::super) fn prepare_outcomes<S: Subject>(
                 dirty_primary(s);
             },
             &["context_dirty", "primary_dirty", "not_done_on_primary"],
+        ),
+        (
+            "primary missing",
+            &|s| {
+                s.merge_into_primary();
+                s.repo()
+                    .find_reference("refs/heads/main")
+                    .unwrap()
+                    .delete()
+                    .unwrap();
+            },
+            &["primary_missing"],
+        ),
+        (
+            "a local operation of the item pending",
+            &|s| {
+                s.merge_into_primary();
+                local_operation_pending(s);
+            },
+            &["local_operation_pending"],
+        ),
+        (
+            "the remote's history unknown",
+            &|s| {
+                s.merge_into_primary();
+                history_unknown(s);
+            },
+            &["history_unknown"],
+        ),
+        (
+            "every kind of blocker with the remote, in the order of the vocabulary",
+            &|s| {
+                dirty_context(s);
+                local_operation_pending(s);
+                dirty_primary(s);
+                history_unknown(s);
+            },
+            &[
+                "context_dirty",
+                "local_operation_pending",
+                "primary_dirty",
+                "history_unknown",
+                "not_done_on_primary",
+            ],
         ),
         (
             "a context behind the remote's copy",
@@ -754,6 +907,95 @@ pub(in super::super) fn local_runs<S: Subject>(make: impl Fn() -> S) {
         assert!(paths(&s) == [false, false], "R7: retired");
         assert_eq!(stored(&s, op).cleanup(), None, "R7");
     }
+    // R-41, a local synchronization of the context and a cleanup of it, in
+    // either order. A synchronization that tries to begin once the record is
+    // written is refused, so the run is not stopped and the removal never
+    // meets one; and one that began before it holds the run off at its
+    // entry, with no record written and nothing removed.
+    {
+        let s = make();
+        s.merge_into_primary();
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let root = std::fs::canonicalize(s.root()).unwrap();
+        let (item, kind) = (s.id(), S::KIND);
+        let tried = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let seen = tried.clone();
+        super::run_tests::HOOKS.with(|hooks| {
+            hooks.borrow_mut().insert(
+                root.clone(),
+                Box::new(move |service, point| {
+                    if point != FailurePoint::AfterConfirmed {
+                        return;
+                    }
+                    let repository = service.resolve_repository(&root).unwrap();
+                    let observation = service
+                        .observe_local_context_sync(&repository, kind, &item)
+                        .unwrap();
+                    *seen.borrow_mut() = Some(service.begin_local_context_sync(
+                        &repository,
+                        OperationId::new(),
+                        kind,
+                        &item,
+                        &observation.observation,
+                    ));
+                }),
+            );
+        });
+        let result = run(&s, op, preview.expectation());
+        super::run_tests::HOOKS.with(|hooks| hooks.borrow_mut().clear());
+        let attempt = tried.borrow_mut().take().expect("the hook ran");
+        let refused = attempt.expect_err("R-41: a synchronization began under the record");
+        assert_eq!(refused.code(), ResultCode::RecoveryRequired, "R-41");
+        assert!(
+            matches!(result, Ok(ContextCleanupResult::Complete(_))),
+            "R-41: {result:?}"
+        );
+        assert!(paths(&s) == [false, false], "R-41: retired");
+    }
+    {
+        let s = make();
+        s.merge_into_primary();
+        let preview = ready(&s);
+        let repository = s.service().resolve_repository(s.root()).unwrap();
+        let observation = s
+            .service()
+            .observe_local_context_sync(&repository, S::KIND, &s.id())
+            .unwrap();
+        s.service()
+            .begin_local_context_sync(
+                &repository,
+                OperationId::new(),
+                S::KIND,
+                &s.id(),
+                &observation.observation,
+            )
+            .unwrap();
+        let op = OperationId::new();
+        let result = run(&s, op, preview.expectation());
+        assert!(
+            matches!(result, Err(E::RecoveryRequired)),
+            "R-41: {result:?}"
+        );
+        assert_eq!(records(&s), 0, "R-41: no record is written");
+        assert!(paths(&s) == [true, true], "R-41: nothing is removed");
+        assert_eq!(retired(&s), None, "R-41");
+        // The synchronization is gone: the same request finishes.
+        state::with_transaction(s.service(), s.root(), |tx, _| {
+            tx.execute("DELETE FROM local_context_sync_records", [])
+                .unwrap();
+            tx.execute(
+                "DELETE FROM operation_records WHERE action='context_sync_local'",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let result = run(&s, op, preview.expectation()).unwrap();
+        assert!(matches!(result, ContextCleanupResult::Complete(_)), "R-41");
+        assert!(paths(&s) == [false, false], "R-41: retired");
+    }
     // R11 (K-22): a registry whose remote or primary is not the record's keeps
     // the record at its step, names what it began with, removes nothing, and
     // the same request finishes once it is restored.
@@ -854,8 +1096,7 @@ fn begun<S: Subject>(s: &S, request: Option<&str>) -> OperationId {
 /// resume` of one no request holds continues it, as the request would.
 pub(in super::super) fn listed_and_resumed<S: Subject>(make: impl Fn() -> S) {
     use crate::repository::{OperationAction, OperationNextAction};
-    // Listed, with a request that holds it. A reservation row would name that
-    // request's command in its attribution; this record has none.
+    // Listed, with no reservation row: the record's action names its command.
     {
         let s = make();
         let op = begun(&s, Some("01ARZ3NDEKTSV4RRFFQ69G5FAX"));
@@ -879,6 +1120,7 @@ pub(in super::super) fn listed_and_resumed<S: Subject>(make: impl Fn() -> S) {
         assert_eq!(row.state, "confirmed");
         assert_eq!(row.item_id.as_deref(), Some(s.id().to_string().as_str()));
         assert_eq!(row.next_action, Some(OperationNextAction::Resume));
+        assert_eq!(row.attribution.command.as_deref(), Some("context cleanup"));
     }
     // Resumed, with no request that holds it.
     {

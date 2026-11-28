@@ -577,6 +577,23 @@ fn remote_operation(
     })
 }
 
+/// A cleanup record's attribution names its command from the record's own
+/// action, whether or not a reservation row holds the operation: a cleanup
+/// with no publication remote has no row to say it (design §8, M9).
+fn cleanup_named(
+    mut attribution: OperationAttributionDto,
+    cleanup: bool,
+) -> OperationAttributionDto {
+    if cleanup {
+        attribution.command = Some(
+            crate::repository::mutation::command::Command::ContextCleanup
+                .name()
+                .to_owned(),
+        );
+    }
+    attribution
+}
+
 /// Document promotion parents: the stored step is both state and completed
 /// step. Resume is offered for every parent `operation resume` would take
 /// up, by the predicate it uses: one an accepted request holds too, whose
@@ -622,12 +639,15 @@ fn promotion_operations(
                     worktree: None,
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
-                    attribution: holders.remote(
-                        connection,
-                        repo,
-                        &r.operation_id.to_string(),
-                        !r.step.terminal(),
-                    )?,
+                    attribution: cleanup_named(
+                        holders.remote(
+                            connection,
+                            repo,
+                            &r.operation_id.to_string(),
+                            !r.step.terminal(),
+                        )?,
+                        r.action == crate::repository::promotion::record::PromotionAction::Cleanup,
+                    ),
                 },
             })
         })
@@ -677,12 +697,15 @@ fn closure_operations(
                     worktree: None,
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
-                    attribution: holders.remote(
-                        connection,
-                        repo,
-                        &r.operation_id.to_string(),
-                        !r.step.terminal(),
-                    )?,
+                    attribution: cleanup_named(
+                        holders.remote(
+                            connection,
+                            repo,
+                            &r.operation_id.to_string(),
+                            !r.step.terminal(),
+                        )?,
+                        r.action == crate::repository::ClosureAction::Cleanup,
+                    ),
                 },
             })
         })
