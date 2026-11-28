@@ -1901,6 +1901,27 @@ fn d20_operations_list_a_branch_record_as_a_close_and_its_child_as_its_own_row()
     })
     .unwrap();
     assert!(!abandonable);
+    // `operation abandon` of either is refused as before the cleanup's own
+    // branch: a lifecycle record is no cleanup's.
+    for (case, operation, code) in [
+        (
+            "the close",
+            req.operation_id,
+            crate::results::ResultCode::OperationNotFound,
+        ),
+        ("its child", child, crate::results::ResultCode::InvalidInput),
+    ] {
+        let answer =
+            p.f.service
+                .prepare(&crate::repository::Mutation::OperationAbandon(
+                    crate::repository::OperationAbandonInput {
+                        root: p.f.root().into(),
+                        operation_id: operation,
+                    },
+                ));
+        assert!(answer.data.is_none(), "{case}: {answer:?}");
+        assert_eq!(answer.code, code, "{case}: {answer:?}");
+    }
 }
 
 /// A context child after which the context branch is gone.

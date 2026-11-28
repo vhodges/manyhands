@@ -707,14 +707,18 @@ const LOCAL_ACTIONS: [OperationAction; 17] = [
     OperationAction::ContextSyncLocal,
 ];
 
-/// What `operation abandon` closes: every local action, and a
-/// synchronization of the remote journal.
+/// What `operation abandon` closes: every local action, a synchronization of
+/// the remote journal, and the `close` of a ticket's or `promote` of a
+/// document's `context cleanup`, which holds its operation under that action
+/// of the remote journal.
 fn abandoned_actions() -> Vec<&'static str> {
     LOCAL_ACTIONS
         .iter()
         .chain(&[
             OperationAction::SynchronizeContext,
             OperationAction::SynchronizePrimary,
+            OperationAction::Close,
+            OperationAction::Promote,
         ])
         .map(|action| action.as_str())
         .collect()

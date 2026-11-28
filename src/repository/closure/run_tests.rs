@@ -2932,6 +2932,19 @@ impl Subject for CleanupWorld {
         write(&self.0.context, path, bytes);
         commit(&self.0.context)
     }
+    fn leave_lifecycle_unfinished(&self) -> OperationId {
+        let request = self.0.request();
+        let _ = self.0.close(
+            &self.0.failing(FailurePoint::AfterConfirmed),
+            request.clone(),
+        );
+        request.operation_id
+    }
+}
+
+#[test]
+fn context_cleanup_abandon() {
+    cleanup_tests::abandons(CleanupWorld::remote);
 }
 
 #[test]

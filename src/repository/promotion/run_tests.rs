@@ -6996,7 +6996,7 @@ fn a_refused_removal_leaves_the_close_at_worktree_removing_and_resumable() {
 
 /// The process of this host that a live hand-off's holder is, and one that
 /// is gone (`OnlyTheHandOff`).
-const HAND_OFF_LIVE_PID: u32 = 4242;
+pub(in super::super) const HAND_OFF_LIVE_PID: u32 = 4242;
 const HAND_OFF_GONE_PID: u32 = 4243;
 
 /// A process table that holds only `HAND_OFF_LIVE_PID`.
@@ -7541,6 +7541,22 @@ impl cleanup_tests::Subject for CleanupWorld {
         write(&self.0.context, path, bytes);
         commit(&self.0.context)
     }
+    fn leave_lifecycle_unfinished(&self) -> OperationId {
+        let request = self.0.request();
+        let failing = RepositoryService::open_at_with_failure_point_for_testing(
+            self.0.data.path(),
+            FailurePoint::AfterConfirmed,
+        )
+        .unwrap();
+        let _ =
+            failing.promote_document(request.clone(), &mut SessionCredentials::new(NoCredentials));
+        request.operation_id
+    }
+}
+
+#[test]
+fn context_cleanup_abandon() {
+    cleanup_tests::abandons(CleanupWorld::remote);
 }
 
 #[test]

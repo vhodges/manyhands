@@ -44,6 +44,8 @@
         "context_sync_local",
         "synchronize_context",
         "synchronize_primary",
+        "close",
+        "promote",
         null
       ]
     },

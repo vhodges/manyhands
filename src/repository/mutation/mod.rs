@@ -274,6 +274,24 @@ pub(in super::super) fn finish_cancel_request(
     )
 }
 
+/// Finishes the request that holds the operation of an abandoned `context
+/// cleanup`, in the abandon's transaction, with the external change its record
+/// stores, and does not release it (R-36).
+pub(in super::super) fn finish_cleanup_request(
+    tx: &rusqlite::Transaction<'_>,
+    scope_key: &str,
+    operation_id: OperationId,
+    now: i64,
+) -> Result<Option<String>, super::ReadError> {
+    records::finish_cleanup_request(
+        tx,
+        scope_key,
+        operation_id,
+        &bind::Answer::stopped(ResultCode::ExternalChange),
+        now,
+    )
+}
+
 /// Finishes, in a removal's transaction, the requests the removal ends (design
 /// K5): setup requests as `cancelled`, carrying `setup`, and a cancellation's
 /// as `already_applied`.

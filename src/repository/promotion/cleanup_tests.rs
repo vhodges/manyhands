@@ -18,6 +18,7 @@ use super::{
     run::Unobserved,
     run_tests::FakeIo,
 };
+use crate::repository::bridges::abandon::{AbandonableCleanup, CleanupAbandonOutcome};
 use crate::{
     canonical::ItemId,
     repository::{
@@ -57,6 +58,9 @@ pub(in super::super) trait Subject {
     fn track(&self, oid: Oid);
     /// Commits `bytes` at `path` on the context.
     fn commit_in_context(&self, path: &str, bytes: &str) -> Oid;
+    /// An unfinished record of the lifecycle's own verb, a direct `close` or
+    /// `promote` stopped right after it was begun, and its operation.
+    fn leave_lifecycle_unfinished(&self) -> OperationId;
 }
 
 pub(in super::super) fn context_ref<S: Subject>(s: &S) -> String {
@@ -3580,5 +3584,701 @@ pub(in super::super) fn holds_its_item_and_the_repository<S: Subject + 'static>(
         );
         assert!(row_holds(&s, op), "CC29");
         assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "CC29");
+    }
+}
+
+/// The request, as the registry holds it, that accepted the cleanup's operation:
+/// what `operation abandon` finishes.
+fn hold<S: Subject>(s: &S, op: OperationId) -> String {
+    let request = RequestId::new().to_string();
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        tx.execute_batch(&format!(
+            "INSERT INTO request_records
+                 (request_ulid, attempt, scope_key, command, target, intent_digest, state, accepted_at)
+             VALUES ('{request}', 1, '{}', 'context cleanup', 'target', '{}', 'accepted', 1);
+             INSERT INTO request_operations VALUES ('{request}', 0, 'remote', '{op}')",
+            hook_root(s).to_str().unwrap(),
+            "0".repeat(64),
+        ))
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    request
+}
+
+/// What the registry stores of the request: its state and the code it was
+/// finished with.
+fn request_standing<S: Subject>(s: &S, request: &str) -> (String, Option<String>) {
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        Ok(tx
+            .query_row(
+                "SELECT state, code FROM request_records WHERE request_ulid=?1",
+                [request],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap())
+    })
+    .unwrap()
+}
+
+/// The owner epoch of the row under the cleanup's operation.
+fn row_epoch<S: Subject>(s: &S, op: OperationId) -> Option<i64> {
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        Ok(tx
+            .query_row(
+                "SELECT owner_epoch FROM remote_operation_records WHERE repository_id=?1 AND operation_ulid=?2",
+                rusqlite::params![id, op.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok())
+    })
+    .unwrap()
+}
+
+fn abandon_of<S: Subject>(s: &S, op: OperationId) -> Mutation {
+    Mutation::OperationAbandon(crate::repository::OperationAbandonInput {
+        root: s.root().into(),
+        operation_id: op,
+    })
+}
+
+/// The preview of `operation abandon` of `op`, asked of `service`.
+fn abandon_prepared<S: Subject>(
+    service: &RepositoryService,
+    s: &S,
+    op: OperationId,
+) -> Envelope<PrepareDataDto> {
+    service.prepare(&abandon_of(s, op))
+}
+
+/// The confirmation and the details of an abandon's preview, which is `ok`.
+fn abandon_preview(envelope: &Envelope<PrepareDataDto>) -> (String, serde_json::Value) {
+    assert_eq!(envelope.code, ResultCode::Ok, "{envelope:?}");
+    let preview = envelope
+        .data
+        .as_ref()
+        .and_then(PrepareDataDto::preview)
+        .unwrap();
+    (
+        preview.confirmation_id.clone(),
+        serde_json::to_value(preview).unwrap(),
+    )
+}
+
+/// The confirmed abandon, as a request of its own.
+fn abandon_confirmed<S: Subject>(
+    service: &RepositoryService,
+    s: &S,
+    op: OperationId,
+    consent: &str,
+) -> Envelope<MutationDataDto> {
+    service.execute(
+        crate::repository::MutationCall {
+            request_id: RequestId::new(),
+            confirmation: Some(crate::repository::ConfirmationId::parse(consent).unwrap()),
+            mutation: abandon_of(s, op),
+        },
+        &mut SessionCredentials::new(super::run_tests::NoCredentials),
+        &mut crate::repository::NoProgress,
+        &CancellationToken::new(),
+    )
+}
+
+/// The action an abandon of a cleanup is shown and answered under.
+fn lifecycle_action_name<S: Subject>() -> &'static str {
+    match S::KIND {
+        AuthoringKind::Ticket => "close",
+        AuthoringKind::Document => "promote",
+    }
+}
+
+/// The registry's process table holds the process `HAND_OFF_LIVE_PID` only, and
+/// no other one is at work (the real table is never read).
+fn probing<S: Subject>(s: &S) -> RepositoryService {
+    RepositoryService::open_at(s.service().registry_path.parent().unwrap())
+        .unwrap()
+        .with_sleeper_for_testing(std::sync::Arc::new(super::run_tests::NoSleep))
+        .with_wait_policy_for_testing(super::run_tests::WAIT_POLICY)
+        .with_process_probe_for_testing(std::sync::Arc::new(super::run_tests::OnlyTheHandOff))
+}
+
+/// A process of this host at work under the cleanup's row.
+fn worked_under<S: Subject>(s: &S, op: OperationId) {
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        tx.execute(
+            "UPDATE remote_operation_records SET host=?2, pid=?3 WHERE operation_ulid=?1",
+            rusqlite::params![
+                op.to_string(),
+                crate::repository::this_host(),
+                super::run_tests::HAND_OFF_LIVE_PID
+            ],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// What stands of the repository an abandon leaves as it was: the context's ref
+/// and worktree, the tracking ref and the retirement.
+fn kept<S: Subject>(s: &S) -> ([bool; 2], Option<Oid>, Option<String>) {
+    (paths(s), tracking(s), retired(s))
+}
+
+/// Table rows CC26 and CC27, with R-36, (a0) and R10: `operation abandon` of a
+/// cleanup's operation.
+pub(in super::super) fn abandons<S: Subject + 'static>(make: impl Fn() -> S) {
+    use crate::repository::transport::SshTransportErrorKind as Kind;
+    #[derive(Clone, Copy, Debug)]
+    enum Reservation {
+        None,
+        Active,
+        Fenced,
+    }
+    let action = lifecycle_action_name::<S>();
+    // CC26: at `confirmed` and at `remote_deleting`, with no reservation, an
+    // active one and a fenced one, an abandon with no live holder ends the
+    // record `abandoned`, ends the row as supersession ends one, keeps the
+    // context and its branches as they were, finishes the request that holds
+    // the operation (not releasing it), and says whether the remote branch was
+    // not deleted or may have been.
+    for at_send in [false, true] {
+        for reservation in [Reservation::None, Reservation::Active, Reservation::Fenced] {
+            let case = format!(
+                "{} / {reservation:?}",
+                if at_send {
+                    "remote_deleting"
+                } else {
+                    "confirmed"
+                }
+            );
+            let (s, _, _) = ahead(&make);
+            let consent = ready(&s).expectation();
+            let op = match (at_send, reservation) {
+                (false, Reservation::None) => {
+                    begun_remote(&s, &ready(&s), "01ARZ3NDEKTSV4RRFFQ69G5FAX")
+                }
+                (true, Reservation::None) => {
+                    let op = begun_remote(&s, &ready(&s), "01ARZ3NDEKTSV4RRFFQ69G5FAX");
+                    let mut record = stored(&s, op);
+                    record.set_step(ParentStep::RemoteDeleting);
+                    state::with_transaction(s.service(), s.root(), |tx, id| {
+                        <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+                    })
+                    .unwrap();
+                    op
+                }
+                (false, _) => {
+                    let op = OperationId::new();
+                    stopped_holding(&s, op, consent);
+                    op
+                }
+                (true, _) => {
+                    let op = OperationId::new();
+                    let mut io = FakeIo {
+                        delete_error: Some(super::run_tests::transport_error(
+                            Kind::TransportUnavailable,
+                        )),
+                        ..FakeIo::default()
+                    };
+                    run_io(&s, op, consent, &mut io, &CancellationToken::new()).unwrap_err();
+                    op
+                }
+            };
+            let request = match reservation {
+                Reservation::None => "01ARZ3NDEKTSV4RRFFQ69G5FAX".to_owned(),
+                _ => hold(&s, op),
+            };
+            if matches!(reservation, Reservation::Fenced) {
+                fence_by_key(&s);
+            }
+            let step = if at_send {
+                "remote_deleting"
+            } else {
+                "confirmed"
+            };
+            assert_eq!(
+                stored(&s, op).step(),
+                if at_send {
+                    ParentStep::RemoteDeleting
+                } else {
+                    ParentStep::Confirmed
+                },
+                "{case}"
+            );
+            let epoch = row_epoch(&s, op);
+            let before = kept(&s);
+            let prepared = abandon_prepared(s.service(), &s, op);
+            let (confirmation, preview) = abandon_preview(&prepared);
+            let details = &preview["details"];
+            assert_eq!(details["action"], action, "{case}");
+            assert_eq!(
+                details["state"], step,
+                "{case}: says whether it was deleted"
+            );
+            assert_eq!(details["item_id"], s.id().to_string(), "{case}");
+            assert_eq!(details["request_id"], request, "{case}");
+            assert_eq!(
+                preview["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|effect| effect["effect"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["operation_closed"],
+                "{case}: the request is finished, not released"
+            );
+            let answer = abandon_confirmed(s.service(), &s, op, &confirmation);
+            assert_eq!(answer.code, ResultCode::Ok, "{case}: {answer:?}");
+            let Some(MutationDataDto::Operation(data)) = &answer.data else {
+                panic!("{case}: {answer:?}");
+            };
+            assert_eq!(
+                (data.action, data.state.as_str()),
+                (
+                    Some(match S::KIND {
+                        AuthoringKind::Ticket => crate::repository::OperationAction::Close,
+                        AuthoringKind::Document => crate::repository::OperationAction::Promote,
+                    }),
+                    step
+                ),
+                "{case}"
+            );
+            assert_eq!(
+                data.item_id.as_deref(),
+                Some(s.id().to_string().as_str()),
+                "{case}"
+            );
+            assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "{case}");
+            assert!(
+                stored(&s, op).refusal().is_some(),
+                "{case}: external change"
+            );
+            match reservation {
+                Reservation::None => assert_eq!(row_phase(&s, op), None, "{case}"),
+                _ => {
+                    assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "{case}");
+                    assert!(row_epoch(&s, op) > epoch, "{case}: its epoch is raised");
+                }
+            }
+            assert_eq!(
+                kept(&s),
+                before,
+                "{case}: the context and its branches stay"
+            );
+            assert_eq!(
+                request_standing(&s, &request),
+                ("finished".to_owned(), Some("external_change".to_owned())),
+                "{case}: the request is finished with the stored answer"
+            );
+            // Abandoned once, the operation owes nothing: another abandon is a no-op.
+            let again = abandon_prepared(s.service(), &s, op);
+            assert_eq!(again.code, ResultCode::AlreadyApplied, "{case}: {again:?}");
+        }
+    }
+    // R-36: a live process of this host that holds the row is never taken from.
+    // It is `busy`, naming it, at the preview and at the confirm, which changes
+    // nothing: the record and its row stand and its request is not finished.
+    for (case, preview_first) in [
+        ("at the preview", false),
+        ("at the confirm", true),
+        ("in the call", true),
+    ] {
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        let request = hold(&s, op);
+        let after = probing(&s);
+        let consent_to_abandon = if preview_first {
+            let (confirmation, _) = abandon_preview(&abandon_prepared(&after, &s, op));
+            Some(confirmation)
+        } else {
+            None
+        };
+        worked_under(&s, op);
+        let phase = row_phase(&s, op);
+        let epoch = row_epoch(&s, op);
+        let answer = match consent_to_abandon {
+            None => abandon_prepared(&after, &s, op).code_and_recovery(),
+            // The call itself, as a process that came back to work under the
+            // row between the confirm's observation and it would meet it.
+            Some(_) if case == "in the call" => {
+                let error = after.abandon_cleanup(s.root(), op, None).unwrap_err();
+                assert_eq!(
+                    error.kind,
+                    crate::repository::RepositoryErrorKind::RepositoryBusy,
+                    "{case}"
+                );
+                assert!(
+                    error
+                        .blocker()
+                        .is_some_and(|blocker| blocker.operation_id == op),
+                    "{case}"
+                );
+                (
+                    ResultCode::Busy,
+                    vec![crate::results::RecoveryAction::for_operation(
+                        RecoveryActionKind::OperationShow,
+                        op.to_string(),
+                        [],
+                    )],
+                )
+            }
+            Some(confirmation) => {
+                abandon_confirmed(&after, &s, op, &confirmation).code_and_recovery()
+            }
+        };
+        assert!(
+            answer
+                .1
+                .iter()
+                .any(|action| { action.operation_id.as_deref() == Some(op.to_string().as_str()) }),
+            "busy {case}: names the holder: {answer:?}"
+        );
+        let refused = answer.0;
+        assert_eq!(refused, ResultCode::Busy, "{case}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "busy {case}");
+        assert_eq!(row_phase(&s, op), phase, "busy {case}");
+        assert_eq!(row_epoch(&s, op), epoch, "busy {case}");
+        assert_eq!(
+            request_standing(&s, &request).0,
+            "accepted",
+            "busy {case}: nothing is finished"
+        );
+        // It lets go: the abandon then goes through.
+        worked_under(&s, op);
+        state::with_transaction(s.service(), s.root(), |tx, _| {
+            tx.execute(
+                "UPDATE remote_operation_records SET pid=?2 WHERE operation_ulid=?1",
+                rusqlite::params![op.to_string(), 4243],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let (confirmation, _) = abandon_preview(&abandon_prepared(&after, &s, op));
+        let done = abandon_confirmed(&after, &s, op, &confirmation);
+        assert_eq!(done.code, ResultCode::Ok, "busy {case}: gone: {done:?}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "busy {case}");
+    }
+    // A preview whose step, phase, epoch or generation no longer holds is
+    // `external_change`, with nothing changed.
+    type Moves<S> = (&'static str, fn(&S, OperationId));
+    let moves: [Moves<S>; 5] = [
+        ("step", |s, op| {
+            let mut record = stored(s, op);
+            record.set_step(ParentStep::RemoteDeleting);
+            state::with_transaction(s.service(), s.root(), |tx, id| {
+                <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+            })
+            .unwrap();
+        }),
+        ("phase", |s, op| {
+            state::with_transaction(s.service(), s.root(), |tx, _| {
+                tx.execute(
+                    "UPDATE remote_operation_records SET phase=CASE WHEN phase='advertising' THEN 'persisting' ELSE 'advertising' END WHERE operation_ulid=?1",
+                    [op.to_string()],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }),
+        ("epoch", |s, op| {
+            state::with_transaction(s.service(), s.root(), |tx, _| {
+                tx.execute(
+                    "UPDATE remote_operation_records SET owner_epoch=owner_epoch+1 WHERE operation_ulid=?1",
+                    [op.to_string()],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }),
+        ("generation", |s, _| fence_by_key(s)),
+        ("ended", |s, op| {
+            let mut record = stored(s, op);
+            record.refuse();
+            state::with_transaction(s.service(), s.root(), |tx, id| {
+                <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+            })
+            .unwrap();
+        }),
+    ];
+    for (case, change) in moves {
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        let request = hold(&s, op);
+        let (confirmation, _) = abandon_preview(&abandon_prepared(s.service(), &s, op));
+        let AbandonableCleanup::Pending(seen) =
+            s.service().abandonable_cleanup(s.root(), op).unwrap()
+        else {
+            panic!("{case}: pending");
+        };
+        change(&s, op);
+        let step = stored(&s, op).step();
+        let phase = row_phase(&s, op);
+        // The call, told how the row stood, leaves it alone.
+        assert_eq!(
+            s.service()
+                .abandon_cleanup(s.root(), op, Some(&seen.standing))
+                .unwrap(),
+            CleanupAbandonOutcome::Changed,
+            "{case}"
+        );
+        let answer = abandon_confirmed(s.service(), &s, op, &confirmation);
+        assert_eq!(
+            answer.code,
+            ResultCode::ExternalChange,
+            "{case}: {answer:?}"
+        );
+        assert_eq!(stored(&s, op).step(), step, "{case}: nothing changed");
+        assert_eq!(row_phase(&s, op), phase, "{case}: nothing changed");
+        assert_eq!(request_standing(&s, &request).0, "accepted", "{case}");
+    }
+    // CC26, past the remote branch's deletion: it refuses, naming the same
+    // request that holds the cleanup (or a resume, when none does), and changes
+    // nothing. A preview that was taken before it passed answers the same.
+    for (case, held) in [("held", true), ("unheld", false)] {
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        let stale = {
+            let early = OperationId::new();
+            let (s2, _, _) = ahead(&make);
+            let preview = ready(&s2).expectation();
+            stopped_holding(&s2, early, preview);
+            let request = hold(&s2, early);
+            let (confirmation, _) = abandon_preview(&abandon_prepared(s2.service(), &s2, early));
+            let mut record = stored(&s2, early);
+            record.set_step(ParentStep::RemoteDeleted);
+            record.set_remote_branch(RemoteBranchOutcome::Deleted);
+            state::with_transaction(s2.service(), s2.root(), |tx, id| {
+                <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+            })
+            .unwrap();
+            (s2, early, request, confirmation)
+        };
+        on_boundary(&s, |_, point| {
+            if point == FailurePoint::AfterRemoteDeletion {
+                panic!("the process is lost");
+            }
+        });
+        lost(|| {
+            let _ = run_io(
+                &s,
+                op,
+                consent,
+                &mut FakeIo::default(),
+                &CancellationToken::new(),
+            );
+        });
+        clear_boundary();
+        assert_eq!(stored(&s, op).step(), ParentStep::RemoteDeleted, "{case}");
+        let request = held.then(|| hold(&s, op));
+        let epoch = row_epoch(&s, op);
+        let way_out = |recovery: &[crate::results::RecoveryAction],
+                       op: OperationId,
+                       request: Option<&str>| {
+            match request {
+                Some(request) => recovery.iter().any(|action| {
+                    action.action == RecoveryActionKind::RequestRetry
+                        && action.arguments.get("request_id").and_then(|v| v.as_str())
+                            == Some(request)
+                }),
+                None => recovery.iter().any(|action| {
+                    action.action == RecoveryActionKind::OperationResume
+                        && action.operation_id.as_deref() == Some(op.to_string().as_str())
+                }),
+            }
+        };
+        let answer = abandon_prepared(s.service(), &s, op);
+        assert_eq!(
+            answer.code,
+            ResultCode::RecoveryRequired,
+            "{case}: {answer:?}"
+        );
+        assert!(
+            way_out(&answer.recovery, op, request.as_deref()),
+            "{case}: names the way out: {answer:?}"
+        );
+        assert_eq!(stored(&s, op).step(), ParentStep::RemoteDeleted, "{case}");
+        assert_eq!(row_epoch(&s, op), epoch, "{case}");
+        if let Some(request) = &request {
+            assert_eq!(request_standing(&s, request).0, "accepted", "{case}");
+        }
+        let (s2, early, request2, confirmation) = stale;
+        let answer = abandon_confirmed(s2.service(), &s2, early, &confirmation);
+        assert_eq!(
+            answer.code,
+            ResultCode::RecoveryRequired,
+            "{case} stale: {answer:?}"
+        );
+        assert!(
+            way_out(&answer.recovery, early, Some(&request2)),
+            "{case} stale: {answer:?}"
+        );
+        assert_eq!(
+            stored(&s2, early).step(),
+            ParentStep::RemoteDeleted,
+            "{case} stale"
+        );
+        assert_eq!(
+            request_standing(&s2, &request2).0,
+            "accepted",
+            "{case} stale"
+        );
+    }
+    // CC26 and CC27, through the boundary with real requests: the cleanup's
+    // request is stopped (before its reservation, holding it, and holding it
+    // across a configuration fence, which offers `operation abandon` of the
+    // operation after a look at the repository, R10), the offered abandon is
+    // taken, and the request sent again answers `external_change` with nothing
+    // done (CC27).
+    for reservation in [Reservation::None, Reservation::Active, Reservation::Fenced] {
+        let case = format!("{reservation:?}");
+        let (s, _, _) = ahead(&make);
+        let consent = confirmation_of(&s);
+        let request = RequestId::new();
+        let token = CancellationToken::new();
+        let at = token.clone();
+        let stop_at = match reservation {
+            Reservation::None => FailurePoint::AfterConfirmed,
+            _ => FailurePoint::BeforeRemoteDeletion,
+        };
+        on_boundary(&s, move |_, point| {
+            if point == stop_at {
+                at.cancel();
+            }
+        });
+        let stopped = confirm_call(&s, request, &consent, &token);
+        clear_boundary();
+        assert_eq!(stopped.code, ResultCode::Cancelled, "{case}: {stopped:?}");
+        let Some(MutationDataDto::ContextCleanup(data)) = &stopped.data else {
+            panic!("{case}: {stopped:?}");
+        };
+        let mut op = OperationId::parse(&data.operation_id).unwrap();
+        if matches!(reservation, Reservation::Fenced) {
+            fence_by_key(&s);
+            let answer = confirm_call(&s, request, &consent, &CancellationToken::new());
+            assert_eq!(
+                answer.code,
+                ResultCode::RecoveryRequired,
+                "{case}: {answer:?}"
+            );
+            // The offered action, exactly: inspect, then abandon of the operation.
+            let offered: Vec<_> = answer
+                .recovery
+                .iter()
+                .filter(|action| action.action == RecoveryActionKind::OperationAbandon)
+                .collect();
+            let [offered] = offered[..] else {
+                panic!("{case}: {answer:?}");
+            };
+            op = OperationId::parse(offered.operation_id.as_deref().unwrap()).unwrap();
+        }
+        assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "{case}");
+        let before = kept(&s);
+        let (confirmation, _) = abandon_preview(&abandon_prepared(s.service(), &s, op));
+        let answer = abandon_confirmed(s.service(), &s, op, &confirmation);
+        assert_eq!(answer.code, ResultCode::Ok, "{case}: {answer:?}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "{case}");
+        match reservation {
+            Reservation::None => assert_eq!(row_phase(&s, op), None, "{case}"),
+            _ => assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "{case}"),
+        }
+        assert_eq!(kept(&s), before, "{case}");
+        assert_eq!(
+            request_standing(&s, &request.to_string()),
+            ("finished".to_owned(), Some("external_change".to_owned())),
+            "{case}"
+        );
+        // The same request sent again: `external_change`, nothing done.
+        let resent = confirm_call(&s, request, &consent, &CancellationToken::new());
+        assert_eq!(
+            resent.code,
+            ResultCode::ExternalChange,
+            "{case}: {resent:?}"
+        );
+        assert_eq!(kept(&s), before, "{case}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "{case}");
+    }
+    // (a0) and B1: a refused record whose row a lost process left in a
+    // reservation phase is still abandoned: its row ends, its record stays as
+    // it is. With no row left, the abandon is a no-op.
+    {
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        let request = hold(&s, op);
+        let mut record = stored(&s, op);
+        record.refuse();
+        state::with_transaction(s.service(), s.root(), |tx, id| {
+            <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+        })
+        .unwrap();
+        assert!(row_holds(&s, op), "B1: the row is stranded");
+        let (confirmation, preview) = abandon_preview(&abandon_prepared(s.service(), &s, op));
+        assert_eq!(preview["details"]["state"], "abandoned", "B1");
+        let answer = abandon_confirmed(s.service(), &s, op, &confirmation);
+        assert_eq!(answer.code, ResultCode::Ok, "B1: {answer:?}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "B1");
+        assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "B1");
+        assert_eq!(
+            request_standing(&s, &request),
+            ("finished".to_owned(), Some("external_change".to_owned())),
+            "B1"
+        );
+        let again = abandon_prepared(s.service(), &s, op);
+        assert_eq!(again.code, ResultCode::AlreadyApplied, "B1: {again:?}");
+    }
+    // As today: every other lifecycle record is refused by `operation abandon`
+    // as it is without this verb, an unfinished direct close or promotion among
+    // them. The answers are what the build before this task gave.
+    {
+        let s = make();
+        let op = s.leave_lifecycle_unfinished();
+        assert_eq!(
+            stored_action(&s, op),
+            "other",
+            "a lifecycle record of its own verb"
+        );
+        let answer = abandon_prepared(s.service(), &s, op);
+        assert_eq!(answer.code, ResultCode::OperationNotFound, "{answer:?}");
+        assert!(answer.data.is_none(), "{answer:?}");
+    }
+}
+
+/// Whether the record under `op` is a cleanup's (`cleanup`) or another verb's
+/// (`other`).
+fn stored_action<S: Subject>(s: &S, op: OperationId) -> &'static str {
+    let cleanup: bool = state::with_transaction(s.service(), s.root(), |tx, _| {
+        Ok(tx
+            .query_row(
+                &format!(
+                    "SELECT action='cleanup' FROM {} WHERE operation_id=?1",
+                    s.table()
+                ),
+                [op.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap())
+    })
+    .unwrap();
+    if cleanup { "cleanup" } else { "other" }
+}
+
+/// An envelope's code and the recovery it offers.
+trait CodeAndRecovery {
+    fn code_and_recovery(&self) -> (ResultCode, Vec<crate::results::RecoveryAction>);
+}
+impl<T> CodeAndRecovery for Envelope<T> {
+    fn code_and_recovery(&self) -> (ResultCode, Vec<crate::results::RecoveryAction>) {
+        (self.code, self.recovery.clone())
     }
 }
