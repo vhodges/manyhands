@@ -356,6 +356,32 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - (m6) The retiring poll's live line prints under the frozen report's heading.
 - Task 12: complete (commits 1d25a259..fd9aa751, review clean, 6 Minor parked).
 
+## Task 13: The SSH Steps And The Goldens
+
+- BASE `acdd64db`; main unchanged. Implementer (Sonnet 5.5, high): commit `64af3cb5` "test: context cleanup over SSH".
+  - `tests/mutation_remote/c5_lifecycle.rs` `a_pull_request_close_publishes_only_the_ticket_branch` gains steps 8 to 12, with their own server-ref cursor:
+    - a forge merge commit written into the server's bare repository, with the ticket's branch kept;
+    - a poll answering `merged`, with its `merged` entry;
+    - `context cleanup --prepare` and `--confirm`;
+    - the only server ref update since the cursor is the deletion of the ticket's branch (new OID zero, accepted);
+    - the server's primary is the forge's merge;
+    - a last poll finds nothing to do.
+  - The case's earlier assertions are unchanged (E-22). `tests/support/mutation_golden.rs` `CASES` gains `context_cleanup_ok` and `poll_once_merged`, and their goldens are written by the case and scrubbed (E-11's `CASES` part). The rest of E-11 has been present since Task 8. No other golden changed.
+- **Ruling 13-1:** the plan's Step 2 filter `c5_lifecycle::a_pull_request_close_publishes_only_the_ticket_branch` matches no case in the SSH harness: it ran 0 cases and passed. The case runs by its bare name with `--exact`, because the harness names cases without module paths. Cost if wrong: none. This is a plan-text defect to note at closure; Task 15's tiers run the whole target.
+- Tests:
+  - `devenv shell -- cargo test --all-features --locked --test mutation_remote a_pull_request_close_publishes_only_the_ticket_branch -- --exact`: green, about 12.5 s, once with `MANYHANDS_UPDATE_GOLDEN=1` and once without.
+  - A stub that skips the remote delete turned it red at the one-deletion assertion (`c5_lifecycle.rs:4187`).
+  - `mutation_contract`'s `the_fixture_directories_are_exactly_the_registered_cases` and `every_bound_command_has_a_golden` pass.
+  - The static gates are clean.
+- The forge's merge commit has a fixed committer time, earlier than the ticket's closure commit, so `merged_at` precedes `closed_at` in the case. The value is scrubbed in the golden and nothing checks it.
+- Review (Sonnet 5.5): spec ✅, quality Approved, 0 Critical, 0 Important, 4 Minor.
+- Minor (deferred):
+  - (m1) `merged_poll_golden` near-duplicates `golden_once`.
+  - (m2) `cleanup_called` duplicates `called`.
+  - (m3) The case asserts `merged_at` only as non-empty.
+  - (m4) The last poll asserts nothing about the ticket's own target.
+- Task 13: complete (commits acdd64db..64af3cb5, review clean, 4 Minor parked).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
