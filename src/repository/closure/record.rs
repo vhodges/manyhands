@@ -1146,6 +1146,32 @@ pub(in super::super) fn refuse_record_on(
         None,
     )
 }
+/// The begin of a `context cleanup`: the operation's own record when it has
+/// one, else a new `confirmed` record of the action `cleanup` with what the
+/// consent bound. It supersedes nothing: any other unfinished record of the
+/// ticket holds it off (R-33).
+pub(in super::super) fn begin_cleanup_record(
+    tx: &Transaction<'_>,
+    id: i64,
+    op: OperationId,
+    item: &ItemId,
+    expectation: ClosureExpectation,
+    remote: Option<&str>,
+    begin: &parent::CleanupBegin,
+) -> Result<ClosureRecord, RepositoryError> {
+    if let Some(existing) = parent::existing_record(tx, id, op, item, expectation)? {
+        return Ok(existing);
+    }
+    if parent::unfinished_record::<ClosureRecord>(tx, id, item)?.is_some() {
+        return Err(parent::busy(KIND));
+    }
+    if let Some(remote) = remote {
+        crate::repository::RemoteRefPlan::from_configuration(remote, &begin.primary_branch)
+            .map_err(|_| state::recovery_required())?;
+    }
+    tx.execute("INSERT INTO ticket_closures(repository_id,operation_id,item_id,expectation,remote_name,step,updated_at,integration_mode,action,context_oid,remote_context_oid,unheld_digest,primary_branch,endpoint_digest) VALUES(?1,?2,?3,?4,?5,'confirmed',?6,?7,'cleanup',?8,?9,?10,?11,?12)",params![id,op.to_string(),item.to_string(),expectation.to_bytes().as_slice(),remote,parent::now(),begin.mode.as_str(),begin.context.to_string(),begin.remote_context.map(|o|o.to_string()),begin.unheld_digest.as_slice(),begin.primary_branch,begin.endpoint_digest.as_ref().map(|d|d.as_slice())]).map_err(|_|state::recovery_required())?;
+    read_record(tx, id, op)?.ok_or_else(state::recovery_required)
+}
 #[allow(clippy::too_many_arguments)] // The insert shapes above, in one place.
 fn insert_record(
     tx: &Transaction<'_>,

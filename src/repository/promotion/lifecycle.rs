@@ -7,7 +7,9 @@ use super::{
     BranchPromotionOutcome, DocumentPromotionError, DocumentPromotionOutcome,
     DocumentPromotionPreflight, DocumentPromotionPreview, DocumentPromotionResult,
     PlannedIntegration, PreviewDocumentPromotionRequest, PromotionCleanup, PromotionExpectation,
-    PromotionIntegration, PromotionOutcome, PromotionPublication, answer, integrate, observe,
+    PromotionIntegration, PromotionOutcome, PromotionPublication, answer,
+    cleanup_run::{CleanupLifecycle, CleanupRecord},
+    integrate, lifecycle_record, observe,
     record::{
         self, ChildExecution, ChildRole, ChildState, CleanupCategory, IntegrationKind,
         PromotionRecord, PromotionStep, PublicationCategory,
@@ -1325,6 +1327,74 @@ impl Lifecycle for DocumentPromotionLifecycle {
                 DocumentPromotionResult::BranchIndexPending(IndexPending::new(outcome))
             }
         }
+    }
+}
+
+/// `context cleanup` of a document: its record is a `document_promotions` row of
+/// the action `cleanup`.
+pub(in super::super) struct DocumentCleanup;
+
+impl CleanupRecord for PromotionRecord {
+    fn remote_branch(&self) -> Option<record::RemoteBranchOutcome> {
+        self.remote_branch
+    }
+    fn set_remote_branch(&mut self, outcome: record::RemoteBranchOutcome) {
+        self.remote_branch = Some(outcome);
+    }
+    fn primary_branch(&self) -> Option<&str> {
+        self.primary_branch.as_deref()
+    }
+    fn refuse(&mut self) {
+        self.step = PromotionStep::Abandoned;
+        self.cleanup = None;
+        self.refusal = Some(record::Refusal::ExternalChange);
+    }
+}
+
+impl CleanupLifecycle for DocumentCleanup {
+    type Record = PromotionRecord;
+    const KIND: LifecycleKind = LifecycleKind::DocumentPromotion;
+
+    fn existing(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+        item: &ItemId,
+        expectation: [u8; 32],
+    ) -> Result<Option<PromotionRecord>, RepositoryError> {
+        lifecycle_record::existing_record::<PromotionRecord>(
+            tx,
+            id,
+            op,
+            item,
+            PromotionExpectation::from_bytes(expectation),
+        )
+    }
+    fn begin(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+        item: &ItemId,
+        expectation: [u8; 32],
+        remote: Option<&str>,
+        begin: &lifecycle_record::CleanupBegin,
+    ) -> Result<PromotionRecord, RepositoryError> {
+        record::begin_cleanup_record(
+            tx,
+            id,
+            op,
+            item,
+            PromotionExpectation::from_bytes(expectation),
+            remote,
+            begin,
+        )
+    }
+    fn save_record(
+        tx: &Transaction<'_>,
+        id: i64,
+        r: &PromotionRecord,
+    ) -> Result<(), RepositoryError> {
+        record::save_record(tx, id, r)
     }
 }
 

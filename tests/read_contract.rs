@@ -727,14 +727,15 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
     use manyhands::repository::{
-        LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
-        LifecycleIntegrationKind, LifecycleMadeReadyState, LifecycleMutationType,
-        LifecyclePathChangeKind, LifecyclePlannedIntegration, LifecyclePlannedPublication,
-        LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
-        LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
-        PullRequestClosureAction, PullRequestClosureMutationType, PullRequestClosurePreviewType,
-        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
-        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewType,
+        ContextCleanupRemoteBranch, LifecycleBlocker, LifecycleCleanupPendingReason,
+        LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyState,
+        LifecycleMutationType, LifecyclePathChangeKind, LifecyclePlannedIntegration,
+        LifecyclePlannedPublication, LifecyclePublicationPendingReason, LifecyclePublicationState,
+        LifecycleRecording, LocalBranch, PollMadeReadyState, PollMutationCompletion,
+        PollTargetDisposition, PullRequestClosureAction, PullRequestClosureMutationType,
+        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
+        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
@@ -1007,6 +1008,51 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "pull_request_promotion_mutation.schema.json",
             "blockers.items",
             LifecycleBlocker::ALL.map(LifecycleBlocker::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.type",
+            ContextCleanupPreviewType::ALL
+                .map(ContextCleanupPreviewType::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.unheld.items.change",
+            LifecyclePathChangeKind::ALL
+                .map(LifecyclePathChangeKind::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "type",
+            ContextCleanupMutationType::ALL
+                .map(ContextCleanupMutationType::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "remote_branch",
+            ContextCleanupRemoteBranch::ALL
+                .map(ContextCleanupRemoteBranch::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "pending",
+            ContextCleanupPending::ALL
+                .map(ContextCleanupPending::as_str)
+                .to_vec(),
         ),
         (
             "pull_request_link.schema.json",

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 context cleanup mutation",
+  "description": "The data of a result of context cleanup, or of an operation resume that continued one: a cleanup that finished (ok), or that stopped and is unfinished (recovery_required, cancelled, busy and the stops of a synchronization). It holds IDs and fixed categories: no title, body, path or location. A prepare that is blocked answers with the lifecycle's blocked data instead.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "item_id",
+    "kind",
+    "operation_id",
+    "remote_branch",
+    "pending",
+    "configuration"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "context_cleanup"
+      ]
+    },
+    "item_id": {
+      "description": "The item's ID.",
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "document",
+        "ticket"
+      ]
+    },
+    "operation_id": {
+      "description": "The cleanup's operation: the ID its record, its operation list entry and a resume are named by.",
+      "type": "string"
+    },
+    "remote_branch": {
+      "description": "What the cleanup found of the remote's copy of the branch when it went past it: deleted when it deleted it, absent when it was not there, and none when there was none to delete (no publication remote, or no remote-tracking tip). Null while the cleanup has not gone past it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "deleted",
+        "absent",
+        "none",
+        null
+      ]
+    },
+    "pending": {
+      "description": "Why a cleanup that stopped is unfinished: the removal of its worktree and branch stopped (recovery_required), it was cancelled, or the publication remote or primary branch is not the one it began with (configuration_changed). Null for one that finished.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "cancelled",
+        "recovery_required",
+        "configuration_changed",
+        null
+      ]
+    },
+    "configuration": {
+      "description": "The publication remote and primary branch the cleanup began with, which a configuration that changed under it is to be restored to. Set exactly when pending is configuration_changed.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "remote",
+        "primary_branch"
+      ],
+      "properties": {
+        "remote": {
+          "description": "Null for a cleanup that began with no publication remote.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "primary_branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

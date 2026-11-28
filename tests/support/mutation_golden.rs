@@ -19,6 +19,7 @@ use super::{golden, schema};
 /// fixture with no entry, or an entry with no fixture, fails
 /// `tests/mutation_contract.rs`.
 pub const CASES: &[&str] = &[
+    "context_cleanup_preview",
     "context_prepare",
     "context_prepare_discovery_pending",
     "context_release",

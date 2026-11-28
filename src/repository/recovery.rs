@@ -1037,10 +1037,11 @@ impl RowOrigin {
 }
 
 /// The commands of a promotion and a closure, as their records name them.
-const LIFECYCLE_COMMANDS: [&str; 3] = [
+const LIFECYCLE_COMMANDS: [&str; 4] = [
     "document promote",
     "ticket close",
     "ticket withdraw-closure",
+    "context cleanup",
 ];
 
 /// Records on the local row `id` that `holder` holds it now. Nothing else of

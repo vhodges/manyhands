@@ -77,6 +77,7 @@ pub(in super::super) use bind::poll::poll_data as poll_report_data;
 use bind::{
     Binding, Confirmed,
     abandon::OperationAbandonBinding,
+    cleanup::ContextCleanupBinding,
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
     context::{ContextPrepareBinding, ContextReleaseBinding},
@@ -104,6 +105,7 @@ use bind::{
 };
 pub use bind::{
     abandon::OperationAbandonInput,
+    cleanup::ContextCleanupInput,
     comment::CommentAddInput,
     conflict::{ConflictResolutionInput, ConflictResolveInput},
     context::{ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput},
@@ -137,19 +139,21 @@ pub use confirm::CONFIRMATION_LIFETIME_SECONDS;
 pub use dto::{
     BlockedDto, BlockerDto, CancelDto, CommentMutationDto, CommentMutationType,
     CommentPendingReason, ConflictNextAction, ConflictNextDto, ConflictResolutionMutationDto,
-    ConflictResolutionMutationType, ContextMutationDto, ContextRetirementMutationDto,
-    ContextRetirementMutationType, ContextRetirementState, DocumentMutationDto, HistoryMarkerState,
-    HistoryRelation, HostMutationDto, HostObservationDto, HostPreviewDto, HostReplacementDto,
-    IdentityMutationDto, IdentityPreviewDto, ItemRepublishPreviewDto,
-    ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto, KeyDeletionPreviewDto,
-    KeyDeletionState, KeyGenerationState, KeyMutationDto, LifecycleBlockedDto, LifecycleBlocker,
-    LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
-    LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
-    LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
-    LifecyclePlannedClosureDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
-    LifecyclePreviewDto, LifecyclePublicationPendingReason, LifecyclePublicationState,
-    LifecycleRecording, LocalCommitDto, LocalIdentityDto, MutationDataDto,
-    OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
+    ConflictResolutionMutationType, ContextCleanupConfigurationDto, ContextCleanupMutationDto,
+    ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewDto,
+    ContextCleanupPreviewType, ContextCleanupRemoteBranch, ContextMutationDto,
+    ContextRetirementMutationDto, ContextRetirementMutationType, ContextRetirementState,
+    DocumentMutationDto, HistoryMarkerState, HistoryRelation, HostMutationDto, HostObservationDto,
+    HostPreviewDto, HostReplacementDto, IdentityMutationDto, IdentityPreviewDto,
+    ItemRepublishPreviewDto, ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto,
+    KeyDeletionPreviewDto, KeyDeletionState, KeyGenerationState, KeyMutationDto,
+    LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
+    LifecycleIntegrationKind, LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto,
+    LifecycleMutationType, LifecyclePathChangeDto, LifecyclePathChangeKind,
+    LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto, LifecyclePlannedIntegration,
+    LifecyclePlannedPublication, LifecyclePreviewDto, LifecyclePublicationPendingReason,
+    LifecyclePublicationState, LifecycleRecording, LocalCommitDto, LocalIdentityDto,
+    MutationDataDto, OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
     PollMadeReadyState, PollMergedDto, PollMutationCompletion, PollMutationDto,
     PollPolicyMutationDto, PollRetirementCompletion, PollRetirementDebt, PollRetirementItemDto,
     PollRetirementItemState, PollRetirementMutationDto, PollRetirementMutationType,
@@ -693,6 +697,7 @@ pub enum Mutation {
     ContextPrepare(ContextPrepareInput),
     ContextRelease(ContextReleaseInput),
     ContextRetire(ContextRetireInput),
+    ContextCleanup(ContextCleanupInput),
     DocumentPromote(DocumentPromoteInput),
     TicketClose(TicketCloseInput),
     TicketWithdrawClosure(TicketWithdrawClosureInput),
@@ -753,6 +758,7 @@ impl Mutation {
             Self::ContextPrepare(_) => Command::ContextPrepare,
             Self::ContextRelease(_) => Command::ContextRelease,
             Self::ContextRetire(_) => Command::ContextRetire,
+            Self::ContextCleanup(_) => Command::ContextCleanup,
             Self::DocumentPromote(_) => Command::DocumentPromote,
             Self::TicketClose(_) => Command::TicketClose,
             Self::TicketWithdrawClosure(_) => Command::TicketWithdrawClosure,
@@ -801,6 +807,9 @@ impl Mutation {
             Self::TicketClose(input) => Some(Box::new(LifecycleBinding::from(input.clone()))),
             Self::TicketWithdrawClosure(input) => {
                 Some(Box::new(LifecycleBinding::from(input.clone())))
+            }
+            Self::ContextCleanup(input) => {
+                Some(Box::new(ContextCleanupBinding::from(input.clone())))
             }
             Self::DocumentCreate(_)
             | Self::DocumentSave(_)
@@ -878,6 +887,7 @@ impl Mutation {
             Self::DocumentPromote(input) => Box::new(LifecycleBinding::from(input)),
             Self::TicketClose(input) => Box::new(LifecycleBinding::from(input)),
             Self::TicketWithdrawClosure(input) => Box::new(LifecycleBinding::from(input)),
+            Self::ContextCleanup(input) => Box::new(ContextCleanupBinding::from(input)),
             Self::PollConfigure(input) => Box::new(PollPolicyBinding::from(input)),
             Self::PollPause(input) => Box::new(PollPolicyBinding::from(input)),
             Self::PollResume(input) => Box::new(PollPolicyBinding::from(input)),

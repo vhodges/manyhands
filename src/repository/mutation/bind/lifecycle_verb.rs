@@ -3,6 +3,16 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::repository::{
+    context_retirement::proof::UnheldEntry,
+    promotion::{
+        cleanup_observe::{
+            CleanupBlocker, ContextCleanupExpectation, ContextCleanupPreflight,
+            PreviewContextCleanupRequest,
+        },
+        cleanup_run::{CleanupContextRequest, ContextCleanupError, ContextCleanupOutcome},
+    },
+};
 use crate::{
     canonical::{Integration, ItemId},
     results::ResultCode,
@@ -109,6 +119,30 @@ pub(in super::super::super) enum Observed {
     /// A withdraw in a repository with no publication remote: its children
     /// publish, so there is nowhere to (R-33).
     PublicationRemoteRequired,
+    /// A cleanup of a context that work reached the primary from some other
+    /// way, which its caller is shown first.
+    Cleanup(Box<CleanupReady>),
+}
+
+/// What the preview of `context cleanup` shows and consents to.
+pub(in super::super::super) struct CleanupReady {
+    pub(super) expected: [u8; 32],
+    pub(super) branch: String,
+    pub(super) primary_branch: String,
+    pub(super) remote: Option<String>,
+    /// `L`.
+    pub(super) context_oid: git2::Oid,
+    /// `R`.
+    pub(super) tracking_context: Option<git2::Oid>,
+    pub(super) primary_oid: git2::Oid,
+    /// What the branch holds that the primary does not.
+    pub(super) unheld: Vec<LifecyclePathChangeDto>,
+}
+
+/// How far a cleanup got, when it finished.
+pub(in super::super::super) struct CleanupReached {
+    pub(super) outcome: ContextCleanupOutcome,
+    pub(super) index_pending: bool,
 }
 
 /// How far an operation that reached primary got, of either verb.
@@ -130,6 +164,8 @@ pub(in super::super::super) enum Called {
         outcome: Branched,
         index_pending: bool,
     },
+    /// A cleanup that finished.
+    Cleanup(CleanupReached),
 }
 
 /// How a branch record answered, of either lifecycle.
@@ -155,6 +191,12 @@ pub(in super::super::super) enum Stop {
     Cancelled,
     OperationMismatch,
     RecoveryRequired,
+    /// A cleanup's: the publication remote or primary branch the registry holds
+    /// is not the one the cleanup began with. The two are what it began with.
+    ConfigurationChanged {
+        remote: Option<String>,
+        primary: Option<String>,
+    },
 }
 
 /// What is the verb's own: its command, its preview, its one domain call and
@@ -200,10 +242,26 @@ pub(in super::super::super) trait LifecycleVerb {
         repository_id: i64,
         id: &ItemId,
     ) -> Result<Option<OperationId>, ReadError>;
+
+    /// What a cleanup's record stored of the remote's branch, once it went past
+    /// it. Only a cleanup's verbs have one.
+    fn remote_branch_of(
+        _service: &RepositoryService,
+        _root: &Path,
+        _operation: OperationId,
+    ) -> Option<promotion::record::RemoteBranchOutcome> {
+        None
+    }
 }
 
 pub(in super::super::super) struct Promote;
 pub(in super::super::super) struct Close;
+/// `context cleanup` of a ticket, over a `ticket_closures` record of the action
+/// `cleanup`.
+pub(in super::super::super) struct CleanupTicket;
+/// `context cleanup` of a document, over a `document_promotions` record of the
+/// action `cleanup`.
+pub(in super::super::super) struct CleanupDocument;
 /// `ticket withdraw-closure`: the close's twin over the same record, whose
 /// action is `withdraw`.
 pub(in super::super::super) struct Withdraw;
@@ -694,6 +752,259 @@ impl LifecycleVerb for Withdraw {
         id: &ItemId,
     ) -> Result<Option<OperationId>, ReadError> {
         Close::holder(db, repository_id, id)
+    }
+}
+
+fn cleanup_blocker(blocker: CleanupBlocker) -> LifecycleBlocker {
+    match blocker {
+        CleanupBlocker::ContextMissing => LifecycleBlocker::ContextMissing,
+        CleanupBlocker::ContextNonconforming => LifecycleBlocker::ContextNonconforming,
+        CleanupBlocker::ContextDirty => LifecycleBlocker::ContextDirty,
+        CleanupBlocker::ContextConflicted => LifecycleBlocker::ContextConflicted,
+        CleanupBlocker::ConflictPending => LifecycleBlocker::ConflictPending,
+        CleanupBlocker::LocalOperationPending => LifecycleBlocker::LocalOperationPending,
+        CleanupBlocker::CommentPublicationPending => LifecycleBlocker::CommentPublicationPending,
+        CleanupBlocker::PrimaryMissing => LifecycleBlocker::PrimaryMissing,
+        CleanupBlocker::PrimaryNotCheckedOut => LifecycleBlocker::PrimaryNotCheckedOut,
+        CleanupBlocker::PrimaryDirty => LifecycleBlocker::PrimaryDirty,
+        CleanupBlocker::PrimaryConflicted => LifecycleBlocker::PrimaryConflicted,
+        CleanupBlocker::ContextBehindRemote => LifecycleBlocker::ContextBehindRemote,
+        CleanupBlocker::HistoryUnknown => LifecycleBlocker::HistoryUnknown,
+        CleanupBlocker::NotDoneOnPrimary => LifecycleBlocker::NotDoneOnPrimary,
+    }
+}
+
+/// What a cleanup's preview consents to, in the binding's own types.
+fn observed_cleanup(
+    service: &RepositoryService,
+    root: &Path,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<Observed, RepositoryError> {
+    Ok(
+        match service.preview_context_cleanup(PreviewContextCleanupRequest {
+            root: root.to_owned(),
+            kind,
+            item_id: id.clone(),
+        })? {
+            ContextCleanupPreflight::Ready(preview) => Observed::Cleanup(Box::new(CleanupReady {
+                expected: preview.expectation().to_bytes(),
+                branch: preview.context_branch().to_owned(),
+                primary_branch: preview.primary_branch().to_owned(),
+                remote: preview.publication_remote().map(str::to_owned),
+                context_oid: preview.context_oid(),
+                tracking_context: preview.tracking_context(),
+                primary_oid: preview.primary_oid(),
+                unheld: preview.unheld().iter().map(unheld_change).collect(),
+            })),
+            ContextCleanupPreflight::Blocked { blockers } => {
+                Observed::Blocked(blockers.into_iter().map(cleanup_blocker).collect())
+            }
+        },
+    )
+}
+
+fn unheld_change(entry: &UnheldEntry) -> LifecyclePathChangeDto {
+    LifecyclePathChangeDto {
+        path: String::from_utf8_lossy(&entry.path).replace('\\', "/"),
+        change: match entry.change {
+            PathChange::Added => LifecyclePathChangeKind::Added,
+            PathChange::Modified => LifecyclePathChangeKind::Modified,
+            PathChange::Deleted => LifecyclePathChangeKind::Deleted,
+        },
+    }
+}
+
+/// A cleanup's answer as the binding reads it: how far it got, or what stopped
+/// it.
+fn called_of_cleanup(
+    result: Result<
+        crate::repository::promotion::cleanup_run::ContextCleanupResult,
+        ContextCleanupError,
+    >,
+) -> Result<Called, Stop> {
+    use crate::repository::promotion::cleanup_run::ContextCleanupResult;
+    match result {
+        Ok(ContextCleanupResult::Complete(outcome)) => Ok(Called::Cleanup(CleanupReached {
+            outcome,
+            index_pending: false,
+        })),
+        Ok(ContextCleanupResult::IndexPending(pending)) => Ok(Called::Cleanup(CleanupReached {
+            outcome: pending.authoritative,
+            index_pending: true,
+        })),
+        Err(error) => Err(match error {
+            ContextCleanupError::Repository(error) => Stop::Repository(error),
+            ContextCleanupError::ExternalChange => Stop::ExternalChange,
+            ContextCleanupError::Busy => Stop::Busy,
+            ContextCleanupError::Interrupted => Stop::Interrupted,
+            ContextCleanupError::OperationMismatch => Stop::OperationMismatch,
+            ContextCleanupError::RecoveryRequired => Stop::RecoveryRequired,
+            ContextCleanupError::ConfigurationChanged { remote, primary } => {
+                Stop::ConfigurationChanged { remote, primary }
+            }
+        }),
+    }
+}
+
+/// The cleanup verbs share everything but the kind and its parent table.
+#[allow(clippy::too_many_arguments)] // `LifecycleVerb::call`'s, with the kind.
+fn cleanup_call(
+    session: &dyn Session,
+    service: &RepositoryService,
+    kind: AuthoringKind,
+    root: PathBuf,
+    operation_id: OperationId,
+    item_id: ItemId,
+    expected: [u8; 32],
+    request_id: RequestId,
+    progress: &mut dyn RunObserver,
+) -> Option<Result<Called, Stop>> {
+    session
+        .cleanup_context(
+            service,
+            CleanupContextRequest {
+                root,
+                kind,
+                operation_id,
+                item_id,
+                expected: ContextCleanupExpectation::from_bytes(expected),
+            },
+            request_id,
+            progress,
+        )
+        .map(called_of_cleanup)
+}
+
+impl LifecycleVerb for CleanupTicket {
+    const COMMAND: Command = Command::ContextCleanup;
+    const KIND: AuthoringKind = AuthoringKind::Ticket;
+    const DTO_KIND: ItemDtoKind = ItemDtoKind::Ticket;
+    // The preview looks up the ticket's slug, as a close's does.
+    const REPORTS_MADE_READY: bool = true;
+
+    fn observe(
+        service: &RepositoryService,
+        root: &Path,
+        id: &ItemId,
+    ) -> Result<Observed, RepositoryError> {
+        observed_cleanup(service, root, Self::KIND, id)
+    }
+
+    fn call(
+        session: &dyn Session,
+        service: &RepositoryService,
+        root: PathBuf,
+        operation_id: OperationId,
+        item_id: ItemId,
+        expected: [u8; 32],
+        request_id: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<Called, Stop>> {
+        cleanup_call(
+            session,
+            service,
+            Self::KIND,
+            root,
+            operation_id,
+            item_id,
+            expected,
+            request_id,
+            progress,
+        )
+    }
+
+    fn parent(
+        service: &RepositoryService,
+        root: &Path,
+        operation: OperationId,
+    ) -> Result<Option<ParentView<LifecycleBlocker>>, RepositoryError> {
+        Ok(Close::parent(service, root, operation)?
+            .filter(|parent| parent.path == promotion::lifecycle::RecordPath::Cleanup))
+    }
+
+    /// Any unfinished record of the ticket, whatever its step and whoever may
+    /// supersede it: a cleanup begins with nothing in its way, and supersedes
+    /// nothing (R-33).
+    fn holder(
+        db: &rusqlite::Connection,
+        repository_id: i64,
+        id: &ItemId,
+    ) -> Result<Option<OperationId>, ReadError> {
+        promotion::unfinished_operation::<closure::record::ClosureRecord>(db, repository_id, id)
+    }
+
+    fn remote_branch_of(
+        service: &RepositoryService,
+        root: &Path,
+        operation: OperationId,
+    ) -> Option<promotion::record::RemoteBranchOutcome> {
+        promotion::stored_remote_branch::<closure::record::ClosureRecord>(service, root, operation)
+    }
+}
+
+impl LifecycleVerb for CleanupDocument {
+    const COMMAND: Command = Command::ContextCleanup;
+    const KIND: AuthoringKind = AuthoringKind::Document;
+    const DTO_KIND: ItemDtoKind = ItemDtoKind::Document;
+    const REPORTS_MADE_READY: bool = false;
+
+    fn observe(
+        service: &RepositoryService,
+        root: &Path,
+        id: &ItemId,
+    ) -> Result<Observed, RepositoryError> {
+        observed_cleanup(service, root, Self::KIND, id)
+    }
+
+    fn call(
+        session: &dyn Session,
+        service: &RepositoryService,
+        root: PathBuf,
+        operation_id: OperationId,
+        item_id: ItemId,
+        expected: [u8; 32],
+        request_id: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<Called, Stop>> {
+        cleanup_call(
+            session,
+            service,
+            Self::KIND,
+            root,
+            operation_id,
+            item_id,
+            expected,
+            request_id,
+            progress,
+        )
+    }
+
+    fn parent(
+        service: &RepositoryService,
+        root: &Path,
+        operation: OperationId,
+    ) -> Result<Option<ParentView<LifecycleBlocker>>, RepositoryError> {
+        Ok(Promote::parent(service, root, operation)?
+            .filter(|parent| parent.path == promotion::lifecycle::RecordPath::Cleanup))
+    }
+
+    fn holder(
+        db: &rusqlite::Connection,
+        repository_id: i64,
+        id: &ItemId,
+    ) -> Result<Option<OperationId>, ReadError> {
+        promotion::unfinished_operation::<promotion::record::PromotionRecord>(db, repository_id, id)
+    }
+
+    fn remote_branch_of(
+        service: &RepositoryService,
+        root: &Path,
+        operation: OperationId,
+    ) -> Option<promotion::record::RemoteBranchOutcome> {
+        promotion::stored_remote_branch::<promotion::record::PromotionRecord>(
+            service, root, operation,
+        )
     }
 }
 

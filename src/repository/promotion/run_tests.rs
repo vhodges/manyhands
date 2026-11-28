@@ -1,4 +1,5 @@
 use super::*;
+use super::{cleanup_tests, lifecycle::DocumentCleanup};
 use crate::repository::{keys::*, remote::state, *};
 use crate::repository::{remote::observation::ObservationConfiguration, transport::*};
 use std::fs;
@@ -7330,3 +7331,91 @@ fn a_new_child_waits_behind_an_unnamed_holder_and_a_restarting_one_does_not() {
 
 #[path = "run_pull_request_tests.rs"]
 mod pull_request;
+
+/// A document whose context holds work the primary does not, as `context
+/// cleanup`'s tables (`cleanup_tests`) have it.
+struct CleanupWorld(Fixture);
+impl CleanupWorld {
+    fn new() -> Self {
+        Self(Fixture::new())
+    }
+    fn remote() -> Self {
+        let f = Fixture::new();
+        f.remote();
+        Self(f)
+    }
+}
+impl cleanup_tests::Subject for CleanupWorld {
+    type Lifecycle = DocumentCleanup;
+    const KIND: AuthoringKind = AuthoringKind::Document;
+    fn service(&self) -> &RepositoryService {
+        &self.0.service
+    }
+    fn root(&self) -> &std::path::Path {
+        self.0.root.path()
+    }
+    fn id(&self) -> ItemId {
+        ITEM.parse().unwrap()
+    }
+    fn repo(&self) -> &git2::Repository {
+        &self.0.repo
+    }
+    fn item_file(&self) -> String {
+        DOC.into()
+    }
+    fn merge_into_primary(&self) {
+        checkout(
+            &self.0.repo,
+            self.0.context.head().unwrap().target().unwrap(),
+        );
+    }
+    fn squash_into_primary(&self) {
+        let l = self.0.context.head().unwrap().target().unwrap();
+        let held = self
+            .0
+            .repo
+            .find_commit(l)
+            .unwrap()
+            .tree()
+            .unwrap()
+            .get_path(std::path::Path::new(DOC))
+            .unwrap()
+            .id();
+        let bytes = self.0.repo.find_blob(held).unwrap().content().to_vec();
+        write(&self.0.repo, DOC, bytes);
+        commit(&self.0.repo);
+    }
+    fn table(&self) -> &'static str {
+        "document_promotions"
+    }
+    fn track(&self, oid: Oid) {
+        self.0
+            .repo
+            .reference(
+                &format!("refs/remotes/origin/manyhands/document/{ITEM}"),
+                oid,
+                true,
+                "fixture",
+            )
+            .unwrap();
+    }
+    fn commit_in_context(&self, path: &str, bytes: &str) -> Oid {
+        write(&self.0.context, path, bytes);
+        commit(&self.0.context)
+    }
+}
+
+#[test]
+fn context_cleanup_prepare_outcomes() {
+    cleanup_tests::prepare_outcomes(CleanupWorld::new, CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_runs_with_no_remote() {
+    cleanup_tests::local_runs(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_is_listed_and_resumed() {
+    cleanup_tests::listed_and_resumed(CleanupWorld::new);
+}

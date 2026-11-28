@@ -74,8 +74,8 @@ use super::{
     super::{
         super::{
             AuthoringKind, BranchAnswer, BranchClosureOutcome, BranchPromotionOutcome,
-            BranchRecording, ClosureAction, ClosureRecording, OperationFamily, OperationId,
-            PlannedClosure, PlannedIntegration, PlannedPublication, PromotionCleanup,
+            BranchRecording, ClosureAction, ClosureRecording, ItemDtoKind, OperationFamily,
+            OperationId, PlannedClosure, PlannedIntegration, PlannedPublication, PromotionCleanup,
             PromotionCleanupPending, PromotionIntegration, PromotionPublication,
             PromotionPublicationPending, PromotionRemoteDeletionCategory,
             PromotionSynchronizationCategory, RemoteOperationSafePoint, RepositoryErrorKind,
@@ -86,6 +86,7 @@ use super::{
                 lifecycle_record::{ChildRole, Refusal},
                 record::{
                     IntegrationKind, PromotionAnswer, PromotionSituation, PublicationCategory,
+                    RemoteBranchOutcome,
                 },
                 run::{RunEvent, RunObserver},
             },
@@ -95,19 +96,22 @@ use super::{
         confirm::{self, Row, Seen},
         context::context_names,
         dto::{
-            LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupState, LifecycleIntegrationKind,
-            LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto,
-            LifecycleMutationType, LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto,
-            LifecyclePlannedIntegration, LifecyclePlannedPublication, LifecyclePreviewDto,
-            LifecyclePublicationState, LifecycleRecording, MutationDataDto, PreviewDetailsDto,
-            PreviewEffect, PullRequestClosureAction, PullRequestClosureDto,
-            PullRequestClosureMutationDto, PullRequestClosureMutationType,
-            PullRequestClosurePreviewDto, PullRequestClosurePreviewType,
-            PullRequestClosurePublication, PullRequestClosureRecording,
-            PullRequestPromotionMutationDto, PullRequestPromotionMutationType,
-            PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
-            PullRequestPromotionPublication, PullRequestPromotionSituation,
-            SynchronizationConflictMutationDto, SynchronizationConflictType,
+            ContextCleanupConfigurationDto, ContextCleanupMutationDto, ContextCleanupMutationType,
+            ContextCleanupPending, ContextCleanupPreviewDto, ContextCleanupPreviewType,
+            ContextCleanupRemoteBranch, LifecycleBlockedDto, LifecycleBlocker,
+            LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyDto,
+            LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
+            LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto, LifecyclePlannedIntegration,
+            LifecyclePlannedPublication, LifecyclePreviewDto, LifecyclePublicationState,
+            LifecycleRecording, MutationDataDto, PreviewDetailsDto, PreviewEffect,
+            PullRequestClosureAction, PullRequestClosureDto, PullRequestClosureMutationDto,
+            PullRequestClosureMutationType, PullRequestClosurePreviewDto,
+            PullRequestClosurePreviewType, PullRequestClosurePublication,
+            PullRequestClosureRecording, PullRequestPromotionMutationDto,
+            PullRequestPromotionMutationType, PullRequestPromotionPreviewDto,
+            PullRequestPromotionPreviewType, PullRequestPromotionPublication,
+            PullRequestPromotionSituation, SynchronizationConflictMutationDto,
+            SynchronizationConflictType,
         },
         evidence::{self, Position},
         identity::{IntentDigestBuilder, RequestId, ScopeKey},
@@ -122,12 +126,14 @@ use super::{
 
 #[path = "lifecycle_verb.rs"]
 mod verb;
-use verb::{BranchReady, Ready};
+use verb::{BranchReady, CleanupReached, CleanupReady, Ready};
 use verb::{
     Branched, Called, Observed, Reached, Stop, branch_code, cleanup_pending, path_change,
     promotion_branch_code, publication_pending,
 };
-pub(in super::super) use verb::{Close, LifecycleVerb, Promote, Withdraw};
+pub(in super::super) use verb::{
+    CleanupDocument, CleanupTicket, Close, LifecycleVerb, Promote, Withdraw,
+};
 pub use verb::{DocumentPromoteInput, TicketCloseInput, TicketWithdrawClosureInput};
 
 pub(in super::super) struct LifecycleBinding<V> {
@@ -420,6 +426,44 @@ fn ready_effects(ready: &Ready) -> Vec<PreviewEffect> {
     effects
 }
 
+/// The effects a ready cleanup lists: the remote's branch when the remote-
+/// tracking ref names one (`R`), then the worktree and the local branch.
+fn cleanup_effects(ready: &CleanupReady) -> Vec<PreviewEffect> {
+    let mut effects = Vec::new();
+    if ready.remote.is_some() && ready.tracking_context.is_some() {
+        effects.push(PreviewEffect::RemoteBranchDeleted);
+    }
+    effects.extend([PreviewEffect::WorktreeRemoved, PreviewEffect::BranchDeleted]);
+    effects
+}
+
+/// What a cleanup's preview shows (CC7): the names, commits and paths of
+/// `ready`.
+fn cleanup_preview(
+    item: &ItemId,
+    kind: ItemDtoKind,
+    slug: Option<String>,
+    ready: &CleanupReady,
+) -> ContextCleanupPreviewDto {
+    ContextCleanupPreviewDto {
+        r#type: ContextCleanupPreviewType::ContextCleanupPreview,
+        item_id: item.to_string(),
+        kind,
+        slug,
+        branch: ready
+            .branch
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&ready.branch)
+            .to_owned(),
+        primary_branch: ready.primary_branch.clone(),
+        remote: ready.remote.clone(),
+        context_oid: ready.context_oid.to_string(),
+        remote_context_oid: ready.tracking_context.map(|oid| oid.to_string()),
+        primary_oid: ready.primary_oid.to_string(),
+        unheld: ready.unheld.clone(),
+    }
+}
+
 /// The answer of an observed state that offers nothing to confirm, when it
 /// is one: a withdraw of a ticket with no closure and a promote of a
 /// document the primary already holds (R-4) are `already_applied`, with no
@@ -432,7 +476,7 @@ fn unoffered_answer(observed: &Observed) -> Option<Answer> {
         Observed::PublicationRemoteRequired => {
             Some(Answer::stopped(ResultCode::PublicationRemoteRequired))
         }
-        Observed::Ready(_) | Observed::Blocked(_) => None,
+        Observed::Ready(_) | Observed::Blocked(_) | Observed::Cleanup(_) => None,
     }
 }
 
@@ -534,6 +578,15 @@ fn digest_of(command: Command, observed: &Observed) -> ObservationDigest {
     let name = command.name();
     let state = match observed {
         Observed::Ready(ready) => {
+            let expectation: String = ready
+                .expected
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            Observation::of(name).text("expectation", &expectation)
+        }
+        // A cleanup's expectation binds all its preview shows (CC8).
+        Observed::Cleanup(ready) => {
             let expectation: String = ready
                 .expected
                 .iter()
@@ -1345,6 +1398,9 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
         if view.path == RecordPath::Branch {
             return self.branch_stopped(service, accepted, stop, &view, effects, blockers);
         }
+        if view.path == RecordPath::Cleanup {
+            return self.cleanup_stopped(service, accepted, stop, &view, effects);
+        }
         let report = self.made_ready(
             service,
             &root,
@@ -1389,6 +1445,157 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 offers_nothing,
                 ..Answer::stopped(code)
             },
+            standing: Standing::Owed,
+        }
+    }
+
+    /// A binding of the item `id` in the repository at `root`, which has
+    /// observed nothing yet.
+    pub(super) fn new(root: PathBuf, id: ItemId) -> Self {
+        Self {
+            root,
+            id,
+            expected: None,
+            closure_exists: false,
+            branch_record: AtomicBool::new(false),
+            verb: PhantomData,
+        }
+    }
+
+    /// What a cleanup reports: the item and the operation, and what the
+    /// remote's branch was found to be, when the record stored it.
+    fn cleanup_data(
+        &self,
+        operation: OperationId,
+        remote_branch: Option<ContextCleanupRemoteBranch>,
+        pending: Option<ContextCleanupPending>,
+        configuration: Option<ContextCleanupConfigurationDto>,
+    ) -> MutationDataDto {
+        MutationDataDto::ContextCleanup(Box::new(ContextCleanupMutationDto {
+            r#type: ContextCleanupMutationType::ContextCleanup,
+            item_id: self.id.to_string(),
+            kind: V::DTO_KIND,
+            operation_id: operation.to_string(),
+            remote_branch,
+            pending,
+            configuration,
+        }))
+    }
+
+    /// The answer of a cleanup that finished (CC17): `ok` with what the record
+    /// stored of the remote's branch. A cleanup whose index step is yet to run
+    /// is owed, and the request that gave the answer continues it.
+    fn cleanup_reached(&self, accepted: &Accepted, reached: &CleanupReached) -> Ran {
+        let outcome = &reached.outcome;
+        let code = if reached.index_pending {
+            ResultCode::DiscoveryPending
+        } else {
+            ResultCode::Ok
+        };
+        Ran {
+            answer: Answer {
+                effects: Effects {
+                    discovery: if reached.index_pending {
+                        DiscoveryEffect::Pending
+                    } else {
+                        DiscoveryEffect::Current
+                    },
+                    cleanup: CleanupEffect::Complete,
+                    ..Effects::not_requested()
+                },
+                recovery: if reached.index_pending {
+                    vec![outcome::same_request(accepted.request_id)]
+                } else {
+                    Vec::new()
+                },
+                ..Answer::stopped(code).with_data(self.cleanup_data(
+                    outcome.operation_id(),
+                    Some(remote_branch_state(outcome.remote_branch())),
+                    None,
+                    None,
+                ))
+            },
+            standing: if reached.index_pending {
+                Standing::Owed
+            } else {
+                Standing::Final
+            },
+        }
+    }
+
+    /// The answer to a cleanup that stopped (design Part E item 3). Its
+    /// record is left at its step, and the same request goes on from there,
+    /// once what stopped it is gone: a cancellation, a removal that found the
+    /// context changed, a configuration that is not the one it began with.
+    fn cleanup_stopped(
+        &self,
+        service: &RepositoryService,
+        accepted: &Accepted,
+        stop: Stop,
+        view: &ParentView<LifecycleBlocker>,
+        effects: Effects,
+    ) -> Ran {
+        let (code, _, offers_nothing) = stop_answer(&stop);
+        // This call's stop is not the request's last word: the next call gets
+        // the outcome the record stored.
+        if view.step == ParentStep::Complete {
+            return Ran {
+                answer: Answer {
+                    effects,
+                    recovery: vec![outcome::same_request(accepted.request_id)],
+                    ..Answer::stopped(code)
+                },
+                standing: Standing::Owed,
+            };
+        }
+        let (pending, configuration) = match &stop {
+            Stop::Cancelled | Stop::Interrupted => (ContextCleanupPending::Cancelled, None),
+            Stop::ConfigurationChanged { remote, primary } => (
+                ContextCleanupPending::ConfigurationChanged,
+                Some(ContextCleanupConfigurationDto {
+                    remote: remote.clone(),
+                    primary_branch: primary.clone(),
+                }),
+            ),
+            _ => (ContextCleanupPending::RecoveryRequired, None),
+        };
+        let remote_branch = V::remote_branch_of(service, &accepted.root(), accepted.operation_id)
+            .map(remote_branch_state);
+        // The remote's branch, or the removal's first step, has been passed:
+        // something durable has changed whatever the effects say.
+        let removed = matches!(
+            view.step,
+            ParentStep::WorktreeRemoved | ParentStep::BranchDeleted
+        );
+        let recovery = match &stop {
+            // The configuration is looked at, and restored, before the same
+            // request goes on (K-22).
+            Stop::ConfigurationChanged { .. } => {
+                then_inspect(outcome::same_request(accepted.request_id), accepted)
+            }
+            _ => standing_recovery(code, accepted),
+        };
+        let blocker = match &stop {
+            Stop::Repository(error) if error.kind == RepositoryErrorKind::RepositoryBusy => {
+                error.blocker().cloned()
+            }
+            _ => None,
+        };
+        Ran {
+            answer: Answer {
+                data: Some(self.cleanup_data(
+                    accepted.operation_id,
+                    remote_branch,
+                    Some(pending),
+                    configuration,
+                )),
+                effects,
+                recovery,
+                offers_nothing,
+                local_change: removed,
+                ..Answer::stopped(code)
+            }
+            .naming(service, &accepted.root(), blocker.as_ref()),
             standing: Standing::Owed,
         }
     }
@@ -1492,6 +1699,7 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 Ok(Observed::Blocked(blockers)) => Some(blockers),
                 Ok(
                     Observed::Ready(_)
+                    | Observed::Cleanup(_)
                     | Observed::NothingToWithdraw
                     | Observed::PrimaryHoldsDocument
                     | Observed::PublicationRemoteRequired,
@@ -1565,6 +1773,7 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 outcome: Branched::Promotion(outcome),
                 index_pending,
             })) => self.promotion_branch_reached(call.service, accepted, &outcome, index_pending),
+            Some(Ok(Called::Cleanup(reached))) => self.cleanup_reached(accepted, &reached),
             Some(Err(stop)) => {
                 let stop = self.interrupted_as_asked(call, accepted, stop);
                 self.stopped(call.service, accepted, stop, entered_again)
@@ -1742,6 +1951,7 @@ impl<V: LifecycleVerb> Binding for LifecycleBinding<V> {
         let position = primary_position(&root)?;
         self.expected = match &observed {
             Observed::Ready(ready) => Some(ready.expected),
+            Observed::Cleanup(ready) => Some(ready.expected),
             Observed::Blocked(_)
             | Observed::NothingToWithdraw
             | Observed::PrimaryHoldsDocument
@@ -1791,6 +2001,18 @@ impl<V: LifecycleVerb> Confirmed for LifecycleBinding<V> {
         let digest = digest_of(V::COMMAND, &observed);
         let ready = match observed {
             Observed::Ready(ready) => ready,
+            Observed::Cleanup(ready) => {
+                return Ok(Previewed {
+                    observation: digest.to_stored(),
+                    effects: cleanup_effects(&ready),
+                    details: PreviewDetailsDto::ContextCleanup(Box::new(cleanup_preview(
+                        &self.id,
+                        V::DTO_KIND,
+                        self.slug_of(call.service, &root),
+                        &ready,
+                    ))),
+                });
+            }
             unoffered @ (Observed::NothingToWithdraw
             | Observed::PrimaryHoldsDocument
             | Observed::PublicationRemoteRequired) => {
@@ -1940,6 +2162,10 @@ impl<V: LifecycleVerb> Confirmed for LifecycleBinding<V> {
                 self.expected = Some(ready.expected);
                 Ok(Seen::State { found, own: None })
             }
+            Observed::Cleanup(ready) => {
+                self.expected = Some(ready.expected);
+                Ok(Seen::State { found, own: None })
+            }
             // A withdraw that has nothing left to withdraw is a state the
             // consent was not given for.
             Observed::NothingToWithdraw | Observed::PrimaryHoldsDocument => {
@@ -1978,6 +2204,35 @@ pub(super) fn recorded_effects<V: LifecycleVerb>(
             &parent,
         ),
         Ok(None) | Err(_) => Effects::not_requested(),
+    }
+}
+
+/// What a cleanup request that has not settled shows of its effects: its
+/// record is in the table of its item's kind, which the operation's ID says.
+pub(super) fn recorded_cleanup_effects(
+    service: &RepositoryService,
+    accepted: &Accepted,
+) -> Effects {
+    let root = accepted.root();
+    let parent = CleanupTicket::parent(service, &root, accepted.operation_id)
+        .ok()
+        .flatten()
+        .map(|parent| (AuthoringKind::Ticket, parent))
+        .or_else(|| {
+            CleanupDocument::parent(service, &root, accepted.operation_id)
+                .ok()
+                .flatten()
+                .map(|parent| (AuthoringKind::Document, parent))
+        });
+    match parent {
+        Some((kind, parent)) => parent_effects(
+            &kind,
+            service,
+            &root,
+            accepted.position.base_ref.as_deref(),
+            &parent,
+        ),
+        None => Effects::not_requested(),
     }
 }
 
@@ -2029,6 +2284,57 @@ fn landed_push(
         .map(|stored| stored.commit)
 }
 
+/// What a cleanup's record stored of the remote's branch, as the data says it.
+fn remote_branch_state(outcome: RemoteBranchOutcome) -> ContextCleanupRemoteBranch {
+    match outcome {
+        RemoteBranchOutcome::Deleted => ContextCleanupRemoteBranch::Deleted,
+        RemoteBranchOutcome::Absent => ContextCleanupRemoteBranch::Absent,
+        RemoteBranchOutcome::Unneeded => ContextCleanupRemoteBranch::Unneeded,
+    }
+}
+
+/// What a cleanup's record shows of its effects, by its step: nothing before
+/// its removal, a cleanup that is pending through it, and a complete one once
+/// it has finished, whose context the index holds when it has indexed it.
+fn cleanup_parent_effects(
+    service: &RepositoryService,
+    root: &Path,
+    parent: &ParentView<LifecycleBlocker>,
+) -> Effects {
+    match parent.step {
+        ParentStep::Complete => Effects {
+            discovery: if service.contexts_indexed(
+                root,
+                &[crate::repository::discovery::ContextKey::Item(
+                    parent.item_id.clone(),
+                )],
+            ) {
+                DiscoveryEffect::Current
+            } else {
+                DiscoveryEffect::Pending
+            },
+            cleanup: CleanupEffect::Complete,
+            ..Effects::not_requested()
+        },
+        ParentStep::RemoteDeleting
+        | ParentStep::RemoteDeleted
+        | ParentStep::WorktreeRemoving
+        | ParentStep::WorktreeRemoved
+        | ParentStep::BranchDeleted => Effects {
+            cleanup: CleanupEffect::Pending,
+            ..Effects::not_requested()
+        },
+        ParentStep::Confirmed
+        | ParentStep::ContextSynchronized
+        | ParentStep::Integrating
+        | ParentStep::Integrated
+        | ParentStep::Published
+        | ParentStep::PublicationPending
+        | ParentStep::Abandoned
+        | ParentStep::Superseded => Effects::not_requested(),
+    }
+}
+
 /// The effects a parent shows: its own, by its step, and what its children made
 /// that stays whatever stopped it. Before integration that is the
 /// context child's merge on the context's branch and its landed push. After it,
@@ -2044,6 +2350,9 @@ fn parent_effects(
     primary: Option<&str>,
     parent: &ParentView<LifecycleBlocker>,
 ) -> Effects {
+    if parent.path == RecordPath::Cleanup {
+        return cleanup_parent_effects(service, root, parent);
+    }
     let integrated = parent_integrated(root, primary, parent);
     let scope = ScopeKey::for_repository(root);
     // A checkpoint is written once the context's branch holds it, or primary
@@ -2175,6 +2484,10 @@ fn stop_answer(stop: &Stop) -> (ResultCode, Option<Vec<LifecycleBlocker>>, bool)
         Stop::PollYielding => (ResultCode::PollYielding, None, false),
         Stop::Cancelled => (ResultCode::Cancelled, None, false),
         Stop::Interrupted | Stop::RecoveryRequired => (ResultCode::RecoveryRequired, None, false),
+        Stop::ConfigurationChanged {
+            remote: _,
+            primary: _,
+        } => (ResultCode::RecoveryRequired, None, false),
         Stop::OperationMismatch => (ResultCode::RequestMismatch, None, true),
     }
 }

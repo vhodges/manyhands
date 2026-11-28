@@ -9,6 +9,11 @@ use super::{
     observe::{self, ClosureObservation, ClosureRefusal, PreparedClosureObservation, Verb},
     record::{self, ClosureKind, ClosureRecord},
 };
+use crate::repository::promotion::{
+    cleanup_run::{CleanupLifecycle, CleanupRecord},
+    lifecycle_record::{self as parent, CleanupBegin},
+    record::RemoteBranchOutcome,
+};
 use crate::{
     canonical::{Integration, ItemId, RepositoryConfig},
     repository::{
@@ -1053,5 +1058,73 @@ impl Lifecycle for TicketWithdrawLifecycle {
     }
     fn index_pending(outcome: ClosureOutcome) -> TicketClosureResult {
         Close::index_pending(outcome)
+    }
+}
+
+/// `context cleanup` of a ticket: its record is a `ticket_closures` row of the
+/// action `cleanup`.
+pub(in super::super) struct TicketCleanup;
+
+impl CleanupRecord for ClosureRecord {
+    fn remote_branch(&self) -> Option<RemoteBranchOutcome> {
+        self.remote_branch
+    }
+    fn set_remote_branch(&mut self, outcome: RemoteBranchOutcome) {
+        self.remote_branch = Some(outcome);
+    }
+    fn primary_branch(&self) -> Option<&str> {
+        self.primary_branch.as_deref()
+    }
+    fn refuse(&mut self) {
+        self.step = record::ClosureStep::Abandoned;
+        self.cleanup = None;
+        self.refusal = Some(record::Refusal::ExternalChange);
+    }
+}
+
+impl CleanupLifecycle for TicketCleanup {
+    type Record = ClosureRecord;
+    const KIND: LifecycleKind = LifecycleKind::TicketClosure;
+
+    fn existing(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+        item: &ItemId,
+        expectation: [u8; 32],
+    ) -> Result<Option<ClosureRecord>, RepositoryError> {
+        parent::existing_record::<ClosureRecord>(
+            tx,
+            id,
+            op,
+            item,
+            ClosureExpectation::from_bytes(expectation),
+        )
+    }
+    fn begin(
+        tx: &Transaction<'_>,
+        id: i64,
+        op: OperationId,
+        item: &ItemId,
+        expectation: [u8; 32],
+        remote: Option<&str>,
+        begin: &CleanupBegin,
+    ) -> Result<ClosureRecord, RepositoryError> {
+        record::begin_cleanup_record(
+            tx,
+            id,
+            op,
+            item,
+            ClosureExpectation::from_bytes(expectation),
+            remote,
+            begin,
+        )
+    }
+    fn save_record(
+        tx: &Transaction<'_>,
+        id: i64,
+        r: &ClosureRecord,
+    ) -> Result<(), RepositoryError> {
+        record::save_record(tx, id, r)
     }
 }

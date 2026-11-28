@@ -330,6 +330,7 @@ pub enum PreviewDetailsDto {
     Lifecycle(Box<LifecyclePreviewDto>),
     PullRequestClosure(Box<PullRequestClosurePreviewDto>),
     PullRequestPromotion(Box<PullRequestPromotionPreviewDto>),
+    ContextCleanup(Box<ContextCleanupPreviewDto>),
 }
 
 contract_enum!(
@@ -447,6 +448,7 @@ contract_enum!(
         TicketInvalidAfterClosure => "ticket_invalid_after_closure",
         IdentityRequired => "identity_required",
         RemoteContextUnmaterialized => "remote_context_unmaterialized",
+        NotDoneOnPrimary => "not_done_on_primary",
     }
 );
 
@@ -455,6 +457,168 @@ contract_enum!(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LifecycleBlockedDto {
     pub blockers: Vec<LifecycleBlocker>,
+}
+
+contract_enum!(
+    /// The tag of `ContextCleanupPreviewDto`: one value, so that the details
+    /// of a cleanup's preview are told apart by it alone.
+    ContextCleanupPreviewType {
+        ContextCleanupPreview => "context_cleanup_preview",
+    }
+);
+
+/// What a preview of `context cleanup` shows (CC7): the item, its context and
+/// the remote's copy of it, and the entries the primary does not hold. It
+/// holds names, commits and paths, and no title, body or content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextCleanupPreviewDto {
+    pub r#type: ContextCleanupPreviewType,
+    pub item_id: String,
+    pub kind: ItemDtoKind,
+    /// The ticket's short code, when the index holds one.
+    pub slug: Option<String>,
+    /// The item's editing branch, as its short name.
+    pub branch: String,
+    pub primary_branch: String,
+    /// The publication remote, by its name. Null for a repository with none.
+    pub remote: Option<String>,
+    /// `L`: the editing branch's head.
+    pub context_oid: String,
+    /// `R`: the remote-tracking ref's value whenever the ref exists, a stale
+    /// one of a deleted branch included. Null with no remote or no ref.
+    pub remote_context_oid: Option<String>,
+    /// The local primary's head.
+    pub primary_oid: String,
+    /// What the branch holds that the primary does not: empty when the
+    /// primary holds it all, else each path and its change against the
+    /// primary.
+    pub unheld: Vec<LifecyclePathChangeDto>,
+}
+
+contract_enum!(
+    /// The tag of `ContextCleanupMutationDto`: one value, so that the data of
+    /// a cleanup is told apart by it alone.
+    ContextCleanupMutationType {
+        ContextCleanup => "context_cleanup",
+    }
+);
+
+contract_enum!(
+    /// What the cleanup found of the remote's copy of the branch when it went
+    /// past it: it deleted the branch, it was not there, or there was none to
+    /// delete (no remote, or no remote-tracking tip).
+    ContextCleanupRemoteBranch {
+        Deleted => "deleted",
+        Absent => "absent",
+        Unneeded => "none",
+    }
+);
+
+contract_enum!(
+    /// Why a cleanup that stopped is unfinished: it was cancelled, the removal
+    /// of its worktree and branch needs recovery, or the publication remote or
+    /// primary branch is no longer the one it began with.
+    ContextCleanupPending {
+        Cancelled => "cancelled",
+        RecoveryRequired => "recovery_required",
+        ConfigurationChanged => "configuration_changed",
+    }
+);
+
+/// The publication remote and primary branch a cleanup began with, which a
+/// configuration that changed under it must be restored to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextCleanupConfigurationDto {
+    /// Null for a cleanup that began with no publication remote.
+    pub remote: Option<String>,
+    pub primary_branch: Option<String>,
+}
+
+/// What `context cleanup` reports: the item, the operation, and the outcome of
+/// the remote's branch (CC17), null while the cleanup has not gone past it. A
+/// cleanup that stopped says why. It holds IDs and fixed categories, no title
+/// or body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextCleanupMutationDto {
+    pub r#type: ContextCleanupMutationType,
+    pub item_id: String,
+    pub kind: ItemDtoKind,
+    pub operation_id: String,
+    pub remote_branch: Option<ContextCleanupRemoteBranch>,
+    /// Set exactly when the cleanup is unfinished.
+    pub pending: Option<ContextCleanupPending>,
+    /// Set exactly when the configuration changed (`configuration_changed`).
+    pub configuration: Option<ContextCleanupConfigurationDto>,
+}
+
+impl ContextCleanupMutationDto {
+    /// `from_stored`, for the tests of a front end that builds an answer.
+    #[doc(hidden)]
+    pub fn from_stored_for_testing(stored: &serde_json::Value) -> Option<Self> {
+        Self::from_stored(stored)
+    }
+
+    /// The data as a finished record stored it: a closed object of its seven
+    /// keys, each of its shape.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        fn known<T: Copy>(all: &[T], name: fn(T) -> &'static str, text: &str) -> Option<T> {
+            all.iter().copied().find(|known| name(*known) == text)
+        }
+        let text = |value: &serde_json::Value| -> Option<Option<String>> {
+            match value {
+                serde_json::Value::Null => Some(None),
+                value => Some(Some(value.as_str()?.to_owned())),
+            }
+        };
+        if stored.as_object()?.len() != 7 {
+            return None;
+        }
+        let remote_branch = match text(stored.get("remote_branch")?)? {
+            Some(state) => Some(known(
+                &ContextCleanupRemoteBranch::ALL,
+                ContextCleanupRemoteBranch::as_str,
+                &state,
+            )?),
+            None => None,
+        };
+        let pending = match text(stored.get("pending")?)? {
+            Some(reason) => Some(known(
+                &ContextCleanupPending::ALL,
+                ContextCleanupPending::as_str,
+                &reason,
+            )?),
+            None => None,
+        };
+        let configuration = match stored.get("configuration")? {
+            serde_json::Value::Null => None,
+            configuration => {
+                if configuration.as_object()?.len() != 2 {
+                    return None;
+                }
+                Some(ContextCleanupConfigurationDto {
+                    remote: text(configuration.get("remote")?)?,
+                    primary_branch: text(configuration.get("primary_branch")?)?,
+                })
+            }
+        };
+        Some(Self {
+            r#type: known(
+                &ContextCleanupMutationType::ALL,
+                ContextCleanupMutationType::as_str,
+                stored.get("type")?.as_str()?,
+            )?,
+            item_id: stored.get("item_id")?.as_str()?.to_owned(),
+            kind: known(
+                &ItemDtoKind::ALL,
+                ItemDtoKind::as_str,
+                stored.get("kind")?.as_str()?,
+            )?,
+            operation_id: stored.get("operation_id")?.as_str()?.to_owned(),
+            remote_branch,
+            pending,
+            configuration,
+        })
+    }
 }
 
 /// What a preview of `item republish` shows: the item's editing branch,
@@ -1094,6 +1258,8 @@ pub enum MutationDataDto {
     PullRequestClosure(Box<PullRequestClosureMutationDto>),
     /// Of a pull-request promote that finished, whatever way (design Part D).
     PullRequestPromotion(Box<PullRequestPromotionMutationDto>),
+    /// Of a `context cleanup`, finished or stopped (design Part E).
+    ContextCleanup(Box<ContextCleanupMutationDto>),
     /// Of an `item sync` that published, or found current, a branch whose
     /// ticket holds a provisional closure: where to open the pull request.
     PullRequestLink(Box<PullRequestLinkDataDto>),
@@ -3283,6 +3449,8 @@ impl MutationDataDto {
             | Self::PullRequestClosure(_)
             | Self::PullRequestPromotion(_)
             | Self::PullRequestLink(_)
+            // A cleanup's category carries no authority either.
+            | Self::ContextCleanup(_)
             | Self::PollPolicy(_)
             // A poll's report names no host; a host it stopped for is reported
             // as a synchronization's is.
@@ -3423,6 +3591,9 @@ impl MutationDataDto {
                 ContextRetirementMutationDto::from_stored(stored).map(Self::ContextRetirement)
             }
             Command::ContextPrepare => ContextMutationDto::from_stored(stored).map(Self::Context),
+            // A cleanup's data, finished or stopped.
+            Command::ContextCleanup => ContextCleanupMutationDto::from_stored(stored)
+                .map(|data| Self::ContextCleanup(Box::new(data))),
             // A direct promote's data, and a blocked or a refused one's of
             // either mode, is the lifecycle's, told apart by its tag.
             Command::DocumentPromote
@@ -4126,5 +4297,52 @@ mod pull_request_closure_tests {
             MutationDataDto::from_stored(Command::ItemSync, &extra),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod context_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn a_cleanup_s_stored_data_is_closed_typed_and_read_by_its_command() {
+        let valid = serde_json::json!({
+            "type": "context_cleanup", "kind": "document",
+            "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "remote_branch": "none", "pending": null, "configuration": null,
+        });
+        let stored =
+            MutationDataDto::from_stored(Command::ContextCleanup, &valid).expect("a cleanup");
+        let again = serde_json::to_value(&stored).unwrap();
+        assert_eq!(again, valid);
+        // A stop names why, and what the configuration began with.
+        let stopped = serde_json::json!({
+            "type": "context_cleanup", "kind": "ticket",
+            "item_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "remote_branch": null, "pending": "configuration_changed",
+            "configuration": {"remote": null, "primary_branch": "main"},
+        });
+        assert!(ContextCleanupMutationDto::from_stored(&stopped).is_some());
+        for (key, bad) in [
+            ("type", "poll"),
+            ("kind", "folder"),
+            ("remote_branch", "kept"),
+            ("pending", "context_changed"),
+        ] {
+            let mut changed = valid.clone();
+            changed[key] = bad.into();
+            assert!(
+                ContextCleanupMutationDto::from_stored(&changed).is_none(),
+                "{key}"
+            );
+        }
+        let mut extra = valid.clone();
+        extra["source"] = "private".into();
+        assert!(ContextCleanupMutationDto::from_stored(&extra).is_none());
+        let mut open = valid;
+        open["configuration"] = serde_json::json!({"remote": "origin"});
+        assert!(ContextCleanupMutationDto::from_stored(&open).is_none());
     }
 }

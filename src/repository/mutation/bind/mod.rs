@@ -35,6 +35,7 @@ use super::{
 };
 
 pub(crate) mod abandon;
+pub(crate) mod cleanup;
 pub(crate) mod comment;
 pub(crate) mod conflict;
 pub(crate) mod context;
@@ -1093,6 +1094,10 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
                 service, &accepted,
             ));
         }
+        // A cleanup's record is in the table of its item's kind.
+        Some(Command::ContextCleanup) => {
+            return Recorded::of(lifecycle::recorded_cleanup_effects(service, &accepted));
+        }
         _ => {}
     }
     let journal = accepted.journal_row(service);
@@ -1204,9 +1209,12 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
             Recorded::of(repair::recorded_effects(record, &accepted))
         }
         // Answered above, from the parent record: this is not reached.
-        Some(Command::DocumentPromote | Command::TicketClose | Command::TicketWithdrawClosure) => {
-            Recorded::nothing()
-        }
+        Some(
+            Command::DocumentPromote
+            | Command::TicketClose
+            | Command::TicketWithdrawClosure
+            | Command::ContextCleanup,
+        ) => Recorded::nothing(),
         // A poll names refs and items in its data and has no effect to show:
         // what it moved of an unfinished request is its report's to say.
         Some(Command::PollOnce) => Recorded::nothing(),

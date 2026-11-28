@@ -2497,7 +2497,11 @@ fn refresh_with_publication<L: Lifecycle>(
 /// the whole repository is observed. Says whether the index now holds them.
 /// One that does not complete closes the row it began, as folder create's
 /// does, and leaves them marked, for the next exit, resume or refresh.
-fn index_exit(service: &RepositoryService, root: &Path, contexts: &[ContextKey]) -> bool {
+pub(super) fn index_exit(
+    service: &RepositoryService,
+    root: &Path,
+    contexts: &[ContextKey],
+) -> bool {
     boundary(service, root, FailurePoint::RefreshFailure).is_ok()
         && service.index_lifecycle_exit(root, contexts) == LifecycleIndexStep::Indexed
 }

@@ -91,6 +91,7 @@ const NO_INPUT: &[&str] = &[
     "document promote",
     "ticket close",
     "ticket withdraw-closure",
+    "context cleanup",
     "poll once",
     "poll pause",
     "poll resume",
@@ -306,6 +307,17 @@ const DATA: &[(&str, &[&str])] = &[
             "blocked",
         ],
     ),
+    // A cleanup's preview, its blocked prepares and its answers are its own;
+    // a busy or recoverable stop that names an operation is `blocked`.
+    (
+        "context cleanup",
+        &[
+            "context_cleanup_preview",
+            "lifecycle_blocked",
+            "context_cleanup_mutation",
+            "blocked",
+        ],
+    ),
     // A first call's host stop carries the synchronization's host data.
     (
         "poll once",
@@ -448,7 +460,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 46);
+    assert_eq!(mutating.len(), 47);
 }
 
 #[test]
@@ -466,7 +478,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 83);
+    assert_eq!(catalogued.len(), 84);
 }
 
 #[test]

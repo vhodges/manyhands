@@ -1,4 +1,4 @@
-//! `document promote`, `ticket close` and `ticket withdraw-closure`: C2's confirmed flow around one
+//! `document promote`, `ticket close`, `ticket withdraw-closure` and `context cleanup`: C2's confirmed flow around one
 //! library mutation, in the Ctrl-C window (`mutate.rs`), with C2's bounded
 //! retry. None takes input, and none reads the item first: the library
 //! answers an unknown ID or a wrong kind. Results are rendered by
@@ -10,8 +10,8 @@ use clap::ArgMatches;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        DocumentPromoteInput, ItemDtoKind, Mutation, RepositoryService, RequestId,
-        TicketCloseInput, TicketWithdrawClosureInput,
+        ContextCleanupInput, DocumentPromoteInput, ItemDtoKind, Mutation, RepositoryService,
+        RequestId, TicketCloseInput, TicketWithdrawClosureInput,
     },
 };
 
@@ -34,7 +34,7 @@ pub fn document_promote(
         session,
         spec,
         args,
-        ItemDtoKind::Document,
+        Some(ItemDtoKind::Document),
         |root, id| Mutation::DocumentPromote(DocumentPromoteInput { root, id }),
     )
 }
@@ -50,7 +50,7 @@ pub fn ticket_close(
         session,
         spec,
         args,
-        ItemDtoKind::Ticket,
+        Some(ItemDtoKind::Ticket),
         |root, id| Mutation::TicketClose(TicketCloseInput { root, id }),
     )
 }
@@ -66,9 +66,22 @@ pub fn ticket_withdraw_closure(
         session,
         spec,
         args,
-        ItemDtoKind::Ticket,
+        Some(ItemDtoKind::Ticket),
         |root, id| Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput { root, id }),
     )
+}
+
+/// `context cleanup`: the item's kind is the library's to find, so its
+/// output is worded for neither.
+pub fn context_cleanup(
+    service: &RepositoryService,
+    session: &mut Session,
+    spec: &'static CommandSpec,
+    args: &ArgMatches,
+) -> Output {
+    run(service, session, spec, args, None, |root, id| {
+        Mutation::ContextCleanup(ContextCleanupInput { root, id })
+    })
 }
 
 fn run(
@@ -76,7 +89,7 @@ fn run(
     session: &mut Session,
     spec: &'static CommandSpec,
     args: &ArgMatches,
-    kind: ItemDtoKind,
+    kind: Option<ItemDtoKind>,
     build: fn(PathBuf, ItemId) -> Mutation,
 ) -> Output {
     let selected = || -> Result<_, Output> {
@@ -112,9 +125,15 @@ fn run(
                     .flatten()
                     .map(|record| record.command)
             };
-            human_lifecycle::prepare(kind, envelope, &holder)
+            match kind {
+                Some(kind) => human_lifecycle::prepare(kind, envelope, &holder),
+                None => human_lifecycle::cleanup_prepare(envelope, &holder),
+            }
         },
-        human_lifecycle::output,
+        |envelope, supplied| match kind {
+            Some(_) => human_lifecycle::output(envelope, supplied),
+            None => human_lifecycle::cleanup_output(envelope, supplied),
+        },
     )
 }
 

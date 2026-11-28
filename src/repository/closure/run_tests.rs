@@ -4,7 +4,9 @@
 //! exact delete, the boundary hooks and the effect counters are promotion's
 //! (`promotion::run_tests`), called, not copied.
 use super::{
-    lifecycle::{TicketClosureLifecycle, TicketWithdrawLifecycle, lifecycle_request},
+    lifecycle::{
+        TicketCleanup, TicketClosureLifecycle, TicketWithdrawLifecycle, lifecycle_request,
+    },
     observe::closed_ticket_bytes,
     record::{self, ClosureKind, ClosureRecord, ClosureStep},
     test_support::{self as support, ID, checkout, commit, id, parse_ticket, read, ticket, write},
@@ -19,6 +21,7 @@ use crate::repository::{
     SynchronizationTarget, SynchronizeRemoteRequest, TicketFilter,
     keys::SessionCredentials,
     promotion::{
+        cleanup_tests::{self, Subject},
         lifecycle::LifecycleError,
         record::ChildExecution,
         run::{self, PromotionIo},
@@ -2841,4 +2844,79 @@ fn a_close_or_promotion_behind_a_live_hand_off_waits() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A ticket whose context holds work the primary does not, as `context cleanup`'s
+/// tables (`promotion::cleanup_tests`) have it.
+struct CleanupWorld(Fixture);
+impl CleanupWorld {
+    fn new() -> Self {
+        Self(Fixture::new())
+    }
+    fn remote() -> Self {
+        Self(Fixture::remote())
+    }
+    /// The ticket's file with the closure the primary holds, as a close writes it.
+    fn closed(&self, bytes: &[u8]) -> Vec<u8> {
+        closed_ticket_bytes(bytes, support::at(1_700_000_000), CLOSED_BY).unwrap()
+    }
+}
+impl Subject for CleanupWorld {
+    type Lifecycle = TicketCleanup;
+    const KIND: AuthoringKind = AuthoringKind::Ticket;
+    fn service(&self) -> &RepositoryService {
+        &self.0.service
+    }
+    fn root(&self) -> &Path {
+        self.0.root()
+    }
+    fn id(&self) -> ItemId {
+        id()
+    }
+    fn repo(&self) -> &git2::Repository {
+        &self.0.repo
+    }
+    fn item_file(&self) -> String {
+        ticket()
+    }
+    fn merge_into_primary(&self) {
+        checkout(&self.0.repo, self.0.context_oid());
+        let closed = self.closed(&read(&self.0.repo, &ticket()));
+        write(&self.0.repo, &ticket(), closed);
+        commit(&self.0.repo);
+    }
+    fn squash_into_primary(&self) {
+        let held = support::tree_bytes(&self.0.repo, self.0.context_oid(), &ticket());
+        checkout(&self.0.repo, self.0.base);
+        write(&self.0.repo, &ticket(), self.closed(&held));
+        commit(&self.0.repo);
+    }
+    fn table(&self) -> &'static str {
+        "ticket_closures"
+    }
+    fn track(&self, oid: Oid) {
+        self.0
+            .repo
+            .reference(&tracking_context_ref(), oid, true, "fixture")
+            .unwrap();
+    }
+    fn commit_in_context(&self, path: &str, bytes: &str) -> Oid {
+        write(&self.0.context, path, bytes);
+        commit(&self.0.context)
+    }
+}
+
+#[test]
+fn context_cleanup_prepare_outcomes() {
+    cleanup_tests::prepare_outcomes(CleanupWorld::new, CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_runs_with_no_remote() {
+    cleanup_tests::local_runs(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_is_listed_and_resumed() {
+    cleanup_tests::listed_and_resumed(CleanupWorld::new);
 }

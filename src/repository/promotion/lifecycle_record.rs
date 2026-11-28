@@ -8,9 +8,9 @@ use super::lifecycle::{LifecycleKind, LifecycleRecord, LifecycleRefusal, ParentS
 use crate::{
     canonical::ItemId,
     repository::{
-        OperationId, RemoteOperationAction, RemoteOperationPhase, RemoteOperationPriority,
-        RemoteOperationTarget, RepositoryError, RepositoryErrorKind, RepositoryOperation,
-        RepositoryService,
+        ContextKey, OperationId, RemoteOperationAction, RemoteOperationPhase,
+        RemoteOperationPriority, RemoteOperationTarget, RepositoryError, RepositoryErrorKind,
+        RepositoryOperation, RepositoryService,
         cleanup::{self, RetirementEvidence},
         closure::record::{ClosureRecord, ClosureStep},
         lifecycle_contexts, mark_registered_lifecycle_contexts_dirty,
@@ -160,6 +160,20 @@ impl CleanupFacts<'_> {
                         | BranchDeleted
                 )
     }
+}
+
+/// What a cleanup record is begun with: the facts its consent bound. All are
+/// immutable from insert (R-28): `context` is `L` and `remote_context` is `R`.
+pub(in super::super) struct CleanupBegin {
+    pub context: Oid,
+    pub remote_context: Option<Oid>,
+    pub unheld_digest: [u8; 32],
+    pub primary_branch: String,
+    /// The digest of the publication remote's endpoints, set exactly when the
+    /// record has a remote.
+    pub endpoint_digest: Option<[u8; 32]>,
+    /// The repository's mode at begin, which the record only records.
+    pub mode: crate::canonical::Integration,
 }
 
 pub(in super::super) fn mismatch(kind: LifecycleKind) -> RepositoryError {
@@ -1124,13 +1138,15 @@ pub(in super::super) fn complete_record<R: ParentRecord>(
             |row| row.get(0),
         )
         .map_err(|_| state::recovery_required())?;
-    mark_registered_lifecycle_contexts_dirty(
-        tx,
-        id,
-        std::path::Path::new(&root),
-        &lifecycle_contexts(r.item_id()),
-    )
-    .map_err(|_| state::recovery_required())?;
+    // A cleanup record changes its item's context alone: the primary moved
+    // for no one.
+    let changed = if r.path() == RecordPath::Cleanup {
+        vec![ContextKey::Item(r.item_id().clone())]
+    } else {
+        lifecycle_contexts(r.item_id()).to_vec()
+    };
+    mark_registered_lifecycle_contexts_dirty(tx, id, std::path::Path::new(&root), &changed)
+        .map_err(|_| state::recovery_required())?;
     tx.execute(&format!("UPDATE {} SET step='complete',cleanup_category=NULL,cancel_requested=0,updated_at=max(updated_at,?2) WHERE operation_id=?1",R::KIND.table()),params![op.to_string(),now()]).map_err(|_|state::recovery_required())?;
     if let Some(owner) = owner {
         reservation::finish_parent(R::KIND, service, tx, id, owner)?;
