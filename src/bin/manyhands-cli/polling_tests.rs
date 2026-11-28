@@ -592,6 +592,56 @@ fn the_poll_warns_when_the_root_is_off_the_primary() {
     assert!(!stdout(&output).contains("merges into"));
 }
 
+/// Ruling 12-1: `poll once --retire-completed` prints the same line after its
+/// embedded poll's primary target, from the checkout as it is when rendered.
+#[test]
+fn the_retiring_poll_warns_when_the_root_is_off_the_primary() {
+    use manyhands::repository::{
+        PollRetirementCompletion, PollRetirementMutationDto, PollRetirementMutationType,
+    };
+    const LINE: &str =
+        "  merges into main are not noticed until the root is on main with no changes\n";
+    let (_guard, path, repository) = root_on_main();
+    let retiring = |path: &str| {
+        let mut envelope = poll_envelope(
+            ResultCode::Ok,
+            vec![
+                primary_target("main", PollTargetDisposition::Current),
+                context_target(),
+            ],
+        );
+        let Some(MutationDataDto::Poll(poll)) = envelope.data.take() else {
+            unreachable!()
+        };
+        envelope.data = Some(MutationDataDto::PollRetirement(PollRetirementMutationDto {
+            r#type: PollRetirementMutationType::PollRetirement,
+            poll,
+            completion: PollRetirementCompletion::Completed,
+            stop_code: None,
+            retirements: Vec::new(),
+        }));
+        envelope.scope.repository = Some(path.to_owned());
+        let output = once_output_in_mode(&envelope, false, ROOT, true);
+        stdout(&output).to_owned()
+    };
+    // On a clean primary: no line.
+    assert!(!retiring(&path).contains("merges into"));
+    // Off the primary: the line follows the primary's own lines, inside the
+    // embedded report and before the next target.
+    let head = repository.head().unwrap().peel_to_commit().unwrap();
+    repository.branch("elsewhere", &head, false).unwrap();
+    repository.set_head("refs/heads/elsewhere").unwrap();
+    let text = retiring(&path);
+    let lines: Vec<_> = text.lines().collect();
+    let primary = lines
+        .iter()
+        .position(|line| line.starts_with("target: refs/heads/main "))
+        .unwrap();
+    assert_eq!(lines[primary + 2], LINE.trim_end_matches('\n'));
+    assert!(lines[primary + 3].starts_with("target: refs/heads/manyhands/ticket/"));
+    assert_eq!(text.matches("merges into").count(), 1);
+}
+
 #[test]
 fn retirement_report_distinguishes_as_of_cut_from_current_child_actions() {
     use manyhands::repository::{

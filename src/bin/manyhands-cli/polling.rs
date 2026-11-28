@@ -231,9 +231,11 @@ fn setup_poll_lines(data: &SetupPollDto) -> String {
 
 /// Historical results are immutable. Only the envelope's ordinary child
 /// recovery actions describe what can be done now; never reconstruct a loop.
-fn retirement_report(data: &PollRetirementMutationDto) -> String {
+fn retirement_report(data: &PollRetirementMutationDto, root: &str) -> String {
     let mut out = String::from("poll (original observation report):\n");
-    out.push_str(&report(&data.poll, None));
+    // The warning is read from the checkout as it is now (R-44), so the frozen
+    // report does not matter to it.
+    out.push_str(&report(&data.poll, Some(root)));
     out.push_str(&format!(
         "retirements (as-of-pass): completion={} stop_code={}\n",
         data.completion.as_str(),
@@ -331,7 +333,7 @@ fn once_output_in_mode(
         }
         Some(MutationDataDto::PollRetirement(data)) => {
             plain.data = None;
-            retirement_report(data)
+            retirement_report(data, envelope.scope.repository.as_deref().unwrap_or(root))
         }
         Some(MutationDataDto::SetupPoll(data)) => {
             plain.data = None;
