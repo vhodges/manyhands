@@ -1075,6 +1075,9 @@ impl CleanupRecord for ClosureRecord {
     fn primary_branch(&self) -> Option<&str> {
         self.primary_branch.as_deref()
     }
+    fn endpoint_digest(&self) -> Option<[u8; 32]> {
+        self.endpoint_digest
+    }
     fn refuse(&mut self) {
         self.step = record::ClosureStep::Abandoned;
         self.cleanup = None;

@@ -11,19 +11,22 @@ use super::{
     },
     cleanup_run::{
         CleanupContextRequest, CleanupLifecycle, CleanupRecord, ContextCleanupError,
-        ContextCleanupResult,
+        ContextCleanupResult, run_cleanup_lifecycle,
     },
     lifecycle::{CancellationProbe, LifecycleRecord, ParentStep},
     record::{CleanupCategory, RemoteBranchOutcome},
     run::Unobserved,
+    run_tests::FakeIo,
 };
 use crate::{
     canonical::ItemId,
     repository::{
         AuthoringKind, CancellationToken, ContextCleanupInput, FailurePoint, Mutation,
         MutationDataDto, OperationId, PrepareDataDto, PreviewDetailsDto, PreviewEffect,
+        RemoteOperationPriority, RemoteOperationTarget, RemoteRefPlan, RemoteReservationOutcome,
         RepositoryService, RequestId,
-        remote::state,
+        keys::SessionCredentials,
+        remote::{reservation::RemotePollReservationOutcome, state},
         setup::record::{self as setup_record, SetupKind, SetupRecord},
     },
     results::{Envelope, Outcome, RecoveryActionKind, ResultCode},
@@ -148,6 +151,7 @@ pub(in super::super) fn run_with<S: Subject>(
 ) -> Result<ContextCleanupResult, ContextCleanupError> {
     s.service().cleanup_context_observed(
         call(s, op, expected),
+        &mut SessionCredentials::new(super::run_tests::NoCredentials),
         CancellationProbe::new(token.clone(), RequestId::new()),
         &mut Unobserved,
     )
@@ -1398,5 +1402,1768 @@ pub(in super::super) fn listed_and_resumed<S: Subject>(make: impl Fn() -> S) {
             "R11: {answer:?}"
         );
         assert!(paths(&s) == [true, true], "R11: nothing is removed");
+    }
+}
+
+// --- The remote part of the confirm (Task 9): its tables run over a
+// publication remote whose transport `FakeIo` scripts, so no case connects.
+
+type E = ContextCleanupError;
+
+/// A run over the scripted transport `io`, stopped by `token`.
+fn run_io<S: Subject>(
+    s: &S,
+    op: OperationId,
+    expected: ContextCleanupExpectation,
+    io: &mut FakeIo,
+    token: &CancellationToken,
+) -> Result<ContextCleanupResult, ContextCleanupError> {
+    run_cleanup_lifecycle::<S::Lifecycle>(
+        s.service(),
+        call(s, op, expected),
+        Some(CancellationProbe::new(token.clone(), RequestId::new())),
+        io,
+        &mut Unobserved,
+    )
+}
+
+/// The remote's branch is gone and was seen to be: no tracking ref, and the last
+/// poll recorded the branch deleted, so the history is known (R-43).
+fn observed_deleted<S: Subject>(s: &S) {
+    let segment = crate::repository::authoring_kind_segment(&S::KIND);
+    let tracking = format!("refs/remotes/origin/manyhands/{segment}/{}", s.id());
+    let last = s.repo().refname_to_id(&tracking).unwrap();
+    s.repo()
+        .find_reference(&tracking)
+        .unwrap()
+        .delete()
+        .unwrap();
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        tx.execute(
+            "DELETE FROM remote_ref_observations WHERE remote_ref=?1",
+            [context_ref(s)],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT OR REPLACE INTO remote_context_states(repository_id,remote_ref,tracking_ref,kind,item_id,publication_evidence,state,observed_at,last_advertised_oid)
+             SELECT id,?1,?2,?3,?4,'observed_published','remotely_deleted',0,?5 FROM repositories",
+            rusqlite::params![context_ref(s), tracking, segment, s.id().to_string(), last.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A subject with a publication remote whose context is one commit ahead of its
+/// tracking ref, which the primary holds: `(subject, L, R)`.
+fn ahead<S: Subject>(make: &impl Fn() -> S) -> (S, Oid, Oid) {
+    let s = make();
+    let r = tracking(&s).expect("a remote's tracking ref");
+    let l = s.commit_in_context("extra.txt", "extra\n");
+    s.merge_into_primary();
+    (s, l, r)
+}
+
+/// The item's remote-tracking ref.
+fn tracking<S: Subject>(s: &S) -> Option<Oid> {
+    s.repo()
+        .refname_to_id(&format!(
+            "refs/remotes/origin/manyhands/{}/{}",
+            crate::repository::authoring_kind_segment(&S::KIND),
+            s.id()
+        ))
+        .ok()
+}
+
+/// The phase of the registry's row under the cleanup's operation.
+fn row_phase<S: Subject>(s: &S, op: OperationId) -> Option<String> {
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        Ok(tx
+            .query_row(
+                "SELECT phase FROM remote_operation_records WHERE repository_id=?1 AND operation_ulid=?2",
+                rusqlite::params![id, op.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .ok())
+    })
+    .unwrap()
+}
+
+/// Whether the cleanup's row holds the repository's reservation.
+fn row_holds<S: Subject>(s: &S, op: OperationId) -> bool {
+    matches!(
+        row_phase(s, op).as_deref(),
+        Some("reserved" | "advertising" | "persisting")
+    )
+}
+
+/// What a finished run reports of the remote's branch.
+fn outcome_of(result: Result<ContextCleanupResult, ContextCleanupError>) -> RemoteBranchOutcome {
+    match result {
+        Ok(
+            ContextCleanupResult::Complete(outcome)
+            | ContextCleanupResult::IndexPending(crate::repository::IndexPending {
+                authoritative: outcome,
+                ..
+            }),
+        ) => outcome.remote_branch(),
+        other => panic!("not complete: {other:?}"),
+    }
+}
+
+/// Nothing was sent or asked of the remote.
+fn silent(io: &FakeIo) -> bool {
+    let calls = io.calls.borrow();
+    calls.deletes == 0 && calls.sent == 0 && calls.advertisements == 0
+}
+
+/// The registry's canonical root, which the run's boundary hooks are keyed by.
+fn hook_root<S: Subject>(s: &S) -> std::path::PathBuf {
+    std::fs::canonicalize(s.root()).unwrap()
+}
+
+fn on_boundary<S: Subject>(s: &S, hook: impl FnMut(&RepositoryService, FailurePoint) + 'static) {
+    super::run_tests::HOOKS.with(|hooks| {
+        hooks.borrow_mut().insert(hook_root(s), Box::new(hook));
+    });
+}
+fn clear_boundary() {
+    super::run_tests::HOOKS.with(|hooks| hooks.borrow_mut().clear());
+}
+
+/// A run stopped for good at `confirmed`, before it reserves: its record is
+/// begun and nothing else is.
+fn stopped_at_confirmed<S: Subject>(s: &S, op: OperationId, expected: ContextCleanupExpectation) {
+    let token = CancellationToken::new();
+    token.cancel();
+    let mut io = FakeIo::default();
+    let result = run_io(s, op, expected, &mut io, &token);
+    assert!(matches!(result, Err(E::Interrupted)), "{result:?}");
+    assert!(silent(&io));
+    assert_eq!(stored(s, op).step(), ParentStep::Confirmed);
+    assert_eq!(row_phase(s, op), None);
+}
+
+/// A run cancelled once it holds its reservation, before anything is sent: its
+/// record is at `confirmed` and its row holds the repository.
+fn stopped_holding<S: Subject + 'static>(
+    s: &S,
+    op: OperationId,
+    expected: ContextCleanupExpectation,
+) {
+    let token = CancellationToken::new();
+    let at = token.clone();
+    on_boundary(s, move |_, point| {
+        if point == FailurePoint::BeforeRemoteDeletion {
+            at.cancel();
+        }
+    });
+    let mut io = FakeIo::default();
+    let result = run_io(s, op, expected, &mut io, &token);
+    clear_boundary();
+    assert!(matches!(result, Err(E::Interrupted)), "{result:?}");
+    assert!(silent(&io));
+    assert_eq!(stored(s, op).step(), ParentStep::Confirmed);
+    assert!(row_holds(s, op), "{:?}", row_phase(s, op));
+}
+
+/// The root checkout, which holds the primary, has an unsaved change: a new
+/// blocker, which the consent no longer stands with and which the retirement
+/// of the context does not care about.
+fn primary_dirties<S: Subject>(s: &S) {
+    std::fs::write(s.root().join("ordinary.txt"), "changed\n").unwrap();
+}
+
+/// A reservation of another operation holds the repository, as a synchronization
+/// that is not working would: no process of this host is at work under it.
+fn other_holds<S: Subject>(s: &S, row: ProbeRow) -> OperationId {
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    // The registry holds the endpoints as they are, so a reservation after
+    // this one does not fence it by registering them.
+    let configuration = s
+        .service()
+        .observation_configuration(s.root(), &plan)
+        .unwrap();
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        state::configure_endpoints(tx, id, &plan, &configuration.endpoint_digest()).map(drop)
+    })
+    .unwrap();
+    let other = OperationId::new();
+    let outcome = match row {
+        ProbeRow::Synchronization => s
+            .service()
+            .reserve_remote_operation(
+                s.root(),
+                other,
+                &RemoteOperationTarget::for_primary_synchronization(&plan),
+            )
+            .unwrap(),
+        ProbeRow::Poll => match s
+            .service()
+            .reserve_remote_poll(
+                s.root(),
+                other,
+                &RemoteOperationTarget::for_poll(&plan),
+                RemoteOperationPriority::Poll,
+            )
+            .unwrap()
+        {
+            RemotePollReservationOutcome::Reservation(outcome) => outcome,
+            RemotePollReservationOutcome::ConflictPending => panic!("a conflict is pending"),
+        },
+    };
+    assert!(matches!(outcome, RemoteReservationOutcome::Reserved(_)));
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        tx.execute(
+            "UPDATE remote_operation_records SET host=NULL,pid=NULL WHERE operation_ulid=?1",
+            [other.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    other
+}
+#[derive(Clone, Copy)]
+enum ProbeRow {
+    Synchronization,
+    Poll,
+}
+
+/// The other row lets the repository go.
+fn other_lets_go<S: Subject>(s: &S, other: OperationId) {
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        tx.execute(
+            "UPDATE remote_operation_records SET phase='cancelled',outcome='cancelled' WHERE operation_ulid=?1",
+            [other.to_string()],
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Table rows CC10 to CC17, CC19, CC27 and CC31: what the confirm of a cleanup
+/// with a publication remote does between its reservation and its retirement,
+/// over a transport that `FakeIo` scripts.
+pub(in super::super) fn confirm_outcomes<S: Subject + 'static>(make: impl Fn() -> S) {
+    // CC13 and CC17: the branch is advertised at `R`: `remote_deleting` is stored
+    // before the delete is sent, the delete is guarded by `R` (not `L`), and
+    // once it is seen the context is retired at `L` with its tracking ref
+    // deleted, and the reservation finishes. A request sent again replays what
+    // it stored (CC27) and touches nothing.
+    {
+        let (s, l, r) = ahead(&make);
+        let preview = ready(&s);
+        assert_eq!(preview.context_oid(), l, "CC13");
+        assert_eq!(preview.tracking_context(), Some(r), "CC13");
+        let op = OperationId::new();
+        let at_send = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mut io = FakeIo {
+            on_send: Some(Box::new({
+                let (at_send, root) = (at_send.clone(), s.root().to_owned());
+                move |service| {
+                    *at_send.borrow_mut() = state::with_transaction(service, &root, |tx, id| {
+                        Ok(<S::Lifecycle as CleanupLifecycle>::read_record(tx, id, op)?
+                            .map(|record| record.step()))
+                    })
+                    .unwrap();
+                }
+            })),
+            ..FakeIo::default()
+        };
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert_eq!(outcome_of(result), RemoteBranchOutcome::Deleted, "CC13");
+        assert_eq!(
+            *at_send.borrow(),
+            Some(ParentStep::RemoteDeleting),
+            "CC13: stored before the send"
+        );
+        {
+            let calls = io.calls.borrow();
+            assert_eq!(
+                (calls.deletes, calls.sent, calls.advertisements),
+                (1, 1, 0),
+                "CC13"
+            );
+            assert_eq!(calls.guards, [r], "CC13: guarded by R, not L");
+        }
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::Complete, "CC17");
+        assert_eq!(record.remote_branch(), Some(RemoteBranchOutcome::Deleted));
+        assert!(paths(&s) == [false, false], "CC17: removed");
+        assert_eq!(retired(&s), Some(l.to_string()), "CC17: retired at L");
+        assert_eq!(tracking(&s), None, "CC17: the tracking ref");
+        assert_eq!(row_phase(&s, op).as_deref(), Some("completed"), "CC17");
+        let again = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert_eq!(outcome_of(again), RemoteBranchOutcome::Deleted, "CC27");
+        assert_eq!(io.calls.borrow().deletes, 1, "CC27: nothing more is sent");
+    }
+    // CC14: the branch is not advertised (the forge deleted it since): `absent`,
+    // with nothing sent.
+    {
+        let (s, l, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            tip: Some(None),
+            ..FakeIo::default()
+        };
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert_eq!(outcome_of(result), RemoteBranchOutcome::Absent, "CC14");
+        assert_eq!(io.calls.borrow().sent, 0, "CC14");
+        assert_eq!(stored(&s, op).step(), ParentStep::Complete, "CC14");
+        assert!(paths(&s) == [false, false], "CC14");
+        assert_eq!(retired(&s), Some(l.to_string()), "CC14");
+        assert_eq!(row_phase(&s, op).as_deref(), Some("completed"), "CC14");
+    }
+    // CC15: advertised at another tip before the delete, or `Changed` observed
+    // after it: the record ends refused, the reservation ends `cancelled` in the
+    // same breath, the context is kept; and the same request answers the same.
+    for (case, moved) in [("before the delete", true), ("after it", false)] {
+        let (s, _, r) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let other = tip(&s);
+        let mut io = if moved {
+            FakeIo {
+                tip: Some(Some(other)),
+                ..FakeIo::default()
+            }
+        } else {
+            FakeIo {
+                deletion: Some(crate::repository::transport::DeleteObservation::Changed(
+                    other,
+                )),
+                ..FakeIo::default()
+            }
+        };
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(result, Err(E::ExternalChange)),
+            "CC15 {case}: {result:?}"
+        );
+        assert_eq!(io.calls.borrow().sent, usize::from(!moved), "CC15 {case}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "CC15 {case}");
+        assert_eq!(
+            row_phase(&s, op).as_deref(),
+            Some("cancelled"),
+            "CC15 {case}"
+        );
+        assert!(
+            paths(&s) == [true, true],
+            "CC15 {case}: the context is kept"
+        );
+        assert_eq!(retired(&s), None, "CC15 {case}");
+        assert_eq!(tracking(&s), Some(r), "CC15 {case}");
+        let again = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(again, Err(E::ExternalChange)),
+            "CC27 {case}: {again:?}"
+        );
+        assert_eq!(io.calls.borrow().deletes, 1, "CC27 {case}: nothing is sent");
+    }
+    // CC19: the delete is not seen (still at `R` after it): `push_rejected`, the
+    // record unfinished at `remote_deleting`, its reservation kept; the same
+    // request observes and tries again, and finishes (CC21).
+    {
+        let (s, _, r) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            deletion: Some(crate::repository::transport::DeleteObservation::StillPresent(r)),
+            ..FakeIo::default()
+        };
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(&result, Err(E::Synchronization(error))
+                if matches!(**error, crate::repository::SynchronizationError::PushRejected)),
+            "CC19: {result:?}"
+        );
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::RemoteDeleting, "CC19");
+        assert_eq!(
+            record.cleanup(),
+            Some(CleanupCategory::RemoteDeletionRejected),
+            "CC19"
+        );
+        assert!(row_holds(&s, op), "CC19: the reservation is kept");
+        assert!(paths(&s) == [true, true], "CC19");
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert_eq!(outcome_of(result), RemoteBranchOutcome::Deleted, "CC21");
+        assert_eq!(io.calls.borrow().sent, 2, "CC21: it deleted again");
+    }
+    // CC16: with `R` unset and a publication remote set, only the advertisement,
+    // as retirement requires fresh evidence of absence: not advertised is `none`
+    // and retires; advertised is CC15.
+    for advertised in [false, true] {
+        let s = make();
+        observed_deleted(&s);
+        s.merge_into_primary();
+        let preview = ready(&s);
+        assert_eq!(preview.tracking_context(), None, "CC16");
+        let l = preview.context_oid();
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            advertisement: advertised.then_some(l),
+            ..FakeIo::default()
+        };
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        {
+            let calls = io.calls.borrow();
+            assert_eq!((calls.deletes, calls.advertisements), (0, 1), "CC16");
+        }
+        if advertised {
+            assert!(matches!(result, Err(E::ExternalChange)), "CC16: {result:?}");
+            assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "CC16");
+            assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "CC16");
+            assert!(paths(&s) == [true, true], "CC16");
+        } else {
+            assert_eq!(outcome_of(result), RemoteBranchOutcome::Unneeded, "CC16");
+            assert_eq!(stored(&s, op).step(), ParentStep::Complete, "CC16");
+            assert!(paths(&s) == [false, false], "CC16");
+            assert_eq!(retired(&s), Some(l.to_string()), "CC16");
+            assert_eq!(row_phase(&s, op).as_deref(), Some("completed"), "CC16");
+        }
+    }
+    // CC10: a run or re-run of a record at `confirmed` meets a difference from
+    // consent: the record ends refused with nothing deleted, and a reservation
+    // it held from an earlier stop is taken over and ended in the same breath.
+    type Difference<'a, S> = (&'static str, &'a dyn Fn(&S, Oid, Oid));
+    let differences: [Difference<'_, S>; 3] = [
+        ("a commit made with Git", &|s, _, _| {
+            s.commit_in_context("more.txt", "more\n");
+        }),
+        ("a fetch that moved R", &|s, l, _| s.track(l)),
+        ("a new blocker", &|s, _, _| primary_dirties(s)),
+    ];
+    for (difference, change) in differences {
+        for holding in [false, true] {
+            let case = format!(
+                "{difference}, {}",
+                if holding { "holding" } else { "not holding" }
+            );
+            let (s, l, r) = ahead(&make);
+            let preview = ready(&s);
+            let op = OperationId::new();
+            if holding {
+                stopped_holding(&s, op, preview.expectation());
+            } else {
+                stopped_at_confirmed(&s, op, preview.expectation());
+            }
+            change(&s, l, r);
+            let mut io = FakeIo::default();
+            let result = run_io(
+                &s,
+                op,
+                preview.expectation(),
+                &mut io,
+                &CancellationToken::new(),
+            );
+            assert!(
+                matches!(result, Err(E::ExternalChange)),
+                "CC10 {case}: {result:?}"
+            );
+            assert!(silent(&io), "CC10 {case}: nothing is sent");
+            assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "CC10 {case}");
+            assert_eq!(
+                row_phase(&s, op).as_deref(),
+                holding.then_some("cancelled"),
+                "CC10 {case}: the row"
+            );
+            assert!(paths(&s) == [true, true], "CC10 {case}");
+            assert_eq!(retired(&s), None, "CC10 {case}");
+        }
+    }
+    // CC11: its reservation is `busy` or `poll_yielding`: that code, the record
+    // unfinished at `confirmed`, nothing held, nothing sent; the same request
+    // finishes once the repository is free.
+    for (case, row) in [
+        ("busy", ProbeRow::Synchronization),
+        ("poll_yielding", ProbeRow::Poll),
+    ] {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let other = other_holds(&s, row);
+        let mut io = FakeIo::default();
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        match (row, &result) {
+            (ProbeRow::Synchronization, Err(E::Busy)) | (ProbeRow::Poll, Err(E::PollYielding)) => {}
+            _ => panic!("CC11 {case}: {result:?}"),
+        }
+        assert!(silent(&io), "CC11 {case}");
+        assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "CC11 {case}");
+        assert_eq!(row_phase(&s, op), None, "CC11 {case}: nothing held");
+        other_lets_go(&s, other);
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "CC11 {case}"
+        );
+    }
+    // CC12: after the reservation, before the delete may be sent, the full check
+    // against `L` fails (an unsaved line in the worktree): the record ends
+    // refused, its reservation ends `cancelled` with it, nothing is deleted.
+    {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let file = worktree(&s).join(s.item_file());
+        let unsaved = format!(
+            "{}an unsaved line\n",
+            std::fs::read_to_string(&file).unwrap()
+        );
+        on_boundary(&s, move |_, point| {
+            if point == FailurePoint::BeforeRemoteDeletion {
+                std::fs::write(&file, &unsaved).unwrap();
+            }
+        });
+        let mut io = FakeIo::default();
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        clear_boundary();
+        assert!(matches!(result, Err(E::ExternalChange)), "CC12: {result:?}");
+        assert!(silent(&io), "CC12");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "CC12");
+        assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "CC12");
+        assert!(paths(&s) == [true, true], "CC12");
+    }
+    // CC31: an abandon landed before the reservation existed: the run that
+    // reserves finds its record terminal, ends its own reservation `cancelled`
+    // before any transport, deletes nothing, and answers `external_change`.
+    {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let root = hook_root(&s);
+        on_boundary(&s, move |service, point| {
+            if point == FailurePoint::AfterConfirmed {
+                state::with_transaction(service, &root, |tx, id| {
+                    let mut record = <S::Lifecycle as CleanupLifecycle>::read_record(tx, id, op)?
+                        .ok_or_else(state::recovery_required)?;
+                    record.refuse();
+                    <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+                })
+                .unwrap();
+            }
+        });
+        let mut io = FakeIo::default();
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        clear_boundary();
+        assert!(matches!(result, Err(E::ExternalChange)), "CC31: {result:?}");
+        assert!(silent(&io), "CC31: before any transport");
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "CC31");
+        assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "CC31");
+        assert!(paths(&s) == [true, true], "CC31");
+    }
+}
+
+/// A process lost where `crash` says: the unwinding stands for the process
+/// that was not there to finish.
+fn lost<T>(crash: impl FnOnce() -> T) {
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(crash)).is_err(),
+        "the run was to be lost"
+    );
+}
+
+/// A configuration fence, as a key selection or a key clearing raises it: every
+/// row in a reservation phase is interrupted and the generation moves on.
+fn fence_by_key<S: Subject>(s: &S) {
+    state::with_transaction(s.service(), s.root(), |tx, _| {
+        state::invalidate_key_selection(tx)
+    })
+    .unwrap();
+}
+
+/// A configuration fence from an endpoint change of the same remote.
+fn fence_by_endpoint<S: Subject>(s: &S) {
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        state::configure_endpoints(tx, id, &plan, &[9; 32]).map(drop)
+    })
+    .unwrap();
+}
+
+/// An unfinished cleanup record with a publication remote, begun as a run's
+/// begin makes it, held by the request `request`.
+fn begun_remote<S: Subject>(s: &S, preview: &ContextCleanupPreview, request: &str) -> OperationId {
+    let begin = preview.begin(crate::canonical::Integration::Direct);
+    let op = OperationId::new();
+    state::with_transaction(s.service(), s.root(), |tx, id| {
+        <S::Lifecycle as CleanupLifecycle>::begin(
+            tx,
+            id,
+            op,
+            &s.id(),
+            preview.expectation().to_bytes(),
+            preview.publication_remote(),
+            &begin,
+        )?;
+        tx.execute_batch(&format!(
+            "INSERT INTO request_records
+                 (request_ulid, attempt, scope_key, command, target, intent_digest, state, accepted_at)
+             VALUES ('{request}', 1, '{}', 'context cleanup', 'target', '{}', 'accepted', 1);
+             INSERT INTO request_operations VALUES ('{request}', 0, 'remote', '{op}')",
+            hook_root(s).to_str().unwrap(),
+            "0".repeat(64),
+        ))
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    op
+}
+
+/// Table rows CC20 to CC23, CC25 and CC30, with K-22 and (a0): what a stop
+/// after the reservation leaves, what the same request does from it, a process
+/// lost at each of the runner's safe points, a configuration fence before and
+/// after the delete was observed, and the stop of a request asked to cancel.
+pub(in super::super) fn stops_and_crashes<S: Subject + 'static>(make: impl Fn() -> S) {
+    use crate::repository::transport::SshTransportErrorKind as Kind;
+    let expectation = |s: &S| ready(s).expectation();
+    // CC20: a transport, key or host stop after the reservation answers as `item
+    // sync` answers it, with the category of the stop, the record unfinished at
+    // its step (`remote_deleting` once it was stored), the reservation kept; the
+    // same request continues, with no consent check once the delete may have
+    // been sent (CC21).
+    for (case, kind, category) in [
+        (
+            "transport",
+            Kind::TransportUnavailable,
+            CleanupCategory::RemoteDeletionTransport,
+        ),
+        (
+            "key",
+            Kind::NoSelectedKey,
+            CleanupCategory::RemoteDeletionKey,
+        ),
+        (
+            "unlock",
+            Kind::UnlockFailed,
+            CleanupCategory::RemoteDeletionUnlock,
+        ),
+        (
+            "host",
+            Kind::HostTrustChanged,
+            CleanupCategory::RemoteDeletionHost,
+        ),
+    ] {
+        let (s, _, _) = ahead(&make);
+        let expected = expectation(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            delete_error: Some(super::run_tests::transport_error(kind)),
+            ..FakeIo::default()
+        };
+        let result = run_io(&s, op, expected, &mut io, &CancellationToken::new());
+        assert!(
+            matches!(result, Err(E::Synchronization(_))),
+            "CC20 {case}: {result:?}"
+        );
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::RemoteDeleting, "CC20 {case}");
+        assert_eq!(record.cleanup(), Some(category), "CC20 {case}");
+        assert!(row_holds(&s, op), "CC20 {case}: kept");
+        assert!(paths(&s) == [true, true], "CC20 {case}");
+        // The consent no longer stands, and the same request goes on: a delete
+        // that may have been sent is not asked for consent again (CC21).
+        primary_dirties(&s);
+        let result = run_io(&s, op, expected, &mut io, &CancellationToken::new());
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "CC21 {case}"
+        );
+        assert_eq!(
+            io.calls.borrow().sent,
+            2,
+            "CC21 {case}: it sends again, at R"
+        );
+    }
+    // CC20 before the delete: the advertisement of a cleanup with no tip fails.
+    {
+        let s = make();
+        observed_deleted(&s);
+        s.merge_into_primary();
+        let expected = expectation(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            advertise_error: Some(super::run_tests::transport_error(
+                Kind::TransportUnavailable,
+            )),
+            ..FakeIo::default()
+        };
+        let result = run_io(&s, op, expected, &mut io, &CancellationToken::new());
+        assert!(
+            matches!(result, Err(E::Synchronization(_))),
+            "CC20: {result:?}"
+        );
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::Confirmed, "CC20");
+        assert_eq!(
+            record.cleanup(),
+            Some(CleanupCategory::RemoteDeletionTransport),
+            "CC20"
+        );
+        assert!(row_holds(&s, op), "CC20: kept");
+        let result = run_io(&s, op, expected, &mut io, &CancellationToken::new());
+        assert_eq!(outcome_of(result), RemoteBranchOutcome::Unneeded, "CC20");
+    }
+    // CC21: a re-run of a record at `remote_deleting` observes: not advertised
+    // is `deleted` (K-20); advertised at another tip is CC15.
+    for (case, tip, expected) in [
+        ("gone", None, true),
+        ("moved", Some(Oid::from_bytes(&[7; 20]).unwrap()), false),
+    ] {
+        let (s, _, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            delete_error: Some(super::run_tests::transport_error(
+                Kind::TransportUnavailable,
+            )),
+            ..FakeIo::default()
+        };
+        run_io(&s, op, consent, &mut io, &CancellationToken::new()).unwrap_err();
+        io.tip = Some(tip);
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        if expected {
+            assert_eq!(
+                outcome_of(result),
+                RemoteBranchOutcome::Deleted,
+                "CC21 {case}"
+            );
+            assert_eq!(io.calls.borrow().sent, 1, "CC21 {case}: not sent again");
+        } else {
+            assert!(
+                matches!(result, Err(E::ExternalChange)),
+                "CC21 {case}: {result:?}"
+            );
+            assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "CC21 {case}");
+            assert_eq!(
+                row_phase(&s, op).as_deref(),
+                Some("cancelled"),
+                "CC21 {case}"
+            );
+        }
+    }
+    // CC22 and the runner's safe points: a process lost at each, and the same
+    // request finishes with the outcome it owes. Past the delete it needs no
+    // connection; at `remote_deleting` it observes, and a delete that took is
+    // `deleted` where one that did not is sent again.
+    type Lost = (
+        &'static str,
+        Option<FailurePoint>,
+        ParentStep,
+        bool,
+        Option<Option<Oid>>,
+    );
+    let rows: [Lost; 9] = [
+        (
+            "after confirmed",
+            Some(FailurePoint::AfterConfirmed),
+            ParentStep::Confirmed,
+            false,
+            None,
+        ),
+        (
+            "holding, before the delete",
+            Some(FailurePoint::BeforeRemoteDeletion),
+            ParentStep::Confirmed,
+            false,
+            None,
+        ),
+        (
+            "after the send, the branch gone",
+            None,
+            ParentStep::RemoteDeleting,
+            false,
+            Some(None),
+        ),
+        (
+            "after the send, the branch there",
+            None,
+            ParentStep::RemoteDeleting,
+            false,
+            None,
+        ),
+        (
+            "after the delete",
+            Some(FailurePoint::AfterRemoteDeletion),
+            ParentStep::RemoteDeleted,
+            true,
+            None,
+        ),
+        (
+            "removing the worktree",
+            Some(FailurePoint::DuringWorktreeRemoval),
+            ParentStep::WorktreeRemoving,
+            true,
+            None,
+        ),
+        (
+            "before the branch",
+            Some(FailurePoint::BeforeBranchDeletion),
+            ParentStep::WorktreeRemoved,
+            true,
+            None,
+        ),
+        (
+            "before the completion",
+            Some(FailurePoint::BeforeCompletion),
+            ParentStep::BranchDeleted,
+            true,
+            None,
+        ),
+        (
+            "after the completion commit",
+            Some(FailurePoint::PromotionAfterCompletionCommit),
+            ParentStep::Complete,
+            true,
+            None,
+        ),
+    ];
+    for (case, point, step, silent_after, tip) in rows {
+        let (s, l, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo::default();
+        match point {
+            Some(point) => on_boundary(&s, move |_, at| {
+                if at == point {
+                    panic!("the process is lost");
+                }
+            }),
+            None => io.on_send = Some(Box::new(|_| panic!("the process is lost"))),
+        }
+        lost(|| {
+            let _ = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        });
+        clear_boundary();
+        assert_eq!(stored(&s, op).step(), step, "CC22 {case}");
+        let mut again = FakeIo {
+            tip,
+            ..FakeIo::default()
+        };
+        let result = run_io(&s, op, consent, &mut again, &CancellationToken::new());
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "CC22 {case}"
+        );
+        assert_eq!(silent(&again), silent_after, "CC22 {case}: the connection");
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::Complete, "CC22 {case}");
+        assert!(paths(&s) == [false, false], "CC22 {case}");
+        assert_eq!(retired(&s), Some(l.to_string()), "CC22 {case}");
+        assert_eq!(tracking(&s), None, "CC22 {case}");
+        assert_eq!(
+            row_phase(&s, op).as_deref(),
+            Some("completed"),
+            "CC22 {case}"
+        );
+    }
+    // CC23: after the delete the local removal stops (an unsaved line): the
+    // record is unfinished at its step, `recovery_required`, the reservation
+    // kept; the same request finishes once the cause is gone, with no
+    // connection.
+    {
+        let (s, l, r) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        let file = worktree(&s).join(s.item_file());
+        let original = std::fs::read_to_string(&file).unwrap();
+        let unsaved = format!("{original}an unsaved line\n");
+        let at = file.clone();
+        on_boundary(&s, move |_, point| {
+            if point == FailurePoint::AfterRemoteDeletion {
+                std::fs::write(&at, &unsaved).unwrap();
+            }
+        });
+        let mut io = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        clear_boundary();
+        assert!(
+            matches!(result, Err(E::RecoveryRequired)),
+            "CC23: {result:?}"
+        );
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::WorktreeRemoving, "CC23");
+        assert_eq!(
+            record.remote_branch(),
+            Some(RemoteBranchOutcome::Deleted),
+            "CC23"
+        );
+        assert_eq!(
+            record.cleanup(),
+            Some(CleanupCategory::ContextChanged),
+            "CC23"
+        );
+        assert!(row_holds(&s, op), "CC23: kept");
+        assert!(paths(&s) == [true, true], "CC23");
+        assert_eq!(retired(&s), None, "CC23");
+        assert_eq!(tracking(&s), Some(r), "CC23");
+        std::fs::write(&file, original).unwrap();
+        let mut again = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut again, &CancellationToken::new());
+        assert_eq!(outcome_of(result), RemoteBranchOutcome::Deleted, "CC23");
+        assert!(silent(&again), "CC23: no connection");
+        assert_eq!(retired(&s), Some(l.to_string()), "CC23");
+    }
+    // CC23: a branch that moved after the consent, once the delete may have been
+    // sent, is not retired at its live tip: the removal is against `L`, stops,
+    // and keeps the context as it is.
+    {
+        let (s, _, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        let mut io = FakeIo {
+            delete_error: Some(super::run_tests::transport_error(
+                Kind::TransportUnavailable,
+            )),
+            ..FakeIo::default()
+        };
+        run_io(&s, op, consent, &mut io, &CancellationToken::new()).unwrap_err();
+        let moved = s.commit_in_context("moved.txt", "moved\n");
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        assert!(
+            matches!(result, Err(E::RecoveryRequired)),
+            "CC23 moved: {result:?}"
+        );
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::WorktreeRemoving, "CC23 moved");
+        assert_eq!(
+            record.cleanup(),
+            Some(CleanupCategory::ContextChanged),
+            "CC23 moved"
+        );
+        assert_eq!(tip(&s), moved, "CC23 moved: the branch is kept");
+        assert!(paths(&s) == [true, true], "CC23 moved");
+        assert_eq!(retired(&s), None, "CC23 moved");
+    }
+    // CC25: `request cancel` before `remote_deleting` is stored: `cancelled`,
+    // nothing deleted, the record unfinished with its reservation kept, and the
+    // same request continues. Once it is stored the cleanup stops after the
+    // delete and the re-run observes it (K-20). The request's flag reaches the
+    // cleanup's record through its parent.
+    for after_send in [false, true] {
+        let case = if after_send {
+            "after the send"
+        } else {
+            "before it"
+        };
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let request = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+        let op = begun_remote(&s, &preview, request);
+        let cancel = move |service: &RepositoryService| {
+            service
+                .cancel_request(RequestId::parse(request).unwrap())
+                .data
+                .expect("the request is asked to stop");
+        };
+        let mut io = FakeIo::default();
+        if after_send {
+            io.on_send = Some(Box::new(cancel));
+        } else {
+            on_boundary(&s, move |service, point| {
+                if point == FailurePoint::BeforeRemoteDeletion {
+                    cancel(service);
+                }
+            });
+        }
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        clear_boundary();
+        assert!(
+            matches!(result, Err(E::Interrupted)),
+            "CC25 {case}: {result:?}"
+        );
+        let record = stored(&s, op);
+        assert!(
+            record.cancel_requested(),
+            "CC25 {case}: the request reached the record"
+        );
+        assert_eq!(
+            record.step(),
+            if after_send {
+                ParentStep::RemoteDeleting
+            } else {
+                ParentStep::Confirmed
+            },
+            "CC25 {case}"
+        );
+        assert_eq!(
+            record.cleanup(),
+            Some(CleanupCategory::Cancelled),
+            "CC25 {case}"
+        );
+        assert_eq!(
+            io.calls.borrow().sent,
+            usize::from(after_send),
+            "CC25 {case}"
+        );
+        assert!(row_holds(&s, op), "CC25 {case}: kept");
+        assert!(paths(&s) == [true, true], "CC25 {case}");
+        let mut again = FakeIo {
+            tip: after_send.then_some(None),
+            ..FakeIo::default()
+        };
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut again,
+            &CancellationToken::new(),
+        );
+        assert!(result.is_ok(), "CC25 {case}: {result:?}");
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "CC25 {case}"
+        );
+        assert_eq!(
+            again.calls.borrow().sent,
+            usize::from(!after_send),
+            "CC25 {case}"
+        );
+    }
+    // CC30: a configuration fence interrupts the reservation. Before the
+    // delete was observed the same request answers `recovery_required`, naming
+    // the operation to abandon, and sends nothing; at `remote_deleted` or later it
+    // finishes the local retirement with no connection and ends the fenced
+    // row with the record.
+    type Fence<S> = (&'static str, fn(&S));
+    let fences: [Fence<S>; 2] = [
+        ("a key", fence_by_key::<S>),
+        ("an endpoint", fence_by_endpoint::<S>),
+    ];
+    for (fence_case, fence) in fences {
+        for observed in [false, true] {
+            let case = format!(
+                "{fence_case}, {}",
+                if observed {
+                    "after the delete"
+                } else {
+                    "before it"
+                }
+            );
+            let (s, l, _) = ahead(&make);
+            let consent = expectation(&s);
+            let op = OperationId::new();
+            if observed {
+                on_boundary(&s, |_, point| {
+                    if point == FailurePoint::AfterRemoteDeletion {
+                        panic!("the process is lost");
+                    }
+                });
+                lost(|| {
+                    let _ = run_io(
+                        &s,
+                        op,
+                        consent,
+                        &mut FakeIo::default(),
+                        &CancellationToken::new(),
+                    );
+                });
+                clear_boundary();
+            } else {
+                stopped_holding(&s, op, consent);
+            }
+            fence(&s);
+            let mut io = FakeIo::default();
+            let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+            assert!(silent(&io), "CC30 {case}: no connection");
+            if observed {
+                assert_eq!(
+                    outcome_of(result),
+                    RemoteBranchOutcome::Deleted,
+                    "CC30 {case}"
+                );
+                assert_eq!(stored(&s, op).step(), ParentStep::Complete, "CC30 {case}");
+                assert_eq!(
+                    row_phase(&s, op).as_deref(),
+                    Some("cancelled"),
+                    "CC30 {case}"
+                );
+                assert_eq!(retired(&s), Some(l.to_string()), "CC30 {case}");
+                assert!(paths(&s) == [false, false], "CC30 {case}");
+            } else {
+                assert!(
+                    matches!(&result, Err(E::Fenced(fenced)) if *fenced == op),
+                    "CC30 {case}: {result:?}"
+                );
+                assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "CC30 {case}");
+                assert_eq!(
+                    row_phase(&s, op).as_deref(),
+                    Some("interrupted"),
+                    "CC30 {case}"
+                );
+                assert!(paths(&s) == [true, true], "CC30 {case}");
+            }
+        }
+    }
+    // CC30 inside the retirement: a fence that lands while it runs switches the
+    // same call to the fenced completion, which ends the row with the record.
+    for point in [
+        FailurePoint::BeforeBranchDeletion,
+        FailurePoint::BeforeCompletion,
+    ] {
+        let (s, l, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        let root = hook_root(&s);
+        on_boundary(&s, move |service, at| {
+            if at == point {
+                state::with_transaction(service, &root, |tx, _| {
+                    state::invalidate_key_selection(tx)
+                })
+                .unwrap();
+            }
+        });
+        let mut io = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        clear_boundary();
+        assert!(result.is_ok(), "CC30 {point:?}: {result:?}");
+        assert_eq!(
+            stored(&s, op).step(),
+            ParentStep::Complete,
+            "CC30 {point:?}"
+        );
+        assert_eq!(
+            row_phase(&s, op).as_deref(),
+            Some("cancelled"),
+            "CC30 {point:?}"
+        );
+        assert_eq!(retired(&s), Some(l.to_string()), "CC30 {point:?}");
+    }
+    // A commit whose result is lost, past a fence: the record says it finished,
+    // and the fenced row it ended is read as ended.
+    {
+        let (s, l, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        on_boundary(&s, |_, point| {
+            if point == FailurePoint::AfterRemoteDeletion {
+                panic!("the process is lost");
+            }
+        });
+        lost(|| {
+            let _ = run_io(
+                &s,
+                op,
+                consent,
+                &mut FakeIo::default(),
+                &CancellationToken::new(),
+            );
+        });
+        clear_boundary();
+        fence_by_key(&s);
+        super::run_tests::COMMIT_HOOKS.with(|hooks| {
+            hooks.borrow_mut().insert(hook_root(&s), Box::new(|_| {}));
+        });
+        let mut io = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "reconcile"
+        );
+        assert!(silent(&io), "reconcile");
+        assert_eq!(stored(&s, op).step(), ParentStep::Complete, "reconcile");
+        assert_eq!(row_phase(&s, op).as_deref(), Some("cancelled"), "reconcile");
+        assert_eq!(retired(&s), Some(l.to_string()), "reconcile");
+    }
+    // K-22 with a remote: a registry whose remote or primary is not the record's
+    // keeps it at its step once the delete was observed, names what it began
+    // with, removes nothing, and the same request finishes once it is restored.
+    {
+        let (s, l, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        on_boundary(&s, |_, point| {
+            if point == FailurePoint::AfterRemoteDeletion {
+                panic!("the process is lost");
+            }
+        });
+        lost(|| {
+            let _ = run_io(
+                &s,
+                op,
+                consent,
+                &mut FakeIo::default(),
+                &CancellationToken::new(),
+            );
+        });
+        clear_boundary();
+        fence_by_key(&s);
+        set_registry_plan(&s, Some("origin"), Some("trunk"));
+        let mut io = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        match result {
+            Err(E::ConfigurationChanged { remote, primary }) => {
+                assert_eq!(
+                    (remote.as_deref(), primary.as_deref()),
+                    (Some("origin"), Some("main")),
+                    "K-22"
+                );
+            }
+            other => panic!("K-22: {other:?}"),
+        }
+        let record = stored(&s, op);
+        assert_eq!(record.step(), ParentStep::RemoteDeleted, "K-22");
+        assert_eq!(
+            record.cleanup(),
+            Some(CleanupCategory::RemoteDeletionConfiguration),
+            "K-22"
+        );
+        assert!(paths(&s) == [true, true], "K-22: nothing is removed");
+        assert!(silent(&io), "K-22");
+        set_registry_plan(&s, Some("origin"), Some("main"));
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        assert_eq!(outcome_of(result), RemoteBranchOutcome::Deleted, "K-22");
+        assert_eq!(retired(&s), Some(l.to_string()), "K-22");
+    }
+    // K-22, inside the transaction that retires: a plan that changes after the
+    // check at the start, before the completion, retires nothing.
+    {
+        let (s, l, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        let root = hook_root(&s);
+        on_boundary(&s, move |service, point| {
+            if point == FailurePoint::BeforeCompletion {
+                state::with_transaction(service, &root, |tx, id| {
+                    tx.execute(
+                        "UPDATE remote_polling_state SET primary_branch='trunk' WHERE repository_id=?1",
+                        [id],
+                    )
+                    .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        let mut io = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        clear_boundary();
+        assert!(
+            matches!(result, Err(E::ConfigurationChanged { .. })),
+            "K-22 in tx: {result:?}"
+        );
+        assert_eq!(retired(&s), None, "K-22 in tx: nothing is retired");
+        assert_ne!(stored(&s, op).step(), ParentStep::Complete, "K-22 in tx");
+        set_registry_plan(&s, Some("origin"), Some("main"));
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "K-22 in tx"
+        );
+        assert_eq!(retired(&s), Some(l.to_string()), "K-22 in tx");
+    }
+    // The binding's answers to a stop before the delete (R4, R10): a busy
+    // reservation names its holder; a fenced one answers `recovery_required`
+    // with the operation to abandon after a look at the repository.
+    {
+        let confirm = |s: &S, request: RequestId, confirmation: &str, token: &CancellationToken| {
+            s.service().execute(
+                crate::repository::MutationCall {
+                    request_id: request,
+                    confirmation: Some(
+                        crate::repository::ConfirmationId::parse(confirmation).unwrap(),
+                    ),
+                    mutation: mutation(s, s.id()),
+                },
+                &mut SessionCredentials::new(super::run_tests::NoCredentials),
+                &mut crate::repository::NoProgress,
+                token,
+            )
+        };
+        let confirmation = |s: &S| {
+            prepared(s)
+                .data
+                .as_ref()
+                .and_then(PrepareDataDto::preview)
+                .unwrap()
+                .confirmation_id
+                .clone()
+        };
+        // Busy.
+        let (s, _, _) = ahead(&make);
+        let other = other_holds(&s, ProbeRow::Synchronization);
+        let consent = confirmation(&s);
+        let answer = confirm(&s, RequestId::new(), &consent, &CancellationToken::new());
+        assert_eq!(answer.code, ResultCode::Busy, "R4: {answer:?}");
+        assert!(
+            answer.recovery.iter().any(|action| {
+                action.action == RecoveryActionKind::OperationShow
+                    && action.operation_id.as_deref() == Some(other.to_string().as_str())
+            }),
+            "R4: names the holder: {answer:?}"
+        );
+        // Fenced.
+        let (s, _, _) = ahead(&make);
+        let consent = confirmation(&s);
+        let request = RequestId::new();
+        let token = CancellationToken::new();
+        let at = token.clone();
+        on_boundary(&s, move |_, point| {
+            if point == FailurePoint::BeforeRemoteDeletion {
+                at.cancel();
+            }
+        });
+        let stopped = confirm(&s, request, &consent, &token);
+        clear_boundary();
+        assert_eq!(stopped.code, ResultCode::Cancelled, "R8: {stopped:?}");
+        fence_by_key(&s);
+        let answer = confirm(&s, request, &consent, &CancellationToken::new());
+        assert_eq!(answer.code, ResultCode::RecoveryRequired, "R10: {answer:?}");
+        let Some(MutationDataDto::ContextCleanup(data)) = &answer.data else {
+            panic!("R10: {answer:?}");
+        };
+        let way_out: Vec<_> = answer
+            .recovery
+            .iter()
+            .map(|action| (action.action, action.operation_id.clone()))
+            .collect();
+        assert_eq!(
+            way_out,
+            [
+                (RecoveryActionKind::RepoInspect, None),
+                (
+                    RecoveryActionKind::OperationAbandon,
+                    Some(data.operation_id.clone())
+                )
+            ],
+            "R10: {answer:?}"
+        );
+    }
+    // (a0): a refused record whose reservation a lost process left in a
+    // reservation phase has that row ended when the request is sent again,
+    // unless another process of this host works under it.
+    for (case, pid) in [
+        ("a process that is gone", None),
+        ("a live process", Some(1_i64)),
+    ] {
+        let (s, _, _) = ahead(&make);
+        let consent = expectation(&s);
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        state::with_transaction(s.service(), s.root(), |tx, id| {
+            let mut record = <S::Lifecycle as CleanupLifecycle>::read_record(tx, id, op)?
+                .ok_or_else(state::recovery_required)?;
+            record.refuse();
+            <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)?;
+            if let Some(pid) = pid {
+                tx.execute(
+                    "UPDATE remote_operation_records SET host=?2,pid=?3 WHERE operation_ulid=?1",
+                    rusqlite::params![op.to_string(), crate::repository::this_host(), pid],
+                )
+                .unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut io = FakeIo::default();
+        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        assert!(silent(&io), "(a0) {case}");
+        match pid {
+            None => {
+                assert!(
+                    matches!(result, Err(E::ExternalChange)),
+                    "(a0) {case}: {result:?}"
+                );
+                assert_eq!(
+                    row_phase(&s, op).as_deref(),
+                    Some("cancelled"),
+                    "(a0) {case}"
+                );
+            }
+            Some(_) => {
+                assert!(
+                    matches!(&result, Err(E::Repository(error))
+                        if error.kind == crate::repository::RepositoryErrorKind::RepositoryBusy
+                            && error.blocker().is_some_and(|b| b.operation_id == op)),
+                    "(a0) {case}: {result:?}"
+                );
+                assert!(row_holds(&s, op), "(a0) {case}: left as it is");
+            }
+        }
+    }
+}
+
+/// Table rows CC3, CC24, CC28 and CC29: what an unfinished cleanup holds. Its
+/// item's close, withdraw or promote prepare is held off (`prepares` gives them
+/// for the subject's kind); while its reservation is held every local write of
+/// the repository and `index refresh` answer `recovery_required` naming it, and
+/// a poll, an `item sync` and a `repo sync` answer `busy`, none republishing the
+/// branch or materializing it again; each retirement path refuses its item, and
+/// retires it once the record is finished.
+pub(in super::super) fn holds_its_item_and_the_repository<S: Subject + 'static>(
+    make: impl Fn() -> S,
+    prepares: impl Fn(&S) -> Vec<Mutation>,
+) {
+    use crate::repository::{
+        AuthoringTarget, ContextIntent, DocumentDraft, ExpectedPathObservation,
+        PollPublicationRemoteRequest, RefreshRepositoryRequest, RemotePollError,
+        RemotePollInvocation, RepositoryErrorKind, RetireContextRequest, SaveDocumentRequest,
+        SubmitCommentRequest, SynchronizationError, SynchronizationTarget,
+        SynchronizeRemoteRequest,
+    };
+    // CC3 and CC28: its item's close, withdraw or promote prepare is held off, and
+    // its retirement is refused, naming its holder, whatever stands of its
+    // reservation: none yet, held, or fenced (whose holds lapse, K-21, and these
+    // do not).
+    for (case, state) in [("no reservation", 0), ("held", 1), ("fenced", 2)] {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        match state {
+            0 => stopped_at_confirmed(&s, op, preview.expectation()),
+            _ => stopped_holding(&s, op, preview.expectation()),
+        }
+        if state == 2 {
+            fence_by_key(&s);
+            assert!(!row_holds(&s, op), "CC28 {case}: the row's holds lapse");
+        }
+        for mutation in prepares(&s) {
+            let answer = s.service().prepare(&mutation);
+            assert_eq!(
+                answer.code,
+                ResultCode::RecoveryRequired,
+                "CC3 {case}: {answer:?}"
+            );
+            assert!(answer.data.is_none(), "CC3 {case}");
+            assert!(
+                answer.recovery.iter().any(|action| {
+                    action.action == RecoveryActionKind::OperationResume
+                        && action.operation_id.as_deref() == Some(op.to_string().as_str())
+                }),
+                "CC3 {case}: {answer:?}"
+            );
+        }
+        let retired_now = s.service().retire_context(RetireContextRequest {
+            root: s.root().into(),
+            kind: S::KIND,
+            item_id: s.id(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(&retired_now, Err(error)
+                if error.kind == RepositoryErrorKind::RecoveryRequired
+                    && error.blocker().is_some_and(|b| b.operation_id == op)),
+            "CC28 {case}: {:?}",
+            retired_now.as_ref().err()
+        );
+        assert!(paths(&s) == [true, true], "CC28 {case}");
+        assert_eq!(retired(&s), None, "CC28 {case}");
+    }
+    // CC24: the writers, the poll and the synchronizations meet the cleanup's
+    // reservation, which is the run's own (a process that is gone, as a test
+    // sees it) and is not let go.
+    for (case, stopped_at) in [("confirmed", false), ("remote_deleting", true)] {
+        let (s, l, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        if stopped_at {
+            let mut io = FakeIo {
+                delete_error: Some(super::run_tests::transport_error(
+                    crate::repository::transport::SshTransportErrorKind::TransportUnavailable,
+                )),
+                ..FakeIo::default()
+            };
+            run_io(
+                &s,
+                op,
+                preview.expectation(),
+                &mut io,
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        } else {
+            stopped_holding(&s, op, preview.expectation());
+        }
+        let after = RepositoryService::open_at(s.service().registry_path.parent().unwrap())
+            .unwrap()
+            .with_sleeper_for_testing(std::sync::Arc::new(super::run_tests::NoSleep))
+            .with_wait_policy_for_testing(super::run_tests::WAIT_POLICY)
+            .with_process_probe_for_testing(std::sync::Arc::new(super::run_tests::OnlyTheHandOff));
+        let names_it = |error: &crate::repository::RepositoryError| {
+            error.kind == RepositoryErrorKind::RecoveryRequired
+                && error.blocker().is_some_and(|b| b.operation_id == op)
+        };
+        let root: std::path::PathBuf = s.root().into();
+        let target = |operation_id| AuthoringTarget {
+            root: root.clone(),
+            kind: AuthoringKind::Document,
+            item_id: "01ARZ3NDEKTSV4RRFFQ69G5FB0".parse().unwrap(),
+            intent: ContextIntent::Create,
+            operation_id,
+        };
+        let saved = after.save_document(SaveDocumentRequest {
+            target: target(OperationId::new()),
+            source_path: None,
+            destination_path: "docs/another.md".into(),
+            draft: DocumentDraft {
+                title: "another document".into(),
+                body: "another body\n".into(),
+            },
+            expected_source: None,
+            expected_destination: ExpectedPathObservation::Missing,
+        });
+        assert!(
+            matches!(&saved, Err(error) if names_it(error)),
+            "CC24 {case}: a save: {:?}",
+            saved.as_ref().err()
+        );
+        let commented = after.checkpoint_comment_locally(
+            SubmitCommentRequest {
+                target: AuthoringTarget {
+                    root: root.clone(),
+                    kind: S::KIND,
+                    item_id: s.id(),
+                    intent: ContextIntent::Edit,
+                    operation_id: OperationId::new(),
+                },
+                comment_id: "01BX5ZZKBKACTAV9WEVGEMMVS0".parse().unwrap(),
+                parent_id: None,
+                body: "A comment.\n".into(),
+                expected_destination: ExpectedPathObservation::Missing,
+            },
+            None,
+        );
+        assert!(
+            matches!(&commented, Err(error) if names_it(error)),
+            "CC24 {case}: a comment: {:?}",
+            commented.as_ref().err()
+        );
+        let refreshed = after.refresh_repository(RefreshRepositoryRequest {
+            root: root.clone(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(&refreshed, Err(error) if names_it(error)),
+            "CC24 {case}: an index refresh: {:?}",
+            refreshed.as_ref().err()
+        );
+        let polled = after.poll_publication_remote(
+            PollPublicationRemoteRequest {
+                root: root.clone(),
+                operation_id: OperationId::new(),
+                invocation: RemotePollInvocation::Explicit,
+                approval: None,
+                restart: false,
+            },
+            &mut SessionCredentials::new(super::run_tests::NoCredentials),
+        );
+        assert!(
+            matches!(polled, Err(RemotePollError::Busy)),
+            "CC24 {case}: a poll: {polled:?}"
+        );
+        for (what, target) in [
+            (
+                "an item sync",
+                SynchronizationTarget::Context {
+                    kind: S::KIND,
+                    item_id: s.id(),
+                },
+            ),
+            ("a repo sync", SynchronizationTarget::Primary),
+        ] {
+            let synchronized = after.synchronize_remote(
+                SynchronizeRemoteRequest {
+                    root: root.clone(),
+                    operation_id: OperationId::new(),
+                    target,
+                    approval: None,
+                    confirmed_identity: None,
+                    restart: false,
+                },
+                &mut SessionCredentials::new(super::run_tests::NoCredentials),
+            );
+            assert!(
+                matches!(synchronized, Err(SynchronizationError::Busy)),
+                "CC24 {case}: {what}: {synchronized:?}"
+            );
+        }
+        assert!(
+            row_holds(&s, op),
+            "CC24 {case}: the reservation is not let go"
+        );
+        assert_eq!(
+            tracking(&s),
+            Some(preview.tracking_context().unwrap()),
+            "CC24 {case}"
+        );
+        // CC28: the retirement of its item is refused, naming the holder, at
+        // every step.
+        let retired_now = after.retire_context(RetireContextRequest {
+            root: root.clone(),
+            kind: S::KIND,
+            item_id: s.id(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            matches!(&retired_now, Err(error) if names_it(error)),
+            "CC28 {case}: {retired_now:?}"
+        );
+        assert!(paths(&s) == [true, true], "CC28 {case}");
+        assert_eq!(retired(&s), None, "CC28 {case}");
+        // The same request finishes, and lets the writers go.
+        let mut io = FakeIo::default();
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert_eq!(
+            outcome_of(result),
+            RemoteBranchOutcome::Deleted,
+            "CC24 {case}"
+        );
+        assert_eq!(
+            retired(&s),
+            Some(l.to_string()),
+            "CC28 {case}: retired once"
+        );
+        assert!(
+            after
+                .refresh_repository(RefreshRepositoryRequest {
+                    root: root.clone(),
+                    operation_id: OperationId::new(),
+                })
+                .is_ok(),
+            "CC24 {case}: the refresh goes on"
+        );
+    }
+    // CC28: a refused cleanup holds nothing: the retirement of its item is
+    // not refused naming it.
+    {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        stopped_at_confirmed(&s, op, preview.expectation());
+        primary_dirties(&s);
+        let mut io = FakeIo::default();
+        let result = run_io(
+            &s,
+            op,
+            preview.expectation(),
+            &mut io,
+            &CancellationToken::new(),
+        );
+        assert!(matches!(result, Err(E::ExternalChange)), "CC28: {result:?}");
+        let retired_now = s.service().retire_context(RetireContextRequest {
+            root: s.root().into(),
+            kind: S::KIND,
+            item_id: s.id(),
+            operation_id: OperationId::new(),
+        });
+        assert!(
+            !matches!(&retired_now, Err(error)
+                if error.blocker().is_some_and(|b| b.operation_id == op)),
+            "CC28: an abandoned cleanup holds nothing: {retired_now:?}"
+        );
+    }
+    // CC29: a change of a setting while a cleanup is unfinished: a direct
+    // `remote remove` is refused while the cleanup's reservation is held.
+    {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        stopped_holding(&s, op, preview.expectation());
+        let removed = s
+            .service()
+            .remove_remote(crate::repository::RemoveRemoteRequest {
+                root: s.root().into(),
+                name: "origin".into(),
+                operation_id: OperationId::new(),
+            });
+        assert!(removed.is_err(), "CC29: {removed:?}");
+        assert!(row_holds(&s, op), "CC29");
+        assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "CC29");
     }
 }

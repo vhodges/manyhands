@@ -4582,6 +4582,23 @@ impl RepositoryService {
         )
     }
 
+    /// `remote_safe_point`, with `capture` run in the transaction that
+    /// acknowledges the point, once it has: a lifecycle's own write that must
+    /// land with the point's outcome, or never. It adds no rule of its own.
+    pub(in super::super) fn remote_safe_point_then<T>(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        point: RemoteOperationSafePoint,
+        capture: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            i64,
+            RemoteSafePointOutcome,
+        ) -> Result<T, RepositoryError>,
+    ) -> Result<T, RepositoryError> {
+        self.remote_safe_point_with(root, owner, point, capture)
+    }
+
     /// Shared authenticated action fence. The caller supplies its own owned
     /// boundary; synchronization and promotion keep their distinct journals.
     pub(in super::super) fn with_scoped_action_remote<P: SessionCredentialProvider, T>(

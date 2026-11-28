@@ -191,6 +191,10 @@ pub(in super::super::super) enum Stop {
     Cancelled,
     OperationMismatch,
     RecoveryRequired,
+    /// A cleanup's: a configuration change interrupted its reservation before
+    /// the remote branch's deletion was observed, and the operation is the one
+    /// to abandon.
+    Fenced(OperationId),
     /// A cleanup's: the publication remote or primary branch the registry holds
     /// is not the one the cleanup began with. The two are what it began with.
     ConfigurationChanged {
@@ -837,6 +841,9 @@ fn called_of_cleanup(
             ContextCleanupError::Repository(error) => Stop::Repository(error),
             ContextCleanupError::ExternalChange => Stop::ExternalChange,
             ContextCleanupError::Busy => Stop::Busy,
+            ContextCleanupError::PollYielding => Stop::PollYielding,
+            ContextCleanupError::Fenced(operation) => Stop::Fenced(operation),
+            ContextCleanupError::Synchronization(error) => Stop::ContextSynchronization(error),
             ContextCleanupError::Interrupted => Stop::Interrupted,
             ContextCleanupError::OperationMismatch => Stop::OperationMismatch,
             ContextCleanupError::RecoveryRequired => Stop::RecoveryRequired,

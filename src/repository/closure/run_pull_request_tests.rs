@@ -781,9 +781,23 @@ impl PromotionIo for PullRequestIo {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1483,9 +1497,23 @@ impl PromotionIo for DriveThenStop {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1656,9 +1684,23 @@ impl PromotionIo for CancelAtPublication {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1892,9 +1934,23 @@ impl PromotionIo for GoneAfterChild {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1957,9 +2013,23 @@ impl PromotionIo for PublishesNothing {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -4606,9 +4676,23 @@ impl PromotionIo for DeletedAfterChild {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 

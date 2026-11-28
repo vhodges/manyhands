@@ -562,8 +562,9 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
         asked_of: RequestId,
         progress: &mut dyn RunObserver,
     ) -> Option<Result<ContextCleanupResult, ContextCleanupError>> {
+        let mut credentials = self.credentials.try_borrow_mut().ok()?;
         let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
-        Some(service.cleanup_context_observed(request, probe, progress))
+        Some(service.cleanup_context_observed(request, &mut credentials, probe, progress))
     }
 
     fn poll_once(

@@ -1532,9 +1532,23 @@ impl PromotionIo for CancelAfterPrimary {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1662,10 +1676,24 @@ impl PromotionIo for GuardIo {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
         self.guards.borrow_mut().push(expected);
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 impl GuardIo {
@@ -2919,4 +2947,32 @@ fn context_cleanup_runs_with_no_remote() {
 #[test]
 fn context_cleanup_is_listed_and_resumed() {
     cleanup_tests::listed_and_resumed(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_confirm_outcomes() {
+    cleanup_tests::confirm_outcomes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_stops_and_crashes() {
+    cleanup_tests::stops_and_crashes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_holds_its_item_and_the_repository() {
+    cleanup_tests::holds_its_item_and_the_repository(CleanupWorld::remote, |s| {
+        let (root, id) = (
+            cleanup_tests::Subject::root(s).to_path_buf(),
+            cleanup_tests::Subject::id(s),
+        );
+        use crate::repository::{Mutation, TicketCloseInput, TicketWithdrawClosureInput};
+        vec![
+            Mutation::TicketClose(TicketCloseInput {
+                root: root.clone(),
+                id: id.clone(),
+            }),
+            Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput { root, id }),
+        ]
+    });
 }

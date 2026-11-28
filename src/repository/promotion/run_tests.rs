@@ -352,14 +352,49 @@ impl Fixture {
 #[derive(Default)]
 pub(in super::super) struct Calls {
     pub(in super::super) children: Vec<(SynchronizationTarget, OperationId, bool)>,
+    /// The deletes asked for, whether or not the hook let them be sent.
     pub(in super::super) deletes: usize,
+    /// The deletes the hook let be sent.
+    pub(in super::super) sent: usize,
+    /// The advertisements asked for.
+    pub(in super::super) advertisements: usize,
+    /// The tip each delete was guarded by.
+    pub(in super::super) guards: Vec<Oid>,
 }
+/// What a test runs when a delete has been let through.
+pub(in super::super) type OnSend = Box<dyn FnOnce(&RepositoryService)>;
 #[derive(Default)]
 pub(in super::super) struct FakeIo {
     pub(in super::super) calls: Rc<RefCell<Calls>>,
     pub(in super::super) failure: Option<(bool, SynchronizationError)>,
     pub(in super::super) deletion: Option<DeleteObservation>,
     pub(in super::super) already_current: bool,
+    /// The tip the next delete's advertisement shows: the branch at the delete's
+    /// guard when none is scripted, and `Some(None)` is a branch not advertised.
+    pub(in super::super) tip: Option<Option<Oid>>,
+    /// What `advertise` shows of the branch: its tip, or none.
+    pub(in super::super) advertisement: Option<Oid>,
+    /// What the next delete, once it is sent, and the next advertisement fail with.
+    pub(in super::super) delete_error: Option<SynchronizationError>,
+    pub(in super::super) advertise_error: Option<SynchronizationError>,
+    /// Run once the next delete has been let through, as the remote takes it:
+    /// a test's way to look at what is stored then, or to lose the process.
+    pub(in super::super) on_send: Option<OnSend>,
+}
+/// What a test's `delete` that gives its own result does first, as production
+/// passes the safe point before it sends: ask the hook, with the guard as the
+/// advertised tip. `Some` is the answer of a call the hook did not let send.
+#[allow(clippy::result_large_err)]
+pub(in super::super) fn passes_before_send(
+    before_send: &mut dyn FnMut(Option<Oid>) -> Result<run::BeforeSend, RepositoryError>,
+    expected: Oid,
+) -> Result<Option<run::RemoteDeletion>, SynchronizationError> {
+    Ok(match before_send(Some(expected))? {
+        run::BeforeSend::Send => None,
+        run::BeforeSend::Absent => Some(run::RemoteDeletion::Absent),
+        run::BeforeSend::Moved(oid) => Some(run::RemoteDeletion::Moved(oid)),
+        run::BeforeSend::Held => Some(run::RemoteDeletion::Held),
+    })
 }
 impl run::PromotionIo for FakeIo {
     fn synchronize(
@@ -457,12 +492,48 @@ impl run::PromotionIo for FakeIo {
         _: &RemoteRefPlan,
         _: &RemoteReservation,
         _: &ObservationConfiguration,
-        _: Oid,
+        expected: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         self.calls.borrow_mut().deletes += 1;
+        self.calls.borrow_mut().guards.push(expected);
+        let tip = self.tip.take().unwrap_or(Some(expected));
+        match before_send(tip)? {
+            run::BeforeSend::Send => (),
+            run::BeforeSend::Absent => return Ok(run::RemoteDeletion::Absent),
+            run::BeforeSend::Moved(oid) => return Ok(run::RemoteDeletion::Moved(oid)),
+            run::BeforeSend::Held => return Ok(run::RemoteDeletion::Held),
+        }
+        self.calls.borrow_mut().sent += 1;
+        if let Some(on_send) = self.on_send.take() {
+            on_send(s);
+        }
         local_effect(s, &req.root, "remote_delete");
-        Ok(self.deletion.take().unwrap_or(DeleteObservation::Deleted))
+        if let Some(error) = self.delete_error.take() {
+            return Err(error);
+        }
+        Ok(run::RemoteDeletion::Sent(
+            self.deletion.take().unwrap_or(DeleteObservation::Deleted),
+        ))
+    }
+    fn advertise(
+        &mut self,
+        _: &RepositoryService,
+        _: VerifySshTransportRequest,
+        _: &RemoteRefPlan,
+        _: &RemoteReservation,
+        _: &ObservationConfiguration,
+        _: &ItemId,
+    ) -> Result<Option<Oid>, SynchronizationError> {
+        self.calls.borrow_mut().advertisements += 1;
+        match self.advertise_error.take() {
+            Some(error) => Err(error),
+            None => Ok(self.advertisement),
+        }
     }
 }
 /// Completes the child's row with `oid` as its authority (`kind` is
@@ -852,8 +923,13 @@ impl run::PromotionIo for MutatingChild {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -910,7 +986,7 @@ struct MatrixIo {
     primary: bool,
     injected: bool,
 }
-fn transport_error(kind: SshTransportErrorKind) -> SynchronizationError {
+pub(in super::super) fn transport_error(kind: SshTransportErrorKind) -> SynchronizationError {
     SynchronizationError::Transport(SshTransportError {
         root: "/private/path/sentinel".into(),
         remote_name: "private-endpoint-sentinel".into(),
@@ -1028,8 +1104,13 @@ impl run::PromotionIo for MatrixIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -1736,8 +1817,13 @@ impl run::PromotionIo for ConflictIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -2368,9 +2454,16 @@ impl run::PromotionIo for DeleteErrorIo {
         _: &RemoteRefPlan,
         _: &RemoteReservation,
         _: &ObservationConfiguration,
-        _: Oid,
+        expected: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        if let Some(deletion) = passes_before_send(before_send, expected)? {
+            return Ok(deletion);
+        }
         Err(transport_error(self.kind.take().unwrap()))
     }
 }
@@ -2609,11 +2702,16 @@ impl run::PromotionIo for ConsentIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         assert_eq!(req.approval.as_ref(), Some(&self.approval));
         let repo = git2::Repository::open(&req.root).unwrap();
         drop(repository_lease(&repo, &req.root, RepositoryOperation::Read).unwrap());
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 #[test]
@@ -3017,12 +3115,21 @@ impl run::PromotionIo for AmbiguousDeleteIo {
         _: &RemoteRefPlan,
         _: &RemoteReservation,
         _: &ObservationConfiguration,
-        _: Oid,
+        expected: Oid,
         _: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
         self.observations += 1;
+        if let Some(deletion) = passes_before_send(before_send, expected)? {
+            return Ok(deletion);
+        }
         if self.deleted {
-            return Ok(DeleteObservation::Deleted);
+            // The retry finds the reference gone and sends nothing, as
+            // `delete_exact` does for one that is not advertised.
+            return Ok(run::RemoteDeletion::Absent);
         }
         self.deleted = true;
         local_effect(s, &req.root, "remote_delete");
@@ -3122,8 +3229,13 @@ impl run::PromotionIo for CancelReleasedIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 fn spec3_cancel_after_released_resolution(primary: bool) {
@@ -4069,8 +4181,13 @@ impl run::PromotionIo for Quality1BarrierIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 fn quality1_binding_race(primary: bool, candidate: bool, at_reservation: bool) {
@@ -4559,8 +4676,13 @@ impl run::PromotionIo for Quality2LostReturnCancelIo {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 fn quality2_completion_before_cancel(primary: bool, already_current: bool) {
@@ -4877,8 +4999,13 @@ impl run::PromotionIo for Quality3LostExecutorIo {
         c: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, c, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, c, oid, item, before_send)
     }
 }
 fn quality3_retry_cancel_after_completion(already_current: bool) {
@@ -5475,7 +5602,8 @@ fn an_unreadable_flag_stops_a_child() {
             _: &crate::repository::remote::observation::ObservationConfiguration,
             _: Oid,
             _: &ItemId,
-        ) -> Result<DeleteObservation, SynchronizationError> {
+            _: &mut dyn FnMut(Option<Oid>) -> Result<run::BeforeSend, RepositoryError>,
+        ) -> Result<run::RemoteDeletion, SynchronizationError> {
             unreachable!("the run stops in its child")
         }
     }
@@ -5662,8 +5790,13 @@ impl<I: run::PromotionIo> run::PromotionIo for HandingOffChild<I> {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 
@@ -6518,7 +6651,7 @@ fn a_nested_repository_created_after_the_remote_delete_stops_the_removal_at_work
 }
 
 /// A wait that passes no time: each sleep returns at once.
-struct NoSleep;
+pub(in super::super) struct NoSleep;
 impl Sleeper for NoSleep {
     fn sleep(&self, _: std::time::Duration) {}
 }
@@ -6867,7 +7000,7 @@ const HAND_OFF_LIVE_PID: u32 = 4242;
 const HAND_OFF_GONE_PID: u32 = 4243;
 
 /// A process table that holds only `HAND_OFF_LIVE_PID`.
-struct OnlyTheHandOff;
+pub(in super::super) struct OnlyTheHandOff;
 impl ProcessProbe for OnlyTheHandOff {
     fn exists(&self, pid: u32) -> bool {
         pid == HAND_OFF_LIVE_PID
@@ -6892,7 +7025,7 @@ pub(in super::super) const SPENT_WAIT: u64 = 5;
 
 /// The wait a lifecycle behind a hand-off is given in these tests: five
 /// looks, fifty milliseconds apart.
-const WAIT_POLICY: WaitPolicy = WaitPolicy {
+pub(in super::super) const WAIT_POLICY: WaitPolicy = WaitPolicy {
     budget: std::time::Duration::from_millis(250),
     poll: std::time::Duration::from_millis(50),
 };
@@ -7205,8 +7338,13 @@ impl run::PromotionIo for HeldAtReservation {
         config: &ObservationConfiguration,
         oid: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner.delete(s, req, plan, owner, config, oid, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        )
+            -> Result<run::BeforeSend, crate::repository::RepositoryError>,
+    ) -> Result<run::RemoteDeletion, SynchronizationError> {
+        self.inner
+            .delete(s, req, plan, owner, config, oid, item, before_send)
     }
 }
 
@@ -7418,4 +7556,24 @@ fn context_cleanup_runs_with_no_remote() {
 #[test]
 fn context_cleanup_is_listed_and_resumed() {
     cleanup_tests::listed_and_resumed(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_confirm_outcomes() {
+    cleanup_tests::confirm_outcomes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_stops_and_crashes() {
+    cleanup_tests::stops_and_crashes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_holds_its_item_and_the_repository() {
+    cleanup_tests::holds_its_item_and_the_repository(CleanupWorld::remote, |s| {
+        vec![Mutation::DocumentPromote(DocumentPromoteInput {
+            root: cleanup_tests::Subject::root(s).into(),
+            id: cleanup_tests::Subject::id(s),
+        })]
+    });
 }

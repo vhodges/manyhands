@@ -1561,6 +1561,12 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
         };
         let remote_branch = V::remote_branch_of(service, &accepted.root(), accepted.operation_id)
             .map(remote_branch_state);
+        // A host that is not trusted is answered with its data, as `item sync`
+        // answers it: what the person needs to approve or replace it.
+        let host = match &stop {
+            Stop::ContextSynchronization(error) => super::sync::host_data(error),
+            _ => None,
+        };
         // The remote's branch, or the removal's first step, has been passed:
         // something durable has changed whatever the effects say.
         let removed = matches!(
@@ -1575,22 +1581,42 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 actions.push(outcome::same_request(accepted.request_id));
                 actions
             }
+            // The fenced reservation's operation is given up, after the
+            // repository is looked at (R10).
+            Stop::Fenced(operation) => {
+                let mut actions = outcome::inspect_the_root_it_lies_in(&accepted.root());
+                actions.extend(outcome::abandon_operation(&accepted.root(), *operation));
+                actions
+            }
             _ => standing_recovery(code, accepted),
         };
+        // What it was refused for, named as `item sync` names it: the one a
+        // busy error of the repository names, and the one that holds the
+        // reservation a busy or yielding answer was refused.
         let blocker = match &stop {
             Stop::Repository(error) if error.kind == RepositoryErrorKind::RepositoryBusy => {
                 error.blocker().cloned()
             }
+            Stop::Busy | Stop::PollYielding => {
+                service.reservation_holder(&accepted.root(), accepted.operation_id)
+            }
+            Stop::ContextSynchronization(error) => error.blocker().cloned().or_else(|| {
+                matches!(error.as_ref(), SynchronizationError::Busy)
+                    .then(|| service.reservation_holder(&accepted.root(), accepted.operation_id))
+                    .flatten()
+            }),
             _ => None,
         };
         Ran {
             answer: Answer {
-                data: Some(self.cleanup_data(
-                    accepted.operation_id,
-                    remote_branch,
-                    Some(pending),
-                    configuration,
-                )),
+                data: host.or_else(|| {
+                    Some(self.cleanup_data(
+                        accepted.operation_id,
+                        remote_branch,
+                        Some(pending),
+                        configuration,
+                    ))
+                }),
                 effects,
                 recovery,
                 offers_nothing,
@@ -2485,7 +2511,9 @@ fn stop_answer(stop: &Stop) -> (ResultCode, Option<Vec<LifecycleBlocker>>, bool)
         Stop::Busy => (ResultCode::Busy, None, false),
         Stop::PollYielding => (ResultCode::PollYielding, None, false),
         Stop::Cancelled => (ResultCode::Cancelled, None, false),
-        Stop::Interrupted | Stop::RecoveryRequired => (ResultCode::RecoveryRequired, None, false),
+        Stop::Interrupted | Stop::RecoveryRequired | Stop::Fenced(_) => {
+            (ResultCode::RecoveryRequired, None, false)
+        }
         Stop::ConfigurationChanged {
             remote: _,
             primary: _,

@@ -28,6 +28,10 @@ pub(in super::super) trait PromotionIo {
         observer: &mut dyn SynchronizationObserver,
         execution: &record::ChildExecution,
     ) -> Result<SynchronizationResult, SynchronizationError>;
+    /// The guarded delete of the item's remote context branch at `expected`.
+    /// `before_send` is called with the branch's tip from the call's own
+    /// advertisement, after it and before anything is sent, and decides what
+    /// the call does (`BeforeSend`).
     #[allow(clippy::too_many_arguments)]
     fn delete(
         &mut self,
@@ -38,7 +42,50 @@ pub(in super::super) trait PromotionIo {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError>;
+        before_send: &mut dyn FnMut(Option<Oid>) -> Result<BeforeSend, RepositoryError>,
+    ) -> Result<RemoteDeletion, SynchronizationError>;
+    /// The tip of the item's remote context branch from a fresh advertisement,
+    /// and none when it is not advertised: sends nothing. It fails closed by
+    /// default.
+    fn advertise(
+        &mut self,
+        _service: &RepositoryService,
+        _request: VerifySshTransportRequest,
+        _plan: &RemoteRefPlan,
+        _owner: &RemoteReservation,
+        _configuration: &ObservationConfiguration,
+        _item: &ItemId,
+    ) -> Result<Option<Oid>, SynchronizationError> {
+        Err(SynchronizationError::RecoveryRequired)
+    }
+}
+
+/// What the caller of a guarded delete has the call do once it has seen the
+/// branch's tip in its own advertisement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum BeforeSend {
+    /// Send the guarded delete.
+    Send,
+    /// The branch is not advertised: send nothing.
+    Absent,
+    /// The branch is at another tip than the one the delete guards: send
+    /// nothing, and keep what was advertised.
+    Moved(Oid),
+    /// The caller is asked to stop at this point: send nothing.
+    Held,
+}
+
+/// What a guarded delete came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum RemoteDeletion {
+    /// The branch was not advertised, and nothing was sent.
+    Absent,
+    /// The branch was advertised at another tip, and nothing was sent.
+    Moved(Oid),
+    /// The caller held the call before it sent anything.
+    Held,
+    /// The delete was sent, and what a fresh advertisement then showed.
+    Sent(DeleteObservation),
 }
 
 /// What a run is about to do, as its observer is told it (D5 decision 11).
@@ -108,7 +155,29 @@ pub(in super::super) fn run_lifecycle<L: Lifecycle, P: SessionCredentialProvider
     )
 }
 
-struct Direct<'a, P>(&'a mut SessionCredentials<P>, LifecycleKind);
+pub(super) struct Direct<'a, P>(
+    pub(super) &'a mut SessionCredentials<P>,
+    pub(super) LifecycleKind,
+);
+impl<P: SessionCredentialProvider> Direct<'_, P> {
+    /// The reservation's own boundary of a call: a run asked to stop, or to
+    /// yield, is refused around the transport call, with no word of it.
+    fn owned_boundary<'b>(
+        service: &'b RepositoryService,
+        owner: &'b RemoteReservation,
+    ) -> impl Fn(&Path) -> Result<(), SynchronizationError> + 'b {
+        move |root: &Path| {
+            state::with_transaction(service, root, |tx, id| {
+                let r = reservation::owned(service, tx, id, owner)?;
+                if r.cancel_requested || r.yield_requested {
+                    return Err(state::recovery_required());
+                }
+                Ok(())
+            })?;
+            Ok(())
+        }
+    }
+}
 impl<P: SessionCredentialProvider> PromotionIo for Direct<'_, P> {
     fn synchronize(
         &mut self,
@@ -128,79 +197,121 @@ impl<P: SessionCredentialProvider> PromotionIo for Direct<'_, P> {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(Option<Oid>) -> Result<BeforeSend, RepositoryError>,
+    ) -> Result<RemoteDeletion, SynchronizationError> {
+        /// What the call's connection came to before the delete is observed.
+        enum Reached {
+            Held,
+            Absent,
+            Moved(Oid),
+            Attempt(DeleteAttempt),
+        }
         let root = request.root.clone();
-        let boundary = |root: &Path| {
-            state::with_transaction(service, root, |tx, id| {
-                let r = reservation::owned(service, tx, id, owner)?;
-                if r.cancel_requested || r.yield_requested {
-                    return Err(state::recovery_required());
-                }
-                Ok(())
-            })?;
-            Ok(())
-        };
+        let boundary = Self::owned_boundary(service, owner);
         let target = SynchronizationTarget::Context {
             kind: self.1.authoring(),
             item_id: item.clone(),
         };
-        let attempt = service.with_scoped_action_remote(
+        let reference = plan.context(self.1.authoring(), item);
+        let reached = service.with_scoped_action_remote(
             request.clone(),
             self.0,
             plan,
             configuration,
-            boundary,
+            &boundary,
             |remote| {
                 // Reach the advertised safe point before the guarded update,
                 // after credentials/host review, without a repository lease.
-                remote.fresh_advertisement()?;
-                match service.remote_safe_point(
-                    &root,
-                    owner,
-                    RemoteOperationSafePoint::AfterAdvertisement,
-                ) {
-                    Ok(RemoteSafePointOutcome::Continue) => (),
-                    Ok(_) => return Ok(Err(SynchronizationError::Interrupted)),
+                let advertised = remote.fresh_advertisement()?;
+                let tip = advertised
+                    .iter()
+                    .find(|(name, _)| name == reference.remote_ref())
+                    .map(|(_, oid)| *oid);
+                match before_send(tip) {
+                    Ok(BeforeSend::Send) => (),
+                    Ok(BeforeSend::Absent) => return Ok(Ok(Reached::Absent)),
+                    Ok(BeforeSend::Moved(oid)) => return Ok(Ok(Reached::Moved(oid))),
+                    Ok(BeforeSend::Held) => return Ok(Ok(Reached::Held)),
                     Err(e) => return Ok(Err(e.into())),
                 }
                 Ok(remote
                     .delete_exact(plan, &target, expected)
+                    .map(Reached::Attempt)
                     .map_err(SynchronizationError::from))
             },
         )??;
+        // Preserve the collaborator's replacement as fetched tracking/object
+        // evidence too. Reuse exact scoped Fetch, outside the lease, under
+        // this same owner/configuration fence; never merge or republish it.
+        let preserve = |this: &mut Self| {
+            if configuration.fetch_and_push_share_endpoint() {
+                service.with_scoped_action_remote(
+                    VerifySshTransportRequest {
+                        root: root.clone(),
+                        direction: SshDirection::Fetch,
+                        approval: None,
+                    },
+                    this.0,
+                    plan,
+                    configuration,
+                    &boundary,
+                    |remote| remote.fetch_exact(plan, &target),
+                )?;
+            }
+            Ok::<_, SynchronizationError>(())
+        };
+        let attempt = match reached {
+            Reached::Held => return Ok(RemoteDeletion::Held),
+            Reached::Absent => return Ok(RemoteDeletion::Absent),
+            Reached::Moved(oid) => {
+                preserve(self)?;
+                return Ok(RemoteDeletion::Moved(oid));
+            }
+            Reached::Attempt(attempt) => attempt,
+        };
         // The delete's push closed its connection: the verification listing
         // is a remote call of its own, under the same owner and fence.
         let observed = match attempt {
-            DeleteAttempt::Absent => DeleteObservation::Deleted,
+            DeleteAttempt::Absent => return Ok(RemoteDeletion::Absent),
             DeleteAttempt::Sent => service.with_scoped_action_remote(
                 request,
                 self.0,
                 plan,
                 configuration,
-                boundary,
+                &boundary,
                 |remote| remote.observe_delete(plan, &target, expected),
             )?,
         };
-        if matches!(observed, DeleteObservation::Changed(_))
-            && configuration.fetch_and_push_share_endpoint()
-        {
-            // Preserve the collaborator's replacement as fetched tracking/object
-            // evidence too. Reuse exact scoped Fetch, outside the lease, under
-            // this same owner/configuration fence; never merge or republish it.
-            service.with_scoped_action_remote(
-                VerifySshTransportRequest {
-                    root,
-                    direction: SshDirection::Fetch,
-                    approval: None,
-                },
-                self.0,
-                plan,
-                configuration,
-                boundary,
-                |remote| remote.fetch_exact(plan, &target),
-            )?;
+        if matches!(observed, DeleteObservation::Changed(_)) {
+            preserve(self)?;
         }
-        Ok(observed)
+        Ok(RemoteDeletion::Sent(observed))
+    }
+    fn advertise(
+        &mut self,
+        service: &RepositoryService,
+        request: VerifySshTransportRequest,
+        plan: &RemoteRefPlan,
+        owner: &RemoteReservation,
+        configuration: &ObservationConfiguration,
+        item: &ItemId,
+    ) -> Result<Option<Oid>, SynchronizationError> {
+        let boundary = Self::owned_boundary(service, owner);
+        let reference = plan.context(self.1.authoring(), item);
+        service.with_scoped_action_remote(
+            request,
+            self.0,
+            plan,
+            configuration,
+            &boundary,
+            |remote| {
+                Ok(remote
+                    .fresh_advertisement()?
+                    .into_iter()
+                    .find(|(name, _)| name == reference.remote_ref())
+                    .map(|(_, oid)| oid))
+            },
+        )
     }
 }
 
@@ -2112,6 +2223,20 @@ fn finish_steps<L: Lifecycle>(
             let published_context = r
                 .remote_delete_guard(published)
                 .ok_or(Clean::RecoveryRequired)?;
+            // The safe point is passed once the call's advertisement is seen,
+            // before the guarded update is sent.
+            let mut before_send = |_: Option<Oid>| {
+                Ok(
+                    match service.remote_safe_point(
+                        root,
+                        owner.as_ref().unwrap(),
+                        RemoteOperationSafePoint::AfterAdvertisement,
+                    )? {
+                        RemoteSafePointOutcome::Continue => BeforeSend::Send,
+                        _ => BeforeSend::Held,
+                    },
+                )
+            };
             let observed = io
                 .delete(
                     service,
@@ -2125,6 +2250,7 @@ fn finish_steps<L: Lifecycle>(
                     configuration.as_ref().unwrap(),
                     published_context,
                     r.item_id(),
+                    &mut before_send,
                 )
                 .map_err(|e| match &e {
                     // The reservation's own boundary refuses a run asked to
@@ -2138,6 +2264,10 @@ fn finish_steps<L: Lifecycle>(
                     }
                     _ => deletion_error(&e),
                 })?;
+            // A call held at its safe point is the stop that safe point took.
+            if observed == RemoteDeletion::Held {
+                return Err(Clean::Cancelled);
+            }
             safe(
                 service,
                 root,
@@ -2145,9 +2275,14 @@ fn finish_steps<L: Lifecycle>(
                 RemoteOperationSafePoint::AfterAdvertisement,
             )?;
             match observed {
-                DeleteObservation::Deleted => (),
-                DeleteObservation::Changed(_) => return Err(Clean::RemoteContextChanged),
-                DeleteObservation::StillPresent(_) => return Err(Clean::RemoteDeletionRejected),
+                RemoteDeletion::Absent | RemoteDeletion::Sent(DeleteObservation::Deleted) => (),
+                RemoteDeletion::Held => return Err(Clean::Cancelled),
+                RemoteDeletion::Moved(_) | RemoteDeletion::Sent(DeleteObservation::Changed(_)) => {
+                    return Err(Clean::RemoteContextChanged);
+                }
+                RemoteDeletion::Sent(DeleteObservation::StillPresent(_)) => {
+                    return Err(Clean::RemoteDeletionRejected);
+                }
             }
         }
         r.set_step(Step::RemoteDeleted);
@@ -2339,7 +2474,7 @@ fn finish_steps<L: Lifecycle>(
     boundary(service, root, FailurePoint::AfterCompletion).map_err(recovery)?;
     Ok(())
 }
-fn safe(
+pub(super) fn safe(
     service: &RepositoryService,
     root: &Path,
     owner: &RemoteReservation,
@@ -2393,7 +2528,7 @@ pub(in super::super) fn require_configuration(
         _ => Err(Clean::RecoveryRequired),
     }
 }
-fn deletion_error(error: &SynchronizationError) -> Clean {
+pub(super) fn deletion_error(error: &SynchronizationError) -> Clean {
     if matches!(error, SynchronizationError::Interrupted) {
         return Clean::Cancelled;
     }

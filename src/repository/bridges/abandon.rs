@@ -626,7 +626,7 @@ impl RepositoryService {
     /// (`liveness::holder_liveness`): a process of `this_host` that exists,
     /// and is not this one, while the row holds the reservation. A row this
     /// very process left is no call's, as for a resume.
-    fn remote_holder_works(
+    pub(in super::super) fn remote_holder_works(
         &self,
         this_host: &str,
         host: Option<String>,

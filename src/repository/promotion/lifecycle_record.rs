@@ -423,6 +423,34 @@ pub(in super::super) fn records<R: ParentRecord>(
     .into_iter()
     .collect()
 }
+/// The operation of the unfinished cleanup record that holds the item `item`'s
+/// context, of the lifecycle `kind`, at any step and in either integration mode
+/// (CC28): what retirement, from a poll or from a person, skips or refuses it
+/// for. A refused or finished cleanup holds nothing.
+pub(in super::super) fn cleanup_holder(
+    db: &Connection,
+    id: i64,
+    kind: LifecycleKind,
+    item: &ItemId,
+) -> Result<Option<OperationId>, RepositoryError> {
+    if !crate::repository::recovery::has_table(db, kind.table())
+        .map_err(|_| state::recovery_required())?
+    {
+        return Ok(None);
+    }
+    let held: Option<String> = db
+        .query_row(
+            &format!(
+                "SELECT operation_id FROM {} WHERE repository_id=?1 AND item_id=?2 AND action='cleanup' AND step NOT IN ('complete','abandoned','superseded') LIMIT 1",
+                kind.table()
+            ),
+            params![id, item.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| state::recovery_required())?;
+    held.map(operation).transpose()
+}
 /// The ID's binding as parent or as either child, in any repository.
 fn bindings<R: ParentRecord>(db: &Connection, op: OperationId) -> Result<Vec<R>, RepositoryError> {
     db.prepare(&format!(
@@ -535,6 +563,26 @@ pub(in super::super) fn replacement_guard<R: ParentRecord>(
         owner,
     })
 }
+/// Ends the parent's own reservation row, when it has one, `cancelled`: its
+/// identity is checked, its epoch is raised so no process of an earlier owner
+/// is still its owner, and it holds nothing. Only the parent's own slot is
+/// released, never a child's. The caller's transaction ends the record in the
+/// same breath, as supersession does, or has proved it ended (R3).
+pub(in super::super) fn end_parent_row(
+    tx: &Transaction<'_>,
+    id: i64,
+    op: OperationId,
+) -> Result<(), RepositoryError> {
+    if let Some(remote) = state::read_operation(tx, id, op)? {
+        validate_remote_identity(tx, id, op, &remote.target, remote.priority)?;
+        let epoch = remote
+            .owner_epoch
+            .checked_add(1)
+            .ok_or_else(state::recovery_required)?;
+        tx.execute("UPDATE remote_operation_records SET phase='cancelled',outcome='cancelled',owner_epoch=?2,cancel_requested=0,yield_requested=0,updated_at=max(updated_at,?3) WHERE id=?1",params![remote.id,epoch,now()]).map_err(|_|state::recovery_required())?;
+    }
+    Ok(())
+}
 /// Supersedes `old`, which the caller has proved supersedable. Supersession
 /// is terminal for its owner: only the parent's own slot is released,
 /// atomically with replacing the parent, never a child's slot.
@@ -543,14 +591,7 @@ pub(in super::super) fn supersede<R: ParentRecord>(
     id: i64,
     old: &R,
 ) -> Result<(), RepositoryError> {
-    if let Some(remote) = state::read_operation(tx, id, old.operation_id())? {
-        validate_remote_identity(tx, id, old.operation_id(), &remote.target, remote.priority)?;
-        let epoch = remote
-            .owner_epoch
-            .checked_add(1)
-            .ok_or_else(state::recovery_required)?;
-        tx.execute("UPDATE remote_operation_records SET phase='cancelled',outcome='cancelled',owner_epoch=?2,cancel_requested=0,yield_requested=0,updated_at=max(updated_at,?3) WHERE id=?1",params![remote.id,epoch,now()]).map_err(|_|state::recovery_required())?;
-    }
+    end_parent_row(tx, id, old.operation_id())?;
     tx.execute(
         &format!(
             "UPDATE {} SET step='superseded',updated_at=max(updated_at,?2) WHERE operation_id=?1",
@@ -1092,6 +1133,11 @@ pub(in super::super) fn complete_record<R: ParentRecord>(
     owner: Option<&RemoteReservation>,
 ) -> Result<(), RepositoryError> {
     let r = read_record::<R>(tx, id, op)?.ok_or_else(state::recovery_required)?;
+    // A cleanup whose row a configuration fence interrupted finishes with no
+    // owner, and ends that row as supersession ends one (R-39): the row is
+    // fenced exactly when its generation is not the registry's and its phase is
+    // `interrupted`.
+    let fenced = r.path() == RecordPath::Cleanup && owner.is_none() && fenced_row(tx, id, op)?;
     if r.step() != ParentStep::BranchDeleted
         || !evidence.matches(
             R::KIND.authoring(),
@@ -1100,7 +1146,7 @@ pub(in super::super) fn complete_record<R: ParentRecord>(
             r.merged_context().ok_or_else(state::recovery_required)?,
         )
         || owner.is_some() && r.remote_name().is_none()
-        || r.remote_deletion_required() && owner.is_none()
+        || r.remote_deletion_required() && owner.is_none() && !fenced
     {
         return Err(state::recovery_required());
     }
@@ -1114,7 +1160,7 @@ pub(in super::super) fn complete_record<R: ParentRecord>(
     if configured.as_deref() != r.remote_name() {
         return Err(state::recovery_required());
     }
-    if state::read_operation(tx, id, op)?.is_some() != owner.is_some() {
+    if state::read_operation(tx, id, op)?.is_some() != (owner.is_some() || fenced) {
         return Err(state::recovery_required());
     }
     if let Some(owner) = owner {
@@ -1150,8 +1196,21 @@ pub(in super::super) fn complete_record<R: ParentRecord>(
     tx.execute(&format!("UPDATE {} SET step='complete',cleanup_category=NULL,cancel_requested=0,updated_at=max(updated_at,?2) WHERE operation_id=?1",R::KIND.table()),params![op.to_string(),now()]).map_err(|_|state::recovery_required())?;
     if let Some(owner) = owner {
         reservation::finish_parent(R::KIND, service, tx, id, owner)?;
+    } else if fenced {
+        end_parent_row(tx, id, op)?;
     }
     Ok(())
+}
+/// Whether the operation's row stands fenced: a configuration change
+/// interrupted it, and the registry's generation has moved on.
+fn fenced_row(tx: &Transaction<'_>, id: i64, op: OperationId) -> Result<bool, RepositoryError> {
+    Ok(match state::read_operation(tx, id, op)? {
+        Some(row) => {
+            row.phase == RemoteOperationPhase::Interrupted
+                && row.generation != state::generation(tx, id)?
+        }
+        None => false,
+    })
 }
 /// Inspect actual committed parent state after an uncertain commit result.
 /// Git-ref absence is never used as completion/retirement evidence here.
@@ -1170,7 +1229,10 @@ pub(in super::super) fn reconcile_completion<R: ParentRecord>(
             return Err(state::recovery_required());
         }
         validate_remote_identity(db, id, op, &remote.target, remote.priority)?;
-        if remote.phase != RemoteOperationPhase::Completed {
+        // A cleanup that finished past a fence ended its row `cancelled`.
+        if remote.phase != RemoteOperationPhase::Completed
+            && !(r.path() == RecordPath::Cleanup && remote.phase == RemoteOperationPhase::Cancelled)
+        {
             return Err(state::recovery_required());
         }
     } else if r.remote_deletion_required() {
