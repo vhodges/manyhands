@@ -516,12 +516,15 @@ contract_enum!(
 
 contract_enum!(
     /// Why a cleanup that stopped is unfinished: it was cancelled, the removal
-    /// of its worktree and branch needs recovery, or the publication remote or
-    /// primary branch is no longer the one it began with.
+    /// of its worktree and branch needs recovery, the publication remote or
+    /// primary branch is no longer the one it began with, or the repository was
+    /// busy or asked a poll to yield when it was to reserve it.
     ContextCleanupPending {
         Cancelled => "cancelled",
         RecoveryRequired => "recovery_required",
         ConfigurationChanged => "configuration_changed",
+        Busy => "busy",
+        PollYielding => "poll_yielding",
     }
 );
 

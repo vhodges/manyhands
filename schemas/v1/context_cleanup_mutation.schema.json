@@ -49,7 +49,7 @@
       ]
     },
     "pending": {
-      "description": "Why a cleanup that stopped is unfinished: the removal of its worktree and branch stopped (recovery_required), it was cancelled, or the publication remote or primary branch is not the one it began with (configuration_changed). Null for one that finished.",
+      "description": "Why a cleanup that stopped is unfinished: the removal of its worktree and branch stopped (recovery_required), it was cancelled, the publication remote or primary branch is not the one it began with (configuration_changed), or the repository was busy (busy) or asked a poll to yield (poll_yielding) when the cleanup was to reserve it. Null for one that finished.",
       "type": [
         "string",
         "null"
@@ -58,6 +58,8 @@
         "cancelled",
         "recovery_required",
         "configuration_changed",
+        "busy",
+        "poll_yielding",
         null
       ]
     },

@@ -1557,6 +1557,16 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                     primary_branch: primary.clone(),
                 }),
             ),
+            Stop::Busy => (ContextCleanupPending::Busy, None),
+            Stop::PollYielding => (ContextCleanupPending::PollYielding, None),
+            Stop::Repository(error) if error.kind == RepositoryErrorKind::RepositoryBusy => {
+                (ContextCleanupPending::Busy, None)
+            }
+            Stop::ContextSynchronization(error)
+                if matches!(error.as_ref(), SynchronizationError::Busy) =>
+            {
+                (ContextCleanupPending::Busy, None)
+            }
             _ => (ContextCleanupPending::RecoveryRequired, None),
         };
         let remote_branch = V::remote_branch_of(service, &accepted.root(), accepted.operation_id)

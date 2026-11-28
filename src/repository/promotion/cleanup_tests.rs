@@ -1455,6 +1455,37 @@ fn observed_deleted<S: Subject>(s: &S) {
     .unwrap();
 }
 
+/// The confirm of a cleanup through the mutation boundary, with the production
+/// transport: for a stop that comes before anything is sent.
+fn confirm_call<S: Subject>(
+    s: &S,
+    request: RequestId,
+    confirmation: &str,
+    token: &CancellationToken,
+) -> Envelope<MutationDataDto> {
+    s.service().execute(
+        crate::repository::MutationCall {
+            request_id: request,
+            confirmation: Some(crate::repository::ConfirmationId::parse(confirmation).unwrap()),
+            mutation: mutation(s, s.id()),
+        },
+        &mut SessionCredentials::new(super::run_tests::NoCredentials),
+        &mut crate::repository::NoProgress,
+        token,
+    )
+}
+
+/// The consent a prepare of the subject's cleanup gives.
+fn confirmation_of<S: Subject>(s: &S) -> String {
+    prepared(s)
+        .data
+        .as_ref()
+        .and_then(PrepareDataDto::preview)
+        .unwrap()
+        .confirmation_id
+        .clone()
+}
+
 /// A subject with a publication remote whose context is one commit ahead of its
 /// tracking ref, which the primary holds: `(subject, L, R)`.
 fn ahead<S: Subject>(make: &impl Fn() -> S) -> (S, Oid, Oid) {
@@ -1946,6 +1977,40 @@ pub(in super::super) fn confirm_outcomes<S: Subject + 'static>(make: impl Fn() -
         match (row, &result) {
             (ProbeRow::Synchronization, Err(E::Busy)) | (ProbeRow::Poll, Err(E::PollYielding)) => {}
             _ => panic!("CC11 {case}: {result:?}"),
+        }
+        // Through the binding: that code, naming the holder. The envelope puts
+        // the named holder in place of the command's data (`reply.rs`), so the
+        // reason the cleanup is unfinished (`pending`) shows only where no
+        // holder is named.
+        let (bound, _, _) = ahead(&make);
+        let held = other_holds(&bound, row);
+        let consent = confirmation_of(&bound);
+        let answer = confirm_call(
+            &bound,
+            RequestId::new(),
+            &consent,
+            &CancellationToken::new(),
+        );
+        assert_eq!(
+            answer.code,
+            match row {
+                ProbeRow::Synchronization => ResultCode::Busy,
+                ProbeRow::Poll => ResultCode::PollYielding,
+            },
+            "CC11 {case}: {answer:?}"
+        );
+        match row {
+            ProbeRow::Synchronization => assert!(
+                matches!(&answer.data, Some(MutationDataDto::Blocked(data))
+                    if data.blocker.operation_id == held.to_string()),
+                "CC11 {case}: names its holder: {answer:?}"
+            ),
+            // A yielding answer keeps the command's data.
+            ProbeRow::Poll => assert!(
+                matches!(&answer.data, Some(MutationDataDto::ContextCleanup(data))
+                    if data.pending == Some(crate::repository::ContextCleanupPending::PollYielding)),
+                "CC11 {case}: {answer:?}"
+            ),
         }
         assert!(silent(&io), "CC11 {case}");
         assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "CC11 {case}");
@@ -2746,29 +2811,8 @@ pub(in super::super) fn stops_and_crashes<S: Subject + 'static>(make: impl Fn() 
     // reservation names its holder; a fenced one answers `recovery_required`
     // with the operation to abandon after a look at the repository.
     {
-        let confirm = |s: &S, request: RequestId, confirmation: &str, token: &CancellationToken| {
-            s.service().execute(
-                crate::repository::MutationCall {
-                    request_id: request,
-                    confirmation: Some(
-                        crate::repository::ConfirmationId::parse(confirmation).unwrap(),
-                    ),
-                    mutation: mutation(s, s.id()),
-                },
-                &mut SessionCredentials::new(super::run_tests::NoCredentials),
-                &mut crate::repository::NoProgress,
-                token,
-            )
-        };
-        let confirmation = |s: &S| {
-            prepared(s)
-                .data
-                .as_ref()
-                .and_then(PrepareDataDto::preview)
-                .unwrap()
-                .confirmation_id
-                .clone()
-        };
+        let confirm = confirm_call::<S>;
+        let confirmation = confirmation_of::<S>;
         // Busy.
         let (s, _, _) = ahead(&make);
         let other = other_holds(&s, ProbeRow::Synchronization);
