@@ -3516,6 +3516,47 @@ pub(in super::super) fn holds_its_item_and_the_repository<S: Subject + 'static>(
             "CC28 poll, {case}, after: {value}"
         );
     }
+    // CC28's backstop, `claim_initial`: a candidate the poll captured before the
+    // cleanup began (the capture saw no record) is met by the claim, which refuses
+    // it and leaves the context alone. The cleanup begins in the window between
+    // the capture and the claim.
+    {
+        let (s, _, _) = ahead(&make);
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let (root, item) = (hook_root(&s), s.id());
+        let began = std::rc::Rc::new(std::cell::Cell::new(false));
+        let at = began.clone();
+        crate::repository::context_retirement::handoff::observe_eligible(move |service| {
+            let begin = preview.begin(crate::canonical::Integration::Direct);
+            state::with_transaction(service, &root, |tx, id| {
+                <S::Lifecycle as CleanupLifecycle>::begin(
+                    tx,
+                    id,
+                    op,
+                    &item,
+                    preview.expectation().to_bytes(),
+                    preview.publication_remote(),
+                    &begin,
+                )
+            })
+            .unwrap();
+            at.set(true);
+        });
+        let value = retiring_poll(&s);
+        assert!(began.get(), "CC28 claim: the record never began: {value}");
+        assert!(
+            paths(&s) == [true, true],
+            "CC28 claim: the context was retired: {value}"
+        );
+        let retirement = &value["data"]["retirements"][0];
+        assert_eq!(retirement["state"], "refused", "CC28 claim: {value}");
+        assert_eq!(
+            retirement["code"], "recovery_required",
+            "CC28 claim: {value}"
+        );
+        assert_eq!(stored(&s, op).step(), ParentStep::Confirmed, "CC28 claim");
+    }
     // CC29: a change of a setting while a cleanup is unfinished: a direct
     // `remote remove` is refused while the cleanup's reservation is held.
     {
