@@ -424,6 +424,39 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - (N3) A cleanup finishing with its index step owed answers `discovery_pending`, not `ok`. Recommended in the fix wave.
 - Task 14: complete (commits bc30d96a..f7162117, review clean after 2 fix rounds, 5 Minor parked).
 
+## Task 15: Gates, Review-Ready, Closure
+
+- Step 1: `origin/main` `15ea8eb5`, unmoved through the task; `git merge-tree --write-tree HEAD origin/main` clean at `4f183b6b` and again at `364eb85f` (tree `e7ab84c2`), and at `41eb87d9` before the review-ready comment.
+- Ruling 15-1: the final whole-branch review and its one fix wave ran before the tiers, so the tiers ran once on the reviewed tree — AGENTS.md runs them once at review-ready and reruns only targets whose code or tests changed — cost: the final reviewer saw no tier results.
+- Final review (Opus 5.5, base `15ea8eb5`, head `4f183b6b`): ready to merge with fixes; 0 Critical, 1 Important, 2 Minor; of the 82 deferred Minors, 7 triaged FIX BEFORE MERGE.
+  - I-1: `operation list` did not show an abandoned cleanup record whose reservation row was stranded. Ruling 15-2: checkpoint §8's listing exception is implemented, with the way out `operation abandon`, not the same request, in the contract and the recovery skill — cost: none to an existing answer.
+  - Ruling 15-3: M-1 (a cleanup with no remote wrote `worktree_removing` before CC12's prechecks) and M-2 (no `context: retired` line when the index step was owed) join the fix wave — cost: one runner branch and one human line.
+  - Ruling 15-4: the "Declined to judge" items stand as set aside. A closed ticket's stale `R` other than `L` in `context retire` and the poll's retirement is a follow-on candidate.
+  - Ruling 15-5: the stranded cleanup is listed with `next_action` null, with no new value in the closed `OperationNextAction` enum — cost: an agent reads the way out from the skill.
+  - E-50: `listed_and_resumed`'s R11 block writes at `DuringWorktreeRemoval`, because M-1's precheck refuses the earlier write.
+- Fix wave (Sonnet 5.5): `350484ae..7b4d4142`, seven commits: the stranded listing, M-1, M-2, the poll's pre-filter diffing the `docs` trees, three tests (the pid injection, the abandon past the removal, `abandonable` false), the docs, and a clippy fix. Scoped re-review (Opus): all 10 items addressed; 1 Minor (N-1, a document ID at two paths with one deleted reads `current`) left.
+- Ruling 15-6: the SSH tier is the nine targets the plan named, from `git diff --name-only origin/main...HEAD` against AGENTS.md's table — `comment_publication` is not reached.
+- Step 2, at `7b4d4142`: `cargo check --all-features --locked` clean, `cargo fmt --check` clean, `cargo clippy --all-targets --all-features --locked -- -D warnings` clean.
+- Step 3, the fast tier, AGENTS.md's command with `--no-fail-fast`, at `7b4d4142`: 6411 s (1 h 47 min; `--lib` 2798 s, `--bin manyhands` 1831 s). 30 targets, 27 green. Four tests failed:
+  - `desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention` and `desktop::services::scheduler::loop_tests::user_job_waits_for_retirement`, the known load flakes; both green alone by exact name (9 s).
+  - `--bin manyhands-cli` `catalog::tests::catalog_matches_every_command_and_delivering_cycle_without_duplicates`: its DESIGN table lacked `context cleanup`, Task 8's catalog entry.
+  - `--lib` `repository::context_retirement::execution_tests::mutation_tests::retirement_batch_shared_source_ordinary_children_settle_before_next_admission`, case `unmatched_first`, red alone too: its closed ticket, with a commit the primary lacks, now reads `unheld` (decision 8, E-6), and no poll retires it.
+  - E-51: the catalog pin's C5 row gains `context cleanup` — missed by the plan's named-edit list, the same kind as E-10 — cost: none to behaviour.
+  - E-52: `unmatched_first` expects one child (the document, retired), its ticket `unheld` with its branch kept, no refusal, and the ticket's materialization row left — missed in Task 0's read of E-6's tests — cost: the case no longer exercises a refused child; `dirty_first` and `lost_all_mixed` still do.
+  - Ruling 15-7: after E-51 and E-52, only the two edited tests reran by exact name, plus the static gates, not the whole `--lib` and `--bin manyhands-cli` targets — the edits are test-only, inside one test function each, with no production change since the run — cost: a whole-target rerun (about 47 minutes for `--lib`) if the owner wants one.
+  - Ruling 15-8: E-52 keeps the `unheld` ticket's `remote_poll_materializations` row, against the brief's 0. Only context retirement settles that row (`context_retirement/execution.rs` about 408, `run.rs` about 1041). A close, a promote and a `context cleanup` also leave it, and a later poll's all-absent restart takes up the old intent (`remote/poll.rs` about 680). This is pre-existing for close and promote, and a follow-on candidate — cost: if a cleanup should settle the row, a later re-materialization of a cleaned-up item starts from a stale intent.
+  - Gate fix (Sonnet 5.5): `364eb85f` "tests: catalog and retirement batch pins follow context cleanup and unheld (E-51, E-52)". The catalog test went red with the edit reverted and green with it; the retirement test is green in all eleven cases; fmt and clippy clean. Scoped re-review (Sonnet 5.5): spec compliant, quality approved, 3 cosmetic Minors left.
+  - `item sync` (request `01M8JMHF06057HS04QB7H082GK`) published `364eb85f`.
+- Step 4, the SSH tier at `364eb85f`, each target once, sequentially, 2026-11-28 20:10 to 21:43: 5597 s (1 h 33 min), every target green apart from one case: `ssh_transport` 146 s (124 cases), `remote_observation` 12 s (15), `remote_synchronization` 320 s (70), `remote_merge_recovery` 179 s (29), `remote_polling` 246 s (85 passed, 1 failed), `cli_remote` 789 s (167), `mutation_remote` 3079 s (811), `document_promotion` 421 s (78), `ticket_closure` 405 s (77).
+  - `remote_polling` `poll_already_current` failed at `tests/remote_polling.rs:1097`, and red alone too. The fixture opens the document D for edit at the primary's commit (`prepare_context`, `Edit`) and publishes it there, so it now reads `merged`: Part D's row "document | present | equal | held | passes". The open ticket T is not held and stays `current`.
+  - E-53: `already_current` expects the primary and T `current` and D `merged` in the first poll and both repeats, with its no-change assertions kept — missed by E-6/E-7's sweep and by Task 5's list of cases predicted unchanged — cost: the case pins Part D's document row over SSH as an incidental second check.
+  - Ruling 15-9: E-53 expects `merged` rather than changing the fixture to keep D `current` — the approved Part D row gives `merged` for a published document context at a tip the primary holds, and the case's subject (a repeat poll changes nothing) holds for `merged` too — cost: keeping an unchanged edit context `current` would be a design change, since detection cannot tell it from a fast-forward merge with the branch kept; reported to the owner.
+  - Gate fix 2 (Sonnet 5.5, the same implementer): `41eb87d9` "tests: poll_already_current reads a held document context merged (E-53)", red before and green after by exact name; fmt and clippy clean. Scoped re-review (Sonnet 5.5): spec compliant, quality approved, 1 Minor left (the helper does not assert that D's row exists; `len() == 3` guards it).
+  - `remote_polling` rerun whole at `41eb87d9`, because its tests changed: 86 cases passed in 246 s. The SSH tier is green.
+- Step 6: the Cycle document's Acceptance statuses saved (A1 to A15 passed); the review-ready comment added and published.
+- Step 7 waits for the owner's review approval.
+
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
