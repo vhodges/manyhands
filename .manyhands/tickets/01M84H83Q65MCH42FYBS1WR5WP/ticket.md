@@ -3,7 +3,7 @@ slug: vh-fk279
 id: 01M84H83Q65MCH42FYBS1WR5WP
 title: Share main and other desktop copy say "main" instead of the repository's primary branch name
 type: defect
-status: open
+status: superseded
 project: manyhands
 team: core
 manyhands_managed: true
