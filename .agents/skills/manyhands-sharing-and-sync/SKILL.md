@@ -42,7 +42,7 @@ An item has its own branch and worktree, and so its own sync result. To share "e
 
 ## Pull-request repositories
 
-In a repository whose configuration says `integration = "pull_request"` (`repo inspect` shows it as `data.configuration.integration`; [repositories](../manyhands-repositories/SKILL.md), "Pull-request mode"), `repo sync` is pull-only on a build with the pull-request setting (Wave 06 Cycle 01). It fetches the main branch and fast-forwards a local one the remote is ahead of, and it never merges and never pushes it. It answers as a direct fast-forward-only sync does: `already_applied` (0) with `publication` `current`, never `published`. A local main branch with commits the remote lacks is refused with `primary_has_local_commits` (3), with nothing written, pushed or held: [recovery](../manyhands-recovery/SKILL.md), "Local commits on the primary of a pull-request repository". A sync keeps the mode it began with, so one started in direct mode and finished after the switch finishes as direct. `item sync`, `poll once` and a comment's publication are unchanged.
+In a repository whose configuration says `integration = "pull_request"` (`repo inspect` shows it as `data.configuration.integration`; [repositories](../manyhands-repositories/SKILL.md), "Pull-request mode"), `repo sync` is pull-only on a build with the pull-request setting (Wave 06 Cycle 01). It fetches the main branch and fast-forwards a local one the remote is ahead of, and it never merges and never pushes it. It answers as a direct fast-forward-only sync does: `already_applied` (0) with `publication` `current`, never `published`. A local main branch with commits the remote lacks is refused with `primary_has_local_commits` (3), with nothing written, pushed or held: [recovery](../manyhands-recovery/SKILL.md), "Local commits on the primary of a pull-request repository". A sync keeps the mode it began with, so one started in direct mode and finished after the switch finishes as direct. `item sync`, `poll once` and a comment's publication are unchanged, except that a poll now reports what a merge brought and a merged item's cleanup has its own verb: "After a merge: cleanup" below.
 
 `ticket close` and `ticket withdraw-closure` work by pull request on a build with the pull-request close (Wave 06 Cycle 03): a close records the closure on the ticket's branch, publishes that branch with the ordinary context publication and answers with the link, and neither it nor a withdraw ever commits to or pushes the main branch ([tickets](../manyhands-tickets/SKILL.md), "Close in a pull-request repository"). `document promote` works by pull request too, on a build with the pull-request promote (Wave 06 Cycle 04): it brings the document's branch up to date, publishes it with the same context publication, answers with the link, and never commits to or pushes the main branch ([documents](../manyhands-documents/SKILL.md), "Promote in a pull-request repository").
 
@@ -55,6 +55,65 @@ A ticket context's `item sync`, in either mode, never publishes a head whose tic
 Two clones that each recorded a closure settle it themselves when nothing else conflicts: the later clone's `item sync` keeps the closure already published and drops its own, and publishes. It is silent, so after a sync, read the ticket (`ticket show`): its `closed_at` and `closed_by` may be the other clone's. A conflict that holds two different closures and anything else is not settled this way: it is `recovery_required` with a conflict and is repaired outside Manyhands, as before.
 
 While a close or withdraw of the ticket is unfinished and its commit is written, the ticket is held: `item sync` of it answers `busy` or `recovery_required` naming the close's request, and the poll leaves that ticket's branch alone. Send the close's own request again ([tickets](../manyhands-tickets/SKILL.md), "A close that stopped"), not a sync. All of this is from the contract and the library tests, and was not run here.
+
+## After a merge: cleanup
+
+On a build with the after-the-merge change (Wave 06 Cycle 05), `poll once` says what a merged pull request brought, and a confirmed verb, `context cleanup`, ends an item's local context and deletes its branch on the remote. All of this section is from the contract and the library tests: none of it was run here against a real forge, and the one case that runs the path over SSH is a test in the source tree (`a_pull_request_close_publishes_only_the_ticket_branch`).
+
+The person merges the pull request on the forge, in any style (a merge commit, a squash or a fast-forward). The next `poll once` fast-forwards the main branch, provided the root checkout is on it with no changes ([polling and the index](../manyhands-polling-and-index/SKILL.md), "What a poll reports after a merge"), and lists in `data.merged[]` each ticket whose closure and each document whose content arrived, with `merged_at` and, for a ticket, the dependents that are now ready. Tell the person that. Each item's local context then reads by what its remote branch is:
+
+| `disposition` | What it means | What to do |
+| --- | --- | --- |
+| `closed` (a ticket), `promoted` (a document) | The main branch holds the item and the remote branch is gone. | Retire the local context as before: `context retire` or `poll once --retire-completed`, each with the person's OK ([polling and the index](../manyhands-polling-and-index/SKILL.md), "Completed items"). |
+| `merged` | The main branch holds the item, its remote branch is still there at the tip this clone has, and nothing here is ahead of it. | `context cleanup` for that item, below. A poll never retires it. |
+| `unheld` | A ticket the main branch holds as closed, while its branch holds changes the main branch does not (a squash after which the main branch moved on, or a save made after the merge). | `context cleanup --prepare`, and show the person the changes it lists. A poll never retires it. |
+| `current`, or `remotely_deleted` | A document merged by a squash after which the main branch moved on is never `unheld`: the poll cannot tell it from an edit in progress, so it reads `current` while its branch is kept and `remotely_deleted` once it is gone. | If the person says it merged, `context cleanup --prepare`, which lists what the main branch does not hold. Never `item republish` it: that revives a branch whose pull request merged. |
+
+Recommend to the person that the forge deletes the source branch at merge (a forge setting; Bitbucket's "Close source branch" is one). Then a merged item reads `closed` or `promoted`, no cleanup verb is needed, and retirement is what it was. A clone with no local context for the item has nothing to clean up. A remote setup branch (`manyhands/setup/<setup id>`) that survives its merge is not touched by any of this: [recovery](../manyhands-recovery/SKILL.md), "A pending setup".
+
+### The cleanup steps
+
+`context cleanup` is a confirmed verb, so it is show then wait ([autonomy](../manyhands-overview/references/autonomy.md)). It takes `--id` and no `--input` and no `--kind` (it finds the item's kind), and the confirm needs a new `--request-id`; keep it. It works the same in either mode, and answers `setup_pending` while any setup is pending. The prepare reads local state only and contacts nothing.
+
+```sh
+manyhands-cli --json --non-interactive context cleanup --repo <repo-root> --id <ITEM_ID> --prepare
+manyhands-cli --json --non-interactive context cleanup --repo <repo-root> --id <ITEM_ID> --confirm <CONFIRMATION_ID> --request-id <REQUEST_ID>
+```
+
+Show the person the preview in plain words. `data.details.type` is `context_cleanup_preview`:
+
+- Which item: `item_id`, `kind`, `slug` (a ticket's, when it has one) and `branch`.
+- `data.effects`: `remote_branch_deleted` (only when this clone has the remote branch's tip, `remote_context_oid`: the confirm deletes the branch on the remote only if a fresh look shows it still there), `worktree_removed` and `branch_deleted`. Ignored files in the worktree go with it, unasked and unlisted ([tickets](../manyhands-tickets/SKILL.md), "Ignored files in the worktree").
+- `details.unheld`: each path (`path`, with `change` `added`, `modified` or `deleted`) that the branch holds and the main branch does not. Human output prints `not on <primary>: <change> <path>`. An empty list means the main branch holds all the branch's work. A non-empty list means that work is not on the main branch, and after the cleanup no branch in this clone refers to it: the person decides before you confirm. When the remote branch was seen deleted at a tip other than the local one, the list also holds what that tip held.
+- That nothing is deleted on the remote if the branch has moved since: the confirm then answers `external_change` and the person prepares again.
+
+A prepare that is blocked answers `recovery_required` (exit 3) with `data.blockers`, and nothing is recorded:
+
+| Blocker | What it means | What to do |
+| --- | --- | --- |
+| `not_done_on_primary` | The local main branch does not hold the item as done (a ticket whose copy there has no closure, a document it has no copy of by its ID). | `poll once` once the pull request merged and the root is on a clean main branch, then prepare again. |
+| `context_missing` | This clone has no active context for the item: there is nothing to clean up. | Nothing: the item has no context to retire here. |
+| `context_dirty`, `context_conflicted`, `context_nonconforming`, `conflict_pending`, `local_operation_pending`, `comment_publication_pending` | Unsaved or unfinished work of the item, or a conflict, is in the way. | Save or finish it; files the person made are theirs to decide about ([recovery](../manyhands-recovery/SKILL.md)). |
+| `primary_missing`, `primary_not_checked_out`, `primary_dirty`, `primary_conflicted` | The root checkout is not on a clean main branch, or the main branch was never read. | Tell the person; `poll once` for a main branch never read. Do not move the checkout yourself. |
+| `context_behind_remote` | The remote branch has commits this clone lacks. | `item sync` or `poll once` brings them in, and then they are listed in `unheld`. |
+| `history_unknown` | This clone has no observed tip of a branch that may be on the remote. | `poll once`, then prepare again ([recovery](../manyhands-recovery/SKILL.md), "Lost history"). |
+
+A proof that cannot be decided (a shallow repository, missing objects, unrelated histories) is `recovery_required` with no blockers: tell the person. An unfinished close, withdraw, promote or cleanup of the item answers `recovery_required` naming its holder, and the item has no way out until it is finished ([recovery](../manyhands-recovery/SKILL.md)).
+
+The answer of the confirm:
+
+| Answer | What it means and what to do |
+| --- | --- |
+| `ok` (0), `data.type` `context_cleanup` | Done. `data.remote_branch` says what it found: `deleted` (it deleted the branch on the remote), `absent` (it was already gone) or `none` (there was no remote branch to delete: no publication remote, or no known tip). Human output prints `remote branch: <state>` and `context: retired`. The item reads from the main branch from now on. |
+| `external_change` (3) | Something differs from what the person agreed to, before anything was deleted: a save or a commit on the branch, a fetch that moved the remote branch, a changed `unheld` list, a new blocker, a changed remote or main branch, or the remote branch is at another tip. Nothing was deleted and the cleanup is ended. `poll once`, prepare again and show the new preview. |
+| `busy` (5), `poll_yielding` (5) | A poll or another synchronization holds the repository. Nothing is held by the cleanup: send the same request again after a pause. |
+| `transport_unavailable`, `unlock_required`, `host_approval_required`, `host_replacement_required`, `key_rejected` | A stop of the connection, answered as `item sync` answers it. The cleanup stays unfinished and holds the repository (below): send the same `--confirm` with the same `--request-id` once the cause is gone. A passphrase key is the person's, at their terminal, with that same request ID ([keys and hosts](../manyhands-keys-and-hosts/SKILL.md)). |
+| `push_rejected` (3) | The remote still shows the branch after the delete (a forge that recreated it counts). The answer is `blocked`, not partial, because nothing durable has changed yet. It stays unfinished: the same request observes and tries again. If it keeps happening, the cleanup is the person's to abandon ([recovery](../manyhands-recovery/SKILL.md), "A stopped context cleanup"). |
+| `cancelled` (130) | `request cancel` or Ctrl-C, honoured at the run's next safe point (one that comes too late is not: the cleanup then finishes). Before the delete was sent nothing was deleted; the same request continues it. |
+| `recovery_required` | A stopped local removal after the delete (the branch moved, the worktree is unclean or locked, a nested repository), a configuration change, or a cleanup that holds the item: [recovery](../manyhands-recovery/SKILL.md), "A stopped context cleanup". Do not prepare a new cleanup. |
+| `discovery_pending` (4) | The cleanup is finished and only its index step is owed: send the same request again. |
+
+A cleanup that has reserved the remote holds the repository until the same request finishes it or the person abandons it, as a stopped close does: every other local write and `index refresh` answer `recovery_required` naming it, and `poll once`, `item sync` and `repo sync` answer `busy`. Tell the person that when it stops, so they can deal with it soon. A cleanup stopped before it reserved anything (a refusal, `busy`) holds nothing. A cleanup also holds its item against every new lifecycle prepare and against retirement until it finishes. A repeat of a finished request replays its answer, and one that was refused or abandoned answers `external_change` with nothing done: prepare again.
 
 ## Receiving: the usual order
 
@@ -84,6 +143,7 @@ With no publication remote, `item sync` and `repo sync` answer `publication_remo
 | `host_approval_required`, `host_replacement_required`, `key_rejected` (3) | The host is not pinned, its key changed, or it refused the key. | The person decides: [keys and hosts](../manyhands-keys-and-hosts/SKILL.md). |
 | `busy` (5) | Another request holds the repository. On a build with the change `data.blocker` names the operation that holds it, with `live` true: a peer is working, and the CLI already waited for it, up to 5 seconds per attempt (a sync and a comment's publication wait so for a peer's sync too; a ticket save or create that sets `deps` or `parent` answers `busy` at once). Without a `data.blocker` it is the repository's file lease. | Retry the same request after a pause; never resume or abandon a live peer's operation. A sync that was blocked (`unlock_required`, a conflict, `remote_branch_deleted`) keeps the repository busy for later syncs until it is finished or cancelled: finish the blocked one first. A `comment add` whose publication was blocked (`unlock_required`, or held by a waiting conflict) counts as a blocked sync. Who cancels: you may cancel your own blocked request (`request cancel`, see "A deleted branch"); cancelling is final, and a new request redoes the work. Never cancel one that is not yours, and a request that waits for the person's passphrase is finished by the person at their terminal instead. |
 | `item_not_found` (2) | This clone has no such item, or it is closed. | `poll once` for items from others; `ticket list`. |
+| `recovery_required` (3) or `busy` (5), `data.blocker` naming an operation that `operation list` shows as a `close` or `promote` with the attribution command `context cleanup` (the blocker itself carries no command) | A cleanup that has reserved the remote holds the repository. | "After a merge: cleanup" above, and [recovery](../manyhands-recovery/SKILL.md), "A stopped context cleanup". |
 
 ## A conflict
 

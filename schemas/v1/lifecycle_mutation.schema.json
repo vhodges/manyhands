@@ -175,7 +175,8 @@
           "document_invalid_after_integration",
           "ticket_invalid_after_closure",
           "identity_required",
-          "remote_context_unmaterialized"
+          "remote_context_unmaterialized",
+          "not_done_on_primary"
         ]
       }
     },

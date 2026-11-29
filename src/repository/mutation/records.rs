@@ -826,6 +826,47 @@ pub(in super::super) fn finish_own_cancel(
     finish_request(transaction, request_id, attempt, &result, now)
 }
 
+/// Finishes, in the caller's transaction, the accepted request of `context
+/// cleanup` that holds the remote operation `operation_id` of `scope_key`, with
+/// `answer`, at its current attempt, and returns that request. The request is
+/// finished and not released (R-36): its record stays, with the answer stored,
+/// so the same request sent again replays it and no setting change is refused
+/// by it. `None` when no such request is unfinished.
+pub(in super::super) fn finish_cleanup_request(
+    transaction: &Transaction<'_>,
+    scope_key: &str,
+    operation_id: OperationId,
+    answer: &Answer,
+    now: i64,
+) -> Result<Option<String>, ReadError> {
+    let Some(result) = super::settle::stored_result(answer) else {
+        return Ok(None);
+    };
+    let held: Option<(String, i64)> = transaction
+        .query_row(
+            "SELECT r.request_ulid, r.attempt
+               FROM request_operations o
+               JOIN request_records r USING (request_ulid)
+              WHERE o.family = ?1 AND o.operation_ulid = ?2 AND r.scope_key = ?3
+                AND r.state = 'accepted' AND r.command = ?4
+              ORDER BY r.request_ulid LIMIT 1",
+            params![
+                OperationFamily::Remote.as_str(),
+                operation_id.to_string(),
+                scope_key,
+                Command::ContextCleanup.name()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((request, attempt)) = held else {
+        return Ok(None);
+    };
+    let request_id = RequestId::parse(&request).map_err(|_| invalid_stored_data())?;
+    let attempt = u64::try_from(attempt).map_err(|_| invalid_stored_data())?;
+    Ok(finish_request(transaction, request_id, attempt, &result, now)?.then_some(request))
+}
+
 /// The requests a removal of the registration finishes (design K5, decision
 /// 16), as a condition on `request_records r`: a request of `repo enable` or
 /// `remote select` that the repository's setup record names or whose own local

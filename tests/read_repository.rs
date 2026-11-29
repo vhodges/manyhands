@@ -1222,6 +1222,242 @@ fn a_repository_with_a_detached_head_is_read_like_any_other() {
     assert_git_transport_uninitialized();
 }
 
+/// Part F (R-16, R-17): `repo inspect` says when the root checkout is not
+/// where a poll can move the primary, for a repository whose registry knows a
+/// publication remote or which has a pending setup, and not otherwise. The
+/// primary is the registry's or the setup's, never the working tree's file.
+#[test]
+fn repo_inspect_warns_when_the_root_is_off_the_primary() {
+    use support::items;
+
+    enum Known {
+        Nothing,
+        /// The registry's known remote and primary.
+        Remote(&'static str),
+        /// A pending change of the configuration, whose record names `main`.
+        PendingSetup,
+        /// A change the primary already holds: complete, so no setup.
+        CompleteSetup,
+    }
+    type Arrange = fn(&support::TestRepository);
+    fn another_branch(fixture: &support::TestRepository) {
+        let head = fixture.repository.head().unwrap().peel_to_commit().unwrap();
+        fixture
+            .repository
+            .branch("elsewhere", &head, false)
+            .unwrap();
+        fixture.repository.set_head("refs/heads/elsewhere").unwrap();
+    }
+    fn another_branch_without_configuration(fixture: &support::TestRepository) {
+        let repository = &fixture.repository;
+        let empty = repository.treebuilder(None).unwrap().write().unwrap();
+        let signature = Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+        repository
+            .commit(
+                Some("refs/heads/bare"),
+                &signature,
+                &signature,
+                "bare",
+                &repository.find_tree(empty).unwrap(),
+                &[],
+            )
+            .unwrap();
+        repository.set_head("refs/heads/bare").unwrap();
+        repository
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        assert!(!fixture.root.join(".manyhands/config.toml").exists());
+    }
+    fn detached(fixture: &support::TestRepository) {
+        let head = fixture.repository.head().unwrap().target().unwrap();
+        fixture.repository.set_head_detached(head).unwrap();
+    }
+    fn untracked(fixture: &support::TestRepository) {
+        fs::write(fixture.root.join("untracked.txt"), "untracked\n").unwrap();
+    }
+    fn modified(fixture: &support::TestRepository) {
+        fs::write(fixture.root.join("fixture.txt"), "changed\n").unwrap();
+    }
+    fn operation_in_progress(fixture: &support::TestRepository) {
+        let head = fixture.repository.head().unwrap().target().unwrap();
+        fs::write(
+            fixture.repository.path().join("CHERRY_PICK_HEAD"),
+            format!("{head}\n"),
+        )
+        .unwrap();
+    }
+    fn on_the_primary(_: &support::TestRepository) {}
+
+    let new_codes = [ProblemCode::PrimaryNotCheckedOut, ProblemCode::PrimaryDirty];
+    let cases: [(&str, Known, Arrange, &[ProblemCode]); 16] = [
+        (
+            "remote, on the primary and clean",
+            Known::Remote("main"),
+            on_the_primary,
+            &[],
+        ),
+        (
+            "remote, another branch",
+            Known::Remote("main"),
+            another_branch,
+            &[ProblemCode::PrimaryNotCheckedOut],
+        ),
+        (
+            "remote, another branch with no configuration file",
+            Known::Remote("main"),
+            another_branch_without_configuration,
+            &[ProblemCode::PrimaryNotCheckedOut],
+        ),
+        (
+            "remote, detached",
+            Known::Remote("main"),
+            detached,
+            &[ProblemCode::PrimaryNotCheckedOut],
+        ),
+        (
+            "remote, an untracked file",
+            Known::Remote("main"),
+            untracked,
+            &[ProblemCode::PrimaryDirty],
+        ),
+        (
+            "remote, a modified file",
+            Known::Remote("main"),
+            modified,
+            &[ProblemCode::PrimaryDirty],
+        ),
+        (
+            "remote, an operation in progress",
+            Known::Remote("main"),
+            operation_in_progress,
+            &[ProblemCode::PrimaryDirty],
+        ),
+        // The registry's primary, not the file's, names the branch.
+        (
+            "remote whose primary is not the file's",
+            Known::Remote("trunk"),
+            on_the_primary,
+            &[ProblemCode::PrimaryNotCheckedOut],
+        ),
+        (
+            "pending setup, on the primary and clean",
+            Known::PendingSetup,
+            on_the_primary,
+            &[],
+        ),
+        (
+            "pending setup, another branch",
+            Known::PendingSetup,
+            another_branch,
+            &[ProblemCode::PrimaryNotCheckedOut],
+        ),
+        (
+            "pending setup, another branch with no configuration file",
+            Known::PendingSetup,
+            another_branch_without_configuration,
+            &[ProblemCode::PrimaryNotCheckedOut],
+        ),
+        (
+            "pending setup, an untracked file",
+            Known::PendingSetup,
+            untracked,
+            &[ProblemCode::PrimaryDirty],
+        ),
+        // No publication remote and no setup: no poll runs, nothing to say.
+        (
+            "no remote, another branch",
+            Known::Nothing,
+            another_branch,
+            &[],
+        ),
+        (
+            "no remote, an untracked file",
+            Known::Nothing,
+            untracked,
+            &[],
+        ),
+        ("no remote, detached", Known::Nothing, detached, &[]),
+        (
+            "a complete setup is no setup, another branch",
+            Known::CompleteSetup,
+            another_branch,
+            &[],
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (case, known, arrange, expected) in cases {
+        let fixture = support::born_repository();
+        let enabled = support::enabled_repository(&fixture);
+        let index = items::index(enabled.data_directory.path());
+        match known {
+            Known::Nothing => {}
+            Known::Remote(primary) => {
+                index
+                    .execute(
+                        "UPDATE remote_polling_state
+                            SET known_remote_name = 'origin', known_primary_branch = ?1",
+                        [primary],
+                    )
+                    .unwrap();
+            }
+            Known::PendingSetup | Known::CompleteSetup => {
+                let blob = fixture
+                    .repository
+                    .revparse_single("refs/heads/main:.manyhands/config.toml")
+                    .unwrap()
+                    .id();
+                // A change begun from the primary's own blob is pending; one
+                // begun from another blob is held by the primary.
+                let base = if matches!(known, Known::PendingSetup) {
+                    blob.to_string()
+                } else {
+                    "a".repeat(40)
+                };
+                index
+                    .execute(
+                        "INSERT INTO repository_setups(
+                             repository_id, setup_id, kind, remote_name, primary_branch,
+                             endpoint_digest, configuration, base_configuration_oid,
+                             request_id, created_at)
+                         SELECT id, ?1, 'change', 'origin', 'main', zeroblob(32), ?2, ?3, ?4, 1
+                           FROM repositories",
+                        rusqlite::params![
+                            "01M8G1CXKNG56HZ4NFMKNAE3G7",
+                            b"format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n".to_vec(),
+                            base,
+                            "01M8G1CXKNG56HZ4NFMKNAE3G8",
+                        ],
+                    )
+                    .unwrap();
+            }
+        }
+        drop(index);
+        arrange(&fixture);
+
+        let inspection = enabled.service.inspect_repository(&fixture.root).unwrap();
+        let problems = &inspection.configuration.problems;
+        let found: Vec<_> = problems
+            .iter()
+            .filter(|problem| new_codes.contains(&problem.code))
+            .collect();
+        if found.iter().map(|problem| problem.code).collect::<Vec<_>>() != expected {
+            wrong.push(format!("{case}: {problems:?}, expected {expected:?}"));
+        }
+        if found
+            .iter()
+            .any(|problem| problem.path.is_some() || problem.target_id.is_some())
+        {
+            wrong.push(format!("{case}: a checkout problem names a path"));
+        }
+        if expected.is_empty() && !matches!(known, Known::Nothing) && !problems.is_empty() {
+            wrong.push(format!("{case}: unexpected {problems:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_git_transport_uninitialized();
+}
+
 /// The configuration both reads report, after putting `arrange`'s file where
 /// the configuration is, and what the index stores for it after a refresh.
 fn configuration_reads(

@@ -12,6 +12,7 @@ use crate::{
 };
 use manyhands::{
     repository::{
+        ContextCleanupMutationDto, ContextCleanupMutationType, ContextCleanupRemoteBranch,
         ItemDtoKind, LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupState,
         LifecycleIntegrationKind, LifecycleMadeReadyDto, LifecycleMadeReadyState,
         LifecycleMutationDto, LifecycleMutationType, LifecyclePathChangeDto,
@@ -1562,6 +1563,44 @@ fn a_pull_request_promotion_s_way_out_is_worded_with_its_verb() {
         let out = output(&promotion_answer(code, None, false, None, vec![]), false);
         assert!(next_lines(stdout(&out)).is_empty(), "{code:?}");
     }
+}
+
+/// An `operation resume` that finished a cleanup answers as the cleanup would:
+/// what became of the remote's branch, and that the context is retired.
+#[test]
+fn a_resumed_cleanup_says_what_became_of_the_remote_branch() {
+    let mut envelope = answer("operation resume", ResultCode::Ok, None, vec![]);
+    envelope.data = Some(MutationDataDto::ContextCleanup(Box::new(
+        ContextCleanupMutationDto {
+            r#type: ContextCleanupMutationType::ContextCleanup,
+            item_id: ITEM.into(),
+            kind: ItemDtoKind::Document,
+            operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
+            remote_branch: Some(ContextCleanupRemoteBranch::Unneeded),
+            pending: None,
+            configuration: None,
+        },
+    )));
+    assert!(crate::collaboration::continued_a_lifecycle(&envelope));
+    let out = output(&envelope, false);
+    let text = stdout(&out);
+    assert!(text.contains("remote branch: none\n"), "{text}");
+    assert!(text.contains("context: retired\n"), "{text}");
+    // A finish whose index step is owed answers `discovery_pending` with
+    // `pending` null: the context is retired all the same, and says so.
+    let mut owed = envelope.clone();
+    owed.code = ResultCode::DiscoveryPending;
+    let out = output(&owed, false);
+    let text = stdout(&out);
+    assert!(text.contains("remote branch: none\n"), "{text}");
+    assert!(text.contains("context: retired\n"), "{text}");
+    // Nothing observed of the remote's branch and nothing pending: no claim.
+    let Some(MutationDataDto::ContextCleanup(data)) = &mut owed.data else {
+        unreachable!()
+    };
+    data.remote_branch = None;
+    let text = stdout(&output(&owed, false)).to_owned();
+    assert!(!text.contains("context: retired"), "{text}");
 }
 
 /// An `operation resume` that continued a pull-request promote to its end
