@@ -3591,6 +3591,88 @@ impl LocalFixture {
     }
 }
 
+/// R-12: the poll's document pre-filter reads no whole tree. It diffs the two
+/// `docs` trees and parses only the `.md` files that differ, so a branch that
+/// changed one file among many reads that one (twice at most, once per side),
+/// and one that changed none reads nothing.
+#[test]
+fn the_document_pre_filter_reads_only_the_changed_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let repository = git2::Repository::init(directory.path()).unwrap();
+    let id: crate::canonical::ItemId = POLL_ID.parse().unwrap();
+    let others: Vec<(String, Vec<u8>)> = (0..20)
+        .map(|n| {
+            (
+                format!("docs/folder/other{n}.md"),
+                item_source(
+                    AuthoringKind::Document,
+                    &format!("01ARZ3NDEKTSV4RRFFQ69G5F{n:02}"),
+                ),
+            )
+        })
+        .collect();
+    let target = (
+        "docs/target.md".to_owned(),
+        item_source(AuthoringKind::Document, POLL_ID),
+    );
+    let edited = |source: &[u8]| [source, b"more\n"].concat();
+    let tree = |files: &[(String, Vec<u8>)]| {
+        let entries: Vec<(&str, Vec<u8>, i32)> = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.clone(), 0o100644))
+            .collect();
+        repository
+            .find_tree(fixture_tree(&repository, &entries))
+            .unwrap()
+    };
+    let held = |primary: &[(String, Vec<u8>)], local: &[(String, Vec<u8>)]| {
+        let (primary, local) = (tree(primary), tree(local));
+        let mut reads = 0;
+        let held = document_held(&repository, &primary, &local, &id, &mut || reads += 1);
+        (held, reads)
+    };
+    let with = |changes: &dyn Fn(&mut Vec<(String, Vec<u8>)>)| {
+        let mut files = others.clone();
+        files.push(target.clone());
+        changes(&mut files);
+        files
+    };
+    let primary = with(&|_| {});
+    // Nothing changed: the document is held, with no file read.
+    assert_eq!(held(&primary, &primary), (Some(true), 0), "unchanged");
+    // The document edited on the branch: not held, from that one file.
+    let local = with(&|files| files.last_mut().unwrap().1 = edited(&target.1));
+    assert_eq!(held(&primary, &local), (Some(false), 1), "edited");
+    // Other files changed (one edited, one added): the document is held, and
+    // only those two files are read, the edited one on both sides.
+    let local = with(&|files| {
+        files[0].1 = edited(&files[0].1);
+        files.push((
+            "docs/new.md".to_owned(),
+            item_source(AuthoringKind::Document, "01ARZ3NDEKTSV4RRFFQ69G5F99"),
+        ));
+    });
+    assert_eq!(held(&primary, &local), (Some(true), 3), "others changed");
+    // The document removed from the branch: none, from the file it was in.
+    let local = with(&|files| {
+        files.pop();
+    });
+    assert_eq!(held(&primary, &local), (None, 1), "removed");
+    // The document moved on the branch: held by the primary only at its old
+    // path, so not held, from the new file.
+    let local = with(&|files| files.last_mut().unwrap().0 = "docs/moved.md".to_owned());
+    assert_eq!(held(&primary, &local), (Some(false), 1), "moved");
+    // A primary with no `docs` tree at all: not held.
+    let none = vec![("file".to_owned(), b"x\n".to_vec())];
+    assert_eq!(
+        held(&none, &primary).0,
+        Some(false),
+        "no docs on the primary"
+    );
+    // A branch with no `docs` tree: it holds no document.
+    assert_eq!(held(&primary, &none), (None, 0), "no docs on the branch");
+}
+
 // Part D's table: each poll classifies a context against the local primary,
 // after the primary moved. A ticket's closure needs the content proof as
 // well (decision 8), and only a content mismatch gives `unheld`; a document

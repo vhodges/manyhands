@@ -400,13 +400,9 @@ fn done_on_the_primary(
     let primary_tree = repository.find_commit(primary).ok()?.tree().ok()?;
     let held = match kind {
         AuthoringKind::Ticket => {
-            let entry = primary_tree
-                .get_path(Path::new(&format!(
-                    ".manyhands/tickets/{item_id}/ticket.md"
-                )))
-                .ok()?;
-            let blob = repository.find_blob(entry.id()).ok()?;
             let path = format!(".manyhands/tickets/{item_id}/ticket.md");
+            let entry = primary_tree.get_path(Path::new(&path)).ok()?;
+            let blob = repository.find_blob(entry.id()).ok()?;
             matches!(
                 canonical::parse_item(Path::new(&path), std::str::from_utf8(blob.content()).ok()?),
                 Ok(canonical::CanonicalItem::Ticket(ticket)) if ticket.closed_at.is_some()
@@ -414,10 +410,7 @@ fn done_on_the_primary(
         }
         AuthoringKind::Document => {
             let local_tree = repository.find_commit(local).ok()?.tree().ok()?;
-            let (path, blob) = document_blob(repository, &local_tree, item_id)?;
-            primary_tree
-                .get_path(Path::new(&path))
-                .is_ok_and(|entry| entry.id() == blob)
+            document_held(repository, &primary_tree, &local_tree, item_id, &mut || {})?
         }
     };
     if !held {
@@ -432,24 +425,46 @@ fn done_on_the_primary(
     }
 }
 
-/// The path and blob of the document `item_id` in `tree`, read from `docs/`
-/// alone.
-fn document_blob(
+/// Whether the primary holds the document `item_id` as the branch's tip does:
+/// at the path the branch has it, with the same blob. `None` when the branch
+/// holds no document by that ID.
+///
+/// It reads no whole tree (R-12): the two `docs` trees are diffed, which
+/// compares tree and blob IDs and reads only the trees that differ, and only
+/// the changed `.md` files are parsed for the ID, each at most once per side.
+/// A file the branch changed that carries the ID is the document, and it is
+/// held only if the primary has that blob at that path. When no changed file of
+/// the branch carries it, the document is in a file both trees hold alike, so
+/// it is held at its own path, unless a file the branch changed or removed
+/// carried it before, which leaves the branch with none. `read` is told of each
+/// blob read.
+fn document_held(
     repository: &git2::Repository,
-    tree: &git2::Tree<'_>,
+    primary_tree: &git2::Tree<'_>,
+    local_tree: &git2::Tree<'_>,
     item_id: &canonical::ItemId,
-) -> Option<(String, git2::Oid)> {
-    let docs = repository.find_tree(tree.get_name("docs")?.id()).ok()?;
+    read: &mut dyn FnMut(),
+) -> Option<bool> {
+    let local_docs = repository
+        .find_tree(local_tree.get_name("docs")?.id())
+        .ok()?;
+    let primary_docs = primary_tree
+        .get_name("docs")
+        .and_then(|entry| repository.find_tree(entry.id()).ok());
+    let diff = repository
+        .diff_tree_to_tree(primary_docs.as_ref(), Some(&local_docs), None)
+        .ok()?;
     let id = item_id.to_string();
-    let mut found = None;
-    docs.walk(git2::TreeWalkMode::PreOrder, |parent, entry| {
-        if entry.kind() != Some(git2::ObjectType::Blob)
-            || !entry.name().is_some_and(|name| name.ends_with(".md"))
+    let mut carries_id = |file: git2::DiffFile<'_>| -> bool {
+        if !file
+            .path()
+            .is_some_and(|path| path.extension().is_some_and(|e| e == "md"))
         {
-            return git2::TreeWalkResult::Ok;
+            return false;
         }
-        let same_id = repository
-            .find_blob(entry.id())
+        read();
+        repository
+            .find_blob(file.id())
             .ok()
             .and_then(|blob| {
                 std::str::from_utf8(blob.content())
@@ -457,18 +472,27 @@ fn document_blob(
                     .and_then(canonical::front_matter)
                     .and_then(|front| front.get("id").and_then(|v| v.as_str()).map(str::to_owned))
             })
-            .is_some_and(|value| value == id);
-        if same_id {
-            found = Some((
-                format!("docs/{parent}{}", entry.name().unwrap_or("")),
-                entry.id(),
-            ));
-            return git2::TreeWalkResult::Abort;
+            .is_some_and(|value| value == id)
+    };
+    for delta in diff.deltas() {
+        if delta.status() == git2::Delta::Deleted {
+            continue;
         }
-        git2::TreeWalkResult::Ok
-    })
-    .ok();
-    found
+        let file = delta.new_file();
+        let (path, blob) = (file.path()?.to_owned(), file.id());
+        if carries_id(file) {
+            let held = primary_tree
+                .get_path(&Path::new("docs").join(path))
+                .is_ok_and(|entry| entry.id() == blob);
+            return Some(held);
+        }
+    }
+    for delta in diff.deltas() {
+        if delta.status() != git2::Delta::Added && carries_id(delta.old_file()) {
+            return None;
+        }
+    }
+    Some(true)
 }
 impl RepositoryService {
     #[cfg(test)]
