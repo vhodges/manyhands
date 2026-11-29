@@ -8,13 +8,15 @@ manyhands_kind: document
 
 Ticket: vh-p7st2 (`01M87685PKX0TF007VW1MB1RGJ`), branch `manyhands/ticket/01M87685PKX0TF007VW1MB1RGJ`. Wave: [Wave 06](../Waves/wave-06-pull-request-workflow.md). Design: [Cycle 06 design](../plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-implementation.md). Folded in: vh-fk279 (`01M84H83Q65MCH42FYBS1WR5WP`, decision 3).
 
-Status: **draft**, revision 3, 2026-11-29. Revisions 1 and 2 had two independent reviews each; revision 3 has not been independently reviewed yet. Nothing has been built or run for this Cycle.
+Status: **draft**, revision 4, 2026-11-29. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 has not been independently reviewed. Nothing has been built or run for this Cycle.
 
 Revision history:
 
 - Revision 1 (Cycle document `41c8bb6c`, design `6f3de8ea`, plan `e0db7d9a`): first draft, after the owner's decisions 1 to 6.
 - Revision 2 (Cycle document `3fe09e4c`, design `a3e587af`, plan `865ddcda`): two independent reviews of revision 1 (source and feasibility: 2 Blocking, 9 Important, 13 Minor; contract, consistency and completeness: 1 Blocking, 14 Important, 21 Minor), each finding checked against the source or its authority before it was applied.
 - Revision 3: a scoped re-review (1 Blocking, 4 Important, 12 Minor) and an adversarial round (1 Blocking, 6 Important, 8 Minor) of revision 2. Both rounds found blockers in the same mechanism, the desktop's scattered treatment of a request as a lifecycle, so revision 3 states it as required outcomes (design Part K, LP1 to LP11) with a test-first sweep at Task 6, as the planning skill directs.
+- Revision 3 (Cycle document `fe27931a`, design `c2140cef`, plan `a29d4835`) had a scoped re-review with an adversarial look at Part K (1 Blocking, 5 Important, 10 Minor).
+- Revision 4: its findings. The blocker was again in the lifecycle plumbing, the sweep's coverage, so revision 4 widens the sweep and adds an end-to-end test per new verb and a source scan, and does not rewrite the mechanism. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -80,7 +82,7 @@ Authorities, in order:
 ## Required Contract
 
 1. **(owner's eye)** Every label, sentence and request name that names the primary branch uses the repository's configured name: the repository menu, the row sentence, the sidebar, Activity and the request labels. A first-time setup's name is its pull request's target; with no name known the words say "the primary branch". In a pull-request repository the repository action is "Update <primary>", and in a direct one "Share <primary>". A `repo sync` refused with `primary_has_local_commits` says that the primary has commits the remote lacks, lists their summaries, and says to move them to a branch for a pull request.
-2. **(owner's eye)** In Add repository, for a folder with no configuration, choosing a remote shows how changes reach the primary, "By pull request" or "Directly", preset by the library's default for the remote (decision 9). A remote the library does not recognise shows the forge's kind and web address; choosing a kind moves the preset to "By pull request" unless the person chose the mode. "Keep on this computer" is direct, with no choice. In pull-request mode the sheet sends one enable carrying the remote, the mode and the forge, and no remote selection after it. A direct add sends today's requests unchanged. For a folder with a valid configuration, the sheet shows its mode (and a pull-request folder's remote) as the configuration says, offers no choice of them, and sends today's requests, whose enable only registers. A pull-request enable refused with `remote_primary_missing`, `primary_has_local_commits` or `remote_already_set_up` says why, in its own words, in Activity's row for the add (where a failed add is said today), and nothing is added.
+2. **(owner's eye)** In Add repository, for a folder with no configuration, choosing a remote shows how changes reach the primary, "By pull request" or "Directly", preset by the library's default for the remote (decision 9). A remote the library does not recognise shows the forge's kind and web address; choosing a kind moves the preset to "By pull request" unless the person chose the mode. "Keep on this computer" is direct, with no choice. In pull-request mode the sheet sends one enable carrying the remote, the mode and the forge, and no remote selection after it. A direct add sends today's requests unchanged. For a folder with a valid configuration, the sheet shows its mode (and a pull-request folder's remote) as the configuration says, offers no choice of them, and sends today's requests, whose enable only registers. A pull-request enable refused with `remote_primary_missing`, `primary_has_local_commits` or `remote_already_set_up` says why, in its own words, in the sheet, which stays open as for any failed add, and in Activity's row for the add; nothing is added.
 3. **(owner's eye)** A repository with a published first-time setup reads "Waiting for setup to merge", and its menu offers the link actions of Contract 6, "Cancel setup…" and Check now, and not Share or Update. An unpublished one reads "Setup not published yet", says to cancel it and add the repository again, and offers "Cancel setup…" only. A setting change keeps the row's state and adds a sentence that a setting change is waiting to merge (published) or is not shared yet (unpublished), and offers the link actions (published) and "Cancel setup…". "Cancel setup…" runs the confirmed `repo setup-cancel`. A lifecycle prepare refused with `setup_pending` says that a setting change has not merged yet and that the request waits until a check sees it on the primary.
 4. **(owner's eye)** A repository whose root is not on the primary, or on it with changes, reads "Not on <primary>" or "<primary> has changes" on its row, with a sentence that merges into the primary are not noticed until the root is back on it with no changes, when nothing more urgent (Can't open, Needs fixing, Checking, Locked, Needs attention) applies. A pending first-time setup's row adds the same sentence, since its activation waits on the root too.
 5. **(owner's eye)** A ticket whose closure only its branch holds reads Closing: its pill, a list marker, and its facts. It is listed under Open, and counts as open wherever the desktop asks, as the library's `--closure open` and readiness count it. Its dependents read "Waits for closing ticket: <names>". In a pull-request repository its facts say "recorded by <who> on <when>, waiting for its pull request to merge into <primary>" ("…, not shared yet" while its publication is pending), and its header offers "Withdraw closure…" in place of "Close ticket…". In a direct repository its facts say "recorded by <who> on <when>, not yet merged into <primary>", and its header keeps "Close ticket…", which finishes it. Edit is offered as for an open ticket in both.
@@ -106,7 +108,7 @@ Authorities, in order:
 | A8 | 8 | The header's Pull request action for a ticket open with a link, closing with a link, and a document with and without; Open and Copy read through the test platform's opened URL and clipboard | planned |
 | A9 | 9 | The facts and details of a closed ticket and a document with and without `merged_at` | planned |
 | A10 | 10 | The attempt summary's cleanup list, the offers and their words for `merged` and `unheld`, the header's Clean up rule (a closed ticket with a context and no unfinished record; never a document), and a canned cleanup through the dialog with its failures | planned |
-| A11 | 11 | Design Part K's outcomes LP1 to LP11 as tables, with a row for each place Task 6's sweep lists; operation rows of each command, their words, the dialog Resume opens, a resend after a restart for each verb, and Abandon for a cleanup | planned |
+| A11 | 11 | Design Part K's outcomes LP1 to LP11 as tables, with a row for each place Task 6a's sweep lists, an end-to-end test per new verb, the source scan; operation rows of each command, their words, the dialog Resume opens, a resend after a restart for each verb, and Abandon for a cleanup | planned |
 | A12 | 12 | The request tests of design E-1 with the three new requests; the direct lifecycle tests unchanged; the static gates; the fast tier once at review-ready | planned |
 
 ## Product-Owner Decisions
@@ -128,15 +130,15 @@ Decisions 1 to 6 are of 2026-11-29.
 - K-4: A close through a new branch at its `confirmed` step holds its ticket, but the operation list does not tell it from a close at that step, so the desktop leaves the ticket editable, and a save there is refused by the library and shows its refusal; and a new-branch close resumed without its preview shows the close's steps until its answer names the path (design R-26, LP8).
 - K-5: The checkout warning is read by the scheduler at its registration reads and after its automatic polls, so a checkout changed between them shows at the next; a repository the scheduler does not poll (no SSH publication remote and no pending setup) is not warned, as Cycle 05's K-15 says for `repo inspect`.
 - K-6: A document is offered Clean up only when a poll reports it `merged`. One squashed and then moved on reads `current` or `remotely_deleted` (Cycle 05's K-6), so the desktop offers it no Clean up; the CLI's `context cleanup` ends it.
-- K-7: A setup recorded but not published offers "Cancel setup…" and Check now: cancelling and adding the repository again is the desktop's way on; the same request sent again from the CLI also continues it.
+- K-7: A setup recorded but not published offers "Cancel setup…" only (Check now is listed disabled): cancelling and adding the repository again is the desktop's way on; the same request sent again from the CLI also continues it.
 - K-8: A link with no URL offers "Copy branch name", not a page.
 - K-9: `merged_at` is shown as the library gives it, as the facts show `closed_at` today.
 - K-10: The desktop offers no `pull_request_url` template; a forge other than the four kinds needs the CLI.
-- K-11: A withdraw listed before its reservation row exists has no command in the operation list, so its row reads as a close until the row appears (design R-25).
+- K-11: A withdraw listed before its reservation row exists has no command in the operation list, so its row reads as a close until the row appears; one stopped there is resent as a close after a restart and refused `request_mismatch`, and the CLI's same request finishes it (design R-25, R-42).
 
 ## Open Questions
 
-None at this revision. The rulings the approval message names for the owner's eye are R-11, R-13, R-18, R-19, R-33, R-34, R-35 and R-41.
+None at this revision. The rulings the approval message names for the owner's eye are R-11, R-13, R-18, R-19, R-33, R-34, R-35, R-41 and R-42.
 
 ## Review Record
 
@@ -161,4 +163,8 @@ None at this revision. The rulings the approval message names for the owner's ey
 | Review round 2, scoped re-review | 1 Blocking, 4 Important, 12 Minor | — | Resolved in revision 3; see the design's Review Record | This revision; not independently reviewed |
 | Review round 2, adversarial | 1 Blocking, 6 Important, 8 Minor | — | Resolved in revision 3; see the design's Review Record | This revision; not independently reviewed |
 | Review rounds 1 and 2 | Blockers in the same mechanism, the lifecycle plumbing, each round | settled | Required outcomes LP1 to LP11 and Task 6's test-first sweep (design Part K, R-32) | The planning skill, step 7 |
-| Review round 2, scoped | The Add sheet has nowhere to say a refusal | ruling | Activity's row (design R-41) | `view/workspace/add_sheet.rs` about 433-484 |
+| Review round 2, scoped | The Add sheet has nowhere to say a refusal | ruling | Activity's row (design R-41, revision 3) | `view/workspace/add_sheet.rs` about 433-484 |
+| Review round 3 | 1 Blocking, 5 Important, 10 Minor | — | Resolved in revision 4; see the design's Review Record | This revision; not independently reviewed |
+| Review round 3 | A refused add leaves the sheet open and silent | ruling | The sheet shows the refusal too (design R-41) | `view/workspace/add_sheet.rs` about 476-480 |
+| Review round 3 | A resend read the request off the worker | ruling | Rebuilt from the row's verb; K-11 (design R-42) | `services/resends.rs` about 381-419 |
+| Review rounds 1 to 3 | Blockers in the same mechanism each round | settled | Required outcomes, widened sweep, end-to-end tests per verb and a source scan; not rewritten again (design Part K, R-46) | The planning skill, step 7 |
