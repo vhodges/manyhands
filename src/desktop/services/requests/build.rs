@@ -68,14 +68,17 @@ impl Intent {
                 primary_branch,
                 identity: id,
                 slug_prefix,
+                publication_remote,
+                integration,
+                forge,
             } => Mutation::RepoEnable(RepoEnableInput {
                 root: root.clone(),
                 primary_branch: primary_branch.clone(),
                 identity: identity(id),
                 slug_prefix: slug_prefix.clone(),
-                publication_remote: None,
-                integration: None,
-                forge: None,
+                publication_remote: publication_remote.clone(),
+                integration: *integration,
+                forge: forge.clone(),
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })

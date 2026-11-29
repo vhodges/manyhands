@@ -9,9 +9,9 @@ mod states;
 use std::path::Path;
 
 use manyhands::{
-    canonical::ItemId,
+    canonical::{Integration, ItemId},
     repository::AuthoringKind,
-    results::{Effects, Outcome},
+    results::{Effects, Outcome, ResultCode},
 };
 
 pub(crate) use self::states::*;
@@ -23,6 +23,7 @@ use crate::desktop::model::{
     polling::entry::short_code,
     publication::{ShareTarget, SyncOffer, SyncOutcome},
 };
+use crate::desktop::services::requests::Intent;
 
 /// A control a request row offers (B2).
 pub(crate) const CANCEL: &str = "Cancel";
@@ -204,6 +205,34 @@ pub(crate) fn item_name(title: Option<&str>, kind: AuthoringKind, id: &ItemId) -
 /// "{Failure} {work is safe}": a failed request's description (B2).
 pub(crate) fn failure_description(message: &str) -> String {
     format!("{message} {WORK_IS_SAFE}")
+}
+
+/// What a pull-request add whose setup the remote refused says (Wave 06
+/// Cycle 06 design Part B item 6; R-41), in the Add sheet's notice and in
+/// Activity's row: `None` for any other intent or answer. Each refusal ends
+/// the setup unregistered, so nothing was added.
+pub(crate) fn add_refusal(intent: &Intent, code: ResultCode) -> Option<String> {
+    let Intent::RepoEnable {
+        primary_branch: primary,
+        publication_remote: Some(remote),
+        integration: Some(Integration::PullRequest),
+        ..
+    } = intent
+    else {
+        return None;
+    };
+    match code {
+        ResultCode::RemotePrimaryMissing => Some(format!(
+            "The remote {remote} has no {primary} branch yet. Create it on the forge, or add the repository again and choose to change {primary} directly."
+        )),
+        ResultCode::PrimaryHasLocalCommits => Some(format!(
+            "This folder's {primary} has commits the remote {remote} doesn't have. Move them to a branch first, then add the repository again."
+        )),
+        ResultCode::RemoteAlreadySetUp => Some(format!(
+            "The remote {remote} already holds a Manyhands setup on {primary}. Bring it in, then add the folder again."
+        )),
+        _ => None,
+    }
 }
 
 /// The lines of a lifecycle's outcome as a description: one sentence each,

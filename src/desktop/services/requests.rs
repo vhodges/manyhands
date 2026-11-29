@@ -20,7 +20,7 @@ use manyhands::{
     results::{Effects, FailureClass, Outcome, RecoveryAction, RecoveryActionKind, ResultCode},
 };
 
-use manyhands::canonical::ItemId;
+use manyhands::canonical::{ForgeSetting, Integration, ItemId};
 
 mod build;
 
@@ -80,6 +80,16 @@ pub(crate) enum Intent {
         primary_branch: String,
         identity: Option<(String, String)>,
         slug_prefix: Option<String>,
+        /// The remote a pull-request setup is published to (Wave 06 Cycle 06
+        /// design Part B item 4). `None` for a direct add and for a folder
+        /// with a configuration, which registers only (R-31).
+        publication_remote: Option<String>,
+        /// `Some(PullRequest)` for a pull-request add, and `None` otherwise:
+        /// a direct add never names its mode.
+        integration: Option<Integration>,
+        /// The `[forge]` setting of a pull-request add whose host the
+        /// library does not recognise (R-5).
+        forge: Option<ForgeSetting>,
     },
     RepoRemove {
         root: PathBuf,

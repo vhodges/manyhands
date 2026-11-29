@@ -4,6 +4,7 @@ use std::{
 };
 
 use manyhands::{
+    canonical::{ForgeKind, ForgeSetting, Integration},
     repository::{
         AuthoringKind, ContextPrepareIntent, InitialsChange, Mutation, OperationId,
         RelationshipWrite, SharedKeyId,
@@ -46,6 +47,9 @@ fn every_intent(root: &Path) -> Vec<Intent> {
             primary_branch: "main".to_owned(),
             identity: None,
             slug_prefix: Some("ab".to_owned()),
+            publication_remote: None,
+            integration: None,
+            forge: None,
         },
         Intent::RepoRemove { root: root.clone() },
         Intent::RepoIdentitySet {
@@ -321,6 +325,52 @@ fn confirmed_agrees_with_prepare_for_every_intent() {
             mutation.command(),
         );
     }
+}
+
+/// A pull-request add's remote, mode and forge reach the library's input
+/// (Wave 06 Cycle 06 design Part B item 4); a direct add's three are none.
+#[test]
+fn an_enable_builds_with_its_remote_mode_and_forge() {
+    let fixture = Fixture::new();
+    let store = KeyStore::for_home(fixture.home()).unwrap();
+    let forge = ForgeSetting {
+        kind: Some(ForgeKind::Gitlab),
+        web_url: Some("https://git.example.invalid".to_owned()),
+        pull_request_url: None,
+    };
+    let enable = |publication_remote, integration, forge| Intent::RepoEnable {
+        root: fixture.parent().join("a"),
+        primary_branch: "main".to_owned(),
+        identity: None,
+        slug_prefix: None,
+        publication_remote,
+        integration,
+        forge,
+    };
+    let built = |intent: Intent| match intent.build(None, || Ok(store.clone())).ok() {
+        Some(Mutation::RepoEnable(input)) => {
+            (input.publication_remote, input.integration, input.forge)
+        }
+        _ => panic!("an enable builds a repo enable"),
+    };
+    assert_eq!(
+        built(enable(
+            Some("origin".to_owned()),
+            Some(Integration::PullRequest),
+            Some(forge.clone())
+        )),
+        (
+            Some("origin".to_owned()),
+            Some(Integration::PullRequest),
+            Some(forge)
+        ),
+        "a pull-request add"
+    );
+    assert_eq!(
+        built(enable(None, None, None)),
+        (None, None, None),
+        "a direct add"
+    );
 }
 
 /// Each intent builds the library command of the same name, and runs as

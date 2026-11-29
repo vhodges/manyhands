@@ -15,8 +15,8 @@ use manyhands::{
 use super::{
     SharingFacts,
     copy::{
-        DISMISS, NOTHING_TO_CHANGE, failure_description, item_name, lines_description, lower_first,
-        primary_ahead_words, scope_name, share_words,
+        DISMISS, NOTHING_TO_CHANGE, add_refusal, failure_description, item_name, lines_description,
+        lower_first, primary_ahead_words, scope_name, share_words,
     },
     intent_words::{Names, Words, intent_words, item_of},
     lifecycle_lines::{Reach, outcome_lines},
@@ -275,12 +275,15 @@ impl<'a> Row<'a> {
                 said(Kind::Failure, format!("Didn't {verb}: {reason}"), None)
             }
             RequestState::Dismissed => said(Kind::Info, String::new(), None),
-            RequestState::Finished(outcome, _, _, _, message) => {
+            RequestState::Finished(outcome, code, _, _, message) => {
                 let failed = matches!(
                     outcome,
                     Outcome::Partial | Outcome::Blocked | Outcome::Error
                 );
-                let failure = failure_description(message);
+                // A pull-request add the remote refused says why in its own
+                // words (R-41), which the Add sheet's notice says too.
+                let refusal = add_refusal(&self.request.intent, *code);
+                let failure = failure_description(refusal.as_deref().unwrap_or(message));
                 if owed.is_some() {
                     let subject = self.names.item.as_deref().unwrap_or("it");
                     return said(

@@ -101,6 +101,7 @@ impl AddRepositorySheet {
         self.submit_pending = false;
         self.inspect_read = None;
         self.choices_stale = true;
+        self.notice = None;
         self.generations.next(ViewScope::AddRepository);
         cx.notify();
     }

@@ -26,7 +26,7 @@ mod table;
 use self::table::{EXCEPTIONS, Kind, Line, table};
 
 /// The capitalised words a sentence may hold after its first word, and why.
-const NAMES: [(&str, &str); 8] = [
+const NAMES: [(&str, &str); 14] = [
     ("Manyhands", "the product"),
     ("Git", "a proper noun"),
     ("SSH", "an acronym"),
@@ -38,6 +38,15 @@ const NAMES: [(&str, &str); 8] = [
     ("Not", "the button Not now (NOT_NOW_NOTE)"),
     ("Needs", "the place Needs attention (NOT_NOW_NOTE)"),
     ("Settings", "the sheet's own name (SHARE_NEEDS_IDENTITY)"),
+    (
+        "Bitbucket",
+        "a forge's name (BITBUCKET_CLOUD, BITBUCKET_DATA_CENTER)",
+    ),
+    ("Cloud", "part of a forge's name (BITBUCKET_CLOUD)"),
+    ("Data", "part of a forge's name (BITBUCKET_DATA_CENTER)"),
+    ("Center", "part of a forge's name (BITBUCKET_DATA_CENTER)"),
+    ("GitHub", "a forge's name (GITHUB)"),
+    ("GitLab", "a forge's name (GITLAB)"),
 ];
 
 /// The words `06` replaces, as P18 has them (Wave 04 Cycle 04 Part E): a

@@ -379,6 +379,9 @@ async fn reconfiguration_cancels_and_rearms(cx: &mut TestAppContext) {
             primary_branch: "main".to_owned(),
             identity: None,
             slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
         }),
         ("RepoRemove", |root, _, _| Intent::RepoRemove { root }),
         // E-5b: a setup's cancel reaches its repository, and a first-time
