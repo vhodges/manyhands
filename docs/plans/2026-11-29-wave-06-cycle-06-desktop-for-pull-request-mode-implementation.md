@@ -10,13 +10,13 @@ manyhands_kind: document
 
 **Goal:** Give the desktop pull-request mode: the configured primary's name everywhere, Add repository's mode and forge, a pending setup's link and cancellation, the checkout warning, the closing state and Withdraw, the pull-request close, promote and cleanup in the lifecycle dialog with their links, the item's link, `merged_at`, Clean up offers, and lifecycle rows named by their command.
 
-**Architecture:** Desktop-only (`src/desktop/`), using library calls that are public on main, plus document and skill amendments. The scheduler reads `inspect_repository` for the setup link and the checkout problems and keeps them on the repository's schedule, where the row reads them (design Parts C and D). The desktop's treatment of a request as a lifecycle is held to the required outcomes of design Part K, swept and tested first in Task 6, and the lifecycle dialog holds a `Plan` enum of the four preview shapes, from which it takes its steps, words and outcome (Part F). Three new confirmed intents, `RepoSetupCancel`, `TicketWithdrawClosure` and `ContextCleanup`, join the existing request plumbing. One `LinkActions` model serves every link.
+**Architecture:** Desktop-only (`src/desktop/`), using library calls that are public on main, plus document and skill amendments. The scheduler reads `inspect_repository` for the setup link and the checkout problems and keeps them on the repository's schedule, where the row reads them (design Parts C and D). The desktop's treatment of a request as a lifecycle is held to the required outcomes of design Part K, swept at Task 6a and held by tables, end-to-end tests per verb and a source scan, and the lifecycle dialog holds a `Plan` enum of the four preview shapes, from which it takes its steps, words and outcome (Part F). Three new confirmed intents, `RepoSetupCancel`, `TicketWithdrawClosure` and `ContextCleanup`, join the existing request plumbing. One `LinkActions` model serves every link.
 
 **Tech Stack:** Rust, GPUI through `gpui_kit::*`, the desktop's test shell and canned backends.
 
-**Spec:** [Cycle 06 design](2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md) (revision 3), under the [Cycle document](../Cycles/wave-06-cycle-06-desktop-for-pull-request-mode.md) and the [Pull-Request Mode RFC](../RFC/pull-request-mode.md).
+**Spec:** [Cycle 06 design](2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md) (revision 4), under the [Cycle document](../Cycles/wave-06-cycle-06-desktop-for-pull-request-mode.md) and the [Pull-Request Mode RFC](../RFC/pull-request-mode.md).
 
-Status: **draft**, revision 3, 2026-11-29. Revisions 1 and 2 had two independent reviews each; revision 3 has not been independently reviewed yet.
+Status: **draft**, revision 4, 2026-11-29. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 has not been independently reviewed.
 
 ## Global Constraints
 
@@ -51,7 +51,7 @@ Status: **draft**, revision 3, 2026-11-29. Revisions 1 and 2 had two independent
 
 **Code rules.** GPUI only through `gpui_kit::*`, never a glob import. New copy lives in the module's copy file or `model/activity/copy.rs`, never inline; Add repository's copy in `view/add_repository/copy.rs` and its vocabulary table, with "share" for "publish" (design R-30). The dialog's running-title constant `CLOSING` in `view/lifecycle.rs` is not the lock's and does not change.
 
-**Main.** Merge `origin/main` into the ticket branch in Task 0, before Tasks 6 and 15, and whenever main moves. Never rebase.
+**Main.** Merge `origin/main` into the ticket branch in Task 0, before Tasks 6a and 15, and whenever main moves. Never rebase.
 
 **Publish.** After each task's commit, the orchestrator publishes the branch with `item sync` from the main checkout and checks that `HEAD` equals the remote ticket branch (`git ls-remote origin refs/heads/manyhands/ticket/01M87685PKX0TF007VW1MB1RGJ`).
 
@@ -65,7 +65,7 @@ devenv shell -- cargo fmt --check
 devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
 ```
 
-**Ticket checkpoints.** The orchestrator adds a comment to vh-p7st2 after Tasks 0, 4, 6's Step 1 (the checkpoint's sweep and tables, before any code of Parts F and K), 12 and at review-ready. Each covers every task since the last one: its commits, the tests that ran, the checkpoints and the edits applied. Comments are added from the main checkout with `manyhands-cli comment add --repo /home/vhodges/work/src/manyhands --id 01M87685PKX0TF007VW1MB1RGJ --input <file> --non-interactive --json --request-id <ULID>`.
+**Ticket checkpoints.** The orchestrator adds a comment to vh-p7st2 after Tasks 0, 4, 6a (the checkpoint's sweep and tables, before any code of Parts F and K), 12 and at review-ready. Each covers every task since the last one: its commits, the tests that ran, the checkpoints and the edits applied. Comments are added from the main checkout with `manyhands-cli comment add --repo /home/vhodges/work/src/manyhands --id 01M87685PKX0TF007VW1MB1RGJ --input <file> --non-interactive --json --request-id <ULID>`.
 
 ## Review Focus
 
@@ -73,7 +73,7 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 - No pull-request path shows or says a merge into the primary or a sharing of it, and every one that gives a link offers it. Tasks 7, 8, 9 and 11 pin it.
 - A closed ticket never offers a link; a closing ticket in a pull-request repository never offers Close ticket…, and in a direct one keeps it. Tasks 5, 9 and 10 pin it.
 - A configured folder's add never sends a mode, remote or forge that differs from its configuration. Task 4 pins it.
-- Every answer of a lifecycle request, resumed or resent, reaches the dialog, Activity and the lock, and a resend is sent as the command it was. Tasks 6, 9, 11 and 13 pin it, through design Part K's outcomes.
+- Every answer of a lifecycle request, resumed or resent, reaches the dialog, Activity and the lock, and a resend is sent as the command it was. Tasks 6b, 6c, 9, 11 and 13 pin it, through design Part K's outcomes, the end-to-end tests and the source scan.
 - The automatic retirement still acts on `closed` and `promoted` only, `merged` and `unheld` reach only a confirmed cleanup, and no Clean up is offered that can only be refused or that would throw away an edit made since the poll. Tasks 11 and 12 pin it.
 - Every new confirmed intent agrees with the library's prepare. Tasks 2, 9 and 11 pin it, through E-1.
 
@@ -89,10 +89,12 @@ All desktop paths are under `src/desktop/`.
 | 1 | `model/repository_state/words.rs`, `model/repository_state/menu.rs`, `model/activity/copy.rs`, `model/activity/states/items.rs`, `view/sidebar.rs`, `services/requests.rs` (`label`, `label_in`), `view/operations/outcomes.rs`, `view/quit.rs`, `model/activity/requests.rs`, `model/activity/states.rs`, `model/operations/progress.rs` (the fallback), `model/publication.rs` (`classify_sync`, `SyncOutcome`), their tests; E-2 | 0 |
 | 2 | `services/mod.rs` (`Backend::inspected`), `services/setup_poll.rs` (`Inspected`), `services/scheduler/registration.rs`, `services/scheduler/entity.rs` or `react.rs` (the call after a poll, the sequence), `services/scheduler/reconfigure.rs` (`scope_of`), `model/polling/state.rs` (`RepoSchedule`), `test_support/polling.rs`, a new `model/link_actions.rs`, `model/repository_state.rs` (`setup_pending`), `model/repository_state/menu.rs`, `view/workspace/repository_menu.rs`, `services/requests.rs` and `requests/build.rs` (`RepoSetupCancel`), `services/mod.rs` (`JobKind`), their tests; E-1 (setup cancel), E-5, E-5b, E-8, E-11 | 1 |
 | 3 | `services/setup_poll.rs` (`Inspected.checkout`), `model/repository_state.rs` (`off_primary`, the setup row's sentence), `model/repository_state/words.rs`, their tests | 2 |
-| 4 | `services/requests.rs` (`RepoEnable` fields), `requests/build.rs`, `view/add_repository.rs` and `add_repository/{share,submit,copy,checks}.rs`, `view/workspace/add_sheet/share.rs`, `model/activity/requests.rs` (the refusals' words), `view/add_repository_tests/` (`vocabulary.rs`, `vocabulary_table.rs`, `keyboard.rs`), their tests; E-1 (`RepoEnable`), E-6, E-7 | 3 |
+| 4 | `services/requests.rs` (`RepoEnable` fields), `requests/build.rs`, `view/add_repository.rs` and `add_repository/{share,submit,copy,checks}.rs`, `view/workspace/add_sheet.rs` (`add_ended` passes the code) and `add_sheet/share.rs`, `model/activity/requests.rs` (the refusals' words), `view/add_repository_tests/` (`vocabulary.rs`, `vocabulary_table.rs`, `keyboard.rs`), their tests; E-1 (`RepoEnable`), E-6, E-7 | 3 |
 | 5 | `model/tickets.rs` (`Lifecycle::Closing`, `blocked_reasons`), `model/relations_edit.rs`, `model/relationships.rs`, `model/ticket_view.rs`, `view/item/sheet/fields.rs`, `view/item/pill.rs`, `view/item/details.rs`, `view/item/sheet/facts.rs`, `view/item/sheet.rs`, their tests | 4 |
-| 6 | `services/requests.rs` (`LifecycleVerb`, `lifecycle_verb`, `changes_items`), every place Task 6's sweep lists (design Baseline Fact 22 at planning), `model/lifecycle_lock.rs` (the rows' verb, the lock's words by source), `view/item/lock.rs`, `model/operations/pending.rs` (`LifecycleRow.verb`), `model/activity/rows.rs` (`ResumeLifecycle`), `services/resends.rs`, their tests | 5 |
-| 7 | `view/lifecycle.rs` (`Plan`), `view/lifecycle/{confirm,outcome,running}.rs`, `model/activity/lifecycle_lines.rs` (`StepKey`, `Reach::done`), `model/operations/progress.rs` (`stage_words`), `view/operations.rs` (`state_label`), `model/activity/intent_words.rs`, the dialog's tests; E-9, E-10 | 6 |
+| 6a | the ledger (the sweep and the tables) | 5 |
+| 6b | `services/requests.rs` (`LifecycleVerb`, `lifecycle_verb`, `lifecycle_item`), `model/operations.rs`, `model/operations/lifecycle.rs`, every place 6a lists for LP1 and LP2, a new `lifecycle_places_tests.rs` beside `src/desktop/mod.rs`, their tests | 6a |
+| 6c | `model/lifecycle_lock.rs` (the rows' verb, the lock's words by source), `view/item/lock.rs`, `view/drafts/row_actions.rs`, `view/workspace/activity.rs`, `model/operations/pending.rs` (`LifecycleRow.verb`), `model/activity/rows.rs` (`ResumeLifecycle`), `services/resends.rs`, `services/scheduler/reconfigure.rs` (`sharing`), their tests | 6b |
+| 7 | `view/lifecycle.rs` (`Plan`, LP8's path), `view/lifecycle/{confirm,outcome,running}.rs`, `model/activity/lifecycle_lines.rs` (`StepKey`, `Reach::done`), `model/operations/progress.rs` (`stage_words`), `view/operations.rs` (`state_label`), `model/activity/intent_words.rs`, the dialog's tests; E-9, E-10 | 6c |
 | 8 | `view/lifecycle/{stages,confirm,running,prepare,outcome,resumed}.rs` (titles, the Ask stage's lists, outcomes, the link box, the `setup_pending` words), `model/activity/lifecycle_lines.rs` (outcome lines), `view/item/header.rs` ("Approve…"), the dialog's tests | 7 |
 | 9 | `services/requests.rs` and `requests/build.rs` (`TicketWithdrawClosure`), `services/mod.rs` (`JobKind`), `services/resends.rs` (its command), `view/item/header.rs` (Withdraw closure…), the dialog's withdraw path, their tests; E-1 (withdraw) | 8 |
 | 10 | `view/item/header.rs` (the Pull request control), `view/item/sheet/facts.rs`, `view/item/details.rs` (`merged_at`), their tests | 9 |
@@ -107,8 +109,8 @@ All desktop paths are under `src/desktop/`.
 **Files:** create the ledger `docs/plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-execution.md`.
 
 - [ ] **Step 1:** In the worktree, `git fetch origin`, `git merge origin/main`, `git merge-base --is-ancestor origin/main HEAD`, `git status --short`. Record the base SHA and `HEAD` before and after in the ledger, and the follow-on ticket's ID (filed at approval).
-- [ ] **Step 2:** Re-check every name, path and line of design Baseline Facts 1 to 26 at the new `HEAD`, in a ledger table with its current file and line. A name that changed shape stops for the owner.
-- [ ] **Step 3: Unverified.** Settle U-4 (name the accessor that gives an item pane its repository's summary) and U-8 (read how `services/worker.rs` and the credential flow handle a confirmed request's key, host and network stops, for the pull-request `RepoEnable`). Name the five poll and retirement commands `every_intent_builds_its_own_command` lacks (E-1). Record each answer. U-9 is Task 6's.
+- [ ] **Step 2:** Re-check every name, path and line of design Baseline Facts 1 to 27 at the new `HEAD`, in a ledger table with its current file and line. A name that changed shape stops for the owner.
+- [ ] **Step 3: Unverified.** Settle U-4 (name the accessor that gives an item pane its repository's summary) and U-8 (read how `services/worker.rs` and the credential flow handle a confirmed request's key, host and network stops, for the pull-request `RepoEnable`). Name the five poll and retirement commands `every_intent_builds_its_own_command` lacks (E-1). Record each answer.
 - [ ] **Step 4: Premise sweep.** Grep the tests for `SHARE_MAIN`, `SHARE_MAIN_SET_UP`, `SHARE_MAIN_SHARES`, `MAIN_NAME`, `"Share main"`, `Lifecycle::Open`, `ClosureState::Closing`, `DependencyState::Closing`, `ClosingDependency`, `Disposition::Merged`, `Disposition::Unheld`, `up_to_date`, `carries_targets`, `Intent::RepoEnable {`, `pending_setup`, `publish_setup`, `Call::PendingSetup`, `stage_step`, `stage_words`, `steps_by_kind`, `dialog.plan`, `LifecycleRow`, `abandon_offered`, `ACTION_WORDS` and `"Approving and merging"` (U-6). Check each hit against E-1 to E-11 and E-5b; add each one beyond them as E-12 onwards. An edit that reverses an intent is listed for the owner before its task.
 - [ ] **Step 5:** Confirm the module paths this plan names for its new tests (Tasks 1 to 13), and that no CI test list changes: this Cycle adds no test target.
 - [ ] **Step 6:** Commit the ledger. The orchestrator publishes the branch and adds the start checkpoint comment.
@@ -143,8 +145,8 @@ All desktop paths are under `src/desktop/`.
 
 **Files:** see the File Map. Named edits: E-1 (`RepoEnable`), E-6, E-7.
 
-- [ ] **Step 1: Test first.** In `view/add_repository_tests/`: `the_mode_is_preset_by_the_remote`, one table over a GitHub, Bitbucket Cloud and GitLab SSH remote (By pull request), an unrecognised host (forge fields shown, Directly), the same with Kind chosen (By pull request), the mode chosen first and Kind after (the choice kept), a Web address with no Kind (no forge), and Keep on this computer (no choice). `a_configured_folder_shows_its_mode`: a configured direct folder with a GitHub remote (Directly, as text, no choice) and a configured pull-request folder (By pull request, as text, its remote fixed, no Keep), each sending `RepoEnable` with the three fields `None` and today's remote select. `a_pull_request_add_sends_one_enable`, with the job canned: one `RepoEnable` with the remote, `PullRequest` and the forge, and no `RemoteSelect`; with "Directly" chosen after a forge was entered, no forge. `a_direct_add_sends_todays_requests` (exempt as unchanged). `a_refused_pull_request_add_says_why`: canned `remote_primary_missing`, `primary_has_local_commits` and `remote_already_set_up` give Activity's row's words for the add, and no repository added. For each stop U-8 found the worker handles, a row of what the sheet shows. Run each. Expected: FAIL.
-- [ ] **Step 2: Implement** the three `RepoEnable` fields and their build, the sheet's configured and unconfigured states, the mode and forge controls and copy, `send_share`'s skip in pull-request mode, and the refusals' words.
+- [ ] **Step 1: Test first.** In `view/add_repository_tests/`: `the_mode_is_preset_by_the_remote`, one table over a GitHub, Bitbucket Cloud and GitLab SSH remote (By pull request), an unrecognised host (forge fields shown, Directly), the same with Kind chosen (By pull request), the mode chosen first and Kind after (the choice kept), a Web address with no Kind (no forge), and Keep on this computer (no choice). `a_configured_folder_shows_its_mode`: a configured direct folder with a GitHub remote (Directly, as text, no choice) and a configured pull-request folder (By pull request, as text, its remote fixed, no Keep), each sending `RepoEnable` with the three fields `None` and today's remote select. `a_pull_request_add_sends_one_enable`, with the job canned: one `RepoEnable` with the remote, `PullRequest` and the forge, and no `RemoteSelect`; with "Directly" chosen after a forge was entered, no forge. `a_direct_add_sends_todays_requests` (exempt as unchanged). `a_refused_pull_request_add_says_why`: canned `remote_primary_missing`, `primary_has_local_commits` and `remote_already_set_up` leave the sheet open with its notice's words and give Activity's row the same, with no repository added. For each stop U-8 found the worker handles, a row of what the sheet shows. Run each. Expected: FAIL.
+- [ ] **Step 2: Implement** the three `RepoEnable` fields and their build, the sheet's configured and unconfigured states, the mode and forge controls and copy, `send_share`'s skip in pull-request mode, `add_ended`'s code for the sheet's notice, and the refusals' words.
 - [ ] **Step 3: Apply E-1** for `RepoEnable`'s fields (with its two literals), **E-6** and **E-7**. Run `confirmed_agrees_with_prepare_for_every_intent`, `every_intent_builds_its_own_command`, `frame_copy_uses_the_vocabulary`, `add_and_create_by_keyboard` and `a_chosen_remote_is_selected_after_the_add_succeeds`, each by exact name. Expected: PASS.
 - [ ] **Step 4: Run** the new tests. Expected: PASS. Static gates. **Commit** "desktop: Add repository chooses how changes reach the primary".
 
@@ -156,21 +158,36 @@ All desktop paths are under `src/desktop/`.
 - [ ] **Step 2: Implement** `Lifecycle::Closing` and every arm of design Baseline Fact 10, and the words of Part E item 2.
 - [ ] **Step 3: Run** the new tests. Expected: PASS. Static gates. **Commit** "desktop: the closing state".
 
-## Task 6: The Lifecycle Plumbing (Design Part K, LP1 To LP4 And LP8 To LP10; R-14, R-25, R-32, R-42, R-45; Acceptance A11)
+## Task 6a: The Lifecycle Plumbing's Checkpoint (Design Part K; R-32, R-46)
+
+**Files:** the ledger.
+
+- [ ] **Step 1:** Merge `origin/main` if it moved. Sweep `src/desktop/` for every pattern design Part K names, follow every helper found to its callers, and write each place into the ledger against the outcome of Part K it serves, with the existing tests that cover it. Re-read design Baseline Fact 24's stages from the library.
+- [ ] **Step 2:** Write in the ledger the tables of Part K's outcomes (a row per place and verb), Part F item 3's lit steps and Part F item 7's outcomes, for every path, and the allow-list of files for the source scan.
+- [ ] **Step 3:** A fresh reviewer (the most capable model) checks the sweep and the tables against the source. A place that fits no outcome stops for the owner. Commit the ledger; the orchestrator publishes the branch and posts the sweep and tables on the ticket.
+
+## Task 6b: Lifecycle Answers And Places (Design Part K, LP1 And LP2; Acceptance A11)
 
 **Files:** see the File Map.
 
-- [ ] **Step 1: Checkpoint, before any code.** Merge `origin/main` if it moved. Sweep `src/desktop/` for every `TicketClose`, `DocumentPromote`, `MutationDataDto::Lifecycle`, `OperationAction::Close` and `OperationAction::Promote` pattern, and write each place into the ledger against the outcome of Part K it serves (design Baseline Fact 22 is the list at planning). Settle U-9. Re-read Baseline Fact 24's stages from the library. Write in the ledger the tables of Part K's outcomes (a row per place and verb), Part F item 3's lit steps and Part F item 7's outcomes, for every path. A fresh reviewer (the most capable model) checks the sweep and the tables against the source; the orchestrator posts them on the ticket. A place that fits no outcome stops for the owner.
-- [ ] **Step 2: Test first.** One table test per outcome, in the module of its places: `lp1_every_lifecycle_answer_is_kept` (an answer of each data variant to its own request, an `OperationResume` and a resend, kept, telling the lock, its item found); `lp2_every_place_knows_a_lifecycle` (a row per place of the sweep, fed a close and a promote, each giving its present behaviour); `lp3_rows_carry_their_verb_and_resends_their_command` (a row with each command and with none; a resend after a restart rebuilt from `show_request`'s command for a close and a promote, and sending nothing for another command or an unreadable one); `lp4_lock_words_follow_the_verb` (each source and verb, in each mode); `lp8_a_run_without_its_preview_takes_its_path` (from the answer, the row, the mode, and none); `lp9_a_published_lifecycle_records_what_it_shared`; `lp10_lifecycles_change_items`. The withdraw and cleanup rows of each are added in Tasks 9 and 11. Run each by exact name. Expected: FAIL.
-- [ ] **Step 3: Implement** `LifecycleVerb` (all four values, which the rows' commands give), `Intent::lifecycle_verb`, each place's use of it or of LP1's answer, the rows' verb, the resend's rebuild, and the lock's words.
-- [ ] **Step 4: Run** the new tests and the existing tests of each place the sweep listed that Task 0 named, each by exact name. Expected: PASS. Static gates. **Commit** "desktop: one lifecycle for every place".
+- [ ] **Step 1: Test first.** `desktop::model::operations::tests::lp1_every_lifecycle_answer_is_kept`: an answer of each data variant to its own request, to an `OperationResume` (with the item only in `scope.item_id`, and after a failed rows read) and to a resend, kept, telling the lock, its item found. `desktop::lifecycle_places_tests::lp2_every_place_knows_a_lifecycle`: a row per place 6a listed for LP2, fed a close and a promote (exempt as unchanged; the withdraw and cleanup rows come in Tasks 9 and 11). `desktop::lifecycle_places_tests::no_lifecycle_match_outside_the_ledger`: reads the desktop's sources and fails for a close-or-promote pattern in a file not on 6a's allow-list. Task 0 confirms the module paths. Run each by exact name. Expected: FAIL for LP1's pull-request rows and for the scan before its list exists.
+- [ ] **Step 2: Implement** `LifecycleVerb` (`Close`, `Promote`), `Intent::lifecycle_verb` and `Intent::lifecycle_item`, LP1's keeping of answers and finding of items, and each LP2 place's use of them.
+- [ ] **Step 3: Run** the new tests and the existing tests 6a listed for each place, each by exact name. Expected: PASS. Static gates. **Commit** "desktop: every lifecycle answer and place".
 
-## Task 7: The Lifecycle Dialog I: Plan, Steps And Words (Design Part F Items 2 To 4; R-16, R-17, R-38; Acceptance A6)
+## Task 6c: Rows, Resends, Lock Words And The Shared Record (Design Part K, LP3, LP4 And LP9; R-14, R-25, R-42; Acceptance A11)
+
+**Files:** see the File Map.
+
+- [ ] **Step 1: Test first.** In `model/operations_tests.rs`, `lp3_rows_carry_their_verb`: a row with each command and with none, giving the verb on the row, the lock's row and `ResumeLifecycle`. In `services/resends_tests.rs`, `lp3_a_resend_is_rebuilt_from_the_row_s_verb`: a close and a promote rebuilt as today, a Check now's row as today, and `a_resumes_answer_sends_the_named_request_or_nothing` unchanged (the withdraw and cleanup rows come in Tasks 9 and 11). In `model/lifecycle_lock_tests.rs`, `lp4_lock_words_follow_the_verb`: each source, verb and mode, the unknown verb, a stranded cleanup's row, and the words at the tab, the drafts row and the workspace's Activity. In `services/scheduler/reconfigure.rs`'s tests, `lp9_a_published_lifecycle_records_what_it_shared`: each data variant, its own request and a resume. Run each. Expected: FAIL for the rows that are new.
+- [ ] **Step 2: Implement** `LifecycleVerb::Withdraw` and `Cleanup` (which the rows' commands give), the rows' verb, the resend's rebuild by verb, the lock's words from every source and at every place, and `sharing` by the answer's data.
+- [ ] **Step 3: Run** the new tests and the existing tests 6a listed for these places, each by exact name. Expected: PASS. Static gates. **Commit** "desktop: lifecycle rows, resends and lock words by verb".
+
+## Task 7: The Lifecycle Dialog I: Plan, Steps And Words (Design Part F Items 2 To 4, LP8; R-16, R-17, R-38, R-45; Acceptance A6)
 
 **Files:** see the File Map. Named edits: E-9, E-10.
 
-- [ ] **Step 1: Test first.** In `view/lifecycle/`, `pull_request_steps_light_in_order`: for the pull-request close, the new branch and the pull-request promote, the steps by plan and by `steps_by_kind`, the steps lit after each stage of Baseline Fact 24, never going back, and each step's done mark from a canned answer. `pull_request_stage_words`: the running words, `view/operations.rs`'s running label and Activity's request words for those paths. `a_direct_close_keeps_its_steps` (exempt as unchanged). Run each. Expected: FAIL.
-- [ ] **Step 2: Implement** `Plan` (without `Cleanup`), `StepKey::RecordClosure` and `ShareBranch` in their place with their done marks, `stage_step` by path, `steps_by_kind`'s verb and mode, and the words of Part F item 4.
+- [ ] **Step 1: Test first.** In `view/lifecycle/`, `pull_request_steps_light_in_order`: for the pull-request close, the new branch and the pull-request promote, the steps by plan and by `steps_by_kind`, the steps lit after each stage of Baseline Fact 24, never going back, and each step's done mark from a canned answer. `pull_request_stage_words`: the running words, `view/operations.rs`'s running label and Activity's request words for those paths. `lp8_a_run_without_its_preview_takes_its_path` (from the answer, the row's verb, the mode, and none known). `a_direct_close_keeps_its_steps` (exempt as unchanged). Run each. Expected: FAIL.
+- [ ] **Step 2: Implement** `Plan` (without `Cleanup`), `StepKey::RecordClosure` and `ShareBranch` in their place with their done marks, `stage_step` by path, `steps_by_kind`'s verb and mode (the withdraw and cleanup arms give no steps until Tasks 9 and 11), LP8's path, and the words of Part F item 4.
 - [ ] **Step 3: Apply E-9** and **E-10**. Run each edited test, the new tests, and the direct dialog tests Task 0 listed as reading `plan`, each by exact name. Expected: PASS. Static gates. **Commit** "desktop: the lifecycle dialog's pull-request steps".
 
 ## Task 8: The Lifecycle Dialog II: Titles, Outcomes And Links (Design Part F Items 5 To 8, Part C Item 5; R-18, R-19, R-27, R-35; Acceptance A6)
@@ -185,7 +202,7 @@ All desktop paths are under `src/desktop/`.
 
 **Files:** see the File Map. Named edit: E-1 (`TicketWithdrawClosure`).
 
-- [ ] **Step 1: Test first.** In `view/item/header_tests.rs`, `a_closing_ticket_offers_withdraw_by_mode`: in a pull-request repository a ticket open (Close ticket…), closing (Withdraw closure…) and closed (none); in a direct one a closing ticket keeps Close ticket… and has no Withdraw; Edit offered for a closing one in both. `withdraw_submits_ticket_withdraw_closure` (shell). The withdraw rows of Task 6's outcome tests (a resend after a restart rebuilt as a withdraw among them), and of `pull_request_steps_light_in_order`, `pull_request_stage_words`, `pull_request_outcomes` (`ok`, `already_applied`, `ticket_closed`), `pull_request_titles` and `setup_pending_has_its_own_words`, from the ledger's tables. Run each. Expected: FAIL.
+- [ ] **Step 1: Test first.** In `view/item/header_tests.rs`, `a_closing_ticket_offers_withdraw_by_mode`: in a pull-request repository a ticket open (Close ticket…), closing (Withdraw closure…) and closed (none); in a direct one a closing ticket keeps Close ticket… and has no Withdraw; Edit offered for a closing one in both. `withdraw_submits_ticket_withdraw_closure` (shell). `a_withdraw_end_to_end` (shell): submitted, answered, answered again to an `OperationResume`, and resent after a restart, reading the dialog, Activity, the lock words at every place they are shown and the item each time. The withdraw rows of Tasks 6b and 6c's tables (a resend rebuilt as a withdraw among them), the withdraw rows of E-1's `changes_items` test (LP10), and of `pull_request_steps_light_in_order`, `pull_request_stage_words`, `pull_request_outcomes` (`ok`, `already_applied`, `ticket_closed`), `pull_request_titles` and `setup_pending_has_its_own_words`, from the ledger's tables. Run each. Expected: FAIL.
 - [ ] **Step 2: Implement** `Intent::TicketWithdrawClosure` with its job kind and every list of design Baseline Fact 2, the resend's command, the header's action by mode and the dialog's withdraw path.
 - [ ] **Step 3: Apply E-1** for withdraw. Run the four request tests of E-1 by exact name. Expected: PASS.
 - [ ] **Step 4: Run** the new tests and rows. Expected: PASS. Static gates. **Commit** "desktop: withdraw a closure".
@@ -202,7 +219,7 @@ All desktop paths are under `src/desktop/`.
 
 **Files:** see the File Map. Named edit: E-1 (`ContextCleanup`).
 
-- [ ] **Step 1: Test first.** In `view/item/header_tests.rs`, `the_header_offers_clean_up`: a closed ticket with an active context and no lifecycle row (offered); with a row with and without an operation ID, locked and not; after a rows read that failed; with a retirement of it offered or queued (none each); an open ticket (none); a document with `merged_at` and an active context (none). `clean_up_submits_context_cleanup` (shell). The cleanup rows of Task 6's outcome tests (a resend after a restart rebuilt as a cleanup among them), and of `pull_request_steps_light_in_order`, `pull_request_stage_words`, `pull_request_outcomes` (`ok` for each `remote_branch`, each `pending` value, `external_change`, `not_done_on_primary`, `context_behind_remote`), `pull_request_titles` and `setup_pending_has_its_own_words`, from the ledger's tables. Run each. Expected: FAIL.
+- [ ] **Step 1: Test first.** In `view/item/header_tests.rs`, `the_header_offers_clean_up`: a closed ticket with an active context and no lifecycle row (offered); with a row with and without an operation ID, locked and not; after a rows read that failed; with a retirement of it offered or queued (none each); an open ticket (none); a document with `merged_at` and an active context (none). `clean_up_submits_context_cleanup` (shell). `a_cleanup_end_to_end` (shell): as for a withdraw, for a ticket's and a document's cleanup. The cleanup rows of Tasks 6b and 6c's tables (a resend rebuilt as a cleanup among them), the cleanup rows of E-1's `changes_items` test (LP10), and of `pull_request_steps_light_in_order`, `pull_request_stage_words`, `pull_request_outcomes` (`ok` for each `remote_branch`, each `pending` value, `external_change`, `not_done_on_primary`, `context_behind_remote`), `pull_request_titles` and `setup_pending_has_its_own_words`, from the ledger's tables. Run each. Expected: FAIL.
 - [ ] **Step 2: Implement** `Intent::ContextCleanup` with its job kind and every list of design Baseline Fact 2, the resend's command, `Plan::Cleanup`, the cleanup's step and words, the header's action and the dialog's cleanup path.
 - [ ] **Step 3: Apply E-1** for cleanup. Run the four request tests of E-1 by exact name. Expected: PASS.
 - [ ] **Step 4: Run** the new tests and rows. Expected: PASS. Static gates. **Commit** "desktop: clean up a merged item's context".
@@ -220,7 +237,7 @@ All desktop paths are under `src/desktop/`.
 
 **Files:** see the File Map.
 
-- [ ] **Step 1: Test first.** In `model/operations_tests.rs`, `lifecycle_rows_say_their_verb_and_offer_its_actions`: a `Close` row with command `ticket close`, `ticket withdraw-closure`, `context cleanup` and none, and a `Promote` row with `context cleanup`, in each mode, giving the row's words and the offers: Resume where `next_action` is Resume; Abandon… for a cleanup with an operation ID that this process is not running, at each step before its delete was observed and stranded (U-9's steps), and not after the delete, not while running here, and for no other row; a stranded cleanup's words. A shell test, `resume_opens_the_verb_s_dialog`, reads the dialog's intent after Resume of a withdraw and a cleanup row. `a_new_branch_record_at_confirmed_stays_unlocked` (exempt as unchanged, R-26). Run each. Expected: FAIL.
+- [ ] **Step 1: Test first.** In `model/operations_tests.rs`, `lifecycle_rows_say_their_verb_and_offer_its_actions`: a `Close` row with command `ticket close`, `ticket withdraw-closure`, `context cleanup` and none, and a `Promote` row with `context cleanup`, in each mode, giving the row's words and the offers: Resume where `next_action` is Resume; Abandon… for a cleanup with an operation ID that this process has not queued or running, at `confirmed`, at `remote_deleting` and at `abandoned` when stranded, and not from `remote_deleted` on, not while queued or running here, and for no other row; a stranded cleanup's words. A shell test, `resume_opens_the_verb_s_dialog`, reads the dialog's intent after Resume of a withdraw and a cleanup row. `a_new_branch_record_at_confirmed_stays_unlocked` (exempt as unchanged, R-26). Run each. Expected: FAIL.
 - [ ] **Step 2: Implement** the rows' words, Resume's routing, and `abandon_offered`'s cleanup case.
 - [ ] **Step 3: Run** the new tests. Expected: PASS. Static gates. **Commit** "desktop: lifecycle rows by their command".
 
@@ -256,15 +273,16 @@ All desktop paths are under `src/desktop/`.
 | A8 | 2 (`LinkActions`), 10 |
 | A9 | 10 |
 | A10 | 11, 12 |
-| A11 | 6, 9, 11, 13 |
+| A11 | 6a, 6b, 6c, 9, 11, 13 |
 | A12 | 2, 4, 9, 11 (E-1), 15 |
 | R-1, R-2, R-3 | 1 |
 | R-4, R-5, R-6, R-30, R-31, R-33, R-41 | 4 |
 | R-7, R-8, R-9, R-10, R-28, R-39, R-44 | 2 |
 | R-11, R-40 | 3 |
 | R-12, R-15 | 5 |
-| R-14, R-25, R-32, R-42, R-45 | 6 |
-| R-16, R-17, R-38 | 7 |
+| R-32, R-46 | 6a, 6b |
+| R-14, R-25, R-42 | 6c |
+| R-16, R-17, R-38, R-45 | 7 |
 | R-18, R-19, R-27, R-35 | 8 |
 | R-13 | 9 |
 | R-34 | 5, 9 |
@@ -272,7 +290,7 @@ All desktop paths are under `src/desktop/`.
 | R-23, R-24, R-36 | 11 |
 | R-22, R-43 | 12 |
 | R-26, R-37 | 13 |
-| R-29 | 2, 4, 6 to 11 |
+| R-29 | 2, 4, 6b to 11 |
 | Review Focus lines | 1, 4 to 13 |
 
-Checked: every design Part has a task (A: 1; B: 4; C: 2, 3 and 8; D: 3; E: 5, 6 and 9; F: 7, 8, 9 and 11; G and H: 10; I: 11 and 12; J: 13; K: 6, with its withdraw and cleanup rows in 9 and 11, LP5 and LP11 in 13, LP6 in 11 and 12, LP7 in 2); every field, variant and intent is added in the task that first uses it (`Inspected.checkout` in Task 3; the three intents in Tasks 2, 9 and 11; `Lifecycle::Closing` in Task 5; `LifecycleVerb` in Task 6, whose four values the rows' commands give; `Plan` and the two `StepKey`s in Task 7, with `Plan::Cleanup` in Task 11); every test row that names an intent lands with it; the interfaces named across tasks agree (`PrimaryName`, `primary_words`, `repo_sync_words`, `Inspected`, `LinkActions`, `CheckoutProblem`, `LifecycleVerb`, `lifecycle_verb`, `Plan`, `cleanup_offers`); no placeholder steps; no test target is added, so no CI list changes.
+Checked: every design Part has a task (A: 1; B: 4; C: 2, 3 and 8; D: 3; E: 5, 6 and 9; F: 7, 8, 9 and 11; G and H: 10; I: 11 and 12; J: 13; K: 6a, 6b and 6c, with LP8 in 7, its withdraw and cleanup rows and end-to-end tests in 9 and 11, LP5 and LP11 in 13, LP6 in 11 and 12, LP7 in 2, LP10 in E-1's rows); every field, variant and intent is added in the task that first uses it (`Inspected.checkout` in Task 3; the three intents in Tasks 2, 9 and 11; `Lifecycle::Closing` in Task 5; `LifecycleVerb` in Task 6b with `Close` and `Promote` and in 6c with the two values the rows' commands give; `Plan` and the two `StepKey`s in Task 7, with `Plan::Cleanup` in Task 11); every test row that names an intent lands with it; the interfaces named across tasks agree (`PrimaryName`, `primary_words`, `repo_sync_words`, `Inspected`, `LinkActions`, `CheckoutProblem`, `LifecycleVerb`, `lifecycle_verb`, `Plan`, `cleanup_offers`); no placeholder steps; no test target is added, so no CI list changes.
