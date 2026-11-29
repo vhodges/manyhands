@@ -3145,7 +3145,7 @@ pub(in super::super) fn stops_and_crashes<S: Subject + 'static>(make: impl Fn() 
     // unless another process of this host works under it.
     for (case, pid) in [
         ("a process that is gone", None),
-        ("a live process", Some(1_i64)),
+        ("a live process", Some(super::run_tests::HAND_OFF_LIVE_PID)),
     ] {
         let (s, _, _) = ahead(&make);
         let consent = expectation(&s);
@@ -3166,8 +3166,18 @@ pub(in super::super) fn stops_and_crashes<S: Subject + 'static>(make: impl Fn() 
             Ok(())
         })
         .unwrap();
+        // The process table is the hand-off's, never the machine's.
         let mut io = FakeIo::default();
-        let result = run_io(&s, op, consent, &mut io, &CancellationToken::new());
+        let result = run_cleanup_lifecycle::<S::Lifecycle>(
+            &probing(&s),
+            call(&s, op, consent),
+            Some(CancellationProbe::new(
+                CancellationToken::new(),
+                RequestId::new(),
+            )),
+            &mut io,
+            &mut Unobserved,
+        );
         assert!(silent(&io), "(a0) {case}");
         match pid {
             None => {
@@ -4176,6 +4186,75 @@ pub(in super::super) fn abandons<S: Subject + 'static>(make: impl Fn() -> S) {
             "accepted",
             "{case} stale"
         );
+    }
+    // CC26 and decision 13, from the removal on: at `worktree_removing`,
+    // `worktree_removed` and `branch_deleted` the abandon refuses as it does at
+    // `remote_deleted`, naming the request that holds the cleanup, and changes
+    // nothing: the removal may have begun, and the retirement is the request's.
+    for step in [
+        ParentStep::WorktreeRemoving,
+        ParentStep::WorktreeRemoved,
+        ParentStep::BranchDeleted,
+    ] {
+        let case = format!("{step:?}");
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        let request = hold(&s, op);
+        // Each step is written through the record's graph, as the run does.
+        let mut record = stored(&s, op);
+        for next in [
+            ParentStep::RemoteDeleted,
+            ParentStep::WorktreeRemoving,
+            ParentStep::WorktreeRemoved,
+            ParentStep::BranchDeleted,
+        ] {
+            record.set_step(next);
+            record.set_remote_branch(RemoteBranchOutcome::Deleted);
+            record.set_cleanup(None);
+            state::with_transaction(s.service(), s.root(), |tx, id| {
+                <S::Lifecycle as CleanupLifecycle>::save_record(tx, id, &record)
+            })
+            .unwrap();
+            if next == step {
+                break;
+            }
+        }
+        let epoch = row_epoch(&s, op);
+        let answer = abandon_prepared(s.service(), &s, op);
+        assert_eq!(
+            answer.code,
+            ResultCode::RecoveryRequired,
+            "{case}: {answer:?}"
+        );
+        assert!(
+            answer.recovery.iter().any(|action| {
+                action.action == RecoveryActionKind::RequestRetry
+                    && action.arguments.get("request_id").and_then(|v| v.as_str())
+                        == Some(request.as_str())
+            }),
+            "{case}: names the request: {answer:?}"
+        );
+        assert_eq!(stored(&s, op).step(), step, "{case}");
+        assert_eq!(row_epoch(&s, op), epoch, "{case}");
+        assert_eq!(request_standing(&s, &request).0, "accepted", "{case}");
+    }
+    // E-17 and R-36: a cleanup's own row is never abandonable by the
+    // synchronization path, which would end the row and leave its record
+    // unfinished; only `operation abandon` of the cleanup ends it, with the
+    // record.
+    {
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        let abandonable = state::with_transaction(s.service(), s.root(), |tx, id| {
+            let stored = state::read_operation(tx, id, op)?.unwrap();
+            crate::repository::remote::reservation::abandonable(tx, &stored)
+        })
+        .unwrap();
+        assert!(!abandonable, "E-17: the cleanup's row");
     }
     // CC26 and CC27, through the boundary with real requests: the cleanup's
     // request is stopped (before its reservation, holding it, and holding it
