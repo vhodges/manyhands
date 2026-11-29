@@ -3631,7 +3631,8 @@ fn the_document_pre_filter_reads_only_the_changed_files() {
         let held = document_held(&repository, &primary, &local, &id, &mut || reads += 1);
         (held, reads)
     };
-    let with = |changes: &dyn Fn(&mut Vec<(String, Vec<u8>)>)| {
+    type Docs = Vec<(String, Vec<u8>)>;
+    let with = |changes: &dyn Fn(&mut Docs)| {
         let mut files = others.clone();
         files.push(target.clone());
         changes(&mut files);
