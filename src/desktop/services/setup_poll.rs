@@ -17,7 +17,7 @@ use manyhands::repository::{
     OperationId, PullRequestDto, RepositoryErrorKind, RepositoryInspectionDto, SetupPollError,
     SetupPollOutcome, SetupPollReport,
 };
-use manyhands::results::ResultCode;
+use manyhands::results::{ProblemCode, ResultCode};
 
 use super::poll_convert::{Library, attempt_of};
 use crate::desktop::model::polling::{
@@ -101,6 +101,20 @@ pub(crate) struct Inspected {
     /// setup. The row offers the link only while the ID is the list's own
     /// (R-44).
     pub setup: Option<(String, PullRequestDto)>,
+    /// Why the root checkout is not where a poll can bring merges in, when
+    /// it is not (Part D).
+    pub checkout: Option<CheckoutProblem>,
+}
+
+/// What is wrong with the root checkout of a repository whose merges are
+/// brought in by polling: the library's `primary_not_checked_out` and
+/// `primary_dirty` problems of `repo inspect` (Wave 06 Cycle 06, Part D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckoutProblem {
+    /// The checkout is on another branch than the primary.
+    NotOnPrimary,
+    /// The primary has uncommitted changes or an operation in progress.
+    Dirty,
 }
 
 /// What `inspection` shows that the scheduler keeps.
@@ -110,7 +124,21 @@ pub(crate) fn inspected_of(inspection: &RepositoryInspectionDto) -> Inspected {
             .setup
             .as_ref()
             .map(|setup| (setup.id.clone(), setup.pull_request.clone())),
+        checkout: checkout_of(inspection),
     }
+}
+
+/// The checkout problem `inspection` lists, if any.
+fn checkout_of(inspection: &RepositoryInspectionDto) -> Option<CheckoutProblem> {
+    inspection
+        .configuration
+        .problems
+        .iter()
+        .find_map(|problem| match problem.code {
+            ProblemCode::PrimaryNotCheckedOut => Some(CheckoutProblem::NotOnPrimary),
+            ProblemCode::PrimaryDirty => Some(CheckoutProblem::Dirty),
+            _ => None,
+        })
 }
 
 /// The desktop's account of a setup poll.

@@ -94,9 +94,57 @@ fn an_inspection_keeps_the_setup_id_and_link() {
     for (name, inspection, expected) in cases {
         assert_eq!(
             inspected_of(&inspection),
-            Inspected { setup: expected },
+            Inspected {
+                setup: expected,
+                checkout: None
+            },
             "{name}"
         );
+    }
+}
+
+/// Wave 06 Cycle 06, Part D item 1: the checkout problem the scheduler keeps
+/// is the inspection's `primary_not_checked_out` or `primary_dirty`, whatever
+/// other problems the configuration lists, and nothing without one.
+#[test]
+fn an_inspection_keeps_the_checkout_problem() {
+    use manyhands::{repository::ProblemDto, results::ProblemCode};
+
+    let problem = |code| ProblemDto {
+        code,
+        path: None,
+        target_id: None,
+    };
+    let cases = [
+        ("no problems", Vec::new(), None),
+        (
+            "not on the primary",
+            vec![problem(ProblemCode::PrimaryNotCheckedOut)],
+            Some(CheckoutProblem::NotOnPrimary),
+        ),
+        (
+            "the primary has changes",
+            vec![problem(ProblemCode::PrimaryDirty)],
+            Some(CheckoutProblem::Dirty),
+        ),
+        (
+            "among the configuration's own problems",
+            vec![
+                problem(ProblemCode::InvalidPath),
+                problem(ProblemCode::PrimaryDirty),
+            ],
+            Some(CheckoutProblem::Dirty),
+        ),
+        (
+            "another problem is not the checkout's",
+            vec![problem(ProblemCode::InvalidPath)],
+            None,
+        ),
+    ];
+    for (name, problems, expected) in cases {
+        let mut inspection = inspection(None, Vec::new());
+        inspection.configuration.problems = problems;
+        assert_eq!(inspected_of(&inspection).checkout, expected, "{name}");
     }
 }
 

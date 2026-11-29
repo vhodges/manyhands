@@ -552,6 +552,7 @@ async fn pending_setup(address: Option<&str>, cx: &mut TestAppContext) -> (Polli
                     &key(&a),
                     Some(Inspected {
                         setup: Some((SETUP.to_owned(), link.clone())),
+                        checkout: None,
                     }),
                 );
             }

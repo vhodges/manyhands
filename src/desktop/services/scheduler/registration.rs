@@ -33,13 +33,10 @@ pub(crate) struct SharedCopy {
 }
 
 /// What a repository's reads came to.
-// One value per read, matched at once and dropped: boxing the setup's link
-// would only move it.
-#[allow(clippy::large_enum_variant)]
 pub(super) enum Read {
     /// It has an SSH publication remote: poll it by this policy.
     Polled {
-        policy: Policy,
+        policy: Box<Policy>,
         last_completed: Option<OffsetDateTime>,
         /// The host the publication remote is reached at, when its location
         /// says (a host intent reaches the repositories on that host).
@@ -50,8 +47,9 @@ pub(super) enum Read {
         /// The remote the checks go to.
         shared_copy: Option<SharedCopy>,
         /// What `repo inspect` showed (Wave 06 Cycle 06, R-39); `None` when
-        /// that read failed.
-        inspected: Option<Inspected>,
+        /// that read failed. Boxed: it carries the setup's link, which
+        /// would make this the largest variant by far.
+        inspected: Option<Box<Inspected>>,
     },
     /// It has none: it is never polled ("No shared copy, nothing to check").
     NotPolled,
@@ -186,11 +184,11 @@ pub(super) fn read(backend: &dyn Backend, root: &Root) -> Read {
         authority: authority_of(&remotes),
         shared_copy: shared_copy_of(&remotes),
         outcome: status.latest_outcome,
-        policy: policy_of(&status),
+        policy: Box::new(policy_of(&status)),
         // When the remote's branches were last observed completely: the
         // last completion, for fairness (R-7). Restored at launch.
         last_completed: parsed(status.latest_observed_at.as_deref()),
-        inspected: backend.inspected(std::path::Path::new(root)),
+        inspected: backend.inspected(std::path::Path::new(root)).map(Box::new),
     }
 }
 

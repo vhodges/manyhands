@@ -40,7 +40,10 @@ use super::{
         status::{self, Shape, Unplaced, ago},
     },
 };
-use crate::desktop::services::scheduler::{Holding, SharedCopy};
+use crate::desktop::services::{
+    scheduler::{Holding, SharedCopy},
+    setup_poll::CheckoutProblem,
+};
 
 /// What a repository's state is made from: what the Workspace has for it.
 pub(crate) struct RepoFacts<'a> {
@@ -106,6 +109,9 @@ pub(crate) enum StateKind {
     Checking,
     Locked,
     NeedsAttention,
+    /// The root checkout is not on the primary, or the primary has changes
+    /// (Wave 06 Cycle 06, Part D).
+    OffPrimary,
     CantReach,
     ToShare(usize),
     Paused,
@@ -231,6 +237,7 @@ fn first_row(facts: &RepoFacts<'_>) -> RepoState {
         .or_else(|| checking(facts, &name))
         .or_else(|| locked(facts))
         .or_else(|| needs_attention(facts, &name))
+        .or_else(|| off_primary(facts))
         .or_else(|| rest(facts))
         .unwrap_or_else(|| unknown(facts))
 }
@@ -301,7 +308,8 @@ fn setup_pending(facts: &RepoFacts<'_>) -> Option<RepoState> {
     if setup.kind != SETUP_FIRST_TIME {
         return None;
     }
-    let (label, sentence, tone) = if setup.state == SETUP_PUBLISHED {
+    let published = setup.state == SETUP_PUBLISHED;
+    let (label, sentence, tone) = if published {
         (SETUP_WAITING, SETUP_WAITING_SENTENCE, Tone::Warning)
     } else {
         (
@@ -310,11 +318,17 @@ fn setup_pending(facts: &RepoFacts<'_>) -> Option<RepoState> {
             Tone::Muted,
         )
     };
+    let mut sentence = vec![sentence.to_owned()];
+    // Its activation waits on the checkout as a poll's merge does (R-40);
+    // a setup not on its remote has nothing to activate.
+    if published && checkout_problem(facts).is_some() {
+        sentence.push(off_primary_sentence(primary_words(&facts.entry.summary)));
+    }
     Some(RepoState::labelled(
         StateKind::SetupPending,
         look(label, "git-merge", tone),
         None,
-        vec![sentence.to_owned()],
+        sentence,
     ))
 }
 
@@ -393,6 +407,31 @@ fn last_answer<'a>(facts: &RepoFacts<'a>) -> Option<&'a TransportFailure> {
         Some(Answer::Transport(failure)) => Some(failure),
         _ => None,
     }
+}
+
+/// The checkout problem the scheduler's last read of the repository found.
+fn checkout_problem(facts: &RepoFacts<'_>) -> Option<CheckoutProblem> {
+    facts.schedule?.inspected.as_ref()?.checkout
+}
+
+/// The checkout warning, after the rows that wait on the person and before
+/// the rest: merges into the primary go unnoticed while the root is off it,
+/// which outranks "N to share" and "Up to date" (R-11). It has no action; a
+/// repository the scheduler has not read has no `Inspected` and no warning
+/// (K-5).
+fn off_primary(facts: &RepoFacts<'_>) -> Option<RepoState> {
+    let problem = checkout_problem(facts)?;
+    let primary = primary_words(&facts.entry.summary);
+    let label = match problem {
+        CheckoutProblem::NotOnPrimary => not_on_primary(primary),
+        CheckoutProblem::Dirty => primary_has_changes(primary),
+    };
+    Some(RepoState::labelled(
+        StateKind::OffPrimary,
+        look(&label, "git-branch", Tone::Warning),
+        None,
+        vec![off_primary_sentence(primary)],
+    ))
 }
 
 /// Rows 7 to 12.

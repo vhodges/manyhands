@@ -41,6 +41,29 @@ pub(crate) fn change_waiting_sentence(primary: PrimaryName<'_>) -> String {
 /// once the remote holds the branch, as `repo list` reports them.
 pub(crate) const SETUP_FIRST_TIME: &str = "enable";
 pub(crate) const SETUP_PUBLISHED: &str = "published";
+
+/// The label of a root checkout that is not on the primary (Wave 06 Cycle
+/// 06, Part D).
+pub(crate) fn not_on_primary(primary: PrimaryName<'_>) -> String {
+    format!("Not on {}", primary.text())
+}
+
+/// The label of a primary with changes or an operation in progress.
+pub(crate) fn primary_has_changes(primary: PrimaryName<'_>) -> String {
+    match primary.known() {
+        Some(name) => format!("{name} has changes"),
+        None => "The primary branch has changes".to_owned(),
+    }
+}
+
+/// What either checkout problem costs: a poll cannot bring a merge in, and a
+/// setup does not activate (R-11, R-40).
+pub(crate) fn off_primary_sentence(primary: PrimaryName<'_>) -> String {
+    let name = primary.text();
+    format!(
+        "Merges into {name} aren't noticed until this folder is back on {name} with no changes."
+    )
+}
 pub(crate) const LOCKED: &str = "Locked";
 pub(crate) const NEEDS_ATTENTION: &str = "Needs attention";
 /// D6's "Checking…", as Settings says it.

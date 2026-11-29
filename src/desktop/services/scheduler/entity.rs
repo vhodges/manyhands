@@ -423,16 +423,17 @@ impl Scheduler {
                         None => self.shared_copies.remove(&root),
                     };
                     if self.schedule.repo(&root).is_some() {
-                        self.schedule.set_policy(&root, policy);
+                        self.schedule.set_policy(&root, *policy);
                     } else {
-                        self.schedule.add(root.clone(), policy, last_completed);
+                        self.schedule.add(root.clone(), *policy, last_completed);
                     }
                     // A repository the library holds until recovery is
                     // listed as attention, like any other (decision 10).
                     self.schedule.sync_recovery(&root);
                     // The same sequence orders this read and the read after
                     // a poll's answer (R-44).
-                    self.schedule.keep_inspected(&root, sequence, inspected);
+                    self.schedule
+                        .keep_inspected(&root, sequence, inspected.map(|read| *read));
                 }
                 Read::NotPolled => self.forget_schedule(&root, cx),
                 Read::Failed => {}

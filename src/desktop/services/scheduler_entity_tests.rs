@@ -357,6 +357,7 @@ async fn the_scheduler_keeps_the_setup_link(cx: &mut TestAppContext) {
                 url: Some(format!("https://example.invalid/{tag}")),
             },
         )),
+        checkout: None,
     };
     let kept = |cx: &mut TestAppContext| {
         world.services.scheduler().read_with(cx, |scheduler, _| {
@@ -415,6 +416,66 @@ async fn the_scheduler_keeps_the_setup_link(cx: &mut TestAppContext) {
             .schedule_mut()
             .keep_inspected(&plain, newer, Some(inspected("plain")))
     }));
+}
+
+/// Wave 06 Cycle 06, Part D (R-8, R-39): the scheduler keeps the checkout
+/// problem of `inspected` as it keeps the setup's link: the registration
+/// read stores `primary_not_checked_out`, the automatic poll's answer stores
+/// the read made after it (`primary_dirty`), a read that failed keeps the
+/// last, and a later read that finds the root back on a clean primary clears
+/// it. The reads are scripted through the double.
+#[gpui_kit::test]
+async fn the_scheduler_keeps_the_checkout_problem(cx: &mut TestAppContext) {
+    use crate::desktop::services::setup_poll::{CheckoutProblem, Inspected};
+
+    let world = World::new(true, cx);
+    let root = world.ssh_repo("a");
+    let inspected = |checkout| Inspected {
+        setup: None,
+        checkout,
+    };
+    let kept = |cx: &mut TestAppContext| {
+        world.services.scheduler().read_with(cx, |scheduler, _| {
+            scheduler
+                .schedule()
+                .repo(&root)
+                .and_then(|repo| repo.inspected.as_ref().map(|read| read.checkout))
+        })
+    };
+
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected(Some(CheckoutProblem::NotOnPrimary))));
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected(Some(CheckoutProblem::Dirty))));
+    let gate = world.backend.hold_poll();
+    world.backend.answer_poll(world.completed());
+    world.list(std::slice::from_ref(&root), cx);
+    World::settle(cx, "the registration read to be kept", |cx| {
+        kept(cx) == Some(Some(CheckoutProblem::NotOnPrimary))
+    })
+    .await;
+
+    drop(gate);
+    World::settle(cx, "the poll's answer to be kept", |cx| {
+        kept(cx) == Some(Some(CheckoutProblem::Dirty))
+    })
+    .await;
+    World::quiet(cx).await;
+
+    // A read that failed keeps the last; one that finds no problem clears it.
+    let keep = |sequence, read, cx: &mut TestAppContext| {
+        world.services.scheduler().update(cx, |scheduler, _| {
+            scheduler
+                .schedule_mut()
+                .keep_inspected(&root, sequence, read)
+        })
+    };
+    assert!(!keep(100, None, cx), "the failed read");
+    assert_eq!(kept(cx), Some(Some(CheckoutProblem::Dirty)));
+    assert!(keep(101, Some(inspected(None)), cx));
+    assert_eq!(kept(cx), Some(None), "the root is back on the primary");
 }
 
 /// The timer wakes at the model's next wake, and submits one poll at a

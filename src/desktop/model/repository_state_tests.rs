@@ -23,6 +23,8 @@ use manyhands::results::{ProblemCode, ResultCode};
 
 #[path = "repository_state_tests/causes.rs"]
 mod causes;
+#[path = "repository_state_tests/checkout.rs"]
+mod checkout;
 #[path = "repository_state_tests/menus.rs"]
 mod menus;
 #[path = "repository_state_tests/pairs.rs"]

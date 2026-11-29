@@ -30,6 +30,7 @@ fn read(id: &str, url: Option<&str>) -> Inspected {
                 url: url.map(str::to_owned),
             },
         )),
+        checkout: None,
     }
 }
 
