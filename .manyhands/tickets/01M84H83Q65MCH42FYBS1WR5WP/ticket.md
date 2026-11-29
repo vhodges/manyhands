@@ -6,6 +6,8 @@ type: defect
 status: superseded
 project: manyhands
 team: core
+closed_at: 2026-11-29T16:51:46Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
