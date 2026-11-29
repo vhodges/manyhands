@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06 design](2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md) (revision 4), under the [Cycle document](../Cycles/wave-06-cycle-06-desktop-for-pull-request-mode.md) and the [Pull-Request Mode RFC](../RFC/pull-request-mode.md).
 
-Status: **draft**, revision 4, 2026-11-29. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 has not been independently reviewed.
+Status: **approved**, 2026-11-29 (Cycle document decision 7): revision 4, with the approval's edits in revision 5 (the status, the follow-on ticket's name, vh-fk279's closure). Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 and revision 5's edits have not been independently reviewed. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for Task 6a's checkpoint and the final review.
 
 ## Global Constraints
 
@@ -108,7 +108,7 @@ All desktop paths are under `src/desktop/`.
 
 **Files:** create the ledger `docs/plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-execution.md`.
 
-- [ ] **Step 1:** In the worktree, `git fetch origin`, `git merge origin/main`, `git merge-base --is-ancestor origin/main HEAD`, `git status --short`. Record the base SHA and `HEAD` before and after in the ledger, and the follow-on ticket's ID (filed at approval).
+- [ ] **Step 1:** In the worktree, `git fetch origin`, `git merge origin/main`, `git merge-base --is-ancestor origin/main HEAD`, `git status --short`. Record the base SHA and `HEAD` before and after in the ledger, and the follow-on ticket's ID (vh-5qq1g, `01M8M2Y06QV19AY13M601VD8B9`, filed at approval).
 - [ ] **Step 2:** Re-check every name, path and line of design Baseline Facts 1 to 27 at the new `HEAD`, in a ledger table with its current file and line. A name that changed shape stops for the owner.
 - [ ] **Step 3: Unverified.** Settle U-4 (name the accessor that gives an item pane its repository's summary) and U-8 (read how `services/worker.rs` and the credential flow handle a confirmed request's key, host and network stops, for the pull-request `RepoEnable`). Name the five poll and retirement commands `every_intent_builds_its_own_command` lacks (E-1). Record each answer.
 - [ ] **Step 4: Premise sweep.** Grep the tests for `SHARE_MAIN`, `SHARE_MAIN_SET_UP`, `SHARE_MAIN_SHARES`, `MAIN_NAME`, `"Share main"`, `Lifecycle::Open`, `ClosureState::Closing`, `DependencyState::Closing`, `ClosingDependency`, `Disposition::Merged`, `Disposition::Unheld`, `up_to_date`, `carries_targets`, `Intent::RepoEnable {`, `pending_setup`, `publish_setup`, `Call::PendingSetup`, `stage_step`, `stage_words`, `steps_by_kind`, `dialog.plan`, `LifecycleRow`, `abandon_offered`, `ACTION_WORDS` and `"Approving and merging"` (U-6). Check each hit against E-1 to E-11 and E-5b; add each one beyond them as E-12 onwards. An edit that reverses an intent is listed for the owner before its task.
@@ -245,7 +245,7 @@ All desktop paths are under `src/desktop/`.
 
 **Files:** `docs/RFC/desktop-information-architecture-and-editor.md` (D-1), `docs/RFC/pull-request-mode.md` (D-2), `docs/Cycles/wave-06-cycle-04-pull-request-promote.md` (D-3), `docs/Cycles/wave-06-cycle-05-after-the-merge.md`, `wave-06-cycle-02-pull-request-onboarding.md` and `wave-06-cycle-03-pull-request-close.md` (D-4), and the skills of D-6 in `skills/` and `.agents/skills/`. As Cycles 01 to 05 did, they are edited on the ticket branch with Git and merge with the ticket, one line per paragraph.
 
-- [ ] **Step 1:** Write D-1 to D-4 and D-6, each amendment dated and naming vh-p7st2; D-2 and D-3 name the follow-on ticket.
+- [ ] **Step 1:** Write D-1 to D-4 and D-6, each amendment dated and naming vh-p7st2; D-2 and D-3 name the follow-on ticket vh-5qq1g.
 - [ ] **Step 2: Check the links** the amendments add: for each relative link, its target exists from the document's directory (for example `test -e docs/RFC/<target>`); record it in the ledger. Expected: every target exists.
 - [ ] **Step 3: Run**, each by exact name in `--test cli` (module `skills`): `skills_are_well_formed`, `skill_links_stay_inside_the_set_and_resolve` and `skill_commands_are_catalogued`, and the test that keeps `.agents/skills/` equal to `skills/`, which Task 0 names. Expected: PASS.
 - [ ] **Step 4: Commit** "docs: the desktop for pull-request mode".
@@ -257,7 +257,7 @@ All desktop paths are under `src/desktop/`.
 - [ ] **Step 3: The fast tier**, AGENTS.md's command as written, with `--no-fail-fast`. Expected: PASS, apart from the known desktop-scheduler load flakes, each then passed alone. Record the time (Cycle 05: 6411 s, `--bin manyhands` 1831 s). `git diff --name-only origin/main...HEAD` must show no path of AGENTS.md's SSH table, so no SSH-tier target runs.
 - [ ] **Step 4: Final review.** A fresh reviewer (the most capable model) reviews the whole branch against the design; a fix wave follows if needed, and after it only the targets whose code or tests changed run again.
 - [ ] **Step 5:** Update the Cycle document's Acceptance statuses (through `manyhands-documents`) and the ledger. The orchestrator adds the review-ready comment (gates, tier and time, the named edits applied, the owner's on-screen check if one was asked for) and publishes the branch.
-- [ ] **Step 6: After review approval only:** commit any owned edit to the ticket's `ticket.md`, save the status as done with `ticket save`, publish with `item sync`, then run `ticket close --prepare` from the main checkout with the key loaded in ssh-agent, show the owner what will merge, publish and be removed, and `--confirm` after the owner's go-ahead. The close performs the merge. Then, with the owner's go-ahead for each: on vh-fk279, a comment naming this Cycle's merge, its status saved as done, and its `ticket close` (its branch holds only its ticket); D-5 through `manyhands-documents` (tick Cycle 06's and vh-fk279's boxes in the Wave 06 document, save, publish and promote it; set this Cycle's three documents' status to done; promote the three). Native CI runs after the merge, on main, only when the owner dispatches it.
+- [ ] **Step 6: After review approval only:** commit any owned edit to the ticket's `ticket.md`, save the status as done with `ticket save`, publish with `item sync`, then run `ticket close --prepare` from the main checkout with the key loaded in ssh-agent, show the owner what will merge, publish and be removed, and `--confirm` after the owner's go-ahead. The close performs the merge. Then, with the owner's go-ahead: D-5 through `manyhands-documents` (tick Cycle 06's and vh-fk279's boxes in the Wave 06 document, save, publish and promote it; set this Cycle's three documents' status to done; promote the three). vh-fk279 was closed at approval as superseded (Cycle document decision 8), so only its Wave 06 entry remains. Native CI runs after the merge, on main, only when the owner dispatches it.
 
 ## Plan Self-Review
 
