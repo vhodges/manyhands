@@ -271,6 +271,9 @@ const MOVE_THEM: &str = "Move them to a branch for a pull request, then update a
 /// B3's table. `subject` is “{title}” for an item, or the main branch for
 /// main; `repo` the repository's name; `holder` the Busy holder's words the
 /// Workspace worked out (R-9); `failure` the failed answer's description.
+/// `pull_request`: the repository is in pull-request mode, where an action on
+/// its primary branch is an update (ruling 1-1): a failure, a stop or a locked
+/// key of it says "update" where a direct repository's says "share".
 pub(crate) fn share_words(
     outcome: &SyncOutcome,
     target: ShareTarget,
@@ -278,8 +281,15 @@ pub(crate) fn share_words(
     repo: &str,
     holder: Option<&str>,
     failure: &str,
+    pull_request: bool,
 ) -> ShareWords {
     use super::rows::Kind::{Failure, Info, Locked, Sharing, Success};
+    let update = pull_request && target == ShareTarget::Main;
+    let (share, sharing) = if update {
+        ("update", "updating")
+    } else {
+        ("share", "sharing")
+    };
     let (kind, title, description) = match outcome {
         SyncOutcome::Published => (Sharing, format!("Shared {subject}"), None),
         SyncOutcome::Current => (
@@ -296,7 +306,7 @@ pub(crate) fn share_words(
         ),
         SyncOutcome::Stopped { completed } => (
             Info,
-            format!("Stopped sharing {subject}"),
+            format!("Stopped {sharing} {subject}"),
             Some(stopped_text(*completed).to_owned()),
         ),
         SyncOutcome::Conflict { .. } => (
@@ -316,30 +326,30 @@ pub(crate) fn share_words(
         ),
         SyncOutcome::NeedsUnlock => (
             Locked,
-            format!("Couldn't share {subject}: your key is locked"),
-            Some("Unlock it, then share again.".to_owned()),
+            format!("Couldn't {share} {subject}: your key is locked"),
+            Some(format!("Unlock it, then {share} again.")),
         ),
         SyncOutcome::NeedsKey => (
             Failure,
-            format!("Couldn't share {subject}: choose a key to share with"),
+            format!("Couldn't {share} {subject}: choose a key to share with"),
             None,
         ),
         SyncOutcome::NeedsHost { authority } => {
             let host = authority.as_ref().map_or("the host", |a| a.host.as_str());
             (
                 Failure,
-                format!("Couldn't share {subject}: check {host} before sharing"),
+                format!("Couldn't {share} {subject}: check {host} before sharing"),
                 None,
             )
         }
         SyncOutcome::NeedsIdentity => (
             Failure,
-            format!("Couldn't share {subject}: set your name first"),
+            format!("Couldn't {share} {subject}: set your name first"),
             None,
         ),
         SyncOutcome::Busy => (
             Failure,
-            format!("Couldn't share {subject} yet"),
+            format!("Couldn't {share} {subject} yet"),
             Some(sentence(holder.unwrap_or(ANOTHER_SHARE_HOLDS))),
         ),
         SyncOutcome::NoRemote => (
@@ -357,7 +367,7 @@ pub(crate) fn share_words(
         }
         SyncOutcome::Failed { .. } => (
             Failure,
-            format!("Couldn't share {subject}"),
+            format!("Couldn't {share} {subject}"),
             Some(failure.to_owned()),
         ),
     };

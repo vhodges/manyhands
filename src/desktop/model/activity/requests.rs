@@ -326,7 +326,15 @@ impl<'a> Row<'a> {
             SyncOutcome::PrimaryAhead { commits, complete } => {
                 primary_ahead_words(&subject, self.names.remote.as_deref(), commits, *complete)
             }
-            _ => share_words(outcome, target, &subject, &self.names.repo, holder, failure),
+            _ => share_words(
+                outcome,
+                target,
+                &subject,
+                &self.names.repo,
+                holder,
+                failure,
+                self.names.pull_request,
+            ),
         };
         Said {
             kind: said.kind,

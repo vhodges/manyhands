@@ -396,6 +396,55 @@ fn activity_names_the_configured_primary() {
             .collect();
         assert_eq!(offered, ["Dismiss"], "{}: no retry", case.name);
 
+        // Other outcomes of the same action name its verb: a pull-only update
+        // never shares, so the failures of a pull-request repository say
+        // update; a direct one's say what they always did. The first line of
+        // each pair is the title, the second the description.
+        let verb = if case.pull_request { "update" } else { "share" };
+        let sub = case.primary.unwrap_or("the primary branch");
+        let mut operations = crate::desktop::model::operations::Operations::default();
+        for (n, code, outcome) in [
+            (2, ResultCode::PushRejected, Outcome::Error),
+            (3, ResultCode::UnlockRequired, Outcome::Blocked),
+            (4, ResultCode::Cancelled, Outcome::Cancelled),
+        ] {
+            queue(&mut operations, n, Intent::RepoSync { root: root() });
+            finish(&mut operations, n, answer(outcome, code));
+        }
+        let rows = derive_in(&operations, &|_| facts(), true, case.primary, &sharing);
+        assert_eq!(
+            row_of(&rows, 2).title,
+            format!("Couldn't {verb} {sub}"),
+            "{}: a failed {verb}",
+            case.name
+        );
+        assert_eq!(
+            row_of(&rows, 4).title,
+            format!(
+                "Stopped {} {sub}",
+                if case.pull_request {
+                    "updating"
+                } else {
+                    "sharing"
+                }
+            ),
+            "{}: a stopped {verb}",
+            case.name
+        );
+        let locked = row_of(&rows, 3);
+        assert_eq!(
+            locked.title,
+            format!("Couldn't {verb} {sub}: your key is locked"),
+            "{}: a locked key",
+            case.name
+        );
+        assert_eq!(
+            locked.description.as_deref(),
+            Some(format!("Unlock it, then {verb} again.").as_str()),
+            "{}: a locked key's way out",
+            case.name
+        );
+
         // The main reminder's Share button.
         let mut world = World::new();
         world.primary = case.primary;
