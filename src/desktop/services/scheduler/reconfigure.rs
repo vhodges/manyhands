@@ -168,17 +168,36 @@ fn root_of(intent: &Intent) -> Option<Root> {
     intent.root()?.to_str().map(str::to_owned)
 }
 
+/// Whether `envelope`, the answer to `intent` that went through, left its
+/// repository unregistered, so that its schedule goes: a removal always, a
+/// setup's cancel when its own answer says it removed the registration (a
+/// first-time setup's does, a setting change's does not).
+fn unregistered(intent: &Intent, envelope: &Envelope<MutationDataDto>) -> bool {
+    match intent {
+        Intent::RepoSetupCancel { .. } => matches!(
+            &envelope.data,
+            Some(MutationDataDto::SetupCancel(cancel)) if cancel.unregistered
+        ),
+        _ => true,
+    }
+}
+
 /// The scope of a reconfiguring intent, if it is one.
 pub(in crate::desktop::services) fn scope_of(intent: &Intent, gone: bool) -> Option<Scope> {
     Some(match intent {
         Intent::RepoCreate { .. }
         | Intent::RepoEnable { .. }
         | Intent::RepoRemove { .. }
+        | Intent::RepoSetupCancel { .. }
         | Intent::RemoteAdd { .. }
         | Intent::RemoteRemove { .. }
         | Intent::RemoteSelect { .. } => Scope::Repository {
             root: root_of(intent)?,
-            gone: gone && matches!(intent, Intent::RepoRemove { .. }),
+            gone: gone
+                && matches!(
+                    intent,
+                    Intent::RepoRemove { .. } | Intent::RepoSetupCancel { .. }
+                ),
         },
         Intent::HostApprove {
             root, authority, ..
@@ -384,11 +403,12 @@ pub(crate) fn heard(event: &WorkerEvent, operations: &Operations) -> Option<Hear
                 let resume = matches!(intent, Intent::OperationResume { .. });
                 return settled_retirement(*id, root, *operation_id, resume, envelope, operations);
             }
-            let gone =
+            let went_through =
                 envelope.outcome == Outcome::Success || envelope.code == ResultCode::AlreadyApplied;
+            let gone = went_through && unregistered(intent, envelope);
             match scope_of(intent, gone) {
                 Some(scope) => {
-                    let moment = if gone {
+                    let moment = if went_through {
                         Moment::Succeeded
                     } else {
                         Moment::Finished
@@ -924,6 +944,12 @@ mod tests {
                 Some(repo(false)),
             ),
             (Intent::RepoRemove { root: root.clone() }, Some(repo(false))),
+            // E-5b: ending a setup reads the repository's registration
+            // again, like any change of its configuration.
+            (
+                Intent::RepoSetupCancel { root: root.clone() },
+                Some(repo(false)),
+            ),
             (Intent::KeyClear, Some(Scope::Keys)),
             (Intent::KeySelect { id }, Some(Scope::Keys)),
             (Intent::KeyRemove { id }, Some(Scope::Keys)),
@@ -952,9 +978,14 @@ mod tests {
         for (intent, expected) in cases {
             assert_eq!(scope_of(&intent, false), expected);
         }
-        // Only a removal that went through drops the schedule.
+        // Only a removal that went through, or a first-time setup's cancel
+        // that unregistered the repository (E-15), drops the schedule.
         assert_eq!(
             scope_of(&Intent::RepoRemove { root: "/r".into() }, true),
+            Some(repo(true))
+        );
+        assert_eq!(
+            scope_of(&Intent::RepoSetupCancel { root: "/r".into() }, true),
             Some(repo(true))
         );
         assert_eq!(
@@ -968,5 +999,95 @@ mod tests {
             ),
             Some(repo(false))
         );
+    }
+
+    /// Part C item 1 (Ruling 0-4, E-15): a setup's cancel drops its
+    /// repository's schedule only when its own answer says it unregistered
+    /// the repository, which a first-time setup's does and a setting change's
+    /// does not. Any cancel that went through reads the registration again
+    /// (`Moment::Succeeded`); a refused one only finishes.
+    #[test]
+    fn a_setup_cancel_drops_the_schedule_only_when_it_unregistered() {
+        use crate::desktop::services::requests::{DesktopRequest, Lane, RequestState};
+        use manyhands::repository::SetupCancelDto;
+        use manyhands::results::Scope as Answered;
+
+        let cancelled = |unregistered: bool| {
+            let stored = serde_json::json!({
+                "type": "setup_cancel",
+                "setup_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+                "kind": if unregistered { "enable" } else { "change" },
+                "remote_branch": "deleted",
+                "local_branch": "deleted",
+                "unregistered": unregistered,
+            });
+            let mut answer = Envelope::mutation(
+                "repo setup-cancel",
+                Answered::default(),
+                Outcome::Success,
+                ResultCode::Ok,
+            );
+            answer.data = Some(MutationDataDto::SetupCancel(Box::new(
+                SetupCancelDto::from_stored_for_testing(&stored).expect("a cancel's data"),
+            )));
+            answer
+        };
+        let refused = Envelope::<MutationDataDto>::failure(
+            "repo setup-cancel",
+            Answered::default(),
+            ResultCode::RecoveryRequired,
+            vec![],
+        );
+        let applied = Envelope::mutation(
+            "repo setup-cancel",
+            Answered::default(),
+            Outcome::Noop,
+            ResultCode::AlreadyApplied,
+        );
+        let repo = |gone| Scope::Repository {
+            root: "/r".to_owned(),
+            gone,
+        };
+        let cases = [
+            (
+                "a first-time setup's cancel, which unregistered",
+                cancelled(true),
+                Heard::Reconfiguration(Moment::Succeeded, repo(true)),
+            ),
+            (
+                "a setting change's cancel",
+                cancelled(false),
+                Heard::Reconfiguration(Moment::Succeeded, repo(false)),
+            ),
+            (
+                "a cancel answered already applied, with no data",
+                applied,
+                Heard::Reconfiguration(Moment::Succeeded, repo(false)),
+            ),
+            (
+                "a refused cancel",
+                refused,
+                Heard::Reconfiguration(Moment::Finished, repo(false)),
+            ),
+        ];
+        for (name, answer, expected) in cases {
+            let mut operations = Operations::default();
+            let id = DesktopRequestId(1);
+            operations.apply(WorkerEvent::Queued(DesktopRequest {
+                id,
+                request_id: RequestId::new(),
+                intent: Intent::RepoSetupCancel { root: "/r".into() },
+                confirmation: None,
+                lane: Lane::User,
+                attempt: 1,
+                state: RequestState::Queued,
+                registered_root: None,
+            }));
+            assert_eq!(
+                heard(&WorkerEvent::Finished(id, Box::new(answer)), &operations),
+                Some(expected),
+                "{name}"
+            );
+        }
     }
 }

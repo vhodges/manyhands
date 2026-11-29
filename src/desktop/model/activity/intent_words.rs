@@ -93,6 +93,11 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
                 &format!("remove {repo} from Manyhands"),
             )
         },
+        Intent::RepoSetupCancel { .. } => both(
+            &format!("Cancelling the setup of {repo}"),
+            &format!("Cancelled the setup of {repo}"),
+            &format!("cancel the setup of {repo}"),
+        ),
         Intent::RepoIdentitySet { .. } => both(
             &format!("Setting your name for {repo}"),
             &format!("Set your name for {repo}"),

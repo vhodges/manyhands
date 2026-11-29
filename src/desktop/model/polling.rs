@@ -42,6 +42,8 @@ pub(crate) use state::{Phase, Policy, Reason, RepoSchedule, Unshared, Why};
 use table::Change;
 use time::OffsetDateTime;
 
+use crate::desktop::services::setup_poll::Inspected;
+
 /// How far the two clocks may drift apart before it is a suspend or a jump
 /// (A3).
 const CLOCK_TOLERANCE: time::Duration = time::Duration::seconds(60);
@@ -127,6 +129,32 @@ impl PollSchedule {
 
     pub fn repo(&self, root: &Root) -> Option<&RepoSchedule> {
         self.repos.get(root)
+    }
+
+    /// What a `repo inspect` read showed, from the read of `sequence`
+    /// (Wave 06 Cycle 06, Part C item 1). One sequence orders both writers,
+    /// the registration read and the read after an automatic poll's answer:
+    /// an older read never replaces a newer one, and a read that failed
+    /// (`None`) keeps the last value. A repository with no schedule keeps
+    /// nothing. True when the value was replaced.
+    pub fn keep_inspected(
+        &mut self,
+        root: &Root,
+        sequence: u64,
+        inspected: Option<Inspected>,
+    ) -> bool {
+        let Some(repo) = self.repos.get_mut(root) else {
+            return false;
+        };
+        let Some(inspected) = inspected else {
+            return false;
+        };
+        if sequence <= repo.inspected_at {
+            return false;
+        }
+        repo.inspected = Some(inspected);
+        repo.inspected_at = sequence;
+        true
     }
 
     /// How many completed attempts, automatic or Check now, were applied to

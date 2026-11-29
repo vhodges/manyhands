@@ -18,18 +18,18 @@ mod words;
 
 use manyhands::{
     canonical::ItemId,
-    repository::{ConfigurationState, PollingOutcome},
+    repository::{ConfigurationState, PollingOutcome, PullRequestDto},
 };
 use time::OffsetDateTime;
 
 pub(crate) use self::cause::AttentionCause;
 use self::cause::needs_attention;
+#[cfg(test)]
+pub(crate) use self::menu::{CANCEL_SETUP, OPEN_FOLDER, REMOVE_FROM_MANYHANDS};
 pub(crate) use self::menu::{
     CHECK_NOW, MenuChoice, MenuItem, RETRY_NOW, SET_UP_SHARING, SETTINGS, check_all_applies,
     menu_items, more_items,
 };
-#[cfg(test)]
-pub(crate) use self::menu::{OPEN_FOLDER, REMOVE_FROM_MANYHANDS};
 pub(crate) use self::words::*;
 use super::{
     list_view::RETRY,
@@ -216,6 +216,14 @@ pub(crate) fn action_label(action: &RowAction) -> &'static str {
 
 /// The one state of a repository: the first row of Part B that holds.
 pub(crate) fn repository_state(facts: &RepoFacts<'_>) -> RepoState {
+    let mut state = first_row(facts);
+    // A setting change keeps the row's state and adds its sentence (R-9).
+    state.sentence.extend(change_sentence(facts));
+    state
+}
+
+/// The first row of Part B that holds, before a setting change's sentence.
+fn first_row(facts: &RepoFacts<'_>) -> RepoState {
     let name = facts.entry.name();
     cant_open(facts, &name)
         .or_else(|| setup_pending(facts))
@@ -251,10 +259,43 @@ fn cant_open(facts: &RepoFacts<'_>, repo: &str) -> Option<RepoState> {
     ))
 }
 
+/// The sentence a setting change adds to its repository's row: it waits for
+/// its pull request to merge into the primary, or it is not shared yet. A
+/// first-time setup has its own row (`setup_pending`).
+fn change_sentence(facts: &RepoFacts<'_>) -> Option<String> {
+    let summary = &facts.entry.summary;
+    let setup = summary.setup.as_ref()?;
+    if setup.kind == SETUP_FIRST_TIME {
+        return None;
+    }
+    Some(if setup.state == SETUP_PUBLISHED {
+        change_waiting_sentence(primary_words(summary))
+    } else {
+        CHANGE_NOT_SHARED_SENTENCE.to_owned()
+    })
+}
+
+/// The pull request link the row offers: the one the scheduler's last
+/// inspection read for the setup the list shows. A link of another setup (a
+/// cancelled or replaced one) and a setup not on its remote yet offer none
+/// (R-44).
+pub(crate) fn offered_link<'a>(
+    entry: &'a RepositoryEntry,
+    schedule: Option<&'a RepoSchedule>,
+) -> Option<&'a PullRequestDto> {
+    let setup = entry.summary.setup.as_ref()?;
+    if setup.state != SETUP_PUBLISHED {
+        return None;
+    }
+    let (id, link) = schedule?.inspected.as_ref()?.setup.as_ref()?;
+    (*id == setup.id).then_some(link)
+}
+
 /// The row before Needs fixing, for a first-time setup: the repository has no
 /// configuration until the pull request merges, so that is not a fault to
-/// fix. It has no action (Cycle 06 adds Open pull request page). A setup that
-/// changes a configuration the repository has leaves its row as it is.
+/// fix. It has no action: its menu offers the link, Cancel setup… and Check
+/// now (`menu_items`). A setup that changes a configuration the repository
+/// has leaves its row as it is.
 fn setup_pending(facts: &RepoFacts<'_>) -> Option<RepoState> {
     let setup = facts.entry.summary.setup.as_ref()?;
     if setup.kind != SETUP_FIRST_TIME {

@@ -333,6 +333,90 @@ async fn a_published_setup_on_another_remote_is_polled_on_the_setup_path(cx: &mu
     assert_eq!(world.backend.polled_roots(), std::slice::from_ref(&change));
 }
 
+/// Wave 06 Cycle 06, Part C item 1 (R-8, R-39, R-44; E-11): the scheduler
+/// keeps the pending setup's link from `inspected` on the repository's
+/// schedule, whose registration read and automatic poll's answer both store
+/// it, under one sequence: an older read never replaces a newer one, and a
+/// read that failed keeps the last value. The reads are scripted through the
+/// double; no read reaches the network.
+#[gpui_kit::test]
+async fn the_scheduler_keeps_the_setup_link(cx: &mut TestAppContext) {
+    use manyhands::repository::PullRequestDto;
+
+    use crate::desktop::services::setup_poll::Inspected;
+
+    let world = World::new(true, cx);
+    let root = world.ssh_repo("a");
+    let inspected = |tag: &str| Inspected {
+        setup: Some((
+            format!("setup-{tag}"),
+            PullRequestDto {
+                source: format!("manyhands/setup/{tag}"),
+                target: "main".to_owned(),
+                forge: Some("github".to_owned()),
+                url: Some(format!("https://example.invalid/{tag}")),
+            },
+        )),
+    };
+    let kept = |cx: &mut TestAppContext| {
+        world.services.scheduler().read_with(cx, |scheduler, _| {
+            scheduler
+                .schedule()
+                .repo(&root)
+                .and_then(|repo| repo.inspected.clone())
+        })
+    };
+
+    // A registration read stores it: the launch poll is held in flight, so
+    // only the registration read has been made.
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected("registration")));
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected("poll")));
+    let gate = world.backend.hold_poll();
+    world.backend.answer_poll(world.completed());
+    world.list(std::slice::from_ref(&root), cx);
+    World::settle(cx, "the registration read to be kept", |cx| {
+        kept(cx) == Some(inspected("registration"))
+    })
+    .await;
+
+    // An automatic poll's answer stores the read made after it.
+    drop(gate);
+    World::settle(cx, "the poll's answer to be kept", |cx| {
+        kept(cx) == Some(inspected("poll"))
+    })
+    .await;
+    World::quiet(cx).await;
+
+    // An older read never replaces a newer one, and a read that failed keeps
+    // the last value: the sequence is the schedule's, and both writers draw
+    // from the scheduler's one counter, so a read asked later (the answer's,
+    // above) is newer than the one asked before it.
+    let (older, newer) = (3, 4);
+    let keep = |sequence, read, cx: &mut TestAppContext| {
+        world.services.scheduler().update(cx, |scheduler, _| {
+            scheduler
+                .schedule_mut()
+                .keep_inspected(&root, sequence, read)
+        })
+    };
+    assert!(keep(newer, Some(inspected("newer")), cx));
+    assert!(!keep(older, Some(inspected("older")), cx), "the older read");
+    assert_eq!(kept(cx), Some(inspected("newer")));
+    assert!(!keep(newer + 1, None, cx), "the failed read");
+    assert_eq!(kept(cx), Some(inspected("newer")));
+    // A repository with no schedule keeps nothing.
+    let plain = world.plain_repo("plain");
+    assert!(!world.services.scheduler().update(cx, |scheduler, _| {
+        scheduler
+            .schedule_mut()
+            .keep_inspected(&plain, newer, Some(inspected("plain")))
+    }));
+}
+
 /// The timer wakes at the model's next wake, and submits one poll at a
 /// time however many repositories are due (R-7).
 #[gpui_kit::test]

@@ -24,7 +24,19 @@ pub(crate) const SETUP_NOT_PUBLISHED: &str = "Setup not published yet";
 pub(crate) const SETUP_WAITING_SENTENCE: &str =
     "Its setup is on a branch for a pull request. Manyhands starts checking once it merges.";
 pub(crate) const SETUP_NOT_PUBLISHED_SENTENCE: &str =
-    "Its setup is not on the remote yet. Manyhands publishes it when it can.";
+    "Cancel it and add the repository again to share it.";
+/// A setting change recorded but not on the remote yet (Wave 06 Cycle 06,
+/// Part C item 2).
+pub(crate) const CHANGE_NOT_SHARED_SENTENCE: &str = "A setting change isn't shared yet.";
+
+/// A setting change on its branch for a pull request, waiting to merge into
+/// the primary (Part C item 2).
+pub(crate) fn change_waiting_sentence(primary: PrimaryName<'_>) -> String {
+    format!(
+        "A setting change is waiting for its pull request to merge into {}.",
+        primary.text()
+    )
+}
 /// The setup's kind for a repository with no configuration, and its state
 /// once the remote holds the branch, as `repo list` reports them.
 pub(crate) const SETUP_FIRST_TIME: &str = "enable";

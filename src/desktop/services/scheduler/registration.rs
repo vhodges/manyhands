@@ -15,7 +15,12 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::desktop::{
     model::polling::{Authority, Policy, Root},
-    services::{Backend, inflight::ActiveRow, poll, setup_poll::PendingSetup},
+    services::{
+        Backend,
+        inflight::ActiveRow,
+        poll,
+        setup_poll::{Inspected, PendingSetup},
+    },
 };
 
 /// The publication remote a repository is checked against: its name and its
@@ -28,6 +33,9 @@ pub(crate) struct SharedCopy {
 }
 
 /// What a repository's reads came to.
+// One value per read, matched at once and dropped: boxing the setup's link
+// would only move it.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Read {
     /// It has an SSH publication remote: poll it by this policy.
     Polled {
@@ -41,6 +49,9 @@ pub(super) enum Read {
         outcome: Option<PollingOutcome>,
         /// The remote the checks go to.
         shared_copy: Option<SharedCopy>,
+        /// What `repo inspect` showed (Wave 06 Cycle 06, R-39); `None` when
+        /// that read failed.
+        inspected: Option<Inspected>,
     },
     /// It has none: it is never polled ("No shared copy, nothing to check").
     NotPolled,
@@ -179,6 +190,7 @@ pub(super) fn read(backend: &dyn Backend, root: &Root) -> Read {
         // When the remote's branches were last observed completely: the
         // last completion, for fairness (R-7). Restored at launch.
         last_completed: parsed(status.latest_observed_at.as_deref()),
+        inspected: backend.inspected(std::path::Path::new(root)),
     }
 }
 

@@ -14,8 +14,8 @@
 //! the answer. Nothing here holds a URL, a key or a passphrase.
 
 use manyhands::repository::{
-    OperationId, RepositoryErrorKind, RepositoryInspectionDto, SetupPollError, SetupPollOutcome,
-    SetupPollReport,
+    OperationId, PullRequestDto, RepositoryErrorKind, RepositoryInspectionDto, SetupPollError,
+    SetupPollOutcome, SetupPollReport,
 };
 use manyhands::results::ResultCode;
 
@@ -90,6 +90,27 @@ pub(crate) fn pending_setup_of(inspection: &RepositoryInspectionDto) -> Option<P
         remote: setup.remote.clone(),
         current_ssh,
     })
+}
+
+/// What the scheduler keeps of one `inspect_repository` read, beside its
+/// poll state (Wave 06 Cycle 06, Part C item 1, R-8): `repo list` carries no
+/// address for a setup's pull request, the read does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Inspected {
+    /// The pending setup's ID and its link; `None` for a repository with no
+    /// setup. The row offers the link only while the ID is the list's own
+    /// (R-44).
+    pub setup: Option<(String, PullRequestDto)>,
+}
+
+/// What `inspection` shows that the scheduler keeps.
+pub(crate) fn inspected_of(inspection: &RepositoryInspectionDto) -> Inspected {
+    Inspected {
+        setup: inspection
+            .setup
+            .as_ref()
+            .map(|setup| (setup.id.clone(), setup.pull_request.clone())),
+    }
 }
 
 /// The desktop's account of a setup poll.

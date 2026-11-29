@@ -84,6 +84,12 @@ pub(crate) enum Intent {
     RepoRemove {
         root: PathBuf,
     },
+    /// Cancel setup… (Wave 06 Cycle 06, Part C item 3): `repo setup-cancel`
+    /// ends a pending setup. Confirmed, sent through the generic dialog; a
+    /// first-time setup's cancel unregisters the repository.
+    RepoSetupCancel {
+        root: PathBuf,
+    },
     RepoIdentitySet {
         root: PathBuf,
         name: String,
@@ -360,6 +366,7 @@ impl Intent {
             Self::RepoCreate { .. }
             | Self::RepoEnable { .. }
             | Self::RepoRemove { .. }
+            | Self::RepoSetupCancel { .. }
             | Self::RepoIdentitySet { .. }
             | Self::RemoteRemove { .. }
             | Self::KeyDelete { .. }
@@ -422,6 +429,7 @@ impl Intent {
             Self::RepoCreate { .. } => "Create repository",
             Self::RepoEnable { .. } => "Add repository",
             Self::RepoRemove { .. } => "Remove repository",
+            Self::RepoSetupCancel { .. } => "Cancel setup",
             Self::RepoIdentitySet { .. } => "Set identity",
             Self::RemoteAdd { .. } => "Add remote",
             Self::RemoteRemove { .. } => "Remove remote",
@@ -471,6 +479,7 @@ impl Intent {
             Self::RepoCreate { root, .. }
             | Self::RepoEnable { root, .. }
             | Self::RepoRemove { root }
+            | Self::RepoSetupCancel { root }
             | Self::RepoIdentitySet { root, .. }
             | Self::RemoteAdd { root, .. }
             | Self::RemoteRemove { root, .. }
@@ -557,6 +566,7 @@ impl Intent {
             | Self::LocalContextSync { .. }
             | Self::LocalContextResolve { .. } => true,
             Self::RepoRemove { .. }
+            | Self::RepoSetupCancel { .. }
             | Self::RepoIdentitySet { .. }
             | Self::RemoteAdd { .. }
             | Self::RemoteRemove { .. }
@@ -609,6 +619,7 @@ impl Intent {
             Self::RepoCreate { .. }
             | Self::RepoEnable { .. }
             | Self::RepoRemove { .. }
+            | Self::RepoSetupCancel { .. }
             | Self::RepoIdentitySet { .. }
             | Self::RemoteAdd { .. }
             | Self::RemoteRemove { .. }
@@ -718,6 +729,7 @@ impl Intent {
             Self::RepoCreate { .. } => JobKind::RepoCreate,
             Self::RepoEnable { .. } => JobKind::RepoEnable,
             Self::RepoRemove { .. } => JobKind::RepoRemove,
+            Self::RepoSetupCancel { .. } => JobKind::RepoSetupCancel,
             Self::RepoIdentitySet { .. } => JobKind::RepoIdentitySet,
             Self::RemoteAdd { .. } => JobKind::RemoteAdd,
             Self::RemoteRemove { .. } => JobKind::RemoteRemove,

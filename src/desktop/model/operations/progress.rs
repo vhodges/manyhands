@@ -34,6 +34,7 @@ impl Progressing {
             Intent::RepoCreate { .. }
             | Intent::RepoEnable { .. }
             | Intent::RepoRemove { .. }
+            | Intent::RepoSetupCancel { .. }
             | Intent::RepoIdentitySet { .. }
             | Intent::RemoteAdd { .. }
             | Intent::RemoteRemove { .. }

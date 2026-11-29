@@ -39,7 +39,10 @@
 //! - **Scheduler reads, which contact nothing:** `polling_status` and
 //!   `resolve` again (C1, A4), `publication_remotes` (B6, U-2),
 //!   `pending_operations` (Amendment 12, R-31), `pending_setup` (Part J, a
-//!   local read that contacts nothing: registration reads it), `selected_key`
+//!   local read that contacts nothing: registration reads it), `inspected`
+//!   (Wave 06 Cycle 06, R-39: a second local read of `repo inspect`, at each
+//!   registration read and after each poll's answer, never inside the poll),
+//!   `selected_key`
 //!   (E3) and the draft store's listing (E1, RT-4, RT-5). Off the worker thread nothing
 //!   else is called, and `service()` and the key store only as often as
 //!   start-up did before any poll existed.
@@ -96,7 +99,7 @@ use crate::desktop::{
         prompts::DesktopProvider,
         requests::{Intent, Lane, RequestState},
         resolutions::{ResolutionStore, ResolutionStoreError},
-        setup_poll::PendingSetup,
+        setup_poll::{Inspected, PendingSetup},
     },
     test_support::{
         fixtures::Fixture,
@@ -114,6 +117,7 @@ enum Call {
     Resolve,
     PollingStatus,
     PendingSetup,
+    Inspected,
     PollSetup,
     PublicationRemotes,
     PollEligibility,
@@ -233,6 +237,11 @@ impl Backend for Recorder {
         self.inner.pending_setup(root)
     }
 
+    fn inspected(&self, root: &Path) -> Option<Inspected> {
+        self.heard(Call::Inspected);
+        self.inner.inspected(root)
+    }
+
     #[allow(clippy::result_large_err)] // The library's `SetupPollError`.
     fn poll_setup(
         &self,
@@ -309,12 +318,15 @@ const POLL: [Call; 7] = [
 
 /// What may be called from any thread but the worker's: the scheduler's
 /// reads (`resolve` and `polling_status` again, `publication_remotes`,
-/// `pending_operations`, `pending_setup`, `selected_key`, the draft listing)
-/// and the cancel.
-const OFF_THE_WORKER: [Call; 8] = [
+/// `pending_operations`, `pending_setup`, `inspected`, `selected_key`, the
+/// draft listing) and the cancel. `inspected` is a local read that contacts
+/// nothing (Wave 06 Cycle 06, R-39): registration reads it, and the scheduler
+/// reads it again after each poll's answer, so it is not in `POLL`.
+const OFF_THE_WORKER: [Call; 9] = [
     Call::Resolve,
     Call::PollingStatus,
     Call::PendingSetup,
+    Call::Inspected,
     Call::PublicationRemotes,
     Call::PendingOperations,
     Call::SelectedKey,

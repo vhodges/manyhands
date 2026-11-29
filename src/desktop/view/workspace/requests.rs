@@ -405,6 +405,32 @@ impl Workspace {
         );
     }
 
+    /// Cancel setup… on `root` (Wave 06 Cycle 06, Part C item 3): the
+    /// generic confirmation of `Intent::RepoSetupCancel`, whose preview shows
+    /// the setup that will end. Its answer reads the list again like any
+    /// finished request.
+    pub(in crate::desktop::view) fn cancel_setup(
+        &mut self,
+        root: RepoKey,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.last_region = Some(self.region_of(&restore, window));
+        confirm(
+            Intent::RepoSetupCancel {
+                root: PathBuf::from(root),
+            },
+            restore,
+            &self.services,
+            window,
+            cx,
+        );
+    }
+
     pub(in crate::desktop::view) fn cancel_request(
         &mut self,
         id: DesktopRequestId,

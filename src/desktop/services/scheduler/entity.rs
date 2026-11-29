@@ -414,6 +414,7 @@ impl Scheduler {
                     authority,
                     outcome,
                     shared_copy,
+                    inspected,
                 } => {
                     self.authorities.insert(root.clone(), authority);
                     self.keep_stored(&root, outcome);
@@ -429,6 +430,9 @@ impl Scheduler {
                     // A repository the library holds until recovery is
                     // listed as attention, like any other (decision 10).
                     self.schedule.sync_recovery(&root);
+                    // The same sequence orders this read and the read after
+                    // a poll's answer (R-44).
+                    self.schedule.keep_inspected(&root, sequence, inspected);
                 }
                 Read::NotPolled => self.forget_schedule(&root, cx),
                 Read::Failed => {}

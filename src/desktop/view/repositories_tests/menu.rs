@@ -20,6 +20,7 @@ use super::{super::menu::MenuAnchor, support::*};
 use crate::desktop::{
     keys::{OpenRepositoryMenu, RepositoryMenuChoice, Shown},
     model::{
+        link_actions::{COPY_BRANCH_NAME, COPY_LINK, OPEN_PULL_REQUEST_PAGE},
         list_view::RETRY,
         navigation::OpenTarget,
         polling::{
@@ -28,8 +29,8 @@ use crate::desktop::{
             status::Unplaced,
         },
         repository_state::{
-            CANT_OPEN, CANT_REACH, CHECK_NOW, LOCKED, MenuChoice, NEEDS_ATTENTION, OPEN_FOLDER,
-            REMOVE_FROM_MANYHANDS, RETRY_NOW, SETTINGS, kept_sentence, sentence_line,
+            CANCEL_SETUP, CANT_OPEN, CANT_REACH, CHECK_NOW, LOCKED, MenuChoice, NEEDS_ATTENTION,
+            OPEN_FOLDER, REMOVE_FROM_MANYHANDS, RETRY_NOW, SETTINGS, kept_sentence, sentence_line,
         },
         stamp::{RepoKey, SettingsPage},
     },
@@ -509,6 +510,221 @@ pub(super) async fn journey(cx: &mut TestAppContext) {
     assert!(
         !stood_in.is_empty() && stood_in.len() <= 4 && stood_in.iter().all(|root| *root == key_b),
         "stand-ins: {stood_in:?}"
+    );
+}
+
+/// The setup the pending-setup tests give repository `a`.
+const SETUP: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+const PAGE: &str = "https://example.invalid/team/repo/compare/main...manyhands/setup";
+
+/// A window over repository `a`, polled once, whose list entry then carries a
+/// published first-time setup that the scheduler's inspection read with
+/// `address`. The setup poll and the inspection are the double's, so nothing
+/// reaches the network. Returns the window and `a`'s root, with its row's menu
+/// not yet open.
+async fn pending_setup(address: Option<&str>, cx: &mut TestAppContext) -> (PollingWindow, String) {
+    use manyhands::repository::{
+        ConfigurationDto, ConfigurationState, PullRequestDto, RepositoryListDto, RepositorySetupDto,
+    };
+
+    use crate::desktop::services::setup_poll::Inspected;
+
+    let fixture = Fixture::new();
+    let a = fixture.create_repository("a");
+    fixture.publish_over_ssh(&a);
+    fixture.refresh(&a);
+    let link = PullRequestDto {
+        source: format!("manyhands/setup/{SETUP}"),
+        target: "main".to_owned(),
+        forge: Some("github".to_owned()),
+        url: address.map(str::to_owned),
+    };
+    let (window, ()) = PollingWindow::over(
+        fixture,
+        &[],
+        |backend, clock| {
+            backend.answer_poll(completed(clock));
+            backend.answer_unanswered_polls(not_due(clock));
+            // The registration read, and the read after each poll's answer:
+            // the library's own read would say the repository has no setup.
+            for _ in 0..4 {
+                backend.answer_inspected(
+                    &key(&a),
+                    Some(Inspected {
+                        setup: Some((SETUP.to_owned(), link.clone())),
+                    }),
+                );
+            }
+        },
+        cx,
+    );
+    let services = window.services.clone().with_polling();
+    window
+        .shell
+        .workspace
+        .update(cx, |workspace, cx| workspace.load_repositories(cx));
+    let key_a = key(&a);
+    window
+        .shell
+        .until_drawn(cx, "the launch poll", |_, cx| {
+            services.scheduler().read_with(cx, |scheduler, _| {
+                scheduler
+                    .schedule()
+                    .repo(&key_a)
+                    .is_some_and(|repo| repo.last.is_some() && !repo.in_flight())
+            })
+        })
+        .await;
+    // The list now shows its setup, which is on the remote, and no
+    // configuration yet.
+    let setup = RepositorySetupDto {
+        id: SETUP.to_owned(),
+        kind: "enable".to_owned(),
+        state: "published".to_owned(),
+        request_id: SETUP.to_owned(),
+        branch: link.source.clone(),
+        remote: "origin".to_owned(),
+        integration: "pull_request".to_owned(),
+        pull_request: PullRequestDto { url: None, ..link },
+    };
+    let list = window
+        .shell
+        .workspace
+        .read_with(cx, |workspace, _| RepositoryListDto {
+            items: workspace
+                .navigation()
+                .repositories()
+                .rows()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    let mut summary = entry.summary.clone();
+                    summary.setup = Some(setup.clone());
+                    summary.configuration = ConfigurationDto {
+                        state: ConfigurationState::Missing,
+                        primary_branch: None,
+                        publication_remote: None,
+                        problems: Vec::new(),
+                        integration: None,
+                        forge: None,
+                    };
+                    summary
+                })
+                .collect(),
+            complete: true,
+        });
+    window.shell.workspace.update(cx, |workspace, cx| {
+        workspace.apply_repository_list(list, cx)
+    });
+    window.shell.run(cx);
+    (window, a.to_str().unwrap().to_owned())
+}
+
+/// Wave 06 Cycle 06, Part C item 3: Cancel setup… opens the generic
+/// confirmation, and its confirmation submits `Intent::RepoSetupCancel` for
+/// the repository, which the double answers.
+#[gpui_kit::test]
+async fn cancel_setup_submits_repo_setup_cancel(cx: &mut TestAppContext) {
+    use manyhands::{
+        repository::{
+            Mutation, PrepareDataDto, PreviewDetailsDto, RepoRemoveInput, SetupCancelPreviewDto,
+        },
+        results::{Envelope, Outcome, ResultCode, Scope},
+    };
+
+    let (window, root) = pending_setup(Some(PAGE), cx).await;
+    let shell = &window.shell;
+    // The library's own preview of a removal, for a confirmation of the right
+    // form, with the cancel's command and details.
+    let mut prepared = shell
+        .fixture
+        .service()
+        .prepare(&Mutation::RepoRemove(RepoRemoveInput {
+            root: root.clone().into(),
+        }));
+    let Some(PrepareDataDto::Preview(preview)) = prepared.data.as_mut() else {
+        panic!("the removal previews");
+    };
+    preview.command = "repo setup-cancel".to_owned();
+    preview.effects = Vec::new();
+    preview.details = PreviewDetailsDto::SetupCancel(SetupCancelPreviewDto {
+        root: root.clone(),
+        setup_id: SETUP.to_owned(),
+        kind: "enable".to_owned(),
+        state: "published".to_owned(),
+        branch: format!("manyhands/setup/{SETUP}"),
+        remote: "origin".to_owned(),
+    });
+    shell
+        .backend
+        .answer_next_prepare("repo setup-cancel", prepared);
+    shell.backend.answer_job(
+        JobKind::RepoSetupCancel,
+        Envelope::mutation(
+            "repo setup-cancel",
+            Scope::default(),
+            Outcome::Success,
+            ResultCode::Ok,
+        ),
+    );
+    let cancels = |shell: &Shell, cx: &mut TestAppContext| {
+        shell.requests(
+            cx,
+            |request| matches!(&request.intent, Intent::RepoSetupCancel { root: sent } if sent.to_str() == Some(&*root)),
+        )
+    };
+
+    right_click(shell, "a", cx);
+    choose(shell, CANCEL_SETUP, cx);
+    shell
+        .until_drawn(cx, "the cancel's preview", |shell, cx| {
+            shell.label("confirm-ok", cx).as_deref() == Some(CONFIRM)
+        })
+        .await;
+    assert!(cancels(shell, cx).is_empty(), "nothing is sent before OK");
+    shell.click("confirm-ok", cx);
+    shell
+        .until_drawn(cx, "the cancel to be sent", |shell, cx| {
+            !cancels(shell, cx).is_empty()
+        })
+        .await;
+    assert_eq!(cancels(shell, cx).len(), 1);
+}
+
+/// Open pull request page opens the setup's address in the browser, and
+/// nothing is requested.
+#[gpui_kit::test]
+async fn open_pull_request_page_opens_the_url(cx: &mut TestAppContext) {
+    let (window, _) = pending_setup(Some(PAGE), cx).await;
+    let shell = &window.shell;
+    assert_eq!(cx.opened_url(), None);
+    right_click(shell, "a", cx);
+    choose(shell, OPEN_PULL_REQUEST_PAGE, cx);
+    assert_eq!(cx.opened_url().as_deref(), Some(PAGE));
+    assert!(
+        shell.requests(cx, |_| true).is_empty(),
+        "no request was made"
+    );
+}
+
+/// Copy link puts the setup's address on the clipboard, and Copy branch name,
+/// where the forge gives none, its source branch.
+#[gpui_kit::test]
+async fn copy_link_copies_it(cx: &mut TestAppContext) {
+    let clipboard = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+    let (window, _) = pending_setup(Some(PAGE), cx).await;
+    right_click(&window.shell, "a", cx);
+    choose(&window.shell, COPY_LINK, cx);
+    assert_eq!(clipboard(cx).as_deref(), Some(PAGE));
+    drop(window);
+
+    let (window, _) = pending_setup(None, cx).await;
+    right_click(&window.shell, "a", cx);
+    choose(&window.shell, COPY_BRANCH_NAME, cx);
+    assert_eq!(
+        clipboard(cx),
+        Some(format!("manyhands/setup/{SETUP}")),
+        "no address: the source branch"
     );
 }
 

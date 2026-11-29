@@ -10,8 +10,8 @@ use manyhands::repository::{
     LocalContextResolveInput, LocalContextSyncInput, Mutation, OperationAbandonInput,
     OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput, PollResumeInput,
     RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput, RepoEnableInput,
-    RepoIdentitySetInput, RepoRemoveInput, RepoSyncInput, TicketCloseInput, TicketCreateInput,
-    TicketDraft, TicketRepairInput, TicketSaveInput,
+    RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput, TicketCloseInput,
+    TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput,
     keys::{KeyProtection, KeyStore, SecretPassphrase},
 };
 
@@ -79,6 +79,9 @@ impl Intent {
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })
+            }
+            Self::RepoSetupCancel { root } => {
+                Mutation::RepoSetupCancel(RepoSetupCancelInput { root: root.clone() })
             }
             Self::RepoIdentitySet {
                 root,

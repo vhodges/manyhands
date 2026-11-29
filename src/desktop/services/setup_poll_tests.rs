@@ -72,6 +72,34 @@ fn inspection(
     }
 }
 
+/// Wave 06 Cycle 06, Part C item 1: what the scheduler keeps of an
+/// inspection is the setup's ID and its link, for either kind and either
+/// state, and nothing for a repository with no setup.
+#[test]
+fn an_inspection_keeps_the_setup_id_and_link() {
+    let pull_request = |state: &str| setup("change", state, "origin").pull_request;
+    let cases = [
+        ("no setup", inspection(None, Vec::new()), None),
+        (
+            "a published first-time setup",
+            inspection(Some(setup("enable", "published", "origin")), Vec::new()),
+            Some((ULID.to_owned(), pull_request("published"))),
+        ),
+        (
+            "a recorded change",
+            inspection(Some(setup("change", "recorded", "fork")), Vec::new()),
+            Some((ULID.to_owned(), pull_request("recorded"))),
+        ),
+    ];
+    for (name, inspection, expected) in cases {
+        assert_eq!(
+            inspected_of(&inspection),
+            Inspected { setup: expected },
+            "{name}"
+        );
+    }
+}
+
 /// Only a published setup is polled; a first-time one replaces today's
 /// poll, a change follows it unless it is on the remote today's poll
 /// already checks.

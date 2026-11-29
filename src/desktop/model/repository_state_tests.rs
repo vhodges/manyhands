@@ -31,6 +31,8 @@ mod pairs;
 mod primary;
 #[path = "repository_state_tests/scene.rs"]
 mod scene;
+#[path = "repository_state_tests/setups.rs"]
+mod setups;
 #[path = "repository_state_tests/states.rs"]
 mod states;
 #[path = "repository_state_tests/tips.rs"]
@@ -503,6 +505,17 @@ fn a_setup_pending_repository_reads_waiting_not_needs_fixing() {
         assert_eq!(state.label.as_deref(), label, "{name}: label");
         if kind == StateKind::SetupPending {
             assert_eq!(act_of(&state.action), Act::None, "{name}: no action");
+            // The menu (E-5): Cancel setup… and Check now, and neither
+            // Share nor Update, which a pending first-time setup refuses.
+            let titles = |_: &manyhands::canonical::ItemId| None;
+            let facts = scene.facts(&titles);
+            let choices: Vec<MenuChoice> = menu_items(&facts, &state)
+                .iter()
+                .map(|item| item.choice)
+                .collect();
+            assert!(choices.contains(&MenuChoice::CancelSetup), "{name}: Cancel");
+            assert!(choices.contains(&MenuChoice::CheckNow), "{name}: Check now");
+            assert!(!choices.contains(&MenuChoice::ShareMain), "{name}: Share");
         }
     }
 }

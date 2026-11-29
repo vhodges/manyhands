@@ -156,6 +156,7 @@ pub(crate) enum JobKind {
     RepoCreate,
     RepoEnable,
     RepoRemove,
+    RepoSetupCancel,
     RepoIdentitySet,
     RemoteAdd,
     RemoteRemove,
@@ -358,6 +359,16 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn pending_setup(&self, root: &Path) -> Option<setup_poll::PendingSetup> {
         let inspection = self.service().inspect_repository(root).ok()?;
         setup_poll::pending_setup_of(&inspection)
+    }
+
+    /// What the scheduler keeps of one `repo inspect` read of the repository
+    /// at `root`: its pending setup's link (Wave 06 Cycle 06, R-8, R-39). A
+    /// second read beside `pending_setup`, made at each registration read and
+    /// after each automatic poll's answer; a local read that contacts
+    /// nothing. `None` when the read failed: the scheduler keeps what it had.
+    fn inspected(&self, root: &Path) -> Option<setup_poll::Inspected> {
+        let inspection = self.service().inspect_repository(root).ok()?;
+        Some(setup_poll::inspected_of(&inspection))
     }
 
     /// The setup poll of the repository at `root`. `automatic` never

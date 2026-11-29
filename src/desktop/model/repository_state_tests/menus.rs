@@ -38,6 +38,16 @@ fn tail(share: &str, share_enabled: bool, folder_enabled: bool, settings: bool) 
     items
 }
 
+/// What a pending first-time setup's menu ends with: no Share or Update,
+/// which its repository refuses (R-9).
+fn setup_tail() -> Shown {
+    vec![
+        entry(MenuChoice::OpenFolder, OPEN_FOLDER, true),
+        entry(MenuChoice::Settings, SETTINGS, true),
+        entry(MenuChoice::Remove, REMOVE_FROM_MANYHANDS, true),
+    ]
+}
+
 fn menu(name: &'static str, set: Set, head: Shown, tail: Shown) -> Menu {
     Menu {
         name,
@@ -66,6 +76,41 @@ pub(super) fn menus() -> Vec<Menu> {
             vec![entry(CheckNow, CHECK_NOW, false)],
             tail(&share_main(), true, true, true),
         ),
+        // Wave 06 Cycle 06, Part C item 2 (E-5): a pending first-time setup
+        // keeps Check now, which activates it, and gains Cancel setup….
+        Menu {
+            name: "a published first-time setup: Check now and Cancel setup…, no Share",
+            set: |s| {
+                s.invalid(ConfigurationState::Missing, Vec::new());
+                s.entry.summary.setup = setup("enable", "published");
+            },
+            items: [
+                vec![
+                    sentence(SETUP_WAITING_SENTENCE),
+                    entry(CheckNow, CHECK_NOW, true),
+                    entry(CancelSetup, CANCEL_SETUP, true),
+                ],
+                setup_tail(),
+            ]
+            .concat(),
+        },
+        Menu {
+            name: "an unpublished first-time setup: Check now disabled, Cancel setup…",
+            set: |s| {
+                s.invalid(ConfigurationState::Missing, Vec::new());
+                s.entry.summary.setup = setup("enable", "recorded");
+                s.unscheduled(None);
+            },
+            items: [
+                vec![
+                    sentence(SETUP_NOT_PUBLISHED_SENTENCE),
+                    entry(CheckNow, CHECK_NOW, false),
+                    entry(CancelSetup, CANCEL_SETUP, true),
+                ],
+                setup_tail(),
+            ]
+            .concat(),
+        },
         menu(
             "checking: Check now disabled",
             |s| s.checking_now = true,
