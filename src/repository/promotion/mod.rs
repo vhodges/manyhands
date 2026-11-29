@@ -13,6 +13,10 @@ use std::{
 };
 
 pub(super) mod answer;
+pub(super) mod cleanup_observe;
+pub(super) mod cleanup_run;
+#[cfg(test)]
+pub(super) mod cleanup_tests;
 #[allow(dead_code)] // Internal integration stages are composed by the later lifecycle runner.
 pub(super) mod integrate;
 pub(super) mod lifecycle;
@@ -582,6 +586,36 @@ pub(super) fn unfinished_holder<R: lifecycle_record::ParentRecord>(
             .filter(|parent| !parent.supersedable())
             .map(|parent| parent.operation_id()),
     )
+}
+
+/// The operation of the item's unfinished parent record of the lifecycle `R` is
+/// the record of, at any step and whoever may supersede it: what holds a cleanup
+/// off (CC3). A read, made in the caller's read session.
+#[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
+pub(super) fn unfinished_operation<R: lifecycle_record::ParentRecord>(
+    db: &rusqlite::Connection,
+    repository_id: i64,
+    item: &ItemId,
+) -> Result<Option<OperationId>, crate::repository::ReadError> {
+    Ok(
+        lifecycle_record::unfinished_record::<R>(db, repository_id, item)?
+            .map(|parent| parent.operation_id()),
+    )
+}
+
+/// What a cleanup's record of the lifecycle `R` stored of the remote's branch,
+/// once it went past it.
+pub(super) fn stored_remote_branch<R: cleanup_run::CleanupRecord>(
+    service: &RepositoryService,
+    root: &Path,
+    operation: OperationId,
+) -> Option<record::RemoteBranchOutcome> {
+    crate::repository::remote::state::with_transaction(service, root, |tx, repository_id| {
+        lifecycle_record::read_record::<R>(tx, repository_id, operation)
+    })
+    .ok()
+    .flatten()
+    .and_then(|record| record.remote_branch())
 }
 
 impl RepositoryService {

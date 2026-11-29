@@ -596,6 +596,9 @@ pub fn dispatch(
         "ticket withdraw-closure" => {
             return crate::lifecycle::ticket_withdraw_closure(service, session, command, args);
         }
+        "context cleanup" => {
+            return crate::lifecycle::context_cleanup(service, session, command, args);
+        }
         "poll once" => return crate::polling::once(service, session, command, args),
         "poll configure" => return crate::polling::configure(service, session, command, args),
         "poll pause" => return crate::polling::pause(service, session, command, args),

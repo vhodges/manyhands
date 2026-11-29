@@ -112,6 +112,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "remote resolve-history",
             // Wave 06 Cycle 02: a pending setup is cancelled.
             "repo setup-cancel",
+            // Wave 06 Cycle 05: the cleanup after a merge.
+            "context cleanup",
         ],
     ),
 ];

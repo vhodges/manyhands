@@ -307,11 +307,17 @@ fn found_lifecycle(
     if recovery::has_table(connection, promotion::record::TABLE)?
         && let Some(record) = promotion::record::read_record(connection, repository, operation_id)?
     {
+        // A cleanup of a document is its own verb's, whatever mode it recorded.
+        let command = if record.action == promotion::record::PromotionAction::Cleanup {
+            Command::ContextCleanup
+        } else {
+            Command::DocumentPromote
+        };
         return Ok(Some(lifecycle_standing(
             connection,
             root,
             operation_id,
-            Command::DocumentPromote,
+            command,
             &record,
         )?));
     }
@@ -320,10 +326,10 @@ fn found_lifecycle(
     {
         // A withdraw rebuilds its own input when a resume continues it; a
         // close and a new branch rebuild a close's.
-        let command = if record.action == ClosureAction::Withdraw {
-            Command::TicketWithdrawClosure
-        } else {
-            Command::TicketClose
+        let command = match record.action {
+            ClosureAction::Withdraw => Command::TicketWithdrawClosure,
+            ClosureAction::Cleanup => Command::ContextCleanup,
+            ClosureAction::Close | ClosureAction::NewBranch => Command::TicketClose,
         };
         return Ok(Some(lifecycle_standing(
             connection,
@@ -1360,7 +1366,23 @@ impl OperationResumeBinding {
                 self.named_branch(binding.names_branch(), AuthoringKind::Ticket, item_id);
                 ran
             }
-            // Unreachable: `lifecycle_standing` names only those three.
+            // A cleanup is continued as its own verb, of the kind its record is
+            // in the table of: the operation's ID is in one of the two tables.
+            Command::ContextCleanup => {
+                let is_ticket =
+                    lifecycle::CleanupTicket::parent(call.service, &root, self.operation_id)
+                        .is_ok_and(|parent| parent.is_some());
+                if is_ticket {
+                    let mut binding =
+                        LifecycleBinding::<lifecycle::CleanupTicket>::new(root, item_id);
+                    continued(&mut binding, call, &operation)
+                } else {
+                    let mut binding =
+                        LifecycleBinding::<lifecycle::CleanupDocument>::new(root, item_id);
+                    continued(&mut binding, call, &operation)
+                }
+            }
+            // Unreachable: `lifecycle_standing` names only those four.
             // `Command` is kept here over a type of its own, for this one arm.
             _ => {
                 return Ran {
