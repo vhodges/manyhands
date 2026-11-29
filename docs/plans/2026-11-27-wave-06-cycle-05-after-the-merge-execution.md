@@ -454,7 +454,7 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - Gate fix 2 (Sonnet 5.5, the same implementer): `41eb87d9` "tests: poll_already_current reads a held document context merged (E-53)", red before and green after by exact name; fmt and clippy clean. Scoped re-review (Sonnet 5.5): spec compliant, quality approved, 1 Minor left (the helper does not assert that D's row exists; `len() == 3` guards it).
   - `remote_polling` rerun whole at `41eb87d9`, because its tests changed: 86 cases passed in 246 s. The SSH tier is green.
 - Step 6: the Cycle document's Acceptance statuses saved (A1 to A15 passed); the review-ready comment added and published.
-- Step 7 waits for the owner's review approval.
+- Step 7: the owner approved the review on 2026-11-29 ("All approved, set the status and close the ticket"), with the review-ready items (1) to (7) as reported: D-7's 8-1, 9-1 and 9-3; D-8's 8-7; 15-5; 15-9; no whole-target rerun after E-51 and E-52 (15-7); the follow-on candidates of 15-4 and 15-8; and the D-6 amendments. Then the ticket's status saved as `done` and published, and `ticket close` from the main checkout, which performs the merge. The D-6 amendments go into the managed documents before they are promoted: K-18 in the Cycle document (Ruling 7-2), CC7 and D-1 in the design (Rulings 8-7 and 14-1), and the Task 13 filter in the plan (Ruling 13-1). Appendix B §2.2 (a0) here is amended in place (Ruling 15-2).
 
 
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
@@ -776,7 +776,7 @@ Choice: the third path is `run_cleanup_lifecycle<C: CleanupLifecycle, P>`, a sib
 
 **Existing record.** `existing_record` (lifecycle_record.rs:348-393) answers `operation_mismatch` on another item or digest. `complete` replays from the record (CC27). An unfinished record then has `clear_cancellation` (run.rs:648), before (a); a terminal one never does, since it refuses one (lifecycle_record.rs:1100-1101).
 
-**(a0) An abandoned record (B1).** It answers `external_change`. First, under the repository lease and in one Immediate transaction, any row of its operation in a reservation phase is ended with `end_parent_row` when `remote_holder_works` (bridges/abandon.rs:629, widened to `pub(in crate::repository)`) finds no live holder. A live holder answers `busy`, naming it. The usual way in is `operation resume`, since the abandon finished the original request.
+**(a0) An abandoned record (B1).** It answers `external_change`. First, under the repository lease and in one Immediate transaction, any row of its operation in a reservation phase is ended with `end_parent_row` when `remote_holder_works` (bridges/abandon.rs:629, widened to `pub(in crate::repository)`) finds no live holder. A live holder answers `busy`, naming it. The usual way in is `operation resume`, since the abandon finished the original request. (Amended at closure, Ruling 15-2: the stranded record is listed with `next_action` null, and the way out is `operation abandon`, not the same request.)
 
 **(a) Takeover.** It reads the row.
 - In a reservation phase at the current generation: `restart_remote_lifecycle` (reservation.rs:1415-1482) with `RemoteOperationTarget::for_context(plan, KIND.action(), …)`, the plan coming from the record's `remote_name` and `primary_branch`.
