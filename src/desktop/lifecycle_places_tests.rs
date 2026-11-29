@@ -22,9 +22,10 @@ use manyhands::{
     canonical::ItemId,
     repository::{
         AuthoringKind, ConflictNextAction, ConflictNextDto, ContextMutationDto, ItemDtoKind,
-        LifecycleBlocker, LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMutationDto,
-        LifecycleMutationType, LifecyclePublicationState, MutationDataDto, OperationAction,
-        OperationDto, OperationFamily, OperationId, OperationNextAction, OperationOwner,
+        LifecycleBlocker, LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyDto,
+        LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
+        LifecyclePublicationState, MutationDataDto, OperationAction, OperationDto, OperationFamily,
+        OperationId, OperationListDto, OperationNextAction, OperationOwner,
         PullRequestClosureMutationDto, RequestId, SynchronizationConflictMutationDto,
         SynchronizationConflictType,
     },
@@ -37,9 +38,10 @@ use serde_json::json;
 
 use crate::desktop::{
     model::{
+        activity::lifecycle_lines::{Ending, STILL_RUNNING},
         activity::{
-            Inputs, SharingFacts, derive, requests::RequestFacts, rows::ActivityAction,
-            rows::Derived, rows::RowKey, states::DraftsInput,
+            Inputs, SharingFacts, copy::RESUME, derive, requests::RequestFacts,
+            rows::ActivityAction, rows::Derived, rows::RowKey, states::DraftsInput,
         },
         lifecycle_lock::LockKey,
         operations::{LifecycleRow, Operations, ReviewOf},
@@ -47,7 +49,7 @@ use crate::desktop::{
         stamp::RepoKey,
     },
     services::{
-        JobKind,
+        JobKind, ReadResult,
         created_contexts::{ContextKey, CreatedContexts},
         lifecycle_of,
         pending_conflicts::{PendingConflict, PendingSource},
@@ -58,7 +60,7 @@ use crate::desktop::{
     test_support::fixtures::{Fixture, item_id},
     view::{
         conflict::{Entry, NOTE_CLOSE, NOTE_MERGE, SheetSource},
-        lifecycle::item_of as dialog_item_of,
+        lifecycle::{MadeReady, item_of as dialog_item_of},
     },
 };
 
@@ -66,6 +68,7 @@ const ROOT: &str = "/fixture/a";
 const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
 const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD0";
 const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5KE0";
 const PARENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY3";
 
 fn root() -> PathBuf {
@@ -189,7 +192,8 @@ fn finish(operations: &mut Operations, id: DesktopRequestId, envelope: Envelope<
 }
 
 /// The rows Activity derives over `operations`, with nothing else in it.
-fn derived(operations: &Operations) -> Vec<Derived> {
+/// `running` says whether every item's lifecycle is in flight in the worker.
+fn derived(operations: &Operations, running: bool) -> Vec<Derived> {
     let schedule = PollSchedule::default();
     let requests = |_: DesktopRequestId| RequestFacts::none();
     let waits = |_: &RepoKey, _: &str| false;
@@ -197,10 +201,11 @@ fn derived(operations: &Operations) -> Vec<Derived> {
     let primary = |_: &RepoKey| Some("trunk".to_owned());
     let sharing = |_: &RepoKey| SharingFacts::default();
     let unlock = |_: &KeyId| false;
-    let running = |_: &RepoKey, _: &ItemId| false;
+    let running = |_: &RepoKey, _: &ItemId| running;
+    let pending = operations.pending_shown();
     derive(&Inputs {
         operations,
-        pending: &[],
+        pending: &pending,
         schedule: &schedule,
         repositories: &[],
         drafts: DraftsInput {
@@ -293,7 +298,7 @@ fn branch_conflict(command: &str) -> Envelope<MutationDataDto> {
     envelope
 }
 
-fn pending_row(action: OperationAction) -> OperationDto {
+fn pending_row(action: OperationAction, item: &str) -> OperationDto {
     OperationDto {
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
@@ -302,13 +307,26 @@ fn pending_row(action: OperationAction) -> OperationDto {
         state: "integrating".to_owned(),
         completed_step: None,
         next_action: Some(OperationNextAction::Resume),
-        item_id: Some(TICKET.to_owned()),
+        item_id: Some(item.to_owned()),
         key_id: None,
         worktree: None,
         updated_at: None,
         failure_code: None,
         attribution: Default::default(),
     }
+}
+
+/// A direct close's answer that made a ticket ready.
+fn made_ready(kind: ItemDtoKind, item: &str) -> MutationDataDto {
+    let MutationDataDto::Lifecycle(mut data) = direct(kind, item) else {
+        unreachable!("a direct answer's data");
+    };
+    data.made_ready = Some(vec![LifecycleMadeReadyDto {
+        id: OTHER.to_owned(),
+        slug: None,
+    }]);
+    data.made_ready_state = Some(LifecycleMadeReadyState::Current);
+    MutationDataDto::Lifecycle(data)
 }
 
 #[test]
@@ -535,7 +553,85 @@ fn lp2_every_place_knows_a_lifecycle() {
             Effects::not_requested(),
         ),
     );
-    let activity = derived(&operations);
+    // S5, S6: Enter and the made-ready titles read the kept answer.
+    let ready_close = queue(&mut operations, 7, close());
+    finish(
+        &mut operations,
+        ready_close,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(made_ready(ItemDtoKind::Ticket, TICKET)),
+            merged_and_shared(),
+        ),
+    );
+    let ready_promote = queue(&mut operations, 8, promote());
+    finish(
+        &mut operations,
+        ready_promote,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(made_ready(ItemDtoKind::Document, DOCUMENT)),
+            merged_and_shared(),
+        ),
+    );
+    let stopped_promote = queue(&mut operations, 9, promote());
+    finish(
+        &mut operations,
+        stopped_promote,
+        answer(
+            Outcome::Cancelled,
+            ResultCode::Cancelled,
+            None,
+            Effects::not_requested(),
+        ),
+    );
+    for (name, id, ending) in [
+        ("a done close", own_close, Ending::Done),
+        ("a failed close", failed_close, Ending::Failed),
+        ("a done promote", ready_promote, Ending::Done),
+        ("a failed promote", failed_promote, Ending::Failed),
+        ("a stopped promote", stopped_promote, Ending::Stopped),
+    ] {
+        rows.expect(
+            &format!("K21 Enter on {name} reads the kept answer"),
+            operations
+                .lifecycle_answer(id)
+                .map(|kept| Ending::of(kept).words()),
+            Some(ending.words()),
+        );
+    }
+    let ready = |id| {
+        operations
+            .lifecycle_answer(id)
+            .map(MadeReady::of)
+            .map(|ready| match ready {
+                MadeReady::Listed {
+                    tickets,
+                    incomplete,
+                } => Some((
+                    tickets
+                        .iter()
+                        .map(|ticket| ticket.id.clone())
+                        .collect::<Vec<_>>(),
+                    incomplete,
+                )),
+                _ => None,
+            })
+    };
+    rows.expect(
+        "K25 a close's titles are read for the kept answer's made-ready tickets",
+        ready(ready_close),
+        Some(Some((vec![OTHER.to_owned()], false))),
+    );
+    rows.expect(
+        "K25 a promotion reads none",
+        ready(ready_promote),
+        Some(None),
+    );
+
+    let activity = derived(&operations, false);
     let described = |id| row_of(&activity, id).description.clone();
     rows.holds(
         "K29 a close's own row says what it did",
@@ -839,16 +935,49 @@ fn lp2_every_place_knows_a_lifecycle() {
     );
 
     // S27, S28, S29: a listed row of a close or a promote is the lifecycle
-    // of its item, its kind by its action.
-    for (name, action, kind) in [
-        ("close", OperationAction::Close, ItemDtoKind::Ticket),
-        ("promote", OperationAction::Promote, ItemDtoKind::Document),
+    // of its item, its kind by its action; its Activity row reads "Still
+    // running…", disabled, while that lifecycle is in flight (K94), and
+    // Resume otherwise.
+    for (name, action, kind, item) in [
+        ("close", OperationAction::Close, ItemDtoKind::Ticket, TICKET),
+        (
+            "promote",
+            OperationAction::Promote,
+            ItemDtoKind::Document,
+            DOCUMENT,
+        ),
     ] {
+        let listed = pending_row(action, item);
         rows.expect(
             &format!("S27, S28 the {name} row"),
-            LifecycleRow::of(&pending_row(action)).map(|row| (row.kind, row.item, row.operation)),
-            Some((kind, TICKET.to_owned(), LISTED.to_owned())),
+            LifecycleRow::of(&listed).map(|row| (row.kind, row.item, row.operation)),
+            Some((kind, item.to_owned(), LISTED.to_owned())),
         );
+        let mut pending = Operations::default();
+        let stamp = pending.load_pending(ROOT.to_owned());
+        pending.apply_pending(
+            stamp,
+            ReadResult::Ok(OperationListDto {
+                items: vec![listed],
+                complete: true,
+            }),
+        );
+        for (running, label, enabled) in [(true, STILL_RUNNING, false), (false, RESUME, true)] {
+            let shown = derived(&pending, running);
+            let key = RowKey::Pending {
+                root: ROOT.to_owned(),
+                operation: LISTED.to_owned(),
+            };
+            rows.expect(
+                &format!("K94 the {name} row while running is {running}"),
+                shown
+                    .iter()
+                    .find(|row| row.key == key)
+                    .and_then(|row| row.button.as_ref())
+                    .map(|offer| (offer.label.as_str(), offer.enabled)),
+                Some((label, enabled)),
+            );
+        }
     }
 
     assert!(
@@ -888,6 +1017,8 @@ fn no_lifecycle_match_outside_the_ledger() {
         "services/worker.rs",
         "view/activity/actions.rs",
         "view/confirm.rs",
+        // Added by Ruling 6b-2: `SheetSource::lifecycle` (S25, S55).
+        "view/conflict.rs",
         "view/conflict/entry.rs",
         "view/conflict/submit.rs",
         "view/drafts/row_actions.rs",
@@ -1133,5 +1264,14 @@ static PATTERNS: &[Pattern] = &[
             true,
         ),
         whole("ReviewOf::Lifecycle"),
+    ]),
+    // Ruling 6b-2: the helpers Task 6b added, as words: \blifecycle_verb\(|\blifecycle_item\(|
+    // \bLifecycleVerb::|\bSheetSource::(Approve|lifecycle)\b|\bpublished_item\b
+    Pattern(&[
+        alt(true, "lifecycle_verb(", &[""], false),
+        alt(true, "lifecycle_item(", &[""], false),
+        alt(true, "LifecycleVerb::", &[""], false),
+        alt(true, "SheetSource::", &["Approve", "lifecycle"], true),
+        whole("published_item"),
     ]),
 ];

@@ -64,18 +64,6 @@ fn lifecycle_source(
     }
 }
 
-impl SheetSource {
-    /// The lifecycle a conflict of this source lets continue: its verb, and
-    /// its request when this session holds it (LP2).
-    pub(crate) fn lifecycle(self) -> Option<(LifecycleVerb, Option<DesktopRequestId>)> {
-        match self {
-            Self::Close(held) => Some((LifecycleVerb::Close, held)),
-            Self::Merge(held) | Self::Approve(held) => Some((LifecycleVerb::Promote, held)),
-            Self::Share | Self::Post | Self::Local => None,
-        }
-    }
-}
-
 impl Entry {
     /// The conflict the finished request `request` last stopped on, when
     /// it did: a share's, a post's, a local synchronization's, or a

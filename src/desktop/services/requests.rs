@@ -558,11 +558,7 @@ impl Intent {
     /// lifecycle asks here, so that a verb added later is known to all of
     /// them (design Part K, LP2).
     pub(crate) fn lifecycle_verb(&self) -> Option<LifecycleVerb> {
-        match self {
-            Self::TicketClose { .. } => Some(LifecycleVerb::Close),
-            Self::DocumentPromote { .. } => Some(LifecycleVerb::Promote),
-            _ => None,
-        }
+        self.lifecycle_item().map(|(verb, ..)| verb)
     }
 
     /// The verb, the kind and the ID of the item a lifecycle request is

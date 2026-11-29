@@ -55,6 +55,8 @@
 mod actions;
 mod confirm;
 mod made_ready;
+#[cfg(test)]
+pub(crate) use made_ready::MadeReady;
 mod outcome;
 
 #[cfg(all(test, feature = "desktop-test-support"))]

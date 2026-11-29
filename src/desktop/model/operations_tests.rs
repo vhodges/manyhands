@@ -1281,11 +1281,12 @@ fn lp1_every_lifecycle_answer_is_kept() {
     use manyhands::{
         canonical::ItemId,
         repository::{
-            ContextCleanupMutationDto, ItemDtoKind, LifecycleCleanupPendingReason,
-            LifecycleCleanupState, LifecycleMutationDto, LifecycleMutationType,
-            PullRequestClosureMutationDto, PullRequestPromotionMutationDto,
-            SynchronizationMutationDto,
+            CommentMutationDto, CommentMutationType, ContextCleanupMutationDto, ItemDtoKind,
+            LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleMutationDto,
+            LifecycleMutationType, LocalContextSyncMutationDto, PullRequestClosureMutationDto,
+            PullRequestPromotionMutationDto, SynchronizationMutationDto,
         },
+        results::PublicationEffect,
     };
     use serde_json::json;
 
@@ -1399,6 +1400,38 @@ fn lp1_every_lifecycle_answer_is_kept() {
                 next_action: ConflictNextAction::Resolve,
             },
         })
+    };
+    let comment = || {
+        MutationDataDto::Comment(CommentMutationDto {
+            r#type: CommentMutationType::Comment,
+            item_id: TICKET.to_owned(),
+            comment_id: OTHER.to_owned(),
+            parent_id: None,
+            created_by: None,
+            synchronization_id: UNLISTED.to_owned(),
+            publication: PublicationEffect::Published,
+            pending_reason: None,
+            conflict: None,
+        })
+    };
+    let local_sync = || {
+        MutationDataDto::LocalContextSync(
+            serde_json::from_value::<LocalContextSyncMutationDto>(json!({
+                "type": "local_context_sync",
+                "item_id": TICKET,
+                "kind": "ticket",
+                "operation_id": null,
+                "resolution_request_id": null,
+                "required_request_id": null,
+                "result_oid": null,
+                "state": "complete",
+                "reason": "none",
+                "next_action": "none",
+                "eligibility": null,
+                "cancel_acknowledged": false,
+            }))
+            .expect("a local synchronization's data"),
+        )
     };
     let answered =
         |data: Option<MutationDataDto>, scope_item: Option<&str>, operation: Option<&str>| {
@@ -1613,6 +1646,20 @@ fn lp1_every_lifecycle_answer_is_kept() {
             kept: None,
         },
         Row {
+            name: "K7 resume of an unlisted operation, Comment",
+            intent: resume(UNLISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(comment()), Some(TICKET), Some(UNLISTED)),
+            kept: None,
+        },
+        Row {
+            name: "K7 resume of an unlisted operation, LocalContextSync",
+            intent: resume(UNLISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(local_sync()), Some(TICKET), Some(UNLISTED)),
+            kept: None,
+        },
+        Row {
             name: "K7 resume with the rows unread, SynchronizationConflict",
             intent: resume(LISTED),
             rows: Rows::Unread,
@@ -1627,11 +1674,69 @@ fn lp1_every_lifecycle_answer_is_kept() {
             kept: None,
         },
         Row {
-            name: "K17 resume of a listed row, no data (busy): Resumed",
+            name: "K17 resume of a listed row, no data (recovery required): Resumed",
             intent: resume(LISTED),
             rows: Rows::Listed,
             answer: answered(None, Some(TICKET), Some(LISTED)),
             kept: None,
+        },
+        Row {
+            name: "K17 resume of a listed row, no data (busy): Resumed",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: {
+                let mut busy = answered(None, Some(TICKET), Some(LISTED));
+                busy.outcome = Outcome::Blocked;
+                busy.code = ResultCode::Busy;
+                busy
+            },
+            kept: None,
+        },
+        // LP1's search for the item, in its order: the data's `item_id`,
+        // else the scope's, else the lock row's, else the intent's. Each
+        // row names two that differ.
+        Row {
+            name: "order: the scope's item over the lock row's",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(branch("close")), Some(OTHER), Some(LISTED)),
+            kept: Some(OTHER),
+        },
+        Row {
+            name: "order: the data's item over the scope's",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(
+                Some(direct(ItemDtoKind::Ticket, OTHER, None)),
+                Some(DOCUMENT),
+                Some(LISTED),
+            ),
+            kept: Some(OTHER),
+        },
+        Row {
+            name: "order: a promotion's data item over the scope's",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(promotion(DOCUMENT)), Some(OTHER), Some(LISTED)),
+            kept: Some(DOCUMENT),
+        },
+        Row {
+            name: "order: the scope's item over the intent's",
+            intent: close(),
+            rows: Rows::Unread,
+            answer: answered(Some(branch("close")), Some(OTHER), None),
+            kept: Some(OTHER),
+        },
+        Row {
+            name: "order: the data's item over the scope's and the intent's",
+            intent: close(),
+            rows: Rows::Unread,
+            answer: answered(
+                Some(direct(ItemDtoKind::Ticket, OTHER, None)),
+                Some(DOCUMENT),
+                None,
+            ),
+            kept: Some(OTHER),
         },
     ];
 

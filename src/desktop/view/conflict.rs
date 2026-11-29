@@ -61,7 +61,9 @@ use crate::desktop::{
         stamp::{Generations, Stamp, ViewScope},
     },
     services::{
-        ReadResult, Services, conflicts::ConflictSource, requests::DesktopRequestId,
+        ReadResult, Services,
+        conflicts::ConflictSource,
+        requests::{DesktopRequestId, LifecycleVerb},
         resolutions::KeptSet,
     },
     view::{
@@ -171,6 +173,16 @@ impl SheetSource {
             Self::Close(_) => NOTE_CLOSE.to_owned(),
             Self::Merge(_) => NOTE_MERGE.to_owned(),
             Self::Approve(_) => NOTE_APPROVE.to_owned(),
+        }
+    }
+
+    /// The lifecycle a conflict of this source lets continue: its verb, and
+    /// its request when this session holds it (LP2).
+    pub(crate) fn lifecycle(self) -> Option<(LifecycleVerb, Option<DesktopRequestId>)> {
+        match self {
+            Self::Close(held) => Some((LifecycleVerb::Close, held)),
+            Self::Merge(held) | Self::Approve(held) => Some((LifecycleVerb::Promote, held)),
+            Self::Share | Self::Post | Self::Local => None,
         }
     }
 
