@@ -6,7 +6,7 @@ deps:
 id: 01M876851FT3NPSH9KDXKXR1AJ
 title: 'Wave 06 Cycle 05: After the merge: detection, merged_at, cleanup and surviving branches'
 type: cycle
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
