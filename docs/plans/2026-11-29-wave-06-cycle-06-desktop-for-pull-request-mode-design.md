@@ -145,6 +145,8 @@ Give the desktop the pull-request mode that Cycles 01 to 05 gave the command lin
    `external_change` at confirm (a save, a moved branch, a changed mode or remote) goes to Stale with Prepare again, as today; a blocked prepare (`not_done_on_primary`, `context_behind_remote` and the others) goes to Blocked with the blockers' words, as today; a hold goes to Held; a stop goes to Stopped. A replayed answer shows the same outcome. Made-ready stays the direct close's (`MutationDataDto::Lifecycle`); a pull-request close makes nothing ready.
 8. **"Approve…".** In a pull-request repository the header's document action reads "Approve…"; "Close ticket…" keeps its words (R-19).
 
+**Amended 2026-11-29 at Task 6a's checkpoint** (Cycle document decisions 9 to 12): Part F item 7 gains rows for a pull-request close's and a new branch's `ticket_closed` (as the withdraw's), for `remote_branch_deleted` of a close, a new branch and a withdraw (as the promote's), for a close or withdraw whose publication remote changed (Share…, decision 10), and for the rare stops of decision 9 (today's Failed handling); a pull-request promote's steps are Save and one step, "Bring in <primary> and share the branch with <remote>", lit from `connecting` to `pushing` (decision 12; Baseline Fact 24's promote row is corrected there: it reports `observing` and `connecting` to `pushing` only). The tables of record for every path's lit steps and outcomes are the execution ledger's Task 6a section (`docs/plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-execution.md`).
+
 ## Part G: The Item's Link (Contract 8)
 
 The item header gains a **Pull request** control after Share when the item's read gives `pull_request`: its menu holds the link actions of Part C item 4. It is absent when `pull_request` is null, so a closed ticket never shows one (R-20).
@@ -182,6 +184,8 @@ The desktop treats a request as a lifecycle in many places that are not exhausti
 | LP9 | The scheduler's record of a published lifecycle request, a resumed one included (its item by LP1), follows the answer's data: a direct close or promote shares the primary (today's `main: true`); a pull-request close, promote or withdraw shares the item's branch; a cleanup shares nothing. |
 | LP10 | A withdraw and a cleanup change items (`changes_items`), so the item is read again after each; E-1's `changes_items` rows pin it. |
 | LP11 | Resume opens the dialog of the row's verb. |
+
+**Amended 2026-11-29 at Task 6a's checkpoint** (Cycle document decision 11): LP1 also keeps an `OperationResume` answer whose operation is a listed lifecycle row of the item, whatever its data, so a resumed pull-request close, promote or withdraw that stops on a conflict or a host reaches the dialog, which takes the conflict's operation from `conflict_of`. The sweep of every place and the tables of Part K's outcomes are the execution ledger's Task 6a section (`docs/plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-execution.md`).
 
 ## Testing
 
