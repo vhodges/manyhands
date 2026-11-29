@@ -121,6 +121,14 @@ Task 0 complete: no name changed shape (Fact 12's one changed claim is a stateme
 - Ruling 4-4: a configured direct folder may still choose another remote or Keep, and today's remote select sends that choice — Part B item 3 and R-31 keep today's requests for a configured folder, and the Review Focus line is about the enable, which sends `None` for all three — none.
 - Task 4: complete (commits a8a1650c..f96f1316, review clean, 8 Minor deferred, m1 to be triaged at the final review).
 
+## Task 5: The Closing State
+
+- BASE `4b863c73` (after the Task 4 checkpoint comment, published). Implementer (`cycle-implementer`, Sonnet 5.5, high) dispatched with Rulings 0-2 (push the mode to the item pane) and 1-2 (the busy-holder label takes the mode), and 1-5.
+- Implementer: commit `fe3b529d` "desktop: the closing state" (24 files, +695 −84). Five new tests, each red first (per row, with stubs for the listing, mode and publication rows), then green by exact name: `a_closing_ticket_reads_closing`, `a_closing_dependency_reads_closing`, `the_closing_ticket_s_pill_and_facts`, `a_closing_ticket_s_values_are_suggested_and_a_closed_ticket_s_are_not` (`edit_tests::sheet_fields`), and `an_item_share_names_its_holder_in_the_repositorys_words` (`share::tests`, Ruling 1-2's row). One existing test edited mechanically, `markers_follow_drafts_conflicts_and_closure`, still passing. Static gates clean.
+- Implementer's unlisted choices, for the review: the Closing marker under Open and All, with a "Closing" tooltip line beside "Closed"; a `ClosingDraftKept` pill ("Closing · unsaved changes kept"); `row_markers` takes `Option<Lifecycle>`; `Suggestions::of_rows` becomes `of_open_rows` so the rule is testable without a window; a test-only `Shell::set_mode` in `view/harness.rs`; the details' "Closed at/by" fields still shown for a closing ticket; the header's Close ticket… unchanged (Task 9).
+- Review (Sonnet 5.5) of `4b863c73..fe3b529d`: spec compliant, task quality approved; 0 Critical, 0 Important, 3 Minor, deferred to the final review: (m1) a closing ticket's details sheet lists "Closed at" and "Closed by" beside "Lifecycle: Closing" (`view/item/details.rs` `fields`) — the design does not name these rows; a candidate for "Closing recorded at/by"; (m2) doc comments over-long or raggedly wrapped at `model/markers.rs:2`, `model/tickets.rs` `blocked_reasons`, `view/tabs.rs` `share_remotes`; (m3) `view/tickets/row.rs` lists the Closing marker before Closed (harmless). The reviewer judged the implementer's unlisted choices consistent with Part E item 2. Cannot-verify items: the gates and red runs rest on the report, as for every task; `file-map.md`'s row is `| 5 |`, and the diff's 24 files are all under `src/desktop/`.
+- Task 5: complete (commits 4b863c73..fe3b529d, review clean, 3 Minor deferred).
+
 ## Appendix A: Baseline Facts re-check, Task 0 Step 2 (research agent, verbatim)
 
 # Task 0 Step 2: baseline facts check
