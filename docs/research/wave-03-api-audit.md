@@ -121,7 +121,7 @@ Amended 2026-11-28 by Wave 06 Cycle 05 (vh-ssepw): after the merge (ticket `01M8
 | `repo inspect` | no new code | The two problem codes, for a repository whose registry records a publication remote or which has a pending setup |
 | `repo sync`, `ticket close`, `document promote` | no new code | A move of the primary records `merged_at` and reports no arrivals |
 | `context retire`, `poll once --retire-completed`, the desktop's retirement | no new code | An unfinished cleanup of the item holds it: refused naming the holder, or skipped by the poll |
-| `remote select`, `remote remove`, `repo enable` | no new code | A pull-request setup change is refused while a cleanup is unfinished, and `remote select` and `remote remove` while a cleanup holds its reservation |
+| `remote select`, `remote remove` | no new code | A pull-request setup change by `remote select` is refused while a cleanup is unfinished, and `remote select` and `remote remove` while a cleanup holds its reservation |
 
 The gate table of the Cycle 02 refresh gains `context cleanup` in its first row (refused while any setup is pending). No union grows and the C5 table keeps its eleven verbs, so `tests/cli/recovery_tables.rs` and `tests/cli/collaboration_exits.rs`, which read them, need no edit.
 
