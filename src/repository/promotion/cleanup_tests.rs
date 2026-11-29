@@ -3693,6 +3693,19 @@ fn lifecycle_action_name<S: Subject>() -> &'static str {
     }
 }
 
+/// What `operation list` shows of the cleanup's operation: every entry that
+/// names it (a parent's reservation row is never listed beside its record).
+fn listed_entries<S: Subject>(s: &S, op: OperationId) -> Vec<crate::repository::OperationDto> {
+    let repository = s.service().resolve_repository(s.root()).unwrap();
+    s.service()
+        .list_operations(&repository)
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|row| row.operation_id.as_deref() == Some(op.to_string().as_str()))
+        .collect()
+}
+
 /// The registry's process table holds the process `HAND_OFF_LIVE_PID` only, and
 /// no other one is at work (the real table is never read).
 fn probing<S: Subject>(s: &S) -> RepositoryService {
@@ -4207,6 +4220,32 @@ pub(in super::super) fn abandons<S: Subject + 'static>(make: impl Fn() -> S) {
         assert_eq!(kept(&s), before, "{case}");
         assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "{case}");
     }
+    // CC27: a cleanup that stopped holding its reservation row is listed
+    // once, as the `close` or `promote` it records, with its step, resume
+    // offered and the command `context cleanup` (the parent skip hides the
+    // row beside it).
+    {
+        let (s, _, _) = ahead(&make);
+        let consent = ready(&s).expectation();
+        let op = OperationId::new();
+        stopped_holding(&s, op, consent);
+        hold(&s, op);
+        let entries = listed_entries(&s, op);
+        let [entry] = &entries[..] else {
+            panic!("CC27: listed once: {entries:?}");
+        };
+        assert_eq!(entry.state, "confirmed", "CC27");
+        assert_eq!(
+            entry.next_action,
+            Some(crate::repository::OperationNextAction::Resume),
+            "CC27"
+        );
+        assert_eq!(
+            entry.attribution.command.as_deref(),
+            Some("context cleanup"),
+            "CC27"
+        );
+    }
     // (a0) and B1: a refused record whose row a lost process left in a
     // reservation phase is still abandoned: its row ends, its record stays as
     // it is. With no row left, the abandon is a no-op.
@@ -4223,6 +4262,21 @@ pub(in super::super) fn abandons<S: Subject + 'static>(make: impl Fn() -> S) {
         })
         .unwrap();
         assert!(row_holds(&s, op), "B1: the row is stranded");
+        // The listing (checkpoint section 8, I-1): the abandoned record is
+        // listed once, while its row is in a reservation phase, under the
+        // command it was asked as, with no resume to offer; the way out is
+        // `operation abandon` of this operation.
+        let entries = listed_entries(&s, op);
+        let [entry] = &entries[..] else {
+            panic!("B1: listed once: {entries:?}");
+        };
+        assert_eq!(entry.state, "abandoned", "B1");
+        assert_eq!(entry.next_action, None, "B1: no resume");
+        assert_eq!(
+            entry.attribution.command.as_deref(),
+            Some("context cleanup"),
+            "B1"
+        );
         let (confirmation, preview) = abandon_preview(&abandon_prepared(s.service(), &s, op));
         assert_eq!(preview["details"]["state"], "abandoned", "B1");
         let answer = abandon_confirmed(s.service(), &s, op, &confirmation);
@@ -4236,6 +4290,10 @@ pub(in super::super) fn abandons<S: Subject + 'static>(make: impl Fn() -> S) {
         );
         let again = abandon_prepared(s.service(), &s, op);
         assert_eq!(again.code, ResultCode::AlreadyApplied, "B1: {again:?}");
+        assert!(
+            listed_entries(&s, op).is_empty(),
+            "B1: ended, so no longer listed"
+        );
     }
     // As today: every other lifecycle record is refused by `operation abandon`
     // as it is without this verb, an unfinished direct close or promotion among

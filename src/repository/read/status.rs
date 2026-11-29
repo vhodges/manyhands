@@ -594,6 +594,29 @@ fn cleanup_named(
     attribution
 }
 
+/// Whether a reservation row of the operation is still in a reservation
+/// phase: a row a lost process left holding the repository.
+fn row_holds_reservation(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    operation: &str,
+) -> Result<bool, ReadError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT phase IN {}
+                   FROM remote_operation_records
+                  WHERE repository_id = ?1 AND operation_ulid = ?2
+                  ORDER BY id DESC LIMIT 1",
+                recovery::RESERVATION_PHASES
+            ),
+            params![repo.registration_id(), operation],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Document promotion parents: the stored step is both state and completed
 /// step. Resume is offered for every parent `operation resume` would take
 /// up, by the predicate it uses: one an accepted request holds too, whose
@@ -620,12 +643,21 @@ fn promotion_operations(
         None => crate::repository::promotion::record::records(connection, repo.registration_id())
             .map_err(|_| invalid_stored_data())?,
     };
-    records
-        .into_iter()
-        .filter(|r| id.is_some() || !r.step.terminal())
-        .map(|r| {
-            Ok(StoredOperation {
-                listed: !r.step.terminal(),
+    let mut operations = Vec::new();
+    for r in records {
+        // A cleanup record that was abandoned while its reservation row is
+        // still in a reservation phase stays listed, with no resume to offer,
+        // until `operation abandon` ends the row (checkpoint section 8).
+        let stranded = r.action == crate::repository::promotion::record::PromotionAction::Cleanup
+            && r.step == crate::repository::promotion::record::PromotionStep::Abandoned
+            && row_holds_reservation(connection, repo, &r.operation_id.to_string())?;
+        let listed = !r.step.terminal() || stranded;
+        if id.is_none() && !listed {
+            continue;
+        }
+        operations.push({
+            StoredOperation {
+                listed,
                 dto: OperationDto {
                     operation_id: Some(r.operation_id.to_string()),
                     family: OperationFamily::Remote,
@@ -640,18 +672,14 @@ fn promotion_operations(
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
                     attribution: cleanup_named(
-                        holders.remote(
-                            connection,
-                            repo,
-                            &r.operation_id.to_string(),
-                            !r.step.terminal(),
-                        )?,
+                        holders.remote(connection, repo, &r.operation_id.to_string(), listed)?,
                         r.action == crate::repository::promotion::record::PromotionAction::Cleanup,
                     ),
                 },
-            })
-        })
-        .collect()
+            }
+        });
+    }
+    Ok(operations)
 }
 
 /// Ticket closure parents, as promotion parents: the stored step, including
@@ -678,12 +706,20 @@ fn closure_operations(
         None => crate::repository::closure::record::records(connection, repo.registration_id())
             .map_err(|_| invalid_stored_data())?,
     };
-    records
-        .into_iter()
-        .filter(|r| id.is_some() || !r.step.terminal())
-        .map(|r| {
-            Ok(StoredOperation {
-                listed: !r.step.terminal(),
+    let mut operations = Vec::new();
+    for r in records {
+        // As a promotion's: an abandoned cleanup record whose row is still
+        // in a reservation phase stays listed, with no resume to offer.
+        let stranded = r.action == crate::repository::ClosureAction::Cleanup
+            && r.step == crate::repository::closure::record::ClosureStep::Abandoned
+            && row_holds_reservation(connection, repo, &r.operation_id.to_string())?;
+        let listed = !r.step.terminal() || stranded;
+        if id.is_none() && !listed {
+            continue;
+        }
+        operations.push({
+            StoredOperation {
+                listed,
                 dto: OperationDto {
                     operation_id: Some(r.operation_id.to_string()),
                     family: OperationFamily::Remote,
@@ -698,18 +734,14 @@ fn closure_operations(
                     updated_at: Some(stored_time(r.updated_at)?),
                     failure_code: None,
                     attribution: cleanup_named(
-                        holders.remote(
-                            connection,
-                            repo,
-                            &r.operation_id.to_string(),
-                            !r.step.terminal(),
-                        )?,
+                        holders.remote(connection, repo, &r.operation_id.to_string(), listed)?,
                         r.action == crate::repository::ClosureAction::Cleanup,
                     ),
                 },
-            })
-        })
-        .collect()
+            }
+        });
+    }
+    Ok(operations)
 }
 
 /// The registration's remote operations: the one with this ID, whatever
