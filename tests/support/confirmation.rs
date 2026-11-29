@@ -49,6 +49,8 @@ pub const ITEM_REPUBLISH_PREVIEW_SCHEMA: &str = "item_republish_preview.schema.j
 
 pub const LIFECYCLE_PREVIEW_SCHEMA: &str = "lifecycle_preview.schema.json";
 
+pub const CONTEXT_CLEANUP_PREVIEW_SCHEMA: &str = "context_cleanup_preview.schema.json";
+
 pub const SETUP_CANCEL_PREVIEW_SCHEMA: &str = "setup_cancel_preview.schema.json";
 
 /// The published schema of the preview `command` gives.
@@ -63,6 +65,7 @@ pub fn preview_schema(command: &str) -> &'static str {
         "document repair" | "ticket repair" => REPAIR_PREVIEW_SCHEMA,
         "item republish" => ITEM_REPUBLISH_PREVIEW_SCHEMA,
         "document promote" | "ticket close" => LIFECYCLE_PREVIEW_SCHEMA,
+        "context cleanup" => CONTEXT_CLEANUP_PREVIEW_SCHEMA,
         "repo setup-cancel" => SETUP_CANCEL_PREVIEW_SCHEMA,
         // A pull-request enable's preview is `setup_preview.schema.json`: a
         // test of one checks it itself.

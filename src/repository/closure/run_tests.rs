@@ -4,7 +4,9 @@
 //! exact delete, the boundary hooks and the effect counters are promotion's
 //! (`promotion::run_tests`), called, not copied.
 use super::{
-    lifecycle::{TicketClosureLifecycle, TicketWithdrawLifecycle, lifecycle_request},
+    lifecycle::{
+        TicketCleanup, TicketClosureLifecycle, TicketWithdrawLifecycle, lifecycle_request,
+    },
     observe::closed_ticket_bytes,
     record::{self, ClosureKind, ClosureRecord, ClosureStep},
     test_support::{self as support, ID, checkout, commit, id, parse_ticket, read, ticket, write},
@@ -19,6 +21,7 @@ use crate::repository::{
     SynchronizationTarget, SynchronizeRemoteRequest, TicketFilter,
     keys::SessionCredentials,
     promotion::{
+        cleanup_tests::{self, Subject},
         lifecycle::LifecycleError,
         record::ChildExecution,
         run::{self, PromotionIo},
@@ -453,6 +456,31 @@ fn no_remote_closure_records_merges_and_cleans_with_the_status_kept() {
     assert_eq!(closed.closed_at, r.closed_at);
     assert!(closed.body.contains("context body"));
     f.assert_cleaned();
+}
+
+/// A direct close's merge of the ticket's closure into the primary is a move
+/// of the primary that records the ticket's arrival, at the merge commit, under
+/// the close's operation.
+#[test]
+fn a_direct_close_records_its_arrival() {
+    let f = Fixture::new();
+    assert_eq!(
+        crate::repository::item_merges::rows_for_test(&f.db()),
+        vec![]
+    );
+    let req = f.request();
+    outcome(f.close(&f.service, req.clone()).unwrap());
+    let merge = f.primary();
+    assert_eq!(
+        crate::repository::item_merges::rows_for_test(&f.db()),
+        vec![(
+            "ticket".to_owned(),
+            ID.to_owned(),
+            merge.to_string(),
+            f.repo.find_commit(merge).unwrap().time().seconds(),
+            req.operation_id.to_string()
+        )]
+    );
 }
 
 /// R-T1-4: the hook writes `closing` (with its checkpoint and `closed_at`)
@@ -1504,9 +1532,23 @@ impl PromotionIo for CancelAfterPrimary {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 
@@ -1567,6 +1609,10 @@ fn a_completed_closure_reads_closed_from_the_primary_only() {
     let item = f.service.show_item(&repository, &id()).unwrap();
     assert_eq!(item.context.kind, ItemContextKind::Primary);
     assert_eq!(item.status.as_deref(), Some("open"));
+    // The close moved the primary, which recorded the arrival that the read
+    // gives: its time is the commit's, so only that it is given is pinned.
+    let merged_at = item.closure.as_ref().and_then(|c| c.merged_at.clone());
+    assert!(merged_at.is_some(), "{:?}", item.closure);
     assert_eq!(
         item.closure,
         Some(ClosureDto {
@@ -1577,6 +1623,7 @@ fn a_completed_closure_reads_closed_from_the_primary_only() {
                     .unwrap()
             ),
             closed_by: Some(CLOSED_BY.into()),
+            merged_at,
             publication: None,
         })
     );
@@ -1591,7 +1638,14 @@ fn a_completed_closure_reads_closed_from_the_primary_only() {
         .collect();
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].context.kind, ItemContextKind::Primary);
-    assert_eq!(copies[0].closure, item.closure);
+    // A list reads the index only, and gives no arrival time.
+    assert_eq!(
+        copies[0].closure,
+        item.closure.map(|closure| ClosureDto {
+            merged_at: None,
+            ..closure
+        })
+    );
 }
 
 // --- Cleanup with a remote ----------------------------------------------
@@ -1622,10 +1676,24 @@ impl PromotionIo for GuardIo {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(
+            Option<Oid>,
+        ) -> Result<
+            crate::repository::promotion::run::BeforeSend,
+            crate::repository::RepositoryError,
+        >,
+    ) -> Result<crate::repository::promotion::run::RemoteDeletion, SynchronizationError> {
         self.guards.borrow_mut().push(expected);
-        self.inner
-            .delete(service, request, plan, owner, configuration, expected, item)
+        self.inner.delete(
+            service,
+            request,
+            plan,
+            owner,
+            configuration,
+            expected,
+            item,
+            before_send,
+        )
     }
 }
 impl GuardIo {
@@ -2804,4 +2872,120 @@ fn a_close_or_promotion_behind_a_live_hand_off_waits() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A ticket whose context holds work the primary does not, as `context cleanup`'s
+/// tables (`promotion::cleanup_tests`) have it.
+struct CleanupWorld(Fixture);
+impl CleanupWorld {
+    fn new() -> Self {
+        Self(Fixture::new())
+    }
+    fn remote() -> Self {
+        Self(Fixture::remote())
+    }
+    /// The ticket's file with the closure the primary holds, as a close writes it.
+    fn closed(&self, bytes: &[u8]) -> Vec<u8> {
+        closed_ticket_bytes(bytes, support::at(1_700_000_000), CLOSED_BY).unwrap()
+    }
+}
+impl Subject for CleanupWorld {
+    type Lifecycle = TicketCleanup;
+    const KIND: AuthoringKind = AuthoringKind::Ticket;
+    fn service(&self) -> &RepositoryService {
+        &self.0.service
+    }
+    fn root(&self) -> &Path {
+        self.0.root()
+    }
+    fn id(&self) -> ItemId {
+        id()
+    }
+    fn repo(&self) -> &git2::Repository {
+        &self.0.repo
+    }
+    fn item_file(&self) -> String {
+        ticket()
+    }
+    fn merge_into_primary(&self) {
+        checkout(&self.0.repo, self.0.context_oid());
+        let closed = self.closed(&read(&self.0.repo, &ticket()));
+        write(&self.0.repo, &ticket(), closed);
+        commit(&self.0.repo);
+    }
+    fn squash_into_primary(&self) {
+        let held = support::tree_bytes(&self.0.repo, self.0.context_oid(), &ticket());
+        checkout(&self.0.repo, self.0.base);
+        write(&self.0.repo, &ticket(), self.closed(&held));
+        commit(&self.0.repo);
+    }
+    fn table(&self) -> &'static str {
+        "ticket_closures"
+    }
+    fn track(&self, oid: Oid) {
+        self.0
+            .repo
+            .reference(&tracking_context_ref(), oid, true, "fixture")
+            .unwrap();
+    }
+    fn commit_in_context(&self, path: &str, bytes: &str) -> Oid {
+        write(&self.0.context, path, bytes);
+        commit(&self.0.context)
+    }
+    fn leave_lifecycle_unfinished(&self) -> OperationId {
+        let request = self.0.request();
+        let _ = self.0.close(
+            &self.0.failing(FailurePoint::AfterConfirmed),
+            request.clone(),
+        );
+        request.operation_id
+    }
+}
+
+#[test]
+fn context_cleanup_abandon() {
+    cleanup_tests::abandons(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_prepare_outcomes() {
+    cleanup_tests::prepare_outcomes(CleanupWorld::new, CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_runs_with_no_remote() {
+    cleanup_tests::local_runs(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_is_listed_and_resumed() {
+    cleanup_tests::listed_and_resumed(CleanupWorld::new);
+}
+
+#[test]
+fn context_cleanup_confirm_outcomes() {
+    cleanup_tests::confirm_outcomes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_stops_and_crashes() {
+    cleanup_tests::stops_and_crashes(CleanupWorld::remote);
+}
+
+#[test]
+fn context_cleanup_holds_its_item_and_the_repository() {
+    cleanup_tests::holds_its_item_and_the_repository(CleanupWorld::remote, |s| {
+        let (root, id) = (
+            cleanup_tests::Subject::root(s).to_path_buf(),
+            cleanup_tests::Subject::id(s),
+        );
+        use crate::repository::{Mutation, TicketCloseInput, TicketWithdrawClosureInput};
+        vec![
+            Mutation::TicketClose(TicketCloseInput {
+                root: root.clone(),
+                id: id.clone(),
+            }),
+            Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput { root, id }),
+        ]
+    });
 }

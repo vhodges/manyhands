@@ -440,6 +440,7 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("repo setup-cancel", 1, "`repo setup-cancel`"),
     ("remote remove", 1, "`remote remove`"),
     ("document promote", 1, "`document promote`"),
+    ("context cleanup", 1, "`context cleanup`"),
     ("document repair", 1, "`document repair`"),
     ("ticket repair", 1, "`ticket repair`"),
     ("ticket close", 1, "`ticket close`"),

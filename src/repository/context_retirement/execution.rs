@@ -340,6 +340,17 @@ impl RepositoryService {
                 {
                     return Err(crate::repository::closure::record::hold_refusal(holder));
                 }
+                // So does an unfinished context cleanup of either kind (CC28).
+                if let Some(holder) =
+                    crate::repository::promotion::lifecycle_record::cleanup_holder(
+                        &tx,
+                        repository_id,
+                        crate::repository::promotion::cleanup_observe::lifecycle_kind(request.kind),
+                        &request.item_id,
+                    )?
+                {
+                    return Err(crate::repository::closure::record::hold_refusal(holder));
+                }
                 // A terminal remote row may still own discovery/reconciliation
                 // before a local handoff row exists. Its released reservation
                 // is not permission for a new retirement to settle that debt.

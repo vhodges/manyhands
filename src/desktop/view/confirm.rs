@@ -816,6 +816,13 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
             put("Primary", Some(promotion.primary_branch.clone()));
             put("Remote", promotion.remote.clone());
         }
+        // Nor for this one: the desktop has no cleanup of a merged item's
+        // context yet (R-14).
+        PreviewDetailsDto::ContextCleanup(cleanup) => {
+            put("Branch", Some(cleanup.branch.clone()));
+            put("Primary", Some(cleanup.primary_branch.clone()));
+            put("Remote", cleanup.remote.clone());
+        }
     }
     fields
 }

@@ -216,7 +216,7 @@ pub(crate) fn run(
 
 /// Whether the result is that of a promotion or a closure an `operation
 /// resume` continued: its data is the lifecycle's, or a branch record's, of
-/// a closure or of a pull-request promotion.
+/// a closure or of a pull-request promotion, or a cleanup's.
 pub(crate) fn continued_a_lifecycle(envelope: &Envelope<MutationDataDto>) -> bool {
     matches!(
         envelope.data,
@@ -224,6 +224,7 @@ pub(crate) fn continued_a_lifecycle(envelope: &Envelope<MutationDataDto>) -> boo
             MutationDataDto::Lifecycle(_)
                 | MutationDataDto::PullRequestClosure(_)
                 | MutationDataDto::PullRequestPromotion(_)
+                | MutationDataDto::ContextCleanup(_)
         )
     )
 }
