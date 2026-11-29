@@ -34,7 +34,11 @@ use super::{
         SynchronizationObserver, SynchronizationResult, SynchronizationSettings,
         SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
         keys::{SessionCredentialProvider, SessionCredentials},
-        promotion::{lifecycle::CancellationProbe, run::RunObserver},
+        promotion::{
+            cleanup_run::{CleanupContextRequest, ContextCleanupError, ContextCleanupResult},
+            lifecycle::CancellationProbe,
+            run::RunObserver,
+        },
         recovery::{FinalKind, JournalRow, PendingOperation},
         remote::sync::RepublishConsent,
         setup::{
@@ -298,6 +302,21 @@ pub(crate) trait Session {
         progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>>;
 
+    /// Retires a context that work reached the primary from some other way,
+    /// stopped by the call's token and by the flag of the request `asked_of`;
+    /// see `RepositoryService::cleanup_context_observed`. `None` when the
+    /// session cannot run it: nothing was called. `progress` is told of each
+    /// step the run takes.
+    fn cleanup_context(
+        &self,
+        _service: &RepositoryService,
+        _request: CleanupContextRequest,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<ContextCleanupResult, ContextCleanupError>> {
+        None
+    }
+
     /// Polls with the session's credentials, stopped by the call's token and by
     /// the flag of the request `asked_of`; see
     /// `RepositoryService::poll_publication_remote`. `None` when the session
@@ -534,6 +553,18 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
             progress,
             time::OffsetDateTime::now_utc,
         ))
+    }
+
+    fn cleanup_context(
+        &self,
+        service: &RepositoryService,
+        request: CleanupContextRequest,
+        asked_of: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<ContextCleanupResult, ContextCleanupError>> {
+        let mut credentials = self.credentials.try_borrow_mut().ok()?;
+        let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
+        Some(service.cleanup_context_observed(request, &mut credentials, probe, progress))
     }
 
     fn poll_once(
@@ -805,7 +836,12 @@ const REQUEST_CANCEL: &str = "request cancel";
 fn asks_a_parent(record: &RequestRecord) -> bool {
     matches!(
         Command::parse(&record.command),
-        Some(Command::DocumentPromote | Command::TicketClose | Command::TicketWithdrawClosure)
+        Some(
+            Command::DocumentPromote
+                | Command::TicketClose
+                | Command::TicketWithdrawClosure
+                | Command::ContextCleanup
+        )
     )
 }
 
@@ -828,6 +864,11 @@ impl RepositoryService {
             Some(Command::TicketClose | Command::TicketWithdrawClosure) => {
                 self.cancel_ticket_closure(root, operation.operation_id)
             }
+            // A cleanup's record is in the table of its item's kind, which the
+            // operation's ID says: it is in one of the two.
+            Some(Command::ContextCleanup) => Ok(self
+                .cancel_ticket_closure(root, operation.operation_id)?
+                || self.cancel_document_promotion(root, operation.operation_id)?),
             _ => Ok(false),
         }
     }

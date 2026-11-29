@@ -227,6 +227,56 @@ fn completed_item(
     id: &ItemId,
 ) -> Result<(), ProofRefusal> {
     use ProofRefusal::*;
+    match found_item(repository, entries, kind, id)?.ok_or(InvalidPrimaryItem)? {
+        CanonicalItem::Ticket(ticket)
+            if ticket.closed_at.is_none() || ticket.closed_by.is_none() =>
+        {
+            Err(TicketOpen)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the primary holds of an item, by its ID: no copy, a ticket that is open,
+/// or the item done there (a closed ticket, or any copy of a document).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum PrimaryCopy {
+    Absent,
+    Open,
+    Done,
+}
+
+/// The item's copy in the commit `primary`, read as `completion` reads it, but
+/// telling a copy that is not there from one that cannot be read (a second copy,
+/// one that is no regular file, or one that does not parse): that is
+/// `InvalidPrimaryItem`.
+pub(in super::super) fn primary_copy(
+    repository: &git2::Repository,
+    primary: git2::Oid,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<PrimaryCopy, ProofRefusal> {
+    Ok(
+        match found_item(repository, &entries(repository, primary, false)?, kind, id)? {
+            None => PrimaryCopy::Absent,
+            Some(CanonicalItem::Ticket(ticket))
+                if ticket.closed_at.is_none() || ticket.closed_by.is_none() =>
+            {
+                PrimaryCopy::Open
+            }
+            Some(_) => PrimaryCopy::Done,
+        },
+    )
+}
+
+/// The one item `id` names in `entries`, none when there is no such copy.
+fn found_item(
+    repository: &git2::Repository,
+    entries: &Entries,
+    kind: AuthoringKind,
+    id: &ItemId,
+) -> Result<Option<CanonicalItem>, ProofRefusal> {
+    use ProofRefusal::*;
     let ticket_path = format!(".manyhands/tickets/{id}/ticket.md");
     let id_text = id.to_string();
     let mut found = None;
@@ -266,14 +316,7 @@ fn completed_item(
         }
         found = Some(item);
     }
-    match found.ok_or(InvalidPrimaryItem)? {
-        CanonicalItem::Ticket(ticket)
-            if ticket.closed_at.is_none() || ticket.closed_by.is_none() =>
-        {
-            Err(TicketOpen)
-        }
-        _ => Ok(()),
-    }
+    Ok(found)
 }
 
 fn older_open_ticket(

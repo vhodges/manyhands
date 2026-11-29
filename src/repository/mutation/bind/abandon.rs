@@ -18,8 +18,11 @@ use super::{
             OperationFamily, OperationId, OperationRemains, PendingStanding, RepositoryErrorKind,
             RepositoryService,
             bridges::abandon::{
-                AbandonableRemote, RemoteAbandonOutcome, RemoteRemains, RemoteStanding,
+                AbandonableCleanup, AbandonableRemote, CleanupAbandonOutcome, CleanupRemains,
+                CleanupStanding, RemoteAbandonOutcome, RemoteRemains, RemoteStanding,
+                cleanup_step_name,
             },
+            promotion::lifecycle::LifecycleKind,
             read::{local_action, remote_action, remote_phase, remote_step},
             recovery::JournalRow,
         },
@@ -85,6 +88,8 @@ pub(crate) struct OperationAbandonBinding {
     seen: Option<PendingStanding>,
     /// The same, for a synchronization's row of the remote journal.
     remote: Option<RemoteStanding>,
+    /// The same, for a `context cleanup`'s record and its row.
+    cleanup: Option<CleanupStanding>,
     retirement: Option<crate::repository::RetirementAbandonMetadata>,
 }
 
@@ -96,6 +101,9 @@ enum Found {
     /// A synchronization of the remote journal that it closes, or one that
     /// has ended.
     Remote(AbandonableRemote),
+    /// A `context cleanup` of the lifecycle tables, which it closes before the
+    /// remote branch's deletion was observed, or one that has ended.
+    Cleanup(AbandonableCleanup),
 }
 
 impl From<OperationAbandonInput> for OperationAbandonBinding {
@@ -108,6 +116,7 @@ impl From<OperationAbandonInput> for OperationAbandonBinding {
             operation_id,
             seen: None,
             remote: None,
+            cleanup: None,
             retirement: None,
         }
     }
@@ -136,6 +145,15 @@ impl OperationAbandonBinding {
             .scope_key()
             .ok_or_else(|| Answer::stopped(ResultCode::InvalidPath))?;
         let root = Path::new(scope.as_str());
+        // A cleanup is a lifecycle record, which no other journal reads as an
+        // operation this command closes: it is asked first.
+        match service
+            .abandonable_cleanup(root, self.operation_id)
+            .map_err(|error| Answer::of_read(&error))?
+        {
+            AbandonableCleanup::NotACleanup => {}
+            cleanup => return Ok((scope, Found::Cleanup(cleanup))),
+        }
         let found = service
             .abandonable_operation(root, self.operation_id)
             .map_err(|error| Answer::of_read(&error))?;
@@ -262,6 +280,35 @@ impl OperationAbandonBinding {
             Found::Remote(AbandonableRemote::NotFound | AbandonableRemote::Refused) => {
                 observation.text("standing", "another_journal")
             }
+            Found::Cleanup(AbandonableCleanup::Pending(remains)) => {
+                let CleanupStanding { kind, step, row } = &remains.standing;
+                let observation = observation
+                    .text("standing", "cleanup_pending")
+                    .text("kind", lifecycle_action(*kind).as_str())
+                    .text("step", cleanup_step_name(*step));
+                match row {
+                    Some(row) => observation
+                        .text("phase", remote_phase(row.phase).0)
+                        .text("owner_epoch", &row.owner_epoch.to_string())
+                        .text("generation", &row.generation.to_string()),
+                    None => observation.absent("phase"),
+                }
+            }
+            Found::Cleanup(AbandonableCleanup::Ended { abandoned }) => observation.text(
+                "standing",
+                if *abandoned {
+                    "cleanup_abandoned"
+                } else {
+                    "cleanup_complete"
+                },
+            ),
+            Found::Cleanup(AbandonableCleanup::Done(_)) => {
+                observation.text("standing", "cleanup_done")
+            }
+            // Never found: such an ID reads as the local journal's.
+            Found::Cleanup(AbandonableCleanup::NotACleanup) => {
+                observation.text("standing", "another_journal")
+            }
         };
         let observation = if let Some(metadata) = retirement {
             observation.text(
@@ -272,6 +319,109 @@ impl OperationAbandonBinding {
             observation
         };
         ObservationDigest::of_state(command, observation.finish())
+    }
+
+    /// The refusal of an abandon of a cleanup a live process works under:
+    /// `busy`, naming it, with nothing recorded.
+    fn cleanup_busy(&self, service: &RepositoryService, scope: &ScopeKey) -> Answer {
+        Answer::stopped(ResultCode::Busy).naming(
+            service,
+            Path::new(scope.as_str()),
+            Some(&Blocker {
+                family: OperationFamily::Remote,
+                operation_id: self.operation_id,
+                live: Some(true),
+                seen: None,
+            }),
+        )
+    }
+
+    /// The answer to an abandon of a cleanup whose remote branch's deletion
+    /// was observed: it is not abandoned, and the same request that holds it
+    /// (or a resume, when none does) finishes it.
+    fn cleanup_done(&self, owner: Option<&str>) -> Answer {
+        let recovery = match owner.and_then(|owner| crate::repository::RequestId::parse(owner).ok())
+        {
+            Some(request) => vec![crate::repository::mutation::outcome::same_request(request)],
+            None => vec![preserving_resume(self.operation_id)],
+        };
+        Answer {
+            recovery,
+            ..Answer::stopped(ResultCode::RecoveryRequired)
+        }
+    }
+
+    /// What the abandon of a cleanup names of the operation it closed: the
+    /// record's step says whether the remote branch was not deleted
+    /// (`confirmed`) or may have been (`remote_deleting`), and nothing of the
+    /// item's worktree or branches is written.
+    fn cleanup_data(&self, remains: &CleanupRemains) -> MutationDataDto {
+        MutationDataDto::Operation(OperationMutationDto {
+            operation_id: self.operation_id.to_string(),
+            action: Some(lifecycle_action(remains.standing.kind)),
+            state: cleanup_step_name(remains.standing.step).to_owned(),
+            step: remains.row_step.map(|step| remote_step(step).to_owned()),
+            item_id: Some(remains.item_id.clone()),
+            worktree: None,
+            paths: Vec::new(),
+            paths_complete: true,
+            committed: false,
+            released_request_id: None,
+        })
+    }
+
+    /// The domain call of the abandon of a cleanup, and what it came to. It is
+    /// one transaction: it happened or it did not.
+    fn call_cleanup(
+        &self,
+        service: &RepositoryService,
+        accepted: &Accepted,
+        expected: &CleanupStanding,
+    ) -> Ran {
+        let root = accepted.root();
+        match service.abandon_cleanup(&root, self.operation_id, Some(expected)) {
+            Ok(CleanupAbandonOutcome::Abandoned(remains)) => Ran {
+                answer: Answer::stopped(ResultCode::Ok).with_data(self.cleanup_data(&remains)),
+                standing: Standing::Final,
+            },
+            // Another request abandoned it meanwhile: the end state holds.
+            Ok(CleanupAbandonOutcome::AlreadyEnded { abandoned: true }) => Ran {
+                answer: Answer::stopped(ResultCode::AlreadyApplied),
+                standing: Standing::Final,
+            },
+            Ok(CleanupAbandonOutcome::Done(owner)) => Ran {
+                answer: self.cleanup_done(owner.as_deref()),
+                standing: Standing::Stopped {
+                    journal: Some(NO_ROW),
+                },
+            },
+            // It finished, advanced or went since the preview: what is there is
+            // not what was shown. Nothing was changed.
+            Ok(
+                CleanupAbandonOutcome::AlreadyEnded { abandoned: false }
+                | CleanupAbandonOutcome::NotACleanup
+                | CleanupAbandonOutcome::Changed,
+            ) => Ran {
+                answer: Answer::stopped(ResultCode::ExternalChange),
+                standing: Standing::Stopped {
+                    journal: Some(NO_ROW),
+                },
+            },
+            // A process came back to work under the row: nothing was changed,
+            // and the request is answered `busy`, naming it. Any other failure
+            // may leave the transaction's end unknown, and the record is kept
+            // for the same request to find out.
+            Err(error) => {
+                let busy = error.kind == RepositoryErrorKind::RepositoryBusy;
+                let blocker = error.blocker().cloned();
+                Ran {
+                    answer: refused(error).naming(service, &root, blocker.as_ref()),
+                    standing: Standing::Stopped {
+                        journal: busy.then_some(NO_ROW),
+                    },
+                }
+            }
+        }
     }
 
     fn data(&self, remains: OperationRemains) -> MutationDataDto {
@@ -375,6 +525,9 @@ impl OperationAbandonBinding {
     fn call(&self, service: &RepositoryService, accepted: &Accepted) -> Ran {
         if let Some(expected) = &self.remote {
             return self.call_remote(service, accepted, expected);
+        }
+        if let Some(expected) = &self.cleanup {
+            return self.call_cleanup(service, accepted, expected);
         }
         if let Some(metadata) = &self.retirement {
             let result = crate::repository::context_retirement::preserve::begin(
@@ -539,6 +692,7 @@ impl Binding for OperationAbandonBinding {
             // What a call observed, and no part of the request.
             seen: _,
             remote: _,
+            cleanup: _,
             retirement: _,
         } = self;
         builder
@@ -572,6 +726,14 @@ impl Binding for OperationAbandonBinding {
                     return Err(answer);
                 }
             }
+            // A live process holds the row: busy, naming it. Past the remote
+            // branch's deletion the same request finishes the cleanup.
+            Found::Cleanup(AbandonableCleanup::Pending(remains)) if remains.live => {
+                return Err(self.cleanup_busy(call.service, &scope));
+            }
+            Found::Cleanup(AbandonableCleanup::Done(owner)) => {
+                return Err(self.cleanup_done(owner.as_deref()));
+            }
             _ => {}
         }
         self.retirement = if matches!(found, Found::Local(AbandonableOperation::Pending(_))) {
@@ -586,6 +748,9 @@ impl Binding for OperationAbandonBinding {
             }
             Found::Remote(AbandonableRemote::Pending(remains)) => {
                 self.remote = Some(remains.standing);
+            }
+            Found::Cleanup(AbandonableCleanup::Pending(remains)) => {
+                self.cleanup = Some(remains.standing);
             }
             _ => {}
         }
@@ -700,6 +865,36 @@ impl Confirmed for OperationAbandonBinding {
         };
         let found = match found {
             Found::Local(found) => found,
+            Found::Cleanup(AbandonableCleanup::Pending(remains)) => {
+                if remains.live {
+                    return Err(Ran {
+                        answer: self.cleanup_busy(call.service, &scope),
+                        standing: Standing::NotRun { journal: NO_ROW },
+                    });
+                }
+                self.cleanup = Some(remains.standing.clone());
+                return Ok(Seen::State {
+                    found: Self::digest(
+                        &Found::Cleanup(AbandonableCleanup::Pending(remains)),
+                        None,
+                    ),
+                    own: None,
+                });
+            }
+            // Abandoned, by this request's own work or another's: the end state
+            // holds. A cleanup that completed is not what was shown.
+            Found::Cleanup(AbandonableCleanup::Ended { abandoned: true }) => {
+                return Ok(Seen::EndState(Answer::stopped(ResultCode::AlreadyApplied)));
+            }
+            Found::Cleanup(
+                AbandonableCleanup::Ended { abandoned: false } | AbandonableCleanup::NotACleanup,
+            ) => return Err(changed()),
+            Found::Cleanup(AbandonableCleanup::Done(owner)) => {
+                return Err(Ran {
+                    answer: self.cleanup_done(owner.as_deref()),
+                    standing: Standing::NotRun { journal: NO_ROW },
+                });
+            }
             // Closed, by this request's own work or another's: the end
             // state holds. One that completed is not what was shown.
             Found::Remote(AbandonableRemote::Ended { cancelled: true }) => {
@@ -765,6 +960,7 @@ impl Confirmed for OperationAbandonBinding {
         let found = match found {
             Found::Local(found) => found,
             Found::Remote(remote) => return self.preview_remote(call, &scope, remote),
+            Found::Cleanup(cleanup) => return self.preview_cleanup(call, &scope, cleanup),
         };
         self.retirement = if matches!(found, AbandonableOperation::Pending(_)) {
             retirement_metadata(call.service, &scope, self.operation_id)?
@@ -906,6 +1102,77 @@ impl OperationAbandonBinding {
                 }),
             }),
         })
+    }
+}
+
+impl OperationAbandonBinding {
+    /// The preview of the abandon of a `context cleanup`: its step, which says
+    /// whether the remote branch was not deleted (`confirmed`) or may have been
+    /// (`remote_deleting`), and its row. One that has ended is a no-op, one a
+    /// live process holds is `busy`, and one past the remote branch's deletion
+    /// is the same request's to finish.
+    fn preview_cleanup(
+        &mut self,
+        call: &CallContext<'_>,
+        scope: &ScopeKey,
+        found: AbandonableCleanup,
+    ) -> Result<Previewed, Answer> {
+        let remains = match found {
+            AbandonableCleanup::Pending(remains) => remains,
+            AbandonableCleanup::Ended { abandoned: _ } => {
+                return Err(Answer::stopped(ResultCode::AlreadyApplied));
+            }
+            AbandonableCleanup::Done(owner) => return Err(self.cleanup_done(owner.as_deref())),
+            AbandonableCleanup::NotACleanup => {
+                return Err(Answer::stopped(ResultCode::InvalidInput));
+            }
+        };
+        if remains.live {
+            return Err(self.cleanup_busy(call.service, scope));
+        }
+        let observation = Self::digest(
+            &Found::Cleanup(AbandonableCleanup::Pending(remains.clone())),
+            None,
+        )
+        .to_stored();
+        let CleanupRemains {
+            standing,
+            item_id,
+            row_step,
+            live: _,
+            owner,
+        } = *remains;
+        Ok(Previewed {
+            observation,
+            // The request is finished with its answer, not released.
+            effects: vec![PreviewEffect::OperationClosed],
+            details: PreviewDetailsDto::OperationAbandon(OperationAbandonPreviewDto {
+                retirement: None,
+                root: scope.as_str().to_owned(),
+                operation_id: self.operation_id.to_string(),
+                action: Some(lifecycle_action(standing.kind)),
+                state: cleanup_step_name(standing.step).to_owned(),
+                step: row_step.map(|step| remote_step(step).to_owned()),
+                item_id: Some(item_id),
+                worktree: None,
+                paths: Vec::new(),
+                paths_complete: true,
+                committed: false,
+                request_id: owner,
+                files_changed: false,
+                git_state_changed: false,
+                evidence: None,
+            }),
+        })
+    }
+}
+
+/// The action a lifecycle's reservation row carries, which a cleanup's
+/// operation is listed under: a ticket's `close`, a document's `promote`.
+fn lifecycle_action(kind: LifecycleKind) -> crate::repository::OperationAction {
+    match kind {
+        LifecycleKind::TicketClosure => crate::repository::OperationAction::Close,
+        LifecycleKind::DocumentPromotion => crate::repository::OperationAction::Promote,
     }
 }
 

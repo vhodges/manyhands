@@ -338,6 +338,15 @@ pub(in super::super) fn claim_scoped(
         )? {
             return Err(crate::repository::closure::record::hold_refusal(holder));
         }
+        // So does an unfinished context cleanup of either kind (CC28).
+        if let Some(holder) = crate::repository::promotion::lifecycle_record::cleanup_holder(
+            tx,
+            id,
+            crate::repository::promotion::cleanup_observe::lifecycle_kind(request.kind),
+            &request.item_id,
+        )? {
+            return Err(crate::repository::closure::record::hold_refusal(holder));
+        }
         let blocked: bool=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM remote_operation_records WHERE repository_id=?1 AND (phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling') OR {} OR reconciliation_required!=0))", recovery::holds_remote_index_debt_sql(&call, "")), [id],|r|r.get(0)).map_err(RepositoryError::sqlite)?;
         if blocked {
             return Err(recovery_required());
@@ -443,6 +452,13 @@ pub(in super::super) fn claim_initial(
             || crate::repository::promotion::record::pull_request_promotion_holder(
                 tx,
                 id,
+                &request.item_id,
+            )?
+            .is_some()
+            || crate::repository::promotion::lifecycle_record::cleanup_holder(
+                tx,
+                id,
+                crate::repository::promotion::cleanup_observe::lifecycle_kind(request.kind),
                 &request.item_id,
             )?
             .is_some()

@@ -758,6 +758,12 @@ fn guidance(d: PollDisposition) -> &'static str {
         PollDisposition::MaterializationIncomplete => {
             "Inspect and repair the retained partial materialization."
         }
+        PollDisposition::Merged => {
+            "Done on the primary while its remote branch remains: run context cleanup to delete the branch and retire the context."
+        }
+        PollDisposition::Unheld => {
+            "Closed on the primary, but its branch holds changes the primary does not: review them with context cleanup --prepare."
+        }
         _ => panic!("exceptional guidance only"),
     }
 }
@@ -1074,6 +1080,17 @@ fn ticket_fast_forward() -> Result<(), FixtureError> {
 fn all_three_fast_forward() -> Result<(), FixtureError> {
     clean_case(&[None, Some(D), Some(T)])
 }
+// Cycle 05 Part D: a document context at a tip the primary holds reads `merged`.
+fn assert_current_but_held_document(r: &RemotePollReport) {
+    for t in r.targets() {
+        let expected = if t.target().is_some_and(|x| x.remote_ref() == reference(D)) {
+            PollDisposition::Merged
+        } else {
+            PollDisposition::Current
+        };
+        assert_eq!(t.disposition(), expected);
+    }
+}
 fn already_current() -> Result<(), FixtureError> {
     let p = Pair::new()?;
     let base = p.base()?;
@@ -1088,23 +1105,14 @@ fn already_current() -> Result<(), FixtureError> {
     let initial = p.poll()?;
     assert_eq!(sentinel_states(&p.b.repo()?)?, sentinels);
     assert_eq!(initial.targets().len(), 3);
-    assert!(
-        initial
-            .targets()
-            .iter()
-            .all(|t| t.disposition() == PollDisposition::Current)
-    );
+    assert_current_but_held_document(&initial);
     let before = snapshot(&p.b)?;
     let odb = objects(&p.b.repo()?)?;
     let refs = all_refs(&p.b.repo()?)?;
     for _ in 0..2 {
         let r = p.poll()?;
         assert_eq!(r.targets().len(), 3);
-        assert!(
-            r.targets()
-                .iter()
-                .all(|t| t.disposition() == PollDisposition::Current)
-        );
+        assert_current_but_held_document(&r);
         assert_eq!(snapshot(&p.b)?, before);
         assert_eq!(objects(&p.b.repo()?)?, odb);
         assert_eq!(all_refs(&p.b.repo()?)?, refs);

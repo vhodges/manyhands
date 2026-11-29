@@ -433,8 +433,12 @@ pub const CLI_CASES: &[&str] = &[
     "document_promote_pull_request_blocked",
     "ticket_withdraw_closure_ticket_closed",
     "ticket_withdraw_closure_publication_remote_required",
+    "context_cleanup_preview",
+    "context_cleanup_blocked",
+    "context_cleanup_ok_no_remote",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
+    "context_cleanup_blocked_text",
     "poll_once_retirement_stopped_text",
     "context_observe_local_text",
     "context_observe_local_unknown_text",

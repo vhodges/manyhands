@@ -73,6 +73,7 @@ commands! {
     ContextPrepare => "context prepare",
     ContextRelease => "context release",
     ContextRetire => "context retire",
+    ContextCleanup => "context cleanup",
     DocumentPromote => "document promote",
     TicketClose => "ticket close",
     TicketWithdrawClosure => "ticket withdraw-closure",
@@ -169,7 +170,10 @@ impl Command {
             // One parent operation, recorded in its lifecycle's own table
             // and, once it deletes the remote context, in the remote
             // journal under the same ID.
-            Self::DocumentPromote | Self::TicketClose | Self::TicketWithdrawClosure => true,
+            Self::DocumentPromote
+            | Self::TicketClose
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => true,
             // One write in the request's own transaction, with no operation
             // ID and no row: the record finished with it is
             // what says it was made.
@@ -221,7 +225,8 @@ impl Command {
             | Self::ItemRepublish
             | Self::DocumentPromote
             | Self::TicketClose
-            | Self::TicketWithdrawClosure => false,
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => false,
             Self::KeyImport | Self::KeySelect | Self::KeyClear => true,
             Self::DocumentCreate
             | Self::DocumentSave
@@ -276,7 +281,8 @@ impl Command {
             | Self::ItemRepublish
             | Self::DocumentPromote
             | Self::TicketClose
-            | Self::TicketWithdrawClosure => false,
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => false,
             Self::IndexRebuild => true,
             Self::DocumentCreate
             | Self::DocumentSave
@@ -325,6 +331,7 @@ impl Command {
         match self {
             Self::TicketClose
             | Self::TicketWithdrawClosure
+            | Self::ContextCleanup
             | Self::DocumentPromote
             | Self::RemoteSelect
             | Self::RemoteRemove
@@ -388,7 +395,8 @@ impl Command {
             | Self::ItemRepublish
             | Self::DocumentPromote
             | Self::TicketClose
-            | Self::TicketWithdrawClosure => false,
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => false,
             Self::RepoCreate => true,
             Self::DocumentCreate
             | Self::DocumentSave
@@ -454,7 +462,10 @@ impl Command {
             Self::ItemRepublish => true,
             // A promotion and a closure stop at the safe points of their
             // one runner, and of the children it runs.
-            Self::DocumentPromote | Self::TicketClose | Self::TicketWithdrawClosure => true,
+            Self::DocumentPromote
+            | Self::TicketClose
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => true,
             Self::DocumentCreate
             | Self::DocumentSave
             | Self::DocumentMove
@@ -531,7 +542,8 @@ impl Command {
             // `finishes == stops || resume` (design, Command Predicates).
             | Self::DocumentPromote
             | Self::TicketClose
-            | Self::TicketWithdrawClosure => true,
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => true,
             Self::DocumentCreate
             | Self::DocumentSave
             | Self::DocumentMove
@@ -586,7 +598,10 @@ impl Command {
             // and the repository: a local-only or cleanup-only run never
             // connects, and one that does reports `connecting` itself (D5
             // decision 11).
-            Self::DocumentPromote | Self::TicketClose | Self::TicketWithdrawClosure => ProgressStage::Observing,
+            Self::DocumentPromote
+            | Self::TicketClose
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => ProgressStage::Observing,
             // An approval connects to the host to see the key it
             // presents, and does nothing else there.
             Self::HostApprove | Self::HostReplace => ProgressStage::Connecting,
@@ -657,7 +672,8 @@ impl Command {
             | Self::ItemRepublish
             | Self::DocumentPromote
             | Self::TicketClose
-            | Self::TicketWithdrawClosure => false,
+            | Self::TicketWithdrawClosure
+            | Self::ContextCleanup => false,
             Self::FolderCreate => true,
             Self::DocumentCreate
             | Self::DocumentSave
@@ -743,6 +759,10 @@ impl Command {
             | Self::DocumentPromote
             | Self::TicketClose
             | Self::TicketWithdrawClosure
+            // A cleanup retires a context a merge left behind, and deletes
+            // its remote branch: its caller is shown the commits it holds
+            // and consents to that state (Wave 06 Cycle 05).
+            | Self::ContextCleanup
             // A resolution records that a context was never published: its
             // caller is shown the context, the remote's answer and the choice.
             | Self::ItemResolveHistory | Self::RemoteResolveHistory => true,
@@ -849,6 +869,7 @@ mod tests {
             Command::TicketWithdrawClosure.name(),
             "ticket withdraw-closure"
         );
+        assert_eq!(Command::ContextCleanup.name(), "context cleanup");
         assert_eq!(Command::PollConfigure.name(), "poll configure");
         assert_eq!(Command::PollPause.name(), "poll pause");
         assert_eq!(Command::PollResume.name(), "poll resume");
@@ -876,12 +897,16 @@ mod tests {
                     | Command::DocumentPromote
                     | Command::TicketClose
                     | Command::TicketWithdrawClosure
+                    | Command::ContextCleanup
             );
             // A promotion or a closure looks first, and reports its steps'
             // stages itself (D5 decision 11).
             let lifecycle = matches!(
                 command,
-                Command::DocumentPromote | Command::TicketClose | Command::TicketWithdrawClosure
+                Command::DocumentPromote
+                    | Command::TicketClose
+                    | Command::TicketWithdrawClosure
+                    | Command::ContextCleanup
             );
             let stopping = local
                 || comment
@@ -985,6 +1010,7 @@ mod tests {
                         | Command::DocumentPromote
                         | Command::TicketClose
                         | Command::TicketWithdrawClosure
+                        | Command::ContextCleanup
                         | Command::ItemResolveHistory
                         | Command::RemoteResolveHistory
                 ),
@@ -1119,6 +1145,7 @@ mod tests {
             Command::DocumentPromote,
             Command::TicketClose,
             Command::TicketWithdrawClosure,
+            Command::ContextCleanup,
         ] {
             assert!(command.needs_confirmation(), "{command:?}");
             assert!(command.has_operation(), "{command:?}");
@@ -1188,6 +1215,7 @@ mod tests {
                 &[
                     "ticket close",
                     "ticket withdraw-closure",
+                    "context cleanup",
                     "document promote",
                     "remote select",
                     "remote remove",

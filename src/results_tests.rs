@@ -1085,6 +1085,8 @@ fn problem_codes_have_unique_snake_case_strings_and_fixed_guidance() {
             "parent_cycle",
             "operations_unreadable",
             "setup_unreadable",
+            "primary_not_checked_out",
+            "primary_dirty",
             "unknown_problem",
         ]
     );

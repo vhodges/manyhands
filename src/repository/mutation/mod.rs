@@ -72,10 +72,12 @@ pub(super) use bind::comment::comment_synchronization;
 #[cfg(test)]
 pub(crate) use bind::conflict::attempt_for as conflict_resolve_attempt;
 pub(crate) use bind::poll::category_code;
+pub(in super::super) use bind::poll::merged_of as poll_merged;
 pub(in super::super) use bind::poll::poll_data as poll_report_data;
 use bind::{
     Binding, Confirmed,
     abandon::OperationAbandonBinding,
+    cleanup::ContextCleanupBinding,
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
     context::{ContextPrepareBinding, ContextReleaseBinding},
@@ -103,6 +105,7 @@ use bind::{
 };
 pub use bind::{
     abandon::OperationAbandonInput,
+    cleanup::ContextCleanupInput,
     comment::CommentAddInput,
     conflict::{ConflictResolutionInput, ConflictResolveInput},
     context::{ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput},
@@ -136,28 +139,31 @@ pub use confirm::CONFIRMATION_LIFETIME_SECONDS;
 pub use dto::{
     BlockedDto, BlockerDto, CancelDto, CommentMutationDto, CommentMutationType,
     CommentPendingReason, ConflictNextAction, ConflictNextDto, ConflictResolutionMutationDto,
-    ConflictResolutionMutationType, ContextMutationDto, ContextRetirementMutationDto,
-    ContextRetirementMutationType, ContextRetirementState, DocumentMutationDto, HistoryMarkerState,
-    HistoryRelation, HostMutationDto, HostObservationDto, HostPreviewDto, HostReplacementDto,
-    IdentityMutationDto, IdentityPreviewDto, ItemRepublishPreviewDto,
-    ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto, KeyDeletionPreviewDto,
-    KeyDeletionState, KeyGenerationState, KeyMutationDto, LifecycleBlockedDto, LifecycleBlocker,
-    LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
-    LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
-    LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
-    LifecyclePlannedClosureDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
-    LifecyclePreviewDto, LifecyclePublicationPendingReason, LifecyclePublicationState,
-    LifecycleRecording, LocalCommitDto, LocalIdentityDto, MutationDataDto,
-    OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
-    PollMutationCompletion, PollMutationDto, PollPolicyMutationDto, PollRetirementCompletion,
-    PollRetirementDebt, PollRetirementItemDto, PollRetirementItemState, PollRetirementMutationDto,
-    PollRetirementMutationType, PollTargetDisposition, PollTargetDto, PrepareDataDto,
-    PreviewDetailsDto, PreviewDto, PreviewEffect, PreviewEffectDto, PreviewIdentityDto,
-    PreviewIdentitySource, PrimaryLocalCommitsDto, PrimaryLocalCommitsType,
-    PullRequestClosureAction, PullRequestClosureDto, PullRequestClosureMutationDto,
-    PullRequestClosureMutationType, PullRequestClosurePreviewDto, PullRequestClosurePreviewType,
-    PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataDto,
-    PullRequestLinkDataType, PullRequestPromotionMutationDto, PullRequestPromotionMutationType,
+    ConflictResolutionMutationType, ContextCleanupConfigurationDto, ContextCleanupMutationDto,
+    ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewDto,
+    ContextCleanupPreviewType, ContextCleanupRemoteBranch, ContextMutationDto,
+    ContextRetirementMutationDto, ContextRetirementMutationType, ContextRetirementState,
+    DocumentMutationDto, HistoryMarkerState, HistoryRelation, HostMutationDto, HostObservationDto,
+    HostPreviewDto, HostReplacementDto, IdentityMutationDto, IdentityPreviewDto,
+    ItemRepublishPreviewDto, ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto,
+    KeyDeletionPreviewDto, KeyDeletionState, KeyGenerationState, KeyMutationDto,
+    LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
+    LifecycleIntegrationKind, LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto,
+    LifecycleMutationType, LifecyclePathChangeDto, LifecyclePathChangeKind,
+    LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto, LifecyclePlannedIntegration,
+    LifecyclePlannedPublication, LifecyclePreviewDto, LifecyclePublicationPendingReason,
+    LifecyclePublicationState, LifecycleRecording, LocalCommitDto, LocalIdentityDto,
+    MutationDataDto, OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
+    PollMadeReadyState, PollMergedDto, PollMutationCompletion, PollMutationDto,
+    PollPolicyMutationDto, PollRetirementCompletion, PollRetirementDebt, PollRetirementItemDto,
+    PollRetirementItemState, PollRetirementMutationDto, PollRetirementMutationType,
+    PollTargetDisposition, PollTargetDto, PrepareDataDto, PreviewDetailsDto, PreviewDto,
+    PreviewEffect, PreviewEffectDto, PreviewIdentityDto, PreviewIdentitySource,
+    PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestClosureAction,
+    PullRequestClosureDto, PullRequestClosureMutationDto, PullRequestClosureMutationType,
+    PullRequestClosurePreviewDto, PullRequestClosurePreviewType, PullRequestClosurePublication,
+    PullRequestClosureRecording, PullRequestLinkDataDto, PullRequestLinkDataType,
+    PullRequestPromotionMutationDto, PullRequestPromotionMutationType,
     PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
     PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteHistoryChoicesDto,
     RemoteHistoryDto, RemoteHistoryEntryDto, RemoteMutationDto, RemoteRemovalPreviewDto,
@@ -264,6 +270,24 @@ pub(in super::super) fn finish_cancel_request(
             )))),
             ..bind::Answer::stopped(ResultCode::Ok)
         },
+        now,
+    )
+}
+
+/// Finishes the request that holds the operation of an abandoned `context
+/// cleanup`, in the abandon's transaction, with the external change its record
+/// stores, and does not release it (R-36).
+pub(in super::super) fn finish_cleanup_request(
+    tx: &rusqlite::Transaction<'_>,
+    scope_key: &str,
+    operation_id: OperationId,
+    now: i64,
+) -> Result<Option<String>, super::ReadError> {
+    records::finish_cleanup_request(
+        tx,
+        scope_key,
+        operation_id,
+        &bind::Answer::stopped(ResultCode::ExternalChange),
         now,
     )
 }
@@ -691,6 +715,7 @@ pub enum Mutation {
     ContextPrepare(ContextPrepareInput),
     ContextRelease(ContextReleaseInput),
     ContextRetire(ContextRetireInput),
+    ContextCleanup(ContextCleanupInput),
     DocumentPromote(DocumentPromoteInput),
     TicketClose(TicketCloseInput),
     TicketWithdrawClosure(TicketWithdrawClosureInput),
@@ -751,6 +776,7 @@ impl Mutation {
             Self::ContextPrepare(_) => Command::ContextPrepare,
             Self::ContextRelease(_) => Command::ContextRelease,
             Self::ContextRetire(_) => Command::ContextRetire,
+            Self::ContextCleanup(_) => Command::ContextCleanup,
             Self::DocumentPromote(_) => Command::DocumentPromote,
             Self::TicketClose(_) => Command::TicketClose,
             Self::TicketWithdrawClosure(_) => Command::TicketWithdrawClosure,
@@ -799,6 +825,9 @@ impl Mutation {
             Self::TicketClose(input) => Some(Box::new(LifecycleBinding::from(input.clone()))),
             Self::TicketWithdrawClosure(input) => {
                 Some(Box::new(LifecycleBinding::from(input.clone())))
+            }
+            Self::ContextCleanup(input) => {
+                Some(Box::new(ContextCleanupBinding::from(input.clone())))
             }
             Self::DocumentCreate(_)
             | Self::DocumentSave(_)
@@ -876,6 +905,7 @@ impl Mutation {
             Self::DocumentPromote(input) => Box::new(LifecycleBinding::from(input)),
             Self::TicketClose(input) => Box::new(LifecycleBinding::from(input)),
             Self::TicketWithdrawClosure(input) => Box::new(LifecycleBinding::from(input)),
+            Self::ContextCleanup(input) => Box::new(ContextCleanupBinding::from(input)),
             Self::PollConfigure(input) => Box::new(PollPolicyBinding::from(input)),
             Self::PollPause(input) => Box::new(PollPolicyBinding::from(input)),
             Self::PollResume(input) => Box::new(PollPolicyBinding::from(input)),

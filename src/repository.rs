@@ -59,6 +59,7 @@ mod git_fixtures;
 #[cfg(test)]
 mod index_step_tests;
 mod integration;
+mod item_merges;
 pub mod keys;
 pub use blocker::{Blocker, Sleeper, WaitPolicy};
 pub(crate) use blocker::{BlockerRow, LiveHolder};
@@ -144,10 +145,11 @@ pub use remote::{
     RemotePublicationEvidence, RemoteRefClassification, RemoteRefObservation, RemoteRefPlan,
     RemoteRefPlanError, RemoteRefTarget, RemoteReservation, RemoteReservationOutcome,
     RemoteSafePointOutcome, RemoteSnapshot, ResolveSynchronizationOutcome,
-    ResolveSynchronizationRequest, SafePointRequest, SynchronizationConflictInspection,
-    SynchronizationConflictPath, SynchronizationError, SynchronizationObserver,
-    SynchronizationOutcome, SynchronizationResult, SynchronizationSettings, SynchronizationStage,
-    SynchronizationTarget, SynchronizeRemoteRequest,
+    ResolveSynchronizationRequest, RootCheckout, SafePointRequest,
+    SynchronizationConflictInspection, SynchronizationConflictPath, SynchronizationError,
+    SynchronizationObserver, SynchronizationOutcome, SynchronizationResult,
+    SynchronizationSettings, SynchronizationStage, SynchronizationTarget, SynchronizeRemoteRequest,
+    root_checkout,
 };
 pub use setup::cancel::{
     CancelSetupRequest, LocalBranch, RemoteBranch, SetupCancelError, SetupCancelReport,

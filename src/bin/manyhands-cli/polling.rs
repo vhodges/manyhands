@@ -15,9 +15,9 @@
 use clap::ArgMatches;
 use manyhands::{
     repository::{
-        Mutation, MutationDataDto, PollConfigureInput, PollMutationDto, PollOnceInput,
-        PollPauseInput, PollResumeInput, PollRetirementMutationDto, RepositoryService,
-        SetupPollDto,
+        Mutation, MutationDataDto, PollConfigureInput, PollMadeReadyState, PollMutationDto,
+        PollOnceInput, PollPauseInput, PollResumeInput, PollRetirementMutationDto,
+        RepositoryService, RootCheckout, SetupPollDto, root_checkout,
     },
     results::{Envelope, RecoveryActionKind, ResultCode},
 };
@@ -106,10 +106,29 @@ fn shown(value: Option<&str>) -> String {
     value.map_or_else(|| "none".to_owned(), field)
 }
 
-/// The report's fields, then a line per target with the domain's guidance. A
-/// slug isn't added: a poll names refs and items as the domain reports them.
-fn report(data: &PollMutationDto) -> String {
-    let mut out = human_admin::fields_without(data, &["targets"]);
+/// The line that follows the primary's own, when the root checkout is not on
+/// a clean primary (design Part F, R-18). It reads the checkout as it is now,
+/// not the disposition: `inaccessible` also comes from the obstruction scan,
+/// and the checkout may have changed since the poll, or the answer be a
+/// replay (R-44, K-19).
+fn checkout_warning(primary: &str, root: &str) -> Option<String> {
+    (root_checkout(std::path::Path::new(root), primary) != RootCheckout::OnCleanPrimary).then(
+        || {
+            let primary = field(primary);
+            format!(
+                "  merges into {primary} are not noticed until the root is on {primary} with no changes\n"
+            )
+        },
+    )
+}
+
+/// The report's fields, then a line per target with the domain's guidance, then
+/// a line per item the poll brought and, under a ticket's, the dependents it
+/// made ready. A slug isn't added to a target: a poll names refs and items as
+/// the domain reports them. With the `root` of a fresh answer, the primary
+/// target's lines are followed by `checkout_warning`.
+fn report(data: &PollMutationDto, root: Option<&str>) -> String {
+    let mut out = human_admin::fields_without(data, &["targets", "merged"]);
     if data.targets.is_empty() {
         out.push_str("targets: none\n");
     }
@@ -124,6 +143,40 @@ fn report(data: &PollMutationDto) -> String {
             shown(target.after_oid.as_deref()),
             target.disposition.guidance(),
         ));
+        // The primary is the one target of no kind and no item, named by a
+        // branch ref; a malformed target names nothing.
+        if let (Some(root), None, None, Some(name)) = (
+            root,
+            target.kind,
+            target.item_id.as_deref(),
+            target
+                .target
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/heads/")),
+        ) {
+            out.extend(checkout_warning(name, root));
+        }
+    }
+    for merged in &data.merged {
+        out.push_str(&format!(
+            "merged: {} {} at {}\n",
+            merged.kind.as_str(),
+            field(&merged.item_id),
+            field(&merged.merged_at),
+        ));
+        match (&merged.made_ready, merged.made_ready_state) {
+            (Some(ready), Some(PollMadeReadyState::Current)) => {
+                for dependent in ready {
+                    out.push_str(&format!(
+                        "  made ready: {} {}\n",
+                        field(&dependent.id),
+                        shown(dependent.slug.as_deref()),
+                    ));
+                }
+            }
+            (_, Some(state)) => out.push_str(&format!("  made ready: {}\n", state.as_str())),
+            (_, None) => {}
+        }
     }
     out
 }
@@ -178,9 +231,11 @@ fn setup_poll_lines(data: &SetupPollDto) -> String {
 
 /// Historical results are immutable. Only the envelope's ordinary child
 /// recovery actions describe what can be done now; never reconstruct a loop.
-fn retirement_report(data: &PollRetirementMutationDto) -> String {
+fn retirement_report(data: &PollRetirementMutationDto, root: &str) -> String {
     let mut out = String::from("poll (original observation report):\n");
-    out.push_str(&report(&data.poll));
+    // The warning is read from the checkout as it is now (R-44), so the frozen
+    // report does not matter to it.
+    out.push_str(&report(&data.poll, Some(root)));
     out.push_str(&format!(
         "retirements (as-of-pass): completion={} stop_code={}\n",
         data.completion.as_str(),
@@ -272,11 +327,13 @@ fn once_output_in_mode(
     let body = match &envelope.data {
         Some(MutationDataDto::Poll(data)) => {
             plain.data = None;
-            report(data)
+            // The checkout is read where the poll ran: the answer's own root.
+            let root = envelope.scope.repository.as_deref().unwrap_or(root);
+            report(data, Some(root))
         }
         Some(MutationDataDto::PollRetirement(data)) => {
             plain.data = None;
-            retirement_report(data)
+            retirement_report(data, envelope.scope.repository.as_deref().unwrap_or(root))
         }
         Some(MutationDataDto::SetupPoll(data)) => {
             plain.data = None;

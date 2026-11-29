@@ -362,7 +362,8 @@ pub fn repair_data(envelope: &Envelope<MutationDataDto>) -> &RepairMutationDto {
             | MutationDataDto::Lifecycle(_)
             | MutationDataDto::PullRequestClosure(_)
             | MutationDataDto::PullRequestPromotion(_)
-            | MutationDataDto::PullRequestLink(_),
+            | MutationDataDto::PullRequestLink(_)
+            | MutationDataDto::ContextCleanup(_),
         )
         | None => panic!("the envelope carries no repair data"),
     }
