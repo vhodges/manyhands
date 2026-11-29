@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-p7st2 (`01M87685PKX0TF007VW1MB1RGJ`), branch `manyhands/ticket/01M87685PKX0TF007VW1MB1RGJ`. Wave: [Wave 06](../Waves/wave-06-pull-request-workflow.md). Design: [Cycle 06 design](../plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-implementation.md). Folded in: vh-fk279 (`01M84H83Q65MCH42FYBS1WR5WP`, decision 3).
 
-Status: **draft**, revision 4, 2026-11-29. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 has not been independently reviewed. Nothing has been built or run for this Cycle.
+Status: **approved**, 2026-11-29 (decision 7): revision 4, with the approval's edits in revision 5. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 and revision 5's edits have not been independently reviewed. Nothing has been built or run for this Cycle.
 
 Revision history:
 
@@ -17,6 +17,8 @@ Revision history:
 - Revision 3: a scoped re-review (1 Blocking, 4 Important, 12 Minor) and an adversarial round (1 Blocking, 6 Important, 8 Minor) of revision 2. Both rounds found blockers in the same mechanism, the desktop's scattered treatment of a request as a lifecycle, so revision 3 states it as required outcomes (design Part K, LP1 to LP11) with a test-first sweep at Task 6, as the planning skill directs.
 - Revision 3 (Cycle document `fe27931a`, design `c2140cef`, plan `a29d4835`) had a scoped re-review with an adversarial look at Part K (1 Blocking, 5 Important, 10 Minor).
 - Revision 4: its findings. The blocker was again in the lifecycle plumbing, the sweep's coverage, so revision 4 widens the sweep and adds an end-to-end test per new verb and a source scan, and does not rewrite the mechanism. Not independently reviewed.
+- Revision 4 (Cycle document `e3b6c28b`, design `edefb3b0`, plan `824a9513`) was approved by the owner (decision 7).
+- Revision 5: the approval's edits only: decisions 7 and 8, the status lines, the follow-on ticket's name, and vh-fk279's closure moved to approval. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -59,14 +61,14 @@ Authorities, in order:
 
 ## Explicit Exclusions And Downstream Obligations
 
-- **`repo inspect`'s listing of outstanding links** (Cycle 04 decision 12): deferred to a follow-on ticket (decision 1), filed at approval. The desktop offers each item's link from the item.
+- **`repo inspect`'s listing of outstanding links** (Cycle 04 decision 12): deferred to the follow-on ticket vh-5qq1g (`01M8M2Y06QV19AY13M601VD8B9`) (decision 1), filed at approval. The desktop offers each item's link from the item.
 - **Arrival rows** (the poll's `merged` list in Activity): none (decision 2). An arrival shows as the item's new state, its `merged_at` and its dependents' readiness.
 - **Changing an enabled repository's mode or forge in the desktop** (decision 4): the CLI's `remote select` with `integration` or `forge` and the skills cover it. The desktop shows the pending change it starts, whichever front end started it. The desktop's Select cannot start one: it names no mode or forge, and a pull-request repository's change must keep its remote (Cycle 02 Contract 8).
 - **No library, CLI, schema or golden change.** Every library call this Cycle makes is public on main today (design Baseline Facts). Outside `src/desktop/` the Cycle edits documents and the shipped skills only. The fast tier is the whole test gate (AGENTS.md, "Desktop-only and drafts changes").
 - **No appearance tests.** Tests read model state, actions, enablement, the words a model gives and what a service receives.
 - **No real pull-request lifecycle in a desktop test.** No non-SSH publication remote can be selected (RFC, Testing), so every pull-request answer and preview a desktop test meets is canned, and no test reaches the network (design R-29).
 
-**Notes to leave on other tickets at approval** (the planning skill's step 9): vh-fk279, that it is folded into this Cycle and closes with it; the new follow-on ticket, its scope (Cycle 04 decision 12) and acceptance, filed by the planning session at approval, its ID recorded in the ledger at Task 0.
+**Notes left on other tickets at approval** (the planning skill's step 9): vh-fk279 has a comment naming this Cycle as where its work is, and is closed as superseded (decision 8); the follow-on ticket vh-5qq1g (`01M8M2Y06QV19AY13M601VD8B9`) holds its scope (Cycle 04 decision 12) and acceptance, and Task 0 records its ID in the ledger.
 
 ## Departures From The RFC And Earlier Cycles
 
@@ -113,15 +115,16 @@ Authorities, in order:
 
 ## Product-Owner Decisions
 
-Decisions 1 to 6 are of 2026-11-29.
+Decisions 1 to 8 are of 2026-11-29.
 
 1. **`repo inspect`'s listing of outstanding links is deferred to a follow-on ticket.** The desktop offers each item's link from the item, as `ticket show` and `document show` give it. This amends Cycle 04's decision 12 and K-10. Chosen over doing it in this Cycle, which needs a library read with the per-item outstanding rule, a `repo inspect` field, its schema, human output and goldens, and over dropping it from the RFC.
 2. **No arrival rows.** The desktop does not list the poll's `merged` arrivals: an arrival shows as the item's new state (Closed, or no longer offered for approval), its `merged_at`, its dependents' readiness, and the retirement or Clean up offer that follows. Chosen over rows from both poll paths, which needs a new public read of a poll's recorded arrivals because the automatic poll's report carries none, and over rows from Check now only, which would differ between the two paths.
-3. **vh-fk279 is folded into this Cycle.** Every label names the configured primary, in both modes, and vh-fk279 closes with this Cycle. Chosen over keeping it separate, which would have two branches change the same strings.
+3. **vh-fk279 is folded into this Cycle.** Every label names the configured primary, in both modes, and vh-fk279 closes with this Cycle (amended by decision 8: it is closed at approval). Chosen over keeping it separate, which would have two branches change the same strings.
 4. **Changing an enabled repository's mode or forge stays out of the desktop.** The CLI's `remote select` with `integration` or `forge`, and the skills, cover the conversion of the owner's work repository; the desktop shows any pending change and offers its link and its cancellation. Chosen over Settings › Remotes gaining the mode and forge fields.
 5. **The design outline was approved for drafting** ("write them"): Parts A to J as outlined in chat, one Cycle, the repository side (Parts A to D) before the items (Parts E to J).
 6. **Managed documents.** These documents are authored as Manyhands managed documents and published with `item sync`, so the owner reviews them in the desktop; the execution ledger stays on the ticket branch (the owner's instruction from Cycle 02's planning, 2026-11-25).
-
+7. **The documents are approved and implementation is authorized**, as recommended: revision 4 (Cycle document `e3b6c28b`, design `edefb3b0`, plan `824a9513`); rulings R-41 (a refused pull-request add says why in the Add sheet, which stays open, and in Activity) and R-42 (a resend after a restart is rebuilt from the row's command, with K-11) as written; the named test edits E-1 to E-11 and E-5b; and subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 6a's checkpoint and the final review. The follow-on ticket of decision 1 is vh-5qq1g (`01M8M2Y06QV19AY13M601VD8B9`).
+8. **vh-fk279 is closed at approval as superseded**, not with this Cycle: its status is `superseded`, a comment names this Cycle as where its work is, and it is closed with `ticket close` (its branch held only its ticket and that comment). Its scope stays in this Cycle (decision 3, design Part A, Acceptance A1), and the Wave 06 document's entry for it is ticked at this Cycle's closure (design D-5). This amends decision 3.
 ## Known Limits
 
 - K-1: The desktop reports no arrivals (decision 2): a merge shows only as the item's state, its `merged_at` and its dependents' readiness.
@@ -138,7 +141,7 @@ Decisions 1 to 6 are of 2026-11-29.
 
 ## Open Questions
 
-None at this revision. The rulings the approval message names for the owner's eye are R-11, R-13, R-18, R-19, R-33, R-34, R-35, R-41 and R-42.
+None at this revision. The rulings the approval message named for the owner's eye were R-11, R-13, R-18, R-19, R-33, R-34, R-35, R-41 and R-42; they are approved as written (decision 7).
 
 ## Review Record
 
@@ -168,3 +171,5 @@ None at this revision. The rulings the approval message names for the owner's ey
 | Review round 3 | A refused add leaves the sheet open and silent | ruling | The sheet shows the refusal too (design R-41) | `view/workspace/add_sheet.rs` about 476-480 |
 | Review round 3 | A resend read the request off the worker | ruling | Rebuilt from the row's verb; K-11 (design R-42) | `services/resends.rs` about 381-419 |
 | Review rounds 1 to 3 | Blockers in the same mechanism each round | settled | Required outcomes, widened sweep, end-to-end tests per verb and a source scan; not rewritten again (design Part K, R-46) | The planning skill, step 7 |
+| Approval | Revision 4, its rulings, the named edits and the execution method | decision | Approved as recommended (decision 7); revision 5's edits not independently reviewed | Owner, 2026-11-29 |
+| Approval | vh-fk279's closure, planned for this Cycle's closure | decision | Closed at approval as superseded (decision 8) | Owner, 2026-11-29 |
