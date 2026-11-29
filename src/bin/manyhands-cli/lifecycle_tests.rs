@@ -1586,6 +1586,21 @@ fn a_resumed_cleanup_says_what_became_of_the_remote_branch() {
     let text = stdout(&out);
     assert!(text.contains("remote branch: none\n"), "{text}");
     assert!(text.contains("context: retired\n"), "{text}");
+    // A finish whose index step is owed answers `discovery_pending` with
+    // `pending` null: the context is retired all the same, and says so.
+    let mut owed = envelope.clone();
+    owed.code = ResultCode::DiscoveryPending;
+    let out = output(&owed, false);
+    let text = stdout(&out);
+    assert!(text.contains("remote branch: none\n"), "{text}");
+    assert!(text.contains("context: retired\n"), "{text}");
+    // Nothing observed of the remote's branch and nothing pending: no claim.
+    let Some(MutationDataDto::ContextCleanup(data)) = &mut owed.data else {
+        unreachable!()
+    };
+    data.remote_branch = None;
+    let text = stdout(&output(&owed, false)).to_owned();
+    assert!(!text.contains("context: retired"), "{text}");
 }
 
 /// An `operation resume` that continued a pull-request promote to its end

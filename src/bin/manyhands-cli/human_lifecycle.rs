@@ -674,7 +674,10 @@ pub fn cleanup_output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> O
     }
     let mut notes = Vec::new();
     match (data.pending, &data.configuration) {
-        (None, _) if envelope.code == ResultCode::Ok => body.push_str("context: retired\n"),
+        // No reason pending, with the remote's branch settled, is a finished
+        // cleanup, which answers `ok`, or `discovery_pending` with its index
+        // step owed: the context is retired either way.
+        (None, _) if data.remote_branch.is_some() => body.push_str("context: retired\n"),
         (None, _) => {}
         (Some(reason), configuration) => {
             body.push_str(&format!("cleanup pending: {}\n", reason.as_str()));
