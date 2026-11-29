@@ -129,6 +129,29 @@ Task 0 complete: no name changed shape (Fact 12's one changed claim is a stateme
 - Review (Sonnet 5.5) of `4b863c73..fe3b529d`: spec compliant, task quality approved; 0 Critical, 0 Important, 3 Minor, deferred to the final review: (m1) a closing ticket's details sheet lists "Closed at" and "Closed by" beside "Lifecycle: Closing" (`view/item/details.rs` `fields`) — the design does not name these rows; a candidate for "Closing recorded at/by"; (m2) doc comments over-long or raggedly wrapped at `model/markers.rs:2`, `model/tickets.rs` `blocked_reasons`, `view/tabs.rs` `share_remotes`; (m3) `view/tickets/row.rs` lists the Closing marker before Closed (harmless). The reviewer judged the implementer's unlisted choices consistent with Part E item 2. Cannot-verify items: the gates and red runs rest on the report, as for every task; `file-map.md`'s row is `| 5 |`, and the diff's 24 files are all under `src/desktop/`.
 - Task 5: complete (commits 4b863c73..fe3b529d, review clean, 3 Minor deferred).
 
+## Task 6a: The Lifecycle Plumbing's Checkpoint
+
+- Step 1: `origin/main` is `4d5590d7`, already merged (`git merge-base --is-ancestor origin/main HEAD` holds at `3ebdffab`); no merge needed.
+- Ruling P-1 applied: the sweep and tables are drafted by a read-only designer on Opus 5.5 (`task-6a-sweep.md` in the SDD workspace), then checked by a separate fresh Opus 5.5 reviewer, then copied here verbatim.
+- The designer (Opus 5.5) swept `src/desktop/` at `3ebdffab` (revision 1): 82 places (S1-S54 Part K, F1-F20 Part F, E1-E8 exhaustive `Intent` matches), Baseline Fact 24 re-read from the library, Table K (182 rows), Table F3 (7), Table F7 (51), the source scan's allow-list (42 files, 9 patterns), four owner stops (OS-1 to OS-4: answers no row of Part F item 7 fits) and discrepancies D1 to D13 (D1: a pull-request promote reports `observing` and `connecting` to `pushing` only, so the design's "Share the branch with <remote>" step could never light).
+- A fresh checker (Opus 5.5) checked it against the source: adoptable with corrections; 16 findings, 4 Blocking (C-1 `view/lifecycle/running.rs:168-215` `running`'s step note missed; C-2 `view/lifecycle/outcome.rs:148-181` `guidance` missed; C-3 `view/conflict.rs:146-176` `SheetSource::note` missed; C-4 F7-18 holds only for a request's own run, a new owner stop OS-5), 6 Important (C-5 D1 to the owner; C-6 `no_record` and Prepare again read only `Lifecycle` data, so every unsuccessful pull-request answer says nothing was kept; C-7 `ContextHistoryUnresolved` missing; C-8 F7-37's sources; C-9 created contexts after a committed checkpoint; C-10 `sharing` hears nothing for a committed but unpublished close or withdraw), 6 Minor. It confirmed OS-1 to OS-4, D1 and section 3.
+- Rulings 6a-1 to 6a-6 (written into the tables):
+  - Ruling 6a-1 (C-9): a branch-record answer (pull-request close, new branch, withdraw) with `effects.checkpoint` `committed` takes the item's created context out as a save does (`services/created_contexts.rs` about 157-168) — otherwise its release on leave is refused — a context kept a little longer; pinned by 6b.
+  - Ruling 6a-2 (C-10): such an answer that committed but did not publish is heard by `sharing` as `Heard::Saved { item, kind: Ticket }`, so the ticket reads unshared — as a ticket save is heard, and decision 10's Share… acts from it — none; pinned by 6c.
+  - Ruling 6a-3 (C-6): the dialog's `no_record` and Prepare again read the path and the pull-request data: neither shows for an answer whose commit was written — NO_RECORD would say nothing was kept when a commit was — none; pinned by Tasks 8, 9 and 11.
+  - Ruling 6a-4: a withdraw's `recording` (reported only by a rerun, retry, resend or resume, D2) lights ShareBranch, the withdraw's own second step — mapping it to a step the path lacks leaves nothing lit — a step lit a moment early; Tasks 7 and 9.
+  - Ruling 6a-5: `Lifecycle` data in a pull-request repository is read by the row's verb or the mode first, not as a direct answer (K159, K175), since branch records' blocked stops and resumes' refused consents carry it (D5) — departs from LP8's literal order — none; Tasks 6c and 7.
+  - Ruling 6a-6: decision 10's rows keep the withdraw's "Withdrawn on <branch>." beside the close's "Recorded on <branch>.", and the library's second way out, Open repository details… (`way_out.rs:159-167` routes `[SyncItem, Inspect]`) — within decision 10, which drops only Prepare again and NO_RECORD — one more button.
+- Owner stops, decided by the owner on 2026-11-29 (Cycle document decisions 9 to 12, revision 6 `53dad990`; the design amended at `8483c885`), each the recommended resolution: decision 9 (OS-1, OS-2, OS-4: the nearest existing row; the rare stops take today's Failed handling, never NO_RECORD), decision 10 (OS-3: Share…), decision 11 (OS-5: a resumed stop shows as its own run does), decision 12 (D1: one promote step lit from `connecting` to `pushing`).
+- The designer's revision 2 applied C-1 to C-16 (85 places, Table K 192 rows, F3 8, F7 60, allow-list 43 files), keeping one reservation on C-8 (`ClosedSince` means the shared branch holds a closure again, not the primary); revision 3 wrote decisions 9 to 12 (44 markers replaced).
+- The checker's scoped re-check of revision 3 (appended to its check): every finding C-1 to C-16 addressed, the C-8 reservation accepted; three new errors: R-1 (Blocking) Ruling 6a-3 as first written withheld Prepare again on every written answer, contradicting decision 9's Prepare again for a close's `remote_branch_deleted`, whose only route it is (`way_out.rs:172-175`); R-2 (Important) decision 11's "whatever its data" also caught no-data resume answers (`busy`, `original_request_required`) that existing tests pin as `Resumed`; R-3 (Important) `ClosedSince` had no words, and its data cannot be told from `WithdrawClosed`.
+- Ruling 6a-3, amended (R-1): NO_RECORD never shows for an answer whose commit was written; Prepare again is withheld on such an answer only where the library's route does not name `PrepareAgain` — the library's route is the authority for the way on — none.
+- Ruling 6a-7 (R-2): decision 11 keeps an `OperationResume` answer that carries data of any variant whose operation is a listed lifecycle row of the item; a resume answer with no data stays `Resumed` with message and code, as today — the owner's case is a stop that carries `Synchronization` or `SynchronizationConflict` data — none.
+- Ruling 6a-8 (R-3): a withdraw's `ticket_closed` has one header (the design's withdraw row) and one line for both of its sources: "<primary> or the ticket's shared branch already holds a closure, so it can't be withdrawn." — the data cannot tell them apart — a line slightly wider than either case, a copy change.
+- Revision 4 (the designer): Rulings 6a-3 as amended, 6a-7 and 6a-8 written into F11, section 6, F7-15, F7-18a, F7-22a, F7-23, F7-37, K7a, section 2's OS-5, D7 and the Rulings section. The orchestrator checked those rows by `grep` (F7-15 and F7-22a keep Prepare again as their only route; K7a keeps a resume answer with data of any variant and leaves no-data answers `Resumed`; F7-37 carries 6a-8's line) and that no "PENDING OWNER" remains. Revision 4's edits had no further independent review.
+- Step 3 done: the sweep and tables (revision 4) are Appendix C, verbatim, and the checker's check and re-check are Appendix D, verbatim. They are the source of the rows of Tasks 6b, 6c, 7, 8, 9, 11 and 13; a row the tables lack is a 6a defect, and a place no outcome fits still stops for the owner.
+- Task 6a: complete (checkpoint; no code; tables adopted at revision 4).
+
 ## Appendix A: Baseline Facts re-check, Task 0 Step 2 (research agent, verbatim)
 
 # Task 0 Step 2: baseline facts check
@@ -556,3 +579,664 @@ Rules read from the source: `src/desktop/mod.rs` and `model/mod.rs` and `view/mo
 ## CI list
 
 This Cycle adds no integration test target: every new test is a unit test of the `manyhands` binary (`--features desktop-test-support --bin manyhands`, `build.yml:129`, which runs the whole binary's tests without a list), including the new `src/desktop/lifecycle_places_tests.rs` and `src/desktop/model/link_actions_tests.rs`, which are modules of that binary; Task 14's skill edits are covered by the existing `--test cli` (in `build.yml:117` and in AGENTS.md's fast tier) and add no `tests/*.rs` file. So `.github/workflows/build.yml`'s test list (line 117) and AGENTS.md's fast-tier list do not change. One constraint from the same workflow: the desktop release lint (`build.yml:125-126`, `cargo clippy --features desktop --bin manyhands -D warnings`, not `--all-features`) fails on test-support items that leak into release code, so every item added for tests only (`PollingBackend` script, `from_stored_for_testing` uses, a test-only accessor) must be `#[cfg(test)]`-gated.
+
+## Appendix C: Task 6a sweep and tables, revision 4 (designer, verbatim)
+
+# Task 6a: The Lifecycle Plumbing's Sweep And Tables
+
+Drafted by the read-only designer (Ruling P-1) at the ticket worktree `HEAD` `3ebdffab`. Paths are under `src/desktop/` unless they start with `src/repository/` or `src/results.rs`; line numbers are this `HEAD`'s. Verbs: C close, P promote, W withdraw, X cleanup; "-d" direct, "-pr" pull request. A test is cited as `file` `name`; module paths follow Task 0's Appendix B (`desktop::<module path>::…`).
+
+Revision 2 (after the checkpoint check, `task-6a-check.md`, findings C-1 to C-16; controller Rulings 6a-1 to 6a-3). Every finding was checked against the source before it was applied; all sixteen are applied, C-8 with one reservation kept (D7: `ClosedSince` leaves its closure on the published head, not on the primary, so the withdraw row's words do not fit it):
+- C-1: F21 added (the dialog's running step words, `view/lifecycle/running.rs:188`); F17 gains `model/activity/requests/offers.rs:165-171` and today's "Tidying up…".
+- C-2: F22 added (`view/lifecycle/outcome.rs:148-182` `guidance`), with rows F7-52 and F7-53; section 7's entry for `outcome.rs` corrected.
+- C-3: S55 added (`view/conflict.rs:146-176` `SheetSource::note`), with rows K90a to K90e; its new notes are words for the owner.
+- C-4: F7-18 restricted to a request's own run; K7 split into K7 and K7a; the gap becomes owner stop OS-5 (D4).
+- C-5: D1 became an owner stop; section 3's and section 5's pull-request promote rows were written both ways until the owner decided (revision 3).
+- C-6: OS-3's reason corrected (Prepare again, NO_RECORD and Open repository details… are shown today, wrongly); F11 and the affected F7 rows follow Ruling 6a-3.
+- C-7: F7-16a and F7-39a added (`ContextHistoryUnresolved`), in OS-4. C-8: F7-37 and D7 list all four `ticket_closed` answers. C-9: K75 to K77 follow Ruling 6a-1. C-10: K175a and K175b added (Ruling 6a-2). C-11: F7-34a added (a withdraw's `publication_remote_required`), in OS-4.
+- C-12: section 7 gains `stage_words` and the sheet-source patterns (43 files listed, `view/operations.rs` new), excludes the test-only support modules by name, and names the places no pattern can see. C-13: the new branch's citation in section 3 and K37 corrected. C-14: S23, S36 and F16 complete. C-15: the two tables' own rulings are written as Rulings 6a-4 and 6a-5 (adopted in revision 3). C-16: K139a and K139b added.
+- Owner stops OS-1 to OS-5 and D1 went to the owner, each affected row carrying the checker's recommended resolution.
+
+Revision 3 (the owner's decisions of 2026-11-29, Cycle document decisions 9 to 12, each the recommended resolution): every owner-stop marker is replaced by the decided text with its decision: OS-1, OS-2 and OS-4 by decision 9, OS-3 by decision 10, OS-5 by decision 11, D1 by decision 12; section 2 records each stop as decided; section 5 keeps only the pull-request promote's decided single step, and section 3's promote row stands as found; D7's reservation is kept, as decision 9 asks (F7-37); Rulings 6a-4 and 6a-5 are adopted as written. Nothing else changed.
+
+Revision 4 (the checker's re-check of revision 3, R-1 to R-3; controller rulings only): Ruling 6a-3 amended (R-1) in F11, section 6 and the Rulings, and F7-15, F7-22a and F7-23 checked against it; Ruling 6a-7 (R-2) in section 2's OS-5, K7a and F7-18a; Ruling 6a-8 (R-3) in F7-37 and D7. Nothing else changed.
+
+How the sweep was run: a grep of every production file of `src/desktop/` (test files are `*_tests.rs`, anything under a `*_tests/` directory, `test_support/` and `view/harness.rs`, which is `#[cfg(all(test, feature = "desktop-test-support"))]`, `view/mod.rs:21-22`) for Part K's patterns and the task's list, then each helper found followed to its callers until a caller decides something. The source scan of section 7 reproduces the grep.
+
+## 1. The Sweep
+
+### 1.1 What the grep found
+
+Production hits of `TicketClose|DocumentPromote` (word-bounded; `TicketClosed`, `TicketCloseInput` and `DocumentPromoteInput` are other names): 63 lines in 23 files (one a doc comment, `model/lifecycle_lock.rs:10`), 6 of them in `services/scheduler/reconfigure.rs`'s inline tests. `JobKind::TicketClose` and `JobKind::DocumentPromote`: only `services/requests.rs:778-779` (`job_kind`); tests use them for `answer_job`/`hold_job`. `MutationDataDto::Lifecycle`: `model/operations.rs:324`, `model/operations/lifecycle.rs:41`, `model/activity/lifecycle_lines.rs:133`, `model/operations/review.rs:74`, `services/created_contexts.rs:141`. `PreviewDetailsDto::Lifecycle`: `view/lifecycle/confirm.rs:263`, `:390`, `view/confirm.rs:801`. `OperationAction::Close|Promote`: `model/lifecycle_lock.rs:175-176`, `model/operations/pending.rs:107-108,127`, `model/activity/states/pending.rs:244-245`, `model/activity/copy/states.rs:296-297`, `services/pending_conflicts.rs:99-100`. The strings `"ticket close"` and `"document promote"` appear in no production line (one doc comment, `test_support/delaying.rs:234`); `"context cleanup"` and `"ticket withdraw-closure"` appear nowhere in `src/desktop/`. `is_lifecycle`: `model/operations/pending.rs:124`. `lifecycle_verb`, `LifecycleVerb`, `lifecycle_item`: none yet (Task 6b adds them).
+
+Test helpers that build a close or a promote (not places; each feeds the tests named below): `model/activity_tests/intents.rs` `intent` and `lifecycle_answer` (295); `model/activity_tests/scene.rs` `succeed` (374-378); `model/activity_tests/s1.rs` `cases` (187, 279); `model/activity_tests/tables.rs` `subjects` (176); `model/activity_tests/log_more.rs` `clearing`; `model/activity_tests/states_pending.rs` `lifecycle(kind)` (82, E-13); `view/activity_tests/cases.rs` `requests`; `view/activity_tests/pending.rs` `pending`, `pending_shell`; `view/operations/republish_tests.rs` `close_answer`; `view/lifecycle/lock_restart_tests.rs` `lock_of`; `view/workspace/settings_sheet_tests/keyboard.rs` and `returns.rs` `lifecycle`; `view/workspace/resolve_sheet_tests/focus.rs` `h1`, `focus_late.rs` `close_shell`; `view/workspace/add_sheet_tests/ways.rs` `open_repository_details`; `view/item/posting_tests/support.rs` `chip`; `test_support/delaying.rs` `answer_next_prepare` (238), `answer_job` (191), `hold_job`; `view/harness.rs:567` (a `LockKey` for a lock). 59 test or test-support files hold a close-or-promote pattern, 26 the `"ticket close"`/`"document promote"` strings.
+
+### 1.2 The places
+
+Part K places are S1 to S55 (S55 added in revision 2); Part F places reached by the same patterns (lighting, words, outcomes) are F1 to F22 (F21 and F22 added in revision 2); the exhaustive `Intent` matches that the compiler forces are E1 to E8. "Today" is `3ebdffab`.
+
+| # | file:line | function | what it decides | LP | verbs it must handle | existing tests |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | `model/operations.rs:318-326` | `Operations::apply`, `WorkerEvent::Finished` arm | keeps an answer as a lifecycle answer: intent `TicketClose`/`DocumentPromote`, or data `MutationDataDto::Lifecycle` only; so an `OperationResume` answered with `PullRequestClosure`, `PullRequestPromotion` or `ContextCleanup` data is dropped | LP1 | C, P, W, X; d and pr; own request, `OperationResume`, conflict's resume, resend | `view/lifecycle/outcome_tests.rs` `running_lights_each_step_from_its_stage`; `view/lifecycle/interruption_tests.rs` `p5_a_close_stranded_at_closing_resumes_after_relaunch`; `view/operations/resume_tests.rs` `resume_resends_the_named_request_and_opens_running`, `a_resumed_child_conflict_offers_resolve_and_resume`; `model/activity_tests.rs` `request_copy_table` |
+| S2 | `model/operations/lifecycle.rs:29-53` | `Operations::lifecycle_answered` | tells the lock which item an answer is about: `Lifecycle.item_id`, else the id of a `TicketClose`/`DocumentPromote` intent, else returns (a resume with pull-request data tells no lock) | LP1 | C, P, W, X | `model/lifecycle_lock_tests.rs` `the_dialog_and_the_worker_lock_and_an_answer_awaits_its_rows`; `view/lifecycle/lock_tests.rs` `a_stop_before_closing_unlocks`, `a_finished_or_missing_row_unlocks`; `view/lifecycle/lock_restart_tests.rs` `each_pre_acceptance_answer_unlocks` |
+| S3 | `model/lifecycle_lock.rs:229-252` | `LifecycleLocks::answered` | the item awaits its rows; an `&LifecycleMutationDto` sets or ends the L-4 exemption, `None` leaves it | LP1 | C-d, P-d (exemption); every other verb only awaits | `model/lifecycle_lock_tests.rs` `an_undoable_tidy_up_stop_exempts_its_row_until_it_changes`; `view/lifecycle/lock_tests.rs` `a_changed_context_cleanup_unlocks_with_check_again` |
+| S4 | `view/lifecycle/running.rs:117-131` | `LifecycleDialog::shown` | `Ended` only for a kept answer (`lifecycle_answer`), else a finished resume is `Resumed` (message and code only) | LP1 | C, P, W, X | `view/lifecycle/outcome_tests.rs` (8 tests); `view/operations/resume_tests.rs` `a_resent_close_answered_busy_reads_still_running`, `resume_is_not_offered_while_in_flight_and_busy_reads_still_running` |
+| S5 | `view/lifecycle/actions.rs:221-250` | `enter_submitted` | Enter on a sent run reads the kept answer (`:229`) and its offers | LP1 | C, P, W, X | `view/keyboard_tests/lifecycle.rs` `a_failed_run_is_retried_by_keyboard`; `view/lifecycle/credential_tests.rs` `enter_on_a_locked_key_unlocks` |
+| S6 | `view/lifecycle/made_ready.rs:112-125` | `read_made_ready` | reads the made-ready titles from the kept answer (`:117`) | LP1 | C (reads), P, W, X (nothing) | `view/lifecycle/made_ready_tests.rs` (6 tests) |
+| S7 | `model/activity/requests.rs:350-362` | `Row::lifecycle_lines` | Activity's finished description from the kept answer, only for a `TicketClose`/`DocumentPromote` intent: a resume's row shows none | LP1, LP2 | C, P, W, X; own and resumed | `model/activity_tests.rs` `request_copy_table` |
+| S8 | `services/resends.rs:322-341` | `lifecycle_operation` | the operation a republish's follow-on resumes: the kept answer's `operation_id`, else the item's one listed row | LP1 | C, P, W, X | `view/operations/republish_stop_tests.rs` `republish_under_a_resume_then_resumes`, `stop_and_republish_cancels_republishes_then_resends`; `view/operations/republish_follow_tests.rs` `the_whole_chain_is_followed_and_read_again_on_reopening` |
+| S9 | `services/mod.rs:1122-1137` | `lifecycle_of` | whether an in-flight intent is the lifecycle of a key: its close or merge, or a resume of a listed operation. Callers: `services/mod.rs:941-950` (`lifecycle_lock`, the lock's worker source), `view/lifecycle/prepare.rs:266-282` (`in_flight_with`: Continue, Resume, Retry wait), `view/operations/resume.rs:57-70` (a row's Resume waits), `view/workspace/activity.rs:238-250` (Activity's "Still running…") | LP2, LP4 (worker source) | C, P, W, X | `view/lifecycle/lock_tests.rs` `every_tab_and_window_of_the_item_is_read_only`, `a_comment_waits_while_the_close_runs`; `view/lifecycle_tests.rs` `continue_is_not_offered_while_the_close_runs`, `continue_is_not_offered_while_a_row_resume_runs`; `view/operations/resume_tests.rs` `a_running_resume_counts_as_in_flight`; `view/operations/resume_activity_tests.rs` `a_running_resume_makes_the_stranded_row_still_running` |
+| S10 | `services/worker.rs:1051-1072` | `in_flight_twin` (called at `:1007`) | a close or merge under a request ID already in flight is not queued twice | LP2 | C, P, W, X | `services/resends_tests.rs` `a_resume_or_close_already_out_is_not_queued_twice`, `a_stopped_or_finished_resume_is_not_a_twin`; `services/worker_retire_tests.rs` `retire_request_twin` |
+| S11 | `view/lifecycle.rs:301-323` | `reopen` (caller `view/operations.rs:95-117` `open_lifecycle`, from Activity's Open…) | the dialog's kind and item from a `TicketClose`/`DocumentPromote`; `None` otherwise | LP2 | C, P, W, X | `view/lifecycle/outcome_tests.rs` `the_operation_entry_reopens_the_dialog`; `view/activity_tests/focus.rs` `a_dialog_from_a_row_returns_focus_to_its_row` |
+| S12 | `view/lifecycle.rs:328-351` | `reopen_as` (caller `view/conflict/submit.rs:421`) | refuses any request that is not a close or merge | LP2 | C, P, W, X | `view/conflict/review_tests.rs` `closing_the_sheet_still_resends_the_lifecycle`; `view/conflict/answer_tests.rs` `a_lifecycle_child_resolution_sends_the_lifecycle_again` |
+| S13 | `view/lifecycle/resumed.rs:30-54` | `follow_resume` (callers `view/operations/resume.rs:96`, `view/conflict/submit.rs:396`) | refuses any intent that is not a close or merge (`:40-45`) | LP2, LP11 | C, P, W, X | `view/operations/resume_tests.rs` `resume_resends_the_named_request_and_opens_running`; `view/conflict/lifecycle_resume_tests.rs` `a_child_resolutions_resume_sends_the_holding_close_again` |
+| S14 | `view/lifecycle/prepare.rs:284-289` | `LifecycleDialog::item_id` (read by `view/lifecycle.rs:543`, `prepare.rs:272`, `repair.rs:147,162,200,381`, `republish.rs:112,121,204`) | the dialog's item; `None` for any other intent, which silently disables the dialog's lock, `in_flight_with`, repair and republish | LP2 | C, P, W, X | `view/lifecycle/lock_tests.rs` `the_dialog_locks_from_saving_and_releases_when_dropped`; `view/conflict/repair_tests.rs` `repair_locally_syncs_and_opens_the_sheet_on_conflict` |
+| S15 | `view/lifecycle.rs:542-554` | `sync_lock` | the dialog lock source: holds the key in every phase before the run is sent | LP2, LP4 (dialog source) | C, P, W, X | `view/lifecycle/lock_tests.rs` `the_dialog_locks_from_saving_and_releases_when_dropped` |
+| S16 | `view/lifecycle/repair.rs:338-368` | `resolve_child_conflict` | the conflict sheet's `held` request only for a shown `TicketClose`/`DocumentPromote` (`:347-362`); source by `heading.kind` (`:364-367`) | LP2 | C, P, W (X has no child) | `view/operations/resume_tests.rs` `a_resumed_child_conflict_offers_resolve_and_resume`; `view/conflict/entry_tests.rs` `resolve_conflict_opens_the_childs_sheet` |
+| S17 | `view/lifecycle/republish.rs:110-125`, `200-210` | `republish_in_flight`, `republish_waiting`, `republishing` | Republish… by `item_id()` | LP2 | C, P, W (X has no Republish way out) | `view/operations/republish_stop_tests.rs` (7 tests); `view/operations/republish_follow_tests.rs` `a_waiting_republish_hides_republish_elsewhere` |
+| S18 | `view/lifecycle/outcome.rs:208-215` with its caller `view/workspace/activity_facts.rs:53-60` | `item_of`, `request_facts` | whether a finished request is a lifecycle, so its row hides the recoveries its dialog owns (`dialog_owns`, `activity_facts.rs:114`) | LP2 | C, P, W, X | `view/lifecycle/outcome_canned_tests.rs` `a_lifecycle_entry_keeps_the_recovery_its_dialog_does_not_own` |
+| S19 | `model/activity/intent_words.rs:39-57` (callers `model/activity/requests.rs:140-146` row item, `:402` group subject) | `item_of` | the item and kind an intent is about: Activity's item name and attention subject | LP2 | C, P, W, X | `model/activity_tests.rs` `request_copy_table`, `each_source_makes_its_rows` (subjects table) |
+| S20 | `model/activity/requests/offers.rs:64-71` | `Row::finished_offers` | Open… only for a finished close or merge | LP2 | C, P, W, X | `view/lifecycle/outcome_canned_tests.rs` `each_way_out_offers_its_button`, `a_lifecycle_entry_keeps_the_recovery_its_dialog_does_not_own` |
+| S21 | `services/created_contexts.rs:141-151` | `CreatedContexts::finished` | a close, merge or resume whose `Lifecycle` data says tidied takes the item's created context out | LP2 | C-d, P-d (tidy); C-pr new branch; X | `services/created_contexts_tests.rs` `a_tidied_close_takes_its_context_out`; `view/lifecycle/after_tests.rs` `tabs_reopen_from_primary_after_cleanup` |
+| S22 | `view/conflict/entry.rs:59-101` | `Entry::of_request` | the conflict sheet's source of a finished request: `TicketClose` → `Close(Some)`, `DocumentPromote` → `Merge(Some)`, a resume by `ReviewOf::Lifecycle` and the item's kind | LP2 | C, P, W | `view/conflict/entry_tests.rs` `resolve_conflict_opens_the_childs_sheet`; `view/operations/resume_tests.rs` `a_resumed_child_conflict_offers_resolve_and_resume` |
+| S23 | `view/conflict/entry.rs:107-115` with `services/pending_conflicts.rs:91-110` | `Entry::of_pending`, `candidates` | a remote `Close`/`Promote` row's conflict → `Close(None)`/`Merge(None)`, kind by action | LP2 | C, P, W (a withdraw's row is `Close`); X rows never conflict | `view/conflict/entry_tests.rs` `a_pending_resolve_row_offers_review_changes_after_restart`; `view/conflict/answer_tests.rs` `after_a_restart_a_child_resolution_resumes_the_parent_row`; also `services/pending_conflicts.rs:50-54` (`PendingSource::lifecycle`) and `:113-135` (`offered`: a lifecycle child's row is not offered beside its parent's), the same for every verb (C-14) |
+| S24 | `model/operations/review.rs:51-95` | `conflict_of` | a lifecycle child's conflict from `Lifecycle` data with `ResolveChildConflict` (`:74-87`), naming the item; a branch record's child conflict arrives as `SynchronizationConflict` data (`src/repository/mutation/bind/lifecycle.rs:1669-1686`) and reads as `ReviewOf::Synchronization` with no item | LP2 | C, P (both modes), W | `view/conflict/entry_tests.rs` `resolve_conflict_opens_the_childs_sheet`, `a_resume_that_settles_the_conflict_clears_its_review` |
+| S25 | `view/conflict/submit.rs:195-210`, `384-430` | `register`, the sheet's close follow-up | a lifecycle source registers a follow-up; on close, `follow_resume` with a rebuilt `TicketClose`/`DocumentPromote` (`:391-395`) or `reopen_as` the held request (`:407-430`) | LP2, LP11 | C, P, W | `view/conflict/lifecycle_resume_tests.rs` `a_child_resolutions_resume_sends_the_holding_close_again`; `view/conflict/review_tests.rs` `closing_the_sheet_still_resends_the_lifecycle`, `a_lifecycle_that_cannot_be_sent_again_resumes_its_row`; `view/conflict/followup_tests.rs` `a_retry_from_activity_after_a_refusal_resends_the_lifecycle` |
+| S26 | `services/mod.rs:690-703` | the drain | a finished `ItemSync`/`ItemRepublish`/`TicketClose`/`DocumentPromote` whose publication effect is published or current clears the item's comment chips | LP2 | C, P (both modes), W, X (publishes nothing) | `view/item/posting_tests/reload.rs` `a_republish_or_a_lifecycle_that_publishes_clears_the_chip` |
+| S27 | `view/workspace/activity.rs:202-251` | `activity_inputs` (`lifecycles`, `running`) | Activity's lifecycle rows (`LifecycleRow::of`, `:212`) and whether one runs (`lifecycle_of`, `:249`) | LP2 | C, P, W, X | `view/operations/resume_activity_tests.rs` `a_running_resume_makes_the_stranded_row_still_running`; `model/activity_tests.rs` `each_source_makes_its_rows` |
+| S28 | `model/activity/states/pending.rs:242-247` | `authoring_of` | a pending row's item kind by its action (`Close` ticket, `Promote` document) for its name | LP2 | C, P, W, X (verb-agnostic: a ticket's cleanup is `Close`, a document's `Promote`, Baseline Fact 16) | `model/activity_tests.rs` `each_source_makes_its_rows` |
+| S29 | `model/operations/pending.rs:88-121` | `LifecycleRow::new`, `LifecycleRow::of` | a `Close`/`Promote` row with `next_action` Resume is a lifecycle row; kind by action, no verb | LP3 | C, P, W, X (by `attribution.command`) | `model/operations_tests.rs` `a_lifecycle_row_is_not_a_synchronization`; `model/activity_tests.rs` `each_source_makes_its_rows`; `view/operations/resume_tests.rs` `a_lifecycle_row_offers_resume_after_restart` |
+| S30 | `model/activity/rows.rs:278-284`; `model/activity/states/pending.rs:57-78`; `view/activity/actions.rs:125-132` | `ActivityAction::ResumeLifecycle`, `row`, `run_activity_action` | the row's Resume offer and its rebuild to a `LifecycleRow` | LP3, LP11 | C, P, W, X | `model/activity_tests.rs` `each_source_makes_its_rows` (`states_pending.rs` `pending_rows`); `view/activity_tests.rs` `each_action_runs_its_handler`; `view/activity_tests/narrow.rs` `rows_fit_a_narrow_activity` |
+| S31 | `model/lifecycle_lock.rs:168-213` | `LifecycleLocks::rows_read` | the lock's rows: `Close`/`Promote` rows by kind, item, step, operation and time, no command; `Busy` keeps, `Failed` empties (`:189-197`) | LP3, LP4 (record source), LP6 (read standing) | C, P, W, X | `model/lifecycle_lock_tests.rs` `every_step_from_closing_or_integrating_on_locks`, `a_busy_read_keeps_the_rows_and_a_failed_one_clears_them`, `any_locking_row_of_the_item_locks_it`; `view/lifecycle/lock_restart_tests.rs` `an_unreadable_repository_gives_no_record_lock` |
+| S32 | `model/lifecycle_lock.rs:273-279` | `LifecycleLocks::item_of` | the kind and item of a listed operation, for a resend | LP3 | C, P, W, X | `services/resends_tests.rs` `a_resumes_answer_sends_the_named_request_or_nothing`; `view/operations/resume_tests.rs` `a_resume_naming_an_unknown_lifecycle_sends_nothing` |
+| S33 | `services/resends.rs:381-422` | `resend` | after `original_request_required`, rebuilds `TicketClose`/`DocumentPromote` from the row's kind (`:393-406`), or `PollOnce` for a Check now row (`:388-392`); `held` finds a session `TicketClose`/`DocumentPromote`/`PollOnce` under the named ID (`:407-415`) | LP3 | C, P, W, X, Check now | `services/resends_tests.rs` `a_resumes_answer_sends_the_named_request_or_nothing`, `a_resume_or_close_already_out_is_not_queued_twice`, `resume_dead_check_now`; `view/lifecycle/interruption_tests.rs` `p5_a_close_stranded_at_closing_resumes_after_relaunch` |
+| S34 | `model/lifecycle_lock.rs:283-306` | `LifecycleLocks::state` | `Locked(Dialog|Worker|Record)`, `Awaiting`, `Untidied`, `Open`; `LockSource` carries no verb | LP4 | C, P (both modes), W, X | `model/lifecycle_lock_tests.rs` `the_dialog_and_the_worker_lock_and_an_answer_awaits_its_rows`, `any_locking_row_of_the_item_locks_it` |
+| S35 | `view/item/lock.rs:54-68` | `lock_words`, `locked_text` | "Closing…" for a ticket, "Merging…" for a document, "Retiring…" for a retirement | LP4 | C, P (both modes), W, X | `view/lifecycle/lock_tests.rs` `every_tab_and_window_of_the_item_is_read_only`; `view/lifecycle/lock_gates_tests.rs` `move_waits_while_the_merge_is_unfinished` |
+| S36 | `view/item/lock.rs:103-135`, `171-176`; `view/item/header.rs:186-191` | `lock_state`, `lock_kind`, `locked_words`, `refused_words`, `run_locks`; the header pill | the tab's words (notes at `view/item/edit/restored.rs:286,302`, `edit/close_save.rs:178`, `composer/place/post.rs:185`, `sheet/document.rs:121`, `share.rs:376`, and through `locked_note` at `view/item/edit/actions.rs:64`, `edit/kept.rs:146`, `repair/view.rs:65`, C-14) | LP4 (the tab) | C, P, W, X | `view/lifecycle/lock_tests.rs` `every_tab_and_window_of_the_item_is_read_only`, `a_comment_waits_while_the_close_runs`; `view/lifecycle/lock_gates_tests.rs` (12 tests) |
+| S37 | `view/drafts/row_actions.rs:80-100` | `restore` | the drafts row's notice: `locked_text(lock, kind)` (`:92`) | LP4 (the drafts row) | C, P, W, X | `view/lifecycle/lock_restart_tests.rs` `the_drafts_page_does_not_restore_a_locked_items_draft` |
+| S38 | `view/workspace/activity.rs:308-321` | `repository_input` | Activity's unshared item reads `ShareState::Locked(locked_text(lock, kind))` (`:316`) | LP4 (the workspace's Activity) | C, P, W, X | `model/activity_tests.rs` `each_source_makes_its_rows` (model only, `states_items.rs` `unshared`); no shell test |
+| S39 | `services/mod.rs:941-950`, `973-985` | `lifecycle_lock`, `lock` | the lifecycle's state, then "Retiring…" | LP4 (sources combined) | C, P, W, X | `view/lifecycle/retiring_tests.rs` `retire_tabs_read_only`; `view/lifecycle/lock_tests.rs` (7 tests) |
+| S40 | `model/operations/pending.rs:249-253` | `abandon_offered` | Abandon… only for a `Local` operation with an ID that is not a synchronization; lifecycle parents are `Remote` | LP5 | X (new); C, P, W never | `model/operations_tests.rs` `a_lifecycle_row_is_not_a_synchronization`, `resume_is_offered_for_a_local_operation_and_a_synchronization`; `services/scheduler_retire_tests.rs` `retire_resume_resends_original` |
+| S41 | `model/activity/states/pending.rs:47-151` | `row` | a pending row's title (`:54-56`), Resume or "Still running…" (`:57-78`), Abandon (`:103-111`) | LP5, LP3 (words), LP11 | C, P, W, X | `model/activity_tests.rs` `each_source_makes_its_rows`; `view/activity_tests.rs` `each_action_runs_its_handler` |
+| S42 | `model/activity/copy/states.rs:262-308` | `ACTION_WORDS`, `action_words` | a row's words by action: `Close` "Closing", `Promote` "Approving and merging" (`:296-297`) | LP3, LP5 (Part J item 1) | C-d, P-d keep; P-pr, W, X by verb | `model/activity_tests/states_copy.rs` `state_copy_table` (run from `each_source_makes_its_rows`) |
+| S43 | `model/operations/pending.rs:124-129`, `223-247` | `is_lifecycle`, `resume_offer` | a lifecycle row gets no generic Resume; its own row's Resume opens the dialog | LP11 | C, P, W, X | `model/operations_tests.rs` `a_lifecycle_row_is_not_a_synchronization` |
+| S44 | `view/item/header.rs:134-153`, `359-389`, `391-416` | `lifecycle_action`, `lifecycle_target`, `open_lifecycle` | the header's lifecycle request: Close ticket… unless closed, Approve and merge… for a document with an active context; builds `TicketClose`/`DocumentPromote` | LP6 (its Clean up…); Part E item 3, Part F item 8, Part I item 3 | C, P, W (Task 9), X (Task 11) | `view/item/header_tests.rs` `close_ticket_is_live_on_a_ticket`, `approve_and_merge_is_live_on_a_document`, `a_closed_ticket_offers_no_close`; `view/keyboard_tests/lifecycle.rs` `close_a_ticket_by_keyboard`, `approve_and_merge_a_document_by_keyboard` |
+| S45 | `view/workspace/activity.rs:328-336` | `repository_input` (retire offers) | the caller's filter of `retire_offers` by `retiring`; LP6's filter of the Clean up offers joins it | LP6 | X | `model/activity_tests.rs` `each_source_makes_its_rows` (`states_retire.rs` `retire_offers`) |
+| S46 | `model/polling.rs:740-776`; `model/polling/attempt.rs:197-242` | `PollSchedule::retire_offers`; `AttemptSummary` | where `cleanup_offers` and `AttemptSummary.cleanup` go (Part I item 1) | LP6 | X | `model/polling_schedule_tests.rs` `attempt_summary_counts` (E-3) |
+| S47 | `model/lifecycle_lock.rs:159-161`, `189-197`, `257-268` | `read`, `rows_read` (`Failed`), `operations` | LP6's inputs: whether rows were ever read, a failed read (emptied, so not told from "no rows"), the rows' operations (no row without an ID) | LP6 | X | `model/lifecycle_lock_tests.rs` `a_busy_read_keeps_the_rows_and_a_failed_one_clears_them`, `a_forgotten_repository_awaits_its_first_read_again` |
+| S48 | `services/scheduler/reconfigure.rs:174-218` | `unregistered`, `scope_of` | `RepoSetupCancel` is a reconfiguration (`:192`), `gone` when its answer unregistered (`:196-200`) | LP7 (done, Task 2) | setup cancel | `services/scheduler/reconfigure.rs` `scopes_of_intents`; `services/scheduler_real_tests.rs` `reconfiguration_cancels_and_rearms` |
+| S49 | `model/repository_state.rs:289-299` | `offered_link` | the setup's link only while `Inspected`'s setup ID equals the list's | LP7 (done, Task 2) | setup | `model/repository_state_tests/setups.rs` `a_pending_setup_offers_its_link_and_cancel`; `services/scheduler_entity_tests.rs` `the_scheduler_keeps_the_setup_link`; `services/setup_poll_tests.rs` `an_inspection_keeps_the_setup_id_and_link` |
+| S50 | `view/lifecycle/running.rs:89-100` | `shown_steps` | the plan's steps, else `steps_by_kind` by the heading's kind | LP8 | C, P (both modes), W, X | `view/lifecycle/outcome_tests.rs` `the_operation_entry_reopens_the_dialog`; `view/lifecycle/stages_tests.rs` `steps_show_their_state_and_progress` |
+| S51 | `view/lifecycle/outcome.rs:92-128` | `steps_by_kind` | the steps of a run without its preview: by kind and whether local | LP8, Part F item 3 | C, P (both modes), W, X | as S50 |
+| S52 | `services/scheduler/reconfigure.rs:324-372` | `sharing` | a published close or merge records `Shared { item, main: true }` (`:340-342`), a merged unpublished one `MainAhead` (`:344-347`); an `OperationResume` is not looked at | LP9 | C, P (both modes), W, X; own and resumed | `services/scheduler/reconfigure.rs` `finished_shares_and_saves_are_heard` |
+| S53 | `services/requests.rs:549-596`; `model/operations.rs:352-359`; `view/lifecycle/prepare.rs:231-241` | `Intent::changes_items`, `apply`, `apply_prepare` | a finished request reads its repository's open tabs again; a lifecycle prepare with no preview marks the root changed | LP10 | C, P, W, X | `services/requests_tests.rs` `changes_items_names_the_intents_that_can_change_items`; `view/lifecycle/after_tests.rs` `tabs_reopen_from_primary_after_cleanup` |
+| S54 | `view/operations/resume.rs:42-99` | `Workspace::resume_lifecycle` | sends `OperationResume` and opens the dialog of `TicketClose`/`DocumentPromote` by the row's kind (`:82-85`) | LP11, LP3 | C, P, W, X | `view/operations/resume_tests.rs` (7 tests); `view/lifecycle/interruption_tests.rs` `p5_a_close_stranded_at_closing_resumes_after_relaunch` |
+| S55 | `view/conflict.rs:146-176` (words `:91-92`) | `SheetSource`, `SheetSource::note` (`:160-169`) | the conflict sheet's note by source: `Close(_)` "Saving lets the close continue.", `Merge(_)` "Saving lets the merge continue."; a withdraw's child conflict would read "the close" and a pull-request promote's "the merge", where nothing merges; no pattern sees `Self::Close(_)` (C-3) | LP2 (conflict entry and submit) | C (both modes), P-d as today; P-pr, W by verb; X none | `view/conflict/sheet_tests.rs` `the_note_follows_the_source`; `view/conflict/copy_tests.rs` `close_and_resolve_copy_uses_the_vocabulary` |
+| F1 | `model/activity/lifecycle_lines.rs:47-56` | `StepKey` | the steps' derived order that lighting compares | Part F item 3, R-38 | all paths | `view/lifecycle/steps_tests.rs` (4 tests) |
+| F2 | `model/activity/lifecycle_lines.rs:89-114` | `Ending::of`, `reached_main_pending` | Done, Failed, Stopped or Still running from outcome, code and `Lifecycle` data | Part F item 7 | all paths | `view/lifecycle/outcome_canned_tests.rs` `busy_after_the_merge_is_failed_not_still_running`, `busy_is_failed_only_when_a_remote_share_was_left_pending` |
+| F3 | `model/activity/lifecycle_lines.rs:139-230` | `Reach::of`, `Reach::done`, `Reach::states` | how far an ended run got, from `Lifecycle` data, the effects and `past(reached)` (Ruling 0-1) | Part F items 3 and 7 | all paths | `view/lifecycle/outcome_tests.rs` `running_lights_each_step_from_its_stage`, `stop_at_a_safe_point_names_completed_steps`, `local_only_with_cleanup_complete_is_done`, `a_dirty_primary_stop_at_execute_merges_nothing` |
+| F4 | `model/activity/lifecycle_lines.rs:250-303` | `outcome_lines` | "Nothing was merged…" before main, else merge, sharing and tidy-up lines | Part F item 7 | all paths (dialog and Activity) | as F3; `model/activity_tests.rs` `request_copy_table` |
+| F5 | `view/lifecycle/outcome.rs:71-84` | `stage_step` | the step a stage lights | Part F item 3, R-38, E-9 | all paths | `view/lifecycle/steps_tests.rs` `each_stage_lights_its_step`, `a_remote_run_shares_its_copy_then_main`, `an_already_contained_merge_is_done_once_a_later_stage_comes`, `an_existing_closure_is_marked_once_integrating_comes` |
+| F6 | `view/lifecycle/outcome.rs:132-142` | `running_states` | Save done, steps before `reached` done, its step running | Part F item 3 | all paths | `view/lifecycle/outcome_tests.rs` `running_lights_each_step_from_its_stage` |
+| F7 | `view/lifecycle/confirm.rs:94-160` | `steps` | the direct preview's steps | Part F item 3 | C-d, P-d | `view/lifecycle/confirm_tests.rs` (9 tests) |
+| F8 | `view/lifecycle/confirm.rs:251-282` | `confirm` | `plan` set only from `PreviewDetailsDto::Lifecycle` (`:262-265`) | Part F item 2, R-16, E-10 | all paths | `view/lifecycle_tests.rs` `the_first_run_submits_with_its_confirmation`; `view/lifecycle/stages_tests.rs` `steps_show_their_state_and_progress` |
+| F9 | `view/lifecycle/confirm.rs:300-358` | `operations_changed` | `reached = reached.max(stage_step(stage))` (`:325-337`); Stale by `offers_prepare_again` (`:340-357`) | Part F items 3 and 7 | all paths | `view/lifecycle/stale_tests.rs` (3 tests); `view/lifecycle/outcome_tests.rs` `running_lights_each_step_from_its_stage` |
+| F10 | `view/lifecycle/confirm.rs:369-470` | `confirm_body` | lead by kind (`:379-387`); steps, paths and Git line only for a direct preview (`:390`) | Part F item 6 | all paths | `view/lifecycle/confirm_tests.rs` (9 tests) |
+| F11 | `view/lifecycle/actions.rs:156-218` | `offers` | Prepare again when a run ended short of main (`!reach.integrated`, `:180-183`); blockers and Open folder from `Lifecycle` data (`:187`, `:212-213`); NO_RECORD when it ended short with no `Lifecycle` blockers (`:188`). Today every finished pull-request answer that does not succeed shows NO_RECORD and Prepare again (C-6). Ruling 6a-3, as amended in revision 4: `prepare` and `no_record` take the path and read the pull-request data, so NO_RECORD never shows for an answer whose commit was written (`checkpoint_oid` set or `effects.checkpoint` `committed`); Prepare again is withheld on such an answer only where the library's route does not name `PrepareAgain`, so a close's or new branch's `remote_branch_deleted` keeps Prepare again, its only route (`way_out.rs:172-175`), and `PullRequestClosure.blockers` counts as blockers | Part F item 7, Ruling 0-1, Ruling 6a-3 (pinned by 8; 9 and 11 for their verbs) | all paths | `view/lifecycle/outcome_canned_tests.rs` `each_way_out_offers_its_button`, `cleanup_refused_is_failed_with_retry`; `view/lifecycle/no_record_tests.rs` `a_stop_before_any_record_offers_prepare` |
+| F12 | `view/lifecycle/running.rs:218-372` | `ended` | the Done/Failed/Stopped body: `Reach::of(envelope, self.reached)` (`:227`), steps, outcome lines (`:292`), made-ready, blockers, guidance | Part F item 7 | all paths | `view/lifecycle/outcome_tests.rs` (8 tests) |
+| F13 | `view/lifecycle/made_ready.rs:62-84` | `MadeReady::of` | made-ready only from a direct closure's `Lifecycle` data | Part F item 7 | C-d only | `view/lifecycle/made_ready_tests.rs` `a_promotion_shows_no_made_ready`, `a_stop_before_main_shows_no_made_ready` |
+| F14 | `view/lifecycle/stages.rs:47-91` | `stage`, `header` | stage from `shown`; titles by kind | Part F item 5 | all paths | `view/lifecycle/stages_tests.rs` `each_stage_has_its_title` |
+| F15 | `view/lifecycle/view.rs:153-182` | `render` | Confirm's label `intent.label()`; no Prepare again on a `ticket_closed` blocked prepare | Part F items 5 and 7 | all paths | `view/lifecycle_tests.rs` `already_closed_runs_nothing` |
+| F16 | `view/lifecycle/prepare.rs:46-131`, `191-245`, `374-478` | `blocker_words`, `guidance`, `apply_prepare`, `held_action`, `blocked_body` (C-14) | Blocked, Held, Answered from a prepare; `not_done_on_primary`'s words (`:89-91`) | Part F item 7, Part I item 4, Part C item 5 | all paths | `view/lifecycle_tests.rs` `a_blocked_prepare_lists_blockers_and_way_out`, `a_held_item_offers_continue`, `a_dirty_primary_blocks_at_prepare` |
+| F17 | `model/operations/progress.rs:140-145`; `model/activity/requests.rs:244-249`; `model/activity/requests/offers.rs:165-171` (the Activity details' stage line, C-1); `view/operations.rs:55-62` | `stage_words`, `Row::stage_words`, `Row::detail`, `state_label` | the running words: `recording` "Marking it closed…", `publishing` "Sharing <primary>…", `cleaning_up` "Tidying up…" (`progress.rs:130`), where Part F item 4 wants "Recording the closure…", "Sharing the branch…" and, for a cleanup, "Cleaning up…" | Part F item 4, E-12 | all paths | `model/operations_tests.rs` `stages_are_shown`; `view/operations_tests.rs` `state_label_shows_stages`; `view/lifecycle/stages_tests.rs` `steps_show_their_state_and_progress` |
+| F18 | `model/activity/intent_words.rs:241-249` | `intent_words` | Activity's request words for a close and a promote | Part F item 4 | all paths | `model/activity_tests.rs` `request_copy_table` |
+| F19 | `view/lifecycle.rs:130-147`, `416-418` | title constants; `plan`, `reached` | the dialog's titles and state | Part F items 2, 5 | all paths | `view/lifecycle/stages_tests.rs` `each_stage_has_its_title` |
+| F20 | `view/confirm.rs:801-825` | `detail_fields` | the generic confirmation's fields for lifecycle and pull-request previews; no desktop path sends one there (comments at `:800`, `:806`, `:812-813`, `:818-819`) | none: an exhaustive arm that decides nothing | none | — |
+| F21 | `view/lifecycle/running.rs:168-215` | `LifecycleDialog::running` | the running step's note from `stage_words(stage, primary)` (`:188`): the dialog's own running words, which Part F item 4 changes; no pattern covered `stage_words` before revision 2 (C-1) | Part F item 4 (pinned by Task 7's `pull_request_stage_words`) | all paths | `view/lifecycle/stages_tests.rs` `steps_show_their_state_and_progress`; `view/lifecycle/outcome_tests.rs` `running_lights_each_step_from_its_stage` |
+| F22 | `view/lifecycle/outcome.rs:148-182`, read by `view/lifecycle/running.rs:325-335` | `guidance` | an execute answer's way out in words: `Republish` "This <item>'s shared copy was deleted: share it again, then retry."; `SyncItem` and `PrepareAgain` get no words; it would sit beside F7-29's words and OS-2's and contradict them (C-2) | Part F item 7 (rows F7-52, F7-53) | all paths | `view/lifecycle/outcome_canned_tests.rs` `each_way_out_offers_its_button`; `view/lifecycle/outcome_tests.rs` `unresolved_history_guides_to_the_command_line` |
+| E1 | `services/requests.rs:374-424` | `Intent::confirmed` | confirmed or not | Baseline Fact 2, E-1 | W, X confirmed | `services/requests_tests.rs` `confirmed_agrees_with_prepare_for_every_intent` |
+| E2 | `services/requests.rs:437-484` | `Intent::label` | the operation area's and Confirm's label (`:478-479`) | Part F items 5 and 8 | all | `services/requests_tests.rs` `labels_are_fixed_text` |
+| E3 | `services/requests.rs:487-535` | `Intent::root` | the request's root | Baseline Fact 2 | all | `services/requests_tests.rs` `every_intent_builds_its_own_command` |
+| E4 | `services/requests.rs:615-662` | `Intent::stops_at_safe_points` | Stop offered at safe points | Baseline Fact 2, E-1 | W, X true | `services/requests_tests.rs` `syncs_comments_and_resume_stop_at_safe_points_and_saves_do_not` |
+| E5 | `services/requests.rs:737-783` | `Intent::job_kind` | the job kind (`:778-779`) | Baseline Fact 2 | all | `services/requests_tests.rs` `every_intent_builds_its_own_command` |
+| E6 | `services/requests/build.rs:369-376` | `Intent::build` | the library mutation | Baseline Fact 2, E-1 | all | `services/requests_tests.rs` `ticket_close_builds_its_mutation`, `document_promote_builds_its_mutation`, `every_intent_builds_its_own_command` |
+| E7 | `model/operations/progress.rs:23-73` | `Progressing::of` | no share/post/check stage words for a lifecycle (`:68-69`) | Part F item 4 | all `None` | `services/requests_retire_tests.rs` `intent_context_retire`; `view/operations/check_tests.rs` `a_running_check_now_reads_its_stage_words` |
+| E8 | `model/activity/intent_words.rs:70-298` | `intent_words` | Activity's words per intent | Part F item 4 | all | `model/activity_tests.rs` `request_copy_table` |
+
+## 2. Owner Stops
+
+- **A place that fits no outcome:** none. Every place of a Part K pattern serves one of LP1 to LP11 (S1 to S55); the lighting, words and outcome places (F1 to F19, F21, F22) are Part F's; the exhaustive matches (E1 to E8) are Baseline Fact 2's lists and E-1; F20 (`view/confirm.rs:801-825`) is an exhaustive arm of `PreviewDetailsDto` that no lifecycle request reaches and that decides nothing.
+- **A path that cannot be lit without going back:** none. With `RecordClosure` and `ShareBranch` declared between `ShareContext` and `MarkClosed`, every path's reported stages (section 3) map to non-decreasing keys (section 5), reruns included.
+- **D1, a correction to the design (C-5); decided: decision 12.** A pull-request promote reports no `publishing` (section 3), so Part F item 3's "Share the branch with <remote>" (`publishing`) can never light while running, against R-17's own rule that "a step that can never light is worse than one that says two things"; Baseline Fact 24's row is wrong, and Task 7's `pull_request_steps_light_in_order` tests "the steps lit after each stage of Baseline Fact 24". Decided (decision 12): the pull-request promote shows "Save · Bring in <primary> and share the branch with <remote>": one step, lit from `connecting` to `pushing` and done when `publication` is `published` or `current`, with ShareBranch dropped from this path; Fact 24's row and Task 7's test then read `connecting` to `pushing` only. Section 5 writes the decided step.
+- **Answers no row of Part F item 7 fits**, each confirmed by the check and decided by the owner:
+  - OS-1 (decided: decision 9): a pull-request close's or a new branch's `ticket_closed`, from `ClosedElsewhere`, `TicketClosed`, `AlreadyClosed` (blockers `[already_closed]`) and `ContextTicketClosed`, with `PullRequestClosure` data (`bind/lifecycle_verb.rs:1029-1034`, `bind/lifecycle.rs:1126-1134`): Part F has the row for a withdraw only. Decided (decision 9), the withdraw's row shape: header "Already closed", line "<primary> already holds a closure of this ticket."; no link, since a closed ticket shows none (Part G); no Prepare again, as for the blocked prepare's `ticket_closed` (`view/lifecycle/view.rs:171-180`); no NO_RECORD. Rows F7-14, F7-22.
+  - OS-2 (decided: decision 9): `remote_branch_deleted` of a pull-request close, a new branch and a withdraw (way out `mutation/way_out.rs:169-191`; data `bind/lifecycle.rs:1126-1134`; from the publication child, `closure/checkpoint.rs:1512`, `1580`, or the context child, `closure/lifecycle.rs:574-576`): Part F has the row for a promote only. Decided (decision 9), the promote's row shape, header "Its branch was deleted": a close or new branch, "Its branch is gone from <remote>. Close the ticket again to record the closure on a new branch.", with Prepare again; a withdraw that wrote nothing, "Its branch is gone from <remote>. Republish it, then withdraw again.", with Republish…; a withdraw whose `checkpoint_oid` is set, "Republish it to share the withdrawal.", with Republish… alone; neither F22's "share it again, then retry" nor NO_RECORD. Rows F7-15, F7-22a, F7-38.
+  - OS-3 (decided: decision 10): `recovery_required` with `PullRequestClosure` data when the remote changed or went (`BranchAnswer::RemoteChanged`, `closure/checkpoint.rs:1508`, `1524-1526`, `1571`, `1584-1592`), of a pull-request close, a new branch and a withdraw. Its route is `[SyncItem, Inspect]` (`way_out.rs:159-167`, with `close_with_inspect` `:142`, `:247-251`; the library's `way_out_tests.rs:778-797`). Revision 1 said the run would end with no way on; that was wrong (C-6). Today the dialog offers Prepare again (`ended_short`, `view/lifecycle/actions.rs:181-184`) and Open repository details… (the default `repo inspect` recovery, `src/repository/mutation/outcome.rs:856-858`) and shows NO_RECORD, "This run stopped before it changed anything, and nothing of it is kept." (`actions.rs:188`, `view/lifecycle/outcome.rs:61`); Prepare again and NO_RECORD are both wrong, because the record left its commit on the local branch, and `SyncItem` itself has neither words nor a button (`outcome.rs:175-180`). Decided (decision 10), after the close's row with pending sharing (F7-10), under the path's Failed title ("Couldn't finish closing", "Couldn't withdraw the closure"): "Recorded on <branch>." (a withdraw: "Withdrawn on <branch>.") when `checkpoint_oid` is set; then "The remote changed, so the branch wasn't shared: share the ticket to finish.", with Share… (the existing `ItemSync`, the route's `SyncItem`) and Open repository details…; no Prepare again and no NO_RECORD; the ticket reads unshared meanwhile (Ruling 6a-2). Rows F7-16, F7-22b, F7-39.
+  - OS-4 (decided: decision 9): answers today's generic handling would show: `discovery_pending` with data on every pull-request path and a cleanup (`bind/lifecycle.rs:787-813`, `1488-1527`); a pull-request promote's `recovery_required` with `history_unresolved` (way out Resolve history, `way_out.rs:208-212`); a pull-request close's and a withdraw's `ContextHistoryUnresolved`, coded `recovery_required` with no data, so with no way out (`closure/lifecycle.rs:577-579`, the withdraw through `Close::end_branch` `:999-1006`; `bind/lifecycle_verb.rs:1041`; C-7); a new branch's `recovery_required` when the old copy's removal was refused (`ContextChanged`, no data); a withdraw's prepare `publication_remote_required` with no data (`bind/lifecycle_verb.rs:689-697`, `bind/lifecycle.rs:476-477`; C-11); a cleanup's host stop, whose data is `Synchronization` (`bind/lifecycle.rs:1574-1578`, `1620-1629`); a cleanup's stop at a completed step, with no data (`:1541-1550`). Decided (decision 9), today's Failed handling with Retry, guidance or the credential offers, never NO_RECORD: `discovery_pending` Failed with Retry, which finishes the owed index step; `history_unresolved` the history guidance with Resolve history; a cleanup's host stop the credential and host offers; `ContextChanged` and the completed-step stop Failed. Three changes to it: no NO_RECORD on any of them; the close's and the withdraw's `ContextHistoryUnresolved` shown as the promote's `history_unresolved`, with the history guidance; the withdraw's `publication_remote_required` left Answered with its message and code. Rows F7-16a, F7-17, F7-23, F7-31, F7-32, F7-34a, F7-39a, F7-39b, F7-51.
+  - OS-5 (new, C-4, from D4; decided: decision 11): a resumed pull-request close, promote or withdraw that stops on a child conflict or a host has no row: its `SynchronizationConflict` or `Synchronization` data is none of LP1's four variants, so the answer is not kept (`model/operations.rs:318-326`) and the resumed dialog shows only its message and code (`view/lifecycle/running.rs:117-131`), and the library routes no way out, since `lifecycle_way_out`'s conflict arm requires the lifecycle's own command (`way_out.rs:133-139`) and a resume's is `operation resume` (`src/repository/mutation/execute.rs:331`). Decided (decision 11): the resumed dialog shows the stop as the request's own run does, with Review changes… on the child's conflict and Check host: LP1 keeps an `OperationResume` answer that carries data, of any variant, whose operation is a listed lifecycle row of the item, and the dialog takes the child's operation from `conflict_of`; a resume answer with no data (`busy`, `original_request_required`) stays as today, `Resumed` with message and code (Ruling 6a-7; K17 exempt, S4's tests unchanged). Rows K7a, F7-18a.
+
+## 3. Baseline Fact 24 Re-Read
+
+Every lifecycle run first reports `observing` before its domain call (`src/repository/mutation/command.rs:589`, `:601-604` for `document promote`, `ticket close`, `ticket withdraw-closure` and `context cleanup`). The domain's run events become stages in `src/repository/mutation/bind/lifecycle.rs:274-305` (`Stages::event`): a context child starting is `connecting` (`:277`); a primary or publication child starting is `publishing` (`:278-280`); a context child's `BeforeFetch`, `BeforeLocalUpdate`, `BeforePush` are `fetching`, `updating_local`, `pushing` (`:281-284`), its other safe points and every safe point of a primary or publication child report nothing (`:285-297`); `Recording` reports `recording` unless `closure_exists` (`:298-299`); `Integrating` and `CleaningUp` report `integrating` and `cleaning_up` (`:300-301`). `closure_exists` is set only by the binding's `prepare` (`:1998`) and `observe_again` (`:2197`), from `Observed::Ready` with `PlannedClosure::Existing` (`:256-261`); a rerun (`:2024-2026`, a retry or resend of an accepted request) and a resume (`bind/resume.rs:1341-1366`, built by `From`, `bind/lifecycle.rs:159-199`) run with it `false`.
+
+| Path | Stages, in order, read from the run code | Matches Fact 24 |
+| --- | --- | --- |
+| Direct close | `observing`; with a remote and a context not contained (`bind/lifecycle_verb.rs:399-405`): `connecting`, `fetching`, `updating_local`, `pushing` (`promotion/run.rs:850-870` → `context_step` `:1441-1498` → child Context `:1471`, `ChildStarting` `:1816`); `recording` (`:929-933`, closures only, absent when the closure exists on a first run); `integrating` (`:991`, only when a merge runs, R-14); `publishing` (child Primary `:2046`, only with a remote); `cleaning_up` (`:2083`) | Fact 24 has no direct row; consistent with Fact 12 and `view/lifecycle/steps_tests.rs` |
+| Direct promote | as a direct close, with no `recording` (`promotion/run.rs:929`: `LifecycleKind::TicketClosure` only) | as above |
+| Pull-request close | `observing`; `connecting`, `fetching`, `updating_local`, `pushing` (`promote_branch` `promotion/run.rs:1090-1112`, child Context `:1471`); `recording` (`:1116-1118`; absent on a first run when the branch already holds the closure; reported on a rerun or resume even then); `publishing` (`branch_step` `:1119` → `finish_branch` child Publication `:1333`) | yes on a first run; on a rerun or resume `recording` is reported for a closure the branch holds (D2) |
+| Close through a new branch | `observing`; no context child (`ClosureRecord::synchronizes_context` is false for `NewBranch`, `src/repository/closure/record.rs:2055-2057`, read at `promotion/run.rs:1090`; `bind/lifecycle_verb.rs:399-405` is the preview's matching `context_child` flag, C-13); `recording` (`promotion/run.rs:1116-1118`: the commit, the old copy's retirement and the new branch, `closure/new_branch.rs:1-13`; absent on a first run when the closure is kept from the old tip, `PlannedClosure::Existing`, `new_branch.rs:221`); `publishing` (`:1333`); no `cleaning_up` | yes, with the kept-closure absence of `recording` that Fact 24 states only for a close (D3) |
+| Withdraw | `observing`; `connecting`, `fetching`, `updating_local`, `pushing`; `recording` is emitted (`promotion/run.rs:1116-1118`) but suppressed on a first run, because a withdraw's observed closure is always `PlannedClosure::Existing` (`closure/observe.rs:2055-2068`, the placeholder `:2063-2068`); `publishing` (`:1333`) | yes on a first run; a rerun, retry, resend or resume reports `recording` between `pushing` and `publishing` (D2) |
+| Pull-request promote | `observing`; `connecting`, `fetching`, `updating_local`, `pushing` only: a promotion's branch record re-runs by its table (`promotion/lifecycle.rs:1228-1230`), so `promote_branch` returns into `rerun_branch` (`promotion/run.rs:1073-1075`; an existing record `:606-620`), which runs the context child alone (`:1161`) and finishes by `branch_step` with no observer (`finish_rerun` `:1270-1299`); the context child's push is what publishes the branch (`mutation/dto.rs:2088-2097`); the library's own test asserts the observer hears only `ChildStarting(Context)` (`promotion/run_pull_request_tests.rs:772-779`) | no: Fact 24's `recording` and `publishing` are never reported (D1). Decided (decision 12): Fact 24's pull-request promote row reads as found here, `connecting` to `pushing` only, and Task 7's test lights that |
+| Cleanup (ticket or document) | `observing`; the remote delete reports nothing (`promotion/cleanup_run.rs:711-873`); `cleaning_up` (`:1103`, `retire_locally`) | yes |
+
+## 4. Table K: Part K's Outcomes
+
+A row per place and verb. "Exempt" rows pin unchanged close or promote behaviour (the Global Constraints' red-run exemption). Task 6b's tables are `desktop::model::operations::tests::lp1_every_lifecycle_answer_is_kept` (LP1) and `desktop::lifecycle_places_tests::lp2_every_place_knows_a_lifecycle` (LP2); Task 6c's are `lp3_rows_carry_their_verb`, `lp3_a_resend_is_rebuilt_from_the_row_s_verb`, `lp4_lock_words_follow_the_verb`, `lp9_a_published_lifecycle_records_what_it_shared`; Task 7's `lp8_a_run_without_its_preview_takes_its_path`; Task 13's `lifecycle_rows_say_their_verb_and_offer_its_actions` and `resume_opens_the_verb_s_dialog`; Task 11's `the_header_offers_clean_up`; Task 12's `cleanup_offers_leave_out_what_lp6_names`. The withdraw and cleanup rows of 6b's and 6c's tables land in Tasks 9 and 11 with their intents, except where a row says it is pinned through a resume's answer.
+
+| # | Place | Verb (mode) | LP | Expected | Pinned by |
+| --- | --- | --- | --- | --- | --- |
+| K1 | S1 | C-d | LP1 | own request, `OperationResume` with `Lifecycle` data and resend: kept, as today | 6b (exempt) |
+| K2 | S1 | P-d | LP1 | as K1 | 6b (exempt) |
+| K3 | S1 | C-pr (close and new branch) | LP1 | own request kept whatever its data, as today; `OperationResume` answered `PullRequestClosure` kept (today dropped); a conflict's resume and a resend kept | 6b |
+| K4 | S1 | P-pr | LP1 | own request kept; `OperationResume` answered `PullRequestPromotion` kept (today dropped) | 6b |
+| K5 | S1 | W | LP1 | own request kept whatever its data; `OperationResume` answered `PullRequestClosure` (action `withdraw`) or `Lifecycle` (a blocked stop, or `naming_its_item` on a refused consent, `bind/resume.rs:918-927`) kept; resend kept | 9 |
+| K6 | S1 | X (ticket, document) | LP1 | own request kept whatever its data (`ContextCleanup`, `Synchronization` host data, `Lifecycle` blockers, none); `OperationResume` answered `ContextCleanup` kept | 11 |
+| K7 | S1 | any | LP1 | an `OperationResume` of an operation that is not a listed lifecycle row, answered with other data (`Synchronization`, `SynchronizationConflict`, `Comment`, `LocalContextSync`, none), is not kept and tells no lock, as today | 6b (exempt) |
+| K7a | S1, S2, S4 | C-pr, P-pr, W | LP1 | an `OperationResume` of a listed lifecycle row of the item, answered with `SynchronizationConflict` or `Synchronization` data (a child conflict or a host stop), today is not kept and shows only its message and code (C-4). Decided (decision 11, Ruling 6a-7): kept when it carries data, of any variant, the lock told, and the resumed dialog shows it as the request's own run does: Review changes… on the child's operation, taken from `conflict_of` since the library routes none for `operation resume` (`way_out.rs:133-139`; a resume's command, `execute.rs:331`), and Check host; a resume answer with no data (`busy`, `original_request_required`) stays `Resumed` with message and code, as today (K17 exempt, S4's tests unchanged) | 6b (C, P), 9 (W) |
+| K8 | S2 | C-d, P-d | LP1 | item from `Lifecycle.item_id`, else the intent's id | 6b (exempt) |
+| K9 | S2 | C-pr | LP1 | own request: the intent's id; `OperationResume` answered `PullRequestClosure` (no `item_id`): `scope.item_id` (`bind/lifecycle.rs:205-231`), else the lock row of its operation; after a `Failed` rows read, still found by `scope.item_id`; the lock is told | 6b |
+| K10 | S2 | P-pr | LP1 | resume: `PullRequestPromotion.item_id`; the lock is told | 6b |
+| K11 | S2 | W | LP1 | as K9 | 9 |
+| K12 | S2 | X | LP1 | `ContextCleanup.item_id`, else the intent's id; the lock is told | 11 |
+| K13 | S3 | C-d, P-d | LP1 | `Lifecycle.cleanup_pending` sets or ends the L-4 exemption, as today | 6b (exempt) |
+| K14 | S3 | C-pr, P-pr | LP1 | no `LifecycleMutationDto`: the item awaits its rows; an existing exemption is left (`lifecycle_lock.rs:235`) | 6b |
+| K15 | S3 | W | LP1 | as K14 | 9 |
+| K16 | S3 | X | LP1 | as K14 | 11 |
+| K17 | S4 | C-d, P-d | LP1 | `Ended` for a kept answer; `Resumed` (message and code) for a resume with no lifecycle data | 6b (exempt) |
+| K18 | S4 | C-pr, P-pr | LP1 | a dialog following an `OperationResume` shows `Ended` for its `PullRequestClosure`/`PullRequestPromotion` answer | 6b |
+| K19 | S4 | W | LP1 | as K18 | 9 |
+| K20 | S4 | X | LP1 | as K18, `ContextCleanup` | 11 |
+| K21 | S5 | C-d, P-d | LP1 | Enter reads the kept answer: Done closes, Failed or Stopped retries, unlocks or prepares again | 6b (exempt) |
+| K22 | S5 | C-pr, P-pr | LP1 | as K21 for a resumed run's kept answer | 6b |
+| K23 | S5 | W | LP1 | as K22 | 9 |
+| K24 | S5 | X | LP1 | as K22 | 11 |
+| K25 | S6 | C-d | LP1 | titles read for the kept answer's made-ready tickets | 6b (exempt) |
+| K26 | S6 | C-pr, P-pr | LP1 | `MadeReady::Nothing`: nothing read | 8 |
+| K27 | S6 | W | LP1 | nothing read | 9 |
+| K28 | S6 | X | LP1 | nothing read | 11 |
+| K29 | S7 | C-d, P-d (own request) | LP1 | Activity's description from the kept answer | 6b (exempt) |
+| K30 | S7 | C-d, P-d (`OperationResume`) | LP1, LP2 | the resume's row reads the same kept answer (today none: `requests.rs:352-357`) | 6b |
+| K31 | S7 | C-pr, P-pr | LP1, LP2 | own and resumed rows read the kept answer; their words are Part F item 7's | 6b (kept), 8 (words) |
+| K32 | S7 | W | LP1, LP2 | as K31 | 9 |
+| K33 | S7 | X | LP1, LP2 | as K31 | 11 |
+| K34 | S8 | C-d, P-d | LP1 | the operation from the kept answer's `operation_id`, else the one listed row | 6b (exempt) |
+| K35 | S8 | C-pr, P-pr | LP1 | as K34, the kept answer of a resumed run included | 6b |
+| K36 | S8 | W | LP1 | as K35 | 9 |
+| K37 | S8 | X | LP1 | as K35: the envelope's top-level `operation_id` (`services/resends.rs:331-335`), as for every verb (C-13) | 11 |
+| K38 | S9 | C, P (both modes) | LP2 | its close or merge of the key, or a resume of a listed operation, is in flight | 6b (exempt) |
+| K39 | S9 | W | LP2 | a `TicketWithdrawClosure` of the key is in flight | 9 |
+| K40 | S9 | X | LP2 | a `ContextCleanup` of the key is in flight | 11 |
+| K41 | S10 | C, P | LP2 | two lifecycle requests under one request ID are twins | 6b (exempt) |
+| K42 | S10 | W | LP2 | a withdraw and any lifecycle request under one request ID are twins | 9 |
+| K43 | S10 | X | LP2 | as K42 | 11 |
+| K44 | S11 | C, P | LP2 | Open… reopens the dialog with kind Ticket or Document | 6b (exempt) |
+| K45 | S11 | W | LP2 | reopens the withdraw's dialog | 9 |
+| K46 | S11 | X | LP2 | reopens the cleanup's dialog, kind from the intent | 11 |
+| K47 | S12 | C, P | LP2 | accepted | 6b (exempt) |
+| K48 | S12 | W | LP2 | accepted | 9 |
+| K49 | S12 | X | LP2 | accepted (no child conflict leads here) | 11 |
+| K50 | S13 | C, P | LP2 | accepted | 6b (exempt) |
+| K51 | S13 | W | LP2 | accepted | 9 |
+| K52 | S13 | X | LP2 | accepted | 11 |
+| K53 | S14 | C, P | LP2 | `Some(id)` | 6b (exempt) |
+| K54 | S14 | W | LP2 | `Some(id)`: the dialog locks, waits and republishes for the withdraw | 9 |
+| K55 | S14 | X | LP2 | `Some(id)` | 11 |
+| K56 | S15 | C, P | LP2 | the dialog holds the key until its run is sent | 6b (exempt) |
+| K57 | S15 | W | LP2 | as K56 | 9 |
+| K58 | S15 | X | LP2 | as K56 | 11 |
+| K59 | S16 | C, P (both modes) | LP2 | a shown close or merge request is held for its child's sheet | 6b (exempt) |
+| K60 | S16 | W | LP2 | a shown withdraw request is held (its child conflict's way out comes from `way_out.rs:133-139`) | 9 |
+| K61 | S16 | X | LP2 | never reached: a cleanup has no child | 11 |
+| K62 | S17 | C, P | LP2 | Republish… by the item | 6b (exempt) |
+| K63 | S17 | W | LP2 | `remote_branch_deleted`'s Republish… (`way_out.rs:178-191`) by the item | 9 |
+| K64 | S17 | X | LP2 | no Republish…: `lifecycle_way_out` has no `ContextCleanup` arm (`way_out.rs:122-141`) | 11 |
+| K65 | S18 | C, P | LP2 | a finished lifecycle's row hides the recoveries its dialog owns | 6b (exempt) |
+| K66 | S18 | W | LP2 | as K65 | 9 |
+| K67 | S18 | X | LP2 | as K65 | 11 |
+| K68 | S19 | C, P | LP2 | (Ticket or Document, id) | 6b (exempt) |
+| K69 | S19 | W | LP2 | (Ticket, id) | 9 |
+| K70 | S19 | X | LP2 | (its kind, id) | 11 |
+| K71 | S20 | C, P | LP2 | Open… on a finished run that did not succeed | 6b (exempt) |
+| K72 | S20 | W | LP2 | as K71 | 9 |
+| K73 | S20 | X | LP2 | as K71 | 11 |
+| K74 | S21 | C-d, P-d | LP2 | a tidied answer takes the created context out | 6b (exempt) |
+| K75 | S21 | C-pr (new branch) | LP2 | Ruling 6a-1: an answer whose `effects.checkpoint` is `committed` takes the item's created context out, as a save's does (`services/created_contexts.rs:157-168`); an `ok` new branch also retired the old copy | 6b |
+| K76 | S21 | C-pr (close), P-pr | LP2 | Ruling 6a-1: a pull-request close whose answer reports `effects.checkpoint` `committed` (`bind/lifecycle.rs:1108-1119`) takes the item's created context out, as a save does; one that wrote nothing, and a pull-request promote (whose answer reports no checkpoint: `promotion_branch_reached` `:1144-1158` takes `branch_published_effects` `:1234-1272` alone), change nothing | 6b |
+| K77 | S21 | W | LP2 | Ruling 6a-1: a withdraw whose answer reports `effects.checkpoint` `committed` takes the item's created context out; one that wrote nothing changes nothing | 6b (through a resume's withdraw answer; the own request's row lands with its intent in 9) |
+| K78 | S21 | X | LP2 | `ok` (`remote_branch` set, `pending` none) takes the item's context out | 11 |
+| K79 | S22 | C, P | LP2 | its own request's child conflict: `Close(Some)` or `Merge(Some)` | 6b (exempt) |
+| K80 | S22 | W | LP2 | its own request's child conflict (`SynchronizationConflict` data) opens the sheet as the withdraw's, holding the request | 9 |
+| K81 | S22 | X | LP2 | none: no child | 11 |
+| K82 | S23 | C, P | LP2 | a remote `Close`/`Promote` row's conflict is the close's or merge's, kind by action | 6b (exempt) |
+| K83 | S23 | W | LP2 | a withdraw's row (`Close`) reads as its kind's; its resolution resumes the row (the dialog's verb is K163) | 9 |
+| K84 | S23 | X | LP2 | a cleanup's row never conflicts | 11 |
+| K85 | S24 | C-d, P-d | LP2 | `Lifecycle` with `ResolveChildConflict`: `ReviewOf::Lifecycle` with the item | 6b (exempt) |
+| K86 | S24 | C-pr, P-pr | LP2 | `SynchronizationConflict`: `ReviewOf::Synchronization`, no item; own request's source by intent (S22), a resume's by its pending row (S23), as today | 6b (exempt) |
+| K87 | S24 | W | LP2 | as K86 | 9 |
+| K88 | S25 | C, P | LP2, LP11 | the sheet's close follows the resume of the rebuilt close or merge, or reopens the held request | 6b (exempt) |
+| K89 | S25 | W | LP2, LP11 | the dialog opened is the withdraw's | 9 |
+| K90 | S25 | X | LP2 | never reached | 11 |
+| K90a | S55 | C (both modes) | LP2 | "Saving lets the close continue.", as today | 6b (exempt) |
+| K90b | S55 | P-d | LP2 | "Saving lets the merge continue.", as today | 6b (exempt) |
+| K90c | S55 | P-pr | LP2 | the source carries the verb and the mode; a note with no merge, for the owner's eye, for example "Saving lets the approval continue." | 6b (source), 8 (words) |
+| K90d | S55 | W | LP2 | a note for the withdrawal, for the owner's eye, for example "Saving lets the withdrawal continue." | 9 |
+| K90e | S55 | X | LP2 | none: a cleanup has no child conflict | 11 |
+| K91 | S26 | C, P (both modes) | LP2 | a published or current publication clears the item's chips | 6b (exempt) |
+| K92 | S26 | W | LP2 | a withdraw that published clears them | 9 |
+| K93 | S26 | X | LP2 | a cleanup publishes nothing: none clear | 11 |
+| K94 | S27 | C, P | LP2 | the row reads "Still running…" while its lifecycle is in flight | 6b (exempt) |
+| K95 | S27 | W | LP2 | as K94 | 9 |
+| K96 | S27 | X | LP2 | as K94 | 11 |
+| K97 | S28 | C, P, W, X | LP2 | the item's kind by action, verb-agnostic | 6b (exempt), 9, 11 |
+| K98 | S29 | `Close`, `ticket close` | LP3 | verb Close | 6c |
+| K99 | S29 | `Close`, command null | LP3 | verb Close (K-11) | 6c |
+| K100 | S29 | `Close`, `ticket withdraw-closure` | LP3 | verb Withdraw | 6c |
+| K101 | S29 | `Close`, `context cleanup` | LP3 | verb Cleanup, kind Ticket | 6c |
+| K102 | S29 | `Promote`, `document promote` | LP3 | verb Promote | 6c |
+| K103 | S29 | `Promote`, `context cleanup` | LP3 | verb Cleanup, kind Document | 6c |
+| K104 | S30 | each verb | LP3 | `ResumeLifecycle` carries the row's verb and rebuilds it (E-13) | 6c |
+| K105 | S31 | each verb | LP3 | the lock's row keeps the verb | 6c |
+| K106 | S32 | each verb | LP3 | `item_of` gives the verb with the kind and item | 6c |
+| K107 | S33 | C | LP3 | rebuilt as `TicketClose` | 6c (exempt) |
+| K108 | S33 | P | LP3 | rebuilt as `DocumentPromote` | 6c (exempt) |
+| K109 | S33 | Check now | LP3 | `PollOnce`, as today | 6c (exempt) |
+| K110 | S33 | `a_resumes_answer_sends_the_named_request_or_nothing` | LP3 | unchanged | 6c (exempt) |
+| K111 | S33 | W | LP3 | rebuilt as `TicketWithdrawClosure` under the named ID; `held` finds a session withdraw | 9 |
+| K112 | S33 | W, no command yet | LP3 | rebuilt as `TicketClose`, refused `request_mismatch` (K-11, R-42) | 9 |
+| K113 | S33 | X | LP3 | rebuilt as `ContextCleanup`; `held` finds a session cleanup | 11 |
+| K114 | S34, S15 | C (dialog) | LP4 | "Closing…" | 6c (exempt) |
+| K115 | S34, S15 | P-d (dialog) | LP4 | "Merging…" | 6c (exempt) |
+| K116 | S34, S15 | P-pr (dialog) | LP4 | "Approving…" | 6c |
+| K117 | S34, S15 | W (dialog) | LP4 | "Withdrawing…" | 9 |
+| K118 | S34, S15 | X (dialog) | LP4 | "Cleaning up…" | 11 |
+| K119 | S34, S9 | C, P-d (worker) | LP4 | "Closing…", "Merging…" | 6c (exempt) |
+| K120 | S34, S9 | P-pr (worker) | LP4 | "Approving…" | 6c |
+| K121 | S34, S9 | W (worker) | LP4 | "Withdrawing…" | 9 |
+| K122 | S34, S9 | X (worker) | LP4 | "Cleaning up…" | 11 |
+| K123 | S34, S31 | `ticket close` row (record) | LP4 | "Closing…" | 6c (exempt) |
+| K124 | S34, S31 | promote row, direct (record) | LP4 | "Merging…" | 6c (exempt) |
+| K125 | S34, S31 | promote row, pull request (record) | LP4 | "Approving…" | 6c |
+| K126 | S34, S31 | `ticket withdraw-closure` row | LP4 | "Withdrawing…" | 6c |
+| K127 | S34, S31 | `context cleanup` row | LP4 | "Cleaning up…" | 6c |
+| K128 | S34, S31 | command null | LP4 | by kind and mode, as a close or a promote | 6c |
+| K129 | S34, S31 | stranded cleanup row at `abandoned` | LP4 | "Cleanup stopped" | 6c |
+| K130 | S35, S36 | each source, verb and mode | LP4 | the tab's notes, refusals and header pill say the source's words | 6c (W, X dialog and worker in 9, 11) |
+| K131 | S37 | each | LP4 | the drafts row says the same | 6c |
+| K132 | S38 | each | LP4 | the workspace's Activity says the same | 6c |
+| K133 | S39 | any | LP4 | a lifecycle that locks says its words before "Retiring…" | 6c (exempt) |
+| K134 | S40 | X, ID, not queued or running here, `confirmed` | LP5 | Abandon… offered | 13 |
+| K135 | S40 | X, `remote_deleting` | LP5 | offered | 13 |
+| K136 | S40 | X, `abandoned` and stranded | LP5 | offered | 13 |
+| K137 | S40 | X, `remote_deleted` or later | LP5 | not offered | 13 |
+| K138 | S40 | X, queued or running in this process | LP5 | not offered | 13 |
+| K139 | S40 | C, P, W rows | LP5 | not offered, as today | 13 (exempt) |
+| K139a | S40 | X, `abandoned`, not stranded | LP5 | not offered | 13 |
+| K139b | S40 | X, no operation ID | LP5 | not offered | 13 |
+| K140 | S41 | X stranded | LP5 | "Cleaning up <name> stopped", not as running | 13 |
+| K141 | S42, S41 | C-d, P-d rows | LP3 | `ACTION_WORDS` | 13 (exempt) |
+| K142 | S42, S41 | P-pr, W, X rows | LP3 | the verb's words (Part J item 1) | 13 |
+| K143 | S44 | X, closed ticket, active context, no lifecycle row | LP6 | Clean up… offered | 11 |
+| K144 | S44 | X, a lifecycle row with an ID, locked or not | LP6 | not offered | 11 |
+| K145 | S44 | X, a lifecycle row with no ID | LP6 | not offered | 11 |
+| K146 | S44, S47 | X, rows never read, or the last read `Failed` (a `Busy` read keeps the last standing) | LP6 | not offered | 11 |
+| K147 | S44 | X, a retirement of it offered, queued or running | LP6 | not offered | 11 |
+| K148 | S44 | X, an open ticket; a document, `merged_at` set or not | LP6 | not offered | 11 |
+| K149 | S45, S46 | X, `Merged`/`Unheld` from a completed attempt | LP6 | offered with its words | 12 |
+| K150 | S45, S46, S47 | X, each item LP6 names (row, unread or failed rows, a retirement, a cleanup or retirement request since, a save, checkpoint, comment, move or synchronization since, `changed_at` later) | LP6 | left out | 12 |
+| K151 | S48 | setup cancel | LP7 | a reconfiguration of its root; `gone` when it unregistered | 2 (done) |
+| K152 | S49 | setup | LP7 | the link only while the setup IDs match | 2 (done) |
+| K153 | S50, S51 | C-d, no preview | LP8 | today's steps by kind | 7 (exempt, `a_direct_close_keeps_its_steps`) |
+| K154 | S50, S51 | `PullRequestClosure`, action `close` | LP8 | the pull-request close's steps | 7 |
+| K155 | S50, S51 | `PullRequestClosure`, action `new_branch` | LP8 | the new branch's steps | 7 |
+| K156 | S50, S51 | `PullRequestClosure`, action `withdraw` | LP8 | the withdraw's steps | 9 |
+| K157 | S50, S51 | `PullRequestPromotion` | LP8 | the pull-request promote's steps | 7 |
+| K158 | S50, S51 | `ContextCleanup` | LP8 | the cleanup's step | 11 |
+| K159 | S50, S51 | `Lifecycle` data in a pull-request repository (a branch record's blocked stop, a resume's refused consent) | LP8 | the path by the row's verb or the mode, not direct (D5; Ruling 6a-5, which departs from LP8's literal order, data variant first) | 7 |
+| K160 | S50, S51 | no data, the row's verb known | LP8 | that verb's steps, a close's or promote's by the mode | 7 |
+| K161 | S50, S51 | no data, no verb, the mode known | LP8 | a close's or a promote's steps by the mode | 7 |
+| K162 | S50, S51 | nothing known | LP8 | no steps, only the outcome | 7 |
+| K163 | S25, S54, S30 | W row | LP11 | Resume, and a conflict resolution's follow-on, open the withdraw's dialog | 13 (9 for S25) |
+| K164 | S54, S30 | X row (ticket, document) | LP11 | Resume opens the cleanup's dialog with the row's kind | 13 |
+| K165 | S54 | W row, command null | LP11 | the close's dialog (K-11) | 13 |
+| K166 | S54 | C, P rows | LP11 | the close's or promote's dialog | 13 (exempt) |
+| K167 | S43 | every lifecycle row | LP11 | no generic Resume; only `ResumeLifecycle` | 13 (exempt) |
+| K168 | S52 | C-d, P-d published | LP9 | `Shared { item, main: true }` | 6c (exempt) |
+| K169 | S52 | C-d, P-d merged, not published | LP9 | `MainAhead` | 6c (exempt) |
+| K170 | S52 | C-pr (`PullRequestClosure`, published or current) | LP9 | `Shared { item, main: false }` | 6c |
+| K171 | S52 | P-pr (`PullRequestPromotion`) | LP9 | `Shared { item, main: false }` | 6c |
+| K172 | S52 | W | LP9 | `Shared { item, main: false }` | 9 |
+| K173 | S52 | X | LP9 | nothing | 11 |
+| K174 | S52 | `OperationResume` answered with each variant | LP9 | as its data, the item by LP1 | 6c (W 9, X 11) |
+| K175 | S52 | `Lifecycle` data of a pull-request repository's blocked stop whose branch published | LP9 | not `main: true` (D5; Ruling 6a-5) | 6c |
+| K175a | S52 | C-pr (close and new branch), committed and not published (a pending publication, F7-10; the remote changed, F7-16) | LP9 | Ruling 6a-2: heard as `Heard::Saved { item, kind: Ticket, new: false }`, as a ticket save is, so the ticket reads unshared (today nothing: the arm at `reconfigure.rs:344-348` returns before the `Saved` arm, `:351-372`, C-10) | 6c |
+| K175b | S52 | W, committed and not published | LP9 | Ruling 6a-2: as K175a | 6c (through a resume's withdraw answer; the own request's row in 9) |
+| K176 | S53 | C, P | LP10 | `changes_items` true | E-1 (exempt) |
+| K177 | S53 | W | LP10 | `changes_items` true | 9 (E-1) |
+| K178 | S53 | X | LP10 | `changes_items` true | 11 (E-1) |
+| K179 | end to end | W | LP1 to LP4, LP9 to LP11 | `a_withdraw_end_to_end`: submitted, answered, answered to an `OperationResume`, resent after a restart; the dialog, Activity, the lock words at the tab, the drafts row and the workspace's Activity, and the item read again, each time | 9 |
+| K180 | end to end | X (ticket) | LP1 to LP4, LP9 to LP11 | `a_cleanup_end_to_end`, a ticket's cleanup, as K179 | 11 |
+| K181 | end to end | X (document) | LP1 to LP4, LP9 to LP11 | `a_cleanup_end_to_end`, a document's cleanup, as K179 | 11 |
+| K182 | source scan | all | R-46 | `no_lifecycle_match_outside_the_ledger` fails for a pattern of section 7 in a file not on its list | 6b |
+
+## 5. Table F3: Lit Steps
+
+The key order after Task 7: `Save < ShareContext < RecordClosure < ShareBranch < MarkClosed < Merge < SharePrimary < TidyUp`. `observing` and `accepted` light nothing (`view/lifecycle/outcome.rs:82`). "Lit" is `reached = reached.max(stage_step(path, stage))` (`view/lifecycle/confirm.rs:337`); `running_states` marks Save done, steps below `reached` done and `reached` running (`outcome.rs:132-142`).
+
+| Path | Steps by plan | Steps without a preview (`steps_by_kind`, verb and mode) | Stage → step lit (never back) | Done marks (`Reach::done`) | `Reach::of` must read |
+| --- | --- | --- | --- | --- | --- |
+| Direct close | `steps(LifecyclePreviewDto)`: Save · Share with <remote> (or Keep on this computer) · Mark as closed (or Already marked closed) · Merge into <primary> (or Already in <primary>) · Share <primary> with <remote> (with a remote) · Tidy up (`confirm.rs:94-160`) | close, direct: today's (`outcome.rs:92-128`) | `connecting`, `fetching`, `updating_local`, `pushing` → ShareContext; `recording` → MarkClosed; `integrating` → Merge; `publishing` → SharePrimary; `cleaning_up` → TidyUp (today's, E-9) | today's (`lifecycle_lines.rs:190-205`) | today's (`:153-187`) |
+| Direct promote | as a direct close, no Mark as closed | promote, direct: today's | as a direct close, no `recording` | today's | today's |
+| Pull-request close | Save · Bring in <primary> and share with <remote> (ShareContext) · Record the closure (RecordClosure) · Share the branch with <remote> (ShareBranch) | close, pull request: the same three steps after Save (a new-branch record listed as `ticket close` is shown so until its answer's `action` says `new_branch`, LP8) | `connecting` to `pushing` → ShareContext; `recording` → RecordClosure (absent on a first run when the branch holds the closure: RecordClosure is then passed straight to ShareBranch and shown done); `publishing` → ShareBranch | Save: always. ShareContext: today's rule, or `closure.recording` other than `none`, or `publication` set. RecordClosure: `closure.recording` `recorded` or `existing`. ShareBranch: `publication` `published` or `current` | `integrated` false, `shared` false and `recorded` not read for these keys: `reached` never passes `Merge`, `SharePrimary` or `MarkClosed` (Ruling 0-1), there is no `Lifecycle` data, and a branch's `effects.publication` must not count as the primary's (`:162-175` needs `integrated`, which stays false) |
+| Close through a new branch | Record the closure on a new branch from <primary> (RecordClosure) · Share the branch with <remote> (ShareBranch); no Save step in Part F item 3 | from the answer's `action` `new_branch` only (LP8); otherwise as a pull-request close | `recording` → RecordClosure (absent on a first run when the closure is kept from the old tip); `publishing` → ShareBranch | RecordClosure: `recording` `recorded` or `existing`. ShareBranch: `publication` `published` or `current` | as a pull-request close |
+| Withdraw | Bring in <primary> and share with <remote> (ShareContext) · Withdraw the closure and share the branch (ShareBranch); no Save step in Part F item 3 | withdraw: the same two steps | `connecting` to `pushing` → ShareContext; `recording` (reported only by a rerun, retry, resend or resume, D2) → ShareBranch, by Ruling 6a-4 (Part F item 3 names only `publishing` for this step), so that it lights the withdraw's own step and nothing is left unlit; `publishing` → ShareBranch | ShareContext: as a pull-request close. ShareBranch: `publication` `published` or `current` (with `closure.recording` `withdrawn`) | `integrated`, `shared`, `recorded` false; `recorded` must not read the withdraw's commit (`effects.checkpoint` `committed`, `bind/lifecycle.rs:1105-1119`) as a closure recorded |
+| Pull-request promote (decision 12) | Save · Bring in <primary> and share the branch with <remote> (one step, ShareContext); ShareBranch dropped from this path | promote, pull request: the same | `connecting`, `fetching`, `updating_local`, `pushing` → the one step | the one step: `publication` `published` or `current` | `integrated`, `shared`, `recorded` false |
+| Cleanup (ticket, document) | Delete <branch> on <remote> and remove the copy on this computer (TidyUp, its own title) | cleanup: the one step | `cleaning_up` → TidyUp (after the remote delete, which reports nothing; a stop before it leaves nothing lit) | TidyUp: `remote_branch` set and `pending` none | `integrated`, `shared`, `recorded` false although `reached` is TidyUp, above `Merge`, `SharePrimary` and `MarkClosed`: today `past()` makes all three true (`lifecycle_lines.rs:156-181`), so `outcome_lines` would say "Merged into <primary>" and "Tidied up" (`:255-301`) and `offers` would never see the run as ended short (`actions.rs:180-183`). `Reach::of` takes the path (or the data variant), and for a cleanup `tidied` reads the TidyUp done mark |
+
+## 6. Table F7: Outcomes
+
+Every answer read from the library. "Header" and "lines" are Part F item 7's; "link" is `LinkActions::of(&PullRequestDto)`: with a URL, Open pull request page and Copy link; without, "Open a pull request from <source> into <target>" and Copy branch name (Part C item 4). For a run shown without its preview, `<branch>` is `envelope.scope.branch` (a branch record's scope names it, `bind/lifecycle.rs:205-231`; a cleanup's scope does not, Task 11 needs a fallback) and `<remote>` the heading's. Prepare answers are `PrepareDataDto` (`view/lifecycle/prepare.rs:191-245`); execute answers are `MutationDataDto`. Ruling 6a-3, as amended in revision 4, holds on every row: NO_RECORD never shows for an answer whose commit was written (`checkpoint_oid` set or `effects.checkpoint` `committed`); Prepare again is withheld on such an answer only where the library's route does not name `PrepareAgain`, so a close's or new branch's `remote_branch_deleted` keeps Prepare again, its only route (`way_out.rs:172-175`); and `PullRequestClosure.blockers` counts as blockers (F11). Rows marked "decided (decision N)" carry the owner's decisions 9 to 11 of 2026-11-29.
+
+| # | Path | Answer (code; data) | Header | Lines; link actions | Pinned by |
+| --- | --- | --- | --- | --- | --- |
+| F7-1 | every path | prepare `setup_pending` (no data; `src/repository/mutation/setup_gate.rs:138`) | Answered, with R-27's words | "A setting change in <repository> hasn't merged yet. <Verb> waits until a check sees it on <primary>." with Closing, Approving, Withdrawing the closure, Cleaning up | 8 (C, P), 9 (W), 11 (X) |
+| F7-2 | every path | execute (first call) `setup_pending` | as F7-1 | as F7-1 | 8, 9, 11 |
+| F7-3 | every path | prepare blocked (`LifecycleBlocked`; code `identity_required`, `ticket_closed` for `[already_closed]`, else `recovery_required`, `bind/lifecycle.rs:621-627`) | Blocked, as today | the blockers' words (`prepare.rs:46-96`); no Prepare again for `ticket_closed` (`view.rs:171-180`) | 8, 9, 11 |
+| F7-4 | every path | prepare held (`recovery_required`, way out Retry request or Resume operation) | Held, as today | Continue or Resume | 8, 9, 11 |
+| F7-5 | every path | execute `external_change` (consent refused; no data, or `Lifecycle` naming the item on a resume; the boundary offers `request.prepare`, `src/repository/mutation/outcome.rs:688-706`, `893-900`) | Stale, as today | Prepare again | 8, 9, 11 |
+| F7-6 | every path | `cancelled` | Stopped, as today | the completed steps | 8, 9, 11 (a cleanup's: F7-45) |
+| F7-7 | every path | a replayed answer (the same request again) | the same outcome as the first | the same | 8, 9, 11 |
+| F7-8 | C-d, P-d | every answer | today's (Wave 04 Cycle 05b) | today's outcome lines; no link | exempt (Contract 12) |
+| F7-9 | C-pr | `ok`, `closure.recording` `recorded`, `publication` `published`/`current` (`BranchAnswer::Published`) | Closure recorded | "Recorded on <branch>." · "Shared with <remote>." · link | 8 |
+| F7-10 | C-pr | `ok`, `publication` null | Closure recorded | "Recorded on <branch>." · "Sharing is pending: share the ticket to finish." · link | 8 |
+| F7-11 | C-pr | `ok` from `BranchAnswer::Merged` (the tracking primary holds this closure, `closure/checkpoint.rs:1498`) | Closure recorded (the row fits by code; the words do not say it merged, D6) | as F7-9 or F7-10 by `publication`; link | 8 |
+| F7-12 | C-pr | `ok` from `BranchAnswer::WithdrawnSince` (the published head holds no closure, `checkpoint.rs:1540`) | Closure recorded (D6) | as F7-9 | 8 |
+| F7-13 | C-pr | `already_closing` (`Existing`, `KeptPublished`, `AlreadyClosing`; success, `src/results.rs:693`) | Already closing | "The branch already holds a closure." · link | 8 |
+| F7-14 | C-pr | `ticket_closed` (`ClosedElsewhere`, `TicketClosed`, `AlreadyClosed` with blockers `[already_closed]`, `ContextTicketClosed`) | decided (decision 9): "Already closed" | decided (decision 9): "<primary> already holds a closure of this ticket."; no link, no Prepare again, no NO_RECORD | 8 |
+| F7-15 | C-pr | `remote_branch_deleted` (way out Prepare again, `way_out.rs:173-175`) | decided (decision 9): "Its branch was deleted" | decided (decision 9): "Its branch is gone from <remote>. Close the ticket again to record the closure on a new branch." · Prepare again, kept: its only route (`way_out.rs:172-175`; Ruling 6a-3 as amended); not F22's guidance, no NO_RECORD | 8 |
+| F7-16 | C-pr | `recovery_required` with data (`RemoteChanged`; route `[SyncItem, Inspect]`); today Prepare again, Open repository details… and NO_RECORD (C-6) | decided (decision 10): "Couldn't finish closing" | decided (decision 10): "Recorded on <branch>." when `checkpoint_oid` is set · "The remote changed, so the branch wasn't shared: share the ticket to finish." · Share… (`ItemSync`) · Open repository details…; no Prepare again, no NO_RECORD; the ticket reads unshared meanwhile (Ruling 6a-2) | 8 |
+| F7-16a | C-pr | `recovery_required` with no data (`ContextHistoryUnresolved`, C-7); today Failed, Prepare again, NO_RECORD | decided (decision 9): as the promote's `history_unresolved` (F7-31) | decided (decision 9): the history guidance with Resolve history; no NO_RECORD | 8 |
+| F7-17 | C-pr | `discovery_pending` with data (an `ok` whose index step is owed) | decided (decision 9): Failed, as today | decided (decision 9): Retry, which finishes the owed index step; no NO_RECORD | 8 |
+| F7-18 | C-pr | a stop of the request's own run (C-4): child conflict (`SynchronizationConflict`), host (`Synchronization`), credential, transport, `busy`, `recovery_required` with blockers (`Lifecycle`), none | as today: Review changes…, Check host, Unlock…, Retry, Still running…, the blockers | as today | 8 |
+| F7-18a | C-pr, P-pr, W | the same child-conflict or host stop answered to an `OperationResume` (C-4); today `Resumed`, message and code only | decided (decision 11): as F7-18's | decided (decision 11): Review changes… on the child's operation (from `conflict_of`) and Check host, as the own run shows them; a resume answer with no data stays `Resumed` (Ruling 6a-7) | 8 (C, P), 9 (W) |
+| F7-19 | C-pr new branch | prepare preview `action` `new_branch` | Ask | the steps, the branch, the remote, the old tip (`context_oid`), "<primary> doesn't hold these changes" with `unheld`, and the old copy that goes (`retired_context`) | 8 |
+| F7-20 | C-pr new branch | `ok` (`retired_context` set) | Closure recorded on a new branch | "The old copy was removed." · link | 8 |
+| F7-21 | C-pr new branch | `already_closing` (the kept closure published) | Already closing | "The branch already holds a closure." · link | 8 |
+| F7-22 | C-pr new branch | `ticket_closed` | decided (decision 9): as F7-14 | as F7-14 | 8 |
+| F7-22a | C-pr new branch | `remote_branch_deleted` | decided (decision 9): as F7-15 | as F7-15, Prepare again kept (its only route, Ruling 6a-3 as amended) | 8 |
+| F7-22b | C-pr new branch | `recovery_required` with data (`RemoteChanged`) | decided (decision 10): as F7-16 | as F7-16 | 8 |
+| F7-23 | C-pr new branch | `recovery_required` without data (`ContextChanged`: the old copy's removal refused, after the commit was written) | decided (decision 9): Failed, as today | decided (decision 9): no NO_RECORD and no Prepare again: the commit was written and the answer, with no data, has no route naming `PrepareAgain` (Ruling 6a-3 as amended) | 8 |
+| F7-24 | P-pr | `ok` (`Promoted`), `publication` `published` | Ready for a pull request | "Shared with <remote>." · link | 8 |
+| F7-25 | P-pr | `ok`, `publication` `current` | Ready for a pull request | "Already shared." · link | 8 |
+| F7-26 | P-pr | `already_applied` with a link (`AlreadyPromoted`) | Already approved | "Saves made since were shared." when `publication` is `published`, else none · the same link | 8 |
+| F7-27 | P-pr | `already_applied`, `primary_holds` true (no link) | Already in <primary> | "<primary> already holds this document." | 8 |
+| F7-28 | P-pr | prepare `already_applied`, no data (`PrimaryHoldsDocument`, `bind/lifecycle.rs:471-481`) | Already in <primary> | "<primary> already holds this document." | 8 |
+| F7-29 | P-pr | `remote_branch_deleted` (way out Republish, Prepare again) | Its branch was deleted | "Its branch is gone from <remote>. Republish it, then approve again." · Republish… (`ItemRepublish`); not F22's guidance (F7-53) | 8 |
+| F7-30 | P-pr | `external_change` with data (`ContextGone`) | Stale | Prepare again | 8 |
+| F7-31 | P-pr | `recovery_required`, blocker `history_unresolved` (way out Resolve history) | decided (decision 9): Failed, as today | decided (decision 9): the history guidance with Resolve history; no NO_RECORD | 8 |
+| F7-32 | P-pr | `discovery_pending` with data | decided (decision 9): as F7-17 | as F7-17 | 8 |
+| F7-33 | W | prepare preview (`PullRequestClosurePreviewDto`, `action` `withdraw`, `pull_request` null) | Ask | the steps, the branch, the remote, the shared tip | 9 |
+| F7-34 | W | prepare `already_applied`, no data (`NothingToWithdraw`) | Nothing to withdraw | "The branch holds no closure." | 9 |
+| F7-34a | W | prepare `publication_remote_required`, no data (C-11) | decided (decision 9): Answered, as today | decided (decision 9): its message and code | 9 |
+| F7-35 | W | execute `already_applied` with data (`BranchAnswer::AlreadyApplied`: the head holds no closure, abandoned) | Nothing to withdraw (the row is Part F's "at prepare"; it fits by code) | "The branch holds no closure." | 9 |
+| F7-36 | W | `ok` (`Withdrawn`; `recording` `withdrawn`) | Closure withdrawn | "The pull request stays open: decline it on the forge, or close the ticket again later." (no link shown, though `pull_request` may carry the earlier close's, `bind/lifecycle.rs:1279-1301`) | 9 |
+| F7-37 | W | `ticket_closed` from four answers (C-8): `WithdrawClosed` (the tracking primary holds a closure); `ClosedSince` (the published head holds one again, D7); `AlreadyClosed` (step 3.1, the tracking primary holds a closure, `closure/checkpoint.rs:1371-1381`, data blockers `[already_closed]`, `bind/lifecycle.rs:1328-1332`); `ContextTicketClosed` (the context child, `closure/lifecycle.rs:580-582`) | Already closed (the design's withdraw row's header, for all four) | `WithdrawClosed` and `ClosedSince`, which the data cannot tell apart, take one line (Ruling 6a-8): "<primary> or the ticket's shared branch already holds a closure, so it can't be withdrawn."; `AlreadyClosed` (told apart by its `[already_closed]` blockers) and `ContextTicketClosed` keep the design's "<primary> already holds the closure, so it can't be withdrawn."; the non-empty `blockers` of `AlreadyClosed` count as blockers (Ruling 6a-3); no Prepare again | 9 |
+| F7-38 | W | `remote_branch_deleted` (Republish…, then Prepare again when nothing was written) | decided (decision 9): "Its branch was deleted" | decided (decision 9), wrote nothing: "Its branch is gone from <remote>. Republish it, then withdraw again." · Republish…; `checkpoint_oid` set: "Republish it to share the withdrawal." · Republish… alone; not F22's guidance, no NO_RECORD | 9 |
+| F7-39 | W | `recovery_required` with data (`RemoteChanged`) | decided (decision 10): "Couldn't withdraw the closure" | decided (decision 10): "Withdrawn on <branch>." when `checkpoint_oid` is set · "The remote changed, so the branch wasn't shared: share the ticket to finish." · Share… (`ItemSync`) · Open repository details…; no Prepare again, no NO_RECORD; the ticket reads unshared meanwhile (Ruling 6a-2) | 9 |
+| F7-39a | W | `recovery_required` with no data (`ContextHistoryUnresolved`, C-7) | decided (decision 9): as F7-16a | as F7-16a | 9 |
+| F7-39b | W | `discovery_pending` with data | decided (decision 9): as F7-17 | as F7-17 | 9 |
+| F7-40 | X | prepare preview (`ContextCleanupPreviewDto`) | Ask | the step, the branch, the remote and its tip (`remote_context_oid`), "<primary> doesn't hold these changes" with `unheld` | 11 |
+| F7-41 | X | prepare blocked: `not_done_on_primary`, `context_behind_remote`, `context_dirty` and the others (`bind/lifecycle_verb.rs:764-777`) | Blocked, as today | the blockers' words; `not_done_on_primary` keeps its words (`prepare.rs:89-91`) | 11 |
+| F7-42 | X | `ok`, `remote_branch` `deleted` | Cleaned up | "Deleted <branch> on <remote>." · "Removed the copy on this computer." | 11 |
+| F7-43 | X | `ok`, `remote_branch` `absent` | Cleaned up | "<branch> was already gone from <remote>." · "Removed the copy on this computer." | 11 |
+| F7-44 | X | `ok`, `remote_branch` `none` | Cleaned up | "No remote branch to delete." · "Removed the copy on this computer." | 11 |
+| F7-45 | X | `cancelled`, `pending` `cancelled` | the Stopped stage | the `cancelled` words | 11 |
+| F7-46 | X | `recovery_required` (any other stop, a fenced reservation included), `pending` `recovery_required` | the Stopped stage (today Failed, D8) | the `recovery_required` words | 11 |
+| F7-47 | X | `recovery_required`, `pending` `configuration_changed`, `configuration` set (recovery: inspect, then the same request) | the Stopped stage (today Failed, D8) | the `configuration_changed` words; Open repository details is not offered today, since `lifecycle_way_out` gives a cleanup no way out (D9) | 11 |
+| F7-48 | X | `busy`, `pending` `busy` | the Stopped stage (today Still running, D8) | the `busy` words | 11 |
+| F7-49 | X | `poll_yielding`, `pending` `poll_yielding` | the Stopped stage (today Failed, D8) | the `poll_yielding` words | 11 |
+| F7-50 | X | `external_change`, no data (refused, `promotion/cleanup_run.rs:982-1012`, `bind/lifecycle.rs:1889-1891`) | Stale | Prepare again | 11 |
+| F7-51 | X | `discovery_pending` with data; a host stop (`Synchronization` data); a stop at a completed step (no data) | decided (decision 9): today's | decided (decision 9): `discovery_pending` Retry; the host stop the credential and host offers; the completed-step stop Failed with Retry; no NO_RECORD | 11 |
+| F7-52 | C-d, P-d | every way out F22 words (C-2) | as today | today's guidance lines | exempt (Contract 12) |
+| F7-53 | C-pr, P-pr, W | a way out F22 words: `Republish` (and `SyncItem`, `PrepareAgain`, which have none today) | the outcome row's | F22's "This <item>'s shared copy was deleted: share it again, then retry." is not shown; the outcome row's words alone (F7-29, OS-2's and OS-3's rows) | 8 (C, P), 9 (W) |
+
+## 7. The Source Scan's Allow-List
+
+`no_lifecycle_match_outside_the_ledger` reads every `.rs` file under `src/desktop/` except test-only files, skips lines whose trimmed text starts with `//`, and fails for a file not listed below that matches any of the patterns. Test-only files are: a name ending `_tests.rs`; any path under a directory whose name ends `_tests`; `test_support/`; the `cfg(all(test, feature = "desktop-test-support"))` modules not named for tests, by name (C-12): `view/harness.rs`, `view/activity_support.rs`, `view/polling_window.rs`, `view/item/composer/test_bench.rs`, `view/item/composer/place/test_access.rs`, `view/operations/attention_support.rs`, `view/quit_support.rs`, `view/settings/polling_support.rs`, `services/scheduler_support.rs` (none matches today); and the scan's own `lifecycle_places_tests.rs`. The patterns (Rust `regex` syntax; 9 extended and 10 added in revision 2, C-12):
+
+1. `\b(TicketClose|DocumentPromote|TicketWithdrawClosure|ContextCleanup)\b`
+2. `MutationDataDto::(Lifecycle|PullRequestClosure|PullRequestPromotion|ContextCleanup)\b`
+3. `PreviewDetailsDto::(Lifecycle|PullRequestClosure|PullRequestPromotion|ContextCleanup)\b`
+4. `\b(LifecycleMutationDto|LifecycleWayOut|PullRequestClosureMutationDto|PullRequestPromotionMutationDto|ContextCleanupMutationDto)\b`
+5. `OperationAction::(Close|Promote)\b`
+6. `\b(lifecycle_data|lifecycle_answer|lifecycle_answered|lifecycle_of|lock_words|locked_text|lifecycle_verb|lifecycle_item)\b`
+7. `\b(LifecycleRow|ResumeLifecycle|LifecycleVerb)\b|\blifecycle::item_of\b`
+8. `"(ticket close|document promote|context cleanup|ticket withdraw-closure)"`
+9. `\b(StepKey|stage_step|steps_by_kind|outcome_lines|stage_words)\b|\bReach::|\bMadeReady::of\b`
+10. `\b(SheetSource|PendingSource)::(Close|Merge|Promote)\b|\bReviewOf::Lifecycle\b`
+
+At `3ebdffab` exactly these 43 files match (lines; the places they hold):
+
+| File | Matching lines | Places |
+| --- | --- | --- |
+| `model/activity/copy/states.rs` | 296, 297 | S42 |
+| `model/activity/intent_words.rs` | 45, 48, 241, 246 | S19, F18, E8 |
+| `model/activity/lifecycle_lines.rs` | 15, 48, 110, 129-133, 147-160, 175, 181, 190-204, 209, 233-241, 250, 258 | F1 to F4, the LP1 reader `lifecycle_data` |
+| `model/activity/requests.rs` | 22, 27, 244, 248, 262, 354, 358-360 | S7, F17 |
+| `model/activity/requests/offers.rs` | 66, 169 | S20, F17 |
+| `model/activity/rows.rs` | 279 | S30 |
+| `model/activity/states/pending.rs` | 23, 57, 70, 244, 245 | S28, S30, S41 |
+| `model/lifecycle_lock.rs` | 34, 175, 176, 233 | S3, S31, S32, S34, S47 |
+| `model/operations.rs` | 37, 40, 322, 324, 328 | S1, S53, F17 (re-export) |
+| `model/operations/lifecycle.rs` | 18, 29, 41, 46 | S2, S4 (accessor) |
+| `model/operations/pending.rs` | 88, 94, 107, 108, 127 | S29, S40, S43 |
+| `model/operations/progress.rs` | 68, 69, 140 | E7, F17 |
+| `model/operations/review.rs` | 11, 74, 79, 85 | S24 |
+| `services/created_contexts.rs` | 141, 145, 146 | S21 |
+| `services/mod.rs` | 198, 199, 697, 698, 947, 1122, 1130 | S9, S26, S39, `JobKind` |
+| `services/pending_conflicts.rs` | 99, 100 | S23 |
+| `services/requests.rs` | 330, 337, 389, 390, 478, 479, 522, 523, 573, 574, 624, 625, 778, 779 | E1 to E5, S53 |
+| `services/requests/build.rs` | 369, 373 | E6 |
+| `services/resends.rs` | 333, 403, 404, 411, 412 | S8, S33 |
+| `services/scheduler/reconfigure.rs` | 340, 344 (inline tests 686, 687, 696, 697, 880, 884) | S48, S52 |
+| `services/worker.rs` | 1065, 1066 | S10 |
+| `view/activity/actions.rs` | 20, 125, 131 | S30 |
+| `view/confirm.rs` | 801, 807, 814, 821 | F20 |
+| `view/conflict/entry.rs` | 69, 70, 75, 76, 85, 86, 111, 112 | S22, S23 |
+| `view/conflict/submit.rs` | 197, 388, 393, 394, 409 | S25 |
+| `view/drafts/row_actions.rs` | 28, 92 | S37 |
+| `view/item.rs` | 108, 109 | re-exports of S35 |
+| `view/item/header.rs` | 371, 372 | S44 |
+| `view/item/lock.rs` | 54, 63, 66, 128, 133 | S35, S36 |
+| `view/lifecycle.rs` | 89, 310, 311, 338, 374, 380, 418 | S11, S12, S15, F19 |
+| `view/lifecycle/actions.rs` | 11, 17, 162, 174, 187, 195, 197, 202, 211, 212, 229, 239 | S5, F11 |
+| `view/lifecycle/confirm.rs` | 46, 70, 76, 103-155, 263, 335, 390 | F7 to F10 |
+| `view/lifecycle/made_ready.rs` | 34, 63, 117, 184 | S6, F13 |
+| `view/lifecycle/outcome.rs` | 28, 43, 71-81, 92-135, 149-180, 210 | S18 (`:208-215`), S51 (`:92-128`), F5 (`:71-84`), F6 (`:132-142`), F22 (`:148-182`, C-2) |
+| `view/lifecycle/prepare.rs` | 11, 30, 100-130, 228, 229, 261, 281, 286, 378-478 | S9 (caller), S14, F16 |
+| `view/lifecycle/repair.rs` | 42, 358, 365, 366, 411, 419, 428 | S16 |
+| `view/lifecycle/republish.rs` | 24, 91, 143, 159, 173, 181, 182 | S17 |
+| `view/lifecycle/resumed.rs` | 41 | S13 |
+| `view/lifecycle/running.rs` | 37, 52, 60, 89, 92, 120, 188, 226, 227, 292 | S4, S50, F12, F21 |
+| `view/operations.rs` | 32, 61 | F17 (new in revision 2) |
+| `view/operations/resume.rs` | 25, 31, 46, 68, 83, 84 | S54 |
+| `view/workspace/activity.rs` | 35, 38, 212, 249, 316 | S27, S38, S45 |
+| `view/workspace/activity_facts.rs` | 57 | S18 |
+
+Places no pattern can see (C-12), held by their own tests instead: `view/conflict.rs` (S55: `Self::Close(_)`, `Self::Merge(_)` and `NOTE_CLOSE`, `NOTE_MERGE`); `view/lifecycle/stages.rs` (F14: the titles by kind, `:76-84`, "Closing…" and "Merging…" among them); `view/lifecycle/view.rs` (F15: Confirm's label through `intent.label()`).
+
+Files the later tasks are expected to add matches to, each a listed file already: `services/requests.rs`, `requests/build.rs`, `services/mod.rs` (`JobKind`), `services/resends.rs`, `view/item/header.rs`, `view/lifecycle.rs` and the dialog's files (Tasks 9, 11). A new file that matches (for example a new `model/lifecycle_verb.rs`, if Task 6b puts `LifecycleVerb` in its own module rather than `services/requests.rs` as the File Map says) joins this list with its outcome, as R-46 says. With revision 2's patterns, a new unlisted match of any pattern fails the scan.
+
+## Rulings
+
+For the orchestrator to copy into the ledger with the tables.
+
+- Ruling 6a-1 (controller, C-9): when a branch-record answer (a pull-request close, new branch or withdraw) reports `effects.checkpoint` `committed`, the item's created context is taken out, as a save's is (`services/created_contexts.rs:157-168`), so that its release on leave is not refused — K75 to K77; pinned by 6b.
+- Ruling 6a-2 (controller, C-10): a pull-request close, new branch or withdraw that committed but did not publish is heard by `sharing` as `Heard::Saved { item, kind: Ticket }`, so the ticket reads unshared — K175a, K175b; pinned by 6c.
+- Ruling 6a-3 (controller, C-6; amended in revision 4, R-1): `no_record` and Prepare again in the dialog's offers read the path and the pull-request data, not only `Lifecycle` data: NO_RECORD never shows for an answer whose commit was written (`checkpoint_oid` set or `effects.checkpoint` `committed`); Prepare again is withheld on such an answer only where the library's route does not name `PrepareAgain`, so a close's or new branch's `remote_branch_deleted` keeps Prepare again, its only route (`way_out.rs:172-175`) (F7-15, F7-22a) — F11 and section 6; pinned by Task 8, and Tasks 9 and 11 for their verbs.
+- Ruling 6a-4 (adopted 2026-11-29, C-15): a withdraw's `recording`, which only a rerun, retry, resend or resume reports (D2), lights ShareBranch, the withdraw's own second step, though Part F item 3 names only `publishing` for it — mapping it to RecordClosure, which the path lacks, would leave no step running until `publishing` — a step lit a moment early; for Task 7's and Task 9's rows.
+- Ruling 6a-5 (adopted 2026-11-29, C-15): `Lifecycle` data in a pull-request repository is read by the row's verb or the mode first, not as a direct answer (K159, K175), departing from LP8's literal order (data variant first), because branch records' blocked stops and resumes' refused consents carry it (D5) — none; for Task 7's and Task 6c's rows.
+- Ruling 6a-7 (controller, revision 4, R-2): decision 11's "whatever its data" means whatever data variant: LP1 keeps an `OperationResume` answer that carries data, of any variant, whose operation is a listed lifecycle row of the item; a resume answer with no data (`busy`, `original_request_required`) stays as today, `Resumed` with message and code (K17 exempt, S4's tests unchanged) — K7a, F7-18a, section 2's OS-5; pinned by 6b (C, P) and 9 (W).
+- Ruling 6a-8 (controller, revision 4, R-3): a withdraw's `ticket_closed` has one header and one line for both `WithdrawClosed` and `ClosedSince`, which its data cannot tell apart: the header as the design's withdraw row has it ("Already closed"), and the line "<primary> or the ticket's shared branch already holds a closure, so it can't be withdrawn." — F7-37, D7; pinned by 9.
+
+## Discrepancies
+
+- D1 (Fact 24, Part F item 3; now an owner stop, C-5): a pull-request promote reports `observing` and `connecting` to `pushing` only, never `recording` or `publishing` (`promotion/lifecycle.rs:1228-1230`; `promotion/run.rs:606-620`, `1073-1075`, `1135-1213`, `1270-1299`; the library's own test, `promotion/run_pull_request_tests.rs:772-779`); the design says `recording` and `publishing` come, and gives "Share the branch with <remote>" the `publishing` stage, so that step can never light while running. Decided: decision 12 (section 2).
+- D2 (Fact 24): a withdraw "reports no `recording`", and a pull-request close's `recording` is "absent when the branch already holds the closure", only on a first run: a rerun, retry, resend or resume runs with `closure_exists` false (`bind/lifecycle.rs:159-199`, `2024-2026`; `bind/resume.rs:1341-1366`) and reports `recording` (`promotion/run.rs:1116-1118`). Section 5 maps it to ShareBranch for a withdraw (Ruling 6a-4).
+- D3 (Fact 24): a new branch's `recording` is also absent on a first run when the closure is kept from the old tip (`closure/new_branch.rs:221`, `PlannedClosure::Existing`).
+- D4 (LP1; now owner stop OS-5, C-4): branch records' child-conflict and host stops carry `SynchronizationConflict` or `Synchronization` data (`bind/lifecycle.rs:1669-1686`; `bind/sync.rs:530-564`), none of LP1's four variants, so an `OperationResume` of a pull-request close, promote or withdraw that stops on a conflict or a host is not kept, and its resumed dialog shows only the message and code (`running.rs:117-131`); the library routes it no way out (`way_out.rs:133-139`, `execute.rs:331`).
+- D5 (LP8, LP9): `MutationDataDto::Lifecycle` is not only a direct answer's: a branch record's blocked stop (`bind/lifecycle.rs:1337-1342`, `1384`, `1670`, `1887-1888`) and a resume's refused consent (`bind/resume.rs:918-927`) carry it for every verb, a cleanup included. LP8's "path from the kept answer's data variant" and LP9's "a direct close or promote shares the primary" must not read `Lifecycle` data alone as direct (Ruling 6a-5).
+- D6 (Part F item 7): a pull-request close's `ok` is also `BranchAnswer::Merged` (the primary holds this closure) and `WithdrawnSince` (the shared head holds no closure) (`bind/lifecycle_verb.rs:1020-1025`); the data cannot tell them from `Published`, so "Closure recorded" is shown for all three.
+- D7 (Part F item 7): a withdraw's `ticket_closed` comes from four answers (C-8): `WithdrawClosed`, `AlreadyClosed` (step 3.1, `closure/checkpoint.rs:1371-1381`, with blockers `[already_closed]`, `bind/lifecycle.rs:1328-1332`), `ContextTicketClosed` (`closure/lifecycle.rs:580-582`) and `ClosedSince` (`closure/checkpoint.rs:1599-1603`). The row's "<primary> already holds the closure" fits the first three; for `ClosedSince` the closure is on the published head, not on the primary, so it does not (the check first read all four as fitting, then accepted the reservation). The data cannot tell `ClosedSince` from `WithdrawClosed` (both `ticket_closed` with `PullRequestClosure` data, `closure.recording` `withdrawn` once the commit is written, empty `blockers`), so Ruling 6a-8 gives the two one header, the design's "Already closed", and one line, "<primary> or the ticket's shared branch already holds a closure, so it can't be withdrawn." (F7-37). A withdraw's `already_applied` also comes at execute with data (F7-35), where the row says "at prepare".
+- D8 (Part F item 7, code): `Ending::of` (`lifecycle_lines.rs:89-101`) makes a cleanup's `busy` Still running and its `recovery_required` and `poll_yielding` Failed; Part F gives every `pending` answer the Stopped stage, so Task 11 must route a `ContextCleanup` answer with `pending` set to Stopped whatever its code.
+- D9 (Part F item 7, library): `lifecycle_way_out` has no `ContextCleanup` arm (`mutation/way_out.rs:122-141`), so a cleanup answer gets no library way out, not even Inspect for `configuration_changed`, whose recovery holds `repo inspect` then the same request (`bind/lifecycle.rs:1586-1593`). The dialog reads Retry from `envelope.recovery` (`actions.rs:163`, `195`), not Inspect.
+- D10 (Part F item 3): `PullRequestClosureDto.closure.recording` is not optional (`mutation/dto.rs:1880-1883`), so Part F's "when `closure.recording` … is set" must read as "is not `none`".
+- D11 (Part F item 3): the new-branch and withdraw step lists have no Save step while the pull-request close's and promote's do; Save is always done before a run (`outcome.rs:135`), so this changes no lighting.
+- D12 (Fact 22 line drift, no change of shape): `model/activity/requests.rs` about 328 is `350-362`; `intent_words.rs` 34-53 is `39-57`; `services/resends.rs` 391-405 is `393-415`; `reconfigure.rs` 321 is `324-349`; `services/mod.rs` 684-693 is `690-703` and 1117 is `1122-1137`; `view/lifecycle/outcome.rs` `stage_step` 66 is `71`; `progress.rs` `stage_words` 139 is `140`; `intent_words.rs` 225-233 is `241-249`.
+- D13 (Facts 22 and 27 incomplete, as the design expected): the sweep adds places neither lists: S4, S5, S6, S8, S18 (`activity_facts.rs:57`), S23 (`pending_conflicts.rs:99-100`), S24 (`review.rs:74-87`), S27 (`view/workspace/activity.rs:202-251`), S28, F11 (`actions.rs:180-183`, Ruling 0-1's other reader of `integrated`), and, from the check, S55 (`view/conflict.rs:146-176`), F21 (`view/lifecycle/running.rs:188`) and F22 (`view/lifecycle/outcome.rs:148-182`).
+
+## Appendix D: Task 6a checkpoint check and re-check (checker, verbatim)
+
+# Task 6a Check: The Sweep And Tables Against The Source
+
+Checked read-only at the ticket worktree `HEAD` `3ebdffab` against `task-6a-sweep.md`. Paths are under `src/desktop/` unless they start with `src/repository/`. I ran my own grep of every non-test file of `src/desktop/` with section 7's nine patterns, skipping `//` lines. It matches exactly the draft's 42 files, and the 63 `TicketClose|DocumentPromote` lines in 23 files. Every matching line belongs to a listed place, except the lines named in C-2. I also followed `stage_words`, `guidance`, `SheetSource`, `PendingSource`, `lifecycle_way_out`, `lifecycle_prepare_way_out`, `locked_note`/`locked_words`, `lifecycle_busy`, `operation_of`, `family_of`, `for_drafts`, `scope_of` and `sharing` to their callers. I spot-checked these places for file:line, function and outcome: S1 to S4, S7 to S16, S18 to S20, S22, S25, S26, S29, S31 to S35, S38, S40, S43, S44, S52 to S54, F5, F11, F14 to F17 and E1 to E7. They are correct, apart from C-13. Every test the draft cites exists by name.
+
+## Verdict
+
+The sweep and tables can be adopted with the listed corrections. There are four Blocking findings. Three are places the sweep missed (C-1 to C-3). The fourth is a Table F7 row that holds only for the request's own run, and would mislead Task 8's resumed-dialog rows (C-4). Section 3 holds against the run code. D1 is confirmed and should go to the owner. OS-1 to OS-4 are real, but the draft's reasoning for OS-3 is wrong (C-6), and OS-4 lacks two answers (C-7, C-11). A further owner stop comes from D4 (C-4).
+
+## Findings
+
+C-1 (Blocking, missed place). `view/lifecycle/running.rs:168-215` `LifecycleDialog::running` draws the running step's note from `stage_words(stage, primary)` (`:188`). These are the dialog's own running words that Part F item 4 changes: today `publishing` reads "Sharing <primary>…" and `recording` reads "Marking it closed…" on every path. F17 lists only `progress.rs:140-145`, `model/activity/requests.rs:244-249` and `view/operations.rs:55-62`, and no pattern covers `stage_words`. Correction: add the place as F21 (Part F item 4, all paths, pinned by Task 7's `pull_request_stage_words`). Add `model/activity/requests/offers.rs:165-171` (the Activity details' stage line through `Row::stage_words`) to F17. Add to F17 that `cleaning_up` reads "Tidying up…" today (`model/operations/progress.rs:130`), while Part F item 4 wants "Cleaning up…".
+
+C-2 (Blocking, missed place). `view/lifecycle/outcome.rs:148-181` `guidance` gives the words of an execute answer's way out. `ended` reads it at `view/lifecycle/running.rs:325-335`. For `Republish` it says "This <item>'s shared copy was deleted: share it again, then retry." That line would sit beside F7-29's "Its branch is gone from <remote>. Republish it, then approve again." and beside the withdraw's Republish route (OS-2), and contradict them. `SyncItem` and `PrepareAgain` get no words at all. Section 7's table files `outcome.rs:149-180` under "S18, S51, F5, F6", which is wrong. Correction: add the place as F22 (Part F item 7, all paths) with K-style rows: the direct paths keep their words; on a pull-request path the Republish words are the outcome row's alone.
+
+C-3 (Blocking, missed place). `view/conflict.rs:146-176` `SheetSource` and its `note` (`:160-169`) word the conflict sheet by source: `Close(_)` "Saving lets the close continue." and `Merge(_)` "Saving lets the merge continue." (`:91-92`). A withdraw's child conflict would read "the close", and a pull-request promote's "the merge", where nothing merges. K89 and K163 already need `SheetSource` to carry the verb, and the design gives no words for the new sources. No pattern can see `Self::Close(_)`. Correction: add the place under LP2 (conflict entry and submit), with rows C (both modes) and P-d as today, and P-pr and W by verb. Mark the two new notes as words for the owner, for example "Saving lets the approval continue." and "Saving lets the withdrawal continue.".
+
+C-4 (Blocking, wrong row, D4 not carried into the tables). F7-18 says a pull-request stop on a child conflict or host shows "as today: Review changes…, Check host". That holds only for the request's own run. Here is what happens to an `OperationResume` of the same operation:
+- Its `SynchronizationConflict` or `Synchronization` data is not one of LP1's four variants, so the answer is not kept (`model/operations.rs:318-326`).
+- The resumed dialog then shows `Resumed` with message and code only (`view/lifecycle/running.rs:117-131`).
+- The library routes no way out either: `lifecycle_way_out`'s `SynchronizationConflict` arm requires `envelope.command` to be `ticket close`, `ticket withdraw-closure` or `document promote` (`src/repository/mutation/way_out.rs:133-139`). A resume's command is `operation resume` (`src/repository/mutation/execute.rs:331`).
+
+K7 pins this gap as "6b (exempt)". Task 8's `pull_request_outcomes` runs "the same answers through a resumed dialog". Correction: restrict F7-18 to the own request. Split K7: a resume of a non-lifecycle operation stays exempt; a resume of a listed lifecycle operation answered with that data is a new owner stop, OS-5 below.
+
+C-5 (Important, D1 should be an owner stop). D1 is confirmed (see below). Part F item 3 gives the pull-request promote's "Share the branch with <remote>" the `publishing` stage, and Baseline Fact 24 says that path reports `recording` and `publishing`. Task 7's `pull_request_steps_light_in_order` is to test "the steps lit after each stage of Baseline Fact 24". R-17's own rule is that "a step that can never light is worse than one that says two things". The draft calls D1 "for the owner's eye" but writes that no path stops. Correction: list D1 in section 2 as a correction to the design for the owner (resolution below), and amend Fact 24's pull-request promote row before Task 7.
+
+C-6 (Important, wrong claim in OS-3 and in F11). OS-3 says the run "would end with no way on". It does not. A finished branch record has the worker's record `Finished`, so `ended_short` (`view/lifecycle/actions.rs:181-184`) offers Prepare again. `no_record` (`:188`) then shows NO_RECORD: "This run stopped before it changed anything, and nothing of it is kept." (`view/lifecycle/outcome.rs:61`). The library's default `repo inspect` recovery for `recovery_required` (`src/repository/mutation/outcome.rs:856-858`) adds Open repository details…. Prepare again and NO_RECORD are both wrong here, because the record left its commit on the local branch. The flaw is general: `blocked` (`actions.rs:187`) reads only `Lifecycle` blockers. So every finished pull-request answer that does not succeed shows NO_RECORD, including one whose `checkpoint_oid` is set, and one whose `PullRequestClosure.blockers` is `[already_closed]`. This covers `ticket_closed`, `remote_branch_deleted`, `recovery_required` and `already_applied` at execute. Correction: in F11's row, note that `prepare` and `no_record` must take the path and read the pull-request data. Reword OS-3's reason.
+
+C-7 (Important, an answer no row fits, missing from F7 and OS-4). A pull-request close's or a withdraw's context child that ends on an unresolved history gives `BranchAnswer::ContextHistoryUnresolved` (`src/repository/closure/lifecycle.rs:577-579`; the withdraw shares `Close::end_branch`, `:999-1006`). The library codes this `recovery_required` (`src/repository/mutation/bind/lifecycle_verb.rs:1041`) and attaches no data (`src/repository/mutation/bind/lifecycle.rs:1126-1134`), so `lifecycle_way_out` routes nothing. Today the dialog would show Failed with Prepare again and NO_RECORD. The pull-request promote's matching answer carries data and Resolve history (F7-31). Correction: add rows F7-16a (C-pr) and F7-39a (W) to OS-4.
+
+C-8 (Important, F7-37 incomplete). A withdraw's `ticket_closed` comes from four answers, not two:
+- `WithdrawClosed` and `ClosedSince`, which the draft already lists.
+- `AlreadyClosed`, step 3.1, when the tracking primary holds a closure (`src/repository/closure/checkpoint.rs:1371-1381`). Its `PullRequestClosure` data has `blockers` `[already_closed]` (`bind/lifecycle.rs:1328-1332`).
+- `ContextTicketClosed`, from the context child (`closure/lifecycle.rs:580-582`).
+
+The row's words fit all four. Correction: list them all in F7-37 and D7, and note the non-empty `blockers`, which C-6's `no_record` fix must read.
+
+C-9 (Important, K76 and K77). A pull-request close or withdraw that wrote its commit reports `effects.checkpoint` `committed` (`bind/lifecycle.rs:1108-1119`). That leaves a context this session created holding an item commit. For a save, `services/created_contexts.rs:157-168` takes the context out on exactly that condition, so that its release on leave is not refused. "Nothing changes" pins the refusal. Correction: record a designer ruling for K76/K77 (and for the new branch's K75): take the item's created context out when a branch-record answer's checkpoint is committed, as a save does. Otherwise mark the rows "nothing, as today, by ruling".
+
+C-10 (Important, LP9 rows missing). `sharing` (`services/scheduler/reconfigure.rs:344-351`) returns from the `TicketClose | DocumentPromote` arm before the `Saved` arm (`:351-372`). So a pull-request close, new branch or withdraw that committed but did not publish is heard as nothing, and the ticket is not marked unshared: this covers `RemoteChanged` and a pending publication (F7-10). The K-table has no row for this case. Correction: add rows K175a/b. Recommended: `Heard::Saved { item, kind: Ticket }`, as a ticket save is heard, which also gives OS-3's Share… a row to act from. Otherwise "nothing, as today", by ruling.
+
+C-11 (Minor, an answer no row fits). A withdraw's prepare answers `publication_remote_required` with no data when the configuration has no publication remote (`bind/lifecycle_verb.rs:689-697`, `bind/lifecycle.rs:476-477`). Correction: add it to F7 and OS-4. Today it shows Answered with its message and code.
+
+C-12 (Minor, the allow-list's patterns):
+- The scan cannot see `stage_words`. `view/operations.rs` holds F17 but is not on the list, so a new unlisted use would pass. Add `\bstage_words\b` to pattern 9 and list `view/operations.rs`.
+- Add `\b(SheetSource|PendingSource)::(Close|Merge|Promote)\b` and `\bReviewOf::Lifecycle\b`. Their files are already listed.
+- Name `view/conflict.rs` (C-3) and `view/lifecycle/stages.rs` (F14: kind-based Closing… and Merging… titles, `:76-84`) as places that no pattern can see.
+- The test-file rule leaves `cfg(test)`-only modules in scope that are not named `*_tests`: `view/activity_support.rs`, `view/polling_window.rs`, `view/item/composer/test_access.rs` and `test_bench.rs`. None matches today. Exclude them, or say they are scanned.
+
+With these additions, a new unlisted match of any pattern fails the scan.
+
+C-13 (Minor, citations). In section 3, a new branch's run skips its context child because of `ClosureRecord::synchronizes_context` (`src/repository/closure/record.rs:2055-2057`, read at `promotion/run.rs:1090`). The cited `bind/lifecycle_verb.rs:399-405` is the preview's `context_child` flag. In S8 and K37, `lifecycle_operation` reads the envelope's top-level `operation_id` (`services/resends.rs:331-335`), not `ContextCleanup.operation_id`. K37's "also" is a proposal, not today's code.
+
+C-14 (Minor, places not fully listed):
+- S36's notes also reach `view/item/edit/actions.rs:64`, `edit/kept.rs:146` and `repair/view.rs:65` through `locked_note`.
+- S23 also holds `services/pending_conflicts.rs:50-54` (`PendingSource::lifecycle`) and `:113-135` (`offered`: a lifecycle child's row beside its parent).
+- F16 also holds `view/lifecycle/prepare.rs:374-478` (`held_action`, `blocked_body`).
+
+All three behave the same for every verb.
+
+C-15 (Minor, rulings the tables rely on). Table F3 maps a withdraw's `recording` to ShareBranch, which goes beyond Part F item 3: that item names only `publishing` for the withdraw's second step. The choice is sound. K159 and K175 depart from LP8's literal order (data variant first) for D5. Correction: record both as rulings in the ledger, so that the tests in Tasks 7, 6c and 9 have an authority.
+
+C-16 (Minor, LP5 rows). K134 to K139 lack two rows, both not offered: "X, `abandoned`, not stranded" and "X, no operation ID".
+
+## Owner Stops And D1
+
+OS-1: confirmed. `branch_code` maps `ClosedElsewhere`, `TicketClosed`, `AlreadyClosed` and `ContextTicketClosed` to `ticket_closed`, with `PullRequestClosure` data (`bind/lifecycle_verb.rs:1029-1034`, `bind/lifecycle.rs:1126-1134`). Part F item 7's only `ticket_closed` row is the withdraw's. Recommended, after the withdraw's row: header "Already closed", line "<primary> already holds a closure of this ticket.". Show no link, since a closed ticket shows none (Part G). Offer no Prepare again, as for the blocked prepare's `ticket_closed` (`view/lifecycle/view.rs:171-180`), and show no NO_RECORD. The same applies to a new branch.
+
+OS-2: confirmed. The way out comes from `way_out.rs:169-191`, the data from `bind/lifecycle.rs:1126-1134`, and the answer from the publication child (`checkpoint.rs:1511-1512`) or the context child (`closure/lifecycle.rs:574-576`). Recommended, after the promote's row, with the header "Its branch was deleted":
+- A close or new branch: "Its branch is gone from <remote>. Close the ticket again to record the closure on a new branch.", with Prepare again.
+- A withdraw that wrote nothing: "Its branch is gone from <remote>. Republish it, then withdraw again.", with Republish….
+- A withdraw whose `checkpoint_oid` is set: "Republish it to share the withdrawal.", with Republish… alone.
+- Neither C-2's "share it again, then retry" nor NO_RECORD.
+
+OS-3: confirmed as an answer no row fits. The route is `[SyncItem, Inspect]` (`way_out.rs:159-167`; library test `way_out_tests.rs:780-797`). As C-6 explains, "no way on" is wrong: today the dialog offers Prepare again and Open repository details… and shows NO_RECORD. Recommended, after the close's row with pending sharing (F7-10), under the path's Failed title ("Couldn't finish closing", "Couldn't withdraw the closure"):
+- "Recorded on <branch>." (withdraw: "Withdrawn on <branch>.") when `checkpoint_oid` is set.
+- Then "The remote changed, so the branch wasn't shared: share the ticket to finish.", with Share… (the existing `ItemSync`, the route's `SyncItem`) and Open repository details….
+- No Prepare again and no NO_RECORD.
+
+OS-4: confirmed. Each listed answer can arise on its path at the cited lines, and C-7 and C-11 add two more. Recommended: today's handling, as the draft proposes:
+- `discovery_pending`: Failed with Retry, which finishes the owed index step.
+- `history_unresolved`: the history guidance with Resolve history.
+- A cleanup's host stop: the credential and host offers.
+- `ContextChanged` and the stop at a completed step: Failed.
+
+Three changes: no NO_RECORD on any of them; the close's and the withdraw's `ContextHistoryUnresolved` (C-7) shown as the promote's `history_unresolved`, with the history guidance; and the withdraw's `publication_remote_required` left Answered.
+
+OS-5 (new, from D4 and C-4): a resumed pull-request close, promote or withdraw that stops on a child conflict or a host has no row, and today shows only its message and code. Recommended: the resumed dialog shows the stop as the request's own run shows it, with Review changes… on the child's conflict and Check host. That needs two changes. LP1 must keep an `OperationResume` answer whose operation is a listed lifecycle row of the item, whatever its data. The dialog must also take the child's operation from `conflict_of`, because the library routes none for `operation resume`.
+
+D1: confirmed. The trace runs as follows:
+- A pull-request promotion record re-runs by its table (`promotion/lifecycle.rs:1228-1230`), so `promote_branch` returns into `rerun_branch` (`promotion/run.rs:1073-1075`; a record that already exists, `:606-620`).
+- `rerun_branch` runs the context child alone (`:1161`).
+- `finish_rerun` then calls `branch_step` with no observer (`:1270-1299`), so `RunEvent::Recording` (`:1117`) and the publication child (`:1333`) are never reached.
+- The library's own test asserts the observer hears only `ChildStarting(Context)`: "it records nothing and integrates nothing" (`promotion/run_pull_request_tests.rs:772-779`).
+
+Recommended, by R-17's own rule: the pull-request promote shows "Save · Bring in <primary> and share the branch with <remote>". That is one step, lit from `connecting` to `pushing` and done when `publication` is `published` or `current`, with ShareBranch dropped from this path. Baseline Fact 24's row and Task 7's test then read `connecting` to `pushing` only. If the owner keeps two steps, `pushing` lights ShareBranch instead.
+
+## Re-check of revision 3
+
+Scoped re-check, read-only, of `task-6a-sweep.md` revisions 2 and 3 at `HEAD` `3ebdffab`. I re-ran section 7's ten patterns over the non-test files, leaving out the nine test-only modules it names. All nine exist, and each is `cfg(all(test, feature = "desktop-test-support"))`. Exactly the 43 listed files match, with the listed lines for every file that changed. The new citations check out: S55's and F22's tests, OS-2's `checkpoint.rs:1512`, `1580`, OS-3's `way_out.rs:142`, `247-251`, `way_out_tests.rs:778-797`, K76's `bind/lifecycle.rs:1144-1158`, `1234-1272`, and K175a's `reconfigure.rs:344-348`, `351-372`.
+
+Verdict: adoptable with the listed corrections. All sixteen findings are addressed. The revisions introduce one new Blocking contradiction (R-1) and two Important errors (R-2, R-3).
+
+### Findings C-1 to C-16
+
+- C-1 to C-7: ADDRESSED. C-1 by F21 and F17. C-2 by F22, F7-52, F7-53 and section 7's `outcome.rs` row. C-3 by S55 and K90a to K90e. C-4 by K7, K7a, F7-18, F7-18a and OS-5. C-5 by D1's entries in section 2, 3, 5 and in the Discrepancies. C-6 by F11, Ruling 6a-3 and OS-3's corrected reason. C-7 by F7-16a and F7-39a.
+- C-8: ADDRESSED, with a reservation that I accept. My C-8 was wrong to say the row's words fit all four answers. `ClosedSince` leaves the closure on the published head, not on the primary (`closure/checkpoint.rs:1599-1603`), so "<primary> already holds the closure" does not fit it, nor does the header "Already closed": the ticket is closing again, not closed. The reservation leaves its words open, though; see R-3.
+- C-9 to C-16: ADDRESSED. C-9 by K75 to K77 and Ruling 6a-1. C-10 by K175a, K175b and Ruling 6a-2. C-11 by F7-34a. C-12 by section 7's patterns 9 and 10, the 43-file list, the named test-only modules and the places no pattern can see. C-13 by section 3's new-branch citation and K37; S8's "the kept answer's `operation_id`" is the envelope's own field, so it stands. C-14 by S23, S36 and F16. C-15 by Rulings 6a-4 and 6a-5. C-16 by K139a and K139b.
+
+### Decisions 9 to 12 across the sections
+
+- Decision 12: consistent in section 2, section 3's promote row, section 5's single step on ShareContext (done only by `publication`, since `reached` never passes ShareContext on this path) and D1. No row still lights ShareBranch for the promote.
+- Decision 10: consistent in section 2, F7-16, F7-22b, F7-39 and K175a/K175b. The withdraw's "Withdrawn on <branch>." and Open repository details… match it. Ruling 6a-6, which the controller accepted, is not written in the Rulings section (Minor, R-4).
+- Decision 11: consistent in section 2, K7, K7a and F7-18a, except for R-2 and R-4.
+- Decision 9: consistent in section 2 and in F7-14, F7-16a, F7-17, F7-22, F7-23, F7-31, F7-32, F7-34a, F7-38, F7-39a, F7-39b and F7-51, except for R-1 and R-3.
+
+### Rulings 6a-4 and 6a-5
+
+Ruling 6a-4 is sound: the withdraw's `recording` lights its own ShareBranch step, nothing goes back, and no step is left unlit.
+
+Ruling 6a-5 is sound for the two cases D5 names. It has one edge (Minor, R-4): reading a pull-request repository's `Lifecycle` data by the mode misreads an unfinished direct record that a setting change into pull-request mode left behind. Such an answer has `integration` or `cleanup` set. Read that data as direct.
+
+### New errors
+
+R-1 (Blocking, contradiction between rows). Ruling 6a-3, which section 6's header says "holds on every row" and which F11 repeats, says Prepare again "never" shows for an answer whose commit was written (`checkpoint_oid` set or `effects.checkpoint` `committed`). Decision 9's F7-15 (a pull-request close's `remote_branch_deleted`) and F7-22a (a new branch's) offer Prepare again, and it is the library's only route for a close or new branch (`way_out.rs:172-175`). That answer comes from the publication child after the closure commit was recorded (`checkpoint.rs:1511-1512`). The record is then completed, so `checkpoint_oid` is the written commit (`closure/lifecycle.rs:659-660`), set whenever the closure was newly recorded. A Task 8 test built on 6a-3 would remove the close's only way on. Correction: Ruling 6a-3 withholds Prepare again only where the library's route does not name `PrepareAgain`. NO_RECORD stays withheld on every written answer.
+
+R-2 (Important, contradiction). Decision 11 as written in section 2 and K7a keeps an `OperationResume` answer of a listed lifecycle row "whatever its data". That includes answers with no data, such as `busy`, `original_request_required` and a direct promote's stop with no child (`bind/lifecycle.rs:1774-1775`). K17 (exempt) pins those as `Resumed`, with message and code, as do S4's existing tests `a_resent_close_answered_busy_reads_still_running` and `resume_is_not_offered_while_in_flight_and_busy_reads_still_running`. Correction: K7a and decision 11's LP1 rule keep such a resume's answer when it carries data (any variant), and K17 stands. Otherwise revise K17 and name the existing tests that change.
+
+R-3 (Important, a row with no words). F7-37 and D7 leave `ClosedSince` "worded for what it is", and leave Task 9 to find out whether the data tells it apart from `WithdrawClosed`. It does not, in general. Both are `ticket_closed`, with `PullRequestClosure` data, `closure.recording` `withdrawn` whenever the commit was written (`closure/lifecycle.rs:676-678`), empty `blockers`, and `publication` set or not by the child's result (`checkpoint.rs:1560-1606`, `bind/lifecycle.rs:1302-1333`). Correction: fix one header and line for the two before Task 9. For example, header "Closed again" and "<primary> or the shared branch already holds a closure, so it can't be withdrawn.". Keep "Already closed" and the row's line for `AlreadyClosed` (told apart by its `[already_closed]` blockers) and for `ContextTicketClosed`. This is wording for the owner's eye.
+
+R-4 (Minor):
+- K7a's verbs omit the cleanup. Decision 11's rule also keeps a cleanup resume's host stop with `Synchronization` data (`bind/lifecycle.rs:1620-1629`), and a cleanup row is a listed lifecycle row. Add X to K7a, or narrow K6, pinned in 11.
+- Ruling 6a-6, which accepts decision 10's "Withdrawn on <branch>." and Open repository details…, is missing from the Rulings section.
+- F7-16a and F7-39a should say that their "Resolve history" is the dialog's own history guidance. The library routes nothing for `recovery_required` with no data, so it is not a button.
+- Ruling 6a-5 has the mode-change edge described above.
