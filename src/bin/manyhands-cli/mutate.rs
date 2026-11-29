@@ -65,6 +65,7 @@ pub fn stops_on_ctrl_c(mutation: &Mutation) -> bool {
             | Mutation::PollOnce(_)
             | Mutation::PollOnceRetiring(_)
             | Mutation::ContextRetire(_)
+            | Mutation::ContextCleanup(_)
             | Mutation::LocalContextSync(_)
             | Mutation::LocalContextResolve(_)
     )

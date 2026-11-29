@@ -2672,9 +2672,12 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
         }
         let data = serde_json::to_value(response.data).unwrap();
         assert_eq!(data["completion"], "completed", "{case}: {data}");
+        // Cycle 05 decision 8: the unmatched ticket's disposition is `unheld`,
+        // which a poll never retires, so it is not a retirement child.
+        let children = if case == "unmatched_first" { 1 } else { 2 };
         assert_eq!(
             data["retirements"].as_array().unwrap().len(),
-            2,
+            children,
             "{case}: {data}"
         );
         let refusals = data["retirements"]
@@ -2685,13 +2688,22 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
             .count();
         assert_eq!(
             refusals,
-            usize::from(matches!(
-                case,
-                "dirty_first" | "unmatched_first" | "lost_all_mixed"
-            )),
+            usize::from(matches!(case, "dirty_first" | "lost_all_mixed")),
             "{case}: {data}"
         );
-        assert_eq!(order.seen, 2);
+        if case == "unmatched_first" {
+            assert!(
+                data["poll"]["targets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|target| target["target"] == first_branch.as_str()
+                        && target["disposition"] == "unheld"),
+                "{case}: {data}"
+            );
+            assert!(git.find_reference(&first_branch).is_ok());
+        }
+        assert_eq!(order.seen, children);
         let db = f.db();
         assert_eq!(db.query_row("SELECT count(*) FROM retirement_advertisement_provenance WHERE execution_kind='poll_parent'",[],|r|r.get::<_,usize>(0)).unwrap(),1,"exactly one source, not one per child");
         assert_eq!(
@@ -2714,7 +2726,7 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
             0
         );
         if refusals == 0 {
-            assert_eq!(db.query_row("SELECT count(*) FROM retirement_observation_receipts WHERE consumer_kind='single'",[],|r|r.get::<_,usize>(0)).unwrap(),2,"K1 immutable receipt survives K2 binding same provenance");
+            assert_eq!(db.query_row("SELECT count(*) FROM retirement_observation_receipts WHERE consumer_kind='single'",[],|r|r.get::<_,usize>(0)).unwrap(),children,"K1 immutable receipt survives K2 binding same provenance");
         }
         assert_eq!(
             db.query_row(
@@ -2723,7 +2735,8 @@ fn retirement_batch_shared_source_ordinary_children_settle_before_next_admission
                 |r| r.get::<_, usize>(0)
             )
             .unwrap(),
-            refusals,
+            // The unheld ticket was never a child, so its M stays unsettled.
+            refusals + usize::from(case == "unmatched_first"),
             "D14 settles only each successful child's exact old M"
         );
         assert_eq!(git.head().unwrap().target(), Some(primary));

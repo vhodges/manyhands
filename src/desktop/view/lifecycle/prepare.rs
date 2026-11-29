@@ -49,9 +49,10 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         AlreadyClosed, CommentPublicationPending, ConflictPending, ContextBehindRemote,
         ContextConflicted, ContextDirty, ContextMissing, ContextNonconforming,
         DocumentInvalidAfterIntegration, HistoryUnknown, HistoryUnresolved, IdentityRequired,
-        IntegrationConflict, LocalOperationPending, NotADocument, NotATicket, PrimaryAheadOfRemote,
-        PrimaryConflicted, PrimaryDirty, PrimaryMissing, PrimaryNotCheckedOut, PrimaryReopened,
-        RemoteContextDeleted, RemoteContextUnmaterialized, TicketInvalidAfterClosure,
+        IntegrationConflict, LocalOperationPending, NotADocument, NotATicket, NotDoneOnPrimary,
+        PrimaryAheadOfRemote, PrimaryConflicted, PrimaryDirty, PrimaryMissing,
+        PrimaryNotCheckedOut, PrimaryReopened, RemoteContextDeleted, RemoteContextUnmaterialized,
+        TicketInvalidAfterClosure,
     };
     let subject = primary_subject(known);
     let primary = primary_name(known);
@@ -85,6 +86,9 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         }
         TicketInvalidAfterClosure => "The ticket would not be valid once closed.",
         IdentityRequired => "Your name and email are not set for this repository.",
+        // Only a cleanup of a merged item's context gives it, which the desktop
+        // does not offer yet (R-14).
+        NotDoneOnPrimary => "This item is not on the primary branch in this repository yet.",
     };
     words.to_owned()
 }

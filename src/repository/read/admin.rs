@@ -11,7 +11,7 @@ use super::{
     IdentityDto, IdentitySource, InitialsSource, ProblemDto, ReadError, RemoteDto, RemoteListDto,
     RepositoryInspectionDto, RepositoryListDto, RepositorySummaryDto, ResolvedRepository,
     index_state,
-    pending_setup::{index_shows_complete, read_setup_or_problem},
+    pending_setup::{checkout_primary, index_shows_complete, read_setup_or_problem},
     resolve::{at_root, open_exactly, selected_repository},
     status::index_problems,
 };
@@ -20,8 +20,9 @@ use crate::{
     repository::{
         ConfigurationInspection, DirtyContexts, IdentityConfigProvider, IdentityInspection,
         RemoteInfo, RepositoryError, RepositoryIdentityConfig, RepositoryOperation,
-        RepositoryService, SuppliedIdentityConfig, bridges::identity::local_initials,
-        read_configuration_guarded, remote_info_for, resolve_identity, setup::complete,
+        RepositoryService, RootCheckout, SuppliedIdentityConfig, bridges::identity::local_initials,
+        read_configuration_guarded, remote_info_for, resolve_identity, root_checkout,
+        setup::complete,
     },
     results::{
         ProblemCode, REDACTED, ResultCode, absolute_path_string, redact_url, relative_path_string,
@@ -466,9 +467,9 @@ impl RepositoryService {
         // built with the setup remote's fetch URL as Git has it.
         // One this build cannot read reads as none, with a problem, as
         // unreadable operations do.
-        let setup = match registration {
+        let (setup, primary) = match registration {
             Some(registration) => self.read_session(RepositoryOperation::Read, |connection| {
-                read_setup_or_problem(
+                let setup = read_setup_or_problem(
                     connection,
                     registration,
                     // A setup the local primary already holds reads as none.
@@ -480,12 +481,31 @@ impl RepositoryService {
                             .find(|remote| remote.name == name)
                             .map(|remote| remote.fetch_url.clone())
                     },
-                )
+                )?;
+                let primary = checkout_primary(connection, registration, setup.0.is_some());
+                Ok((setup, primary))
             })?,
-            None => (None, None),
+            None => ((None, None), None),
         };
         let (setup, setup_problem) = setup;
         configuration.problems.extend(setup_problem);
+        // Whether the root is where a poll can move the primary (design
+        // Part F). The primary is the registry's or the setup's, never the
+        // checked-out branch's configuration file.
+        if let Some(primary) = primary {
+            let problem = match root_checkout(Path::new(&root), &primary) {
+                RootCheckout::OnCleanPrimary => None,
+                RootCheckout::NotOnPrimary => Some(ProblemCode::PrimaryNotCheckedOut),
+                RootCheckout::Dirty | RootCheckout::Conflicted => Some(ProblemCode::PrimaryDirty),
+            };
+            configuration
+                .problems
+                .extend(problem.map(|code| ProblemDto {
+                    code,
+                    path: None,
+                    target_id: None,
+                }));
+        }
         Ok(RepositoryInspectionDto {
             selected_path,
             root,

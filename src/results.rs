@@ -850,6 +850,10 @@ problem_codes! {
         "The repository's unfinished operations could not be read; run operation list for the reason.";
     SetupUnreadable => "setup_unreadable", None,
         "The repository's pending setup could not be read, and repo setup-cancel reads it too, so it cannot clear it; repo remove drops the record with the registration, and leaves the setup branches.";
+    PrimaryNotCheckedOut => "primary_not_checked_out", None,
+        "The root checkout is not on the primary branch, so polls do not bring merges in, and a setup does not activate, until it is: check out the primary branch.";
+    PrimaryDirty => "primary_dirty", None,
+        "The root checkout has changes or an operation in progress, so polls do not bring merges in, and a setup does not activate, until it is clean: commit, move or remove them.";
     UnknownProblem => "unknown_problem", None,
         "Refresh the index; if the problem remains, inspect the file.";
 }

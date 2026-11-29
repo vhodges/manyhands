@@ -122,6 +122,7 @@ pub fn preview(preview: &PreviewDto) -> String {
         PreviewDetailsDto::Lifecycle(d) => lifecycle_details(d),
         PreviewDetailsDto::PullRequestClosure(d) => pull_request_closure_details(d),
         PreviewDetailsDto::PullRequestPromotion(d) => pull_request_promotion_details(d),
+        PreviewDetailsDto::ContextCleanup(d) => context_cleanup_details(d),
     };
     let mut out = format!("Preview of {}\n{details}", field(&preview.command));
     for effect in &preview.effects {
@@ -172,6 +173,21 @@ fn lifecycle_details(details: &manyhands::repository::LifecyclePreviewDto) -> St
 fn pull_request_closure_details(
     details: &manyhands::repository::PullRequestClosurePreviewDto,
 ) -> String {
+    let mut out = fields_without(details, &["unheld"]);
+    for entry in &details.unheld {
+        out.push_str(&format!(
+            "not on {}: {} {}\n",
+            field(&details.primary_branch),
+            entry.change.as_str(),
+            field(&entry.path)
+        ));
+    }
+    out
+}
+
+/// A cleanup's details: its fields, and each path the context holds that the
+/// primary does not on a line of its own, through the output's field escaping.
+fn context_cleanup_details(details: &manyhands::repository::ContextCleanupPreviewDto) -> String {
     let mut out = fields_without(details, &["unheld"]);
     for entry in &details.unheld {
         out.push_str(&format!(

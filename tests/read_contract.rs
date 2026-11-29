@@ -707,14 +707,18 @@ const LOCAL_ACTIONS: [OperationAction; 17] = [
     OperationAction::ContextSyncLocal,
 ];
 
-/// What `operation abandon` closes: every local action, and a
-/// synchronization of the remote journal.
+/// What `operation abandon` closes: every local action, a synchronization of
+/// the remote journal, and the `close` of a ticket's or `promote` of a
+/// document's `context cleanup`, which holds its operation under that action
+/// of the remote journal.
 fn abandoned_actions() -> Vec<&'static str> {
     LOCAL_ACTIONS
         .iter()
         .chain(&[
             OperationAction::SynchronizeContext,
             OperationAction::SynchronizePrimary,
+            OperationAction::Close,
+            OperationAction::Promote,
         ])
         .map(|action| action.as_str())
         .collect()
@@ -727,14 +731,15 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
     use manyhands::repository::{
-        LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
-        LifecycleIntegrationKind, LifecycleMadeReadyState, LifecycleMutationType,
-        LifecyclePathChangeKind, LifecyclePlannedIntegration, LifecyclePlannedPublication,
-        LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
-        LocalBranch, PollMutationCompletion, PollTargetDisposition, PullRequestClosureAction,
-        PullRequestClosureMutationType, PullRequestClosurePreviewType,
-        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
-        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewType,
+        ContextCleanupRemoteBranch, LifecycleBlocker, LifecycleCleanupPendingReason,
+        LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyState,
+        LifecycleMutationType, LifecyclePathChangeKind, LifecyclePlannedIntegration,
+        LifecyclePlannedPublication, LifecyclePublicationPendingReason, LifecyclePublicationState,
+        LifecycleRecording, LocalBranch, PollMadeReadyState, PollMutationCompletion,
+        PollTargetDisposition, PullRequestClosureAction, PullRequestClosureMutationType,
+        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
+        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
@@ -1009,6 +1014,51 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             LifecycleBlocker::ALL.map(LifecycleBlocker::as_str).to_vec(),
         ),
         (
+            "context_cleanup_preview.schema.json",
+            "details.type",
+            ContextCleanupPreviewType::ALL
+                .map(ContextCleanupPreviewType::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_preview.schema.json",
+            "details.unheld.items.change",
+            LifecyclePathChangeKind::ALL
+                .map(LifecyclePathChangeKind::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "type",
+            ContextCleanupMutationType::ALL
+                .map(ContextCleanupMutationType::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "remote_branch",
+            ContextCleanupRemoteBranch::ALL
+                .map(ContextCleanupRemoteBranch::as_str)
+                .to_vec(),
+        ),
+        (
+            "context_cleanup_mutation.schema.json",
+            "pending",
+            ContextCleanupPending::ALL
+                .map(ContextCleanupPending::as_str)
+                .to_vec(),
+        ),
+        (
             "pull_request_link.schema.json",
             "type",
             PullRequestLinkDataType::ALL
@@ -1098,6 +1148,18 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "targets.items.disposition",
             PollTargetDisposition::ALL
                 .map(PollTargetDisposition::as_str)
+                .to_vec(),
+        ),
+        (
+            "poll_mutation.schema.json",
+            "merged.items.kind",
+            ItemDtoKind::ALL.map(ItemDtoKind::as_str).to_vec(),
+        ),
+        (
+            "poll_mutation.schema.json",
+            "merged.items.made_ready_state",
+            PollMadeReadyState::ALL
+                .map(PollMadeReadyState::as_str)
                 .to_vec(),
         ),
         (
@@ -2752,6 +2814,29 @@ fn add_fixture_remotes(fixture: &support::TestRepository) {
         "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"publish\"\n",
     )
     .unwrap();
+    // Committed, so the root is on a clean primary and `repo inspect` has
+    // nothing to say about the checkout (design E-20).
+    let mut index = fixture.repository.index().unwrap();
+    index.add_path(Path::new(".manyhands/config.toml")).unwrap();
+    index.write().unwrap();
+    let tree = fixture
+        .repository
+        .find_tree(index.write_tree().unwrap())
+        .unwrap();
+    let signature =
+        git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+    let parent = fixture.repository.head().unwrap().peel_to_commit().unwrap();
+    fixture
+        .repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Select the publication remote",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
 }
 
 #[test]

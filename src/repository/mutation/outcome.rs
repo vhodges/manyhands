@@ -1104,6 +1104,22 @@ pub(crate) fn request_cancel(request_id: RequestId) -> RecoveryAction {
     )
 }
 
+/// `operation.abandon` of the operation `operation_id` of the repository at
+/// `root`: what a stop offers when the operation's reservation is fenced and
+/// the work it began is to be given up.
+pub(crate) fn abandon_operation(root: &Path, operation_id: OperationId) -> Vec<RecoveryAction> {
+    crate::results::absolute_path_string(root)
+        .map(|root| {
+            RecoveryAction::for_operation(
+                RecoveryActionKind::OperationAbandon,
+                operation_id.to_string(),
+                [(ROOT_ARGUMENT, root.into())],
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
 /// The argument of a recovery action that names a host.
 const AUTHORITY_ARGUMENT: &str = "authority";
 
