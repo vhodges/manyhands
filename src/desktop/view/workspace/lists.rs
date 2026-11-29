@@ -12,7 +12,7 @@ use crate::desktop::{
         navigation::{Pane, Resolution},
         polling::retire_loop::Held,
         stamp::{RepoKey, Stamp, ViewScope},
-        tickets::{Lifecycle, SortColumn, TicketQuery, read_filter},
+        tickets::{SortColumn, TicketQuery, read_filter},
         unreadable::split_status,
     },
     services::{ReadKind, ReadResult},
@@ -478,10 +478,10 @@ impl Workspace {
                                 .iter()
                                 .any(|c| c.kind == ItemDtoKind::Ticket && c.item == *id)
                         }),
-                        row.lifecycle == Some(Lifecycle::Closed),
+                        row.lifecycle,
                         closure,
                     ),
-                    None => row_markers(Held::No, false, false, closure),
+                    None => row_markers(Held::No, false, None, closure),
                 };
                 ShownTicket {
                     row: row.clone(),

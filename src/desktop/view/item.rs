@@ -226,6 +226,10 @@ pub(crate) struct ItemPane {
     /// The repository's primary branch, as navigation last gave it (R-35):
     /// what the lifecycle dialog and the sheet name before a preview does.
     primary_branch: Option<String>,
+    /// Whether the repository is in pull-request mode, as navigation last
+    /// gave it (Part E): the words of a closing ticket and of a request
+    /// that may hold the repository follow it.
+    pull_request: bool,
     /// The discussion's new-comment and reply composers (`composer`).
     composers: composer::Composers,
     /// The comments being posted, drawn pending in their threads
@@ -326,6 +330,7 @@ impl ItemPane {
             share: share::ShareState::default(),
             publication_remote: PublicationRemote::Unknown,
             primary_branch: None,
+            pull_request: false,
             composers: composer::Composers::default(),
             posting,
             draft: draft::TabDraft::default(),
@@ -422,6 +427,20 @@ impl ItemPane {
     /// The repository's primary branch, as navigation last gave it.
     pub(crate) fn primary_branch(&self) -> Option<&str> {
         self.primary_branch.as_deref()
+    }
+
+    /// Whether the repository is in pull-request mode, as navigation last
+    /// gave it; a repository whose mode is not known is not.
+    pub(crate) fn pull_request(&self) -> bool {
+        self.pull_request
+    }
+
+    /// The workspace's navigation gives the repository's mode.
+    pub(crate) fn set_pull_request(&mut self, pull_request: bool, cx: &mut Context<Self>) {
+        if self.pull_request != pull_request {
+            self.pull_request = pull_request;
+            cx.notify();
+        }
     }
 
     /// The workspace's navigation gives the repository's primary branch

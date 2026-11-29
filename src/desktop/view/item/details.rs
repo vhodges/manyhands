@@ -15,7 +15,7 @@ use gpui_kit::{
     },
     div, px,
 };
-use manyhands::repository::{ClosureState, ItemDto, ItemDtoKind, ProblemDto};
+use manyhands::repository::{ItemDto, ItemDtoKind, ProblemDto};
 
 use super::{COPY_ID, COPY_SLUG, ItemPane, NONCONFORMING_FILE, banners};
 use crate::desktop::{
@@ -26,11 +26,9 @@ use crate::desktop::{
         },
         navigation::OpenTarget,
         relationships::RELATIONSHIP_PROBLEMS,
+        tickets::Lifecycle,
     },
-    view::{
-        scroll::ContentScroll,
-        tickets::{LIFECYCLE_CLOSED, LIFECYCLE_OPEN},
-    },
+    view::{scroll::ContentScroll, tickets::lifecycle_label},
 };
 
 /// Shared with relationship rows through the parent view's stable path.
@@ -195,12 +193,11 @@ impl ItemPane {
             .into_any_element()
     }
 
-    /// The lifecycle, as D1 named it: Open or Closed.
+    /// The lifecycle, as D1 named it: Open, Closing or Closed.
     pub(super) fn lifecycle(item: &ItemDto) -> Option<&'static str> {
-        item.closure.as_ref().map(|closure| match closure.state {
-            ClosureState::Closed => LIFECYCLE_CLOSED,
-            _ => LIFECYCLE_OPEN,
-        })
+        item.closure
+            .as_ref()
+            .map(|closure| lifecycle_label(Lifecycle::of_closure(closure.state)))
     }
 
     pub(super) fn fields(

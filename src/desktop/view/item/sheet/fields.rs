@@ -52,7 +52,7 @@ use crate::desktop::{
             Phase,
             fields::{self, Field, Suggestions},
         },
-        tickets::{Lifecycle, Tickets},
+        tickets::Tickets,
     },
     view::item::{ChipField, ItemPane, text},
 };
@@ -342,11 +342,7 @@ impl ItemPane {
             .list()
             .rows()
             .filter(|_| tickets.repo().map(String::as_str) == Some(self.repo()));
-        let mut suggestions = Suggestions::of_rows(
-            rows.into_iter()
-                .flatten()
-                .filter(|row| row.lifecycle == Some(Lifecycle::Open)),
-        );
+        let mut suggestions = Suggestions::of_open_rows(rows.into_iter().flatten());
         if let Some(item) = self.model.item().rows() {
             suggestions.add(Field::Type, item.ticket_type.as_deref());
             suggestions.add(Field::Status, item.status.as_deref());

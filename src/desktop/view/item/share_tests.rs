@@ -1016,3 +1016,27 @@ fn share_main() -> String {
 fn share_main_set_up() -> String {
     format!("{}\u{2026}", share_main())
 }
+
+/// Wave 06 Cycle 06, Task 5 (Ruling 1-2): a share of the item answered
+/// `busy` names the repository action that may hold the repository in the
+/// words of the repository's mode, which the workspace tells the tab: "Share
+/// main" in a direct repository, "Update main" in a pull-request one.
+#[gpui_kit::test]
+fn an_item_share_names_its_holder_in_the_repositorys_words(cx: &mut TestAppContext) {
+    let (shell, root) = shell(true, cx);
+    open_ticket(&shell, &root, cx);
+    let holder = Intent::RepoSync { root: root.clone() };
+    let mut failures = Vec::new();
+    for (pull_request, words) in [(false, "Share main"), (true, "Update main")] {
+        shell.set_mode(pull_request, cx);
+        let pane = shell
+            .workspace
+            .read_with(cx, |workspace, _| workspace.item_pane())
+            .expect("an item tab is shown");
+        let named = pane.read_with(cx, |pane, _| pane.holder_label(&holder));
+        if named != words {
+            failures.push(format!("pull_request {pull_request}: {named}, not {words}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

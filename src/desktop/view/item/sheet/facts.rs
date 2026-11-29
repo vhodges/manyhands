@@ -13,7 +13,7 @@ use gpui_kit::{
     component::{ActiveTheme, h_flex, v_flex},
     div, px,
 };
-use manyhands::repository::{ClosureState, ItemDto, ItemDtoKind};
+use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState, ItemDto, ItemDtoKind};
 
 use super::{
     super::{
@@ -22,7 +22,10 @@ use super::{
     },
     FACTS, LABEL_SIZE, NOT_CLOSED,
 };
-use crate::desktop::view::item::{ChipField, ItemPane, text};
+use crate::desktop::{
+    model::operations::primary_name,
+    view::item::{ChipField, ItemPane, text},
+};
 
 /// A closed ticket's closure: who closed it and when, as far as the file
 /// says.
@@ -34,6 +37,33 @@ pub(crate) fn closed_sentence(by: Option<&str>, at: Option<&str>) -> String {
     if let Some(at) = at {
         sentence.push_str(&format!(" on {at}"));
     }
+    sentence
+}
+
+/// A closing ticket's closure (Part E, R-34): who recorded it and when, and
+/// what it waits for, in the repository's mode. In a pull-request
+/// repository it waits for its pull request to merge into the primary
+/// branch, or is not shared yet while `pending`; in a direct one it is not
+/// yet merged into it.
+pub(crate) fn closing_sentence(
+    by: Option<&str>,
+    at: Option<&str>,
+    pull_request: bool,
+    pending: bool,
+    primary: &str,
+) -> String {
+    let mut sentence = "Closing: recorded".to_owned();
+    if let Some(by) = by {
+        sentence.push_str(&format!(" by {by}"));
+    }
+    if let Some(at) = at {
+        sentence.push_str(&format!(" on {at}"));
+    }
+    sentence.push_str(&match (pull_request, pending) {
+        (true, true) => ", not shared yet.".to_owned(),
+        (true, false) => format!(", waiting for its pull request to merge into {primary}."),
+        (false, _) => format!(", not yet merged into {primary}."),
+    });
     sentence
 }
 
@@ -65,11 +95,20 @@ fn code(value: impl IntoElement, copy: impl IntoElement) -> impl IntoElement {
         .child(copy)
 }
 
-/// "Not closed. Use Close ticket… to close it.", or "Closed by … on …",
+/// "Not closed. Use Close ticket… to close it.", "Closing: …" (`closing`,
+/// the sentence a closing ticket's mode gives), or "Closed by … on …",
 /// each part D1's own element.
-fn closure(item: &ItemDto, cx: &App) -> Option<AnyElement> {
+fn closure(
+    item: &ItemDto,
+    closing: impl FnOnce(&ClosureDto) -> String,
+    cx: &App,
+) -> Option<AnyElement> {
     let closure = item.closure.as_ref()?;
-    let sentence = if closure.state == ClosureState::Closed {
+    let sentence = if closure.state == ClosureState::Closing {
+        text("sheet-closure", closing(closure))
+            .text_sm()
+            .into_any_element()
+    } else if closure.state == ClosureState::Closed {
         let (by, at) = (closure.closed_by.clone(), closure.closed_at.clone());
         h_flex()
             .id("sheet-closure")
@@ -152,7 +191,24 @@ impl ItemPane {
                     lifecycle.to_owned(),
                     cx,
                 ))
-                .children(read.then(|| closure(item, cx)).flatten());
+                .children(
+                    read.then(|| {
+                        closure(
+                            item,
+                            |closure| {
+                                closing_sentence(
+                                    closure.closed_by.as_deref(),
+                                    closure.closed_at.as_deref(),
+                                    self.pull_request(),
+                                    closure.publication == Some(ClosurePublication::Pending),
+                                    primary_name(self.primary_branch()),
+                                )
+                            },
+                            cx,
+                        )
+                    })
+                    .flatten(),
+                );
         }
         if let Some(changed) = &item.changed_at {
             facts = facts.child(self.updated(changed, window, cx));

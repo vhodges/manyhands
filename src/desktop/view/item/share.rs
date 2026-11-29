@@ -233,8 +233,7 @@ impl ItemPane {
                 latest,
                 &result,
                 None,
-                // Only the name is known here, not the mode: the direct words.
-                &|intent| intent.label_in(self.primary_branch(), false),
+                &|intent| self.holder_label(intent),
                 cx,
             )?,
             // Until a resolution of it applies (D5 B3: the banner clears).
@@ -245,6 +244,12 @@ impl ItemPane {
                 SyncOutcome::Published | SyncOutcome::Current | SyncOutcome::NothingToShare
             ),
         })
+    }
+
+    /// What the share's outcome calls `intent`, the request that may hold
+    /// the repository: its words in the repository's mode and primary.
+    pub(crate) fn holder_label(&self, intent: &Intent) -> String {
+        intent.label_in(self.primary_branch(), self.pull_request())
     }
 
     /// The item's newest finished share, as a read of the tab begins: a

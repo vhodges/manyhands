@@ -1029,3 +1029,100 @@ fn the_pill_adds_a_kept_draft_to_closed_and_needs_attention(cx: &mut TestAppCont
         Some("Needs attention · unsaved changes kept")
     );
 }
+
+/// Wave 06 Cycle 06, Part E (R-12, R-34): a ticket whose closure is on its
+/// branch and not yet on the primary reads Closing in its pill, its facts'
+/// lifecycle and its closure sentence, which follows the repository's mode
+/// (the workspace tells the tab, as it does the primary's name) and, in a
+/// pull-request repository, whether the closure is shared yet. A closing
+/// ticket still offers Edit, and keeps a kept draft in its words. Each row's
+/// failures are collected.
+#[gpui_kit::test]
+fn the_closing_ticket_s_pill_and_facts(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState};
+
+    fn said(failures: &mut Vec<String>, name: &str, what: &str, got: Option<String>, wanted: &str) {
+        if got.as_deref() != Some(wanted) {
+            failures.push(format!("{name}: {what} reads {got:?}, not {wanted:?}"));
+        }
+    }
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Closing soon", "");
+    });
+    open(&shell, ticket(&root, CODED), cx);
+    let (by, at) = ("Ada <ada@example.invalid>", "2026-11-29T10:00:00Z");
+    let recorded = format!("Closing: recorded by {by} on {at}");
+    let mut failures = Vec::new();
+    for (name, pull_request, publication, sentence) in [
+        (
+            "pull request, shared",
+            true,
+            Some(ClosurePublication::Published),
+            format!("{recorded}, waiting for its pull request to merge into main."),
+        ),
+        (
+            "pull request, not read here",
+            true,
+            None,
+            format!("{recorded}, waiting for its pull request to merge into main."),
+        ),
+        (
+            "pull request, not shared yet",
+            true,
+            Some(ClosurePublication::Pending),
+            format!("{recorded}, not shared yet."),
+        ),
+        (
+            "direct",
+            false,
+            None,
+            format!("{recorded}, not yet merged into main."),
+        ),
+    ] {
+        shell.set_mode(pull_request, cx);
+        let mut item = shown(&shell, &root, CODED);
+        item.closure = Some(ClosureDto {
+            state: ClosureState::Closing,
+            closed_at: Some(at.to_owned()),
+            closed_by: Some(by.to_owned()),
+            merged_at: None,
+            publication,
+        });
+        show_read(&shell, item.clone(), cx);
+        said(
+            &mut failures,
+            name,
+            "the pill",
+            shell.label("item-pill", cx),
+            "Closing",
+        );
+        said(
+            &mut failures,
+            name,
+            "the pill with a draft kept",
+            Some(pill_words(viewing_state(&item, true)).to_owned()),
+            "Closing · unsaved changes kept",
+        );
+        if !shell.present("item-edit", cx) {
+            failures.push(format!("{name}: Edit is not offered"));
+        }
+        shell.click(ChipField::All.id(), cx);
+        said(
+            &mut failures,
+            name,
+            "the lifecycle",
+            shell.label("item-lifecycle", cx),
+            "Closing",
+        );
+        said(
+            &mut failures,
+            name,
+            "the closure",
+            shell.label("sheet-closure", cx),
+            &sentence,
+        );
+        shell.keys("escape", cx);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
