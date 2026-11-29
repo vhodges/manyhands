@@ -74,18 +74,21 @@ Filed 2026-11-24 from the approved RFC, one ticket per Cycle. Cycle 01's plan (a
 
 ### Cycle 05, vh-ssepw: After the merge: detection, merged_at, cleanup and surviving branches
 
-- [ ] Poll reports items done on the primary, and the dependents made ready
-- [ ] `merged_at` from the poll's fast-forward range
-- [ ] A confirmed deletion of a remote branch that survives the merge
-- [ ] A confirmed manual cleanup when the content proof fails
-- [ ] A warning when the registered checkout is not on the primary
-- [ ] Reviewed and closed
+- [x] Poll reports items done on the primary, and the dependents made ready
+- [x] `merged_at` from the poll's fast-forward range
+- [x] A confirmed deletion of a remote branch that survives the merge
+- [x] A confirmed manual cleanup when the content proof fails
+- [x] A warning when the registered checkout is not on the primary
+- [x] Reviewed and closed (merged 2026-11-29 at `7ab4798b`)
 
 ### Cycle 06, vh-p7st2: Desktop for pull-request mode
 
 - [ ] Add repository: the mode, the forge fields and the remote in one sheet
 - [ ] Waiting for setup, Closing with Withdraw, and the pull request link actions
 - [ ] `merged_at`, the "Update <primary>" action and the checkout warning
+- [ ] The `context cleanup` action, with its preview of what the primary does not hold
+- [ ] The poll's dispositions `merged` and `unheld` (the desktop shows both as up to date until then, Cycle 05 execution Ruling P-3)
+- [ ] A closed ticket offers no pull request link
 - [ ] Reviewed and closed
 
 ## Desktop copy
