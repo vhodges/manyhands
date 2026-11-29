@@ -94,6 +94,17 @@ Task 0 complete: no name changed shape (Fact 12's one changed claim is a stateme
 - Ruling 2-5: Task 3 grows `Inspected`, so its dispatch carries m6: box `Inspected` in `Read::Polled` and drop the lint allowance — the code is Task 3's to touch anyway — none.
 - Task 2: complete (commits 2abab98e..379f3b09, review clean, 9 Minor deferred, m6 carried into Task 3).
 
+## Task 3: The Checkout Warning
+
+- BASE `a328a96e`. Implementer (`cycle-implementer`, Sonnet 5.5, high) dispatched with Rulings 1-5 and 2-5.
+- Implementer: commit `afbdfcab` "desktop: warn when the root is off the primary" (13 files, +423 −16). Tests, each by exact name, green: `the_row_warns_when_the_root_is_off_the_primary`, `each_state_and_its_precedence`, `an_inspection_keeps_the_checkout_problem` (an extra unit test of the mapping), `the_scheduler_keeps_the_checkout_problem`, and Task 2's `the_scheduler_keeps_the_setup_link`, `an_inspection_keeps_the_setup_id_and_link` and `a_pending_setup_offers_its_link_and_cancel`. Every new row red by one run per stub; exempt rows (unchanged behaviour): no problem, the five earlier states winning, the recorded setup, a failed read keeping the last value, an unrelated problem. Static gates clean.
+- Implementer's concerns, ruled:
+  - Ruling 2-5 applied: boxing `Inspected` alone left `Read` at 208 bytes, so `policy` in `Read::Polled` is boxed too, and the allow and its comment are gone — the smallest change that clears the lint without an allowance — none.
+  - Ruling 3-1: a first-time setup's sentence gains Part D's sentence only when it is published — an unpublished setup has no schedule and so no `Inspected` (K-7), so the condition changes nothing a person can see — none.
+  - E-18 (additive, logged under the owner's test-edit approval): `each_state_and_its_precedence` (`model/repository_state_tests/states.rs` and `pairs.rs`) gains the off-primary state's rows, which the plan's Step 3 runs; and the mechanical `checkout: None` in four `Inspected` literals (`setup_poll_tests.rs`, `scheduler_entity_tests.rs`, `view/repositories_tests/menu.rs`, `repository_state_tests/setups.rs`). The `menu.rs` literal was compile-checked, its shell tests not re-run; the fast tier at Task 15 runs them.
+- Review (Sonnet 5.5) of `a328a96e..afbdfcab`: spec compliant, task quality approved; 0 Critical, 0 Important, 3 Minor: (m1) the published-only first-time setup sentence pins a narrowing of Part C item 2 — settled by Ruling 3-1 as a clarification of Part C item 2 (an unpublished setup has no `Inspected`, so the row's fixture is one the scheduler never builds); (m2) the two off-primary rows of `states.rs` overlap rows 1-2 of the `checkout.rs` table, kept for the precedence and tone checks; (m3) two scheduler red runs time out at 180 s through the existing `settle`. Deferred to the final review: m2. Cannot-verify items: the scheduler red runs were temporary edits of `model/polling.rs`, restored (the diff has no change there, consistent with the report); `view/repositories_tests/menu.rs` compile-checked only (the fast tier runs it).
+- Task 3: complete (commits a328a96e..afbdfcab, review clean, 1 Minor deferred).
+
 ## Appendix A: Baseline Facts re-check, Task 0 Step 2 (research agent, verbatim)
 
 # Task 0 Step 2: baseline facts check
