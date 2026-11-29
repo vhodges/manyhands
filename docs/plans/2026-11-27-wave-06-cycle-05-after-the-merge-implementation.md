@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 05 design](2026-11-27-wave-06-cycle-05-after-the-merge-design.md) (revision 4), under the [Cycle document](../Cycles/wave-06-cycle-05-after-the-merge.md) and the [Pull-Request Mode RFC](../RFC/pull-request-mode.md).
 
-Status: **approved** by the owner on 2026-11-28, at revision 4 (Cycle document decision 15). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer. Implementation: authorized; not started. Revision 4 has not been independently reviewed.
+Status: **approved** by the owner on 2026-11-28, at revision 4 (Cycle document decision 15). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer. Implementation: **done**: the owner approved the review on 2026-11-29, and the ticket was closed and merged on 2026-11-29 at `7ab4798b`. Revision 4 has not been independently reviewed.
 
 ## Global Constraints
 
@@ -249,7 +249,7 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 **Files:** `tests/mutation_remote/c5_lifecycle.rs` (`a_pull_request_close_publishes_only_the_ticket_branch`), `tests/support/mutation_golden.rs` (`CASES`), the `mutation_v1` goldens `context_cleanup_ok` and `poll_once_merged`. Named edits: E-11 (`CASES`), E-22.
 
 - [ ] **Step 1:** Add the steps after the case's last: write a merge commit of the ticket's branch into the server's bare repository (as `tests/mutation_remote.rs` about 5418-5430 writes a squash), keeping the branch; poll (the ticket reads `merged`, and the `merged` list has it); `context cleanup --prepare` and `--confirm`; then assert, from a new cursor, that the only server ref update is the deletion of the ticket's branch (its new OID zero, accepted), that the server's primary is the forge's merge, and that a last poll finds nothing to do.
-- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --test mutation_remote c5_lifecycle::a_pull_request_close_publishes_only_the_ticket_branch -- --exact`, first with `MANYHANDS_UPDATE_GOLDEN=1` to write the goldens, then without. Expected: PASS. Show it red once against a stub the server can see, recorded in the ledger: a cleanup that skips the delete (the assertion of one deletion fails), or one that also pushes the ticket's branch.
+- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --test mutation_remote a_pull_request_close_publishes_only_the_ticket_branch -- --exact` (amended at closure, execution Ruling 13-1: the harness names cases without module paths, so the planned `c5_lifecycle::` filter ran no case), first with `MANYHANDS_UPDATE_GOLDEN=1` to write the goldens, then without. Expected: PASS. Show it red once against a stub the server can see, recorded in the ledger: a cleanup that skips the delete (the assertion of one deletion fails), or one that also pushes the ticket's branch.
 - [ ] **Step 3: Commit** "test: context cleanup over SSH". The orchestrator adds the checkpoint comment for Tasks 11 to 13.
 
 ## Task 14: The Contracts, RFCs, Audit And Skills (Design D-1 To D-5)
