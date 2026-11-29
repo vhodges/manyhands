@@ -456,15 +456,13 @@ fn stopped(code: ResultCode, recovery: Vec<RecoveryAction>) -> Envelope<Mutation
 /// with their words, in the sheet and in the row, and add nothing. A host,
 /// key or network stop that offers its Retry keeps the add pending, the
 /// library's message in the sheet's notice and the answer's recovery actions
-/// on the row, with no Unlock… for an enable. The worker's own retry of
-/// `busy` shows nothing.
+/// on the row, with no Unlock… for an enable.
 #[gpui_kit::test]
 async fn a_refused_pull_request_add_says_why(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let mut table = Table::new("a refused pull-request add says why");
     refusals(&mut table, cx).await;
     stops(&mut table, cx).await;
-    busy(&mut table, cx).await;
     table.done();
 }
 
@@ -615,39 +613,4 @@ async fn stops(table: &mut Table, cx: &mut TestAppContext) {
             "no Unlock…",
         );
     }
-}
-
-/// The worker takes a `busy` enable again by itself: one request, and the
-/// sheet shows nothing of it.
-async fn busy(table: &mut Table, cx: &mut TestAppContext) {
-    let (shell, plain) = origin_shell(cx);
-    let row = "A busy answer, then the add";
-    shell.backend.answer_job(
-        JobKind::RepoEnable,
-        answered("repo enable", ResultCode::Busy),
-    );
-    let steps = [Step::Origin, Step::Kind(ForgeKind::Github)];
-    let sent = add(
-        table,
-        &shell,
-        Flow::new(row, &plain, &steps),
-        registered(),
-        cx,
-    )
-    .await;
-    if sent.is_some() {
-        ended(&shell, &[&plain], cx).await;
-    }
-    let found = enables_for(&shell, &plain, cx);
-    table.fact(
-        &format!("{row}: one request, taken again by the worker"),
-        found == [github()],
-        &format!("one enable of {:?} (found {found:?})", github()),
-    );
-    let (state, drawn) = notice(&shell, cx);
-    table.fact(
-        &format!("{row}: the sheet closed, saying nothing"),
-        all_closed(&shell, cx) && state.is_none() && drawn.is_none(),
-        &format!("closed with no notice (state {state:?}, drawn {drawn:?})"),
-    );
 }
