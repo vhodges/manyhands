@@ -14,6 +14,11 @@ pub(super) struct Names {
     pub repo: String,
     /// The repository's main branch when known, else "main".
     pub primary: String,
+    /// The repository is in pull-request mode: its action on the primary
+    /// branch is an update, not a share (R-2).
+    pub pull_request: bool,
+    /// The repository's publication remote, when it has one.
+    pub remote: Option<String>,
     /// The item as `copy::item_name` words it, for an item intent.
     pub item: Option<String>,
 }
@@ -141,6 +146,12 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Resumed checking {repo} for updates"),
             &format!("resume checking {repo}"),
         ),
+        Intent::RepoSync { .. } if names.pull_request => Words {
+            doing: format!("Updating {primary}"),
+            done: None,
+            verb: format!("update {primary}"),
+            note: None,
+        },
         Intent::RepoSync { .. } => Words {
             doing: format!("Sharing {primary}"),
             done: None,

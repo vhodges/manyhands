@@ -228,7 +228,15 @@ impl ItemPane {
         Some(ShareOutcome {
             request: latest,
             // An item's share: it names no primary branch.
-            words: share_words(&self.services, latest, &result, None, cx)?,
+            words: share_words(
+                &self.services,
+                latest,
+                &result,
+                None,
+                // Only the name is known here, not the mode: the direct words.
+                &|intent| intent.label_in(self.primary_branch(), false),
+                cx,
+            )?,
             // Until a resolution of it applies (D5 B3: the banner clears).
             conflict: matches!(result.outcome, SyncOutcome::Conflict { .. })
                 && self.services.operations().read(cx).review(latest).is_some(),

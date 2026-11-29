@@ -1,7 +1,7 @@
 //! Part B's words: every user-visible string Activity's rows say, as a
 //! constant, or a formatting function for a string with values. The pure
 //! text helpers the old operation area built (`outcome_label`,
-//! `effects_text`, `scope_name`, `SHARE_MAIN`) live here too, so the model
+//! `effects_text`, `scope_name`) live here too, so the model
 //! reads no view module (R-41); each is re-exported from its old path.
 
 mod states;
@@ -77,10 +77,6 @@ const WORK_IS_SAFE: &str = "Your work is safe on this computer.";
 /// What a request or operation is about when it names no repository: a
 /// key command's scope.
 pub(crate) const APPLICATION: &str = "Application";
-
-/// The repository menu's Share main: `repo sync` (design, Lane B, Share
-/// controls).
-pub(crate) const SHARE_MAIN: &str = "Share main";
 
 /// Share, naming the primary branch `primary` (R-35): the lifecycle's button
 /// and its step, and what Activity calls a repository's share.
@@ -241,6 +237,37 @@ pub(crate) struct ShareWords {
     pub description: Option<String>,
 }
 
+/// What a refused update of the primary branch `primary` says (R-3): it has
+/// commits the remote `remote` (else the shared copy) does not, listed by
+/// their first lines, "and more" when `complete` is false, and where they
+/// go. The first lines are the person's own words, shown back to them.
+pub(crate) fn primary_ahead_words(
+    primary: &str,
+    remote: Option<&str>,
+    commits: &[String],
+    complete: bool,
+) -> ShareWords {
+    let remote = remote.unwrap_or("the shared copy");
+    let listed: Vec<String> = commits
+        .iter()
+        .map(|summary| format!("\u{201c}{summary}\u{201d}"))
+        .collect();
+    let mut description = String::new();
+    if !listed.is_empty() {
+        let more = if complete { "" } else { " and more" };
+        description = format!("{}{more}. ", listed.join(", "));
+    }
+    description.push_str(MOVE_THEM);
+    ShareWords {
+        kind: super::rows::Kind::Failure,
+        title: format!("Couldn't update {primary}: it has commits {remote} doesn't have"),
+        description: Some(description),
+    }
+}
+
+/// Where the commits a refused update names go.
+const MOVE_THEM: &str = "Move them to a branch for a pull request, then update again.";
+
 /// B3's table. `subject` is “{title}” for an item, or the main branch for
 /// main; `repo` the repository's name; `holder` the Busy holder's words the
 /// Workspace worked out (R-9); `failure` the failed answer's description.
@@ -325,6 +352,9 @@ pub(crate) fn share_words(
             format!("Nothing to share in {subject} yet"),
             Some("It has no saved changes.".to_owned()),
         ),
+        SyncOutcome::PrimaryAhead { commits, complete } => {
+            return primary_ahead_words(subject, None, commits, *complete);
+        }
         SyncOutcome::Failed { .. } => (
             Failure,
             format!("Couldn't share {subject}"),

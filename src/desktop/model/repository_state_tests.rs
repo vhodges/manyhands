@@ -17,7 +17,7 @@ use crate::desktop::{
         },
     },
     services::scheduler::SharedCopy,
-    view::sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP, SHARING},
+    view::sidebar::SHARING,
 };
 use manyhands::results::{ProblemCode, ResultCode};
 
@@ -27,6 +27,8 @@ mod causes;
 mod menus;
 #[path = "repository_state_tests/pairs.rs"]
 mod pairs;
+#[path = "repository_state_tests/primary.rs"]
+mod primary;
 #[path = "repository_state_tests/scene.rs"]
 mod scene;
 #[path = "repository_state_tests/states.rs"]
@@ -35,6 +37,22 @@ mod states;
 mod tips;
 
 use scene::{ROOT, Scene, attempt, id, item, key, main_ahead, problem, ulid, unreachable, waiting};
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, which is what the scene's configuration says.
+fn share_main() -> String {
+    repo_sync_words(PrimaryName::named("main"), false)
+}
+
+/// The same with no publication remote, where it opens Settings.
+fn share_main_set_up() -> String {
+    format!("{}\u{2026}", share_main())
+}
+
+/// What the row says Share main does, for the same repository.
+fn share_main_shares() -> String {
+    repo_sync_shares(PrimaryName::named("main"), false, Some("origin"))
+}
 
 /// What a state's action is, without the data inside it.
 #[derive(Debug, PartialEq)]

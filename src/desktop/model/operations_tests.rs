@@ -1255,7 +1255,7 @@ fn stages_are_shown() {
         "a row for every stage"
     );
     for (stage, words) in rows {
-        for (primary, name) in [(None, "main"), (Some("trunk"), "trunk")] {
+        for (primary, name) in [(None, "the primary branch"), (Some("trunk"), "trunk")] {
             assert_eq!(
                 stage_words(stage, primary),
                 words.replace("{primary}", name),

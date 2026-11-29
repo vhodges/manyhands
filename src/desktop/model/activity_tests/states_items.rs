@@ -203,7 +203,8 @@ pub(super) fn problems() {
 
 /// S6: a reminder for each unshared item, main included, never counted; its
 /// Share… is disabled while the item's share runs or while it is locked, and
-/// main's is "Share main".
+/// main's is "Share trunk", the
+/// fixture's primary branch.
 pub(super) fn unshared() {
     let key = |target| RowKey::Unshared {
         root: ROOT.to_owned(),
@@ -295,7 +296,7 @@ pub(super) fn unshared() {
                     "trunk in demo isn't shared yet",
                 )
                 .repo("demo")
-                .button(main_share.clone(), "Share main", true)
+                .button(main_share.clone(), "Share trunk", true)
                 .detail(&[&ahead])
                 .group(quiet(&[ROOT])),
             ],

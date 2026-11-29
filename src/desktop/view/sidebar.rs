@@ -5,9 +5,7 @@
 pub(crate) const RETRY: &str = "Retry";
 /// The chosen repository's row says so in text: its mark's label.
 pub(crate) const SELECTED: &str = "Selected";
-/// The repository menu's Share main: `repo sync`. The words live in the
-/// model, where Activity's rows read them (R-41).
-pub(crate) use crate::desktop::model::activity::copy::{SHARE_MAIN, SHARING};
-/// Share main with no publication remote: it opens Settings › Remotes, as
-/// the item header's Share… does.
-pub(crate) const SHARE_MAIN_SET_UP: &str = "Share main…";
+/// The repository menu's Sharing…, while a share of the primary branch runs.
+/// The words of Share and Update, naming the primary branch, are the model's
+/// (`repo_sync_words`).
+pub(crate) use crate::desktop::model::activity::copy::SHARING;

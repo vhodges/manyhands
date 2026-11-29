@@ -496,7 +496,7 @@ fn labels_are_fixed_text() {
     };
     assert_eq!(label(29), "Post comment");
     assert_eq!(label(30), "Share item");
-    assert_eq!(label(31), "Share main");
+    assert_eq!(label(31), "Share the primary branch");
 }
 
 /// Only the commands the library stops at a synchronization's safe points

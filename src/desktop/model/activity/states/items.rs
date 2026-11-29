@@ -8,9 +8,9 @@ use super::{RepositoryInput, ShareState, StateInputs, authoring, item_label, men
 use crate::desktop::model::{
     activity::{
         copy::{
-            OPEN, SHARE_MAIN, SHARING, UNNAMED_ITEM, disposition_sentence, item_of_unknown_kind,
-            main_in, problem_detail, problem_title, retire_offer_title, unshared_detail,
-            unshared_title, upper_first,
+            OPEN, SHARING, UNNAMED_ITEM, disposition_sentence, item_of_unknown_kind, main_in,
+            problem_detail, problem_title, retire_offer_title, unshared_detail, unshared_title,
+            upper_first,
         },
         rows::{ActivityAction, Derived, Group, ItemRef, Kind, Offer, RowKey, Target},
     },
@@ -18,6 +18,7 @@ use crate::desktop::model::{
         AttemptTarget,
         entry::{RETIRE, SHARE, short_code},
     },
+    repository_state::{PrimaryName, repo_sync_words},
     stamp::RepoKey,
 };
 
@@ -123,7 +124,10 @@ pub(super) fn unshared_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
                         root: repository.root.clone(),
                         item: None,
                     },
-                    SHARE_MAIN,
+                    repo_sync_words(
+                        PrimaryName::new((inputs.primary)(&repository.root).as_deref()),
+                        (inputs.sharing)(&repository.root).pull_request,
+                    ),
                 ))
             } else {
                 item.as_ref().map(|item| {
@@ -132,14 +136,14 @@ pub(super) fn unshared_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
                             root: repository.root.clone(),
                             item: Some((item.kind, item.id.clone())),
                         },
-                        SHARE,
+                        SHARE.to_owned(),
                     )
                 })
             };
             let button = action.map(|(action, label)| match state {
-                ShareState::Ready => Offer::new(action, label, true),
+                ShareState::Ready => Offer::new(action, &label, true),
                 ShareState::Sharing => Offer::new(action, SHARING, false),
-                ShareState::Locked(_) => Offer::new(action, label, false),
+                ShareState::Locked(_) => Offer::new(action, &label, false),
             });
             let mut detail = vec![unshared_detail(target.disposition)];
             if let ShareState::Locked(words) = state {

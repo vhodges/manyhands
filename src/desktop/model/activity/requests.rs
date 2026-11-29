@@ -13,9 +13,10 @@ use manyhands::{
 };
 
 use super::{
+    SharingFacts,
     copy::{
         DISMISS, NOTHING_TO_CHANGE, failure_description, item_name, lines_description, lower_first,
-        scope_name, share_words,
+        primary_ahead_words, scope_name, share_words,
     },
     intent_words::{Names, Words, intent_words, item_of},
     lifecycle_lines::{Reach, outcome_lines},
@@ -23,7 +24,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
-        operations::{Operations, Progressing, StopOffer, stage_text, stage_words},
+        operations::{Operations, Progressing, StopOffer, primary_name, stage_text, stage_words},
         polling::retire::Verdict,
         publication::{ShareTarget, SyncOffer, SyncOutcome},
         stamp::RepoKey,
@@ -90,6 +91,9 @@ pub(crate) struct RequestInputs<'a> {
     pub title: &'a dyn Fn(&RepoKey, AuthoringKind, &ItemId) -> Option<String>,
     /// A repository's main branch, when known.
     pub primary: &'a dyn Fn(&RepoKey) -> Option<String>,
+    /// A repository's mode and remote, for the words of a share of its
+    /// primary branch.
+    pub sharing: &'a dyn Fn(&RepoKey) -> SharingFacts,
 }
 
 /// One row for each request this session holds that is not dismissed,
@@ -129,6 +133,10 @@ impl<'a> Row<'a> {
             .root()
             .map(|root| root.to_string_lossy().into_owned());
         let primary = root.as_ref().and_then(|root| (inputs.primary)(root));
+        let sharing = root
+            .as_ref()
+            .map(|root| (inputs.sharing)(root))
+            .unwrap_or_default();
         let item = item_of(&request.intent).and_then(|(kind, id)| {
             Some(ItemRef {
                 root: root.clone()?,
@@ -146,7 +154,9 @@ impl<'a> Row<'a> {
             facts: (inputs.requests)(request.id),
             names: Names {
                 repo: scope_name(request.intent.root()),
-                primary: primary.clone().unwrap_or_else(|| "main".to_owned()),
+                primary: primary_name(primary.as_deref()).to_owned(),
+                pull_request: sharing.pull_request,
+                remote: sharing.remote,
                 item: name,
             },
             root,
@@ -312,7 +322,12 @@ impl<'a> Row<'a> {
             SyncOutcome::Busy => self.facts.share_words.as_deref(),
             _ => None,
         };
-        let said = share_words(outcome, target, &subject, &self.names.repo, holder, failure);
+        let said = match outcome {
+            SyncOutcome::PrimaryAhead { commits, complete } => {
+                primary_ahead_words(&subject, self.names.remote.as_deref(), commits, *complete)
+            }
+            _ => share_words(outcome, target, &subject, &self.names.repo, holder, failure),
+        };
         Said {
             kind: said.kind,
             title: said.title,

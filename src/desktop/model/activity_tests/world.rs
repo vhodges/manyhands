@@ -16,6 +16,7 @@ use super::super::support::{ITEM, PRIMARY, ROOT, TITLE};
 use crate::desktop::{
     model::{
         activity::{
+            SharingFacts,
             rows::{ActivityAction, Derived, Group, ItemRef, Kind, Offer, RowKey},
             states::{DraftsInput, RepositoryInput, StateInputs, state_rows},
         },
@@ -52,6 +53,10 @@ pub(in super::super) struct World {
     /// `(root, item)` pairs whose lifecycle runs.
     pub running: Vec<(RepoKey, ItemId)>,
     pub titled: bool,
+    /// The repository is in pull-request mode, with this publication remote.
+    pub sharing: SharingFacts,
+    /// The name the repository's primary branch has, when it has one.
+    pub primary: Option<&'static str>,
     pub clock: TestClock,
 }
 
@@ -107,6 +112,8 @@ impl World {
             unlockable: true,
             running: Vec::new(),
             titled: true,
+            sharing: SharingFacts::default(),
+            primary: Some(PRIMARY),
             clock: TestClock::new(),
         }
     }
@@ -115,7 +122,8 @@ impl World {
     pub fn rows(&self) -> Vec<Derived> {
         let title =
             |_: &RepoKey, _: AuthoringKind, _: &ItemId| self.titled.then(|| TITLE.to_owned());
-        let primary = |_: &RepoKey| Some(PRIMARY.to_owned());
+        let primary = |_: &RepoKey| self.primary.map(str::to_owned);
+        let sharing = |_: &RepoKey| self.sharing.clone();
         let waits = |root: &RepoKey, operation: &str| {
             self.waits
                 .iter()
@@ -137,6 +145,7 @@ impl World {
             conflict_waits: &waits,
             title: &title,
             primary: &primary,
+            sharing: &sharing,
             unlock_target: &unlock,
             lifecycle_running: &running,
         })

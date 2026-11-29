@@ -12,9 +12,10 @@ use super::{
         polling::status::{Controls, Shape},
         stamp::RepoKey,
     },
-    RepoFacts, RepoState, RowAction, StateKind, action_label, sentence_line,
+    RepoFacts, RepoState, RowAction, StateKind, action_label, is_pull_request, primary_words,
+    repo_sync_words, sentence_line,
 };
-use crate::desktop::view::sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP, SHARING};
+use crate::desktop::view::sidebar::SHARING;
 
 pub(crate) const CHECK_NOW: &str = "Check now";
 pub(crate) const RETRY_NOW: &str = "Retry now";
@@ -91,23 +92,20 @@ pub(crate) fn menu_items(facts: &RepoFacts<'_>, state: &RepoState) -> Vec<MenuIt
         items.push(MenuItem::new(CheckNow, label, can_check));
     }
     let cant_open = state.kind == StateKind::CantOpen;
+    let summary = &facts.entry.summary;
+    let share = repo_sync_words(primary_words(summary), is_pull_request(summary));
     let sharing = if facts.sharing_main {
-        SHARING
-    } else if facts
-        .entry
-        .summary
-        .configuration
-        .publication_remote
-        .is_some()
-    {
-        SHARE_MAIN
+        SHARING.to_owned()
+    } else if summary.configuration.publication_remote.is_some() {
+        share
     } else {
-        SHARE_MAIN_SET_UP
+        // It opens Settings › Remotes, as the item header's Share… does.
+        format!("{share}\u{2026}")
     };
     let not_ssh = state.kind == StateKind::NotSsh;
     items.push(MenuItem::new(
         ShareMain,
-        sharing,
+        &sharing,
         !(facts.sharing_main || cant_open || not_ssh),
     ));
     items.push(MenuItem::new(OpenFolder, OPEN_FOLDER, !cant_open));

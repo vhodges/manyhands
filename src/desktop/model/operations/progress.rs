@@ -134,19 +134,13 @@ pub(crate) fn stage_text(
 
 /// What a running request says at `stage`, whatever its intent: the share
 /// column of `stage_text` with no remote, except that `Writing` reads
-/// "Saving…" (F3). Integrating and Publishing name `primary`, else
-/// "main".
+/// "Saving…" (F3). Integrating and Publishing name `primary`, else "the
+/// primary branch".
 pub(crate) fn stage_words(stage: ProgressStage, primary: Option<&str>) -> String {
     if stage == ProgressStage::Writing {
         return "Saving…".to_owned();
     }
-    stage_text(
-        Progressing::Share,
-        stage,
-        None,
-        Some(primary.unwrap_or("main")),
-    )
-    .unwrap_or_default()
+    stage_text(Progressing::Share, stage, None, primary).unwrap_or_default()
 }
 
 /// What a running share, post or Check now says: "Sharing · {stage}",

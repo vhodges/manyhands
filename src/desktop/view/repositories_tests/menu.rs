@@ -43,7 +43,6 @@ use crate::desktop::{
         item::OpenedFolders,
         polling_window::PollingWindow,
         settings::Shown as Page,
-        sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP},
     },
 };
 
@@ -284,7 +283,7 @@ pub(super) async fn journey(cx: &mut TestAppContext) {
         .inner()
         .answer_job(JobKind::SynchronizeRepo, synced());
     right_click(&shell, "b", cx);
-    choose(&shell, SHARE_MAIN, cx);
+    choose(&shell, &share_main(), cx);
     let shares = shell.requests(
         cx,
         |request| matches!(&request.intent, Intent::RepoSync { root } if *root == b),
@@ -404,7 +403,7 @@ pub(super) async fn journey(cx: &mut TestAppContext) {
     // "Share main…" on `d`, which has no publication remote: Settings ›
     // Remotes, on `d`.
     right_click(&shell, "d", cx);
-    choose(&shell, SHARE_MAIN_SET_UP, cx);
+    choose(&shell, &share_main_set_up(), cx);
     assert_eq!(page(&shell, cx), Page::Settings(SettingsPage::Remotes));
     assert_eq!(
         shell.label("remotes-root", cx),
@@ -511,4 +510,16 @@ pub(super) async fn journey(cx: &mut TestAppContext) {
         !stood_in.is_empty() && stood_in.len() <= 4 && stood_in.iter().all(|root| *root == key_b),
         "stand-ins: {stood_in:?}"
     );
+}
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, as the fixture's repository has it.
+fn share_main() -> String {
+    use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+    repo_sync_words(PrimaryName::named("main"), false)
+}
+
+/// The same where there is no publication remote and it opens Settings.
+fn share_main_set_up() -> String {
+    format!("{}\u{2026}", share_main())
 }

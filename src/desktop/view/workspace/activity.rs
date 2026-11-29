@@ -18,7 +18,7 @@ use super::Workspace;
 use crate::desktop::{
     model::{
         activity::{
-            Inputs, derive,
+            Inputs, SharingFacts, derive,
             log::{ActivityLog, pending_held},
             rows::{ItemRef, RowKey, Target},
             states::{
@@ -28,7 +28,7 @@ use crate::desktop::{
         },
         lifecycle_lock::LockKey,
         polling::{KeyId, TargetKind},
-        repository_state::{RepoFacts, repository_state},
+        repository_state::{RepoFacts, is_pull_request, primary_words, repository_state},
         stamp::RepoKey,
         tabs::TabKey,
     },
@@ -223,7 +223,16 @@ impl Workspace {
         let primary = |root: &RepoKey| {
             self.navigation()
                 .entry(root)
-                .and_then(|entry| entry.summary.configuration.primary_branch.clone())
+                .and_then(|entry| primary_words(&entry.summary).known().map(str::to_owned))
+        };
+        let sharing = |root: &RepoKey| {
+            self.navigation()
+                .entry(root)
+                .map(|entry| SharingFacts {
+                    pull_request: is_pull_request(&entry.summary),
+                    remote: entry.summary.configuration.publication_remote.clone(),
+                })
+                .unwrap_or_default()
         };
         let unlock = |key: &KeyId| scheduler.unlock_target(*key, operations).is_some();
         let running = |root: &RepoKey, item: &ItemId| {
@@ -249,6 +258,7 @@ impl Workspace {
             conflict_waits: &waits,
             title: &title,
             primary: &primary,
+            sharing: &sharing,
             unlock_target: &unlock,
             lifecycle_running: &running,
         });

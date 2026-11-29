@@ -27,6 +27,7 @@ mod build;
 pub(crate) use build::NotBuilt;
 
 use super::JobKind;
+use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
 
 /// Which queue a job waits in. The worker always takes the next user job
 /// before any background job.
@@ -403,13 +404,13 @@ impl Intent {
     }
 
     /// What Activity calls the command, in a repository whose primary
-    /// branch is `primary` when known: a share of it names it (R-35b), as
-    /// the lifecycle dialog does; every other command is its `label`.
-    pub(crate) fn label_in(&self, primary: Option<&str>) -> String {
+    /// branch is `primary` when known and which is in pull-request mode when
+    /// `pull_request`: `repo sync` names the primary branch and the mode's
+    /// verb (R-35b, Part A), as the repository menu does; every other command
+    /// is its `label`.
+    pub(crate) fn label_in(&self, primary: Option<&str>, pull_request: bool) -> String {
         match self {
-            Self::RepoSync { .. } => crate::desktop::model::activity::copy::share_main(
-                crate::desktop::model::operations::primary_name(primary),
-            ),
+            Self::RepoSync { .. } => repo_sync_words(PrimaryName::new(primary), pull_request),
             _ => self.label().to_owned(),
         }
     }
@@ -454,7 +455,7 @@ impl Intent {
             Self::TicketRepair { .. } => "Repair ticket",
             Self::CommentAdd { .. } => "Post comment",
             Self::ItemSync { .. } => "Share item",
-            Self::RepoSync { .. } => "Share main",
+            Self::RepoSync { .. } => "Share the primary branch",
             Self::ItemRepublish { .. } => "Republish",
             Self::DocumentPromote { .. } => "Approve and merge",
             Self::TicketClose { .. } => "Close ticket",

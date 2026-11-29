@@ -137,7 +137,7 @@ impl Row<'_> {
         let intent = &self.request.intent;
         let mut lines = vec![format!(
             "{} · {}",
-            intent.label_in(self.primary.as_deref()),
+            intent.label_in(self.primary.as_deref(), self.names.pull_request),
             scope_name(intent.root())
         )];
         match &self.request.state {

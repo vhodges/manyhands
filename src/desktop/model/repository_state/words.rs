@@ -3,9 +3,14 @@
 //! compare them (Cycle 03a, Part B). Sentence case; no text here names a
 //! key or a passphrase.
 
+use manyhands::repository::RepositorySummaryDto;
+
 use super::{RepoFacts, RepoState};
 use crate::desktop::{
-    model::polling::{AttemptTarget, status},
+    model::{
+        operations::primary_name,
+        polling::{AttemptTarget, status},
+    },
     services::scheduler::SharedCopy,
 };
 
@@ -34,6 +39,80 @@ pub(crate) const PAUSED: &str = status::PAUSED;
 pub(crate) const UP_TO_DATE: &str = "Up to date";
 pub(crate) const THIS_COMPUTER: &str = "This computer";
 
+/// The primary branch's name as the words say it (Part A, R-1): the name the
+/// repository's configuration gives, else the target of a first-time setup's
+/// pull request, else "the primary branch", which reads correctly in every
+/// sentence that names it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct PrimaryName<'a>(Option<&'a str>);
+
+impl<'a> PrimaryName<'a> {
+    /// The name when it is known.
+    pub(crate) fn new(name: Option<&'a str>) -> Self {
+        Self(name)
+    }
+
+    /// A known name, as the tests' fixtures have one.
+    #[cfg(test)]
+    pub(crate) fn named(name: &'a str) -> Self {
+        Self(Some(name))
+    }
+
+    /// The name, when it is known.
+    pub(crate) fn known(self) -> Option<&'a str> {
+        self.0
+    }
+
+    /// The words: the name, or "the primary branch".
+    pub(crate) fn text(self) -> &'a str {
+        primary_name(self.0)
+    }
+}
+
+/// The primary branch of `summary`, as the words name it (R-1).
+pub(crate) fn primary_words(summary: &RepositorySummaryDto) -> PrimaryName<'_> {
+    PrimaryName(summary.configuration.primary_branch.as_deref().or_else(|| {
+        summary
+            .setup
+            .as_ref()
+            .map(|setup| setup.pull_request.target.as_str())
+    }))
+}
+
+/// The `integration` of a pull-request repository's configuration.
+const PULL_REQUEST: &str = "pull_request";
+
+/// Whether `summary`'s repository is in pull-request mode, by its
+/// configuration (R-2). A configuration that cannot be read, or one with no
+/// mode, is not: it gets the direct words.
+pub(crate) fn is_pull_request(summary: &RepositorySummaryDto) -> bool {
+    summary.configuration.integration.as_deref() == Some(PULL_REQUEST)
+}
+
+/// The repository action's words: "Update {primary}" in a pull-request
+/// repository, "Share {primary}" in a direct one (R-2).
+pub(crate) fn repo_sync_words(name: PrimaryName<'_>, pull_request: bool) -> String {
+    let verb = if pull_request { "Update" } else { "Share" };
+    format!("{verb} {}", name.text())
+}
+
+/// What the repository action does, said after "Not shared yet" (Part A,
+/// item 3): "Share {primary} shares {primary}.", or in a pull-request
+/// repository "Update {primary} brings in {primary} from {remote}." (without
+/// "from {remote}" when no remote is named).
+pub(crate) fn repo_sync_shares(
+    name: PrimaryName<'_>,
+    pull_request: bool,
+    remote: Option<&str>,
+) -> String {
+    let primary = name.text();
+    match (pull_request, remote) {
+        (false, _) => format!("Share {primary} shares {primary}."),
+        (true, Some(remote)) => format!("Update {primary} brings in {primary} from {remote}."),
+        (true, None) => format!("Update {primary} brings in {primary}."),
+    }
+}
+
 /// "{n} to share".
 pub(crate) fn to_share(count: usize) -> String {
     format!("{count} to share")
@@ -49,9 +128,6 @@ pub(crate) const THIS_COMPUTER_SENTENCE: &str = "No shared copy, so changes stay
 /// Where "Not shared yet:" begins.
 pub(crate) const NOT_SHARED_YET: &str = "Not shared yet: ";
 pub(crate) const SHARE_EACH: &str = "Share each from its tab or from Activity.";
-pub(crate) const SHARE_MAIN_SHARES: &str = "Share main shares main.";
-/// How main is named among the items not shared yet.
-pub(crate) const MAIN_NAME: &str = "main";
 /// How an item whose ID did not parse is named: it has no ID to say.
 pub(crate) const UNNAMED_ITEM: &str = "an item";
 /// How many items a sentence names before "and {n} more".
@@ -119,7 +195,7 @@ pub(crate) fn shared_copy_line(copy: &SharedCopy) -> String {
 /// title when it has a kind and its title is known, else by its ID.
 fn target_name(facts: &RepoFacts<'_>, target: &AttemptTarget) -> String {
     if target.main {
-        return MAIN_NAME.to_owned();
+        return primary_words(&facts.entry.summary).text().to_owned();
     }
     let Some(id) = &target.item_id else {
         return UNNAMED_ITEM.to_owned();
@@ -147,7 +223,12 @@ pub(crate) fn to_share_sentence(facts: &RepoFacts<'_>, items: &[AttemptTarget]) 
         sentence.push(SHARE_EACH.to_owned());
     }
     if items.iter().any(|target| target.main) {
-        sentence.push(SHARE_MAIN_SHARES.to_owned());
+        let summary = &facts.entry.summary;
+        sentence.push(repo_sync_shares(
+            primary_words(summary),
+            is_pull_request(summary),
+            summary.configuration.publication_remote.as_deref(),
+        ));
     }
     sentence
 }

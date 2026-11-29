@@ -272,3 +272,151 @@ pub(super) fn repositories() {
         ]
     );
 }
+
+/// One case of the primary's name in Activity: what the repository calls its
+/// primary branch and how it is configured, then what its request row says
+/// queued and once `repo sync` refused for local commits, and what the
+/// Share button of its main reminder says.
+struct Named {
+    name: &'static str,
+    primary: Option<&'static str>,
+    pull_request: bool,
+    remote: Option<&'static str>,
+    complete: bool,
+    queued: &'static str,
+    refused: &'static str,
+    description: &'static str,
+    button: &'static str,
+}
+
+#[test]
+fn activity_names_the_configured_primary() {
+    use crate::desktop::model::{
+        activity::{SharingFacts, rows::Target},
+        polling::{AttemptTarget, Disposition},
+    };
+    use manyhands::{
+        repository::{
+            LocalCommitDto, MutationDataDto, PrimaryLocalCommitsDto, PrimaryLocalCommitsType,
+        },
+        results::{Outcome, ResultCode},
+    };
+
+    use super::super::support::{answer, derive_in, facts, finish, queue, root, row_of};
+    use crate::desktop::services::requests::Intent;
+
+    let move_them = "Move them to a branch for a pull request, then update again.";
+    let cases = [
+        Named {
+            name: "trunk, direct",
+            primary: Some("trunk"),
+            pull_request: false,
+            remote: Some("origin"),
+            complete: true,
+            queued: "Waiting to share trunk",
+            refused: "Couldn't update trunk: it has commits origin doesn't have",
+            description: "\u{201c}Fix typo\u{201d}, \u{201c}wip\u{201d}. ",
+            button: "Share trunk",
+        },
+        Named {
+            name: "trunk, pull request",
+            primary: Some("trunk"),
+            pull_request: true,
+            remote: Some("origin"),
+            complete: true,
+            queued: "Waiting to update trunk",
+            refused: "Couldn't update trunk: it has commits origin doesn't have",
+            description: "\u{201c}Fix typo\u{201d}, \u{201c}wip\u{201d}. ",
+            button: "Update trunk",
+        },
+        Named {
+            name: "development, pull request, more than listed, no remote named",
+            primary: Some("development"),
+            pull_request: true,
+            remote: None,
+            complete: false,
+            queued: "Waiting to update development",
+            refused: "Couldn't update development: it has commits the shared copy doesn't have",
+            description: "\u{201c}Fix typo\u{201d}, \u{201c}wip\u{201d} and more. ",
+            button: "Update development",
+        },
+        Named {
+            name: "none known, direct",
+            primary: None,
+            pull_request: false,
+            remote: Some("origin"),
+            complete: true,
+            queued: "Waiting to share the primary branch",
+            refused: "Couldn't update the primary branch: it has commits origin doesn't have",
+            description: "\u{201c}Fix typo\u{201d}, \u{201c}wip\u{201d}. ",
+            button: "Share the primary branch",
+        },
+    ];
+    for case in cases {
+        let sharing = SharingFacts {
+            pull_request: case.pull_request,
+            remote: case.remote.map(str::to_owned),
+        };
+
+        // The request row, queued and then refused.
+        let mut operations = crate::desktop::model::operations::Operations::default();
+        queue(&mut operations, 1, Intent::RepoSync { root: root() });
+        let rows = derive_in(&operations, &|_| facts(), true, case.primary, &sharing);
+        assert_eq!(row_of(&rows, 1).title, case.queued, "{}: queued", case.name);
+        let mut refused = answer(Outcome::Blocked, ResultCode::PrimaryHasLocalCommits);
+        refused.data = Some(MutationDataDto::PrimaryLocalCommits(
+            PrimaryLocalCommitsDto {
+                r#type: PrimaryLocalCommitsType::PrimaryLocalCommits,
+                local_commits: ["Fix typo", "wip"]
+                    .into_iter()
+                    .map(|summary| LocalCommitDto {
+                        oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                        summary: summary.to_owned(),
+                    })
+                    .collect(),
+                complete: case.complete,
+            },
+        ));
+        finish(&mut operations, 1, refused);
+        let rows = derive_in(&operations, &|_| facts(), true, case.primary, &sharing);
+        let row = row_of(&rows, 1);
+        assert_eq!(row.title, case.refused, "{}: refused", case.name);
+        assert_eq!(
+            row.description.as_deref(),
+            Some(format!("{}{move_them}", case.description).as_str()),
+            "{}: the commits and where they go",
+            case.name
+        );
+        // No retry: nothing can succeed until the commits move.
+        let offered: Vec<&str> = row
+            .button
+            .iter()
+            .chain(&row.menu)
+            .map(|offer| offer.label.as_str())
+            .collect();
+        assert_eq!(offered, ["Dismiss"], "{}: no retry", case.name);
+
+        // The main reminder's Share button.
+        let mut world = World::new();
+        world.primary = case.primary;
+        world.sharing = sharing;
+        world.repositories[0].unshared.items = vec![AttemptTarget {
+            item_id: None,
+            kind: None,
+            disposition: Disposition::LocalAhead,
+            main: true,
+        }];
+        let key = RowKey::Unshared {
+            root: ROOT.to_owned(),
+            target: Target::Main,
+        };
+        let rows = world.rows();
+        let row = rows.iter().find(|row| row.key == key).expect("main's row");
+        assert_eq!(
+            row.button.as_ref().map(|button| button.label.as_str()),
+            Some(case.button),
+            "{}: the Share button",
+            case.name
+        );
+    }
+}
