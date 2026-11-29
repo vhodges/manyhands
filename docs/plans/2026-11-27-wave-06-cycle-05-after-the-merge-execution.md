@@ -382,6 +382,48 @@ Task 0 complete: no name changed shape, no edit reverses an intent, no CI list c
   - (m4) The last poll asserts nothing about the ticket's own target.
 - Task 13: complete (commits acdd64db..64af3cb5, review clean, 4 Minor parked).
 
+## Task 14: The Contracts, RFCs, Audit And Skills
+
+- BASE `bc30d96a`; main unchanged. Implementer (Sonnet 5.5, high): commit `4147abed` "docs: after the merge".
+  - D-1, `docs/RFC/cli-contract.md`: the `poll once`, `repo inspect`, `context cleanup`, `operation abandon`, show, sync, close, promote, setup and `context retire` rows; the flags, gate, finality, recovery, codes and blockers tables.
+  - D-2, `docs/RFC/pull-request-mode.md`: dated amendments.
+  - D-3, `docs/RFC/repository-index-persistence-and-refresh.md`: `item_merges`, the catalog and the rebuilt lifecycle tables.
+  - D-4, the shipped skills in `skills/` and `.agents/skills/`, with identical edits in both trees: sharing-and-sync, tickets, documents, repositories, polling-and-index with its references, recovery, the overview's autonomy and errors references, and finding-work.
+  - D-5, `docs/research/wave-03-api-audit.md`.
+  - The contract text carries D-7 (the cleanup answer's `pending` and `configuration`, Rulings 8-1, 9-1 and 9-3), D-8 (`unheld` with `R`'s entries, Ruling 8-7), `operation list` (Ruling 7-2), the abandon's reach (7-1, 10-1), the stops, and the warning (12-1, 12-3), from the rulings digest `task-14-rulings.md`.
+  - `.claude/skills` is a tracked symlink to `.agents/skills`. The trees' six existing differences were left as they were.
+- Rulings:
+  - **Ruling 14-1:** `context cleanup` sits in the Pending setup gate's "any pending setup" row, not D-1's "Refused for a first-time setup only" row. Why: decision 14 and `Command::setup_gate` refuse it for any pending setup, so D-1's wording is stale. Cost if wrong: none. Note D-1's wording at closure.
+  - **Ruling 14-2:** `manyhands-finding-work` is edited though D-4 does not list it. Why: its `closure`, `pull_request` and `ticket show` text would otherwise be false after this Cycle. Cost if wrong: one more skill file to review.
+  - **Ruling 14-3:** seven review Minors joined round 1 as spec fixes, because each is a statement the code contradicts or omits, in text that agents act on:
+    - m1, the exit after a partial removal;
+    - m2, the finality "standing";
+    - m3, a rule the contract never had;
+    - m4, cancellation after the delete step;
+    - m5, `remote_branch` `none`;
+    - m6, the blocker and the fence's cause;
+    - m7, `repo enable`.
+
+    Why: Task 14's requirement is that the contract and skills describe the code. Cost if wrong: one more text pass.
+- Review 1 (Opus 5.5), from a word-diff package because the one-line paragraphs made the plain diff 507 KB: spec ❌, 1 Important, 10 Minor. I-1: the sharing skill gave `push_rejected` exit 4, but it is 3, because the outcome is `blocked` at `remote_deleting`. Concern 4's exits, checked against the source:
+  - `poll_yielding` exits 5;
+  - after the delete, it is 3 at `remote_deleted` and `worktree_removing`, and 4 at `worktree_removed` and `branch_deleted`.
+- Fix round 1: commit `a926b9d9`. I-1 and m1 to m7 were addressed, except m4, which now overstated "always `cancelled`" (re-review 1, Opus 5.5, with one new Minor, N1, about `remote_branch` null).
+- Fix round 2: commit `f7162117`.
+  - A cancellation is honoured at the run's next safe point, where it answers `cancelled`.
+  - Otherwise the delete's own stop answers, or a cancellation that arrives after the last check lets the cleanup finish.
+  - `remote_branch` null means the record is at `confirmed` or `remote_deleting`, and set means the outcome is stored.
+  - The audit's line 108 is corrected to match.
+  - Re-review 2: all addressed, 2 new Minor.
+- Tests: the same 18 `--test cli` tests passed, by exact name, after each round: the skills tests, `recovery_tables`, the `collaboration_exits` audit readers, `inventory`, and the audit readers in `exits` and `authoring_exits`. No test file was edited (E-13).
+- Minor (deferred):
+  - (m8) RFC and Cycle 05 decision numbers are mixed unmarked in `pull-request-mode.md`.
+  - (m9) Loose wording in the repositories and polling skills.
+  - (m10) The cleanup taxonomy row repeats Task 8's text. Fold it now, and at closure move the detail into a subsection, as `context retire` has.
+  - (N2) The safe-point list says "right after an observed delete". A cancellation after the send is usually honoured before the delete is observed, so it should say "a delete that stops for another cause". Recommended in the fix wave.
+  - (N3) A cleanup finishing with its index step owed answers `discovery_pending`, not `ok`. Recommended in the fix wave.
+- Task 14: complete (commits bc30d96a..f7162117, review clean after 2 fix rounds, 5 Minor parked).
+
 ## Appendix A: Premise sweep, Task 0 Steps 4 and 5 (research agent, verbatim)
 
 # Task 0 sweep (read-only)
