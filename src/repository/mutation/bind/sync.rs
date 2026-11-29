@@ -7,7 +7,9 @@
 //! is merged as `synchronize_remote` merges it: one merge commit of the
 //! local and the incoming history, in that order, which is then
 //! published. Nothing is rebased. `merge_required` is a code no request
-//! of theirs is answered with.
+//! of theirs is answered with. In a pull-request repository the
+//! synchronization refuses `repo sync` before it would merge or push the
+//! primary, which it only fast-forwards there.
 //!
 //! A merge that conflicts is left in the target worktree, with the
 //! branch where the merge began and the reservation released. The
@@ -60,7 +62,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::OptionalExtension;
 
 use crate::{
-    canonical::ItemId,
+    canonical::{Integration, ItemId},
     results::{
         DiscoveryEffect, Effects, IntegrationEffect, PublicationEffect, RecoveryAction,
         RecoveryActionKind, ResultCode, Scope,
@@ -83,7 +85,8 @@ use super::{
         command::Command,
         context::context_names,
         dto::{
-            ConflictNextAction, ConflictNextDto, MutationDataDto,
+            ConflictNextAction, ConflictNextDto, LocalCommitDto, MutationDataDto,
+            PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestLinkDataDto,
             SynchronizationConflictMutationDto, SynchronizationConflictType,
             SynchronizationMutationDto,
         },
@@ -1093,10 +1096,141 @@ impl SyncBinding {
         Ran {
             answer: Answer {
                 effects,
+                data: self.link_given(service, accepted, outcome),
                 ..Answer::stopped(outcome::synchronization_result_code(result))
             },
             standing,
         }
+    }
+
+    /// The pull request link of an item whose branch this `item sync`
+    /// published, or found current, in a pull-request repository with a
+    /// remote (design Part H, decision 12, and Part F, decision 4).
+    ///
+    /// A ticket gets it when its branch holds a closure no primary holds,
+    /// and the link record's row is given here. A document gets it when its
+    /// link row exists and the primary does not hold the document after the
+    /// synchronization (R-3, the full proof); the row is read and never
+    /// written, so `given_at` stays the promote's (R-10). Every other
+    /// synchronization gives no data: a republish, the primary's, a direct
+    /// repository's, a ticket that is open or closed, a document with no row
+    /// or that the primary holds. A link that cannot be recorded is not
+    /// given, and the next `item sync` gives it.
+    fn link_given(
+        &self,
+        service: &RepositoryService,
+        accepted: &Accepted,
+        outcome: &SynchronizationOutcome,
+    ) -> Option<MutationDataDto> {
+        let SynchronizationTarget::Context { kind, item_id } = &self.target else {
+            return None;
+        };
+        let (SynchronizationOutcome::Published { target: _, oid }
+        | SynchronizationOutcome::AlreadyCurrent { target: _, oid }) = outcome
+        else {
+            return None;
+        };
+        if self.republish.is_some() {
+            return None;
+        }
+        let root = accepted.root();
+        let ConfigurationInspection::Valid(config) =
+            read_configuration_for(&root, RepositoryOperation::RepositorySnapshot).ok()?
+        else {
+            return None;
+        };
+        let remote = config.publication_remote.as_deref()?;
+        if config.integration() != Integration::PullRequest {
+            return None;
+        }
+        let repository = git2::Repository::open(&root).ok()?;
+        let link = match kind {
+            AuthoringKind::Ticket => {
+                let primaries: Vec<git2::Oid> = [
+                    format!("refs/heads/{}", config.primary_branch),
+                    format!("refs/remotes/{remote}/{}", config.primary_branch),
+                ]
+                .iter()
+                .filter_map(|name| repository.refname_to_id(name).ok())
+                .collect();
+                if !crate::repository::closure::observe::holds_provisional_closure(
+                    &repository,
+                    item_id,
+                    *oid,
+                    &primaries,
+                ) {
+                    return None;
+                }
+                let link = crate::repository::closure::checkpoint::branch_link(
+                    &repository,
+                    &config.primary_branch,
+                    config.forge().as_ref(),
+                    remote,
+                    item_id,
+                );
+                crate::repository::remote::state::with_transaction(
+                    service,
+                    &root,
+                    |tx, repository_id| {
+                        crate::repository::pull_request_links::upsert_link(
+                            tx,
+                            repository_id,
+                            authoring_kind_segment(&AuthoringKind::Ticket),
+                            &item_id.to_string(),
+                            &link,
+                            time::OffsetDateTime::now_utc().unix_timestamp(),
+                        )
+                        .map_err(|_| crate::repository::remote::state::recovery_required())
+                    },
+                )
+                .ok()?;
+                link
+            }
+            AuthoringKind::Document => {
+                // The row is read first, outside any write: a document that
+                // was never promoted has none, and gets no answer without
+                // the full content proof being run for it.
+                let scope = super::super::identity::ScopeKey::for_repository(&root)?;
+                let link = service
+                    .read_session(RepositoryOperation::Read, |db| {
+                        let repository_id: Option<i64> = db
+                            .query_row(
+                                "SELECT id FROM repositories WHERE root_path=?1",
+                                [scope.as_str()],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        let Some(repository_id) = repository_id else {
+                            return Ok(None);
+                        };
+                        Ok(crate::repository::pull_request_links::link_of(
+                            db,
+                            repository_id,
+                            authoring_kind_segment(&AuthoringKind::Document),
+                            &item_id.to_string(),
+                        )?)
+                    })
+                    .ok()??;
+                let tracking_primary = repository
+                    .refname_to_id(&format!("refs/remotes/{remote}/{}", config.primary_branch))
+                    .ok();
+                if crate::repository::promotion::observe::primary_holds_document(
+                    &repository,
+                    *oid,
+                    tracking_primary,
+                    &config.primary_branch,
+                    remote,
+                    item_id,
+                    false,
+                ) {
+                    return None;
+                }
+                link
+            }
+        };
+        Some(MutationDataDto::PullRequestLink(Box::new(
+            PullRequestLinkDataDto::of(&link),
+        )))
     }
 
     /// The domain returned an error. What the request is answered with
@@ -1119,16 +1253,24 @@ impl SyncBinding {
                 standing: Standing::Final,
             };
         }
-        // The domain ends an operation on unresolved history as it ends a
-        // cancelled one, but it is not the caller's cancellation: the
-        // answer is the error's, and names the repair.
+        // The domain ends an operation on unresolved history, on the local
+        // commits of a pull-only primary, or on a ticket closed on the
+        // primary (R-30), as it ends a cancelled one, but none is the
+        // caller's cancellation: the answer is the error's. The first names
+        // the repair; the others offer none.
         let unresolved = matches!(error, SynchronizationError::HistoryUnresolved);
+        let own_end = unresolved
+            || matches!(
+                error,
+                SynchronizationError::PrimaryHasLocalCommits { .. }
+                    | SynchronizationError::TicketClosed
+            );
         let cancelled = match &journal {
             Some(JournalRow::Final {
                 kind: FinalKind::Cancelled,
                 owes_work: _,
                 checkpointed: _,
-            }) => !unresolved,
+            }) => !own_end,
             Some(
                 JournalRow::Absent
                 | JournalRow::Pending(_)
@@ -1148,6 +1290,32 @@ impl SyncBinding {
             if let Some(owner) = watch.owner {
                 let _ = service.take_cancellation(owner);
             }
+        }
+        // A pull-only refusal changed nothing here and published nothing,
+        // and will not: every effect is `not_requested`, set explicitly
+        // (`effects_so_far(Unknown)` would say the publication is pending).
+        // It makes no merge, and the journal's row is what settles the
+        // record.
+        if let SynchronizationError::PrimaryHasLocalCommits { commits, complete } = error {
+            return Ran {
+                answer: Answer {
+                    data: Some(MutationDataDto::PrimaryLocalCommits(
+                        PrimaryLocalCommitsDto {
+                            r#type: PrimaryLocalCommitsType::PrimaryLocalCommits,
+                            local_commits: commits
+                                .iter()
+                                .map(|(oid, summary)| LocalCommitDto {
+                                    oid: oid.to_string(),
+                                    summary: summary.clone(),
+                                })
+                                .collect(),
+                            complete: *complete,
+                        },
+                    )),
+                    ..Answer::stopped(outcome::synchronization_error_code(error))
+                },
+                standing: Standing::Stopped { journal },
+            };
         }
         // A merge commit the request made stays whatever stopped it.
         let merge = merge_made(service, accepted);

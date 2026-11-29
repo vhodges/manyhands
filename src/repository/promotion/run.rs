@@ -2,6 +2,7 @@
 //! this journal owns consent, primary integration and ordered retirement.
 #![allow(clippy::result_large_err)]
 use super::*;
+use crate::canonical::RepositoryConfig;
 use crate::repository::{
     cleanup::{BranchDeletion, ContextCleanup, Precheck, TrackingDeletion, WorktreeRemoval},
     remote::{observation::ObservationConfiguration, reservation, state},
@@ -9,8 +10,9 @@ use crate::repository::{
     *,
 };
 use lifecycle::{
-    CancellationProbe, DocumentPromotionLifecycle, Lifecycle, LifecycleError, LifecycleKind,
-    LifecyclePreview, LifecycleRecord, LifecycleRefusal, LifecycleRequest, ParentStep as Step,
+    BranchEnd, BranchRerun, BranchStep, CancellationProbe, DocumentPromotionLifecycle, Lifecycle,
+    LifecycleError, LifecycleKind, LifecyclePreview, LifecycleRecord, LifecycleRefusal,
+    LifecycleRequest, ParentStep as Step, RecordPath,
 };
 use record::{
     ChildRole, ChildState, CleanupCategory as Clean, IntegrationKind, PublicationCategory as Pub,
@@ -26,6 +28,10 @@ pub(in super::super) trait PromotionIo {
         observer: &mut dyn SynchronizationObserver,
         execution: &record::ChildExecution,
     ) -> Result<SynchronizationResult, SynchronizationError>;
+    /// The guarded delete of the item's remote context branch at `expected`.
+    /// `before_send` is called with the branch's tip from the call's own
+    /// advertisement, after it and before anything is sent, and decides what
+    /// the call does (`BeforeSend`).
     #[allow(clippy::too_many_arguments)]
     fn delete(
         &mut self,
@@ -36,7 +42,50 @@ pub(in super::super) trait PromotionIo {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError>;
+        before_send: &mut dyn FnMut(Option<Oid>) -> Result<BeforeSend, RepositoryError>,
+    ) -> Result<RemoteDeletion, SynchronizationError>;
+    /// The tip of the item's remote context branch from a fresh advertisement,
+    /// and none when it is not advertised: sends nothing. It fails closed by
+    /// default.
+    fn advertise(
+        &mut self,
+        _service: &RepositoryService,
+        _request: VerifySshTransportRequest,
+        _plan: &RemoteRefPlan,
+        _owner: &RemoteReservation,
+        _configuration: &ObservationConfiguration,
+        _item: &ItemId,
+    ) -> Result<Option<Oid>, SynchronizationError> {
+        Err(SynchronizationError::RecoveryRequired)
+    }
+}
+
+/// What the caller of a guarded delete has the call do once it has seen the
+/// branch's tip in its own advertisement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum BeforeSend {
+    /// Send the guarded delete.
+    Send,
+    /// The branch is not advertised: send nothing.
+    Absent,
+    /// The branch is at another tip than the one the delete guards: send
+    /// nothing, and keep what was advertised.
+    Moved(Oid),
+    /// The caller is asked to stop at this point: send nothing.
+    Held,
+}
+
+/// What a guarded delete came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum RemoteDeletion {
+    /// The branch was not advertised, and nothing was sent.
+    Absent,
+    /// The branch was advertised at another tip, and nothing was sent.
+    Moved(Oid),
+    /// The caller held the call before it sent anything.
+    Held,
+    /// The delete was sent, and what a fresh advertisement then showed.
+    Sent(DeleteObservation),
 }
 
 /// What a run is about to do, as its observer is told it (D5 decision 11).
@@ -106,7 +155,29 @@ pub(in super::super) fn run_lifecycle<L: Lifecycle, P: SessionCredentialProvider
     )
 }
 
-struct Direct<'a, P>(&'a mut SessionCredentials<P>, LifecycleKind);
+pub(super) struct Direct<'a, P>(
+    pub(super) &'a mut SessionCredentials<P>,
+    pub(super) LifecycleKind,
+);
+impl<P: SessionCredentialProvider> Direct<'_, P> {
+    /// The reservation's own boundary of a call: a run asked to stop, or to
+    /// yield, is refused around the transport call, with no word of it.
+    fn owned_boundary<'b>(
+        service: &'b RepositoryService,
+        owner: &'b RemoteReservation,
+    ) -> impl Fn(&Path) -> Result<(), SynchronizationError> + 'b {
+        move |root: &Path| {
+            state::with_transaction(service, root, |tx, id| {
+                let r = reservation::owned(service, tx, id, owner)?;
+                if r.cancel_requested || r.yield_requested {
+                    return Err(state::recovery_required());
+                }
+                Ok(())
+            })?;
+            Ok(())
+        }
+    }
+}
 impl<P: SessionCredentialProvider> PromotionIo for Direct<'_, P> {
     fn synchronize(
         &mut self,
@@ -126,79 +197,121 @@ impl<P: SessionCredentialProvider> PromotionIo for Direct<'_, P> {
         configuration: &ObservationConfiguration,
         expected: Oid,
         item: &ItemId,
-    ) -> Result<DeleteObservation, SynchronizationError> {
+        before_send: &mut dyn FnMut(Option<Oid>) -> Result<BeforeSend, RepositoryError>,
+    ) -> Result<RemoteDeletion, SynchronizationError> {
+        /// What the call's connection came to before the delete is observed.
+        enum Reached {
+            Held,
+            Absent,
+            Moved(Oid),
+            Attempt(DeleteAttempt),
+        }
         let root = request.root.clone();
-        let boundary = |root: &Path| {
-            state::with_transaction(service, root, |tx, id| {
-                let r = reservation::owned(service, tx, id, owner)?;
-                if r.cancel_requested || r.yield_requested {
-                    return Err(state::recovery_required());
-                }
-                Ok(())
-            })?;
-            Ok(())
-        };
+        let boundary = Self::owned_boundary(service, owner);
         let target = SynchronizationTarget::Context {
             kind: self.1.authoring(),
             item_id: item.clone(),
         };
-        let attempt = service.with_scoped_action_remote(
+        let reference = plan.context(self.1.authoring(), item);
+        let reached = service.with_scoped_action_remote(
             request.clone(),
             self.0,
             plan,
             configuration,
-            boundary,
+            &boundary,
             |remote| {
                 // Reach the advertised safe point before the guarded update,
                 // after credentials/host review, without a repository lease.
-                remote.fresh_advertisement()?;
-                match service.remote_safe_point(
-                    &root,
-                    owner,
-                    RemoteOperationSafePoint::AfterAdvertisement,
-                ) {
-                    Ok(RemoteSafePointOutcome::Continue) => (),
-                    Ok(_) => return Ok(Err(SynchronizationError::Interrupted)),
+                let advertised = remote.fresh_advertisement()?;
+                let tip = advertised
+                    .iter()
+                    .find(|(name, _)| name == reference.remote_ref())
+                    .map(|(_, oid)| *oid);
+                match before_send(tip) {
+                    Ok(BeforeSend::Send) => (),
+                    Ok(BeforeSend::Absent) => return Ok(Ok(Reached::Absent)),
+                    Ok(BeforeSend::Moved(oid)) => return Ok(Ok(Reached::Moved(oid))),
+                    Ok(BeforeSend::Held) => return Ok(Ok(Reached::Held)),
                     Err(e) => return Ok(Err(e.into())),
                 }
                 Ok(remote
                     .delete_exact(plan, &target, expected)
+                    .map(Reached::Attempt)
                     .map_err(SynchronizationError::from))
             },
         )??;
+        // Preserve the collaborator's replacement as fetched tracking/object
+        // evidence too. Reuse exact scoped Fetch, outside the lease, under
+        // this same owner/configuration fence; never merge or republish it.
+        let preserve = |this: &mut Self| {
+            if configuration.fetch_and_push_share_endpoint() {
+                service.with_scoped_action_remote(
+                    VerifySshTransportRequest {
+                        root: root.clone(),
+                        direction: SshDirection::Fetch,
+                        approval: None,
+                    },
+                    this.0,
+                    plan,
+                    configuration,
+                    &boundary,
+                    |remote| remote.fetch_exact(plan, &target),
+                )?;
+            }
+            Ok::<_, SynchronizationError>(())
+        };
+        let attempt = match reached {
+            Reached::Held => return Ok(RemoteDeletion::Held),
+            Reached::Absent => return Ok(RemoteDeletion::Absent),
+            Reached::Moved(oid) => {
+                preserve(self)?;
+                return Ok(RemoteDeletion::Moved(oid));
+            }
+            Reached::Attempt(attempt) => attempt,
+        };
         // The delete's push closed its connection: the verification listing
         // is a remote call of its own, under the same owner and fence.
         let observed = match attempt {
-            DeleteAttempt::Absent => DeleteObservation::Deleted,
+            DeleteAttempt::Absent => return Ok(RemoteDeletion::Absent),
             DeleteAttempt::Sent => service.with_scoped_action_remote(
                 request,
                 self.0,
                 plan,
                 configuration,
-                boundary,
+                &boundary,
                 |remote| remote.observe_delete(plan, &target, expected),
             )?,
         };
-        if matches!(observed, DeleteObservation::Changed(_))
-            && configuration.fetch_and_push_share_endpoint()
-        {
-            // Preserve the collaborator's replacement as fetched tracking/object
-            // evidence too. Reuse exact scoped Fetch, outside the lease, under
-            // this same owner/configuration fence; never merge or republish it.
-            service.with_scoped_action_remote(
-                VerifySshTransportRequest {
-                    root,
-                    direction: SshDirection::Fetch,
-                    approval: None,
-                },
-                self.0,
-                plan,
-                configuration,
-                boundary,
-                |remote| remote.fetch_exact(plan, &target),
-            )?;
+        if matches!(observed, DeleteObservation::Changed(_)) {
+            preserve(self)?;
         }
-        Ok(observed)
+        Ok(RemoteDeletion::Sent(observed))
+    }
+    fn advertise(
+        &mut self,
+        service: &RepositoryService,
+        request: VerifySshTransportRequest,
+        plan: &RemoteRefPlan,
+        owner: &RemoteReservation,
+        configuration: &ObservationConfiguration,
+        item: &ItemId,
+    ) -> Result<Option<Oid>, SynchronizationError> {
+        let boundary = Self::owned_boundary(service, owner);
+        let reference = plan.context(self.1.authoring(), item);
+        service.with_scoped_action_remote(
+            request,
+            self.0,
+            plan,
+            configuration,
+            &boundary,
+            |remote| {
+                Ok(remote
+                    .fresh_advertisement()?
+                    .into_iter()
+                    .find(|(name, _)| name == reference.remote_ref())
+                    .map(|(_, oid)| oid))
+            },
+        )
     }
 }
 
@@ -210,7 +323,7 @@ fn mapped<E: LifecycleError>(error: RepositoryError) -> E {
         _ => E::from(error),
     }
 }
-fn load<L: Lifecycle>(
+pub(in super::super) fn load<L: Lifecycle>(
     service: &RepositoryService,
     root: &Path,
     op: OperationId,
@@ -219,7 +332,7 @@ fn load<L: Lifecycle>(
         L::read_record(tx, id, op)?.ok_or_else(state::recovery_required)
     })
 }
-fn save<L: Lifecycle>(
+pub(in super::super) fn save<L: Lifecycle>(
     service: &RepositoryService,
     root: &Path,
     r: &L::Record,
@@ -236,7 +349,7 @@ fn save<L: Lifecycle>(
         L::save_record(tx, id, &updated)
     })
 }
-fn boundary(
+pub(in super::super) fn boundary(
     service: &RepositoryService,
     root: &Path,
     point: FailurePoint,
@@ -250,10 +363,11 @@ fn preview<L: Lifecycle>(
     root: &Path,
     item: &ItemId,
     identity: Option<&ConfirmedCommitIdentity>,
+    record: Option<&L::Record>,
 ) -> Result<L::Preflight, RepositoryError> {
     L::preview(
         service,
-        L::preview_request(root.into(), item.clone(), identity),
+        L::preview_request(root.into(), item.clone(), identity, record),
     )
 }
 fn abandon<L: Lifecycle>(
@@ -270,7 +384,7 @@ fn abandon<L: Lifecycle>(
         Err(e) => mapped::<L::Error>(e),
     }
 }
-fn cancelled<L: Lifecycle>(
+pub(in super::super) fn cancelled<L: Lifecycle>(
     service: &RepositoryService,
     request: &LifecycleRequest<L::Expectation>,
     r: &L::Record,
@@ -303,6 +417,7 @@ pub(super) fn lifecycle_request(
         approval,
         confirmed_identity,
         probe: None,
+        clock: time::OffsetDateTime::now_utc,
     }
 }
 
@@ -361,7 +476,18 @@ fn run_observed<L: Lifecycle>(
     let Ok(mut r) = load::<L>(service, &root, request.operation_id) else {
         return Err(error);
     };
-    if r.item_id() != &request.item_id || r.expectation() != request.expected {
+    // A record of another verb is not this request's, whatever its ID and
+    // digest say: it is never answered from.
+    if r.item_id() != &request.item_id || r.expectation() != request.expected || !L::continues(&r) {
+        return Err(error);
+    }
+    // A branch record never integrates: a finished one answers from its
+    // record, and an unfinished one owes what its children changed.
+    if r.path() == RecordPath::Branch {
+        if r.answered() {
+            return Ok(refresh::<L>(service, &root, &r, true));
+        }
+        index_children_owed(service, &root, &r);
         return Err(error);
     }
     // An exit before integration (an abandon, an interruption, a primary
@@ -415,6 +541,14 @@ fn run_observed<L: Lifecycle>(
     Ok(recovery::<L>(service, &root, &mut r))
 }
 fn recorded_primary<R: LifecycleRecord>(root: &Path, r: &R) -> Result<String, RepositoryError> {
+    Ok(recorded_config(root, r)?.primary_branch)
+}
+/// The configuration the record's base commit holds: what a record past its
+/// base is run by, whatever the live configuration says now.
+pub(in super::super) fn recorded_config<R: LifecycleRecord>(
+    root: &Path,
+    r: &R,
+) -> Result<RepositoryConfig, RepositoryError> {
     let repo = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
     let tree = repo
         .find_commit(r.base_oid().ok_or_else(state::recovery_required)?)
@@ -427,9 +561,7 @@ fn recorded_primary<R: LifecycleRecord>(root: &Path, r: &R) -> Result<String, Re
         .find_blob(entry.id())
         .map_err(|_| state::recovery_required())?;
     let source = std::str::from_utf8(blob.content()).map_err(|_| state::recovery_required())?;
-    Ok(crate::canonical::parse_repository_config(source)
-        .map_err(|_| state::recovery_required())?
-        .primary_branch)
+    crate::canonical::parse_repository_config(source).map_err(|_| state::recovery_required())
 }
 fn promote_inner<L: Lifecycle>(
     lifecycle: &L,
@@ -458,6 +590,11 @@ fn promote_inner<L: Lifecycle>(
             )
         })
         .map_err(mapped::<L::Error>)?;
+        // A finished branch record answers from what it stored, whatever
+        // ended it.
+        if validated.answered() {
+            return Ok(refresh::<L>(service, &root, &validated, true));
+        }
         if let Some(refusal) = validated.refusal() {
             return Err(L::refusal_error(refusal));
         }
@@ -467,15 +604,48 @@ fn promote_inner<L: Lifecycle>(
         if validated.step() == Step::Superseded {
             return Err(L::Error::operation_mismatch());
         }
+        // A record its lifecycle re-runs by a table (a pull-request promotion,
+        // Cycle 04 decision 14) is run by that table from here: a completed
+        // child finishes, and a gone branch ends, with no live configuration
+        // (RR2, RR7, R-27), so none is read first.
+        if L::reruns_by_table(&validated) {
+            return rerun_branch::<L>(
+                lifecycle,
+                service,
+                &request,
+                &mut validated,
+                true,
+                io,
+                progress,
+            );
+        }
         // Live configuration is not a prerequisite for reporting an existing
         // primary effect. Invalid/unreadable configuration stops unfinished work
         // as an Ok recovery outcome, and cannot turn integration into an Err.
-        if !matches!(
+        let configured = matches!(
             read_configuration(&root),
             Ok(ConfigurationInspection::Valid(_))
-        ) && validated.integration_oid().is_some()
-        {
+        );
+        if !configured && validated.integration_oid().is_some() {
             return Ok(recovery::<L>(service, &root, &mut validated));
+        }
+        // A branch record that has its publication child has no live
+        // configuration to publish by: it completes with its commit kept on
+        // the local branch (R-35), by the primary its base recorded.
+        if !configured
+            && validated.path() == RecordPath::Branch
+            && validated.primary_sync_id().is_some()
+        {
+            let primary = recorded_primary(&root, &validated).map_err(mapped::<L::Error>)?;
+            return finish_branch::<L>(
+                service,
+                &request,
+                None,
+                &primary,
+                &mut validated,
+                io,
+                progress,
+            );
         }
     }
     let ConfigurationInspection::Valid(mut config) = read_configuration(&root)? else {
@@ -502,6 +672,7 @@ fn promote_inner<L: Lifecycle>(
                 root.clone(),
                 request.item_id.clone(),
                 request.confirmed_identity.as_ref(),
+                None,
             ),
         )?;
         config = L::configuration(&observation).clone();
@@ -551,7 +722,7 @@ fn promote_inner<L: Lifecycle>(
                 request.operation_id,
                 &request.item_id,
                 request.expected,
-                config.publication_remote.as_deref(),
+                &config,
                 observed.as_ref(),
                 refusal,
             )?
@@ -570,6 +741,9 @@ fn promote_inner<L: Lifecycle>(
     })
     .map_err(mapped::<L::Error>)?;
     drop(preflight_lease);
+    if r.answered() {
+        return Ok(refresh::<L>(service, &root, &r, true));
+    }
     if let Some(refusal) = r.refusal() {
         return Err(L::refusal_error(refusal));
     }
@@ -581,12 +755,8 @@ fn promote_inner<L: Lifecycle>(
     }
     // A second call explicitly continues an inter-step cancellation. Child
     // ownership/cancel acknowledgement is reconciled separately below.
-    if existing && r.cancel_requested() {
-        state::with_transaction(service, &root, |tx, id| {
-            L::clear_cancellation(tx, id, r.operation_id())
-        })
-        .map_err(mapped::<L::Error>)?;
-        r.set_cancel_requested(false);
+    if existing {
+        continue_cancellation::<L>(service, &root, &mut r)?;
     }
     // Before integration the digest binds the branch name. Afterwards use its
     // immutable base commit's configuration, never a newly edited live setting,
@@ -602,6 +772,21 @@ fn promote_inner<L: Lifecycle>(
     } else {
         config.primary_branch.clone()
     };
+    // A branch record publishes its context instead of integrating it.
+    if r.path() == RecordPath::Branch {
+        return promote_branch::<L>(
+            lifecycle,
+            service,
+            &request,
+            &config,
+            &bound_primary,
+            &mut r,
+            existing,
+            observed.as_ref(),
+            io,
+            progress,
+        );
+    }
     // Reconcile Git before configuration/preflight errors can escape.
     if r.step() == Step::Integrating {
         let (repo, _) = canonical_repository_root(&root, RepositoryOperation::RepositorySnapshot)?;
@@ -663,52 +848,29 @@ fn promote_inner<L: Lifecycle>(
         return Err(L::Error::interrupted());
     }
     if r.step() == Step::Confirmed {
-        // Two previews per attempt: the consent preview, which this call took
-        // when it inserted the record, says whether a context child runs. A
-        // resumed attempt has none, so with a remote it previews for that.
-        let cleanup_only = r.remote_name().is_some()
-            && match &observed {
-                Some(p) => !p.runs_context_child(),
-                None => preview::<L>(
+        match context_step::<L>(
+            service,
+            &request,
+            &config.primary_branch,
+            &mut r,
+            observed.as_ref(),
+            io,
+            progress,
+        ) {
+            Ok(ContextStep::Synchronized) => (),
+            Ok(ContextStep::Gone) => {
+                return Err(abandon::<L>(
                     service,
                     &root,
-                    r.item_id(),
-                    request.confirmed_identity.as_ref(),
-                )
-                .ok()
-                .and_then(|p| L::ready(p).ok())
-                .is_some_and(|p| !p.runs_context_child()),
-            };
-        if r.remote_name().is_some()
-            && !cleanup_only
-            && let Err(error) =
-                child::<L>(service, &request, &mut r, ChildRole::Context, io, progress)
-        {
-            if cancelled::<L>(service, &request, &r)? {
-                release_child::<L>(service, &request, &r, ChildRole::Context);
-                return Err(L::Error::interrupted());
+                    &mut r,
+                    L::Refusal::reconfirmation_required(),
+                ));
             }
-            return Err(L::Error::context_synchronization(Box::new(error)));
+            Err(ContextStop::Child(error)) => {
+                return Err(L::Error::context_synchronization(error));
+            }
+            Err(ContextStop::Error(error)) => return Err(error),
         }
-        // The synchronized context as Git holds it. The integration preview
-        // checks it, and the consent, under the integration lease
-        // (`prepare_integration_for`); a refusal there abandons as one here
-        // did. A context branch that is gone cannot be consented.
-        let Some((context, tracking)) =
-            synchronized_context::<L>(&root, &r, &config.primary_branch)?
-        else {
-            return Err(abandon::<L>(
-                service,
-                &root,
-                &mut r,
-                L::Refusal::reconfirmation_required(),
-            ));
-        };
-        r.set_context_oid(Some(context));
-        r.set_remote_context_oid(tracking);
-        r.set_step(Step::ContextSynchronized);
-        save::<L>(service, &root, &r)?;
-        boundary(service, &root, FailurePoint::AfterContextSync)?;
     }
     if cancelled::<L>(service, &request, &r)? {
         return Err(L::Error::interrupted());
@@ -728,6 +890,7 @@ fn promote_inner<L: Lifecycle>(
             &root,
             r.item_id(),
             request.confirmed_identity.as_ref(),
+            Some(&r),
         )?) {
             Ok(p) => p,
             _ => {
@@ -804,6 +967,9 @@ fn promote_inner<L: Lifecycle>(
         return Ok(recovery::<L>(service, &root, &mut r));
     }
     r.set_base_oid(Some(evidence.base));
+    // The primary as the integration found it, read before `write_commit`
+    // consumes `prepared`: the move's `before`.
+    let old_primary = evidence.old_primary;
     r.set_integration_kind(Some(match evidence.kind {
         PlannedIntegration::MergeCommit => IntegrationKind::Merged,
         PlannedIntegration::AlreadyContained => IntegrationKind::AlreadyContained,
@@ -851,6 +1017,18 @@ fn promote_inner<L: Lifecycle>(
     if integrated == integrate::Integrated::RecoveryRequired {
         return Ok(recovery::<L>(service, &root, &mut r));
     }
+    // The integration's lease is released: record what the move of the primary
+    // brought, a failure of which is dropped. A context the primary already
+    // held moved nothing.
+    if let integrate::Integrated::Merged { oid } = integrated {
+        crate::repository::item_merges::record_after_move(
+            service,
+            &root,
+            &r.operation_id(),
+            old_primary,
+            oid,
+        );
+    }
     // F4 may exit after the ref and before SQL. No post-effect error escapes.
     if boundary(service, &root, FailurePoint::AfterIntegrationRef).is_err() {
         return Ok(recovery::<L>(service, &root, &mut r));
@@ -867,6 +1045,452 @@ fn promote_inner<L: Lifecycle>(
         io,
         progress,
     ))
+}
+
+/// A branch record's run: no integration, no cleanup. Its context is
+/// synchronized, its closure written on the context by the lifecycle's
+/// hook, and its context published by a child of its own.
+#[allow(clippy::too_many_arguments)] // The runner's whole state, as `promote_inner` holds it.
+fn promote_branch<L: Lifecycle>(
+    lifecycle: &L,
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    config: &RepositoryConfig,
+    primary: &str,
+    r: &mut L::Record,
+    existing: bool,
+    observed: Option<&L::Preview>,
+    io: &mut impl PromotionIo,
+    progress: &mut dyn RunObserver,
+) -> Result<L::Output, L::Error> {
+    let root = &request.root;
+    // The publication child exists: what is left is its.
+    if r.primary_sync_id().is_some() {
+        return finish_branch::<L>(service, request, Some(config), primary, r, io, progress);
+    }
+    // A record its lifecycle re-runs by a table: the table, not the two
+    // checks below, decides each call (Cycle 04 decision 14).
+    if L::reruns_by_table(r) {
+        return rerun_branch::<L>(lifecycle, service, request, r, existing, io, progress);
+    }
+    // Before `closing` (it records a base) the remote the record was made
+    // for is the one configured; after it, the answer says.
+    if r.base_oid().is_none() && r.remote_name() != config.publication_remote.as_deref() {
+        return Err(L::Error::interrupted());
+    }
+    if !existing {
+        boundary(service, root, FailurePoint::AfterConfirmed)?;
+    }
+    if cancelled::<L>(service, request, r)? {
+        if r.step() == Step::Confirmed {
+            release_child::<L>(service, request, r, ChildRole::Context);
+        }
+        return Err(L::Error::interrupted());
+    }
+    if r.step() == Step::Confirmed && r.synchronizes_context() {
+        match context_step::<L>(service, request, primary, r, observed, io, progress) {
+            Ok(ContextStep::Synchronized) => (),
+            Ok(ContextStep::Gone) => {
+                return end_and_refresh::<L>(service, root, r, BranchEnd::ContextGone);
+            }
+            // A stop with nothing written that only a new prepare gets past
+            // (D6): the child is let go and the record ends with its code.
+            Err(ContextStop::Child(error))
+                if ends_context_child(&error)
+                    && let_go::<L>(service, request, r, ChildRole::Context, io)? =>
+            {
+                return end_and_refresh::<L>(service, root, r, BranchEnd::ContextChild(&error));
+            }
+            // Any other stop, or an end whose child is retained (a conflict
+            // is the user's): the child is left as it stands, kept or not,
+            // for the same request, and the record stays `confirmed`.
+            Err(ContextStop::Child(error)) => {
+                return Err(L::Error::context_synchronization(error));
+            }
+            Err(ContextStop::Error(error)) => return Err(error),
+        }
+    }
+    if cancelled::<L>(service, request, r)? {
+        return Err(L::Error::interrupted());
+    }
+    if !r.effect_written() || r.step() == Step::ContextSynchronized {
+        progress.event(RunEvent::Recording);
+    }
+    let step = lifecycle.branch_step(service, request, r)?;
+    *r = load::<L>(service, root, r.operation_id())?;
+    match step {
+        BranchStep::Closing => {
+            finish_branch::<L>(service, request, Some(config), primary, r, io, progress)
+        }
+        BranchStep::Finished => Ok(refresh::<L>(service, root, r, false)),
+    }
+}
+
+/// A branch record its lifecycle re-runs by a table (the design's RR). The
+/// table is asked on every call, the first included, once before the context
+/// child and again when it stops. It, and not the checks of a closure's
+/// branch record (the remote configured while no base is recorded, a
+/// cancellation after the child), decides the call's way. A child that
+/// completed finishes the record with no further check (RR2, R-26).
+fn rerun_branch<L: Lifecycle>(
+    lifecycle: &L,
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    r: &mut L::Record,
+    existing: bool,
+    io: &mut impl PromotionIo,
+    progress: &mut dyn RunObserver,
+) -> Result<L::Output, L::Error> {
+    let root = &request.root;
+    // As `promote_inner` does for an existing record: a second call
+    // explicitly continues an inter-step cancellation (C17).
+    if existing {
+        continue_cancellation::<L>(service, root, r)?;
+    }
+    if !existing {
+        boundary(service, root, FailurePoint::AfterConfirmed)?;
+    }
+    let mut rerun = rerun_table::<L>(service, root, r)?;
+    if rerun == BranchRerun::Run {
+        if cancelled::<L>(service, request, r)? {
+            release_child::<L>(service, request, r, ChildRole::Context);
+            return Err(L::Error::interrupted());
+        }
+        // The attempt this call runs: a new one when `child()` minted it.
+        let before = child_id(r, ChildRole::Context);
+        rerun = match child::<L>(service, request, r, ChildRole::Context, io, progress) {
+            Ok(_) => BranchRerun::Finish,
+            Err(error) => {
+                if cancelled::<L>(service, request, r)? {
+                    release_child::<L>(service, request, r, ChildRole::Context);
+                    return Err(L::Error::interrupted());
+                }
+                if ends_context_child(&error)
+                    && let_go::<L>(service, request, r, ChildRole::Context, io)?
+                {
+                    return end_and_refresh::<L>(service, root, r, BranchEnd::ContextChild(&error));
+                }
+                // A new attempt that refused its own push with `ExternalChange`
+                // sent nothing: once `pushing` is set, that error becomes
+                // `RecoveryRequired` (`unverified_push_error`). So it is let
+                // go, and the table below settles its intent as unsent and
+                // refuses (RR4).
+                if child_id(r, ChildRole::Context) != before
+                    && matches!(error, SynchronizationError::ExternalChange)
+                {
+                    let_go::<L>(service, request, r, ChildRole::Context, io)?;
+                }
+                // What the child left: RR4 after the start or push check
+                // cancelled it, or after the child refused its push; RR7
+                // after its branch went. Otherwise its own stop stands.
+                match rerun_table::<L>(service, root, r)? {
+                    BranchRerun::Run => {
+                        return Err(L::Error::context_synchronization(Box::new(error)));
+                    }
+                    ended => ended,
+                }
+            }
+        };
+    }
+    match rerun {
+        BranchRerun::Finish => finish_rerun::<L>(lifecycle, service, request, r),
+        BranchRerun::Gone | BranchRerun::Refuse => {
+            // A retained child cannot be let go (K-19); nor, until a later
+            // call, can one whose acknowledgement left it live.
+            if !let_go::<L>(service, request, r, ChildRole::Context, io)? {
+                return Err(L::Error::recovery_required());
+            }
+            if rerun == BranchRerun::Refuse {
+                return Err(abandon::<L>(
+                    service,
+                    root,
+                    r,
+                    L::Refusal::external_change(),
+                ));
+            }
+            end_and_refresh::<L>(service, root, r, BranchEnd::ContextGone)
+        }
+        BranchRerun::Run => Err(L::Error::recovery_required()), // cannot arise: a run answers above
+    }
+}
+
+/// A second call of a request explicitly continues an inter-step
+/// cancellation: the record's request is cleared, and the record in hand
+/// says so. Child ownership and its acknowledgement are reconciled apart.
+fn continue_cancellation<L: Lifecycle>(
+    service: &RepositoryService,
+    root: &Path,
+    r: &mut L::Record,
+) -> Result<(), L::Error> {
+    if r.cancel_requested() {
+        state::with_transaction(service, root, |tx, id| {
+            L::clear_cancellation(tx, id, r.operation_id())
+        })
+        .map_err(mapped::<L::Error>)?;
+        r.set_cancel_requested(false);
+    }
+    Ok(())
+}
+
+/// A branch record's end after its context child (the second answer table):
+/// the record ends with `end`'s answer, and what it now says is reported.
+fn end_and_refresh<L: Lifecycle>(
+    service: &RepositoryService,
+    root: &Path,
+    r: &mut L::Record,
+    end: BranchEnd<'_>,
+) -> Result<L::Output, L::Error> {
+    L::end_branch(service, root, r, end).map_err(mapped::<L::Error>)?;
+    *r = load::<L>(service, root, r.operation_id())?;
+    Ok(refresh::<L>(service, root, r, false))
+}
+
+/// The table's answer for `r`, which it may have recorded on the record (its
+/// accepted head, that an attempt may have pushed): `r` is read again.
+fn rerun_table<L: Lifecycle>(
+    service: &RepositoryService,
+    root: &Path,
+    r: &mut L::Record,
+) -> Result<BranchRerun, L::Error> {
+    let rerun = L::rerun(service, root, r).map_err(mapped::<L::Error>)?;
+    *r = load::<L>(service, root, r.operation_id())?;
+    Ok(rerun)
+}
+
+/// RR2: a record whose context child completed, in this call or an earlier
+/// one, finishes by `branch_step`. The context it holds is the one the child
+/// published or found current (its authority), whether or not the branch is
+/// still there.
+fn finish_rerun<L: Lifecycle>(
+    lifecycle: &L,
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    r: &mut L::Record,
+) -> Result<L::Output, L::Error> {
+    let root = &request.root;
+    if r.step() == Step::Confirmed {
+        let authority = match state::with_transaction(service, root, |tx, _| {
+            L::child_state(tx, r, ChildRole::Context)
+        })
+        .map_err(mapped::<L::Error>)?
+        {
+            ChildState::Complete(stored) => {
+                stored.authority.ok_or_else(L::Error::recovery_required)?
+            }
+            _ => return Err(L::Error::recovery_required()),
+        };
+        r.set_context_oid(Some(authority.oid()));
+        r.set_step(Step::ContextSynchronized);
+        save::<L>(service, root, r)?;
+        boundary(service, root, FailurePoint::AfterContextSync)?;
+    }
+    let step = lifecycle.branch_step(service, request, r)?;
+    *r = load::<L>(service, root, r.operation_id())?;
+    match step {
+        BranchStep::Finished => Ok(refresh::<L>(service, root, r, false)),
+        BranchStep::Closing => Err(L::Error::recovery_required()),
+    }
+}
+
+/// A branch record from its publication child on: the child mints, runs
+/// and, with its result, answers the record, which completes with that
+/// answer stored. A child that stops leaves the record at
+/// `publication_pending` for the same request, unless the stop is one the
+/// answer table ends the record over; a record whose remote is no longer
+/// the one it was made for runs no child, and ends the same way (R-35).
+fn finish_branch<L: Lifecycle>(
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    config: Option<&RepositoryConfig>,
+    primary: &str,
+    r: &mut L::Record,
+    io: &mut impl PromotionIo,
+    progress: &mut dyn RunObserver,
+) -> Result<L::Output, L::Error> {
+    let root = &request.root;
+    if r.primary_sync_id().is_none() {
+        let op = r.operation_id();
+        *r = state::with_transaction(service, root, |tx, id| L::begin_publication(tx, id, op))
+            .map_err(mapped::<L::Error>)?;
+    }
+    // A completed child comes first, whatever the configuration or a
+    // cancellation says: it cannot be undone, and the child replays it.
+    let completed = matches!(
+        state::with_transaction(service, root, |tx, _| L::child_state(
+            tx,
+            r,
+            ChildRole::Publication
+        )),
+        Ok(ChildState::Complete(_))
+    );
+    let remote_current = config.is_some_and(|config| {
+        config.primary_branch == primary && config.publication_remote.as_deref() == r.remote_name()
+    });
+    let result = if remote_current || completed {
+        if !completed && cancelled::<L>(service, request, r)? {
+            return Err(publication_cancelled::<L>(service, request, r));
+        }
+        let result = child::<L>(service, request, r, ChildRole::Publication, io, progress);
+        let authority = match &result {
+            Ok(SynchronizationOutcome::Published { oid, .. }) => {
+                Some(state::SynchronizationAuthority::Published(*oid))
+            }
+            Ok(SynchronizationOutcome::AlreadyCurrent { oid, .. }) => {
+                Some(state::SynchronizationAuthority::AlreadyCurrent(*oid))
+            }
+            Ok(SynchronizationOutcome::PublishPending { .. }) => {
+                r.set_publication(Some(Pub::RecoveryRequired));
+                save::<L>(service, root, r)?;
+                return Err(L::Error::recovery_required());
+            }
+            Err(_) => None,
+        };
+        if let Some(authority) = authority {
+            remember_publication(r, &mut None, authority)
+                .map_err(|_| L::Error::recovery_required())?;
+            save::<L>(service, root, r)?;
+            boundary(service, root, FailurePoint::AfterPublication)?;
+        } else if result.is_err() && cancelled::<L>(service, request, r)? {
+            return Err(publication_cancelled::<L>(service, request, r));
+        }
+        Some(result)
+    } else {
+        None
+    };
+    let answered = L::branch_answer(service, request, r, primary, result.as_ref())
+        .map_err(mapped::<L::Error>)?;
+    // A child that stopped, or none that ran, is let go before the record
+    // completes, or its row would hold the context (R-36). A retained child
+    // is not let go: its stop stands.
+    let gone = match &answered {
+        Some(_) if !matches!(result, Some(Ok(_))) => {
+            let_go::<L>(service, request, r, ChildRole::Publication, io)?
+        }
+        _ => true,
+    };
+    let (Some(finish), true) = (answered, gone) else {
+        // The stop stands: the record keeps its step, with the category.
+        let Some(Err(error)) = result else {
+            return Err(L::Error::recovery_required());
+        };
+        r.set_publication(Some(publication_error(&error)));
+        save::<L>(service, root, r)?;
+        return Err(L::Error::context_synchronization(Box::new(error)));
+    };
+    boundary(service, root, FailurePoint::BeforeCompletion)?;
+    let (op, root_path) = (r.operation_id(), root.as_path());
+    let completed = state::with_transaction(service, root_path, |tx, id| {
+        L::complete_branch(tx, id, op, &finish)
+    });
+    #[cfg(test)]
+    let completed = super::run_tests::completion_returned(service, root_path, completed);
+    let completed = completed.and_then(|()| {
+        boundary(
+            service,
+            root_path,
+            FailurePoint::PromotionAfterCompletionCommit,
+        )
+    });
+    // A commit error does not prove rollback. Reopen the real durable
+    // authority before returning recovery.
+    if completed.is_err()
+        && !state::with_transaction(service, root_path, |tx, id| {
+            L::reconcile_completion(tx, id, op)
+        })
+        .unwrap_or(false)
+    {
+        return Err(L::Error::recovery_required());
+    }
+    *r = load::<L>(service, root, op)?;
+    boundary(service, root, FailurePoint::AfterCompletion)?;
+    Ok(refresh::<L>(service, root, r, false))
+}
+
+/// A cancellation that stops the publication: its child is let go, and the
+/// record says so, at `publication_pending`, for the same request.
+fn publication_cancelled<L: Lifecycle>(
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    r: &mut L::Record,
+) -> L::Error {
+    release_child::<L>(service, request, r, ChildRole::Publication);
+    r.set_publication(Some(Pub::Cancelled));
+    match save::<L>(service, &request.root, r) {
+        Ok(()) => L::Error::interrupted(),
+        Err(error) => mapped::<L::Error>(error),
+    }
+}
+
+/// What a record's context synchronization came to.
+enum ContextStep {
+    /// The context is as the child left it, and the record says so.
+    Synchronized,
+    /// The context branch is gone after its child ran.
+    Gone,
+}
+/// What stopped it: the child, with its own error (not a cancellation), or
+/// the run.
+enum ContextStop<E> {
+    Child(Box<SynchronizationError>),
+    Error(E),
+}
+/// The record's step at `confirmed`: the context's child, with a remote that
+/// has one to run, then the synchronized context as Git holds it, recorded
+/// as `context_synchronized`. A cancellation lets the child go and
+/// interrupts the run.
+fn context_step<L: Lifecycle>(
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    primary: &str,
+    r: &mut L::Record,
+    observed: Option<&L::Preview>,
+    io: &mut impl PromotionIo,
+    progress: &mut dyn RunObserver,
+) -> Result<ContextStep, ContextStop<L::Error>> {
+    let root = &request.root;
+    let stop = |error: RepositoryError| ContextStop::Error(L::Error::from(error));
+    // Two previews per attempt: the consent preview, which this call took
+    // when it inserted the record, says whether a context child runs. A
+    // resumed attempt has none, so with a remote it previews for that.
+    let cleanup_only = r.remote_name().is_some()
+        && match observed {
+            Some(p) => !p.runs_context_child(),
+            None => preview::<L>(
+                service,
+                root,
+                r.item_id(),
+                request.confirmed_identity.as_ref(),
+                Some(&*r),
+            )
+            .ok()
+            .and_then(|p| L::ready(p).ok())
+            .is_some_and(|p| !p.runs_context_child()),
+        };
+    if r.remote_name().is_some()
+        && !cleanup_only
+        && let Err(error) = child::<L>(service, request, r, ChildRole::Context, io, progress)
+    {
+        if cancelled::<L>(service, request, r).map_err(stop)? {
+            release_child::<L>(service, request, r, ChildRole::Context);
+            return Err(ContextStop::Error(L::Error::interrupted()));
+        }
+        return Err(ContextStop::Child(Box::new(error)));
+    }
+    // The synchronized context as Git holds it. The integration preview
+    // checks it, and the consent, under the integration lease
+    // (`prepare_integration_for`); a refusal there abandons as one here
+    // did. A context branch that is gone cannot be consented.
+    let Some((context, tracking)) =
+        synchronized_context::<L>(root, r, primary).map_err(ContextStop::Error)?
+    else {
+        return Ok(ContextStep::Gone);
+    };
+    r.set_context_oid(Some(context));
+    r.set_remote_context_oid(tracking);
+    r.set_step(Step::ContextSynchronized);
+    save::<L>(service, root, r).map_err(stop)?;
+    boundary(service, root, FailurePoint::AfterContextSync).map_err(stop)?;
+    Ok(ContextStep::Synchronized)
 }
 
 /// The context branch's tip and, with a remote, its tracking ref, as a
@@ -959,11 +1583,35 @@ struct CancellationObserver<'a, L: Lifecycle> {
     /// Where a started child's safe points are told, by its role. An
     /// acknowledgement's are not.
     progress: Option<(&'a mut dyn RunObserver, ChildRole)>,
+    /// Whether `child()` restarted the attempt this observer watches (a held
+    /// child, RR6) rather than minting a new one. The acknowledgement of a
+    /// cancelled row is a restart too.
+    restart: bool,
 }
 impl<L: Lifecycle> SynchronizationObserver for CancellationObserver<'_, L> {
     fn safe_point(&mut self, point: RemoteOperationSafePoint) -> SafePointRequest {
         if let Some((progress, role)) = &mut self.progress {
             progress.event(RunEvent::ChildSafePoint(*role, point));
+        }
+        // A record its lifecycle re-runs by a table takes a new attempt of its
+        // context child only from the head the table accepted, and lets it
+        // push only what its own moves made from there: a save between the
+        // table and the child's read of its head ends the attempt before its
+        // fetch, and one that a merging child took in during its fetch ends it
+        // before its push (RR4). An attempt `child()` restarted is a held
+        // child, which goes on to its own end unchecked (RR6, decision 15).
+        if !self.restart
+            && matches!(
+                point,
+                RemoteOperationSafePoint::BeforeFetch | RemoteOperationSafePoint::BeforePush
+            )
+            && L::reruns_by_table(self.record)
+        {
+            match L::admits_context_point(self.service, &self.request.root, self.record, point) {
+                Ok(true) => {}
+                Ok(false) => return SafePointRequest::Cancel,
+                Err(_) => return SafePointRequest::Stop,
+            }
         }
         match cancelled::<L>(self.service, self.request, self.record) {
             Ok(true) => SafePointRequest::Cancel,
@@ -975,8 +1623,92 @@ impl<L: Lifecycle> SynchronizationObserver for CancellationObserver<'_, L> {
 fn child_id<R: LifecycleRecord>(r: &R, role: ChildRole) -> Option<OperationId> {
     match role {
         ChildRole::Context => r.context_sync_id(),
-        ChildRole::Primary => r.primary_sync_id(),
+        ChildRole::Primary | ChildRole::Publication => r.primary_sync_id(),
     }
+}
+/// The stops of a context child that `ended_if_unresolved` keeps for a
+/// lifecycle child, or that only `request cancel` lets go: with nothing
+/// written, they end a branch record (D6).
+fn ends_context_child(error: &SynchronizationError) -> bool {
+    matches!(
+        error,
+        SynchronizationError::RemoteContextDeleted
+            | SynchronizationError::HistoryUnresolved
+            | SynchronizationError::TicketClosed
+    )
+}
+/// Lets a stopped child go before its record ends or completes over it
+/// (R-36), or its row would hold the context: released when it has nothing
+/// to lose, otherwise cancelled and acknowledged. A child that is retained
+/// (a conflict, a resolution) is the user's, and is not let go: the answer is
+/// `false`, and the caller lets the child's own stop stand. `true` says the
+/// child is gone.
+fn let_go<L: Lifecycle>(
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    r: &L::Record,
+    role: ChildRole,
+    io: &mut impl PromotionIo,
+) -> Result<bool, L::Error> {
+    let root = &request.root;
+    release_child::<L>(service, request, r, role);
+    let ended = |phase: RemoteOperationPhase| {
+        matches!(
+            phase,
+            RemoteOperationPhase::Cancelled
+                | RemoteOperationPhase::Interrupted
+                | RemoteOperationPhase::Failed
+                | RemoteOperationPhase::Completed
+        )
+    };
+    let mut state = state::with_transaction(service, root, |tx, _| L::child_state(tx, r, role))
+        .map_err(mapped::<L::Error>)?;
+    if let ChildState::Unowned(stored) = &state
+        && !ended(stored.phase)
+    {
+        acknowledge_cancellation::<L>(service, request, r, role, stored.operation_id, io)
+            .map_err(|_| L::Error::recovery_required())?;
+        state = state::with_transaction(service, root, |tx, _| L::child_state(tx, r, role))
+            .map_err(mapped::<L::Error>)?;
+    }
+    match state {
+        ChildState::Absent | ChildState::Complete(_) => Ok(true),
+        ChildState::Unowned(stored) if ended(stored.phase) => Ok(true),
+        ChildState::Retained(_) => Ok(false),
+        ChildState::Unowned(_) => Err(L::Error::recovery_required()),
+    }
+}
+/// Cancels a child's row and runs the acknowledgement, as a real child does at
+/// its first safe point: the row ends. A cancellation acknowledgement may
+/// itself return `RecoveryRequired`; the durable state of the row, never that
+/// error, decides what comes next.
+fn acknowledge_cancellation<L: Lifecycle>(
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    r: &L::Record,
+    role: ChildRole,
+    child: OperationId,
+    io: &mut impl PromotionIo,
+) -> Result<(), SynchronizationError> {
+    service.cancel_remote_operation(&request.root, child)?;
+    let ack = SynchronizeRemoteRequest {
+        root: request.root.clone(),
+        operation_id: child,
+        target: synchronization_target(L::KIND, role, r.item_id()),
+        approval: request.approval.clone(),
+        confirmed_identity: request.confirmed_identity.clone(),
+        restart: true,
+    };
+    let mut observer = CancellationObserver::<L> {
+        service,
+        request,
+        record: r,
+        progress: None,
+        restart: true,
+    };
+    let execution = L::child_execution(r, role)?;
+    let _ack_result = io.synchronize(service, ack, &mut observer, &execution);
+    Ok(())
 }
 /// A cancellation that stops the parent lets its stopped child go, or the
 /// child's reservation would refuse what the caller does next. The
@@ -1042,23 +1774,14 @@ fn child<L: Lifecycle>(
                         | RemoteOperationPhase::Interrupted
                         | RemoteOperationPhase::Failed
                 ) {
-                    service.cancel_remote_operation(root, stored.operation_id)?;
-                    let ack = SynchronizeRemoteRequest {
-                        root: root.clone(),
-                        operation_id: stored.operation_id,
-                        target: synchronization_target(L::KIND, role, r.item_id()),
-                        approval: request.approval.clone(),
-                        confirmed_identity: request.confirmed_identity.clone(),
-                        restart: true,
-                    };
-                    let mut observer = CancellationObserver::<L> {
+                    acknowledge_cancellation::<L>(
                         service,
                         request,
-                        record: &*r,
-                        progress: None,
-                    };
-                    let execution = L::child_execution(r, role)?;
-                    let _ack_result = io.synchronize(service, ack, &mut observer, &execution);
+                        r,
+                        role,
+                        stored.operation_id,
+                        io,
+                    )?;
                 }
                 // A cancellation acknowledgement may itself return RecoveryRequired;
                 // durable ownership/terminal state, never that error, decides.
@@ -1096,6 +1819,7 @@ fn child<L: Lifecycle>(
         request,
         record: &*r,
         progress: Some((progress, role)),
+        restart,
     };
     let execution = L::child_execution(r, role)?;
     let result = io.synchronize(
@@ -1134,7 +1858,7 @@ fn synchronization_target(
 ) -> SynchronizationTarget {
     match role {
         ChildRole::Primary => SynchronizationTarget::Primary,
-        ChildRole::Context => SynchronizationTarget::Context {
+        ChildRole::Context | ChildRole::Publication => SynchronizationTarget::Context {
             kind: kind.authoring(),
             item_id: item.clone(),
         },
@@ -1499,6 +2223,20 @@ fn finish_steps<L: Lifecycle>(
             let published_context = r
                 .remote_delete_guard(published)
                 .ok_or(Clean::RecoveryRequired)?;
+            // The safe point is passed once the call's advertisement is seen,
+            // before the guarded update is sent.
+            let mut before_send = |_: Option<Oid>| {
+                Ok(
+                    match service.remote_safe_point(
+                        root,
+                        owner.as_ref().unwrap(),
+                        RemoteOperationSafePoint::AfterAdvertisement,
+                    )? {
+                        RemoteSafePointOutcome::Continue => BeforeSend::Send,
+                        _ => BeforeSend::Held,
+                    },
+                )
+            };
             let observed = io
                 .delete(
                     service,
@@ -1512,6 +2250,7 @@ fn finish_steps<L: Lifecycle>(
                     configuration.as_ref().unwrap(),
                     published_context,
                     r.item_id(),
+                    &mut before_send,
                 )
                 .map_err(|e| match &e {
                     // The reservation's own boundary refuses a run asked to
@@ -1525,6 +2264,10 @@ fn finish_steps<L: Lifecycle>(
                     }
                     _ => deletion_error(&e),
                 })?;
+            // A call held at its safe point is the stop that safe point took.
+            if observed == RemoteDeletion::Held {
+                return Err(Clean::Cancelled);
+            }
             safe(
                 service,
                 root,
@@ -1532,9 +2275,14 @@ fn finish_steps<L: Lifecycle>(
                 RemoteOperationSafePoint::AfterAdvertisement,
             )?;
             match observed {
-                DeleteObservation::Deleted => (),
-                DeleteObservation::Changed(_) => return Err(Clean::RemoteContextChanged),
-                DeleteObservation::StillPresent(_) => return Err(Clean::RemoteDeletionRejected),
+                RemoteDeletion::Absent | RemoteDeletion::Sent(DeleteObservation::Deleted) => (),
+                RemoteDeletion::Held => return Err(Clean::Cancelled),
+                RemoteDeletion::Moved(_) | RemoteDeletion::Sent(DeleteObservation::Changed(_)) => {
+                    return Err(Clean::RemoteContextChanged);
+                }
+                RemoteDeletion::Sent(DeleteObservation::StillPresent(_)) => {
+                    return Err(Clean::RemoteDeletionRejected);
+                }
             }
         }
         r.set_step(Step::RemoteDeleted);
@@ -1726,7 +2474,7 @@ fn finish_steps<L: Lifecycle>(
     boundary(service, root, FailurePoint::AfterCompletion).map_err(recovery)?;
     Ok(())
 }
-fn safe(
+pub(super) fn safe(
     service: &RepositoryService,
     root: &Path,
     owner: &RemoteReservation,
@@ -1740,7 +2488,7 @@ fn safe(
         _ => Err(Clean::Cancelled),
     }
 }
-fn validate_cleanup_owner(
+pub(in super::super) fn validate_cleanup_owner(
     service: &RepositoryService,
     root: &Path,
     owner: Option<&RemoteReservation>,
@@ -1765,7 +2513,11 @@ fn validate_cleanup_owner(
     }
     Ok(())
 }
-fn require_configuration(root: &Path, primary: &str, remote: Option<&str>) -> Result<(), Clean> {
+pub(in super::super) fn require_configuration(
+    root: &Path,
+    primary: &str,
+    remote: Option<&str>,
+) -> Result<(), Clean> {
     match read_configuration(root) {
         Ok(ConfigurationInspection::Valid(config))
             if config.primary_branch == primary
@@ -1776,7 +2528,7 @@ fn require_configuration(root: &Path, primary: &str, remote: Option<&str>) -> Re
         _ => Err(Clean::RecoveryRequired),
     }
 }
-fn deletion_error(error: &SynchronizationError) -> Clean {
+pub(super) fn deletion_error(error: &SynchronizationError) -> Clean {
     if matches!(error, SynchronizationError::Interrupted) {
         return Clean::Cancelled;
     }
@@ -1834,9 +2586,19 @@ fn refresh_with_publication<L: Lifecycle>(
     known: Option<KnownPublication>,
 ) -> L::Output {
     let outcome = make_outcome::<L>(service, root, r, known);
+    // What a branch record changed is its item's context alone: nothing of
+    // it reaches the primary.
+    let branch = r.path() == RecordPath::Branch;
+    let branch_contexts = [ContextKey::Item(r.item_id().clone())];
     // A replay is complete once the index holds what this lifecycle
     // changed, whatever other contexts are owed.
-    if replay && service.lifecycle_indexed(root, r.item_id()) {
+    if replay
+        && if branch {
+            service.contexts_indexed(root, &branch_contexts)
+        } else {
+            service.lifecycle_indexed(root, r.item_id())
+        }
+    {
         return L::complete(outcome);
     }
     // Past integration, what the lifecycle and its children changed is its
@@ -1845,7 +2607,11 @@ fn refresh_with_publication<L: Lifecycle>(
     // which its checkpoint or its context's child moved and its cleanup
     // removes. Both are marked, the item's only while rows are stored for it
     // once it is gone, and indexed in the exit's one step.
-    let contexts = lifecycle_contexts(r.item_id());
+    let contexts = if branch {
+        branch_contexts.to_vec()
+    } else {
+        lifecycle_contexts(r.item_id()).to_vec()
+    };
     let marked = mark_lifecycle_contexts_dirty(
         &service.registry_path,
         root,
@@ -1866,7 +2632,11 @@ fn refresh_with_publication<L: Lifecycle>(
 /// the whole repository is observed. Says whether the index now holds them.
 /// One that does not complete closes the row it began, as folder create's
 /// does, and leaves them marked, for the next exit, resume or refresh.
-fn index_exit(service: &RepositoryService, root: &Path, contexts: &[ContextKey]) -> bool {
+pub(super) fn index_exit(
+    service: &RepositoryService,
+    root: &Path,
+    contexts: &[ContextKey],
+) -> bool {
     boundary(service, root, FailurePoint::RefreshFailure).is_ok()
         && service.index_lifecycle_exit(root, contexts) == LifecycleIndexStep::Indexed
 }
@@ -1875,6 +2645,14 @@ fn index_exit(service: &RepositoryService, root: &Path, contexts: &[ContextKey])
 /// A child begins no index hand-off of its own (P-4): what its local update
 /// changes it marks dirty under its lease, and its parent indexes it.
 fn children_contexts<R: LifecycleRecord>(r: &R) -> Vec<ContextKey> {
+    // A branch record's children both change its item's context.
+    if r.path() == RecordPath::Branch {
+        return if r.primary_sync_id().is_some() || r.context_sync_id().is_some() {
+            vec![ContextKey::Item(r.item_id().clone())]
+        } else {
+            Vec::new()
+        };
+    }
     let mut contexts = Vec::new();
     if r.primary_sync_id().is_some() {
         contexts.push(ContextKey::Primary);
@@ -1901,6 +2679,19 @@ fn make_outcome<L: Lifecycle>(
     r: &L::Record,
     known: Option<KnownPublication>,
 ) -> L::Outcome {
+    if r.path() == RecordPath::Branch {
+        // Its publication is the child's result, when the child completed.
+        let publication = match primary_authority::<L>(service, root, r) {
+            Ok(Some(state::SynchronizationAuthority::Published(oid))) => {
+                Some(PromotionPublication::Published { oid })
+            }
+            Ok(Some(state::SynchronizationAuthority::AlreadyCurrent(oid))) => {
+                Some(PromotionPublication::AlreadyCurrent { oid })
+            }
+            Ok(None) | Err(_) => None,
+        };
+        return L::branch_outcome(r, publication);
+    }
     let oid = r
         .integration_oid()
         .or(r.base_oid())

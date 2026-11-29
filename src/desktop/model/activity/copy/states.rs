@@ -196,7 +196,7 @@ pub(crate) fn disposition_sentence(disposition: Disposition) -> Option<&'static 
         HistoryUnknown => "Manyhands can't confirm its shared history.",
         NotReached => "The check didn't reach it this time.",
         Current | FastForwarded | LocalAhead | Materialized | Closed | Promoted | Unpublished
-        | Diverged => return None,
+        | Diverged | Merged | Unheld => return None,
     })
 }
 
@@ -222,6 +222,8 @@ pub(crate) fn disposition_name(disposition: Disposition) -> &'static str {
         HistoryUnknown => "History unknown",
         Unpublished => "Unpublished",
         NotReached => "Not reached",
+        Merged => "Merged",
+        Unheld => "Unheld",
     }
 }
 
@@ -258,10 +260,11 @@ pub(crate) fn retire_note_title(name: &str) -> String {
 
 /// S9's words for each action the library lists (R-32). `{primary}` is the
 /// repository's main branch.
-const ACTION_WORDS: [(OperationAction, &str); 23] = [
+const ACTION_WORDS: [(OperationAction, &str); 24] = [
     (OperationAction::CreateAndEnable, "Adding a repository"),
     (OperationAction::Enable, "Adding a repository"),
     (OperationAction::RemoveRegistration, "Removing a repository"),
+    (OperationAction::CancelSetup, "Cancelling a setup"),
     (OperationAction::AddRemote, "Adding a shared copy"),
     (OperationAction::RemoveRemote, "Removing a shared copy"),
     (

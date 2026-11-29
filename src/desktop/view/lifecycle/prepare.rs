@@ -49,9 +49,10 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         AlreadyClosed, CommentPublicationPending, ConflictPending, ContextBehindRemote,
         ContextConflicted, ContextDirty, ContextMissing, ContextNonconforming,
         DocumentInvalidAfterIntegration, HistoryUnknown, HistoryUnresolved, IdentityRequired,
-        IntegrationConflict, LocalOperationPending, NotADocument, NotATicket, PrimaryAheadOfRemote,
-        PrimaryConflicted, PrimaryDirty, PrimaryMissing, PrimaryNotCheckedOut, PrimaryReopened,
-        RemoteContextDeleted, TicketInvalidAfterClosure,
+        IntegrationConflict, LocalOperationPending, NotADocument, NotATicket, NotDoneOnPrimary,
+        PrimaryAheadOfRemote, PrimaryConflicted, PrimaryDirty, PrimaryMissing,
+        PrimaryNotCheckedOut, PrimaryReopened, RemoteContextDeleted, RemoteContextUnmaterialized,
+        TicketInvalidAfterClosure,
     };
     let subject = primary_subject(known);
     let primary = primary_name(known);
@@ -75,6 +76,7 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         ContextBehindRemote => "This item's working copy is behind its shared copy.",
         IntegrationConflict => return format!("This item's changes conflict with {primary}."),
         RemoteContextDeleted => "This item's shared copy was deleted.",
+        RemoteContextUnmaterialized => "This item's shared copy is not on this computer yet.",
         HistoryUnknown => "Whether this item's shared copy still stands is not known.",
         HistoryUnresolved => HISTORY_UNRESOLVED_BLOCKER,
         AlreadyClosed => "This ticket is already closed.",
@@ -84,6 +86,9 @@ pub(crate) fn blocker_words(blocker: LifecycleBlocker, known: Option<&str>) -> S
         }
         TicketInvalidAfterClosure => "The ticket would not be valid once closed.",
         IdentityRequired => "Your name and email are not set for this repository.",
+        // Only a cleanup of a merged item's context gives it, which the desktop
+        // does not offer yet (R-14).
+        NotDoneOnPrimary => "This item is not on the primary branch in this repository yet.",
     };
     words.to_owned()
 }
@@ -118,8 +123,10 @@ pub(super) fn guidance(
         | LifecycleWayOut::RetryRequest { .. }
         | LifecycleWayOut::ResumeOperation { .. }
         | LifecycleWayOut::SendAgain
+        | LifecycleWayOut::PrepareAgain
         | LifecycleWayOut::CancelThenSendAgain { .. }
         | LifecycleWayOut::ResolveChildConflict { .. }
+        | LifecycleWayOut::SyncItem { .. }
         | LifecycleWayOut::Republish { .. } => None,
     }
 }

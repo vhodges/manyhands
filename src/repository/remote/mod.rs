@@ -28,7 +28,7 @@ pub use poll::POLL_PROGRESS_THROTTLE;
 pub use poll::{
     AutomaticPollEligibility, PollCompletion, PollDisposition, PollIneligibility,
     PollPublicationRemoteRequest, PollTargetReport, RemotePollError, RemotePollOutcome,
-    RemotePollReport, RemotePollResult,
+    RemotePollReport, RemotePollResult, RootCheckout, root_checkout,
 };
 pub use sync::{
     EphemeralSynchronizationConflictSides, PublishPendingReason, SafePointRequest,

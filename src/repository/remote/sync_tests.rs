@@ -921,6 +921,212 @@ fn actual_commit_graph_rejections_preserve_ref_index_and_worktree_bytes() {
         Err(SynchronizationError::MergeRequired { .. })
     ));
 }
+/// The OIDs of a refusal's listed commits, in its order.
+fn listed(commits: &[(git2::Oid, String)]) -> Vec<git2::Oid> {
+    commits.iter().map(|(oid, _)| *oid).collect()
+}
+/// R-7: the commits of the local primary that the remote does not have,
+/// newest first, each with its summary line, at most 20; `complete` says
+/// whether that is all of them. Equal history lists none; a divergence
+/// lists only the local side.
+#[test]
+fn local_only_commits_lists_newest_first_and_caps_at_twenty() {
+    let (root, _data, _service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let base = repo.head().unwrap().target().unwrap();
+    assert_eq!(
+        local_only_commits(&repo, base, base).unwrap(),
+        (Vec::new(), true),
+        "equal"
+    );
+    let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let parent = repo.find_commit(base).unwrap();
+    let work = repo
+        .commit(
+            None,
+            &sig,
+            &sig,
+            "Local work\n\nIts body is not listed.\n",
+            &parent.tree().unwrap(),
+            &[&parent],
+        )
+        .unwrap();
+    let one = vec![(work, "Local work".to_owned())];
+    assert_eq!(
+        local_only_commits(&repo, work, base).unwrap(),
+        (one.clone(), true),
+        "one local commit"
+    );
+    let remote = child(&repo, base, b"remote\n");
+    assert_eq!(
+        local_only_commits(&repo, work, remote).unwrap(),
+        (one, true),
+        "diverged: only the local side"
+    );
+    let mut chain = vec![base];
+    for n in 1..=21 {
+        let next = child(&repo, *chain.last().unwrap(), format!("{n}\n").as_bytes());
+        chain.push(next);
+    }
+    let (twenty, complete) = local_only_commits(&repo, chain[20], base).unwrap();
+    assert_eq!(
+        listed(&twenty),
+        chain[1..=20].iter().rev().copied().collect::<Vec<_>>()
+    );
+    assert!(complete, "exactly twenty");
+    let (newest, complete) = local_only_commits(&repo, chain[21], base).unwrap();
+    assert_eq!(
+        listed(&newest),
+        chain[2..=21].iter().rev().copied().collect::<Vec<_>>(),
+        "the 20 newest, newest first"
+    );
+    assert!(newest.iter().all(|(_, summary)| summary == "fixture"));
+    assert!(!complete, "a 21st exists");
+}
+/// O3, O4, O8: after a plan, a pull-only operation on the primary goes on
+/// when its local primary is equal to the remote or only behind it, and is
+/// refused with the local primary's own commits when the plan would push
+/// (local ahead) or merge (diverged). A direct operation goes on in every
+/// case, as today, and so does a context target. The decision reads only
+/// the plan and the operation's stored mode, so a resumed operation whose
+/// local commits were there before a crash is refused the same way (O8).
+#[test]
+fn o3_o4_o8_pull_only_refuses_local_commits_after_a_plan() {
+    let (root, _data, _service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let base = repo.head().unwrap().target().unwrap();
+    let remote = child(&repo, base, b"remote\n");
+    let local = child(&repo, base, b"local\n");
+    let ahead = child(&repo, local, b"local again\n");
+    let context = ticket_target("01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    for (case, head, primary, refused) in [
+        ("equal", base, base, None),
+        ("remote ahead", base, remote, None),
+        ("local ahead", ahead, base, Some(vec![ahead, local])),
+        ("diverged", ahead, remote, Some(vec![ahead, local])),
+    ] {
+        let planned = graph_plan(
+            &repo,
+            &SynchronizationTarget::Primary,
+            head,
+            Some(primary),
+            None,
+            RemotePublicationEvidence::HistoryUnknown,
+        );
+        for pull_only in [true, false] {
+            let decided = pull_only_plan_refusal(
+                &repo,
+                pull_only,
+                &SynchronizationTarget::Primary,
+                head,
+                Some(primary),
+                &planned,
+            );
+            match (pull_only, &refused, decided) {
+                (
+                    true,
+                    Some(expected),
+                    Err(SynchronizationError::PrimaryHasLocalCommits { commits, complete }),
+                ) => {
+                    assert_eq!(listed(&commits), *expected, "{case}");
+                    assert!(
+                        commits.iter().all(|(_, summary)| summary == "fixture"),
+                        "{case}"
+                    );
+                    assert!(complete, "{case}");
+                }
+                (false, _, Ok(())) | (true, None, Ok(())) => {}
+                (_, _, other) => panic!("{case}, pull_only={pull_only}: {other:?}"),
+            }
+        }
+        // A context target is never pull-only: whatever its plan, it goes on.
+        let planned = graph_plan(
+            &repo,
+            &context,
+            head,
+            Some(primary),
+            Some(head),
+            RemotePublicationEvidence::ObservedPublished,
+        );
+        let decided = pull_only_plan_refusal(&repo, true, &context, head, Some(primary), &planned);
+        assert!(matches!(decided, Ok(())), "{case}: context: {decided:?}");
+    }
+}
+/// O9, O10: a pull-only operation's push call never pushes. A push
+/// endpoint that advertises the candidate is `AlreadyCurrent`; one behind
+/// it, beside it or advertising nothing refuses the operation, with the
+/// candidate's commits listed against the push endpoint's tip, or all of
+/// them, at most 20, when it advertises none: it lacks every one (R-15).
+/// One strictly ahead lacks none, and is refused with an empty list (a
+/// known limit: it cannot settle on a tip that is not its candidate). A
+/// pull-only operation settles `AlreadyCurrent` whatever its call would
+/// say, as on a resume after `PushVerified`, never `Published`; a direct
+/// operation settles as it does today.
+#[test]
+fn o9_o10_push_call_never_pushes_in_a_pull_only_operation() {
+    use state::SynchronizationAuthority as A;
+    let (root, _data, _service) = fixture();
+    let repo = git2::Repository::open(root.path()).unwrap();
+    let base = repo.head().unwrap().target().unwrap();
+    let first = child(&repo, base, b"first\n");
+    let candidate = child(&repo, first, b"candidate\n");
+    let beside = child(&repo, base, b"beside\n");
+    let past = child(&repo, candidate, b"past\n");
+    // The fixture's history is linear: the candidate's, newest first.
+    let mut history = vec![candidate];
+    while let Ok(parent) = repo
+        .find_commit(*history.last().unwrap())
+        .unwrap()
+        .parent_id(0)
+    {
+        history.push(parent);
+    }
+    assert!(history.len() < 20, "the fixture's history is short");
+    assert_eq!(
+        pull_only_push_decision(&repo, candidate, Some(candidate)).unwrap(),
+        A::AlreadyCurrent(candidate),
+        "the push endpoint holds the candidate"
+    );
+    for (case, advertised, expected) in [
+        ("behind", Some(base), vec![candidate, first]),
+        ("beside", Some(beside), vec![candidate, first]),
+        ("advertises none", None, history),
+        ("ahead", Some(past), vec![]),
+    ] {
+        let decided = pull_only_push_decision(&repo, candidate, advertised);
+        let Err(SynchronizationError::PrimaryHasLocalCommits { commits, complete }) = decided
+        else {
+            panic!("{case}: {decided:?}");
+        };
+        assert_eq!(listed(&commits), expected, "{case}");
+        assert!(complete, "{case}");
+    }
+    // Advertising none, a longer history is listed to its 20 newest.
+    let mut top = candidate;
+    let mut chain = Vec::new();
+    for n in 0..20 {
+        top = child(&repo, top, format!("{n}\n").as_bytes());
+        chain.push(top);
+    }
+    let Err(SynchronizationError::PrimaryHasLocalCommits { commits, complete }) =
+        pull_only_push_decision(&repo, top, None)
+    else {
+        panic!("a long history advertising none");
+    };
+    assert_eq!(
+        listed(&commits),
+        chain.iter().rev().copied().collect::<Vec<_>>()
+    );
+    assert!(!complete);
+    for authority in [A::Published(candidate), A::AlreadyCurrent(candidate)] {
+        assert_eq!(
+            pull_only_authority(true, authority),
+            A::AlreadyCurrent(candidate),
+            "{authority:?}"
+        );
+        assert_eq!(pull_only_authority(false, authority), authority);
+    }
+}
 #[test]
 fn one_expected_old_safe_fast_forward_updates_worktree_and_ref() {
     let (root, _data, service) = fixture();
@@ -3806,8 +4012,13 @@ fn external_repair_new_canonical_encoding_and_shape_gate_preserves_invalid_basel
             let objects = inspection_odb_inventory(&repository);
             let before = inspection_git_image(root.path());
             assert_eq!(
-                RepositoryService::validates_external_integration(&repository, &step, candidate)
-                    .unwrap(),
+                RepositoryService::validates_external_integration(
+                    &repository,
+                    &step,
+                    None,
+                    candidate
+                )
+                .unwrap(),
                 shape == "valid_code_control",
                 "{shape}"
             );
@@ -4487,6 +4698,43 @@ fn child_file(repo: &git2::Repository, parent: git2::Oid, name: &str, bytes: &[u
     let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
     repo.commit(None, &sig, &sig, "fixture", &tree, &[&parent])
         .unwrap()
+}
+
+/// A child of `parent` that adds the file at `path`, which may be nested.
+fn child_path(repo: &git2::Repository, parent: git2::Oid, path: &str, bytes: &[u8]) -> git2::Oid {
+    merge_path(repo, &[parent], path, bytes)
+}
+
+/// A commit with the parents given whose tree is the first parent's with the
+/// file at `path` set to `bytes`.
+fn merge_path(
+    repo: &git2::Repository,
+    parents: &[git2::Oid],
+    path: &str,
+    bytes: &[u8],
+) -> git2::Oid {
+    let parents = parents
+        .iter()
+        .map(|oid| repo.find_commit(*oid).unwrap())
+        .collect::<Vec<_>>();
+    let tree = inspection_tree_insert(
+        repo,
+        &parents[0].tree().unwrap(),
+        path,
+        repo.blob(bytes).unwrap(),
+        0o100644,
+    );
+    let tree = repo.find_tree(tree).unwrap();
+    let sig = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    repo.commit(
+        None,
+        &sig,
+        &sig,
+        "fixture",
+        &tree,
+        &parents.iter().collect::<Vec<_>>(),
+    )
+    .unwrap()
 }
 
 /// number, previous intent, previous advertisement, disposition, phase, candidate.
@@ -10909,6 +11157,291 @@ fn all_recorded_ticket_sides_constrain_retained_closure_before_writes() {
     }
 }
 
+/// R-12 through the production callers' side: a ticket context's pinned window
+/// gives the validators the fetched primary, a primary target gives none.
+mod ticket_context_closure_rule {
+    use super::*;
+
+    pub(super) const PATH: &str = ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FAV/ticket.md";
+
+    pub(super) fn ticket(closed: bool, body: &str) -> String {
+        let closure = if closed {
+            "status: \"closed\"\nclosed_at: \"2026-01-01T00:00:00Z\"\nclosed_by: \"original author\"\n"
+        } else {
+            "status: \"open\"\n"
+        };
+        format!(
+            "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: \"01ARZ3NDEKTSV4RRFFQ69G5FAV\"\ntitle: \"Ticket\"\ntype: \"task\"\n{closure}---\n\n{body}\n"
+        )
+    }
+
+    /// Both validators, through the wrappers the callers use, for a result
+    /// merging `local` and `incoming` under the recorded window's primary
+    /// side: (resolution, external integration).
+    fn verdicts(
+        service: &RepositoryService,
+        root: &Path,
+        operation: OperationId,
+        repository: &git2::Repository,
+        step: &state::IntegrationStepEvidence,
+        result: &str,
+    ) -> (bool, bool) {
+        let primary_side = service
+            .synchronization_primary_side(root, operation, step.window_number)
+            .unwrap();
+        let (local, incoming) = (step.intent.local_oid, step.intent.incoming_oid);
+        let base = repository.merge_base(local, incoming).unwrap();
+        let blob_at = |commit: git2::Oid| {
+            repository
+                .find_commit(commit)
+                .unwrap()
+                .tree()
+                .unwrap()
+                .get_path(Path::new(PATH))
+                .ok()
+                .map(|entry| entry.id())
+        };
+        let token = merge::ConflictPathToken {
+            observation: merge::ConflictObservation::for_testing([7; 32]),
+            ordinal: 0,
+            path: PATH.as_bytes().to_vec(),
+            base: blob_at(base),
+            base_mode: Some(0o100644),
+            local: blob_at(local),
+            local_mode: Some(0o100644),
+            incoming: blob_at(incoming),
+            incoming_mode: Some(0o100644),
+        };
+        let candidate = merge_path(repository, &[local, incoming], PATH, result.as_bytes());
+        (
+            RepositoryService::validates_resolution_sides(
+                repository,
+                &token,
+                primary_side,
+                result.as_bytes(),
+            )
+            .unwrap(),
+            RepositoryService::validates_external_integration(
+                repository,
+                step,
+                primary_side,
+                candidate,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A context-stage conflict of the pass's ticket context over three
+    /// commits that hold `closed` in every side.
+    fn context_step(pass: &ContextPass, closed: bool) -> state::IntegrationStepEvidence {
+        let base = child_path(
+            &pass.repository,
+            pass.main,
+            PATH,
+            ticket(closed, "base").as_bytes(),
+        );
+        let local = child_path(
+            &pass.repository,
+            base,
+            PATH,
+            ticket(closed, "local").as_bytes(),
+        );
+        let incoming = child_path(
+            &pass.repository,
+            base,
+            PATH,
+            ticket(closed, "incoming").as_bytes(),
+        );
+        state::IntegrationStepEvidence {
+            window_number: 1,
+            intent: state::IntegrationStepIntent {
+                ordinal: 0,
+                stage: merge::IntegrationStage::Context,
+                local_oid: local,
+                incoming_oid: incoming,
+                baseline_tree_oid: pass.repository.find_commit(local).unwrap().tree_id(),
+                baseline_index_digest: [0; 32],
+            },
+            phase: state::IntegrationStepPhase::ConflictPending,
+            candidate_oid: None,
+            result_oid: None,
+            observed_tree_oid: None,
+            conflict_digest: None,
+        }
+    }
+
+    #[test]
+    fn a_pinned_ticket_context_window_gives_the_fetched_primary_to_both_validators() {
+        // The fetched primary holds a closure: the result must keep exactly it.
+        let pass = ContextPass::with_primary_file(PATH, ticket(true, "primary").as_bytes());
+        let step = context_step(&pass, false);
+        let root = pass.root.path();
+        assert_eq!(
+            pass.service
+                .synchronization_primary_side(root, pass.operation, 1)
+                .unwrap(),
+            Some(pass.primary_incoming)
+        );
+        // Window zero is no pinned window: it has no primary side.
+        assert_eq!(
+            pass.service
+                .synchronization_primary_side(root, pass.operation, 0)
+                .unwrap(),
+            None
+        );
+        for (result, accepted) in [(false, false), (true, true)] {
+            assert_eq!(
+                verdicts(
+                    &pass.service,
+                    root,
+                    pass.operation,
+                    &pass.repository,
+                    &step,
+                    &ticket(result, "result")
+                ),
+                (accepted, accepted),
+                "primary closed, result closed: {result}"
+            );
+        }
+        // The fetched primary is open: a closure only the context holds is
+        // provisional and may be dropped.
+        let pass = ContextPass::new();
+        let step = context_step(&pass, true);
+        let root = pass.root.path();
+        for result in [false, true] {
+            assert_eq!(
+                verdicts(
+                    &pass.service,
+                    root,
+                    pass.operation,
+                    &pass.repository,
+                    &step,
+                    &ticket(result, "result")
+                ),
+                (true, true),
+                "primary open, result closed: {result}"
+            );
+        }
+    }
+
+    /// A primary-target synchronization is given real pinned windows too: only
+    /// the target's kind keeps them from giving a primary side.
+    #[test]
+    fn a_primary_target_pinned_window_gives_no_primary_side() {
+        let fixture = PassFixture::new("local.txt", b"local\n");
+        let incoming = child_file(&fixture.repository(), fixture.base, "incoming.txt", b"in\n");
+        fixture.fetch(incoming, 2);
+        fixture.append_window(1, incoming).unwrap();
+        let db = fixture.db();
+        assert_eq!(
+            db.query_row(
+                "SELECT kind, primary_oid FROM remote_integration_windows WHERE number=1",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap(),
+            ("pinned".to_owned(), incoming.to_string())
+        );
+        assert_eq!(
+            fixture
+                .service
+                .synchronization_primary_side(fixture.root.path(), fixture.operation, 1)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_primary_target_gives_no_primary_side_and_keeps_every_side_closure() {
+        let (root, _data, service, operation, _, _) = resolution_fixture(&[(
+            PATH,
+            &ticket(true, "base"),
+            &ticket(true, "local"),
+            &ticket(true, "incoming"),
+        )]);
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let step = state::with_transaction(&service, root.path(), |tx, id| {
+            let record = state::read_operation(tx, id, operation)?.unwrap();
+            state::integration_step(tx, record.id, 0)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            service
+                .synchronization_primary_side(root.path(), operation, 0)
+                .unwrap(),
+            None
+        );
+        for (result, accepted) in [(false, false), (true, true)] {
+            assert_eq!(
+                verdicts(
+                    &service,
+                    root.path(),
+                    operation,
+                    &repository,
+                    &step,
+                    &ticket(result, "result")
+                ),
+                (accepted, accepted),
+                "primary target, result closed: {result}"
+            );
+        }
+    }
+}
+
+/// R-12 at a real call site: the preflight of `resolve_synchronization` for a
+/// ticket context's Context-stage conflict under a pinned window, whose fetched
+/// primary holds the ticket's closure.
+mod ticket_context_resolution_call_site {
+    use super::ticket_context_closure_rule::{PATH, ticket};
+    use super::*;
+
+    #[test]
+    fn resolve_synchronization_keeps_the_closure_the_pinned_primary_holds() {
+        let pass = ContextPass::with_files(
+            (PATH, ticket(true, "primary").as_bytes()),
+            (PATH, ticket(false, "incoming").as_bytes()),
+            Some((PATH, ticket(false, "local").as_bytes())),
+        );
+        let root = pass.root.path();
+        assert!(matches!(
+            pass.integrate(),
+            Err(SynchronizationError::ConflictPending { .. })
+        ));
+        let stage = pass.stage(0).unwrap();
+        assert_eq!(stage.intent.stage, merge::IntegrationStage::Context);
+        assert_eq!(stage.window_number, 1);
+        let repository = git2::Repository::open(pass.repository.workdir().unwrap()).unwrap();
+        let (index, head) = (
+            fs::read(repository.path().join("index")).unwrap(),
+            repository.head().unwrap().target(),
+        );
+        // The result opens the ticket the pinned primary has closed.
+        let outcome = try_resolve_fixture(
+            root,
+            &pass.service,
+            pass.operation,
+            &["", &ticket(false, "result"), ""],
+        );
+        assert_eq!(
+            outcome.unwrap(),
+            ResolveSynchronizationOutcome::ValidationFailed
+        );
+        assert_eq!(repository.head().unwrap().target(), head);
+        assert_eq!(fs::read(repository.path().join("index")).unwrap(), index);
+        // The same resolution keeping the primary's closure is accepted.
+        assert!(matches!(
+            try_resolve_fixture(
+                root,
+                &pass.service,
+                pass.operation,
+                &["", &ticket(true, "result"), ""],
+            ),
+            Ok(ResolveSynchronizationOutcome::LocalCheckpointComplete { .. })
+        ));
+    }
+}
+
 mod closure_conflict_classification {
     use super::*;
 
@@ -11271,7 +11804,7 @@ fn comment_invariants_hold_only_when_created_by_is_unchanged_wherever_it_is_read
     for old in values {
         for new in values {
             assert_eq!(
-                validate::preserves_item_invariants(&comment(old), &comment(new)),
+                validate::preserves_item_invariants(&comment(old), &comment(new), None),
                 old == new,
                 "{old:?} -> {new:?}"
             );
@@ -13503,6 +14036,57 @@ struct ContextPass {
 
 impl ContextPass {
     fn new() -> Self {
+        Self::with_files(
+            ("remote-primary.txt", b"primary\n"),
+            ("remote-context.txt", b"context\n"),
+            None,
+        )
+    }
+
+    /// As `new`, with the fetched primary adding `primary_path` (which may be
+    /// nested) instead of the default file.
+    fn with_primary_file(primary_path: &str, primary_bytes: &[u8]) -> Self {
+        Self::with_files(
+            (primary_path, primary_bytes),
+            ("remote-context.txt", b"context\n"),
+            None,
+        )
+    }
+
+    /// As `new`, with the fetched primary and the fetched context each adding
+    /// the file given (a path may be nested). With `diverge`, the local
+    /// context branch first gains a commit that sets that file, and the
+    /// fetched context is a sibling of it, so the file the context already
+    /// holds conflicts in the Context stage with the saved ticket as its base.
+    fn with_files(
+        primary: (&str, &[u8]),
+        context: (&str, &[u8]),
+        diverge: Option<(&str, &[u8])>,
+    ) -> Self {
+        Self::build(primary, Some(context), diverge, None)
+    }
+
+    /// As `with_files`, over a context branch whose head first sets the file
+    /// `base` gives: both fetched commits are children of that head, so it is
+    /// the merge base of every stage. With no `context` the fetched context
+    /// is that head itself, already integrated, and only the primary stage
+    /// merges.
+    fn with_base(
+        base: (&str, &[u8]),
+        primary: (&str, &[u8]),
+        context: Option<(&str, &[u8])>,
+        diverge: (&str, &[u8]),
+    ) -> Self {
+        Self::build(primary, context, Some(diverge), Some(base))
+    }
+
+    fn build(
+        primary: (&str, &[u8]),
+        context: Option<(&str, &[u8])>,
+        diverge: Option<(&str, &[u8])>,
+        base: Option<(&str, &[u8])>,
+    ) -> Self {
+        let (primary_path, primary_bytes) = primary;
         let (root, data, service) = fixture();
         let primary_repository = git2::Repository::open(root.path()).unwrap();
         primary_repository
@@ -13525,9 +14109,32 @@ impl ContextPass {
         })
         .unwrap();
         let repository = materialized_target(root.path(), "main", &target).unwrap();
-        let local = repository.head().unwrap().target().unwrap();
-        let context_incoming = child_file(&repository, main, "remote-context.txt", b"context\n");
-        let primary_incoming = child_file(&repository, main, "remote-primary.txt", b"primary\n");
+        let advance = |oid| {
+            let name = repository.head().unwrap().name().unwrap().to_owned();
+            repository.reference(&name, oid, true, "fixture").unwrap();
+            repository
+                .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+                .unwrap();
+        };
+        let mut head = repository.head().unwrap().target().unwrap();
+        if let Some((path, bytes)) = base {
+            head = child_path(&repository, head, path, bytes);
+            advance(head);
+        }
+        let (local, context_parent) = match diverge {
+            Some((path, bytes)) => {
+                let local = child_path(&repository, head, path, bytes);
+                advance(local);
+                (local, head)
+            }
+            None => (head, main),
+        };
+        let context_incoming = match context {
+            Some((path, bytes)) => child_path(&repository, context_parent, path, bytes),
+            None => context_parent,
+        };
+        let primary_parent = if base.is_some() { head } else { main };
+        let primary_incoming = child_path(&repository, primary_parent, primary_path, primary_bytes);
         let selected = target_ref(&plan, &target);
         for (reference, oid) in [
             (plan.primary().tracking_ref(), primary_incoming),
@@ -16750,6 +17357,8 @@ fn an_index_hand_off_whose_row_was_abandoned_is_refused_and_stays_owed() {
 /// proof of an earlier generation, and an operation that intended a push,
 /// stay pending and resumable. Should the ending itself fail, the operation
 /// is still held, so the answer is `RecoveryRequired`, not `HistoryUnresolved`.
+/// A pull-only refusal, `PrimaryHasLocalCommits`, is ended the same way
+/// (design Part D, decision 5).
 #[test]
 fn unresolved_history_ends_the_operation_and_frees_the_reservation() {
     let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
@@ -16792,6 +17401,29 @@ fn unresolved_history_ends_the_operation_and_frees_the_reservation() {
             false,
             SynchronizationError::RecoveryRequired,
             false,
+        ),
+        (
+            SynchronizationError::PrimaryHasLocalCommits {
+                commits: Vec::new(),
+                complete: true,
+            },
+            false,
+            true,
+            SynchronizationError::PrimaryHasLocalCommits {
+                commits: Vec::new(),
+                complete: true,
+            },
+            false,
+        ),
+        (
+            SynchronizationError::PrimaryHasLocalCommits {
+                commits: Vec::new(),
+                complete: true,
+            },
+            false,
+            false,
+            SynchronizationError::RecoveryRequired,
+            true,
         ),
     ] {
         let data = fixture_tempdir();
@@ -18962,4 +19594,680 @@ fn a_restarted_sync_s_local_update_marks_its_context() {
         !service.contexts_indexed(root.path(), &[ContextKey::Primary]),
         "the primary is owed an indexing from the restart's update"
     );
+}
+
+/// A repository in pull-request mode whose publication remote is `origin`,
+/// with its plan configured as a refresh leaves it. A synchronization of it
+/// goes as far as its transport, which no key reaches.
+fn pull_request_fixture() -> (tempfile::TempDir, tempfile::TempDir, RepositoryService) {
+    origin_fixture(
+        "format_version = 2\nintegration = \"pull_request\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+    )
+}
+
+/// `pull_request_fixture`, with `configuration` committed as the
+/// repository's configuration.
+fn origin_fixture(
+    configuration: &str,
+) -> (tempfile::TempDir, tempfile::TempDir, RepositoryService) {
+    let (root, data, service) = fixture();
+    let repository = git2::Repository::open(root.path()).unwrap();
+    repository
+        .remote("origin", "ssh://example.invalid/fixture.git")
+        .unwrap();
+    fs::write(root.path().join(".manyhands/config.toml"), configuration).unwrap();
+    commit_all(&repository);
+    service.configure_origin_plan_for_testing(root.path());
+    (root, data, service)
+}
+
+/// The `pull_only` its row's INSERT stored for `operation`.
+fn stored_pull_only(data: &Path, operation: OperationId) -> i64 {
+    rusqlite::Connection::open(data.join(REGISTRY_FILE))
+        .unwrap()
+        .query_row(
+            "SELECT pull_only FROM remote_operation_records WHERE operation_ulid = ?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// O11, O12, O13 (R-11, R-14): in a pull-request repository, the
+/// synchronization's own new operation on the primary stores `pull_only`
+/// 1 in its INSERT, and in a direct-mode repository 0; an operation on a
+/// context, a poll, a lifecycle's
+/// primary child and the public `reserve_remote_operation` store 0. The
+/// read helper answers what the row stored, whatever the configuration
+/// says now: a pull-only operation stays pull-only after the repository
+/// goes back to direct mode, and a direct one stays direct in a
+/// pull-request repository. The stored value cannot be changed.
+#[test]
+fn o11_o12_o13_the_mode_is_inserted_once_and_read_back() {
+    use crate::repository::{
+        PromotionExpectation,
+        promotion::record::{self as promotion, ChildRole, IntegrationKind, PromotionStep},
+    };
+    let session = || SessionCredentials::new(NoPrompt);
+
+    // A new `repo sync`'s operation: its mode is the configuration's.
+    let (root, data, service) = pull_request_fixture();
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let primary = request(root.path());
+    let result = service.synchronize_remote(primary.clone(), &mut session());
+    assert!(
+        matches!(result, Err(SynchronizationError::Transport(_))),
+        "{result:?}"
+    );
+    assert_eq!(stored_pull_only(data.path(), primary.operation_id), 1);
+    // Back to direct mode: the operation taken up again is still pull-only.
+    fs::write(
+        root.path().join(".manyhands/config.toml"),
+        "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+    )
+    .unwrap();
+    commit_all(&git2::Repository::open(root.path()).unwrap());
+    let RemoteReservationOutcome::Reserved(owner) = service
+        .restart_remote_synchronization(
+            root.path(),
+            primary.operation_id,
+            &RemoteOperationTarget::for_primary_synchronization(&plan),
+        )
+        .unwrap()
+    else {
+        panic!("the pull-only operation taken up again")
+    };
+    assert!(
+        service
+            .synchronization_pull_only(root.path(), &owner)
+            .unwrap(),
+        "O11: stays pull-only"
+    );
+    // Never updated: the row keeps what its INSERT stored.
+    let db = rusqlite::Connection::open(data.path().join(REGISTRY_FILE)).unwrap();
+    assert!(
+        db.execute(
+            "UPDATE remote_operation_records SET pull_only = 0 WHERE operation_ulid = ?1",
+            [primary.operation_id.to_string()],
+        )
+        .is_err()
+    );
+    assert_eq!(stored_pull_only(data.path(), primary.operation_id), 1);
+
+    // The same operation in a direct-mode repository, with the mode left
+    // out or written, is direct.
+    for configuration in [
+        "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+        "format_version = 2\nintegration = \"direct\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n",
+    ] {
+        let (root, data, service) = origin_fixture(configuration);
+        let direct = request(root.path());
+        let result = service.synchronize_remote(direct.clone(), &mut session());
+        assert!(
+            matches!(result, Err(SynchronizationError::Transport(_))),
+            "{configuration}: {result:?}"
+        );
+        assert_eq!(
+            stored_pull_only(data.path(), direct.operation_id),
+            0,
+            "{configuration}"
+        );
+    }
+
+    // A direct operation in a pull-request repository stays direct.
+    let (root, data, service) = pull_request_fixture();
+    let direct = OperationId::new();
+    let RemoteReservationOutcome::Reserved(owner) = service
+        .reserve_remote_operation(
+            root.path(),
+            direct,
+            &RemoteOperationTarget::for_primary_synchronization(&plan),
+        )
+        .unwrap()
+    else {
+        panic!("the public reservation")
+    };
+    assert_eq!(stored_pull_only(data.path(), direct), 0);
+    assert!(
+        !service
+            .synchronization_pull_only(root.path(), &owner)
+            .unwrap(),
+        "O12: stays direct"
+    );
+
+    // An `item sync`'s operation, of a context, is direct.
+    let (root, data, service) = pull_request_fixture();
+    let context = SynchronizeRemoteRequest {
+        target: materialize_local_context(&service, root.path()),
+        ..request(root.path())
+    };
+    let result = service.synchronize_remote(context.clone(), &mut session());
+    assert!(
+        matches!(result, Err(SynchronizationError::Transport(_))),
+        "{result:?}"
+    );
+    assert_eq!(stored_pull_only(data.path(), context.operation_id), 0);
+
+    // A promotion's primary child is direct, as close's is.
+    let (root, data, service) = pull_request_fixture();
+    let head = git2::Repository::open(root.path())
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    let parent = state::with_transaction(&service, root.path(), |tx, id| {
+        let mut r = promotion::begin_record(
+            tx,
+            id,
+            OperationId::new(),
+            &"01ARZ3NDEKTSV4RRFFQ69G5FDC".parse().unwrap(),
+            PromotionExpectation::from_bytes([7; 32]),
+            Some("origin"),
+        )?;
+        r.context_oid = Some(head);
+        r.step = PromotionStep::ContextSynchronized;
+        promotion::save_record(tx, id, &r)?;
+        r.base_oid = Some(head);
+        r.integration_kind = Some(IntegrationKind::Merged);
+        r.step = PromotionStep::Integrating;
+        promotion::save_record(tx, id, &r)?;
+        r.integration_oid = Some(head);
+        r.step = PromotionStep::Integrated;
+        promotion::save_record(tx, id, &r)?;
+        promotion::next_attempt(tx, id, r.operation_id, ChildRole::Primary)
+    })
+    .unwrap();
+    let execution = promotion::child_execution(&parent, ChildRole::Primary).unwrap();
+    let child = parent.primary_sync_id.unwrap();
+    let result = service.synchronize_promotion_child_observed(
+        SynchronizeRemoteRequest {
+            operation_id: child,
+            ..request(root.path())
+        },
+        &mut session(),
+        &mut Unobserved,
+        &execution,
+    );
+    assert!(
+        matches!(result, Err(SynchronizationError::Transport(_))),
+        "{result:?}"
+    );
+    assert_eq!(stored_pull_only(data.path(), child), 0);
+
+    // A poll is direct.
+    let (root, data, service) = pull_request_fixture();
+    let poll = OperationId::new();
+    assert!(matches!(
+        service
+            .reserve_remote_poll(
+                root.path(),
+                poll,
+                &RemoteOperationTarget::for_poll(&plan),
+                RemoteOperationPriority::Poll,
+            )
+            .unwrap(),
+        reservation::RemotePollReservationOutcome::Reservation(RemoteReservationOutcome::Reserved(
+            _
+        ))
+    ));
+    assert_eq!(stored_pull_only(data.path(), poll), 0);
+    assert!(
+        rusqlite::Connection::open(data.path().join(REGISTRY_FILE))
+            .unwrap()
+            .execute(
+                "UPDATE remote_operation_records SET pull_only = 1 WHERE operation_ulid = ?1",
+                [poll.to_string()],
+            )
+            .is_err()
+    );
+    assert_eq!(stored_pull_only(data.path(), poll), 0);
+}
+
+/// R-30 and Part G in a ticket context's remote synchronization: the closure
+/// the fetched primary holds is kept, and a conflict of two provisional
+/// closures settles with the remote's.
+mod primary_closure_in_a_ticket_context {
+    use super::ticket_context_closure_rule::PATH;
+    use super::*;
+
+    /// A ticket as a product save writes it, holding `closure` (`closed_at`,
+    /// `closed_by`) when it has one.
+    fn canonical_ticket(closure: Option<(&str, &str)>) -> String {
+        crate::canonical::serialize_item(&crate::canonical::CanonicalItem::Ticket(
+            crate::canonical::Ticket {
+                id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+                title: "Ticket".into(),
+                ticket_type: "task".into(),
+                status: "open".into(),
+                project: None,
+                team: None,
+                closed_at: closure.map(|(at, _)| {
+                    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                        .unwrap()
+                }),
+                closed_by: closure.map(|(_, by)| by.to_owned()),
+                body: "body\n".into(),
+                unknown: serde_yaml::Mapping::new(),
+            },
+        ))
+        .unwrap()
+    }
+
+    const ORIGINAL: (&str, &str) = ("2026-01-01T00:00:00Z", "original author");
+    const OTHER: (&str, &str) = ("2026-02-01T00:00:00Z", "other author");
+
+    fn ticket_at(repository: &git2::Repository, commit: git2::Oid) -> String {
+        let blob = repository
+            .find_commit(commit)
+            .unwrap()
+            .tree()
+            .unwrap()
+            .get_path(Path::new(PATH))
+            .unwrap()
+            .id();
+        String::from_utf8(repository.find_blob(blob).unwrap().content().to_vec()).unwrap()
+    }
+
+    /// The context stage: two different provisional closures, one in the
+    /// local branch and one in the fetched context, conflict in the ticket
+    /// alone. The stage settles it, as a clean merge commit with the remote's
+    /// closure, installing no conflict (G1).
+    #[test]
+    fn a_context_stage_settles_a_closure_only_conflict() {
+        let ours = canonical_ticket(Some(ORIGINAL));
+        let theirs = canonical_ticket(Some(OTHER));
+        let pass = ContextPass::with_files(
+            ("remote-primary.txt", b"primary\n"),
+            (PATH, theirs.as_bytes()),
+            Some((PATH, ours.as_bytes())),
+        );
+        let merged = pass.integrate().unwrap();
+        let stage = pass.stage(0).unwrap();
+        assert_eq!(stage.intent.stage, merge::IntegrationStage::Context);
+        assert_eq!(stage.phase, state::IntegrationStepPhase::Applied);
+        let context_merge = stage.result_oid.unwrap();
+        assert_eq!(
+            pass.parents(context_merge),
+            [pass.local, pass.context_incoming]
+        );
+        assert_eq!(ticket_at(&pass.repository, context_merge), theirs);
+        assert_eq!(ticket_at(&pass.repository, merged), theirs);
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Clean);
+        assert!(!pass.repository.index().unwrap().has_conflicts());
+        assert_eq!(
+            pass.stage(1).unwrap().phase,
+            state::IntegrationStepPhase::Applied
+        );
+        assert_eq!(pass.head(), merged);
+    }
+
+    /// The primary stage: the context branch withdrew a closure its base and
+    /// the fetched primary hold, and the merge of the primary into it is
+    /// clean, so it would keep the withdraw. The commit holds the primary's
+    /// closure (G7).
+    #[test]
+    fn a_primary_stage_keeps_the_primary_closure() {
+        let closed = canonical_ticket(Some(ORIGINAL));
+        let withdrawn = canonical_ticket(None);
+        let pass = ContextPass::with_base(
+            (PATH, closed.as_bytes()),
+            ("remote-primary.txt", b"primary\n"),
+            None,
+            (PATH, withdrawn.as_bytes()),
+        );
+        assert_eq!(ticket_at(&pass.repository, pass.local), withdrawn);
+        assert_eq!(ticket_at(&pass.repository, pass.primary_incoming), closed);
+        let merged = pass.integrate().unwrap();
+        assert!(pass.stage(0).is_some());
+        let stage = pass.stage(1).unwrap();
+        assert_eq!(stage.intent.stage, merge::IntegrationStage::Primary);
+        assert_eq!(stage.result_oid, Some(merged));
+        assert_eq!(
+            pass.parents(merged),
+            [pass.local, pass.primary_incoming],
+            "a merge commit, not a fast-forward"
+        );
+        assert_eq!(ticket_at(&pass.repository, merged), closed);
+        assert_eq!(pass.repository.state(), git2::RepositoryState::Clean);
+    }
+
+    /// G8, through R-30's push decision (`push_unless_unclosed`), the tail the
+    /// plan path and the merging path both end in, from the refusal to the push:
+    /// `promotion_test_drive_local_bound` runs only `integrate_divergence`
+    /// and cannot. The local branch withdrew a closure and the fetched
+    /// primary holds it, so nothing was merged to give it back: the head is
+    /// not pushed, an `item sync` is ended and a lifecycle child kept.
+    #[test]
+    fn a_fast_forward_that_drops_the_primary_closure_is_not_published() {
+        let closed = canonical_ticket(Some(ORIGINAL));
+        let withdrawn = canonical_ticket(None);
+        let other_closure = canonical_ticket(Some(OTHER));
+        let document = SynchronizationTarget::Context {
+            kind: AuthoringKind::Document,
+            item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        };
+        let pass = ContextPass::new();
+        let repository = &pass.repository;
+        let closed_commit = child_path(repository, pass.main, PATH, closed.as_bytes());
+        let withdraw = child_path(repository, closed_commit, PATH, withdrawn.as_bytes());
+        let reclosed = child_path(repository, closed_commit, PATH, other_closure.as_bytes());
+        let primary_open = child_path(repository, pass.main, PATH, withdrawn.as_bytes());
+        let primary_without = child_path(repository, pass.main, "other.txt", b"other\n");
+        // candidate, fetched primary, target, refused.
+        for (case, candidate, primary, target, refused) in [
+            (
+                "a withdraw on the primary's closure",
+                withdraw,
+                closed_commit,
+                &pass.target,
+                true,
+            ),
+            (
+                "another closure",
+                reclosed,
+                closed_commit,
+                &pass.target,
+                true,
+            ),
+            (
+                "the head holds the closure",
+                closed_commit,
+                closed_commit,
+                &pass.target,
+                false,
+            ),
+            (
+                "the primary holds none",
+                withdraw,
+                primary_open,
+                &pass.target,
+                false,
+            ),
+            (
+                "the primary holds no ticket",
+                withdraw,
+                primary_without,
+                &pass.target,
+                false,
+            ),
+            (
+                "a primary target",
+                withdraw,
+                closed_commit,
+                &SynchronizationTarget::Primary,
+                false,
+            ),
+            (
+                "a document context",
+                withdraw,
+                closed_commit,
+                &document,
+                false,
+            ),
+        ] {
+            let decided = primary_closure_push_refusal(repository, target, candidate, primary);
+            assert_eq!(
+                matches!(decided, Err(SynchronizationError::TicketClosed)),
+                refused,
+                "{case}: {decided:?}"
+            );
+        }
+        // The tail of the synchronization, from the refusal to the push
+        // (`push_unless_unclosed`), with a push that records its calls: a
+        // refused head never reaches it. An item sync ends, as unresolved
+        // history ends it; a lifecycle child is kept for its parent. A head
+        // that holds the primary's closure is pushed once.
+        for (keep, refused) in [(false, true), (true, true), (false, false)] {
+            let pass = ContextPass::new();
+            let repository = &pass.repository;
+            let closed_commit = child_path(repository, pass.main, PATH, closed.as_bytes());
+            let withdraw = child_path(repository, closed_commit, PATH, withdrawn.as_bytes());
+            let head = if refused { withdraw } else { closed_commit };
+            let pushes = std::cell::Cell::new(0);
+            let answer = pass.service.push_unless_unclosed(
+                pass.root.path(),
+                &pass.owner,
+                keep,
+                repository,
+                &pass.target,
+                head,
+                closed_commit,
+                || {
+                    pushes.set(pushes.get() + 1);
+                    Ok(true)
+                },
+            );
+            if refused {
+                assert!(
+                    matches!(answer, Err(SynchronizationError::TicketClosed)),
+                    "keep={keep}: {answer:?}"
+                );
+                assert_eq!(pushes.get(), 0, "keep={keep}: the push is never called");
+            } else {
+                assert!(matches!(answer, Ok(true)), "{answer:?}");
+                assert_eq!(pushes.get(), 1, "a head that holds the closure is pushed");
+            }
+            let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+            let other = SynchronizationTarget::Context {
+                kind: AuthoringKind::Ticket,
+                item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(),
+            }
+            .operation_target(&plan);
+            let second = pass
+                .service
+                .reserve_remote_operation(pass.root.path(), OperationId::new(), &other)
+                .unwrap();
+            // Only a refusal that is not kept ends the operation.
+            assert_eq!(
+                matches!(second, RemoteReservationOutcome::Reserved(_)),
+                refused && !keep,
+                "keep={keep} refused={refused}"
+            );
+        }
+    }
+
+    /// Part D's merged branch whose remote branch survives: when the primary
+    /// holds the branch's work path by path, the merge of the fetched primary
+    /// is clean and its tree is the primary's, closure and all, which R-30
+    /// leaves as it is. Pins unchanged behaviour (exempt from fail-first).
+    #[test]
+    fn a_proven_merge_merges_the_primary_in_cleanly() {
+        let (root, _data, _service) = fixture();
+        let repository = git2::Repository::open(root.path()).unwrap();
+        let main = repository.head().unwrap().target().unwrap();
+        let closed = canonical_ticket(Some(ORIGINAL));
+        let target = SynchronizationTarget::Context {
+            kind: AuthoringKind::Ticket,
+            item_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        };
+        // The branch's two commits, and the forge's squash of them.
+        let work = child_path(&repository, main, "work.txt", b"work\n");
+        let branch = child_path(&repository, work, PATH, closed.as_bytes());
+        let squashed = child_path(&repository, main, PATH, closed.as_bytes());
+        let primary = child_path(&repository, squashed, "work.txt", b"work\n");
+        // Another change of a path the primary holds differently is no proof.
+        let unproven = child_path(&repository, branch, "work.txt", b"more work\n");
+        let merge = |local| {
+            let prepared = prepare_clean_merge(root.path(), local, primary).unwrap();
+            keep_primary_closure(
+                root.path(),
+                &target,
+                merge::IntegrationStage::Primary,
+                local,
+                primary,
+                primary,
+                prepared,
+            )
+            .unwrap()
+        };
+        assert!(matches!(merge(unproven), MergePreparation::Conflict));
+        let MergePreparation::Clean(prepared) = merge(branch) else {
+            panic!("the proven merge is clean")
+        };
+        let tree = prepare::import_prepared_tree(&repository, &prepared).unwrap();
+        assert_eq!(tree, repository.find_commit(primary).unwrap().tree_id());
+        let result = repository.find_tree(tree).unwrap();
+        let blob = result.get_path(Path::new(PATH)).unwrap().id();
+        assert_eq!(
+            repository.find_blob(blob).unwrap().content(),
+            closed.as_bytes()
+        );
+    }
+}
+
+/// Every move of the local primary a synchronization makes records the items
+/// it brought, under the synchronization's operation: a restart that makes
+/// the move the stopped call recorded, and both stages of the ordered
+/// integration (a fast-forward to the incoming tip, and the merge commit of a
+/// divergence). The clean path of `synchronize_remote_observed_inner` runs
+/// only after a fetch over the transport, which no test below SSH reaches; its
+/// call is the one shared by every row here, `record_primary_arrivals`, whose
+/// gate on the target the last assertions pin.
+#[test]
+fn repo_sync_records_its_arrivals() {
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    let document = format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: {DOCUMENT}\ntitle: Fixture\n---\n"
+    );
+    let rows = |fixture: &PassFixture| crate::repository::item_merges::rows_for_test(&fixture.db());
+    let row = |fixture: &PassFixture, commit: git2::Oid| {
+        let time = fixture
+            .repository()
+            .find_commit(commit)
+            .unwrap()
+            .time()
+            .seconds();
+        vec![(
+            "document".to_owned(),
+            DOCUMENT.to_owned(),
+            commit.to_string(),
+            time,
+            fixture.operation.to_string(),
+        )]
+    };
+
+    // The `FastForward` stage: the incoming tip descends from the local one.
+    let fixture = PassFixture::new("local.txt", b"local\n");
+    let repository = fixture.repository();
+    let incoming = child_path(
+        &repository,
+        fixture.local,
+        "docs/example.md",
+        document.as_bytes(),
+    );
+    fixture.fetch(incoming, 1);
+    fixture.append_window(1, incoming).unwrap();
+    assert_eq!(rows(&fixture), vec![]);
+    assert_eq!(fixture.integrate(incoming).unwrap(), incoming);
+    assert_eq!(rows(&fixture), row(&fixture, incoming));
+
+    // The `MergeRequired` stage: the two tips diverged, and the local merge
+    // commit holds the item.
+    let fixture = PassFixture::new("local.txt", b"local\n");
+    let repository = fixture.repository();
+    let incoming = child_path(
+        &repository,
+        fixture.base,
+        "docs/example.md",
+        document.as_bytes(),
+    );
+    fixture.fetch(incoming, 1);
+    fixture.append_window(1, incoming).unwrap();
+    assert_eq!(rows(&fixture), vec![]);
+    let merged = fixture.integrate(incoming).unwrap();
+    assert_eq!(
+        repository.find_commit(merged).unwrap().parent_ids().count(),
+        2
+    );
+    assert_eq!(rows(&fixture), row(&fixture, merged));
+
+    // A restart that makes the move a stopped call recorded and did not make.
+    let mut fixture = PassFixture::new("local.txt", b"local\n");
+    let repository = fixture.repository();
+    let local = fixture.local;
+    let incoming = child_file(&repository, fixture.base, "remote.txt", b"remote\n");
+    let held = repository.find_commit(local).unwrap().tree().unwrap();
+    let with_item = child_path(&repository, local, "docs/example.md", document.as_bytes());
+    let tree = repository.find_commit(with_item).unwrap().tree().unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.invalid").unwrap();
+    let candidate = repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "merge",
+            &tree,
+            &[
+                &repository.find_commit(local).unwrap(),
+                &repository.find_commit(incoming).unwrap(),
+            ],
+        )
+        .unwrap();
+    fixture.fetch(incoming, 1);
+    fixture
+        .service
+        .prepare_synchronization_integration(
+            fixture.root.path(),
+            &fixture.owner,
+            &state::IntegrationStepIntent {
+                ordinal: 0,
+                stage: merge::IntegrationStage::Primary,
+                local_oid: local,
+                incoming_oid: incoming,
+                baseline_tree_oid: held.id(),
+                baseline_index_digest: index_digest(held.id()),
+            },
+        )
+        .unwrap();
+    fixture
+        .service
+        .begin_synchronization_integration_effect(
+            fixture.root.path(),
+            &fixture.owner,
+            0,
+            Some(candidate),
+        )
+        .unwrap();
+    assert_eq!(rows(&fixture), vec![]);
+    fixture.restart();
+    let mut evidence = fixture.record().sync_evidence;
+    assert_eq!(
+        fixture.reconcile(&mut evidence).unwrap().unwrap().oid,
+        candidate
+    );
+    assert_eq!(repository.head().unwrap().target(), Some(candidate));
+    assert_eq!(rows(&fixture), row(&fixture, candidate));
+
+    // The move of a ticket's or a document's branch is not the primary's.
+    let other = SynchronizationTarget::Context {
+        kind: AuthoringKind::Document,
+        item_id: DOCUMENT.parse().unwrap(),
+    };
+    let fixture = PassFixture::new("local.txt", b"local\n");
+    let repository = fixture.repository();
+    let incoming = child_path(
+        &repository,
+        fixture.local,
+        "docs/example.md",
+        document.as_bytes(),
+    );
+    record_primary_arrivals(
+        &fixture.service,
+        fixture.root.path(),
+        &other,
+        &fixture.operation,
+        fixture.local,
+        incoming,
+    );
+    assert_eq!(rows(&fixture), vec![]);
+    record_primary_arrivals(
+        &fixture.service,
+        fixture.root.path(),
+        &SynchronizationTarget::Primary,
+        &fixture.operation,
+        fixture.local,
+        incoming,
+    );
+    assert_eq!(rows(&fixture), row(&fixture, incoming));
 }

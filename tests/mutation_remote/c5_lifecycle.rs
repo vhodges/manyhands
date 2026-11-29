@@ -244,6 +244,10 @@ const ONE: &[ssh_harness::Case] = &[
         "c5_lifecycle_busy_after_a_checkpoint_close",
         busy_after_a_checkpoint,
     ),
+    (
+        "a_pull_request_close_publishes_only_the_ticket_branch",
+        a_pull_request_close_publishes_only_the_ticket_branch,
+    ),
 ];
 
 const SINGLE: [ssh_harness::Case; ONE_VERB.len() + ONE.len()] = joined_cases(ONE_VERB, ONE);
@@ -323,7 +327,14 @@ pub(super) fn called(
     let value = serde_json::to_value(&envelope).expect("an envelope serializes");
     schema::check_published("envelope.schema.json", &value).expect("the envelope schema");
     if !value["data"].is_null() {
-        schema::check_published(MUTATION, &value["data"]).expect("the lifecycle data schema");
+        // A pull-request close's or promote's answers are its own data, by
+        // its tag.
+        let data_schema = match value["data"]["type"].as_str() {
+            Some("pull_request_closure") => PULL_REQUEST_CLOSURE,
+            Some("pull_request_promotion") => PULL_REQUEST_PROMOTION,
+            _ => MUTATION,
+        };
+        schema::check_published(data_schema, &value["data"]).expect("the lifecycle data schema");
     }
     envelope
 }
@@ -3592,4 +3603,724 @@ fn never_pushed_context_is_published_then_deleted(verb: Verb) -> Result<(), Fixt
         "deleted"
     );
     Ok(())
+}
+
+// A pull-request repository's close: the ticket's branch, and nothing else.
+
+const PULL_REQUEST_PREVIEW: &str = "pull_request_closure_preview.schema.json";
+const PULL_REQUEST_CLOSURE: &str = "pull_request_closure_mutation.schema.json";
+const PULL_REQUEST_PROMOTION_PREVIEW: &str = "pull_request_promotion_preview.schema.json";
+const PULL_REQUEST_PROMOTION: &str = "pull_request_promotion_mutation.schema.json";
+const PULL_REQUEST_LINK: &str = "pull_request_link.schema.json";
+/// The configuration's template: the harness's URL is no forge's.
+const FORGE_TEMPLATE: &str = "https://forge.example/new?from={source}&to={target}";
+
+/// `prepared`, for a pull-request close or a withdraw: the preview is the
+/// pull-request closure's.
+fn pull_request_prepared(w: &World, mutation: &Mutation) -> Envelope<PrepareDataDto> {
+    pull_request_prepared_as(w, mutation, PULL_REQUEST_PREVIEW, |details| {
+        matches!(details, PreviewDetailsDto::PullRequestClosure(_))
+    })
+}
+
+/// `prepared`, for a pull-request promote: the preview is the promotion's.
+fn pull_request_promotion_prepared(w: &World, mutation: &Mutation) -> Envelope<PrepareDataDto> {
+    pull_request_prepared_as(w, mutation, PULL_REQUEST_PROMOTION_PREVIEW, |details| {
+        matches!(details, PreviewDetailsDto::PullRequestPromotion(_))
+    })
+}
+
+fn pull_request_prepared_as(
+    w: &World,
+    mutation: &Mutation,
+    preview_schema: &str,
+    is_preview: fn(&PreviewDetailsDto) -> bool,
+) -> Envelope<PrepareDataDto> {
+    let envelope = w.service.prepare(mutation);
+    let rendered = serde_json::to_vec(&envelope).expect("an envelope serializes");
+    ssh_privacy::clean(
+        &rendered,
+        &[BODY.as_bytes().to_vec(), TITLE.as_bytes().to_vec()],
+    )
+    .expect("neither source nor title in a preview");
+    let value = serde_json::to_value(&envelope).expect("an envelope serializes");
+    schema::check_published("envelope.schema.json", &value).expect("the envelope schema");
+    assert!(
+        matches!(
+            &envelope.data,
+            Some(PrepareDataDto::Preview(preview)) if is_preview(&preview.details)
+        ),
+        "{:?}",
+        envelope.data
+    );
+    schema::check_published(preview_schema, &value["data"]).expect("the preview schema");
+    envelope
+}
+
+/// `called`, for a pull-request close or a withdraw, then the scan of what the
+/// world keeps.
+fn pull_request_called(
+    w: &World,
+    id: &str,
+    confirmation: &str,
+    mutation: Mutation,
+) -> Envelope<MutationDataDto> {
+    let envelope = called(&w.service, id, Some(confirmation), mutation);
+    w.privacy().expect("redacted durable state");
+    envelope
+}
+
+fn pull_request_closure_of(
+    envelope: &Envelope<MutationDataDto>,
+) -> Option<&PullRequestClosureMutationDto> {
+    match envelope.data.as_ref() {
+        Some(MutationDataDto::PullRequestClosure(data)) => Some(data),
+        _ => None,
+    }
+}
+
+fn pull_request_promotion_of(
+    envelope: &Envelope<MutationDataDto>,
+) -> Option<&PullRequestPromotionMutationDto> {
+    match envelope.data.as_ref() {
+        Some(MutationDataDto::PullRequestPromotion(data)) => Some(data),
+        _ => None,
+    }
+}
+
+/// A pull-request repository's close, the same close again, `item sync`, a
+/// withdraw and a close again publish the ticket's branch and nothing else;
+/// a document's promote and the same promote again then publish the
+/// document's branch and nothing else.
+///
+/// Why SSH: no non-SSH publication remote can be selected, and the property
+/// is that only the item's own branch reaches the server (decision 11): the
+/// server's primary is never pushed, and no other ref is. The decisions
+/// behind each answer are pinned by library tests; this case checks that the
+/// pieces connect, and writes the goldens that only a server can make.
+fn a_pull_request_close_publishes_only_the_ticket_branch() -> Result<(), FixtureError> {
+    const SYNC: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV1";
+    const CLOSE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV2";
+    const CLOSE_AGAIN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV3";
+    const ITEM_SYNC: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV4";
+    const WITHDRAW: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV5";
+    const CLOSE_LAST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV6";
+    const PROMOTE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV7";
+    const PROMOTE_AGAIN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV8";
+    const POLL_MERGED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FV9";
+    const CLEANUP: &str = "01ARZ3NDEKTSV4RRFFQ69G5FVA";
+    const POLL_LAST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FVB";
+    let verb = Verb::Close;
+    let w = World::plain_key()?;
+    trust(&w)?;
+    let bare = w.bare()?;
+    let served = |reference: &str| bare.refname_to_id(reference).ok();
+    let ticket = || served(verb.branch()).ok_or(FixtureError);
+    // Whether the ticket's file at `commit`, on the server, holds a closure.
+    let closure_on_server = |commit: git2::Oid| -> Result<bool, FixtureError> {
+        let entry = fixed(fixed(bare.find_commit(commit))?.tree().and_then(|tree| {
+            tree.get_path(Path::new(&format!(".manyhands/tickets/{ITEM}/ticket.md")))
+        }))?;
+        let blob = fixed(bare.find_blob(entry.id()))?;
+        Ok(String::from_utf8_lossy(blob.content()).contains("closed_at:"))
+    };
+    let source = verb.branch().strip_prefix("refs/heads/").unwrap();
+    let url = format!("https://forge.example/new?from={source}&to=main");
+    let link = PullRequestDto {
+        source: source.to_owned(),
+        target: "main".to_owned(),
+        forge: None,
+        url: Some(url.clone()),
+    };
+
+    // 1. The peer commits a pull-request configuration and pushes it, and a
+    // sync of the clone brings its primary up to it (Cycle 01 K-2). A
+    // configuration the peer committed records no setup.
+    let workdir = w.peer.workdir().ok_or(FixtureError)?;
+    let mut config = fixed(canonical::parse_repository_config(&fixed(
+        std::fs::read_to_string(workdir.join(".manyhands/config.toml")),
+    )?))?;
+    config.unknown.insert(
+        "integration".into(),
+        toml::Value::String("pull_request".into()),
+    );
+    let mut forge = toml::Table::new();
+    forge.insert(
+        "pull_request_url".into(),
+        toml::Value::String(FORGE_TEMPLATE.into()),
+    );
+    config
+        .unknown
+        .insert("forge".into(), toml::Value::Table(forge));
+    let source_text = fixed(canonical::serialize_repository_config(&config))?;
+    let base = fixed(w.peer.refname_to_id(MAIN))?;
+    let configured = commit_path(
+        &w.peer,
+        base,
+        ".manyhands/config.toml",
+        source_text.as_bytes(),
+    )?;
+    fixed(w.peer.reference(MAIN, configured, true, "fixture"))?;
+    push_peer(&w.peer, &w.server, MAIN)?;
+    let synced = execute(&w, SYNC, repo_sync(&w));
+    assert_current(&synced);
+    let inspected = fixed(w.service.inspect_repository(&w.root))?;
+    assert_eq!(
+        inspected.configuration.integration.as_deref(),
+        Some("pull_request")
+    );
+    assert_eq!(inspected.setup, None);
+    let primary = served(MAIN).ok_or(FixtureError)?;
+    assert_eq!(primary, configured);
+    verb.save(&w.service, &w.root)?;
+    let local_primary = fixed(w.repo()?.refname_to_id(MAIN))?;
+    assert_eq!(local_primary, primary);
+    let before = w.server.receive_updates().len();
+    // Since `since`, only `branch` has reached the server, and every push of
+    // it is taken: a push of any other ref, or one refused, fails here. Each
+    // group of steps names its own branch and its own start (E-13).
+    let only_pushed = |branch: &str, since: usize| {
+        let updates = w.server.receive_updates();
+        assert!(updates.len() >= since);
+        for update in &updates[since..] {
+            assert_eq!(update.reference, branch, "{update:?}");
+            assert!(update.accepted, "{update:?}");
+        }
+        updates.len()
+    };
+
+    // 2. The close: its preview is the pull-request closure's, and the
+    // answer is `ok`, with the link and the branch at the closure's commit.
+    let mutation = || verb.mutation(&w.root, verb.id());
+    let preview = pull_request_prepared(&w, &mutation());
+    let confirmation = confirmation_of(&preview);
+    let Some(PrepareDataDto::Preview(details)) = &preview.data else {
+        return Err(FixtureError);
+    };
+    let PreviewDetailsDto::PullRequestClosure(details) = &details.details else {
+        return Err(FixtureError);
+    };
+    assert_eq!(details.action, PullRequestClosureAction::Close);
+    assert_eq!(details.closure.recording, LifecycleRecording::Record);
+    assert_eq!(details.pull_request.as_ref(), Some(&link));
+    let closed = pull_request_called(&w, CLOSE, &confirmation, mutation());
+    assert_eq!(closed.code, ResultCode::Ok, "{:?}", closed.data);
+    assert_eq!(closed.outcome, Outcome::Success);
+    assert_eq!(closed.recovery, []);
+    let data = pull_request_closure_of(&closed).ok_or(FixtureError)?;
+    // The server holds the closure's commit on the ticket's branch, and has
+    // had nothing but that branch pushed.
+    let checkpoint = ticket()?;
+    assert_eq!(data.checkpoint_oid, Some(checkpoint.to_string()));
+    assert!(closure_on_server(checkpoint)?);
+    assert_eq!(served(MAIN), Some(primary));
+    let pushed = only_pushed(verb.branch(), before);
+    assert!(pushed > before);
+    assert_eq!(data.action, PullRequestClosureAction::Close);
+    assert_eq!(
+        data.closure.recording,
+        PullRequestClosureRecording::Recorded
+    );
+    assert!(data.closure.closed_at.is_some());
+    assert_eq!(
+        data.publication,
+        Some(PullRequestClosurePublication::Published)
+    );
+    assert_eq!(data.retired_context, None);
+    assert_eq!(data.pull_request.as_ref(), Some(&link));
+    assert_eq!(data.blockers, []);
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, primary);
+    // The branch and its worktree stay: a pull request is what finishes it.
+    assert_eq!(fixed(w.repo()?.refname_to_id(verb.branch()))?, checkpoint);
+    assert_eq!(state_of(&w, CLOSE), Some(RequestState::Finished));
+    golden_at(
+        &w.root,
+        "ticket_close_pull_request_ok",
+        Some(PULL_REQUEST_CLOSURE),
+        &closed,
+    );
+
+    // 3. The close again finds the closure and says so: `already_closing`,
+    // with nothing new on the server.
+    let preview = pull_request_prepared(&w, &mutation());
+    let confirmation = confirmation_of(&preview);
+    let again = pull_request_called(&w, CLOSE_AGAIN, &confirmation, mutation());
+    assert_eq!(again.code, ResultCode::AlreadyClosing, "{:?}", again.data);
+    assert_eq!(again.outcome, Outcome::Success);
+    let data = pull_request_closure_of(&again).ok_or(FixtureError)?;
+    assert_eq!(
+        data.closure.recording,
+        PullRequestClosureRecording::Existing
+    );
+    assert_eq!(data.closure.closed_at, None);
+    assert_eq!(data.checkpoint_oid, None);
+    assert_eq!(data.pull_request.as_ref(), Some(&link));
+    assert_eq!(ticket()?, checkpoint);
+    assert_eq!(served(MAIN), Some(primary));
+    assert_eq!(only_pushed(verb.branch(), before), pushed);
+    golden_at(
+        &w.root,
+        "ticket_close_already_closing",
+        Some(PULL_REQUEST_CLOSURE),
+        &again,
+    );
+
+    // 4. `item sync` finds the branch current, and gives the link.
+    let synchronized = execute(&w, ITEM_SYNC, item_sync(&w));
+    assert_eq!(
+        synchronized.code,
+        ResultCode::AlreadyApplied,
+        "{:?}",
+        synchronized.data
+    );
+    assert_eq!(synchronized.effects.publication, PublicationEffect::Current);
+    let value = serde_json::to_value(&synchronized.data).expect("data serializes");
+    assert_eq!(value["type"], "pull_request_link", "{:?}", synchronized);
+    match &synchronized.data {
+        Some(MutationDataDto::PullRequestLink(data)) => assert_eq!(data.pull_request, link),
+        other => panic!("not a link: {other:?}"),
+    }
+    assert_eq!(ticket()?, checkpoint);
+    assert_eq!(served(MAIN), Some(primary));
+    assert_eq!(only_pushed(verb.branch(), before), pushed);
+    golden_at(
+        &w.root,
+        "item_sync_pull_request_link",
+        Some(PULL_REQUEST_LINK),
+        &synchronized,
+    );
+
+    // 5. The withdraw removes the closure from the branch and publishes it:
+    // the server's branch moves to the withdraw's commit, and its primary
+    // does not.
+    let withdrawal = || {
+        Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput {
+            root: w.root.clone(),
+            id: verb.id().parse().unwrap(),
+        })
+    };
+    let preview = pull_request_prepared(&w, &withdrawal());
+    let withdraw_confirmation = confirmation_of(&preview);
+    let withdrawn = pull_request_called(&w, WITHDRAW, &withdraw_confirmation, withdrawal());
+    assert_eq!(withdrawn.code, ResultCode::Ok, "{:?}", withdrawn.data);
+    assert_eq!(withdrawn.outcome, Outcome::Success);
+    let data = pull_request_closure_of(&withdrawn).ok_or(FixtureError)?;
+    let withdraw_commit = ticket()?;
+    assert_ne!(withdraw_commit, checkpoint);
+    assert!(!closure_on_server(withdraw_commit)?);
+    assert_eq!(data.action, PullRequestClosureAction::Withdraw);
+    assert_eq!(
+        data.closure.recording,
+        PullRequestClosureRecording::Withdrawn
+    );
+    assert_eq!(data.closure.closed_at, None);
+    assert_eq!(data.checkpoint_oid, Some(withdraw_commit.to_string()));
+    assert_eq!(
+        data.publication,
+        Some(PullRequestClosurePublication::Published)
+    );
+    assert_eq!(served(MAIN), Some(primary));
+    let pushed_after = only_pushed(verb.branch(), before);
+    assert!(pushed_after > pushed);
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, primary);
+    golden_at(
+        &w.root,
+        "ticket_withdraw_closure_ok",
+        Some(PULL_REQUEST_CLOSURE),
+        &withdrawn,
+    );
+
+    // 6. The close again records a new closure. Then the same requests sent
+    // again answer the identical envelopes, with no connection and no push,
+    // and the withdraw's request ID sent with another ticket is a mismatch:
+    // rules 1 and 2 of the withdraw's conformance row, which E-12 exempts
+    // since a finished withdraw needs a server. The close's replay is of the
+    // branch's tip; the withdraw's, sent after it, is of a commit behind it.
+    let preview = pull_request_prepared(&w, &mutation());
+    let confirmation = confirmation_of(&preview);
+    let last = pull_request_called(&w, CLOSE_LAST, &confirmation, mutation());
+    assert_eq!(last.code, ResultCode::Ok, "{:?}", last.data);
+    let data = pull_request_closure_of(&last).ok_or(FixtureError)?;
+    assert_eq!(
+        data.closure.recording,
+        PullRequestClosureRecording::Recorded
+    );
+    assert_eq!(data.checkpoint_oid, Some(ticket()?.to_string()));
+    assert_ne!(ticket()?, withdraw_commit);
+    assert!(closure_on_server(ticket()?)?);
+    assert_eq!(served(MAIN), Some(primary));
+    let pushed_last = only_pushed(verb.branch(), before);
+    assert!(pushed_last > pushed_after);
+    let opened = connections(&w);
+    let replayed = pull_request_called(&w, CLOSE_LAST, &confirmation, mutation());
+    assert_eq!(replayed, last);
+    assert_eq!(connections(&w), opened);
+    assert_eq!(only_pushed(verb.branch(), before), pushed_last);
+    let resent = pull_request_called(&w, WITHDRAW, &withdraw_confirmation, withdrawal());
+    assert_eq!(resent, withdrawn);
+    assert_eq!(connections(&w), opened);
+    assert_eq!(only_pushed(verb.branch(), before), pushed_last);
+    let other = Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput {
+        root: w.root.clone(),
+        id: OTHER_ITEM.parse().unwrap(),
+    });
+    let mismatched = pull_request_called(&w, WITHDRAW, &withdraw_confirmation, other);
+    assert_eq!(mismatched.code, ResultCode::RequestMismatch);
+    assert_eq!(connections(&w), opened);
+    assert_eq!(only_pushed(verb.branch(), before), pushed_last);
+
+    // 7. A document's promote in the same repository publishes the document's
+    // branch and nothing else (Cycle 04, decision 6). The ticket's own steps
+    // are over, so these steps count from here, and the ticket's branch is
+    // asserted where they left it.
+    let ticket_tip = ticket()?;
+    let document = Verb::Promote;
+    document.save(&w.service, &w.root)?;
+    let document_branch = document.branch();
+    let document_source = document_branch.strip_prefix("refs/heads/").unwrap();
+    let document_link = PullRequestDto {
+        source: document_source.to_owned(),
+        target: "main".to_owned(),
+        forge: None,
+        url: Some(format!(
+            "https://forge.example/new?from={document_source}&to=main"
+        )),
+    };
+    let promotion = || document.mutation(&w.root, document.id());
+    let document_before = w.server.receive_updates().len();
+    assert_eq!(served(document_branch), None);
+
+    // The promote: its preview is the promotion's, for a document with no
+    // link yet, and the answer is `ok` with the link and the branch
+    // published.
+    let preview = pull_request_promotion_prepared(&w, &promotion());
+    let confirmation = confirmation_of(&preview);
+    let Some(PrepareDataDto::Preview(details)) = &preview.data else {
+        return Err(FixtureError);
+    };
+    let PreviewDetailsDto::PullRequestPromotion(details) = &details.details else {
+        return Err(FixtureError);
+    };
+    assert_eq!(details.situation, PullRequestPromotionSituation::First);
+    assert_eq!(details.item_id, DOCUMENT);
+    assert_eq!(details.pull_request, document_link);
+    let promoted = pull_request_called(&w, PROMOTE, &confirmation, promotion());
+    assert_eq!(promoted.code, ResultCode::Ok, "{:?}", promoted.data);
+    assert_eq!(promoted.outcome, Outcome::Success);
+    assert_eq!(promoted.recovery, []);
+    // The server holds the document's branch, as this clone does, and has had
+    // nothing but that branch pushed; its primary and the ticket's branch are
+    // where they were.
+    let document_tip = served(document_branch).expect("the server holds the document's branch");
+    assert_eq!(
+        fixed(w.repo()?.refname_to_id(document_branch))?,
+        document_tip
+    );
+    assert_eq!(served(MAIN), Some(primary));
+    assert_eq!(ticket()?, ticket_tip);
+    let document_pushed = only_pushed(document_branch, document_before);
+    assert!(document_pushed > document_before);
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, primary);
+    let data = pull_request_promotion_of(&promoted).ok_or(FixtureError)?;
+    assert_eq!(data.item_id, DOCUMENT);
+    assert_eq!(
+        data.publication,
+        Some(PullRequestPromotionPublication::Published)
+    );
+    assert!(!data.primary_holds);
+    assert_eq!(data.pull_request.as_ref(), Some(&document_link));
+    assert_eq!(data.blockers, []);
+    assert_eq!(state_of(&w, PROMOTE), Some(RequestState::Finished));
+    golden_at(
+        &w.root,
+        "document_promote_pull_request_ok",
+        Some(PULL_REQUEST_PROMOTION),
+        &promoted,
+    );
+
+    // The promote again finds the branch published and says so:
+    // `already_applied`, with the same link and nothing new on the server.
+    let preview = pull_request_promotion_prepared(&w, &promotion());
+    let confirmation = confirmation_of(&preview);
+    let Some(PrepareDataDto::Preview(details)) = &preview.data else {
+        return Err(FixtureError);
+    };
+    let PreviewDetailsDto::PullRequestPromotion(details) = &details.details else {
+        return Err(FixtureError);
+    };
+    assert_eq!(details.situation, PullRequestPromotionSituation::Again);
+    assert_eq!(details.pull_request, document_link);
+    let again = pull_request_called(&w, PROMOTE_AGAIN, &confirmation, promotion());
+    assert_eq!(again.code, ResultCode::AlreadyApplied, "{:?}", again.data);
+    assert_eq!(again.outcome, Outcome::Noop);
+    let data = pull_request_promotion_of(&again).ok_or(FixtureError)?;
+    assert_eq!(
+        data.publication,
+        Some(PullRequestPromotionPublication::Current)
+    );
+    assert!(!data.primary_holds);
+    assert_eq!(data.pull_request.as_ref(), Some(&document_link));
+    assert_eq!(data.blockers, []);
+    assert_eq!(served(document_branch), Some(document_tip));
+    assert_eq!(served(MAIN), Some(primary));
+    assert_eq!(ticket()?, ticket_tip);
+    assert_eq!(
+        only_pushed(document_branch, document_before),
+        document_pushed
+    );
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, primary);
+
+    // 8. The forge merges the ticket's pull request with a merge commit and
+    // keeps the branch (Cycle 05): the server's primary is the forge's
+    // commit, and nothing Manyhands did put it there. These steps count from
+    // here, with a cursor of their own (E-22), and the steps above stand as
+    // they were. The commit's time is fixed, so that its `merged_at` can
+    // never equal the poll's own time.
+    let after_merge = w.server.receive_updates().len();
+    let forge_merge = {
+        let signature = fixed(git2::Signature::new(
+            "Forge",
+            "forge@example.invalid",
+            &git2::Time::new(1_790_000_000, 0),
+        ))?;
+        let parent = fixed(bare.find_commit(primary))?;
+        let branch_tip = fixed(bare.find_commit(ticket_tip))?;
+        fixed(bare.commit(
+            None,
+            &signature,
+            &signature,
+            "Merge pull request",
+            &fixed(branch_tip.tree())?,
+            &[&parent, &branch_tip],
+        ))?
+    };
+    fixed(bare.reference(MAIN, forge_merge, true, "forge merge"))?;
+    assert_eq!(served(MAIN), Some(forge_merge));
+    // The branch is kept.
+    assert_eq!(ticket()?, ticket_tip);
+
+    // 9. The poll brings the merge, and says the ticket is `merged`, in its
+    // target and in its `merged` list; it pushes nothing.
+    let polled = execute(
+        &w,
+        POLL_MERGED,
+        Mutation::PollOnce(PollOnceInput {
+            root: w.root.clone(),
+        }),
+    );
+    assert_eq!(polled.code, ResultCode::Ok, "{:?}", polled.data);
+    assert_eq!(polled.outcome, Outcome::Success);
+    let Some(MutationDataDto::Poll(data)) = polled.data.as_ref() else {
+        return Err(FixtureError);
+    };
+    let primary_target = data
+        .targets
+        .iter()
+        .find(|target| target.target.as_deref() == Some(MAIN))
+        .ok_or(FixtureError)?;
+    assert_eq!(
+        primary_target.disposition,
+        PollTargetDisposition::FastForwarded
+    );
+    assert_eq!(
+        primary_target.after_oid.as_deref(),
+        Some(forge_merge.to_string().as_str())
+    );
+    let ticket_target = data
+        .targets
+        .iter()
+        .find(|target| target.item_id.as_deref() == Some(ITEM))
+        .ok_or(FixtureError)?;
+    assert_eq!(ticket_target.kind, Some(ItemDtoKind::Ticket));
+    assert_eq!(ticket_target.disposition, PollTargetDisposition::Merged);
+    assert_eq!(data.merged.len(), 1, "{:?}", data.merged);
+    assert_eq!(data.merged[0].kind, ItemDtoKind::Ticket);
+    assert_eq!(data.merged[0].item_id, ITEM);
+    assert!(!data.merged[0].merged_at.is_empty());
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, forge_merge);
+    assert_eq!(served(MAIN), Some(forge_merge));
+    assert_eq!(w.server.receive_updates().len(), after_merge);
+    merged_poll_golden(&w, "poll_once_merged", &polled);
+
+    // 10. `context cleanup`: the preview holds nothing the primary lacks, and
+    // the remote's copy of the branch is the branch.
+    let cleanup = || {
+        Mutation::ContextCleanup(ContextCleanupInput {
+            root: w.root.clone(),
+            id: ITEM.parse().unwrap(),
+        })
+    };
+    let preview = cleanup_prepared(&w, &cleanup());
+    let confirmation = confirmation_of(&preview);
+    let Some(PrepareDataDto::Preview(details)) = &preview.data else {
+        return Err(FixtureError);
+    };
+    let PreviewDetailsDto::ContextCleanup(details) = &details.details else {
+        return Err(FixtureError);
+    };
+    assert_eq!(details.item_id, ITEM);
+    assert_eq!(details.branch, source);
+    assert_eq!(
+        details.remote_context_oid.as_deref(),
+        Some(ticket_tip.to_string().as_str())
+    );
+    assert_eq!(details.primary_oid, forge_merge.to_string());
+    assert!(details.unheld.is_empty(), "{:?}", details.unheld);
+    assert_eq!(w.server.receive_updates().len(), after_merge);
+
+    // 11. The confirm deletes the ticket's branch from the server: the only
+    // ref update since the merge, accepted, to the zero OID.
+    let cleaned = cleanup_called(&w, CLEANUP, &confirmation, cleanup());
+    assert_eq!(cleaned.code, ResultCode::Ok, "{:?}", cleaned.data);
+    assert_eq!(cleaned.outcome, Outcome::Success);
+    assert_eq!(cleaned.recovery, []);
+    let Some(MutationDataDto::ContextCleanup(data)) = cleaned.data.as_ref() else {
+        return Err(FixtureError);
+    };
+    assert_eq!(data.item_id, ITEM);
+    assert_eq!(
+        data.remote_branch,
+        Some(ContextCleanupRemoteBranch::Deleted)
+    );
+    assert_eq!(data.pending, None);
+    let updates = w.server.receive_updates();
+    assert_eq!(
+        updates[after_merge..].len(),
+        1,
+        "one deletion and nothing else: {:?}",
+        &updates[after_merge..]
+    );
+    let deletion = &updates[after_merge];
+    assert_eq!(deletion.reference, verb.branch(), "{deletion:?}");
+    assert_eq!(deletion.old_oid, ticket_tip, "{deletion:?}");
+    assert!(deletion.new_oid.is_zero(), "{deletion:?}");
+    assert!(deletion.accepted, "{deletion:?}");
+    assert_eq!(served(verb.branch()), None);
+    // The forge's merge is still the primary, and the document's branch is
+    // where it was; here, the branch is gone.
+    assert_eq!(served(MAIN), Some(forge_merge));
+    assert_eq!(served(document_branch), Some(document_tip));
+    assert!(w.repo()?.refname_to_id(verb.branch()).is_err());
+    assert_eq!(fixed(w.repo()?.refname_to_id(MAIN))?, forge_merge);
+    assert_eq!(state_of(&w, CLEANUP), Some(RequestState::Finished));
+    golden_at(
+        &w.root,
+        "context_cleanup_ok",
+        Some(CLEANUP_MUTATION),
+        &cleaned,
+    );
+
+    // 12. A last poll finds nothing to do: no ticket merged, nothing listed,
+    // nothing pushed.
+    let last_poll = execute(
+        &w,
+        POLL_LAST,
+        Mutation::PollOnce(PollOnceInput {
+            root: w.root.clone(),
+        }),
+    );
+    assert_eq!(last_poll.code, ResultCode::Ok, "{:?}", last_poll.data);
+    let Some(MutationDataDto::Poll(data)) = last_poll.data.as_ref() else {
+        return Err(FixtureError);
+    };
+    assert_eq!(data.merged, []);
+    assert!(
+        data.targets
+            .iter()
+            .all(|target| target.disposition != PollTargetDisposition::Merged),
+        "{:?}",
+        data.targets
+    );
+    let primary_target = data
+        .targets
+        .iter()
+        .find(|target| target.target.as_deref() == Some(MAIN))
+        .ok_or(FixtureError)?;
+    assert_eq!(primary_target.disposition, PollTargetDisposition::Current);
+    assert_eq!(served(MAIN), Some(forge_merge));
+    assert_eq!(w.server.receive_updates().len(), after_merge + 1);
+    Ok(())
+}
+
+const CLEANUP_PREVIEW: &str = "context_cleanup_preview.schema.json";
+const CLEANUP_MUTATION: &str = "context_cleanup_mutation.schema.json";
+const POLL_REPORT: &str = "poll_mutation.schema.json";
+
+/// `prepared`, for `context cleanup`: the preview is the cleanup's, and holds
+/// no title or body.
+fn cleanup_prepared(w: &World, mutation: &Mutation) -> Envelope<PrepareDataDto> {
+    pull_request_prepared_as(w, mutation, CLEANUP_PREVIEW, |details| {
+        matches!(details, PreviewDetailsDto::ContextCleanup(_))
+    })
+}
+
+/// `called`, for `context cleanup`, then the scan of what the world keeps.
+fn cleanup_called(
+    w: &World,
+    id: &str,
+    confirmation: &str,
+    mutation: Mutation,
+) -> Envelope<MutationDataDto> {
+    let envelope = w.service.execute(
+        MutationCall {
+            request_id: request(id),
+            confirmation: Some(ConfirmationId::parse(confirmation).unwrap()),
+            mutation,
+        },
+        &mut SessionCredentials::new(Provider),
+        &mut NoProgress,
+        &CancellationToken::new(),
+    );
+    let rendered = serde_json::to_vec(&envelope).expect("an envelope serializes");
+    ssh_privacy::clean(
+        &rendered,
+        &[
+            BODY.as_bytes().to_vec(),
+            TITLE.as_bytes().to_vec(),
+            b"fixture@example.invalid".to_vec(),
+        ],
+    )
+    .expect("neither source nor closed_by in a result");
+    let value = serde_json::to_value(&envelope).expect("an envelope serializes");
+    schema::check_published("envelope.schema.json", &value).expect("the envelope schema");
+    schema::check_published(CLEANUP_MUTATION, &value["data"]).expect("the cleanup data schema");
+    w.privacy().expect("redacted durable state");
+    envelope
+}
+
+/// A golden of the poll's answer with the merge in it, with what differs from
+/// run to run replaced, as `c5_poll`'s `golden_once` replaces it, and the
+/// merge's time.
+fn merged_poll_golden(w: &World, name: &str, envelope: &Envelope<MutationDataDto>) {
+    let Some(MutationDataDto::Poll(data)) = envelope.data.as_ref() else {
+        panic!("{name}: a poll's data");
+    };
+    let mut replaced: Vec<(String, &str)> = Vec::new();
+    for target in &data.targets {
+        for oid in [&target.before_oid, &target.after_oid]
+            .into_iter()
+            .flatten()
+        {
+            replaced.push((oid.clone(), "<oid>"));
+        }
+    }
+    replaced.push((data.completed_at.clone(), "<completed_at>"));
+    if let Some(next) = &data.next_eligible_at {
+        replaced.push((next.clone(), "<next_eligible_at>"));
+    }
+    for entry in &data.merged {
+        replaced.push((entry.merged_at.clone(), "<merged_at>"));
+    }
+    let replaced: Vec<(&str, &str)> = replaced
+        .iter()
+        .map(|(found, placeholder)| (found.as_str(), *placeholder))
+        .collect();
+    let root = w.root.canonicalize().expect("the root");
+    mutation_golden::assert_contract_at(
+        name,
+        root.to_str().expect("a UTF-8 root"),
+        Some(POLL_REPORT),
+        &replaced,
+        envelope,
+    );
 }

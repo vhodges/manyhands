@@ -17,6 +17,7 @@ use crate::desktop::{
 fn entry(root: &str) -> RepositoryEntry {
     RepositoryEntry {
         summary: RepositorySummaryDto {
+            setup: None,
             root: root.to_owned(),
             enabled_at: None,
             accessibility: Accessibility::Accessible,
@@ -25,6 +26,8 @@ fn entry(root: &str) -> RepositoryEntry {
                 primary_branch: Some("main".to_owned()),
                 publication_remote: None,
                 problems: Vec::new(),
+                integration: Some("direct".to_owned()),
+                forge: None,
             },
             index: IndexStateDto {
                 state: IndexState::NeverRefreshed,

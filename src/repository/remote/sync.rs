@@ -399,6 +399,22 @@ pub enum SynchronizationError {
     MergeRequired {
         target: SynchronizationTarget,
     },
+    /// A pull-only synchronization of the primary (a pull-request
+    /// repository's own, design Part D) found commits on the local primary
+    /// that the remote does not have, which it never merges or pushes.
+    /// `commits` are the newest of them, at most 20, newest first, each
+    /// with its summary line, and `complete` says whether that is all of
+    /// them. Terminal: the operation is ended and the reservation let go.
+    PrimaryHasLocalCommits {
+        commits: Vec<(git2::Oid, String)>,
+        complete: bool,
+    },
+    /// A ticket context's head lacks the closure the primary it fetched
+    /// holds, and nothing was merged that could give it that closure
+    /// (R-30): it is not pushed. Terminal for an `item sync`, as
+    /// `HistoryUnresolved` is: the operation is ended and the reservation
+    /// let go. A lifecycle child is kept for its parent.
+    TicketClosed,
     PushRejected,
     ExternalChange,
     RecoveryRequired,
@@ -433,6 +449,8 @@ impl fmt::Display for SynchronizationError {
             Self::IdentityRequired { .. } => "commit identity required",
             Self::ExternalResolutionRequired { .. } => "external conflict resolution required",
             Self::MergeRequired { .. } => "merge required",
+            Self::PrimaryHasLocalCommits { .. } => "primary has local commits",
+            Self::TicketClosed => "ticket closed",
             Self::PushRejected => "push rejected",
             Self::ExternalChange => "external change",
             Self::RecoveryRequired => "synchronization recovery required",
@@ -833,6 +851,37 @@ pub(in super::super) fn prepare_clean_merge_in(
     incoming: git2::Oid,
 ) -> Result<MergePreparation, SynchronizationError> {
     prepare::prepare_clean_merge_in(worker, path, local, incoming).map_err(Into::into)
+}
+
+/// A ticket context's merge, given the primary it fetched (R-30, Part G):
+/// `prepared` is `prepare_clean_merge`'s answer for `local` and `incoming`.
+/// Only a ticket context's has any effect; any other target's is as it is.
+fn keep_primary_closure(
+    path: &Path,
+    target: &SynchronizationTarget,
+    stage: merge::IntegrationStage,
+    local: git2::Oid,
+    incoming: git2::Oid,
+    primary: git2::Oid,
+    prepared: MergePreparation,
+) -> Result<MergePreparation, SynchronizationError> {
+    let SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    } = target
+    else {
+        return Ok(prepared);
+    };
+    prepare::keep_primary_closure(
+        path,
+        &crate::repository::closure::observe::ticket_path(item_id),
+        local,
+        incoming,
+        primary,
+        stage == merge::IntegrationStage::Context,
+        prepared,
+    )
+    .map_err(Into::into)
 }
 
 /// Import the objects the merge created and write its tree. An entry that was
@@ -3303,7 +3352,16 @@ fn reconcile_pending_candidate(
         if commit.parent_count() != 2
             || [commit.parent_id(0).ok(), commit.parent_id(1).ok()]
                 != [Some(step.intent.local_oid), Some(step.intent.incoming_oid)]
-            || !RepositoryService::validates_external_integration(&repository, &step, head)?
+            || !RepositoryService::validates_external_integration(
+                &repository,
+                &step,
+                service.synchronization_primary_side(
+                    root,
+                    owner.operation_id(),
+                    step.window_number,
+                )?,
+                head,
+            )?
         {
             return Err(SynchronizationError::RecoveryRequired);
         }
@@ -3423,6 +3481,11 @@ fn reconcile_pending_candidate(
             || !RepositoryService::validates_external_integration(
                 &repository,
                 &step,
+                service.synchronization_primary_side(
+                    root,
+                    owner.operation_id(),
+                    step.window_number,
+                )?,
                 observed_head,
             )?
         {
@@ -3510,6 +3573,14 @@ fn reconcile_pending_candidate(
             mark_local_update(service, root, target)?;
             fast_forward(&repository, &branch, head, candidate)?;
             let _ = mark_local_update(service, root, target);
+            record_primary_arrivals(
+                service,
+                root,
+                target,
+                &owner.operation_id(),
+                head,
+                candidate,
+            );
         }
     } else if head != candidate {
         return Err(SynchronizationError::RecoveryRequired);
@@ -3703,7 +3774,10 @@ fn integrate_divergence(
             &intent,
         )?;
         let prepared = if classification == merge::IntegrationDisposition::MergeRequired {
-            Some(prepare_clean_merge(&path, local, incoming)?)
+            let prepared = prepare_clean_merge(&path, local, incoming)?;
+            Some(keep_primary_closure(
+                &path, target, stage, local, incoming, primary, prepared,
+            )?)
         } else {
             None
         };
@@ -3758,6 +3832,14 @@ fn integrate_divergence(
                 mark_local_update(service, root, target)?;
                 fast_forward(&target_repository, &branch, local, incoming)?;
                 let _ = mark_local_update(service, root, target);
+                record_primary_arrivals(
+                    service,
+                    root,
+                    target,
+                    &owner.operation_id(),
+                    local,
+                    incoming,
+                );
                 let tree = target_repository
                     .find_commit(incoming)
                     .map_err(|_| SynchronizationError::RecoveryRequired)?
@@ -3851,6 +3933,14 @@ fn integrate_divergence(
                     mark_local_update(service, root, target)?;
                     fast_forward(&repository, &branch, local, candidate)?;
                     let _ = mark_local_update(service, root, target);
+                    record_primary_arrivals(
+                        service,
+                        root,
+                        target,
+                        &owner.operation_id(),
+                        local,
+                        candidate,
+                    );
                     service.observe_synchronization_integration_effect_in_window(
                         root,
                         owner,
@@ -3961,6 +4051,7 @@ fn promotion_test_drive_local_inner(
             &target,
             execution,
             true,
+            false,
         )?
     };
     let RemoteReservationOutcome::Reserved(owner) = reservation else {
@@ -4077,6 +4168,114 @@ fn graph_plan(
         refs::CleanIntegrationError::Ancestry(_) => SynchronizationError::RecoveryRequired,
     })
 }
+/// How many of a pull-only refusal's commits are listed (R-7).
+const LISTED_LOCAL_COMMITS: usize = 20;
+/// The commits of `local` that `remote` does not have, newest first
+/// (`git2::Sort::TOPOLOGICAL | git2::Sort::TIME`), at most 20, each with
+/// its summary line, and whether that is all of them (R-7).
+pub(in super::super) fn local_only_commits(
+    repository: &git2::Repository,
+    local: git2::Oid,
+    remote: git2::Oid,
+) -> Result<(Vec<(git2::Oid, String)>, bool), git2::Error> {
+    commits_missing_from(repository, local, Some(remote))
+}
+/// `local_only_commits`, against `remote` when there is one; with none,
+/// every commit of `local` is missing from it.
+fn commits_missing_from(
+    repository: &git2::Repository,
+    local: git2::Oid,
+    remote: Option<git2::Oid>,
+) -> Result<(Vec<(git2::Oid, String)>, bool), git2::Error> {
+    let mut walk = repository.revwalk()?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+    walk.push(local)?;
+    if let Some(remote) = remote {
+        walk.hide(remote)?;
+    }
+    let mut commits = Vec::new();
+    for oid in walk {
+        let oid = oid?;
+        if commits.len() == LISTED_LOCAL_COMMITS {
+            return Ok((commits, false));
+        }
+        let commit = repository.find_commit(oid)?;
+        let summary = String::from_utf8_lossy(commit.summary_bytes().unwrap_or_default());
+        commits.push((oid, summary.into_owned()));
+    }
+    Ok((commits, true))
+}
+/// The refusal of a pull-only operation with the commits `listed` of its
+/// local primary, or `RecoveryRequired` when they could not be read.
+fn primary_has_local_commits(
+    listed: Result<(Vec<(git2::Oid, String)>, bool), git2::Error>,
+) -> SynchronizationError {
+    match listed {
+        Ok((commits, complete)) => {
+            SynchronizationError::PrimaryHasLocalCommits { commits, complete }
+        }
+        Err(_) => SynchronizationError::RecoveryRequired,
+    }
+}
+/// The pull-only decision after a plan (design Part D, O3, O4, O8): a
+/// pull-only operation on the primary never pushes and never merges, so a
+/// plan that would push (`push_needed`) or merge (`MergeRequired`) stops it
+/// with the local primary's own commits, listed against the fetched remote
+/// primary, before any merge window or local update. Anything else goes
+/// on (`Ok`), and any other plan error is the caller's to answer as it is
+/// today. A direct operation, and a context target, always go on.
+fn pull_only_plan_refusal(
+    repository: &git2::Repository,
+    pull_only: bool,
+    target: &SynchronizationTarget,
+    local: git2::Oid,
+    primary: Option<git2::Oid>,
+    planned: &Result<refs::CleanIntegrationPlan, SynchronizationError>,
+) -> Result<(), SynchronizationError> {
+    if !pull_only || !matches!(target, SynchronizationTarget::Primary) {
+        return Ok(());
+    }
+    match planned {
+        Ok(plan) if !plan.push_needed => Ok(()),
+        Ok(_) | Err(SynchronizationError::MergeRequired { .. }) => {
+            let primary = primary.ok_or(SynchronizationError::RecoveryRequired)?;
+            Err(primary_has_local_commits(local_only_commits(
+                repository, local, primary,
+            )))
+        }
+        Err(_) => Ok(()),
+    }
+}
+/// What a pull-only operation's push call decides (R-15): never a push.
+/// A push endpoint that advertises the candidate holds it: the operation
+/// is `AlreadyCurrent`. Any other is refused with the candidate's commits
+/// it lacks, listed against its advertised tip, or every commit of the
+/// candidate when it advertises no primary. Known limit: a push endpoint
+/// strictly ahead of the candidate lacks none of them, and is refused
+/// with an empty list, since the operation cannot settle on a tip that is
+/// not its candidate.
+fn pull_only_push_decision(
+    repository: &git2::Repository,
+    candidate: git2::Oid,
+    advertised: Option<git2::Oid>,
+) -> Result<Authority, SynchronizationError> {
+    if advertised == Some(candidate) {
+        return Ok(Authority::AlreadyCurrent(candidate));
+    }
+    Err(primary_has_local_commits(commits_missing_from(
+        repository, candidate, advertised,
+    )))
+}
+/// How an operation settles: a pull-only one always `AlreadyCurrent`, on
+/// its first call and on a resume after `PushVerified` alike, for it never
+/// pushes (decision 4); a direct one as `authority` says.
+fn pull_only_authority(pull_only: bool, authority: Authority) -> Authority {
+    if pull_only {
+        Authority::AlreadyCurrent(authority.oid())
+    } else {
+        authority
+    }
+}
 #[cfg(test)]
 pub(in super::super) fn promotion_test_publication_plan(
     service: &RepositoryService,
@@ -4120,16 +4319,44 @@ pub(in super::super) fn promotion_test_publication_plan(
     )
     .map(|_| ())
 }
+/// R-30: `TicketClosed` when `target` is a ticket context and `candidate`'s
+/// ticket does not hold the closure the fetched `primary`'s ticket holds.
+/// Any other target, and a primary that holds no closure, are not refused.
+fn primary_closure_push_refusal(
+    repository: &git2::Repository,
+    target: &SynchronizationTarget,
+    candidate: git2::Oid,
+    primary: git2::Oid,
+) -> Result<(), SynchronizationError> {
+    let SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    } = target
+    else {
+        return Ok(());
+    };
+    let ticket = crate::repository::closure::observe::ticket_path(item_id);
+    if prepare::lacks_primary_closure(repository, candidate, primary, &ticket)? {
+        Err(SynchronizationError::TicketClosed)
+    } else {
+        Ok(())
+    }
+}
 impl RepositoryService {
-    /// `error`, after ending the operation when it is `HistoryUnresolved`:
-    /// the owner's repair, not a call of the same request, settles that, so
-    /// the operation is cancelled and the reservation let go (as for a
-    /// refused push). With a push intended an earlier call may have
-    /// published, and a lifecycle child belongs to its parent, which blocks
-    /// on unresolved history before it runs one: both are left as they are
-    /// (`keep`). Should the ending fail, the operation is still pending and
-    /// still holds the reservation, which `HistoryUnresolved` would deny, so
-    /// the answer is `RecoveryRequired` and the row says it is pending.
+    /// `error`, after ending the operation when it is `HistoryUnresolved`,
+    /// `PrimaryHasLocalCommits` or `TicketClosed`: the owner's repair, Git
+    /// work outside Manyhands, or the forge's merge of the closure, not a
+    /// call of the same request, settles those, so the
+    /// operation is cancelled and the reservation let go (as for a refused
+    /// push). With a push intended an earlier call may have published, and
+    /// a lifecycle child belongs to its parent, which decides what becomes
+    /// of it (it blocks on unresolved history before it runs one, and lets
+    /// a child stopped by `TicketClosed` go): both are left as they are
+    /// (`keep`). A
+    /// pull-only operation is never kept: it pushes nothing (decision 5).
+    /// Should the ending fail, the operation is still pending and still
+    /// holds the reservation, which either answer would deny, so the answer
+    /// is `RecoveryRequired` and the row says it is pending.
     fn ended_if_unresolved(
         &self,
         root: &Path,
@@ -4137,8 +4364,12 @@ impl RepositoryService {
         keep: bool,
         error: SynchronizationError,
     ) -> SynchronizationError {
-        if matches!(error, SynchronizationError::HistoryUnresolved)
-            && !keep
+        if matches!(
+            error,
+            SynchronizationError::HistoryUnresolved
+                | SynchronizationError::PrimaryHasLocalCommits { .. }
+                | SynchronizationError::TicketClosed
+        ) && !keep
             && self
                 .request_synchronization_cancellation(root, owner)
                 .and_then(|()| self.check_synchronization_requests(root, owner))
@@ -4148,12 +4379,41 @@ impl RepositoryService {
         }
         error
     }
+    /// The tail of a publishing synchronization, from R-30's push decision
+    /// to the push: a ticket context does not push a head whose ticket lacks
+    /// the closure of the primary it fetched. Every path of a
+    /// synchronization that publishes ends at one candidate head, a merge
+    /// prepared in this pass having been given that closure already, so a
+    /// head that lacks it here is one nothing merged: a fast-forward, or a
+    /// head already integrated with the primary, even one the remote holds.
+    /// It answers `TicketClosed` and never calls `push`, ending the
+    /// operation as `ended_if_unresolved` does. `push` is the push itself
+    /// (`push_call`; a test passes one that records its call), and its
+    /// error is ended the same way.
+    #[allow(clippy::too_many_arguments)]
+    fn push_unless_unclosed(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        keep: bool,
+        repository: &git2::Repository,
+        target: &SynchronizationTarget,
+        candidate: git2::Oid,
+        primary: git2::Oid,
+        push: impl FnOnce() -> Result<bool, SynchronizationError>,
+    ) -> Result<bool, SynchronizationError> {
+        primary_closure_push_refusal(repository, target, candidate, primary)
+            .map_err(|error| self.ended_if_unresolved(root, owner, keep, error))?;
+        push().map_err(|error| self.ended_if_unresolved(root, owner, keep, error))
+    }
     /// The reservation of the operation `op`, a synchronization's or a
     /// lifecycle child's (`execution`). A new one (`new`: no row under its
     /// ID, as the caller read it before) has done nothing yet that a refusal
     /// would leave half done, and waits for a live holder in its way
     /// (`reserving`; a child's wait is decision 34's). One that takes up its
     /// own row, which holds what an earlier call did, is answered at once.
+    /// A new synchronization's row stores `pull_only` in its INSERT (R-11);
+    /// a child's never does, and a row taken up keeps what it stored.
     fn synchronization_reserve_owned(
         &self,
         root: &Path,
@@ -4161,13 +4421,33 @@ impl RepositoryService {
         target: &RemoteOperationTarget,
         execution: Option<&ChildExecution>,
         new: bool,
+        pull_only: bool,
     ) -> Result<RemoteReservationOutcome, RepositoryError> {
         match execution {
             Some(execution) => self.reserve_promotion_child(root, op, target, execution, new),
-            None if new => {
-                self.reserving(root, op, || self.reserve_remote_operation(root, op, target))
+            None => {
+                // `reserve_remote_operation`'s reservation of a
+                // synchronization, with its mode.
+                let reserve = || match self.reserve_remote_operation_kind(
+                    root,
+                    op,
+                    target,
+                    RemoteOperationPriority::Manual,
+                    None,
+                    None,
+                    pull_only,
+                )? {
+                    reservation::RemotePollReservationOutcome::Reservation(outcome) => Ok(outcome),
+                    reservation::RemotePollReservationOutcome::ConflictPending => {
+                        Err(state::recovery_required())
+                    }
+                };
+                if new {
+                    self.reserving(root, op, reserve)
+                } else {
+                    reserve()
+                }
             }
-            None => self.reserve_remote_operation(root, op, target),
         }
     }
     fn synchronization_restart_owned(
@@ -4302,6 +4582,23 @@ impl RepositoryService {
         )
     }
 
+    /// `remote_safe_point`, with `capture` run in the transaction that
+    /// acknowledges the point, once it has: a lifecycle's own write that must
+    /// land with the point's outcome, or never. It adds no rule of its own.
+    pub(in super::super) fn remote_safe_point_then<T>(
+        &self,
+        root: &Path,
+        owner: &RemoteReservation,
+        point: RemoteOperationSafePoint,
+        capture: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            i64,
+            RemoteSafePointOutcome,
+        ) -> Result<T, RepositoryError>,
+    ) -> Result<T, RepositoryError> {
+        self.remote_safe_point_with(root, owner, point, capture)
+    }
+
     /// Shared authenticated action fence. The caller supplies its own owned
     /// boundary; synchronization and promotion keep their distinct journals.
     pub(in super::super) fn with_scoped_action_remote<P: SessionCredentialProvider, T>(
@@ -4404,12 +4701,14 @@ impl RepositoryService {
     fn validates_resolution_sides(
         repository: &git2::Repository,
         token: &merge::ConflictPathToken,
+        primary_side: Option<git2::Oid>,
         bytes: &[u8],
     ) -> Result<bool, SynchronizationError> {
         validate::validates_resolution_sides(
             repository,
             &token.path,
             [token.base, token.local, token.incoming],
+            primary_side,
             bytes,
         )
         .map_err(Into::into)
@@ -4442,12 +4741,14 @@ impl RepositoryService {
     fn validates_external_integration(
         repository: &git2::Repository,
         step: &state::IntegrationStepEvidence,
+        primary_side: Option<git2::Oid>,
         candidate: git2::Oid,
     ) -> Result<bool, SynchronizationError> {
         validate::validates_external_integration(
             repository,
             step.intent.local_oid,
             step.intent.incoming_oid,
+            primary_side,
             candidate,
         )
         .map_err(Into::into)
@@ -4458,6 +4759,23 @@ impl RepositoryService {
         tree: &git2::Tree<'_>,
     ) -> Result<CanonicalTreeSnapshot, SynchronizationError> {
         validate::canonical_tree_sources(repository, tree).map_err(Into::into)
+    }
+
+    /// The primary side of a recorded synchronization's window, for the
+    /// closure rule of the validators (R-12): given only in a ticket
+    /// context's pinned window, none for a primary target or window zero.
+    pub(in super::super) fn synchronization_primary_side(
+        &self,
+        root: &Path,
+        operation_id: OperationId,
+        window_number: u32,
+    ) -> Result<Option<git2::Oid>, SynchronizationError> {
+        state::with_transaction(self, root, |tx, id| {
+            let record = state::read_operation(tx, id, operation_id)?
+                .ok_or_else(state::recovery_required)?;
+            state::window_primary_side(tx, &record, window_number)
+        })
+        .map_err(Into::into)
     }
 
     /// Inspect only the exact conflict retained by this synchronization. This
@@ -4747,8 +5065,13 @@ impl RepositoryService {
         let repository = Self::inspect_conflict_target(root, &target)?;
         // Retained candidates from an earlier process/version receive the same
         // all-side invariant gate before index/ref/retirement effects.
+        let primary_side = self.synchronization_primary_side(
+            root,
+            request.synchronization_id,
+            step.window_number,
+        )?;
         for (token, bytes) in &request.resolutions {
-            if !Self::validates_resolution_sides(&repository, token, bytes.bytes())? {
+            if !Self::validates_resolution_sides(&repository, token, primary_side, bytes.bytes())? {
                 return Ok(Some(merge::ResolveSynchronizationOutcome::ValidationFailed));
             }
         }
@@ -5146,6 +5469,11 @@ impl RepositoryService {
             return Ok(merge::ResolveSynchronizationOutcome::StaleObservation);
         }
         let preflight_repository = Self::inspect_conflict_target(&root, &inspection.target)?;
+        let primary_side = self.synchronization_primary_side(
+            &root,
+            request.synchronization_id,
+            request.observation.window_number,
+        )?;
         let mut supplied = std::collections::BTreeMap::new();
         for (token, bytes) in &request.resolutions {
             if token.observation != request.observation
@@ -5154,7 +5482,12 @@ impl RepositoryService {
             {
                 return Ok(merge::ResolveSynchronizationOutcome::ValidationFailed);
             }
-            if !Self::validates_resolution_sides(&preflight_repository, token, bytes.bytes())? {
+            if !Self::validates_resolution_sides(
+                &preflight_repository,
+                token,
+                primary_side,
+                bytes.bytes(),
+            )? {
                 return Ok(merge::ResolveSynchronizationOutcome::ValidationFailed);
             }
         }
@@ -6123,6 +6456,10 @@ impl RepositoryService {
                     }
                     _ => return Err(SynchronizationError::RecoveryRequired),
                 };
+                // Cannot arise: a pull-only operation never begins a merge.
+                if self.synchronization_pull_only(&root, &owner)? {
+                    return Err(SynchronizationError::RecoveryRequired);
+                }
                 let primary = record
                     .target
                     .primary_ref()
@@ -6167,6 +6504,15 @@ impl RepositoryService {
         let plan = RemoteRefPlan::from_configuration(remote_name, &config.primary_branch)
             .map_err(|_| SynchronizationError::RecoveryRequired)?;
         let target = request.target.operation_target(&plan);
+        // A new operation's mode, decided here from the configuration this
+        // call has just read and checked (R-14): its own new synchronization
+        // of the primary in a pull-request repository is pull-only. A
+        // context's, a lifecycle child's and a row taken up are not decided
+        // here. Its row's INSERT stores it (R-11).
+        let pull_only_if_new = existing.is_none()
+            && execution.is_none()
+            && matches!(request.target, SynchronizationTarget::Primary)
+            && config.integration() == crate::canonical::Integration::PullRequest;
         // Inspect same-ID rows before reconfiguring or preflighting mutable Git.
         // The reservation controller validates root, target and local ID coexistence.
         let preflight = if existing.is_none() {
@@ -6207,6 +6553,7 @@ impl RepositoryService {
                 &target,
                 execution,
                 existing.is_none(),
+                pull_only_if_new,
             )?
         };
         let reservation = match reservation {
@@ -6247,6 +6594,10 @@ impl RepositoryService {
                 return Err(SynchronizationError::RecoveryRequired);
             }
         };
+        // The operation's mode, as its row's INSERT stored it (R-11): every
+        // pull-only check of this call is of this answer, never of the
+        // configuration as it is now.
+        let pull_only = self.synchronization_pull_only(&root, &owner)?;
         if !self.synchronization_configuration_matches(&root, &plan, &configuration)? {
             return Err(SynchronizationError::ExternalChange);
         }
@@ -6289,6 +6640,10 @@ impl RepositoryService {
                         .is_none_or(|step| step.phase != state::IntegrationStepPhase::Applied);
                 Ok((window, unfinished))
             })?;
+            // Cannot arise: a pull-only operation never begins a merge.
+            if unfinished && pull_only {
+                return Err(SynchronizationError::RecoveryRequired);
+            }
             if unfinished {
                 // Complete only the original frozen pass before any new Fetch.
                 // In particular, an applied context never gets replayed when
@@ -6446,6 +6801,10 @@ impl RepositoryService {
         // to clear that intent; publication reconciliation decides instead,
         // from fresh Push-direction evidence.
         let push_intent = prior.is_some() && evidence.push_oid.is_some();
+        // What a refusal that ends the operation leaves as it is. A
+        // pull-only operation's is always ended: the `push_oid` its call
+        // records with nothing pushed is no push intent (decision 5).
+        let keep = !pull_only && (push_intent || execution.is_some());
         let mut continuation = false;
         if let Some(candidate) = pending_candidate {
             if push_intent {
@@ -6626,13 +6985,15 @@ impl RepositoryService {
                 {
                     return Err(SynchronizationError::RecoveryRequired);
                 }
+                // A pull-only operation verified only that the push
+                // endpoint holds its candidate: it published nothing.
                 return self.finish_synchronization_publication(
                     &request,
                     &owner,
                     &plan,
                     &configuration,
                     &target,
-                    Authority::Published(actual),
+                    pull_only_authority(pull_only, Authority::Published(actual)),
                     observer,
                     &updated,
                 );
@@ -6657,7 +7018,7 @@ impl RepositoryService {
                         &plan,
                         &configuration,
                         &target,
-                        authority,
+                        pull_only_authority(pull_only, authority),
                         observer,
                         &updated,
                     );
@@ -6672,23 +7033,30 @@ impl RepositoryService {
         let divergence = {
             let local =
                 self.inspect_synchronization_local(&root, &config.primary_branch, &request.target)?;
-            match graph_plan(
+            let planned = graph_plan(
                 &repository,
                 &request.target,
                 local,
                 primary,
                 context,
                 publication,
-            ) {
+            );
+            // A pull-only operation never pushes or merges the primary: it
+            // is refused here, before anything of a merge is recorded.
+            pull_only_plan_refusal(
+                &repository,
+                pull_only,
+                &request.target,
+                local,
+                primary,
+                &planned,
+            )
+            .map_err(|error| self.ended_if_unresolved(&root, &owner, keep, error))?;
+            match planned {
                 Ok(_) => false,
                 Err(SynchronizationError::MergeRequired { .. }) => true,
                 Err(error) => {
-                    return Err(self.ended_if_unresolved(
-                        &root,
-                        &owner,
-                        push_intent || execution.is_some(),
-                        error,
-                    ));
+                    return Err(self.ended_if_unresolved(&root, &owner, keep, error));
                 }
             }
         };
@@ -6825,15 +7193,20 @@ impl RepositoryService {
                     primary,
                     context,
                     publication,
+                );
+                // As after the divergence block's plan: before the local
+                // update, a pull-only operation that would push is refused.
+                pull_only_plan_refusal(
+                    &repository,
+                    pull_only,
+                    &request.target,
+                    local,
+                    primary,
+                    &integration,
                 )
-                .map_err(|error| {
-                    self.ended_if_unresolved(
-                        &root,
-                        &owner,
-                        push_intent || execution.is_some(),
-                        error,
-                    )
-                })?;
+                .map_err(|error| self.ended_if_unresolved(&root, &owner, keep, error))?;
+                let integration = integration
+                    .map_err(|error| self.ended_if_unresolved(&root, &owner, keep, error))?;
                 if resumed.is_some_and(|c| {
                     matches!(
                         c,
@@ -6872,6 +7245,14 @@ impl RepositoryService {
                     mark_local_update(self, &root, &request.target)?;
                     fast_forward(&fresh, selected.remote_ref(), local, integration.final_oid)?;
                     let _ = mark_local_update(self, &root, &request.target);
+                    record_primary_arrivals(
+                        self,
+                        &root,
+                        &request.target,
+                        &owner.operation_id(),
+                        local,
+                        integration.final_oid,
+                    );
                     updated = vec![hand_off_context(&request.target)];
                     local_target(self, &root, &config.primary_branch, &request.target)
                         .map_err(|_| SynchronizationError::RecoveryRequired)?;
@@ -6904,61 +7285,87 @@ impl RepositoryService {
         // local merge and the open attempt intact for a later deliberate
         // invocation, never a refetch/merge loop, a regenerated candidate or
         // a forced update.
-        let pushed = self.push_call(
-            &steps,
-            session,
-            observer,
+        // R-30: the one head every path above ends at, the plan's and a
+        // merge's alike, is not pushed without the primary's closure.
+        let primary = primary.ok_or(SynchronizationError::PrimaryMissing)?;
+        let pushed = self.push_unless_unclosed(
+            &root,
+            &owner,
+            keep,
+            &repository,
+            &request.target,
             candidate,
-            &mut evidence,
-            |push, evidence, call| {
-                if self.observation_configuration_in(call, &root, &plan)? != configuration {
-                    return Err(SynchronizationError::ExternalChange);
-                }
-                if push.is_none()
-                    && let Some(boundary) = push_absence_boundary
-                {
-                    return Err(boundary.error());
-                }
-                if publication_open {
-                    if push == Some(candidate) {
-                        return Ok(None);
-                    }
-                    // Fetch and Push are independent endpoints: only the
-                    // Push-direction advertisement decides whether an
-                    // ordinary update can apply.
-                    //
-                    // Known limit: when the Push endpoint is strictly AHEAD
-                    // of the candidate (the candidate is already contained
-                    // there, but a distinct Fetch endpoint does not yet show
-                    // that descendant), this is still `PushRejected` on
-                    // every invocation until Fetch catches up. Nothing is
-                    // pushed and nothing is claimed; a verified attempt must
-                    // equal the advertisement, and integrating Push-only
-                    // history is refused by design.
-                    if push.is_some()
-                        && push_intent_relation(&repository, candidate, push)?
-                            != PushIntentRelation::Behind
-                    {
-                        return Err(SynchronizationError::PushRejected);
-                    }
-                    return Ok(Some(PushIntent::Attempt { advertised: push }));
-                }
-                evidence.push_oid = Some(candidate);
-                evidence.push_advertised_oid = push;
-                if push == Some(candidate) {
-                    return Ok(None);
-                }
-                if resumed == Some(Checkpoint::PushVerified) {
-                    return Err(SynchronizationError::RecoveryRequired);
-                }
-                if push.is_some_and(|oid| {
-                    !repository
-                        .graph_descendant_of(candidate, oid)
-                        .unwrap_or(false)
-                }) {
-                    return Err(SynchronizationError::PushRejected);
-                }
-                Ok(Some(PushIntent::Checkpoint { resumed }))
+            primary,
+            || {
+                self.push_call(
+                    &steps,
+                    session,
+                    observer,
+                    candidate,
+                    &mut evidence,
+                    |push, evidence, call| {
+                        if self.observation_configuration_in(call, &root, &plan)? != configuration {
+                            return Err(SynchronizationError::ExternalChange);
+                        }
+                        if push.is_none()
+                            && let Some(boundary) = push_absence_boundary
+                        {
+                            return Err(boundary.error());
+                        }
+                        // R-15: a pull-only operation never pushes. The push
+                        // endpoint holds the candidate, which is recorded as the
+                        // ordinary call that pushes nothing records it, or the
+                        // operation is refused with what that endpoint lacks.
+                        if pull_only {
+                            pull_only_push_decision(&repository, candidate, push)?;
+                            if !publication_open {
+                                evidence.push_oid = Some(candidate);
+                                evidence.push_advertised_oid = push;
+                            }
+                            return Ok(None);
+                        }
+                        if publication_open {
+                            if push == Some(candidate) {
+                                return Ok(None);
+                            }
+                            // Fetch and Push are independent endpoints: only the
+                            // Push-direction advertisement decides whether an
+                            // ordinary update can apply.
+                            //
+                            // Known limit: when the Push endpoint is strictly AHEAD
+                            // of the candidate (the candidate is already contained
+                            // there, but a distinct Fetch endpoint does not yet show
+                            // that descendant), this is still `PushRejected` on
+                            // every invocation until Fetch catches up. Nothing is
+                            // pushed and nothing is claimed; a verified attempt must
+                            // equal the advertisement, and integrating Push-only
+                            // history is refused by design.
+                            if push.is_some()
+                                && push_intent_relation(&repository, candidate, push)?
+                                    != PushIntentRelation::Behind
+                            {
+                                return Err(SynchronizationError::PushRejected);
+                            }
+                            return Ok(Some(PushIntent::Attempt { advertised: push }));
+                        }
+                        evidence.push_oid = Some(candidate);
+                        evidence.push_advertised_oid = push;
+                        if push == Some(candidate) {
+                            return Ok(None);
+                        }
+                        if resumed == Some(Checkpoint::PushVerified) {
+                            return Err(SynchronizationError::RecoveryRequired);
+                        }
+                        if push.is_some_and(|oid| {
+                            !repository
+                                .graph_descendant_of(candidate, oid)
+                                .unwrap_or(false)
+                        }) {
+                            return Err(SynchronizationError::PushRejected);
+                        }
+                        Ok(Some(PushIntent::Checkpoint { resumed }))
+                    },
+                )
             },
         )?;
         let authority = match (publication_open, pushed) {
@@ -7008,7 +7415,7 @@ impl RepositoryService {
             &plan,
             &configuration,
             &target,
-            authority,
+            pull_only_authority(pull_only, authority),
             observer,
             &updated,
         )
@@ -7581,6 +7988,21 @@ fn hand_off_context(target: &SynchronizationTarget) -> ContextKey {
         SynchronizationTarget::Context { item_id, .. } => ContextKey::Item(item_id.clone()),
     }
 }
+/// Records the arrivals of a synchronization's move of the local primary from
+/// `before` to `after`, once it has been made; a move of a ticket's or a
+/// document's branch is not the primary's and records nothing.
+fn record_primary_arrivals(
+    service: &RepositoryService,
+    root: &Path,
+    target: &SynchronizationTarget,
+    operation: &OperationId,
+    before: git2::Oid,
+    after: git2::Oid,
+) {
+    if matches!(target, SynchronizationTarget::Primary) {
+        crate::repository::item_merges::record_after_move(service, root, operation, before, after);
+    }
+}
 /// Marks the context a synchronization of `target` updates dirty, as a
 /// checkpoint marks the context it commits to, under the repository lease
 /// the update holds. It is marked once the update's intent is recorded and
@@ -7741,7 +8163,9 @@ fn backfill_expected_oid(evidence: &mut Evidence, local: git2::Oid) {
 ///
 /// The second value is the commit the newest publication of the context
 /// put there, among those the classification counts as proven: `None` with
-/// no such publication.
+/// no such publication. The third is the commit of every publication the
+/// classification counts, proven or an intent, compatible or not, in row
+/// order: `None` for one whose commit is not recorded.
 fn push_absence(
     connection: &rusqlite::Connection,
     id: i64,
@@ -7750,9 +8174,9 @@ fn push_absence(
     target: &RemoteOperationTarget,
     own: Option<OperationId>,
     unissued: Option<OperationId>,
-) -> Result<(Option<PushAbsenceBoundary>, Option<git2::Oid>), RepositoryError> {
+) -> Result<PushAbsence, RepositoryError> {
     let Some((kind, item_id)) = target.item() else {
-        return Ok((None, None));
+        return Ok((None, None, Vec::new()));
     };
     // R1 retires only the previous context's publication history. New
     // ambiguous/verified attempts must still fence absence, even before
@@ -7791,6 +8215,7 @@ fn push_absence(
     let mut incompatible = false;
     // The row and the commit of the newest proven publication.
     let mut newest: Option<(i64, git2::Oid)> = None;
+    let mut counted = Vec::new();
     for operation in ids {
         let operation = OperationId::parse(&operation).map_err(|_| state::recovery_required())?;
         if Some(operation) == own {
@@ -7855,6 +8280,7 @@ fn push_absence(
             {
                 continue;
             }
+            counted.push(published);
             if record.generation != generation || record.target != *target {
                 incompatible = true;
             } else if proven {
@@ -7885,9 +8311,19 @@ fn push_absence(
         } else {
             None
         },
-        newest.map(|(_, published)| published),
+        newest,
+        counted,
     ))
 }
+
+/// What `push_absence` classifies: the boundary, the journal row and the
+/// commit of the newest proven publication, and the commit of every
+/// publication it counts.
+type PushAbsence = (
+    Option<PushAbsenceBoundary>,
+    Option<(i64, git2::Oid)>,
+    Vec<Option<git2::Oid>>,
+);
 
 /// How the deletion of an item's published editing branch is recorded, as
 /// the preview of `item republish` reads it (fact 55): from the records the
@@ -7944,6 +8380,104 @@ pub(crate) struct RepublishConsent {
     pub(crate) local: git2::Oid,
 }
 
+/// What `republish_evidence_in` reads: the evidence, the commit of every
+/// publication the push-absence classification counts in row order (`None`
+/// for one whose commit is not recorded), and the journal row of the newest
+/// proven one.
+pub(crate) type RepublishRead = (RepublishEvidence, Vec<Option<git2::Oid>>, Option<i64>);
+
+/// `republish_evidence` over a registry transaction, for the plan of the
+/// repository at `root`. A closure's prepare reads it in its own
+/// read-only transaction.
+pub(crate) fn republish_evidence_in(
+    tx: &rusqlite::Connection,
+    id: i64,
+    root: &Path,
+    plan: &RemoteRefPlan,
+    kind: AuthoringKind,
+    item_id: &crate::canonical::ItemId,
+) -> Result<RepublishRead, RepositoryError> {
+    use rusqlite::OptionalExtension;
+    let target = SynchronizationTarget::Context {
+        kind,
+        item_id: item_id.clone(),
+    }
+    .operation_target(plan);
+    let generation = state::generation(tx, id)?;
+    let (boundary, newest, counted) = push_absence(tx, id, root, generation, &target, None, None)?;
+    let proven = newest.map(|(_, published)| published);
+    let fetched: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT state, last_advertised_oid FROM remote_context_states
+                  WHERE repository_id = ?1 AND kind = ?2 AND item_id = ?3",
+            rusqlite::params![id, authoring_kind_segment(&kind), item_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| state::recovery_required())?;
+    let none = |deletion| RepublishEvidence {
+        deletion,
+        last_published: None,
+    };
+    // History lost (a row, or the cache-loss flag) but a tracking ref
+    // says a fetch once saw the branch, and a current batch does not
+    // advertise it now: a deletion, last published at the tracking ref.
+    let lost_then_gone = if fetched
+        .as_ref()
+        .is_none_or(|(state, _)| state == "history_unknown")
+    {
+        let snapshot = state::read_snapshot(tx, id)?;
+        let target = plan.context(kind, item_id);
+        if snapshot.fetch_publication_evidence_for(kind, item_id)
+            == RemotePublicationEvidence::HistoryUnknown
+            && snapshot.has_current_batch()
+            && !snapshot
+                .observations()
+                .iter()
+                .any(|observation| observation.remote_ref() == Some(target.remote_ref()))
+        {
+            git2::Repository::open(root)
+                .map_err(|_| state::recovery_required())?
+                .refname_to_id(target.tracking_ref())
+                .ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let evidence = match (boundary, fetched) {
+        (Some(PushAbsenceBoundary::Ambiguous { .. }), _) => none(DeletionEvidence::Ambiguous),
+        (Some(PushAbsenceBoundary::Unknown), _) => none(DeletionEvidence::Unknown),
+        (Some(PushAbsenceBoundary::Deleted) | None, Some((state, advertised)))
+            if state == "remotely_deleted" =>
+        {
+            RepublishEvidence {
+                deletion: DeletionEvidence::Fetched,
+                last_published: advertised
+                    .map(|oid| git2::Oid::from_str(&oid).map_err(|_| state::recovery_required()))
+                    .transpose()?,
+            }
+        }
+        // A fetch last found the branch there.
+        (Some(PushAbsenceBoundary::Deleted) | None, Some((state, _)))
+            if matches!(state.as_str(), "observed" | "unmaterialized" | "malformed") =>
+        {
+            none(DeletionEvidence::None)
+        }
+        (None, _) if lost_then_gone.is_some() => RepublishEvidence {
+            deletion: DeletionEvidence::Fetched,
+            last_published: lost_then_gone,
+        },
+        (Some(PushAbsenceBoundary::Deleted), _) => RepublishEvidence {
+            deletion: DeletionEvidence::Pushed,
+            last_published: proven,
+        },
+        (None, _) => none(DeletionEvidence::None),
+    };
+    Ok((evidence, counted, newest.map(|(row, _)| row)))
+}
+
 impl RepositoryService {
     /// How the deletion of the editing branch of the item `item_id`, of
     /// `kind`, in the repository at `root` is recorded. Read only: it
@@ -7961,7 +8495,6 @@ impl RepositoryService {
         kind: AuthoringKind,
         item_id: &crate::canonical::ItemId,
     ) -> Result<RepublishEvidence, RepositoryError> {
-        use rusqlite::OptionalExtension;
         let ConfigurationInspection::Valid(config) = read_configuration(root)? else {
             return Err(state::recovery_required());
         };
@@ -7970,87 +8503,8 @@ impl RepositoryService {
         };
         let plan = RemoteRefPlan::from_configuration(remote_name, &config.primary_branch)
             .map_err(|_| state::recovery_required())?;
-        let target = SynchronizationTarget::Context {
-            kind,
-            item_id: item_id.clone(),
-        }
-        .operation_target(&plan);
         state::with_transaction(self, root, |tx, id| {
-            let generation = state::generation(tx, id)?;
-            let (boundary, proven) = push_absence(tx, id, root, generation, &target, None, None)?;
-            let fetched: Option<(String, Option<String>)> = tx
-                .query_row(
-                    "SELECT state, last_advertised_oid FROM remote_context_states
-                      WHERE repository_id = ?1 AND kind = ?2 AND item_id = ?3",
-                    rusqlite::params![id, authoring_kind_segment(&kind), item_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(|_| state::recovery_required())?;
-            let none = |deletion| RepublishEvidence {
-                deletion,
-                last_published: None,
-            };
-            // History lost (a row, or the cache-loss flag) but a tracking ref
-            // says a fetch once saw the branch, and a current batch does not
-            // advertise it now: a deletion, last published at the tracking ref.
-            let lost_then_gone = if fetched
-                .as_ref()
-                .is_none_or(|(state, _)| state == "history_unknown")
-            {
-                let snapshot = state::read_snapshot(tx, id)?;
-                let target = plan.context(kind, item_id);
-                if snapshot.fetch_publication_evidence_for(kind, item_id)
-                    == RemotePublicationEvidence::HistoryUnknown
-                    && snapshot.has_current_batch()
-                    && !snapshot
-                        .observations()
-                        .iter()
-                        .any(|observation| observation.remote_ref() == Some(target.remote_ref()))
-                {
-                    git2::Repository::open(root)
-                        .map_err(|_| state::recovery_required())?
-                        .refname_to_id(target.tracking_ref())
-                        .ok()
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            Ok(match (boundary, fetched) {
-                (Some(PushAbsenceBoundary::Ambiguous { .. }), _) => {
-                    none(DeletionEvidence::Ambiguous)
-                }
-                (Some(PushAbsenceBoundary::Unknown), _) => none(DeletionEvidence::Unknown),
-                (Some(PushAbsenceBoundary::Deleted) | None, Some((state, advertised)))
-                    if state == "remotely_deleted" =>
-                {
-                    RepublishEvidence {
-                        deletion: DeletionEvidence::Fetched,
-                        last_published: advertised
-                            .map(|oid| {
-                                git2::Oid::from_str(&oid).map_err(|_| state::recovery_required())
-                            })
-                            .transpose()?,
-                    }
-                }
-                // A fetch last found the branch there.
-                (Some(PushAbsenceBoundary::Deleted) | None, Some((state, _)))
-                    if matches!(state.as_str(), "observed" | "unmaterialized" | "malformed") =>
-                {
-                    none(DeletionEvidence::None)
-                }
-                (None, _) if lost_then_gone.is_some() => RepublishEvidence {
-                    deletion: DeletionEvidence::Fetched,
-                    last_published: lost_then_gone,
-                },
-                (Some(PushAbsenceBoundary::Deleted), _) => RepublishEvidence {
-                    deletion: DeletionEvidence::Pushed,
-                    last_published: proven,
-                },
-                (None, _) => none(DeletionEvidence::None),
-            })
+            republish_evidence_in(tx, id, root, &plan, kind, item_id).map(|(evidence, ..)| evidence)
         })
     }
 
@@ -8146,6 +8600,7 @@ impl RepositoryService {
                 &target,
                 None,
                 true,
+                false,
             )?,
             Some(record) => {
                 if record.target != target {
@@ -8449,6 +8904,7 @@ impl RepositoryService {
                 &record.target,
                 execution,
                 false,
+                false,
             )?
             else {
                 return Err(SynchronizationError::RecoveryRequired);
@@ -8475,6 +8931,7 @@ impl RepositoryService {
                 &record.target,
                 execution,
                 false,
+                false,
             )?;
             return Err(SynchronizationError::Interrupted);
         }
@@ -8486,6 +8943,7 @@ impl RepositoryService {
                 request.operation_id,
                 &record.target,
                 execution,
+                false,
                 false,
             )?;
             return Err(SynchronizationError::RecoveryRequired);
