@@ -989,6 +989,37 @@ pub(in super::super) fn local_runs<S: Subject>(make: impl Fn() -> S) {
         assert!(matches!(again, Err(E::ExternalChange)), "R1: {again:?}");
         assert!(paths(&s) == [true, true], "R1: still");
     }
+    // R1 with no remote, for what only CC12's two checks find: a lock on the
+    // worktree taken after consent (the consent's own observation does not see
+    // it) ends the record refused before `worktree_removing` is written, with
+    // nothing removed, as the remote path ends it. Such a record could not be
+    // abandoned.
+    {
+        let s = make();
+        s.merge_into_primary();
+        let preview = ready(&s);
+        let op = OperationId::new();
+        let token = CancellationToken::new();
+        token.cancel();
+        run_with(&s, op, preview.expectation(), &token).unwrap_err();
+        s.repo()
+            .find_worktree(&s.id().to_string())
+            .unwrap()
+            .lock(Some("a test"))
+            .unwrap();
+        let result = run(&s, op, preview.expectation());
+        assert!(
+            matches!(result, Err(E::ExternalChange)),
+            "R1 locked: {result:?}"
+        );
+        assert_eq!(stored(&s, op).step(), ParentStep::Abandoned, "R1 locked");
+        assert!(paths(&s) == [true, true], "R1 locked: nothing is removed");
+        let again = run(&s, op, preview.expectation());
+        assert!(
+            matches!(again, Err(E::ExternalChange)),
+            "R1 locked: {again:?}"
+        );
+    }
     // K-22 at `confirmed`: a registry that now holds a remote is a difference
     // from consent, R1; the same stored plan for a record at `confirmed`.
     {
@@ -1375,7 +1406,7 @@ pub(in super::super) fn listed_and_resumed<S: Subject>(make: impl Fn() -> S) {
             hooks.borrow_mut().insert(
                 root,
                 Box::new(move |_, point| {
-                    if point == FailurePoint::AfterConfirmed {
+                    if point == FailurePoint::DuringWorktreeRemoval {
                         std::fs::write(&file, &unsaved).unwrap();
                     }
                 }),

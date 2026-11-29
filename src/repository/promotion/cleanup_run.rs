@@ -1105,6 +1105,21 @@ fn retire_locally<C: CleanupLifecycle>(
         .merged_context()
         .ok_or(Halt::Stopped(Clean::RecoveryRequired))?;
     let cleanup = ContextCleanup::acquire(root).map_err(recovery)?;
+    // CC12's two checks against `L`, as the remote path runs them before its
+    // delete: with no remote, what they find at `confirmed` refuses with nothing
+    // removed (R1), so no record is left at `worktree_removing` for a removal
+    // that touched nothing, which `operation abandon` could not end.
+    if r.step() == Step::Confirmed
+        && (!matches!(
+            cleanup.precheck_head_and_status(service, kind, r.item_id(), oid),
+            Precheck::Ok
+        ) || !matches!(
+            cleanup.full_check(service, kind, r.item_id(), oid),
+            Precheck::Ok
+        ))
+    {
+        return Err(Halt::Refused);
+    }
     // With no remote the outcome is `none`, and is written with the step that
     // goes to the worktree; with one it was written with the step after the
     // delete.
