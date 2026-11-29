@@ -4,7 +4,10 @@
 //! (else its short code), a remote by its name and a host by its host name;
 //! never a path, a draft's own title or an address (decision 21).
 
-use manyhands::{canonical::ItemId, repository::AuthoringKind};
+use manyhands::{
+    canonical::ItemId,
+    repository::{AuthoringKind, ItemDtoKind},
+};
 
 use crate::desktop::services::requests::Intent;
 
@@ -38,14 +41,19 @@ pub(super) struct Words {
 /// The item an intent is about, by its kind.
 pub(super) fn item_of(intent: &Intent) -> Option<(AuthoringKind, &ItemId)> {
     use AuthoringKind::{Document, Ticket};
+    // A lifecycle request is about its own item, whatever its verb (LP2).
+    if let Some((_, kind, id)) = intent.lifecycle_item() {
+        let kind = match kind {
+            ItemDtoKind::Ticket => Ticket,
+            ItemDtoKind::Document => Document,
+        };
+        return Some((kind, id));
+    }
     match intent {
         Intent::DocumentSave { id, .. }
         | Intent::DocumentCreate { id, .. }
-        | Intent::DocumentMove { id, .. }
-        | Intent::DocumentPromote { id, .. } => Some((Document, id)),
-        Intent::TicketSave { id, .. }
-        | Intent::TicketCreate { id, .. }
-        | Intent::TicketClose { id, .. } => Some((Ticket, id)),
+        | Intent::DocumentMove { id, .. } => Some((Document, id)),
+        Intent::TicketSave { id, .. } | Intent::TicketCreate { id, .. } => Some((Ticket, id)),
         Intent::ContextPrepare { kind, id, .. }
         | Intent::ContextRelease { kind, id, .. }
         | Intent::ContextRetire { kind, id, .. }

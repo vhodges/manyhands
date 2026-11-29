@@ -140,15 +140,29 @@ impl CreatedContexts {
         // A close or merge tidied up retired the item's context (D5 A4).
         if let Some(MutationDataDto::Lifecycle(data)) = &envelope.data
             && data.cleanup == Some(LifecycleCleanupState::Complete)
-            && matches!(
-                intent,
-                Intent::TicketClose { .. }
-                    | Intent::DocumentPromote { .. }
-                    | Intent::OperationResume { .. }
-            )
+            && (intent.lifecycle_verb().is_some()
+                || matches!(intent, Intent::OperationResume { .. }))
             && let Some(root) = intent.root().and_then(|root| root.to_str())
         {
             self.remove(&ContextKey::new(root, data.kind, &data.item_id));
+            return false;
+        }
+        // A branch record that committed took the item's context out as a
+        // save does, or its release on leaving would be refused (Ruling
+        // 6a-1): a pull-request close, a new branch or a withdraw, own or
+        // resumed. The data names no item: the answer's scope does, else
+        // the request's intent. One that wrote nothing changes nothing, and
+        // a promotion reports no checkpoint.
+        if let Some(MutationDataDto::PullRequestClosure(_)) = &envelope.data
+            && envelope.effects.checkpoint == CheckpointEffect::Committed
+            && let Some(root) = intent.root().and_then(|root| root.to_str())
+            && let Some(item) = envelope
+                .scope
+                .item_id
+                .clone()
+                .or_else(|| intent.lifecycle_item().map(|(_, _, item)| item.to_string()))
+        {
+            self.remove(&ContextKey::new(root, ItemDtoKind::Ticket, &item));
             return false;
         }
         let Some(key) = ContextKey::of(intent) else {

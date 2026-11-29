@@ -90,6 +90,9 @@ pub(crate) fn note_local(primary: &str) -> String {
 }
 pub(crate) const NOTE_CLOSE: &str = "Saving lets the close continue.";
 pub(crate) const NOTE_MERGE: &str = "Saving lets the merge continue.";
+/// A pull-request promote's: nothing merges (Part F item 7; for the owner's
+/// eye).
+pub(crate) const NOTE_APPROVE: &str = "Saving lets the approval continue.";
 /// `external_change`: the comparison was read again (P11).
 pub(crate) const CHANGED: &str = "This changed while you were choosing.";
 /// A Save found another window's set of this conflict (R-12).
@@ -153,25 +156,30 @@ pub(crate) enum SheetSource {
     /// A close's child synchronization, with the close's request when this
     /// session holds it.
     Close(Option<DesktopRequestId>),
-    /// A merge's, likewise.
+    /// A direct merge's, likewise.
     Merge(Option<DesktopRequestId>),
+    /// A pull-request promote's, likewise: it merges nothing.
+    Approve(Option<DesktopRequestId>),
 }
 
 impl SheetSource {
     /// What Saving does (decision 15); `primary` names the primary branch.
-    fn note(self, primary: &str) -> String {
+    pub(crate) fn note(self, primary: &str) -> String {
         match self {
             Self::Share | Self::Post => NOTE_SHARE.to_owned(),
             Self::Local => note_local(primary),
             Self::Close(_) => NOTE_CLOSE.to_owned(),
             Self::Merge(_) => NOTE_MERGE.to_owned(),
+            Self::Approve(_) => NOTE_APPROVE.to_owned(),
         }
     }
 
     fn conflict(self) -> ConflictSource {
         match self {
             Self::Local => ConflictSource::Local,
-            Self::Share | Self::Post | Self::Close(_) | Self::Merge(_) => ConflictSource::Remote,
+            Self::Share | Self::Post | Self::Close(_) | Self::Merge(_) | Self::Approve(_) => {
+                ConflictSource::Remote
+            }
         }
     }
 }

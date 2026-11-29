@@ -347,14 +347,10 @@ impl<'a> Row<'a> {
     }
 
     /// A finished lifecycle's outcome lines, from its answer, as one
-    /// description (B2): the merge, the sharing and the tidy-up.
+    /// description (B2): the merge, the sharing and the tidy-up. A resume
+    /// of a lifecycle reads the answer the model kept for it, as the
+    /// lifecycle's own request does (LP1, LP2).
     fn lifecycle_lines(&self) -> Option<String> {
-        if !matches!(
-            self.request.intent,
-            Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-        ) {
-            return None;
-        }
         let envelope = self.operations.lifecycle_answer(self.id())?;
         let reach = Reach::of(envelope, None);
         let lines = outcome_lines(envelope, &reach, &self.names.primary);

@@ -306,11 +306,7 @@ pub(crate) fn reopen(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<LifecycleDialog>> {
-    let (kind, id) = match &request.intent {
-        Intent::TicketClose { id, .. } => (ItemDtoKind::Ticket, id),
-        Intent::DocumentPromote { id, .. } => (ItemDtoKind::Document, id),
-        _ => return None,
-    };
+    let (_, kind, id) = request.intent.lifecycle_item()?;
     let heading = Heading {
         kind,
         short: short_id(&id.to_string()),
@@ -333,12 +329,7 @@ pub(crate) fn reopen_as(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<LifecycleDialog>> {
-    if !matches!(
-        request.intent,
-        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-    ) {
-        return None;
-    }
+    request.intent.lifecycle_verb()?;
     let opening = Opening {
         intent: request.intent.clone(),
         heading,

@@ -206,10 +206,7 @@ impl Credential {
 
 /// The item's ID a lifecycle request names, for its entry.
 pub(crate) fn item_of(intent: &Intent) -> Option<String> {
-    match intent {
-        Intent::TicketClose { id, .. } | Intent::DocumentPromote { id, .. } => {
-            Some(super::short_id(&id.to_string()))
-        }
-        _ => None,
-    }
+    intent
+        .lifecycle_item()
+        .map(|(_, _, id)| super::short_id(&id.to_string()))
 }

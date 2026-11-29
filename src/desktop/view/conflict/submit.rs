@@ -193,9 +193,8 @@ impl ResolveSheet {
     /// applied, whether or not this sheet is still open (R-10, I-3): the
     /// drain runs it.
     fn register(&mut self, request: RequestId) {
-        let lifecycle = match self.source {
-            SheetSource::Close(lifecycle) | SheetSource::Merge(lifecycle) => lifecycle,
-            SheetSource::Share | SheetSource::Post | SheetSource::Local => return,
+        let Some((_, lifecycle)) = self.source.lifecycle() else {
+            return;
         };
         // Watched until the sheet closes (`ResolveSheet::new`).
         if !self.watching.contains(&request) {
@@ -385,14 +384,10 @@ impl ResolveSheet {
             return;
         }
         let followed = self.services.followups().take_followed(resolution);
-        if let (Some(Followed::Resumed(resume)), SheetSource::Close(_) | SheetSource::Merge(_)) =
-            (followed, self.source)
+        if let (Some(Followed::Resumed(resume)), Some((verb, _))) =
+            (followed, self.source.lifecycle())
         {
-            let (root, id) = (self.root.clone(), self.item.clone());
-            let intent = match self.source {
-                SheetSource::Close(_) => Intent::TicketClose { root, id },
-                _ => Intent::DocumentPromote { root, id },
-            };
+            let intent = verb.request(self.root.clone(), self.item.clone());
             follow_resume(
                 intent,
                 self.heading.clone(),
@@ -404,10 +399,8 @@ impl ResolveSheet {
             );
             return;
         }
-        let (
-            Some(Followed::Resent),
-            SheetSource::Close(Some(lifecycle)) | SheetSource::Merge(Some(lifecycle)),
-        ) = (followed, self.source)
+        let (Some(Followed::Resent), Some((_, Some(lifecycle)))) =
+            (followed, self.source.lifecycle())
         else {
             return;
         };

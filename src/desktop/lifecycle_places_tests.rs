@@ -1,0 +1,1137 @@
+//! Design Part K's LP2 and R-46: every place of the desktop that asks
+//! whether a request is a lifecycle, or which item it is about, answers the
+//! same for every verb, and no close-or-promote match stands outside the
+//! execution ledger's list (Appendix C, Table K and section 7).
+//!
+//! `lp2_every_place_knows_a_lifecycle` has a row per place that Table K
+//! pins to Task 6b, each fed a close and a promote. A place that needs a
+//! window to run (the dialog's reopening, its repair, its republish, the
+//! sheet's follow-up) decides through `Intent::lifecycle_item` or
+//! `SheetSource::lifecycle`, which its row feeds: the shell tests Table K
+//! names for the place run the rest. The withdraw and cleanup rows come in
+//! Tasks 9 and 11. Every row is built and then judged, so one run names
+//! every row that fails.
+
+use std::{
+    fmt::Debug,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use manyhands::{
+    canonical::ItemId,
+    repository::{
+        AuthoringKind, ConflictNextAction, ConflictNextDto, ContextMutationDto, ItemDtoKind,
+        LifecycleBlocker, LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMutationDto,
+        LifecycleMutationType, LifecyclePublicationState, MutationDataDto, OperationAction,
+        OperationDto, OperationFamily, OperationId, OperationNextAction, OperationOwner,
+        PullRequestClosureMutationDto, RequestId, SynchronizationConflictMutationDto,
+        SynchronizationConflictType,
+    },
+    results::{
+        CheckpointEffect, CleanupEffect, Effects, Envelope, IntegrationEffect, Outcome,
+        PublicationEffect, RecoveryAction, RecoveryActionKind, ResultCode, Scope,
+    },
+};
+use serde_json::json;
+
+use crate::desktop::{
+    model::{
+        activity::{
+            Inputs, SharingFacts, derive, requests::RequestFacts, rows::ActivityAction,
+            rows::Derived, rows::RowKey, states::DraftsInput,
+        },
+        lifecycle_lock::LockKey,
+        operations::{LifecycleRow, Operations, ReviewOf},
+        polling::{KeyId, PollSchedule},
+        stamp::RepoKey,
+    },
+    services::{
+        JobKind,
+        created_contexts::{ContextKey, CreatedContexts},
+        lifecycle_of,
+        pending_conflicts::{PendingConflict, PendingSource},
+        published_item,
+        requests::{DesktopRequest, DesktopRequestId, Intent, Lane, LifecycleVerb, RequestState},
+        worker::{WorkerEvent, WorkerHandle},
+    },
+    test_support::fixtures::{Fixture, item_id},
+    view::{
+        conflict::{Entry, NOTE_CLOSE, NOTE_MERGE, SheetSource},
+        lifecycle::item_of as dialog_item_of,
+    },
+};
+
+const ROOT: &str = "/fixture/a";
+const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD0";
+const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+const PARENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY3";
+
+fn root() -> PathBuf {
+    PathBuf::from(ROOT)
+}
+
+fn close() -> Intent {
+    Intent::TicketClose {
+        root: root(),
+        id: item_id(TICKET),
+    }
+}
+
+fn promote() -> Intent {
+    Intent::DocumentPromote {
+        root: root(),
+        id: item_id(DOCUMENT),
+    }
+}
+
+fn resume(operation: &str) -> Intent {
+    Intent::OperationResume {
+        root: root(),
+        operation_id: OperationId::parse(operation).unwrap(),
+    }
+}
+
+/// Each row of a table is judged, never stopped on.
+struct Rows(Vec<String>);
+
+impl Rows {
+    fn expect<T: PartialEq + Debug>(&mut self, row: &str, found: T, expected: T) {
+        if found != expected {
+            self.0
+                .push(format!("{row}: found {found:?}, expected {expected:?}"));
+        }
+    }
+
+    fn holds(&mut self, row: &str, holds: bool) {
+        if !holds {
+            self.0.push(format!("{row}: does not hold"));
+        }
+    }
+}
+
+fn answer(
+    outcome: Outcome,
+    code: ResultCode,
+    data: Option<MutationDataDto>,
+    effects: Effects,
+) -> Envelope<MutationDataDto> {
+    let mut envelope = Envelope::<MutationDataDto>::mutation(
+        "fixture",
+        Scope {
+            item_id: Some(TICKET.to_owned()),
+            ..Scope::default()
+        },
+        outcome,
+        code,
+    );
+    envelope.effects = effects;
+    envelope.data = data;
+    envelope
+}
+
+/// A direct close's or promotion's data, tidied up.
+fn direct(kind: ItemDtoKind, item: &str) -> MutationDataDto {
+    MutationDataDto::Lifecycle(Box::new(LifecycleMutationDto {
+        r#type: LifecycleMutationType::Lifecycle,
+        kind,
+        item_id: item.to_owned(),
+        recording: None,
+        checkpoint_oid: None,
+        integration: Some(LifecycleIntegrationKind::Merged),
+        integration_oid: None,
+        publication: Some(LifecyclePublicationState::Published),
+        publication_oid: None,
+        publication_pending: None,
+        cleanup: Some(LifecycleCleanupState::Complete),
+        cleanup_pending: None,
+        blockers: Vec::new(),
+        made_ready: None,
+        made_ready_state: None,
+    }))
+}
+
+fn branch(action: &str) -> MutationDataDto {
+    MutationDataDto::PullRequestClosure(Box::new(
+        PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+            "type": "pull_request_closure",
+            "action": action,
+            "closure": {"recording": "recorded", "closed_at": null},
+            "checkpoint_oid": null,
+            "publication": "published",
+            "retired_context": null,
+            "pull_request": null,
+            "blockers": [],
+        }))
+        .expect("a pull-request closure's data"),
+    ))
+}
+
+fn queue(operations: &mut Operations, n: u64, intent: Intent) -> DesktopRequestId {
+    let id = DesktopRequestId(n);
+    operations.apply(WorkerEvent::Queued(DesktopRequest {
+        id,
+        request_id: RequestId::new(),
+        intent,
+        confirmation: None,
+        lane: Lane::User,
+        attempt: 1,
+        state: RequestState::Queued,
+        registered_root: None,
+    }));
+    operations.apply(WorkerEvent::Started(id));
+    id
+}
+
+fn finish(operations: &mut Operations, id: DesktopRequestId, envelope: Envelope<MutationDataDto>) {
+    operations.apply(WorkerEvent::Finished(id, Box::new(envelope)));
+}
+
+/// The rows Activity derives over `operations`, with nothing else in it.
+fn derived(operations: &Operations) -> Vec<Derived> {
+    let schedule = PollSchedule::default();
+    let requests = |_: DesktopRequestId| RequestFacts::none();
+    let waits = |_: &RepoKey, _: &str| false;
+    let title = |_: &RepoKey, _: AuthoringKind, _: &ItemId| None;
+    let primary = |_: &RepoKey| Some("trunk".to_owned());
+    let sharing = |_: &RepoKey| SharingFacts::default();
+    let unlock = |_: &KeyId| false;
+    let running = |_: &RepoKey, _: &ItemId| false;
+    derive(&Inputs {
+        operations,
+        pending: &[],
+        schedule: &schedule,
+        repositories: &[],
+        drafts: DraftsInput {
+            flush_failures: Vec::new(),
+            unavailable: None,
+            recovered: None,
+        },
+        requests: &requests,
+        conflict_waits: &waits,
+        title: &title,
+        primary: &primary,
+        sharing: &sharing,
+        unlock_target: &unlock,
+        lifecycle_running: &running,
+    })
+}
+
+fn row_of(rows: &[Derived], id: DesktopRequestId) -> &Derived {
+    rows.iter()
+        .find(|row| row.key == RowKey::Request(id))
+        .expect("the request's row")
+}
+
+/// What a lifecycle that merged, shared and tidied up reports in its effects.
+fn merged_and_shared() -> Effects {
+    Effects {
+        publication: PublicationEffect::Published,
+        integration: IntegrationEffect::Complete,
+        cleanup: CleanupEffect::Complete,
+        ..Effects::not_requested()
+    }
+}
+
+/// A close stopped on its context child's conflict, as the library answers
+/// a direct one: the child's operation is `PARENT`'s, with the same request
+/// to send again.
+fn child_conflict() -> Envelope<MutationDataDto> {
+    let mut envelope = answer(
+        Outcome::Partial,
+        ResultCode::RecoveryRequired,
+        Some(MutationDataDto::Lifecycle(Box::new(LifecycleMutationDto {
+            r#type: LifecycleMutationType::Lifecycle,
+            kind: ItemDtoKind::Ticket,
+            item_id: TICKET.to_owned(),
+            recording: None,
+            checkpoint_oid: None,
+            integration: None,
+            integration_oid: None,
+            publication: None,
+            publication_oid: None,
+            publication_pending: None,
+            cleanup: None,
+            cleanup_pending: None,
+            blockers: vec![
+                LifecycleBlocker::ContextConflicted,
+                LifecycleBlocker::ConflictPending,
+            ],
+            made_ready: None,
+            made_ready_state: None,
+        }))),
+        Effects::not_requested(),
+    );
+    envelope.command = "ticket close".to_owned();
+    envelope.operation_id = Some(PARENT.to_owned());
+    envelope.recovery = vec![RecoveryAction::new(
+        RecoveryActionKind::RequestRetry,
+        [("request_id", RequestId::new().to_string().into())],
+    )];
+    envelope
+}
+
+/// A branch record's child that stopped on a conflict answers as `item
+/// sync` does (`way_out.rs`): its own data, naming no item.
+fn branch_conflict(command: &str) -> Envelope<MutationDataDto> {
+    let mut envelope = answer(
+        Outcome::Partial,
+        ResultCode::RecoveryRequired,
+        Some(MutationDataDto::SynchronizationConflict(
+            SynchronizationConflictMutationDto {
+                r#type: SynchronizationConflictType::SynchronizationConflict,
+                conflict: ConflictNextDto {
+                    operation_id: PARENT.to_owned(),
+                    next_action: ConflictNextAction::Resolve,
+                },
+            },
+        )),
+        Effects::not_requested(),
+    );
+    envelope.command = command.to_owned();
+    envelope
+}
+
+fn pending_row(action: OperationAction) -> OperationDto {
+    OperationDto {
+        operation_id: Some(LISTED.to_owned()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action,
+        state: "integrating".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(TICKET.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: Default::default(),
+    }
+}
+
+#[test]
+fn lp2_every_place_knows_a_lifecycle() {
+    let mut rows = Rows(Vec::new());
+    let ticket = item_id(TICKET);
+    let document = item_id(DOCUMENT);
+
+    // S11 to S14, S16, S17, S25 (the places that need a window): the
+    // dialog's reopening, resumed dialog, item, held request, and
+    // republish, and the sheet's follow-up all decide by the request's
+    // verb, kind and item.
+    for (name, intent, verb, kind, item) in [
+        (
+            "close",
+            close(),
+            LifecycleVerb::Close,
+            ItemDtoKind::Ticket,
+            &ticket,
+        ),
+        (
+            "promote",
+            promote(),
+            LifecycleVerb::Promote,
+            ItemDtoKind::Document,
+            &document,
+        ),
+    ] {
+        rows.expect(
+            &format!("S11-S17 {name}: lifecycle_item"),
+            intent.lifecycle_item(),
+            Some((verb, kind, item)),
+        );
+        rows.expect(
+            &format!("S11-S17 {name}: lifecycle_verb"),
+            intent.lifecycle_verb(),
+            Some(verb),
+        );
+        // K59/K62: a request rebuilt of its verb is the request it was.
+        let rebuilt = verb.request(root(), item.clone());
+        rows.expect(
+            &format!("S13, S25 {name}: rebuilt of its verb"),
+            rebuilt
+                .lifecycle_item()
+                .map(|(verb, kind, id)| (verb, kind, id.clone())),
+            Some((verb, kind, item.clone())),
+        );
+        // S18: the entry's item is its short ID.
+        rows.expect(
+            &format!("S18 {name}: the entry's item"),
+            dialog_item_of(&intent),
+            Some(item.to_string()[item.to_string().len() - 8..].to_owned()),
+        );
+    }
+    let other = Intent::IndexRefresh { root: root() };
+    rows.expect(
+        "S11-S18: another request",
+        other.lifecycle_item().is_none(),
+        true,
+    );
+    rows.expect("S18: another request", dialog_item_of(&other), None);
+
+    // S9, S27: the lifecycle of an item in flight: its close or merge, or a
+    // resume of one of its operations.
+    let key = LockKey::new(ROOT, TICKET);
+    let listed = vec![LISTED.to_owned()];
+    rows.expect(
+        "S9 close of the key",
+        lifecycle_of(&close(), &key, &[]),
+        true,
+    );
+    rows.expect(
+        "S9 promote of another item",
+        lifecycle_of(&promote(), &key, &[]),
+        false,
+    );
+    rows.expect(
+        "S9 promote of the key's document",
+        lifecycle_of(&promote(), &LockKey::new(ROOT, DOCUMENT), &[]),
+        true,
+    );
+    rows.expect(
+        "S9 resume of a listed operation",
+        lifecycle_of(&resume(LISTED), &key, &listed),
+        true,
+    );
+    rows.expect(
+        "S9 resume of an unlisted operation",
+        lifecycle_of(&resume(LISTED), &key, &[]),
+        false,
+    );
+    rows.expect(
+        "S9 another request",
+        lifecycle_of(&other, &key, &listed),
+        false,
+    );
+
+    // S26: a share, a republish or a lifecycle that publishes clears the
+    // item's comment chips.
+    for (name, intent, item) in [
+        ("close", close(), &ticket),
+        ("promote", promote(), &document),
+    ] {
+        rows.expect(
+            &format!("S26 {name}"),
+            published_item(&intent).map(|(root, id)| (root.to_path_buf(), id.clone())),
+            Some((root(), item.clone())),
+        );
+    }
+    rows.expect(
+        "S26 a release publishes nothing",
+        published_item(&Intent::ContextRelease {
+            root: root(),
+            kind: AuthoringKind::Ticket,
+            id: ticket.clone(),
+        })
+        .is_none(),
+        true,
+    );
+
+    // S10: a lifecycle request sent again under a library request ID that
+    // is already out is that request; another one is another request.
+    {
+        let fixture = Fixture::new();
+        let repository = fixture.create_repository("a");
+        let backend = fixture.delaying_backend();
+        let held = backend.hold_job(JobKind::TicketClose);
+        let (worker, _events) = WorkerHandle::spawn(backend);
+        let named = RequestId::new();
+        let close = |id: &str| Intent::TicketClose {
+            root: repository.clone(),
+            id: item_id(id),
+        };
+        let promote = |id: &str| Intent::DocumentPromote {
+            root: repository.clone(),
+            id: item_id(id),
+        };
+        let first = worker.submit_with_request_id(close(TICKET), Lane::User, named);
+        held.wait_reached();
+        rows.expect(
+            "S10 the same close again",
+            worker.submit_with_request_id(close(TICKET), Lane::User, named),
+            first,
+        );
+        rows.expect(
+            "S10 a promote under the close's library request",
+            worker.submit_with_request_id(promote(DOCUMENT), Lane::User, named),
+            first,
+        );
+        rows.holds(
+            "S10 another library request is another request",
+            worker.submit_with_request_id(close(TICKET), Lane::User, RequestId::new()) != first,
+        );
+        held.release();
+    }
+
+    // S7, S19, S20: Activity's rows. A lifecycle's own request and a resume
+    // of it read the same kept answer; the item is by its kind; a finished
+    // one that did not succeed offers Open….
+    let mut operations = Operations::default();
+    let own_close = queue(&mut operations, 1, close());
+    finish(
+        &mut operations,
+        own_close,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(direct(ItemDtoKind::Ticket, TICKET)),
+            merged_and_shared(),
+        ),
+    );
+    let resumed_close = queue(&mut operations, 2, resume(LISTED));
+    finish(
+        &mut operations,
+        resumed_close,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(direct(ItemDtoKind::Ticket, TICKET)),
+            merged_and_shared(),
+        ),
+    );
+    let own_branch = queue(&mut operations, 3, close());
+    finish(
+        &mut operations,
+        own_branch,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(branch("close")),
+            Effects::not_requested(),
+        ),
+    );
+    let resumed_branch = queue(&mut operations, 4, resume(LISTED));
+    finish(
+        &mut operations,
+        resumed_branch,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(branch("close")),
+            Effects::not_requested(),
+        ),
+    );
+    let failed_close = queue(&mut operations, 5, close());
+    finish(
+        &mut operations,
+        failed_close,
+        answer(
+            Outcome::Partial,
+            ResultCode::RecoveryRequired,
+            Some(direct(ItemDtoKind::Ticket, TICKET)),
+            Effects::not_requested(),
+        ),
+    );
+    let failed_promote = queue(&mut operations, 6, promote());
+    finish(
+        &mut operations,
+        failed_promote,
+        answer(
+            Outcome::Partial,
+            ResultCode::RecoveryRequired,
+            None,
+            Effects::not_requested(),
+        ),
+    );
+    let activity = derived(&operations);
+    let described = |id| row_of(&activity, id).description.clone();
+    rows.holds(
+        "K29 a close's own row says what it did",
+        described(own_close).is_some_and(|lines| !lines.is_empty()),
+    );
+    rows.expect(
+        "K30 a resumed lifecycle's row reads the same kept answer",
+        described(resumed_close),
+        described(own_close),
+    );
+    rows.holds(
+        "K31 a pull-request close's own row reads its kept answer",
+        described(own_branch).is_some(),
+    );
+    rows.expect(
+        "K31 a resumed pull-request close's row reads it too",
+        described(resumed_branch),
+        described(own_branch),
+    );
+    for (name, id, kind, item) in [
+        ("close", failed_close, AuthoringKind::Ticket, &ticket),
+        (
+            "promote",
+            failed_promote,
+            AuthoringKind::Document,
+            &document,
+        ),
+    ] {
+        let row = row_of(&activity, id);
+        rows.expect(
+            &format!("S19 {name}: the row's item"),
+            row.item.as_ref().map(|item| (item.kind, item.id.clone())),
+            Some((kind, item.clone())),
+        );
+        rows.holds(
+            &format!("S20 {name}: a failed run offers Open…"),
+            row.menu
+                .iter()
+                .any(|offer| offer.action == ActivityAction::Open(id)),
+        );
+    }
+
+    // S21: a tidied direct close takes its created context out; a branch
+    // record that committed does too, as a save does (Ruling 6a-1), whether
+    // its own request or a resume's, a withdraw's included; one that wrote
+    // nothing, and a pull-request promotion (which reports no checkpoint),
+    // change nothing.
+    let prepared = |contexts: &mut CreatedContexts| {
+        contexts.finished(
+            &Intent::ContextPrepare {
+                root: root(),
+                kind: AuthoringKind::Ticket,
+                id: ticket.clone(),
+                intent: manyhands::repository::ContextPrepareIntent::Edit,
+            },
+            &answer(
+                Outcome::Success,
+                ResultCode::Ok,
+                Some(MutationDataDto::Context(ContextMutationDto {
+                    id: TICKET.to_owned(),
+                    kind: "ticket".to_owned(),
+                    branch: format!("manyhands/ticket/{TICKET}"),
+                    worktree: format!("{ROOT}/.manyhands/worktrees/{TICKET}"),
+                    created: true,
+                })),
+                Effects::not_requested(),
+            ),
+        );
+    };
+    let context = ContextKey::new(ROOT, ItemDtoKind::Ticket, TICKET);
+    let committed = Effects {
+        checkpoint: CheckpointEffect::Committed,
+        ..Effects::not_requested()
+    };
+    let promotion = MutationDataDto::PullRequestPromotion(Box::new(
+        manyhands::repository::PullRequestPromotionMutationDto::from_stored_for_testing(&json!({
+            "type": "pull_request_promotion",
+            "item_id": DOCUMENT,
+            "publication": "published",
+            "primary_holds": false,
+            "pull_request": null,
+            "blockers": [],
+        }))
+        .expect("a pull-request promotion's data"),
+    ));
+    for (name, intent, data, effects, taken) in [
+        (
+            "K74 a tidied direct close",
+            close(),
+            direct(ItemDtoKind::Ticket, TICKET),
+            Effects::not_requested(),
+            true,
+        ),
+        (
+            "K75 a new branch that committed",
+            close(),
+            branch("new_branch"),
+            committed.clone(),
+            true,
+        ),
+        (
+            "K76 a pull-request close that committed",
+            close(),
+            branch("close"),
+            committed.clone(),
+            true,
+        ),
+        (
+            "K76 a pull-request close that wrote nothing",
+            close(),
+            branch("close"),
+            Effects::not_requested(),
+            false,
+        ),
+        (
+            "K76 a pull-request promotion",
+            promote(),
+            promotion,
+            Effects::not_requested(),
+            false,
+        ),
+        (
+            "K77 a resumed withdraw that committed",
+            resume(LISTED),
+            branch("withdraw"),
+            committed.clone(),
+            true,
+        ),
+        (
+            "K77 a resumed withdraw that wrote nothing",
+            resume(LISTED),
+            branch("withdraw"),
+            Effects::not_requested(),
+            false,
+        ),
+    ] {
+        let mut contexts = CreatedContexts::default();
+        prepared(&mut contexts);
+        rows.holds(
+            &format!("{name}: the context is made first"),
+            contexts.contains(&context),
+        );
+        contexts.finished(
+            &intent,
+            &answer(Outcome::Success, ResultCode::Ok, Some(data), effects),
+        );
+        rows.expect(
+            &format!("{name}: its context is out"),
+            !contexts.contains(&context),
+            taken,
+        );
+    }
+
+    // S22, S23, S24: the conflict sheet's source of a finished request or a
+    // pending row, and the conflict an answer stopped on.
+    let mut conflicts = Operations::default();
+    let direct_close = queue(&mut conflicts, 1, close());
+    finish(&mut conflicts, direct_close, child_conflict());
+    let branch_close = queue(&mut conflicts, 2, close());
+    finish(
+        &mut conflicts,
+        branch_close,
+        branch_conflict("ticket close"),
+    );
+    let branch_promote = queue(&mut conflicts, 3, promote());
+    finish(
+        &mut conflicts,
+        branch_promote,
+        branch_conflict("document promote"),
+    );
+    let sourced = |id: DesktopRequestId, pull_request: bool| {
+        let request = conflicts.request(id).expect("the request");
+        Entry::of_request(request, &conflicts, pull_request).map(|entry| entry.source())
+    };
+    rows.expect(
+        "K79 a close's own child conflict",
+        sourced(direct_close, false),
+        Some(SheetSource::Close(Some(direct_close))),
+    );
+    rows.expect(
+        "K86 a pull-request close's own child conflict",
+        sourced(branch_close, true),
+        Some(SheetSource::Close(Some(branch_close))),
+    );
+    rows.expect(
+        "K79 a direct promote's own child conflict",
+        sourced(branch_promote, false),
+        Some(SheetSource::Merge(Some(branch_promote))),
+    );
+    rows.expect(
+        "K90c a pull-request promote's own child conflict",
+        sourced(branch_promote, true),
+        Some(SheetSource::Approve(Some(branch_promote))),
+    );
+    for (name, source, pull_request, expected) in [
+        (
+            "close",
+            PendingSource::Close,
+            false,
+            SheetSource::Close(None),
+        ),
+        (
+            "close",
+            PendingSource::Close,
+            true,
+            SheetSource::Close(None),
+        ),
+        (
+            "promote",
+            PendingSource::Promote,
+            false,
+            SheetSource::Merge(None),
+        ),
+        (
+            "promote",
+            PendingSource::Promote,
+            true,
+            SheetSource::Approve(None),
+        ),
+    ] {
+        let conflict = PendingConflict {
+            operation_id: OperationId::parse(PARENT).unwrap(),
+            source,
+            item: ticket.clone(),
+            kind: ItemDtoKind::Ticket,
+            slug: None,
+            folder: None,
+        };
+        rows.expect(
+            &format!("K82 a pending {name} row (pull request {pull_request})"),
+            Entry::of_pending(root(), &conflict, pull_request).source(),
+            expected,
+        );
+    }
+    let review = conflicts.review(direct_close).cloned();
+    rows.expect(
+        "K85 a direct close's child conflict names its item",
+        review.map(|review| {
+            (
+                review.of,
+                review.operation_id.to_string(),
+                review.item.map(|(item, kind)| (item.to_string(), kind)),
+            )
+        }),
+        Some((
+            ReviewOf::Lifecycle,
+            PARENT.to_owned(),
+            Some((TICKET.to_owned(), ItemDtoKind::Ticket)),
+        )),
+    );
+    let review = conflicts.review(branch_close).cloned();
+    rows.expect(
+        "K86 a branch record's child conflict names no item",
+        review.map(|review| (review.of, review.item)),
+        Some((ReviewOf::Synchronization, None)),
+    );
+
+    // S25, S55: the sheet's verb, and its note by it: the close's and the
+    // direct merge's as today; a pull-request promote's carries its verb
+    // and says nothing of a merge.
+    for (name, source, lifecycle) in [
+        (
+            "close",
+            SheetSource::Close(None),
+            Some((LifecycleVerb::Close, None)),
+        ),
+        (
+            "merge",
+            SheetSource::Merge(None),
+            Some((LifecycleVerb::Promote, None)),
+        ),
+        (
+            "approve",
+            SheetSource::Approve(None),
+            Some((LifecycleVerb::Promote, None)),
+        ),
+        ("share", SheetSource::Share, None),
+        ("post", SheetSource::Post, None),
+        ("local", SheetSource::Local, None),
+    ] {
+        rows.expect(
+            &format!("S25 the {name} source's verb"),
+            source.lifecycle(),
+            lifecycle,
+        );
+    }
+    rows.expect(
+        "K90a the close's note",
+        SheetSource::Close(None).note("main"),
+        NOTE_CLOSE.to_owned(),
+    );
+    rows.expect(
+        "K90b the direct merge's note",
+        SheetSource::Merge(None).note("main"),
+        NOTE_MERGE.to_owned(),
+    );
+    let approve = SheetSource::Approve(None).note("main");
+    rows.holds(
+        "K90c the pull-request promote's note merges nothing",
+        approve != NOTE_MERGE && !approve.contains("merge"),
+    );
+
+    // S27, S28, S29: a listed row of a close or a promote is the lifecycle
+    // of its item, its kind by its action.
+    for (name, action, kind) in [
+        ("close", OperationAction::Close, ItemDtoKind::Ticket),
+        ("promote", OperationAction::Promote, ItemDtoKind::Document),
+    ] {
+        rows.expect(
+            &format!("S27, S28 the {name} row"),
+            LifecycleRow::of(&pending_row(action)).map(|row| (row.kind, row.item, row.operation)),
+            Some((kind, TICKET.to_owned(), LISTED.to_owned())),
+        );
+    }
+
+    assert!(
+        rows.0.is_empty(),
+        "LP2's rows that fail:\n{}",
+        rows.0.join("\n")
+    );
+}
+
+/// R-46: a close-or-promote pattern in a file the ledger does not list is a
+/// place the sweep missed. The patterns and the list are the ledger's
+/// (Appendix C section 7, revision 4), copied; `view/conflict/submit.rs` is
+/// listed and no longer matches, since its places now ask `SheetSource`.
+#[test]
+fn no_lifecycle_match_outside_the_ledger() {
+    const ALLOWED: &[&str] = &[
+        "model/activity/copy/states.rs",
+        "model/activity/intent_words.rs",
+        "model/activity/lifecycle_lines.rs",
+        "model/activity/requests.rs",
+        "model/activity/requests/offers.rs",
+        "model/activity/rows.rs",
+        "model/activity/states/pending.rs",
+        "model/lifecycle_lock.rs",
+        "model/operations.rs",
+        "model/operations/lifecycle.rs",
+        "model/operations/pending.rs",
+        "model/operations/progress.rs",
+        "model/operations/review.rs",
+        "services/created_contexts.rs",
+        "services/mod.rs",
+        "services/pending_conflicts.rs",
+        "services/requests.rs",
+        "services/requests/build.rs",
+        "services/resends.rs",
+        "services/scheduler/reconfigure.rs",
+        "services/worker.rs",
+        "view/activity/actions.rs",
+        "view/confirm.rs",
+        "view/conflict/entry.rs",
+        "view/conflict/submit.rs",
+        "view/drafts/row_actions.rs",
+        "view/item.rs",
+        "view/item/header.rs",
+        "view/item/lock.rs",
+        "view/lifecycle.rs",
+        "view/lifecycle/actions.rs",
+        "view/lifecycle/confirm.rs",
+        "view/lifecycle/made_ready.rs",
+        "view/lifecycle/outcome.rs",
+        "view/lifecycle/prepare.rs",
+        "view/lifecycle/repair.rs",
+        "view/lifecycle/republish.rs",
+        "view/lifecycle/resumed.rs",
+        "view/lifecycle/running.rs",
+        "view/operations.rs",
+        "view/operations/resume.rs",
+        "view/workspace/activity.rs",
+        "view/workspace/activity_facts.rs",
+    ];
+    let found = scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop"));
+    let outside: Vec<String> = found
+        .iter()
+        .filter(|(file, _)| !ALLOWED.contains(&file.as_str()))
+        .map(|(file, lines)| format!("{file}: lines {lines:?}"))
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "a close-or-promote match outside the ledger's list; list it with its outcome:\n{}",
+        outside.join("\n")
+    );
+}
+
+/// The files of `desktop` that match a pattern, by their path under it, with
+/// their matching lines.
+fn scan(desktop: &Path) -> Vec<(String, Vec<usize>)> {
+    let mut files = Vec::new();
+    walk(desktop, desktop, &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for relative in files {
+        let text = fs::read_to_string(desktop.join(&relative)).expect("a source file");
+        let lines: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim_start().starts_with("//"))
+            .filter(|(_, line)| PATTERNS.iter().any(|pattern| pattern.matches(line)))
+            .map(|(n, _)| n + 1)
+            .collect();
+        if !lines.is_empty() {
+            found.push((relative, lines));
+        }
+    }
+    found
+}
+
+/// Whether `relative` is a test-only file: its name ends `_tests.rs`, it is
+/// under a directory whose name ends `_tests`, under `test_support/`, or it
+/// is one of the `cfg(all(test, feature = "desktop-test-support"))` modules
+/// not named for tests.
+fn test_only(relative: &str) -> bool {
+    const NAMED: &[&str] = &[
+        "view/harness.rs",
+        "view/activity_support.rs",
+        "view/polling_window.rs",
+        "view/item/composer/test_bench.rs",
+        "view/item/composer/place/test_access.rs",
+        "view/operations/attention_support.rs",
+        "view/quit_support.rs",
+        "view/settings/polling_support.rs",
+        "services/scheduler_support.rs",
+    ];
+    let mut parts: Vec<&str> = relative.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    name.ends_with("_tests.rs")
+        || parts
+            .iter()
+            .any(|part| part.ends_with("_tests") || *part == "test_support")
+        || NAMED.contains(&relative)
+}
+
+fn walk(base: &Path, folder: &Path, files: &mut Vec<String>) {
+    for entry in fs::read_dir(folder).expect("a source folder") {
+        let path = entry.expect("a source entry").path();
+        if path.is_dir() {
+            walk(base, &path, files);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let relative = path
+                .strip_prefix(base)
+                .expect("under the base")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !test_only(&relative) {
+                files.push(relative);
+            }
+        }
+    }
+}
+
+/// One alternative of a pattern, as the ledger's regular expressions are
+/// written: an optional leading `\b`, a literal, one of `tails`, an optional
+/// trailing `\b`.
+struct Alt {
+    lead: bool,
+    literal: &'static str,
+    tails: &'static [&'static str],
+    trail: bool,
+}
+
+struct Pattern(&'static [Alt]);
+
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+impl Pattern {
+    fn matches(&self, line: &str) -> bool {
+        self.0.iter().any(|alt| {
+            line.match_indices(alt.literal).any(|(at, _)| {
+                if alt.lead && line[..at].chars().next_back().is_some_and(word) {
+                    return false;
+                }
+                let after = &line[at + alt.literal.len()..];
+                alt.tails.iter().any(|tail| {
+                    after
+                        .strip_prefix(tail)
+                        .is_some_and(|rest| !alt.trail || !rest.chars().next().is_some_and(word))
+                })
+            })
+        })
+    }
+}
+
+const fn alt(
+    lead: bool,
+    literal: &'static str,
+    tails: &'static [&'static str],
+    trail: bool,
+) -> Alt {
+    Alt {
+        lead,
+        literal,
+        tails,
+        trail,
+    }
+}
+
+/// A whole word (`\bword\b`).
+const fn whole(literal: &'static str) -> Alt {
+    alt(true, literal, &[""], true)
+}
+
+/// Section 7's patterns, in its order. Each `\b(A|B)\b` is one alternative
+/// per word.
+static PATTERNS: &[Pattern] = &[
+    // 1: \b(TicketClose|DocumentPromote|TicketWithdrawClosure|ContextCleanup)\b
+    Pattern(&[
+        whole("TicketClose"),
+        whole("DocumentPromote"),
+        whole("TicketWithdrawClosure"),
+        whole("ContextCleanup"),
+    ]),
+    // 2: MutationDataDto::(Lifecycle|PullRequestClosure|PullRequestPromotion|ContextCleanup)\b
+    Pattern(&[alt(
+        false,
+        "MutationDataDto::",
+        &[
+            "Lifecycle",
+            "PullRequestClosure",
+            "PullRequestPromotion",
+            "ContextCleanup",
+        ],
+        true,
+    )]),
+    // 3: PreviewDetailsDto::(Lifecycle|PullRequestClosure|PullRequestPromotion|ContextCleanup)\b
+    Pattern(&[alt(
+        false,
+        "PreviewDetailsDto::",
+        &[
+            "Lifecycle",
+            "PullRequestClosure",
+            "PullRequestPromotion",
+            "ContextCleanup",
+        ],
+        true,
+    )]),
+    // 4: \b(LifecycleMutationDto|LifecycleWayOut|PullRequestClosureMutationDto|
+    //    PullRequestPromotionMutationDto|ContextCleanupMutationDto)\b
+    Pattern(&[
+        whole("LifecycleMutationDto"),
+        whole("LifecycleWayOut"),
+        whole("PullRequestClosureMutationDto"),
+        whole("PullRequestPromotionMutationDto"),
+        whole("ContextCleanupMutationDto"),
+    ]),
+    // 5: OperationAction::(Close|Promote)\b
+    Pattern(&[alt(false, "OperationAction::", &["Close", "Promote"], true)]),
+    // 6: \b(lifecycle_data|lifecycle_answer|lifecycle_answered|lifecycle_of|lock_words|
+    //    locked_text|lifecycle_verb|lifecycle_item)\b
+    Pattern(&[
+        whole("lifecycle_data"),
+        whole("lifecycle_answer"),
+        whole("lifecycle_answered"),
+        whole("lifecycle_of"),
+        whole("lock_words"),
+        whole("locked_text"),
+        whole("lifecycle_verb"),
+        whole("lifecycle_item"),
+    ]),
+    // 7: \b(LifecycleRow|ResumeLifecycle|LifecycleVerb)\b|\blifecycle::item_of\b
+    Pattern(&[
+        whole("LifecycleRow"),
+        whole("ResumeLifecycle"),
+        whole("LifecycleVerb"),
+        whole("lifecycle::item_of"),
+    ]),
+    // 8: "(ticket close|document promote|context cleanup|ticket withdraw-closure)"
+    Pattern(&[
+        alt(false, "\"ticket close\"", &[""], false),
+        alt(false, "\"document promote\"", &[""], false),
+        alt(false, "\"context cleanup\"", &[""], false),
+        alt(false, "\"ticket withdraw-closure\"", &[""], false),
+    ]),
+    // 9: \b(StepKey|stage_step|steps_by_kind|outcome_lines|stage_words)\b|\bReach::|
+    //    \bMadeReady::of\b
+    Pattern(&[
+        whole("StepKey"),
+        whole("stage_step"),
+        whole("steps_by_kind"),
+        whole("outcome_lines"),
+        whole("stage_words"),
+        alt(true, "Reach::", &[""], false),
+        whole("MadeReady::of"),
+    ]),
+    // 10: \b(SheetSource|PendingSource)::(Close|Merge|Promote)\b|\bReviewOf::Lifecycle\b
+    Pattern(&[
+        alt(true, "SheetSource::", &["Close", "Merge", "Promote"], true),
+        alt(
+            true,
+            "PendingSource::",
+            &["Close", "Merge", "Promote"],
+            true,
+        ),
+        whole("ReviewOf::Lifecycle"),
+    ]),
+];

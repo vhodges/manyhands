@@ -22,7 +22,7 @@ use crate::desktop::{
     model::operations::{Operations, ReviewOf},
     services::{
         pending_conflicts::{PendingConflict, PendingSource},
-        requests::{DesktopRequest, Intent},
+        requests::{DesktopRequest, DesktopRequestId, Intent, LifecycleVerb},
     },
     view::{
         lifecycle::{Heading, short_id},
@@ -48,6 +48,34 @@ fn kind_of(kind: AuthoringKind) -> ItemDtoKind {
     }
 }
 
+/// The sheet's source of a child's conflict of the lifecycle `verb`, which
+/// `held` is when this session holds its request: a pull-request
+/// repository's promote merges nothing, so it is told from a direct one
+/// (K90c).
+fn lifecycle_source(
+    verb: LifecycleVerb,
+    pull_request: bool,
+    held: Option<DesktopRequestId>,
+) -> SheetSource {
+    match verb {
+        LifecycleVerb::Close => SheetSource::Close(held),
+        LifecycleVerb::Promote if pull_request => SheetSource::Approve(held),
+        LifecycleVerb::Promote => SheetSource::Merge(held),
+    }
+}
+
+impl SheetSource {
+    /// The lifecycle a conflict of this source lets continue: its verb, and
+    /// its request when this session holds it (LP2).
+    pub(crate) fn lifecycle(self) -> Option<(LifecycleVerb, Option<DesktopRequestId>)> {
+        match self {
+            Self::Close(held) => Some((LifecycleVerb::Close, held)),
+            Self::Merge(held) | Self::Approve(held) => Some((LifecycleVerb::Promote, held)),
+            Self::Share | Self::Post | Self::Local => None,
+        }
+    }
+}
+
 impl Entry {
     /// The conflict the finished request `request` last stopped on, when
     /// it did: a share's, a post's, a local synchronization's, or a
@@ -56,8 +84,24 @@ impl Entry {
     /// synchronization's, or a lifecycle's child as the lifecycle row's
     /// (R-10). A resumed remote synchronization's names none here; its
     /// pending row does (`of_pending`).
-    pub(crate) fn of_request(request: &DesktopRequest, operations: &Operations) -> Option<Self> {
+    pub(crate) fn of_request(
+        request: &DesktopRequest,
+        operations: &Operations,
+        pull_request: bool,
+    ) -> Option<Self> {
         let review = operations.review(request.id)?;
+        if let Some((verb, kind, item)) = request.intent.lifecycle_item() {
+            let source = lifecycle_source(verb, pull_request, Some(request.id));
+            return Some(Self {
+                source,
+                root: request.intent.root()?.to_path_buf(),
+                operation_id: review.operation_id,
+                item: item.clone(),
+                kind,
+                slug: None,
+                folder: None,
+            });
+        }
         let (source, root, kind, item) = match &request.intent {
             Intent::ItemSync { root, kind, id } => (SheetSource::Share, root, kind_of(*kind), id),
             Intent::CommentAdd { root, kind, id, .. } => {
@@ -66,24 +110,16 @@ impl Entry {
             Intent::LocalContextSync { root, kind, id, .. } => {
                 (SheetSource::Local, root, kind_of(*kind), id)
             }
-            Intent::TicketClose { root, id } => (
-                SheetSource::Close(Some(request.id)),
-                root,
-                ItemDtoKind::Ticket,
-                id,
-            ),
-            Intent::DocumentPromote { root, id } => (
-                SheetSource::Merge(Some(request.id)),
-                root,
-                ItemDtoKind::Document,
-                id,
-            ),
             Intent::OperationResume { root, .. } => {
                 let (item, kind) = review.item.as_ref()?;
                 let source = match (review.of, kind) {
                     (ReviewOf::Local, _) => SheetSource::Local,
-                    (ReviewOf::Lifecycle, ItemDtoKind::Ticket) => SheetSource::Close(None),
-                    (ReviewOf::Lifecycle, ItemDtoKind::Document) => SheetSource::Merge(None),
+                    (ReviewOf::Lifecycle, ItemDtoKind::Ticket) => {
+                        lifecycle_source(LifecycleVerb::Close, pull_request, None)
+                    }
+                    (ReviewOf::Lifecycle, ItemDtoKind::Document) => {
+                        lifecycle_source(LifecycleVerb::Promote, pull_request, None)
+                    }
                     (ReviewOf::Synchronization, _) => return None,
                 };
                 (source, root, *kind, item)
@@ -104,12 +140,16 @@ impl Entry {
     /// A pending row of `root` whose conflict waits to be resolved. A
     /// lifecycle's parent is read as its child's, whose resolution resumes
     /// the row (R-10).
-    pub(crate) fn of_pending(root: PathBuf, conflict: &PendingConflict) -> Self {
+    pub(crate) fn of_pending(
+        root: PathBuf,
+        conflict: &PendingConflict,
+        pull_request: bool,
+    ) -> Self {
         let source = match conflict.source {
             PendingSource::Local => SheetSource::Local,
             PendingSource::Synchronization => SheetSource::Share,
-            PendingSource::Close => SheetSource::Close(None),
-            PendingSource::Promote => SheetSource::Merge(None),
+            PendingSource::Close => lifecycle_source(LifecycleVerb::Close, pull_request, None),
+            PendingSource::Promote => lifecycle_source(LifecycleVerb::Promote, pull_request, None),
         };
         Self {
             source,
@@ -120,6 +160,12 @@ impl Entry {
             slug: conflict.slug.clone(),
             folder: conflict.folder.clone(),
         }
+    }
+
+    /// Where the conflict stopped.
+    #[cfg(test)]
+    pub(crate) fn source(&self) -> SheetSource {
+        self.source
     }
 
     /// The repository the conflict is in.

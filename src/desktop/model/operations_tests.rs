@@ -1264,3 +1264,547 @@ fn stages_are_shown() {
         }
     }
 }
+
+/// LP1 (design Part K; Table K's S1, S2, S3 and S4 rows): every answer
+/// whose data is `Lifecycle`, `PullRequestClosure`, `PullRequestPromotion`
+/// or `ContextCleanup`, to any request (its own, an `OperationResume`, a
+/// resend), and an `OperationResume` of a listed lifecycle row answered
+/// with data of any other variant (decision 11, Ruling 6a-7), is kept as
+/// a lifecycle answer, tells the lock, and has its item found: from the
+/// data's `item_id`, else the answer's `scope.item_id`, else the lock row
+/// of its operation, else the request's intent. A resume answered with no
+/// data, or answered other data for an operation that is no lifecycle
+/// row, is not kept and tells no lock, as today. Every row is built and
+/// then judged, so that one run names every row that fails.
+#[test]
+fn lp1_every_lifecycle_answer_is_kept() {
+    use manyhands::{
+        canonical::ItemId,
+        repository::{
+            ContextCleanupMutationDto, ItemDtoKind, LifecycleCleanupPendingReason,
+            LifecycleCleanupState, LifecycleMutationDto, LifecycleMutationType,
+            PullRequestClosureMutationDto, PullRequestPromotionMutationDto,
+            SynchronizationMutationDto,
+        },
+    };
+    use serde_json::json;
+
+    use crate::desktop::{
+        model::lifecycle_lock::{LockKey, LockState},
+        services::ReadFailure,
+    };
+
+    const ROOT: &str = "/fixture/a";
+    const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD0";
+    const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5KE0";
+    /// The operation the rows list for the item, or none do.
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+    const UNLISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY2";
+
+    let root = || PathBuf::from(ROOT);
+    let item = |text: &str| -> ItemId { text.parse().unwrap() };
+    let operation_of = |text: &str| OperationId::parse(text).unwrap();
+    let close = || Intent::TicketClose {
+        root: root(),
+        id: item(TICKET),
+    };
+    let promote = || Intent::DocumentPromote {
+        root: root(),
+        id: item(DOCUMENT),
+    };
+    let resume = |text: &str| Intent::OperationResume {
+        root: root(),
+        operation_id: operation_of(text),
+    };
+
+    // The data variants, each as a finished record stores it.
+    let direct =
+        |kind: ItemDtoKind, item_id: &str, pending: Option<LifecycleCleanupPendingReason>| {
+            MutationDataDto::Lifecycle(Box::new(LifecycleMutationDto {
+                r#type: LifecycleMutationType::Lifecycle,
+                kind,
+                item_id: item_id.to_owned(),
+                recording: None,
+                checkpoint_oid: None,
+                integration: None,
+                integration_oid: None,
+                publication: None,
+                publication_oid: None,
+                publication_pending: None,
+                cleanup: pending.map(|_| LifecycleCleanupState::Pending),
+                cleanup_pending: pending,
+                blockers: Vec::new(),
+                made_ready: None,
+                made_ready_state: None,
+            }))
+        };
+    let branch = |action: &str| {
+        MutationDataDto::PullRequestClosure(Box::new(
+            PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_closure",
+                "action": action,
+                "closure": {"recording": "recorded", "closed_at": null},
+                "checkpoint_oid": null,
+                "publication": "published",
+                "retired_context": null,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request closure's data"),
+        ))
+    };
+    let promotion = |item_id: &str| {
+        MutationDataDto::PullRequestPromotion(Box::new(
+            PullRequestPromotionMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_promotion",
+                "item_id": item_id,
+                "publication": "published",
+                "primary_holds": false,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request promotion's data"),
+        ))
+    };
+    let cleanup = |item_id: &str| {
+        MutationDataDto::ContextCleanup(Box::new(
+            ContextCleanupMutationDto::from_stored_for_testing(&json!({
+                "type": "context_cleanup",
+                "item_id": item_id,
+                "kind": "ticket",
+                "operation_id": LISTED,
+                "remote_branch": null,
+                "pending": null,
+                "configuration": null,
+            }))
+            .expect("a cleanup's data"),
+        ))
+    };
+    let host = || {
+        MutationDataDto::Synchronization(SynchronizationMutationDto {
+            host: "git.example.invalid".to_owned(),
+            port: 22,
+            presented_algorithm: "ssh-ed25519".to_owned(),
+            presented_fingerprint: "SHA256:fixture".to_owned(),
+            pinned_algorithm: None,
+            pinned_fingerprint: None,
+        })
+    };
+    let conflict = || {
+        MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
+            r#type: SynchronizationConflictType::SynchronizationConflict,
+            conflict: ConflictNextDto {
+                operation_id: UNLISTED.to_owned(),
+                next_action: ConflictNextAction::Resolve,
+            },
+        })
+    };
+    let answered =
+        |data: Option<MutationDataDto>, scope_item: Option<&str>, operation: Option<&str>| {
+            let mut envelope = Envelope::<MutationDataDto>::mutation(
+                "operation resume",
+                Scope {
+                    item_id: scope_item.map(str::to_owned),
+                    ..Scope::default()
+                },
+                Outcome::Partial,
+                ResultCode::RecoveryRequired,
+            );
+            envelope.operation_id = operation.map(str::to_owned);
+            envelope.data = data;
+            envelope
+        };
+
+    /// Whether the rows list a lifecycle row of `TICKET` as `LISTED`, or
+    /// were read and failed, or nothing was read.
+    #[derive(Clone, Copy)]
+    enum Rows {
+        Listed,
+        Failed,
+        Unread,
+    }
+    struct Row {
+        name: &'static str,
+        intent: Intent,
+        rows: Rows,
+        answer: Envelope<MutationDataDto>,
+        /// The item the lock is told of; `None`: the answer is not kept.
+        kept: Option<&'static str>,
+    }
+    let rows = vec![
+        // K1, K2 (exempt): a direct close's or promotion's own answer, a
+        // resume's with `Lifecycle` data, a retry's.
+        Row {
+            name: "K1 close, own, Lifecycle data",
+            intent: close(),
+            rows: Rows::Unread,
+            answer: answered(Some(direct(ItemDtoKind::Ticket, TICKET, None)), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K1 close, resume of a listed row, Lifecycle data",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(
+                Some(direct(ItemDtoKind::Ticket, TICKET, None)),
+                None,
+                Some(LISTED),
+            ),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K2 promote, own, Lifecycle data",
+            intent: promote(),
+            rows: Rows::Unread,
+            answer: answered(
+                Some(direct(ItemDtoKind::Document, DOCUMENT, None)),
+                None,
+                None,
+            ),
+            kept: Some(DOCUMENT),
+        },
+        // K8 (exempt): the item is the data's, else the intent's.
+        Row {
+            name: "K8 close, own, no data: the intent's item",
+            intent: close(),
+            rows: Rows::Unread,
+            answer: answered(None, None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K8 promote, own, no data: the intent's item",
+            intent: promote(),
+            rows: Rows::Unread,
+            answer: answered(None, None, None),
+            kept: Some(DOCUMENT),
+        },
+        Row {
+            name: "K8 close, resume, Lifecycle data of another item: the data's item",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(direct(ItemDtoKind::Ticket, OTHER, None)), None, None),
+            kept: Some(OTHER),
+        },
+        // K3: a pull-request close or new branch: own, kept whatever its
+        // data; resumed, kept (today dropped), with the item found.
+        Row {
+            name: "K3 close, own, PullRequestClosure close",
+            intent: close(),
+            rows: Rows::Unread,
+            answer: answered(Some(branch("close")), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K3 close, own, PullRequestClosure new_branch",
+            intent: close(),
+            rows: Rows::Unread,
+            answer: answered(Some(branch("new_branch")), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K3 resume of a listed row, PullRequestClosure close: the scope's item",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(branch("close")), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K3 resume of a listed row, PullRequestClosure new_branch",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(branch("new_branch")), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        // K9: the item of a resumed branch record has no `item_id` of its
+        // own: the scope's, else the lock row of its operation, and still
+        // the scope's after a failed rows read.
+        Row {
+            name: "K9 resume, PullRequestClosure, the lock row's item",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(branch("close")), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K9 resume, PullRequestClosure, the scope's item after a failed rows read",
+            intent: resume(LISTED),
+            rows: Rows::Failed,
+            answer: answered(Some(branch("close")), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K9 resume, PullRequestClosure, the scope's item, nothing read",
+            intent: resume(LISTED),
+            rows: Rows::Unread,
+            answer: answered(Some(branch("close")), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        // K4, K10: a pull-request promote, own and resumed; the data names
+        // the item.
+        Row {
+            name: "K4 promote, own, PullRequestPromotion",
+            intent: promote(),
+            rows: Rows::Unread,
+            answer: answered(Some(promotion(DOCUMENT)), None, None),
+            kept: Some(DOCUMENT),
+        },
+        Row {
+            name: "K4 resume of a listed row, PullRequestPromotion",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(promotion(DOCUMENT)), None, Some(LISTED)),
+            kept: Some(DOCUMENT),
+        },
+        Row {
+            name: "K10 resume, PullRequestPromotion, after a failed rows read",
+            intent: resume(LISTED),
+            rows: Rows::Failed,
+            answer: answered(Some(promotion(DOCUMENT)), None, Some(LISTED)),
+            kept: Some(DOCUMENT),
+        },
+        // A cleanup's data (K6, K12; Task 11 adds the intent): a resume
+        // answered it is kept, its item the data's.
+        Row {
+            name: "K6 resume of a listed row, ContextCleanup",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(cleanup(TICKET)), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        // K7a (decision 11, Ruling 6a-7): a resume of a listed lifecycle
+        // row answered with a child's conflict or a host stop is kept, its
+        // item the row's; with no data it is not.
+        Row {
+            name: "K7a resume of a listed row, SynchronizationConflict",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(conflict()), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K7a resume of a listed row, Synchronization (a host stop)",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(host()), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K7a resume of a listed row, SynchronizationConflict, the scope's item",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(conflict()), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        // K7, K17 (exempt): no lifecycle row, or no data: not kept, no lock
+        // told.
+        Row {
+            name: "K7 resume of an unlisted operation, SynchronizationConflict",
+            intent: resume(UNLISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(conflict()), None, Some(UNLISTED)),
+            kept: None,
+        },
+        Row {
+            name: "K7 resume of an unlisted operation, Synchronization",
+            intent: resume(UNLISTED),
+            rows: Rows::Listed,
+            answer: answered(Some(host()), None, Some(UNLISTED)),
+            kept: None,
+        },
+        Row {
+            name: "K7 resume with the rows unread, SynchronizationConflict",
+            intent: resume(LISTED),
+            rows: Rows::Unread,
+            answer: answered(Some(conflict()), None, Some(LISTED)),
+            kept: None,
+        },
+        Row {
+            name: "K7 resume of an unlisted operation, no data",
+            intent: resume(UNLISTED),
+            rows: Rows::Listed,
+            answer: answered(None, None, Some(UNLISTED)),
+            kept: None,
+        },
+        Row {
+            name: "K17 resume of a listed row, no data (busy): Resumed",
+            intent: resume(LISTED),
+            rows: Rows::Listed,
+            answer: answered(None, Some(TICKET), Some(LISTED)),
+            kept: None,
+        },
+    ];
+
+    let mut failures = Vec::new();
+    for row in rows {
+        let mut operations = Operations::default();
+        let listed = OperationDto {
+            operation_id: Some(LISTED.to_owned()),
+            item_id: Some(TICKET.to_owned()),
+            // `confirmed` does not lock: only an answer does, here.
+            state: "confirmed".to_owned(),
+            ..operation(
+                OperationFamily::Remote,
+                OperationAction::Close,
+                Some(OperationNextAction::Resume),
+            )
+        };
+        match row.rows {
+            Rows::Listed => operations
+                .locks_mut()
+                .rows_read(ROOT, &ReadResult::Ok(list(vec![listed]))),
+            Rows::Failed => operations.locks_mut().rows_read(
+                ROOT,
+                &ReadResult::Failed(ReadFailure {
+                    code: ResultCode::RepositoryNotRegistered,
+                    recovery: Vec::new(),
+                }),
+            ),
+            Rows::Unread => {}
+        }
+        let mut queued = request(1);
+        queued.intent = row.intent;
+        let id = queued.id;
+        let sent = row.answer.operation_id.clone();
+        operations.apply(WorkerEvent::Queued(queued));
+        operations.apply(WorkerEvent::Started(id));
+        operations.apply(WorkerEvent::Finished(id, Box::new(row.answer)));
+
+        let kept = operations.lifecycle_answer(id);
+        let state = |item: &str| {
+            operations
+                .locks()
+                .state(&LockKey::new(ROOT, item), false, false)
+        };
+        let mut wrong = Vec::new();
+        match row.kept {
+            Some(told) => {
+                match kept {
+                    Some(answer) if answer.operation_id == sent => {}
+                    Some(_) => wrong.push("kept another answer".to_owned()),
+                    None => wrong.push("the answer was not kept".to_owned()),
+                }
+                for candidate in [TICKET, DOCUMENT, OTHER] {
+                    let expected = if candidate == told {
+                        LockState::Awaiting
+                    } else {
+                        LockState::Open
+                    };
+                    let found = state(candidate);
+                    if found != expected {
+                        wrong.push(format!("the lock of {candidate} reads {found:?}"));
+                    }
+                }
+            }
+            None => {
+                if kept.is_some() {
+                    wrong.push("the answer was kept".to_owned());
+                }
+                for candidate in [TICKET, DOCUMENT, OTHER] {
+                    let found = state(candidate);
+                    if found != LockState::Open {
+                        wrong.push(format!("the lock of {candidate} reads {found:?}"));
+                    }
+                }
+            }
+        }
+        if !wrong.is_empty() {
+            failures.push(format!("{}: {}", row.name, wrong.join("; ")));
+        }
+    }
+
+    // K13, K14: `Lifecycle` data's tidy-up stop exempts its row (L-4); a
+    // branch record's answer, with no `LifecycleMutationDto`, leaves the
+    // exemption standing and the item awaiting its rows.
+    let mut operations = Operations::default();
+    let row = |updated: &str| OperationDto {
+        operation_id: Some(LISTED.to_owned()),
+        item_id: Some(TICKET.to_owned()),
+        state: "integrated".to_owned(),
+        updated_at: Some(updated.to_owned()),
+        ..operation(
+            OperationFamily::Remote,
+            OperationAction::Close,
+            Some(OperationNextAction::Resume),
+        )
+    };
+    let key = LockKey::new(ROOT, TICKET);
+    let mut tidy_up = request(2);
+    tidy_up.intent = close();
+    let tidy_id = tidy_up.id;
+    operations.apply(WorkerEvent::Queued(tidy_up));
+    operations.apply(WorkerEvent::Started(tidy_id));
+    operations.apply(WorkerEvent::Finished(
+        tidy_id,
+        Box::new(answered(
+            Some(direct(
+                ItemDtoKind::Ticket,
+                TICKET,
+                Some(LifecycleCleanupPendingReason::ContextChanged),
+            )),
+            None,
+            None,
+        )),
+    ));
+    let read_rows = |operations: &mut Operations| {
+        operations
+            .locks_mut()
+            .rows_read(ROOT, &ReadResult::Ok(list(vec![row("t1")])));
+    };
+    read_rows(&mut operations);
+    let untidied = |operations: &Operations| {
+        matches!(
+            operations.locks().state(&key, false, false),
+            LockState::Untidied(_)
+        )
+    };
+    if !untidied(&operations) {
+        failures.push("K13: a tidy-up stop's answer does not exempt its row".to_owned());
+    }
+    let mut resumed = request(3);
+    resumed.intent = resume(LISTED);
+    let resumed_id = resumed.id;
+    operations.apply(WorkerEvent::Queued(resumed));
+    operations.apply(WorkerEvent::Started(resumed_id));
+    operations.apply(WorkerEvent::Finished(
+        resumed_id,
+        Box::new(answered(Some(branch("close")), Some(TICKET), Some(LISTED))),
+    ));
+    if operations.locks().state(&key, false, false) != LockState::Awaiting {
+        failures.push("K14: a resumed branch record's answer leaves the item open".to_owned());
+    }
+    read_rows(&mut operations);
+    if !untidied(&operations) {
+        failures.push("K14: a branch record's answer ended an exemption it did not set".to_owned());
+    }
+
+    // A resend: the same request queued again drops its answer until the
+    // next one lands, which is kept as the first was.
+    let mut again = request(4);
+    again.intent = close();
+    let again_id = again.id;
+    let mut resent = Operations::default();
+    resent.apply(WorkerEvent::Queued(again.clone()));
+    resent.apply(WorkerEvent::Finished(
+        again_id,
+        Box::new(answered(Some(branch("close")), None, None)),
+    ));
+    resent.apply(WorkerEvent::Queued(again));
+    if resent.lifecycle_answer(again_id).is_some() {
+        failures.push("a resend: the earlier answer stays while it runs again".to_owned());
+    }
+    resent.apply(WorkerEvent::Started(again_id));
+    resent.apply(WorkerEvent::Finished(
+        again_id,
+        Box::new(answered(Some(branch("new_branch")), None, None)),
+    ));
+    if resent.lifecycle_answer(again_id).is_none() {
+        failures.push("a resend: its answer was not kept".to_owned());
+    }
+
+    assert!(
+        failures.is_empty(),
+        "LP1's rows that fail:\n{}",
+        failures.join("\n")
+    );
+}

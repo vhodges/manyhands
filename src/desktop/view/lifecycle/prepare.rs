@@ -282,10 +282,7 @@ impl LifecycleDialog {
     }
 
     pub(super) fn item_id(&self) -> Option<&manyhands::canonical::ItemId> {
-        match &self.intent {
-            Intent::TicketClose { id, .. } | Intent::DocumentPromote { id, .. } => Some(id),
-            _ => None,
-        }
+        self.intent.lifecycle_item().map(|(_, _, id)| id)
     }
 
     /// Continue: the request holding the item, sent again under its own

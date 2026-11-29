@@ -316,16 +316,10 @@ impl Operations {
                         self.share_results.insert(id, result);
                     }
                 }
-                if self.request(id).is_some_and(|request| {
-                    matches!(
-                        request.intent,
-                        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-                    )
-                }) || matches!(envelope.data, Some(MutationDataDto::Lifecycle(_)))
-                {
+                if self.keeps_lifecycle_answer(id, &envelope) {
                     self.lifecycles.insert(id, envelope.clone());
+                    self.lifecycle_answered(id, &envelope);
                 }
-                self.lifecycle_answered(id, &envelope);
                 match &envelope.data {
                     Some(MutationDataDto::Ticket(ticket)) if !ticket.rejected.is_empty() => {
                         self.rejected.insert(id, ticket.rejected.clone());

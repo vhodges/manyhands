@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 
 use manyhands::{
     repository::{
-        AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, OperationId,
-        ProgressStage, RelationshipWrite, RequestId, SharedKeyId, transport::SshAuthority,
+        AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, ItemDtoKind,
+        OperationId, ProgressStage, RelationshipWrite, RequestId, SharedKeyId,
+        transport::SshAuthority,
     },
     results::{Effects, FailureClass, Outcome, RecoveryAction, RecoveryActionKind, ResultCode},
 };
@@ -28,6 +29,25 @@ pub(crate) use build::NotBuilt;
 
 use super::JobKind;
 use crate::desktop::model::repository_state::{PrimaryName, repo_sync_words};
+
+/// What a lifecycle request does to its item (design Part K).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LifecycleVerb {
+    /// Close ticket…: a ticket closed.
+    Close,
+    /// Approve and merge…: a document's work promoted.
+    Promote,
+}
+
+impl LifecycleVerb {
+    /// The request of this verb on the item `id` of the repository at `root`.
+    pub(crate) fn request(self, root: PathBuf, id: ItemId) -> Intent {
+        match self {
+            Self::Close => Intent::TicketClose { root, id },
+            Self::Promote => Intent::DocumentPromote { root, id },
+        }
+    }
+}
 
 /// Which queue a job waits in. The worker always takes the next user job
 /// before any background job.
@@ -530,6 +550,30 @@ impl Intent {
             | Self::KeyClear
             | Self::KeyRemove { .. }
             | Self::KeyDelete { .. } => None,
+        }
+    }
+
+    /// What a lifecycle request does to its item: `None` for any other
+    /// request. Every place of the desktop that asks whether a request is a
+    /// lifecycle asks here, so that a verb added later is known to all of
+    /// them (design Part K, LP2).
+    pub(crate) fn lifecycle_verb(&self) -> Option<LifecycleVerb> {
+        match self {
+            Self::TicketClose { .. } => Some(LifecycleVerb::Close),
+            Self::DocumentPromote { .. } => Some(LifecycleVerb::Promote),
+            _ => None,
+        }
+    }
+
+    /// The verb, the kind and the ID of the item a lifecycle request is
+    /// about: `None` for any other request (design Part K, LP2).
+    pub(crate) fn lifecycle_item(&self) -> Option<(LifecycleVerb, ItemDtoKind, &ItemId)> {
+        match self {
+            Self::TicketClose { id, .. } => Some((LifecycleVerb::Close, ItemDtoKind::Ticket, id)),
+            Self::DocumentPromote { id, .. } => {
+                Some((LifecycleVerb::Promote, ItemDtoKind::Document, id))
+            }
+            _ => None,
         }
     }
 

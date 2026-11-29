@@ -352,12 +352,7 @@ impl LifecycleDialog {
                 .operations()
                 .read(cx)
                 .request(shown)
-                .filter(|request| {
-                    matches!(
-                        request.intent,
-                        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-                    )
-                })
+                .filter(|request| request.intent.lifecycle_verb().is_some())
                 .map(|request| request.id),
             _ => None,
         };

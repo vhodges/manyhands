@@ -692,17 +692,13 @@ impl Services {
                         // chips clear (decision 14, K-19).
                         if let WorkerEvent::Finished(id, envelope) = &event
                             && let Some(request) = operations.request(*id)
-                            && let requests::Intent::ItemSync { root, id: item, .. }
-                            | requests::Intent::ItemRepublish { root, id: item, .. }
-                            | requests::Intent::TicketClose { root, id: item }
-                            | requests::Intent::DocumentPromote { root, id: item } =
-                                &request.intent
+                            && let Some((root, item)) = published_item(&request.intent)
                             && matches!(
                                 envelope.effects.publication,
                                 PublicationEffect::Published | PublicationEffect::Current
                             )
                         {
-                            posted.push(PostEvent::ItemShared(root.clone(), item.clone()));
+                            posted.push(PostEvent::ItemShared(root.to_path_buf(), item.clone()));
                         }
                         // A resolution's end, for its kept set (R-12,
                         // R-25): its answer, or that it never reached the
@@ -1126,14 +1122,32 @@ pub(crate) fn lifecycle_of(
 ) -> bool {
     use requests::Intent;
     let same_root = |root: &std::path::Path| root.to_str() == Some(key.root.as_str());
+    if let Some((_, _, id)) = intent.lifecycle_item() {
+        return intent.root().is_some_and(same_root) && id.to_string() == key.id;
+    }
     match intent {
-        Intent::TicketClose { root, id } | Intent::DocumentPromote { root, id } => {
-            same_root(root) && id.to_string() == key.id
-        }
         Intent::OperationResume { root, operation_id } => {
             same_root(root) && operations.contains(&operation_id.to_string())
         }
         _ => false,
+    }
+}
+
+/// The item a finished request of `intent` shares when its publication took
+/// effect: a share, a republish, or a lifecycle that publishes, whose saved
+/// comments' chips then clear (decision 14, K-19).
+pub(crate) fn published_item(
+    intent: &requests::Intent,
+) -> Option<(&std::path::Path, &manyhands::canonical::ItemId)> {
+    use requests::Intent;
+    match intent {
+        Intent::ItemSync { id, .. } | Intent::ItemRepublish { id, .. } => {
+            Some((intent.root()?, id))
+        }
+        _ => {
+            let (_, _, id) = intent.lifecycle_item()?;
+            Some((intent.root()?, id))
+        }
     }
 }
 
