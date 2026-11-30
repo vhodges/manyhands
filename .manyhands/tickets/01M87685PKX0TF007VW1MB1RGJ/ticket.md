@@ -8,7 +8,7 @@ deps:
 id: 01M87685PKX0TF007VW1MB1RGJ
 title: 'Wave 06 Cycle 06: Desktop for pull-request mode'
 type: cycle
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
