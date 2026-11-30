@@ -127,8 +127,9 @@ impl Workspace {
                 kind,
                 item,
                 operation,
+                verb,
             } => {
-                let row = LifecycleRow::new(*kind, item.clone(), operation.clone());
+                let row = LifecycleRow::new(*kind, item.clone(), operation.clone(), *verb);
                 self.resume_lifecycle(root, &row, origin, window, cx)
             }
             ActivityAction::ReviewPending { root, operation } => {

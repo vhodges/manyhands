@@ -104,10 +104,10 @@ pub(crate) use header::{LIFECYCLE_ACTION, LIFECYCLE_NOTE, NO_ID, NOT_CREATED};
 pub(crate) use lock::OpenedFolders;
 #[cfg(all(test, feature = "desktop-test-support"))]
 pub(crate) use lock::RETIRING;
-#[cfg(test)]
-pub(crate) use lock::lock_words;
-pub(crate) use lock::locked_text;
+pub(crate) use lock::locked_text_of;
 pub(crate) use lock::{CHECK_AGAIN, open_folder};
+#[cfg(test)]
+pub(crate) use lock::{lock_words, lock_words_of, locked_text};
 pub(crate) use repair::FollowItem;
 pub(crate) use sheet::open_details;
 

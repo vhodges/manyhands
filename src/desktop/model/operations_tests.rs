@@ -1913,3 +1913,170 @@ fn lp1_every_lifecycle_answer_is_kept() {
         failures.join("\n")
     );
 }
+
+/// Design Part K's LP3 (R-25): a listed row's verb is `Withdraw` when its
+/// request's command is `ticket withdraw-closure`, `Cleanup` when it is
+/// `context cleanup`, and otherwise `Close` or `Promote` by its action; a
+/// row with no command (a withdraw listed before its reservation row
+/// exists) reads as a close (K-11). The verb is on the row (K98 to K103), on
+/// the lock's row (K105, K106) and on `ResumeLifecycle` (K104). Every row is
+/// built and then judged, so one run names every row that fails.
+#[test]
+fn lp3_rows_carry_their_verb() {
+    use manyhands::repository::{ItemDtoKind, OperationAttributionDto};
+
+    use crate::desktop::{
+        lifecycle_places_tests::derived,
+        model::{
+            activity::rows::{ActivityAction, RowKey},
+            lifecycle_lock::LockKey,
+            operations::LifecycleRow,
+        },
+        services::requests::LifecycleVerb,
+    };
+
+    const ROOT: &str = "/fixture/a";
+    const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+
+    let table = [
+        (
+            "K98 close, ticket close",
+            OperationAction::Close,
+            Some("ticket close"),
+            ItemDtoKind::Ticket,
+            LifecycleVerb::Close,
+        ),
+        (
+            "K99 close, command null (K-11)",
+            OperationAction::Close,
+            None,
+            ItemDtoKind::Ticket,
+            LifecycleVerb::Close,
+        ),
+        (
+            "K100 close, ticket withdraw-closure",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            ItemDtoKind::Ticket,
+            LifecycleVerb::Withdraw,
+        ),
+        (
+            "K101 close, context cleanup",
+            OperationAction::Close,
+            Some("context cleanup"),
+            ItemDtoKind::Ticket,
+            LifecycleVerb::Cleanup,
+        ),
+        (
+            "K102 promote, document promote",
+            OperationAction::Promote,
+            Some("document promote"),
+            ItemDtoKind::Document,
+            LifecycleVerb::Promote,
+        ),
+        (
+            "K102 promote, command null",
+            OperationAction::Promote,
+            None,
+            ItemDtoKind::Document,
+            LifecycleVerb::Promote,
+        ),
+        (
+            "K103 promote, context cleanup",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            ItemDtoKind::Document,
+            LifecycleVerb::Cleanup,
+        ),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    for (name, action, command, kind, verb) in table {
+        let listed = OperationDto {
+            operation_id: Some(LISTED.to_owned()),
+            item_id: Some(ITEM.to_owned()),
+            state: "integrated".to_owned(),
+            attribution: OperationAttributionDto {
+                command: command.map(str::to_owned),
+                ..Default::default()
+            },
+            ..operation(
+                OperationFamily::Remote,
+                action,
+                Some(OperationNextAction::Resume),
+            )
+        };
+        let mut check = |what: &str, found: String, expected: String| {
+            if found != expected {
+                failures.push(format!(
+                    "{name}: {what}: found {found}, expected {expected}"
+                ));
+            }
+        };
+
+        // The row.
+        check(
+            "the row's kind and verb",
+            format!(
+                "{:?}",
+                LifecycleRow::of(&listed).map(|row| (row.kind, row.verb))
+            ),
+            format!("{:?}", Some((kind, verb))),
+        );
+
+        let mut operations = Operations::default();
+        let stamp = operations.load_pending(ROOT.to_owned());
+        operations.apply_pending(stamp, ReadResult::Ok(list(vec![listed])));
+
+        // The lock's row: its verb, kind and item, and who holds the item.
+        check(
+            "the lock's row",
+            format!("{:?}", operations.locks().item_of(ROOT, LISTED)),
+            format!("{:?}", Some((verb, kind, ITEM))),
+        );
+        check(
+            "who holds the item",
+            format!(
+                "{:?}",
+                operations
+                    .locks()
+                    .held(&LockKey::new(ROOT, ITEM), None)
+                    .verb
+            ),
+            format!("{:?}", Some(verb)),
+        );
+
+        // `ResumeLifecycle` carries the verb, and rebuilds the row.
+        let resume = derived(&operations, false)
+            .into_iter()
+            .find(|row| {
+                row.key
+                    == RowKey::Pending {
+                        root: ROOT.to_owned(),
+                        operation: LISTED.to_owned(),
+                    }
+            })
+            .and_then(|row| row.button)
+            .map(|offer| offer.action);
+        check(
+            "ResumeLifecycle",
+            format!("{resume:?}"),
+            format!(
+                "{:?}",
+                Some(ActivityAction::ResumeLifecycle {
+                    root: ROOT.to_owned(),
+                    kind,
+                    item: ITEM.to_owned(),
+                    operation: LISTED.to_owned(),
+                    verb,
+                })
+            ),
+        );
+    }
+
+    assert!(
+        failures.is_empty(),
+        "LP3's rows that fail:\n{}",
+        failures.join("\n")
+    );
+}

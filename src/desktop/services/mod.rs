@@ -945,6 +945,25 @@ impl Services {
         operations.locks().state(&key, in_flight, loading)
     }
 
+    /// Who holds the item `id` of the repository at `root`, for the lock's
+    /// words (design Part K, LP4): the verb of the dialog, the worker's
+    /// request or the listed row, the item's mode, and whether a cleanup
+    /// stopped (`LifecycleLocks::held`).
+    pub(crate) fn lock_held(&self, root: &str, id: &str, cx: &App) -> model_lock::Held {
+        let operations = self.operations.read(cx);
+        let key = LockKey::new(root, id);
+        let held = operations.locks().operations(&key);
+        let verb = std::cell::Cell::new(None);
+        self.worker.in_flight(|intent| {
+            let ours = lifecycle_of(intent, &key, &held);
+            if ours && verb.get().is_none() {
+                verb.set(intent.lifecycle_verb());
+            }
+            ours
+        });
+        operations.locks().held(&key, verb.get())
+    }
+
     /// Whether the local copy of the item `id` of `kind` in `root` is being
     /// retired (D6 decision 19, E1): a retirement of it is queued or
     /// running in the worker, of any lane, a mark holds it for the loop or a

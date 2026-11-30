@@ -21,7 +21,11 @@ use crate::desktop::{
         repository_state::RowAction,
         stamp::RepoKey,
     },
-    services::{JobKind, inflight::Report, requests::DesktopRequestId},
+    services::{
+        JobKind,
+        inflight::Report,
+        requests::{DesktopRequestId, LifecycleVerb},
+    },
 };
 
 /// What a row is about; its identity across refreshes.
@@ -281,6 +285,7 @@ pub(crate) enum ActivityAction {
         kind: ItemDtoKind,
         item: String,
         operation: String,
+        verb: LifecycleVerb,
     },
     ReviewPending {
         root: RepoKey,

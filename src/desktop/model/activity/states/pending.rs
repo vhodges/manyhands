@@ -72,6 +72,7 @@ fn row(
                 kind: row.kind,
                 item: row.item.clone(),
                 operation: row.operation.clone(),
+                verb: row.verb,
             },
             label,
             !still_running,

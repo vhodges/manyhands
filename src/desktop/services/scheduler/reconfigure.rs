@@ -32,14 +32,14 @@ use crate::desktop::{
     services::{
         inflight::RetirementEnd,
         poll_convert::check_now_attempt,
-        requests::{DesktopRequestId, Intent},
+        requests::{DesktopRequestId, Intent, LifecycleVerb},
         resends::named_request,
         worker::WorkerEvent,
     },
 };
 use manyhands::{
     canonical::ItemId,
-    repository::{AuthoringKind, MutationDataDto, OperationId, RequestId},
+    repository::{AuthoringKind, ItemDtoKind, MutationDataDto, OperationId, RequestId},
     results::{
         CheckpointEffect, Envelope, IntegrationEffect, Outcome, PublicationEffect, ResultCode,
     },
@@ -318,11 +318,111 @@ fn settled_retirement(
     })
 }
 
+/// What a finished lifecycle's answer reached, for what it shared (design
+/// Part K, LP9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reach {
+    /// The primary: a direct close or promote.
+    Primary,
+    /// The item's own branch: a pull-request close, new branch, promote or
+    /// withdraw.
+    Branch,
+    /// Nothing shared: a cleanup.
+    Nothing,
+}
+
+/// What a lifecycle's answer reached, by its data, then by the verb of the
+/// row it resumes, then by the repository's mode: a branch record's or a
+/// promotion's data is the branch's, a cleanup's is nothing, and `Lifecycle`
+/// data, which a pull-request repository's blocked stop or a refused consent
+/// carries too (D5), is read by the row's verb or the mode before it is
+/// taken for a direct answer (Ruling 6a-5).
+fn reach_of(
+    data: Option<&MutationDataDto>,
+    verb: Option<LifecycleVerb>,
+    pull_request: bool,
+) -> Reach {
+    match data {
+        Some(MutationDataDto::PullRequestClosure(_) | MutationDataDto::PullRequestPromotion(_)) => {
+            Reach::Branch
+        }
+        Some(MutationDataDto::ContextCleanup(_)) => Reach::Nothing,
+        _ => match verb {
+            Some(LifecycleVerb::Withdraw) => Reach::Branch,
+            Some(LifecycleVerb::Cleanup) => Reach::Nothing,
+            _ if pull_request => Reach::Branch,
+            _ => Reach::Primary,
+        },
+    }
+}
+
+/// What a finished lifecycle request, or a resume answered as one, says of
+/// sharing, by what its answer reached (LP9). A direct one shares the
+/// primary when it published, and leaves it ahead when it merged and did
+/// not; a pull-request one shares the item's branch when it published, and
+/// counts as a save of the item when it committed and did not (Ruling 6a-2:
+/// a ticket save is heard so); a cleanup shares nothing.
+fn lifecycle_sharing(
+    id: DesktopRequestId,
+    envelope: &Envelope<MutationDataDto>,
+    root: &Root,
+    operations: &Operations,
+) -> Option<Option<Heard>> {
+    let subject = operations.lifecycle_subject(id, envelope)?;
+    let effects = &envelope.effects;
+    let published = matches!(
+        effects.publication,
+        PublicationEffect::Published | PublicationEffect::Current
+    );
+    let reach = reach_of(
+        envelope.data.as_ref(),
+        subject.verb,
+        operations.locks().pull_request(root),
+    );
+    let item = subject.item;
+    Some(match reach {
+        Reach::Nothing => None,
+        Reach::Primary if published => Some(Heard::Shared {
+            root: root.clone(),
+            item: Some(item),
+            main: true,
+        }),
+        Reach::Primary => {
+            let merged = effects.integration == IntegrationEffect::Complete
+                && effects.publication == PublicationEffect::Pending;
+            merged.then(|| Heard::MainAhead { root: root.clone() })
+        }
+        Reach::Branch if published => Some(Heard::Shared {
+            root: root.clone(),
+            item: Some(item),
+            main: false,
+        }),
+        Reach::Branch if effects.checkpoint == CheckpointEffect::Committed => Some(Heard::Saved {
+            root: root.clone(),
+            item,
+            kind: subject.kind.map(|kind| match kind {
+                ItemDtoKind::Ticket => TargetKind::Ticket,
+                ItemDtoKind::Document => TargetKind::Document,
+            }),
+            new: false,
+        }),
+        Reach::Branch => None,
+    })
+}
+
 /// What a finished request's effects say of sharing: a share, a save or a
-/// merge that did not publish (Part A). Before `scope_of`, since none of
-/// these reconfigures polling.
-fn sharing(intent: &Intent, envelope: &Envelope<MutationDataDto>) -> Option<Heard> {
+/// merge that did not publish (Part A), and a lifecycle's by what it reached
+/// (LP9). Before `scope_of`, since none of these reconfigures polling.
+fn sharing(
+    id: DesktopRequestId,
+    intent: &Intent,
+    envelope: &Envelope<MutationDataDto>,
+    operations: &Operations,
+) -> Option<Heard> {
     let root = root_of(intent)?;
+    if let Some(heard) = lifecycle_sharing(id, envelope, &root, operations) {
+        return heard;
+    }
     let effects = &envelope.effects;
     let published = matches!(
         effects.publication,
@@ -337,15 +437,7 @@ fn sharing(intent: &Intent, envelope: &Envelope<MutationDataDto>) -> Option<Hear
         Intent::ItemSync { id, .. } | Intent::ItemRepublish { id, .. } if published => {
             return Some(shared(Some(id), false));
         }
-        Intent::TicketClose { id, .. } | Intent::DocumentPromote { id, .. } if published => {
-            return Some(shared(Some(id), true));
-        }
         Intent::RepoSync { .. } if published => return Some(shared(None, true)),
-        Intent::TicketClose { .. } | Intent::DocumentPromote { .. } => {
-            let merged = effects.integration == IntegrationEffect::Complete
-                && effects.publication == PublicationEffect::Pending;
-            return merged.then_some(Heard::MainAhead { root });
-        }
         _ => {}
     }
     if published || effects.checkpoint != CheckpointEffect::Committed {
@@ -394,7 +486,7 @@ pub(crate) fn heard(event: &WorkerEvent, operations: &Operations) -> Option<Hear
             .map(|scope| Heard::Reconfiguration(Moment::Submitted, scope)),
         WorkerEvent::Finished(id, envelope) => {
             let intent = &operations.request(*id)?.intent;
-            if let Some(sharing) = sharing(intent, envelope) {
+            if let Some(sharing) = sharing(*id, intent, envelope, operations) {
                 return Some(sharing);
             }
             if let Intent::OperationResume { root, operation_id }
@@ -1089,5 +1181,531 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// Design Part K's LP9: the scheduler's record of a published lifecycle
+    /// request, a resumed one included (its item by LP1), follows the
+    /// answer's data. A direct close or promote shares the primary (K168,
+    /// K169: today's `main: true`, `MainAhead`); a pull-request close, new
+    /// branch, promote or withdraw shares the item's branch (K170, K171,
+    /// K174); `Lifecycle` data in a pull-request repository, or of a
+    /// withdraw's row, is read by the mode or the row's verb first, so a
+    /// blocked stop whose branch published does not share the primary
+    /// (K175, Ruling 6a-5); one that committed and did not publish joins
+    /// the unshared list as a save does (K175a, K175b, Ruling 6a-2); a
+    /// cleanup shares nothing. Every row is built and then judged, so one
+    /// run names every row that fails.
+    #[test]
+    fn lp9_a_published_lifecycle_records_what_it_shared() {
+        use crate::desktop::services::requests::{DesktopRequest, Lane, RequestState};
+        use manyhands::{
+            repository::{
+                ContextCleanupMutationDto, ItemDtoKind, LifecycleMutationDto,
+                LifecycleMutationType, OperationAction, OperationAttributionDto, OperationDto,
+                OperationFamily, OperationListDto, OperationNextAction, OperationOwner,
+                PullRequestClosureMutationDto, PullRequestPromotionMutationDto,
+                SynchronizationMutationDto,
+            },
+            results::{Effects, Scope as Answered},
+        };
+        use serde_json::json;
+
+        use crate::desktop::services::ReadResult;
+
+        const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FG0";
+        const DOC: &str = "01ARZ3NDEKTSV4RRFFQ69G5FG1";
+        const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+        const UNLISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY2";
+        let root = PathBuf::from("/r");
+        let item = |text: &str| -> ItemId { text.parse().unwrap() };
+
+        // The data variants, each as a finished record stores it.
+        let direct = |kind: ItemDtoKind, id: &str| {
+            MutationDataDto::Lifecycle(Box::new(LifecycleMutationDto {
+                r#type: LifecycleMutationType::Lifecycle,
+                kind,
+                item_id: id.to_owned(),
+                recording: None,
+                checkpoint_oid: None,
+                integration: None,
+                integration_oid: None,
+                publication: None,
+                publication_oid: None,
+                publication_pending: None,
+                cleanup: None,
+                cleanup_pending: None,
+                blockers: Vec::new(),
+                made_ready: None,
+                made_ready_state: None,
+            }))
+        };
+        let branch = |action: &str| {
+            MutationDataDto::PullRequestClosure(Box::new(
+                PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+                    "type": "pull_request_closure",
+                    "action": action,
+                    "closure": {"recording": "recorded", "closed_at": null},
+                    "checkpoint_oid": null,
+                    "publication": "published",
+                    "retired_context": null,
+                    "pull_request": null,
+                    "blockers": [],
+                }))
+                .expect("a pull-request closure's data"),
+            ))
+        };
+        let promotion = |id: &str| {
+            MutationDataDto::PullRequestPromotion(Box::new(
+                PullRequestPromotionMutationDto::from_stored_for_testing(&json!({
+                    "type": "pull_request_promotion",
+                    "item_id": id,
+                    "publication": "published",
+                    "primary_holds": false,
+                    "pull_request": null,
+                    "blockers": [],
+                }))
+                .expect("a pull-request promotion's data"),
+            ))
+        };
+        let cleanup = |id: &str| {
+            MutationDataDto::ContextCleanup(Box::new(
+                ContextCleanupMutationDto::from_stored_for_testing(&json!({
+                    "type": "context_cleanup",
+                    "item_id": id,
+                    "kind": "ticket",
+                    "operation_id": LISTED,
+                    "remote_branch": null,
+                    "pending": null,
+                    "configuration": null,
+                }))
+                .expect("a cleanup's data"),
+            ))
+        };
+        let host = || {
+            MutationDataDto::Synchronization(SynchronizationMutationDto {
+                host: "git.example.invalid".to_owned(),
+                port: 22,
+                presented_algorithm: "ssh-ed25519".to_owned(),
+                presented_fingerprint: "SHA256:fixture".to_owned(),
+                pinned_algorithm: None,
+                pinned_fingerprint: None,
+            })
+        };
+
+        let close = || Intent::TicketClose {
+            root: root.clone(),
+            id: item(ITEM),
+        };
+        let promote = || Intent::DocumentPromote {
+            root: root.clone(),
+            id: item(DOC),
+        };
+        let resume = |operation: &str| Intent::OperationResume {
+            root: root.clone(),
+            operation_id: OperationId::parse(operation).unwrap(),
+        };
+
+        use CheckpointEffect::{Committed, Unchanged};
+        use PublicationEffect::{Current, NotRequested, Pending, Published};
+        let effects = |checkpoint, publication, integration| Effects {
+            checkpoint,
+            publication,
+            integration,
+            ..Effects::not_requested()
+        };
+        let none = IntegrationEffect::NotRequested;
+        let complete = IntegrationEffect::Complete;
+        let shared = |id: &str, main| {
+            Some(Heard::Shared {
+                root: "/r".to_owned(),
+                item: Some(item(id)),
+                main,
+            })
+        };
+        let saved = |id: &str, kind| {
+            Some(Heard::Saved {
+                root: "/r".to_owned(),
+                item: item(id),
+                kind: Some(kind),
+                new: false,
+            })
+        };
+        let ahead = Some(Heard::MainAhead {
+            root: "/r".to_owned(),
+        });
+
+        /// What the rows list for the item, if anything: a lifecycle row of
+        /// `LISTED`, with the command of its request.
+        #[derive(Clone, Copy)]
+        enum Listed {
+            Nothing,
+            Close(Option<&'static str>),
+            Promote(Option<&'static str>),
+        }
+        struct Row {
+            name: &'static str,
+            pull_request: bool,
+            listed: Listed,
+            intent: Intent,
+            data: Option<MutationDataDto>,
+            /// The item the answer's scope names.
+            scoped: Option<&'static str>,
+            effects: Effects,
+            expected: Option<Heard>,
+        }
+        let row = |name, pull_request, listed, intent, data, scoped, effects, expected| Row {
+            name,
+            pull_request,
+            listed,
+            intent,
+            data,
+            scoped,
+            effects,
+            expected,
+        };
+        let rows = vec![
+            // A direct close or promote, own: the primary (exempt).
+            row(
+                "K168 a direct close published",
+                false,
+                Listed::Nothing,
+                close(),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                Some(ITEM),
+                effects(Committed, Published, complete),
+                shared(ITEM, true),
+            ),
+            row(
+                "K168 a direct promote current",
+                false,
+                Listed::Nothing,
+                promote(),
+                Some(direct(ItemDtoKind::Document, DOC)),
+                Some(DOC),
+                effects(Committed, Current, complete),
+                shared(DOC, true),
+            ),
+            row(
+                "K169 a direct close merged, not published",
+                false,
+                Listed::Nothing,
+                close(),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                Some(ITEM),
+                effects(Committed, Pending, complete),
+                ahead.clone(),
+            ),
+            // A pull-request close, new branch and promote, own: the branch.
+            row(
+                "K170 a pull-request close published",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(branch("close")),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K170 a pull-request close current",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(branch("close")),
+                Some(ITEM),
+                effects(Committed, Current, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K170 a new branch published",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(branch("new_branch")),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K171 a pull-request promote published",
+                true,
+                Listed::Nothing,
+                promote(),
+                Some(promotion(DOC)),
+                Some(DOC),
+                effects(Unchanged, Published, none),
+                shared(DOC, false),
+            ),
+            // `Lifecycle` data of a pull-request repository's blocked stop
+            // whose branch published: the mode first (Ruling 6a-5).
+            row(
+                "K175 a pull-request close's blocked stop, published",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K175 a pull-request promote's blocked stop, published",
+                true,
+                Listed::Nothing,
+                promote(),
+                Some(direct(ItemDtoKind::Document, DOC)),
+                Some(DOC),
+                effects(Unchanged, Published, none),
+                shared(DOC, false),
+            ),
+            // A close or new branch that committed and did not publish is a
+            // save: the ticket reads unshared (Ruling 6a-2).
+            row(
+                "K175a a pull-request close committed, publication pending",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(branch("close")),
+                Some(ITEM),
+                effects(Committed, Pending, none),
+                saved(ITEM, TargetKind::Ticket),
+            ),
+            row(
+                "K175a a new branch committed, publication not requested",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(branch("new_branch")),
+                Some(ITEM),
+                effects(Committed, NotRequested, none),
+                saved(ITEM, TargetKind::Ticket),
+            ),
+            row(
+                "K175a a pull-request close that wrote nothing",
+                true,
+                Listed::Nothing,
+                close(),
+                Some(branch("close")),
+                Some(ITEM),
+                effects(Unchanged, NotRequested, none),
+                None,
+            ),
+            // A resume, by the answer's data, its item by LP1.
+            row(
+                "K174 a resumed direct close, Lifecycle data, published",
+                false,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                None,
+                effects(Committed, Published, complete),
+                shared(ITEM, true),
+            ),
+            row(
+                "K174 a resumed direct close, merged, not published",
+                false,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                None,
+                effects(Committed, Pending, complete),
+                ahead,
+            ),
+            row(
+                "K174 a resumed pull-request close, PullRequestClosure, published",
+                true,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                Some(branch("close")),
+                None,
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K174 a resumed new branch, the scope's item",
+                true,
+                Listed::Nothing,
+                resume(UNLISTED),
+                Some(branch("new_branch")),
+                Some(ITEM),
+                effects(Committed, Current, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K174 a resumed pull-request promote, PullRequestPromotion",
+                true,
+                Listed::Promote(Some("document promote")),
+                resume(LISTED),
+                Some(promotion(DOC)),
+                None,
+                effects(Unchanged, Published, none),
+                shared(DOC, false),
+            ),
+            row(
+                "K175 a resumed pull-request close's blocked stop, published",
+                true,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                None,
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K174 a resumed withdraw's blocked stop: its verb, not the mode",
+                false,
+                Listed::Close(Some("ticket withdraw-closure")),
+                resume(LISTED),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                None,
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K175b a resumed withdraw, committed, not published",
+                true,
+                Listed::Close(Some("ticket withdraw-closure")),
+                resume(LISTED),
+                Some(branch("withdraw")),
+                None,
+                effects(Committed, Pending, none),
+                saved(ITEM, TargetKind::Ticket),
+            ),
+            row(
+                "K174 a resumed withdraw, published",
+                true,
+                Listed::Close(Some("ticket withdraw-closure")),
+                resume(LISTED),
+                Some(branch("withdraw")),
+                None,
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            // A cleanup shares nothing, whatever the effects say.
+            row(
+                "K174 a resumed cleanup, ContextCleanup data",
+                true,
+                Listed::Close(Some("context cleanup")),
+                resume(LISTED),
+                Some(cleanup(ITEM)),
+                None,
+                effects(Committed, Published, none),
+                None,
+            ),
+            row(
+                "K174 a resumed cleanup's blocked stop: its verb",
+                false,
+                Listed::Close(Some("context cleanup")),
+                resume(LISTED),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                None,
+                effects(Committed, Published, none),
+                None,
+            ),
+            // A resume that is not a lifecycle's answer says nothing here.
+            row(
+                "K174 a resume answered with a host's data",
+                true,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                Some(host()),
+                None,
+                effects(Unchanged, NotRequested, none),
+                None,
+            ),
+            row(
+                "K174 a resume answered with no data",
+                false,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                None,
+                None,
+                effects(Committed, Published, none),
+                None,
+            ),
+            row(
+                "K174 a resumed row's answer that names no item",
+                true,
+                Listed::Nothing,
+                resume(UNLISTED),
+                Some(branch("close")),
+                None,
+                effects(Committed, Published, none),
+                None,
+            ),
+        ];
+
+        let mut failures: Vec<String> = Vec::new();
+        for row in rows {
+            let mut operations = Operations::default();
+            operations.locks_mut().set_mode("/r", row.pull_request);
+            let listed = |action, command: Option<&str>, item_id: &str| OperationDto {
+                operation_id: Some(LISTED.to_owned()),
+                family: OperationFamily::Remote,
+                owner: OperationOwner::Repository,
+                action,
+                state: "integrating".to_owned(),
+                completed_step: None,
+                next_action: Some(OperationNextAction::Resume),
+                item_id: Some(item_id.to_owned()),
+                key_id: None,
+                worktree: None,
+                updated_at: None,
+                failure_code: None,
+                attribution: OperationAttributionDto {
+                    command: command.map(str::to_owned),
+                    ..Default::default()
+                },
+            };
+            let operation = match row.listed {
+                Listed::Nothing => None,
+                Listed::Close(command) => Some(listed(OperationAction::Close, command, ITEM)),
+                Listed::Promote(command) => Some(listed(OperationAction::Promote, command, DOC)),
+            };
+            operations.locks_mut().rows_read(
+                "/r",
+                &ReadResult::Ok(OperationListDto {
+                    items: operation.into_iter().collect(),
+                    complete: true,
+                }),
+            );
+            let request = DesktopRequestId(1);
+            operations.apply(WorkerEvent::Queued(DesktopRequest {
+                id: request,
+                request_id: RequestId::new(),
+                intent: row.intent,
+                confirmation: None,
+                lane: Lane::User,
+                attempt: 1,
+                state: RequestState::Queued,
+                registered_root: None,
+            }));
+            let mut answer = Envelope::mutation(
+                "command",
+                Answered {
+                    item_id: row.scoped.map(str::to_owned),
+                    ..Default::default()
+                },
+                Outcome::Success,
+                ResultCode::Ok,
+            );
+            answer.effects = row.effects;
+            answer.data = row.data;
+            let found = heard(
+                &WorkerEvent::Finished(request, Box::new(answer)),
+                &operations,
+            );
+            if found != row.expected {
+                failures.push(format!(
+                    "{}: found {found:?}, expected {:?}",
+                    row.name, row.expected
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "LP9's rows that fail:\n{}",
+            failures.join("\n")
+        );
     }
 }

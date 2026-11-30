@@ -193,7 +193,7 @@ fn finish(operations: &mut Operations, id: DesktopRequestId, envelope: Envelope<
 
 /// The rows Activity derives over `operations`, with nothing else in it.
 /// `running` says whether every item's lifecycle is in flight in the worker.
-fn derived(operations: &Operations, running: bool) -> Vec<Derived> {
+pub(crate) fn derived(operations: &Operations, running: bool) -> Vec<Derived> {
     let schedule = PollSchedule::default();
     let requests = |_: DesktopRequestId| RequestFacts::none();
     let waits = |_: &RepoKey, _: &str| false;
@@ -366,7 +366,9 @@ fn lp2_every_place_knows_a_lifecycle() {
             Some(verb),
         );
         // K59/K62: a request rebuilt of its verb is the request it was.
-        let rebuilt = verb.request(root(), item.clone());
+        let rebuilt = verb
+            .request(root(), item.clone())
+            .expect("a close or a promote has its request");
         rows.expect(
             &format!("S13, S25 {name}: rebuilt of its verb"),
             rebuilt

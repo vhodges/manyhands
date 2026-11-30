@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use manyhands::{
+    canonical::ItemId,
     repository::{ItemDtoKind, MutationDataDto},
     results::Envelope,
 };
@@ -11,8 +12,21 @@ use manyhands::{
 use super::Operations;
 use crate::desktop::{
     model::lifecycle_lock::{LifecycleLocks, LockKey},
-    services::requests::{DesktopRequestId, Intent},
+    services::requests::{DesktopRequestId, Intent, LifecycleVerb},
 };
+
+/// What a kept lifecycle answer is about, for the scheduler's record of what
+/// it shared (design Part K, LP9).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Subject {
+    /// The item, by LP1's search.
+    pub item: ItemId,
+    /// The item's kind, when the request, the row or the data says.
+    pub kind: Option<ItemDtoKind>,
+    /// The verb of the lifecycle row a resume names, when the rows list it
+    /// (R-25); none for a request's own answer.
+    pub verb: Option<LifecycleVerb>,
+}
 
 impl Operations {
     /// The last answer of the lifecycle `id`: a promotion's or a closure's,
@@ -58,13 +72,70 @@ impl Operations {
     }
 
     /// The lifecycle row of an item that `intent` resumes, as the rows last
-    /// read list it: its kind and item.
-    fn listed_resume(&self, intent: &Intent) -> Option<(ItemDtoKind, &str)> {
+    /// read list it: its verb, kind and item.
+    fn listed_resume(&self, intent: &Intent) -> Option<(LifecycleVerb, ItemDtoKind, &str)> {
         let Intent::OperationResume { root, operation_id } = intent else {
             return None;
         };
         self.locks
             .item_of(root.to_str()?, &operation_id.to_string())
+    }
+
+    /// The item a lifecycle answer of `intent` is about (LP1): the data's
+    /// `item_id`, else the answer's `scope.item_id`, else the lock row of
+    /// the operation a resume names, else the request's intent.
+    fn answered_item(
+        &self,
+        intent: &Intent,
+        envelope: &Envelope<MutationDataDto>,
+    ) -> Option<String> {
+        let named = match &envelope.data {
+            Some(MutationDataDto::Lifecycle(data)) => Some(data.item_id.clone()),
+            Some(MutationDataDto::PullRequestPromotion(data)) => Some(data.item_id.clone()),
+            Some(MutationDataDto::ContextCleanup(data)) => Some(data.item_id.clone()),
+            _ => None,
+        };
+        named
+            .or_else(|| envelope.scope.item_id.clone())
+            .or_else(|| {
+                self.listed_resume(intent)
+                    .map(|(_, _, item)| item.to_owned())
+            })
+            .or_else(|| intent.lifecycle_item().map(|(_, _, item)| item.to_string()))
+    }
+
+    /// What the finished request `id`'s answer `envelope` is about when it
+    /// is a lifecycle's: the answer of a lifecycle request, or of a resume,
+    /// that is kept as a lifecycle answer, with its item found. `None` for
+    /// any other.
+    pub(crate) fn lifecycle_subject(
+        &self,
+        id: DesktopRequestId,
+        envelope: &Envelope<MutationDataDto>,
+    ) -> Option<Subject> {
+        let intent = &self.request(id)?.intent;
+        if intent.lifecycle_item().is_none() && !matches!(intent, Intent::OperationResume { .. }) {
+            return None;
+        }
+        if !self.keeps_lifecycle_answer(id, envelope) {
+            return None;
+        }
+        let item = self.answered_item(intent, envelope)?.parse().ok()?;
+        let listed = self.listed_resume(intent);
+        let kind = intent
+            .lifecycle_item()
+            .map(|(_, kind, _)| kind)
+            .or_else(|| match &envelope.data {
+                Some(MutationDataDto::PullRequestClosure(_)) => Some(ItemDtoKind::Ticket),
+                Some(MutationDataDto::PullRequestPromotion(_)) => Some(ItemDtoKind::Document),
+                Some(MutationDataDto::Lifecycle(data)) => Some(data.kind),
+                _ => listed.map(|(_, kind, _)| kind),
+            });
+        Some(Subject {
+            item,
+            kind,
+            verb: listed.map(|(verb, ..)| verb),
+        })
     }
 
     /// A finished request of an item's lifecycle, or a resume that
@@ -88,25 +159,7 @@ impl Operations {
             Some(MutationDataDto::Lifecycle(data)) => Some(data.as_ref()),
             _ => None,
         };
-        let named = match &envelope.data {
-            Some(MutationDataDto::Lifecycle(data)) => Some(data.item_id.clone()),
-            Some(MutationDataDto::PullRequestPromotion(data)) => Some(data.item_id.clone()),
-            Some(MutationDataDto::ContextCleanup(data)) => Some(data.item_id.clone()),
-            _ => None,
-        };
-        let Some(item) = named
-            .or_else(|| envelope.scope.item_id.clone())
-            .or_else(|| {
-                self.listed_resume(&request.intent)
-                    .map(|(_, item)| item.to_owned())
-            })
-            .or_else(|| {
-                request
-                    .intent
-                    .lifecycle_item()
-                    .map(|(_, _, item)| item.to_string())
-            })
-        else {
+        let Some(item) = self.answered_item(&request.intent, envelope) else {
             return;
         };
         let key = LockKey::new(root, &item);

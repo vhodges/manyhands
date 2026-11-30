@@ -2,7 +2,10 @@
 
 use super::Workspace;
 use crate::desktop::{
-    model::stamp::{RepoKey, Stamp, ViewScope},
+    model::{
+        repository_state::is_pull_request,
+        stamp::{RepoKey, Stamp, ViewScope},
+    },
     services::{
         ReadKind,
         requests::{Intent, Lane},
@@ -81,8 +84,22 @@ impl Workspace {
                 }
             }
         }
+        // The modes the lock's words and a lifecycle's share follow.
+        let modes: Vec<(RepoKey, bool)> = self
+            .navigation
+            .repositories()
+            .rows()
+            .map(|rows| {
+                rows.iter()
+                    .map(|entry| (entry.key().clone(), is_pull_request(&entry.summary)))
+                    .collect()
+            })
+            .unwrap_or_default();
         self.services.operations().update(cx, |operations, cx| {
             operations.retain_pending(&roots);
+            for (root, pull_request) in &modes {
+                operations.locks_mut().set_mode(root, *pull_request);
+            }
             cx.notify();
         });
         self.pending_reads.retain(|root, _| roots.contains(root));

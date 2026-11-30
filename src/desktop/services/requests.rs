@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use manyhands::{
     repository::{
         AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, ItemDtoKind,
-        OperationId, ProgressStage, RelationshipWrite, RequestId, SharedKeyId,
-        transport::SshAuthority,
+        OperationAction, OperationDto, OperationId, ProgressStage, RelationshipWrite, RequestId,
+        SharedKeyId, transport::SshAuthority,
     },
     results::{Effects, FailureClass, Outcome, RecoveryAction, RecoveryActionKind, ResultCode},
 };
@@ -37,17 +37,49 @@ pub(crate) enum LifecycleVerb {
     Close,
     /// Approve and merge…: a document's work promoted.
     Promote,
+    /// Withdraw closure…: a ticket's recorded closure taken back. Only a
+    /// listed row gives it, by its command; its own request is Task 9's.
+    Withdraw,
+    /// Clean up…: an item's merged context removed. Only a listed row
+    /// gives it, by its command; its own request is Task 11's.
+    Cleanup,
 }
 
 impl LifecycleVerb {
-    /// The request of this verb on the item `id` of the repository at `root`.
-    pub(crate) fn request(self, root: PathBuf, id: ItemId) -> Intent {
+    /// The request of this verb on the item `id` of the repository at `root`:
+    /// none for a withdraw or a cleanup until Tasks 9 and 11 give them one.
+    pub(crate) fn request(self, root: PathBuf, id: ItemId) -> Option<Intent> {
         match self {
-            Self::Close => Intent::TicketClose { root, id },
-            Self::Promote => Intent::DocumentPromote { root, id },
+            Self::Close => Some(Intent::TicketClose { root, id }),
+            Self::Promote => Some(Intent::DocumentPromote { root, id }),
+            Self::Withdraw | Self::Cleanup => None,
         }
     }
+
+    /// The verb of a listed row of the library's close or promote action
+    /// (design Part K, LP3; R-25): `Withdraw` when its request's command is
+    /// `ticket withdraw-closure`, `Cleanup` when it is `context cleanup`,
+    /// otherwise `Close` or `Promote` by its action. A withdraw listed
+    /// before its reservation row exists has no command and reads as a
+    /// close (K-11). `None` for any other action.
+    pub(crate) fn of_row(operation: &OperationDto) -> Option<Self> {
+        let by_action = match operation.action {
+            OperationAction::Close => Self::Close,
+            OperationAction::Promote => Self::Promote,
+            _ => return None,
+        };
+        Some(match operation.attribution.command.as_deref() {
+            Some(WITHDRAW_COMMAND) => Self::Withdraw,
+            Some(CLEANUP_COMMAND) => Self::Cleanup,
+            _ => by_action,
+        })
+    }
 }
+
+/// The command of the request that holds a withdraw's row.
+const WITHDRAW_COMMAND: &str = "ticket withdraw-closure";
+/// The command of the request that holds a cleanup's row.
+const CLEANUP_COMMAND: &str = "context cleanup";
 
 /// Which queue a job waits in. The worker always takes the next user job
 /// before any background job.

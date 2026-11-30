@@ -15,7 +15,7 @@ use crate::desktop::{
         navigation::UNAVAILABLE_CODES,
         stamp::{RepoKey, Stamp, ViewScope},
     },
-    services::ReadResult,
+    services::{ReadResult, requests::LifecycleVerb},
 };
 
 impl Operations {
@@ -80,24 +80,32 @@ impl Operations {
     }
 }
 
-/// A lifecycle row Resume takes up: its item's kind and ID, and its
-/// operation (D5 decision 10; Wave 04 Cycle 03b S9). Its fields are public so
-/// the dialog's resume reads them; `new` rebuilds the row from an action's
-/// fields.
+/// A lifecycle row Resume takes up: its item's kind and ID, its operation
+/// and its verb (D5 decision 10; Wave 04 Cycle 03b S9; design Part K, LP3).
+/// Its fields are public so the dialog's resume reads them; `new` rebuilds
+/// the row from an action's fields.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct LifecycleRow {
     pub kind: ItemDtoKind,
     pub item: String,
     pub operation: String,
+    /// What the row's request does to the item, by its command (R-25).
+    pub verb: LifecycleVerb,
 }
 
 impl LifecycleRow {
     /// `ResumeLifecycle` rebuilds the row it was made from.
-    pub(crate) fn new(kind: ItemDtoKind, item: String, operation: String) -> Self {
+    pub(crate) fn new(
+        kind: ItemDtoKind,
+        item: String,
+        operation: String,
+        verb: LifecycleVerb,
+    ) -> Self {
         Self {
             kind,
             item,
             operation,
+            verb,
         }
     }
 
@@ -115,6 +123,7 @@ impl LifecycleRow {
             kind,
             item: operation.item_id.clone()?,
             operation: operation.operation_id.clone()?,
+            verb: LifecycleVerb::of_row(operation)?,
         })
     }
 }

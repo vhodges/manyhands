@@ -585,3 +585,150 @@ fn resume_dead_check_now() {
     assert_eq!(queued.lane, Lane::User);
     assert!(queued.intent.stops_at_safe_points());
 }
+
+/// Design Part K's LP3 (R-42): after `original_request_required`, a resend
+/// is rebuilt from the row's verb, kind and item: a close and a promote as
+/// before (K107, K108), a Check now's row as the poll once (K109). A withdraw
+/// or a cleanup row has no request of its own until Tasks 9 and 11: it is
+/// sent again as the close or promote of its kind, as before, and a withdraw
+/// listed before its reservation row exists, with no command, as a close
+/// (K-11). Every row is built and then judged.
+#[test]
+fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
+    use futures::StreamExt;
+    use manyhands::repository::OperationAttributionDto;
+
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD0";
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    let (worker, mut events) = WorkerHandle::spawn(fixture.delaying_backend());
+    let resends = Resends::default();
+    let table = [
+        (
+            "K107 a close",
+            OperationAction::Close,
+            Some("ticket close"),
+            TICKET,
+            "close",
+        ),
+        (
+            "K108 a promote",
+            OperationAction::Promote,
+            Some("document promote"),
+            DOCUMENT,
+            "promote",
+        ),
+        (
+            "a withdraw is sent again as its kind's close",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            TICKET,
+            "close",
+        ),
+        (
+            "K-11 a withdraw with no command reads as a close",
+            OperationAction::Close,
+            None,
+            TICKET,
+            "close",
+        ),
+        (
+            "a ticket's cleanup is sent again as its kind's close",
+            OperationAction::Close,
+            Some("context cleanup"),
+            TICKET,
+            "close",
+        ),
+        (
+            "a document's cleanup is sent again as its kind's promote",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            DOCUMENT,
+            "promote",
+        ),
+        (
+            "K109 a Check now's row",
+            OperationAction::Poll,
+            None,
+            "",
+            "poll",
+        ),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    let mut n = 0;
+    for (name, action, command, item, expected) in table {
+        n += 1;
+        let operation = OperationId::new();
+        let row = OperationDto {
+            operation_id: Some(operation.to_string()),
+            family: OperationFamily::Remote,
+            owner: OperationOwner::Repository,
+            action,
+            state: if action == OperationAction::Poll {
+                "advertising".to_owned()
+            } else {
+                "closing".to_owned()
+            },
+            completed_step: None,
+            next_action: (action != OperationAction::Poll).then_some(OperationNextAction::Resume),
+            item_id: (!item.is_empty()).then(|| item.to_owned()),
+            key_id: None,
+            worktree: None,
+            updated_at: None,
+            failure_code: None,
+            attribution: OperationAttributionDto {
+                command: command.map(str::to_owned),
+                ..Default::default()
+            },
+        };
+        let mut operations = Operations::default();
+        let stamp = operations.load_pending(root.to_str().unwrap().to_owned());
+        let list = OperationListDto {
+            items: vec![row],
+            complete: true,
+        };
+        operations
+            .locks_mut()
+            .rows_read(root.to_str().unwrap(), &ReadResult::Ok(list.clone()));
+        operations.apply_pending(stamp, ReadResult::Ok(list));
+        let named = RequestId::new();
+        let resume = finished(
+            &mut operations,
+            n,
+            Intent::OperationResume {
+                root: root.clone(),
+                operation_id: operation,
+            },
+            RequestId::new(),
+        );
+        resends.ended(resume, &original_request(named), &operations, &worker);
+        let Some(followed) = resends.follow(resume) else {
+            failures.push(format!("{name}: nothing was sent again"));
+            continue;
+        };
+        let queued = loop {
+            match futures::executor::block_on(events.next()) {
+                Some(WorkerEvent::Queued(request)) if request.id == followed => break request,
+                Some(_) => {}
+                None => panic!("the worker hung up"),
+            }
+        };
+        let sent = match &queued.intent {
+            Intent::TicketClose { id, .. } if id.to_string() == TICKET => "close",
+            Intent::DocumentPromote { id, .. } if id.to_string() == DOCUMENT => "promote",
+            Intent::PollOnce { .. } => "poll",
+            _ => "something else",
+        };
+        if sent != expected {
+            failures.push(format!("{name}: sent {sent}, expected {expected}"));
+        }
+        if queued.request_id != named {
+            failures.push(format!("{name}: not under the request the answer names"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "LP3's resend rows that fail:\n{}",
+        failures.join("\n")
+    );
+}

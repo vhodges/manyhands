@@ -394,15 +394,25 @@ fn resend(
             root: root.to_path_buf(),
         }
     } else {
-        let (kind, item) = operations
+        let (verb, kind, item) = operations
             .locks()
             .item_of(root_text, &operation_id.to_string())?;
         let id: ItemId = item.parse().ok()?;
         let root = root.to_path_buf();
-        match kind {
-            ItemDtoKind::Ticket => Intent::TicketClose { root, id },
-            ItemDtoKind::Document => Intent::DocumentPromote { root, id },
-        }
+        // The row's verb rebuilds its request (LP3, R-42). A withdraw's and a
+        // cleanup's have none until Tasks 9 and 11: the row is sent again as
+        // the close or promote of its kind, as before.
+        let by_kind = match kind {
+            ItemDtoKind::Ticket => Intent::TicketClose {
+                root: root.clone(),
+                id: id.clone(),
+            },
+            ItemDtoKind::Document => Intent::DocumentPromote {
+                root: root.clone(),
+                id: id.clone(),
+            },
+        };
+        verb.request(root, id).unwrap_or(by_kind)
     };
     let held = operations.requests().iter().find(|request| {
         request.request_id == named

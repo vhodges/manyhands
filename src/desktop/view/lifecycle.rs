@@ -538,9 +538,10 @@ impl LifecycleDialog {
         };
         let key = LockKey::new(root, &id.to_string());
         let holds = !matches!(self.phase, Phase::Submitted(_));
+        let verb = self.intent.lifecycle_verb();
         let entity = cx.entity_id();
         self.services.operations().update(cx, |operations, cx| {
-            if operations.locks_mut().set_dialog(entity, key, holds) {
+            if operations.locks_mut().hold_dialog(entity, key, verb, holds) {
                 cx.notify();
             }
         });

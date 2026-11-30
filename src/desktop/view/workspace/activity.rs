@@ -35,7 +35,7 @@ use crate::desktop::{
     services::lifecycle_of,
     view::{
         activity::{ActivityPane, menu::ActivityMenu, more::ActivityMore},
-        item::{ItemPane, locked_text},
+        item::{ItemPane, locked_text_of},
         repositories::each_repository,
     },
 };
@@ -311,9 +311,11 @@ impl Workspace {
                     }
                     (Some(id), Some(kind)) => {
                         let dto = dto_kind(target_authoring(kind));
-                        let lock = services.lock(&root, dto, &id.to_string(), cx);
+                        let item = id.to_string();
+                        let lock = services.lock(&root, dto, &item, cx);
                         if lock.blocks() {
-                            ShareState::Locked(locked_text(lock, dto).to_owned())
+                            let held = services.lock_held(&root, &item, cx);
+                            ShareState::Locked(locked_text_of(lock, dto, held).to_owned())
                         } else if self.item_sharing(&root, kind, id) {
                             ShareState::Sharing
                         } else {

@@ -384,10 +384,12 @@ impl ResolveSheet {
             return;
         }
         let followed = self.services.followups().take_followed(resolution);
-        if let (Some(Followed::Resumed(resume)), Some((verb, _))) =
-            (followed, self.source.lifecycle())
-        {
-            let intent = verb.request(self.root.clone(), self.item.clone());
+        if let (Some(Followed::Resumed(resume)), Some(intent)) = (
+            followed,
+            self.source
+                .lifecycle()
+                .and_then(|(verb, _)| verb.request(self.root.clone(), self.item.clone())),
+        ) {
             follow_resume(
                 intent,
                 self.heading.clone(),
