@@ -169,9 +169,18 @@ impl LifecycleDialog {
     }
 
     /// A pull-request path's titles (Part F item 5), by the shown run's
-    /// path; `None` on a direct path, whose titles are today's.
+    /// path, which the shown answer's data names first, as its lines' do
+    /// (LP8's order, `outcome_of`); `None` on a direct path, whose titles are
+    /// today's.
     pub(super) fn titles(&self, cx: &App) -> Option<Titles> {
-        titles(self.path(None, cx)?, &self.heading.short)
+        let data = match self.phase {
+            Phase::Submitted(id) => match self.shown(id, cx) {
+                Shown::Ended(envelope) => envelope.data.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        };
+        titles(self.path(data, cx)?, &self.heading.short)
     }
 
     /// What the answer `envelope` says in a pull-request path's words

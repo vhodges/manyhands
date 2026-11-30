@@ -1980,6 +1980,85 @@ async fn lp8_a_reopened_run_shows_its_path(cx: &mut TestAppContext) {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// Final review M-4: the dialog's title takes its path from the shown
+/// answer's data first, as its lines do (LP8's order). A pull-request answer
+/// reopened before the repository list has told the locks the mode shows the
+/// pull-request title over the pull-request lines, not the direct "Closed"
+/// over "Recorded on…".
+#[gpui_kit::test]
+async fn a_reopened_pull_request_answers_title_follows_its_data(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Titles", "");
+        saved_document(fixture, root);
+    });
+    // A stop of each, with its pull-request data, and the title the
+    // pull-request dialog gives its Failed stage: a close's own header (its
+    // branch deleted), and a promote's, which differs from the direct one's.
+    // The locks hold no mode: a repository's is given them by the list, which
+    // has not been read.
+    let rows = [
+        (
+            "a pull-request close whose branch was deleted",
+            Action::Close,
+            ResultCode::RemoteBranchDeleted,
+            crate::desktop::model::activity::copy::BRANCH_DELETED,
+            closure(
+                "close",
+                "recorded",
+                Some("published"),
+                true,
+                false,
+                Link::Url,
+                &[],
+            ),
+        ),
+        (
+            "a pull-request promote",
+            Action::Promote,
+            ResultCode::RecoveryRequired,
+            "Couldn't finish approving",
+            promotion(Some("published"), false, Link::Url, &[]),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (n, (name, action, code, title, data)) in rows.into_iter().enumerate() {
+        let kind = match action {
+            Action::Promote => ItemDtoKind::Document,
+            _ => ItemDtoKind::Ticket,
+        };
+        let request_id = RequestId::new();
+        let mut envelope = answer(
+            action.command(),
+            &root,
+            code,
+            Outcome::Blocked,
+            short_of_main(kind, item_of(kind), vec![]),
+            Effects::not_requested(),
+            vec![retry(request_id)],
+            request_id,
+        );
+        envelope.data = Some(data);
+        let id = finished(
+            &shell,
+            500 + n as u64,
+            action.intent(&root),
+            request_id,
+            envelope,
+            cx,
+        );
+        open_entry(&shell, id, cx).await;
+        shell.run(cx);
+        let found = header(&shell, cx);
+        if (found.0, found.1.as_deref()) != (Stage::Failed, Some(title)) {
+            failures.push(format!("{name}: found {found:?}, expected {title:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 /// Part F item 5, R-18, R-19: the titles of a pull-request close, a close
 /// through a new branch and a pull-request promote. Ask is the close's, and
 /// "Approve <short> for a pull request?" for a document; Running reads
