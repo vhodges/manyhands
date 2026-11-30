@@ -116,6 +116,16 @@ pub(crate) fn stage_step(path: LifecyclePath, stage: ProgressStage) -> Option<St
     }
 }
 
+/// The step lit once the run reports `stage` on `path`, after `reached`
+/// was lit: the furthest of the two, so what is lit never goes back. `stage`
+/// is `None` where the run reports none or no path is known.
+pub(crate) fn lit(
+    reached: Option<StepKey>,
+    stage: Option<(LifecyclePath, ProgressStage)>,
+) -> Option<StepKey> {
+    reached.max(stage.and_then(|(path, stage)| stage_step(path, stage)))
+}
+
 /// The steps of a run whose preview this dialog does not hold (opened
 /// again from the operation area, or a Continue or Resume): by the `path` its
 /// verb, answer and the repository's mode name (LP8), naming the main branch

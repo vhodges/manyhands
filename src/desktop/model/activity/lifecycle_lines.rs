@@ -288,7 +288,12 @@ impl Reach {
     pub(crate) fn of(envelope: &Envelope<MutationDataDto>, reached: Option<StepKey>) -> Self {
         let data = lifecycle_data(envelope);
         let effects = &envelope.effects;
-        let past = |key: StepKey| reached.is_some_and(|reached| reached > key);
+        let branch = BranchReach::of(envelope.data.as_ref());
+        // A branch record's answer says what it did: the lit step alone never
+        // reads as a merge or a sharing of the primary, even if a run in a
+        // repository not yet listed lit it through the direct map (Ruling
+        // 0-1, Ruling 7-3).
+        let past = |key: StepKey| branch.is_none() && reached.is_some_and(|reached| reached > key);
         let integrated = data.is_some_and(|data| data.integration.is_some())
             || (effects.integration == IntegrationEffect::Complete
                 && effects.cleanup != CleanupEffect::NotRequested)
@@ -309,7 +314,7 @@ impl Reach {
             ))
             || past(StepKey::SharePrimary);
         Self {
-            branch: BranchReach::of(envelope.data.as_ref()),
+            branch,
             integrated,
             recorded: data.is_some_and(|data| data.recording.is_some())
                 || effects.checkpoint == manyhands::results::CheckpointEffect::Committed

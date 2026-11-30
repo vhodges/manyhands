@@ -4,7 +4,7 @@
 
 use manyhands::repository::ProgressStage;
 
-use super::outcome::{LifecyclePath, StepKey, StepState, running_states, stage_step};
+use super::outcome::{LifecyclePath, StepKey, StepState, lit, running_states, stage_step};
 
 const ALL: [StepKey; 6] = [
     StepKey::Save,
@@ -437,7 +437,7 @@ fn pull_request_steps_light_in_order() {
             let mut reached = None;
             let mut marks = Vec::new();
             for (stage, want) in &stages {
-                reached = reached.max(stage_step(path, *stage));
+                reached = lit(reached, Some((path, *stage)));
                 marks = words(running_states(&keys, reached));
                 judge(
                     &mut failures,
@@ -448,7 +448,7 @@ fn pull_request_steps_light_in_order() {
             }
             for replayed in [Connecting, Observing] {
                 let before = reached;
-                reached = reached.max(stage_step(path, replayed));
+                reached = lit(reached, Some((path, replayed)));
                 judge(
                     &mut failures,
                     &format!("{name}, {run}: a replayed {replayed:?} lights nothing new"),
@@ -764,5 +764,43 @@ fn pull_request_stage_words() {
         ),
         "Running: Recording the closure…".to_owned(),
     );
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Ruling 7-3: a branch record's answer never reads as merged into the
+/// primary or shared from the lit step alone, even when a run in a
+/// repository not yet listed lit `publishing` through the direct map
+/// (`SharePrimary`, past `Merge`): its data says what it did.
+#[test]
+fn a_branch_answer_is_never_integrated_by_the_lit_step() {
+    let answers = [
+        (
+            "a pull-request close",
+            Some(closure_data("close", "recorded", Some("published"))),
+        ),
+        (
+            "a new branch",
+            Some(closure_data("new_branch", "recorded", None)),
+        ),
+        (
+            "a pull-request promote",
+            Some(promotion_data(Some("published"))),
+        ),
+        // No data: nothing says it is a branch record, so the lit step reads
+        // as it always did.
+    ];
+    let mut failures = Vec::new();
+    for (name, data) in answers {
+        let envelope = answered(ResultCode::PushRejected, data, Effects::not_requested());
+        for lit in [StepKey::Merge, StepKey::SharePrimary, StepKey::TidyUp] {
+            let reach = Reach::of(&envelope, Some(lit));
+            judge(
+                &mut failures,
+                &format!("{name}, lit {}: (integrated, shared)", name_of(lit)),
+                (reach.integrated, reach.shared),
+                (false, false),
+            );
+        }
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

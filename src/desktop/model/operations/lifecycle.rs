@@ -81,6 +81,15 @@ impl Operations {
             .item_of(root.to_str()?, &operation_id.to_string())
     }
 
+    /// The verb of `intent`: its own, or for a resume the verb of the
+    /// lifecycle row of its operation, as the rows last read list it (R-25;
+    /// Ruling 7-2). `None` for any other request.
+    pub(crate) fn verb_of(&self, intent: &Intent) -> Option<LifecycleVerb> {
+        intent
+            .lifecycle_verb()
+            .or_else(|| self.listed_resume(intent).map(|(verb, ..)| verb))
+    }
+
     /// The item a lifecycle answer of `intent` is about (LP1): the data's
     /// `item_id`, else the answer's `scope.item_id`, else the lock row of
     /// the operation a resume names, else the request's intent.

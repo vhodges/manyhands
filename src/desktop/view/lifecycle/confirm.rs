@@ -43,7 +43,7 @@ use manyhands::{
 
 use super::{
     LifecycleDialog, Phase, Plan, closed_by, closed_by_today,
-    outcome::{LifecyclePath, StepKey, stage_step},
+    outcome::{LifecyclePath, StepKey, lit},
     rows::{Mark, Note, StepRow, step_rows},
     text,
 };
@@ -403,13 +403,11 @@ impl LifecycleDialog {
         {
             Some(RequestState::Running {
                 stage: Some(stage), ..
-            }) => self
-                .path(None, cx)
-                .and_then(|path| stage_step(path, *stage)),
+            }) => self.path(None, cx).zip(Some(*stage)),
             _ => None,
         };
         // Stages come in order: the latest seen is the furthest.
-        self.reached = self.reached.max(stage);
+        self.reached = lit(self.reached, stage);
         self.read_made_ready(cx);
         cx.notify();
         let Some((request, attempt)) = self.confirmed else {

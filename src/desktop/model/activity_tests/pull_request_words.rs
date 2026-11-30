@@ -6,12 +6,17 @@
 //! The withdraw's and the cleanup's words come with their intents (Tasks 9
 //! and 11).
 
-use manyhands::repository::ProgressStage;
+use manyhands::repository::{
+    OperationAction, OperationDto, OperationFamily, OperationId, OperationListDto,
+    OperationNextAction, OperationOwner, ProgressStage,
+};
 
-use super::support::{answer, derive_in, facts, finish, item, queue, root, row_of, stage, start};
+use super::support::{
+    ITEM, ROOT, answer, derive_in, facts, finish, item, queue, root, row_of, stage, start,
+};
 use crate::desktop::{
     model::{activity::SharingFacts, operations::Operations},
-    services::requests::Intent,
+    services::{ReadResult, requests::Intent},
 };
 
 #[test]
@@ -115,6 +120,112 @@ fn pull_request_request_words() {
         for (found, want) in found.iter().zip(want) {
             if found != want {
                 failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+            }
+        }
+    }
+    // Ruling 7-2: a resume names no verb (`Intent::OperationResume`), so its
+    // stage words follow the verb of the lifecycle row of its operation, by
+    // the mode; the title and the tooltip say the same. A resume of an
+    // operation no lifecycle row lists reads as before.
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+    const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY2";
+    let resumed = |operation: &str| Intent::OperationResume {
+        root: root(),
+        operation_id: OperationId::parse(operation).unwrap(),
+    };
+    let listed = |action: OperationAction| OperationDto {
+        operation_id: Some(LISTED.to_owned()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action,
+        state: "integrating".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(ITEM.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: Default::default(),
+    };
+    // Name, the mode, the row listed, the operation resumed, and the stage
+    // words after each of `Recording` and `Publishing`.
+    #[allow(clippy::type_complexity)]
+    let resumes: Vec<(&str, bool, Option<OperationAction>, &str, [&str; 2])> = vec![
+        (
+            "a resumed pull-request close",
+            true,
+            Some(OperationAction::Close),
+            LISTED,
+            [
+                "Recording the closure\u{2026}",
+                "Sharing the branch\u{2026}",
+            ],
+        ),
+        (
+            "a resumed pull-request promote",
+            true,
+            Some(OperationAction::Promote),
+            LISTED,
+            [
+                "Recording the closure\u{2026}",
+                "Sharing the branch\u{2026}",
+            ],
+        ),
+        (
+            "a resumed direct close",
+            false,
+            Some(OperationAction::Close),
+            LISTED,
+            ["Marking it closed\u{2026}", "Sharing trunk\u{2026}"],
+        ),
+        (
+            "a resume of an operation no lifecycle row lists, in a pull-request repository",
+            true,
+            Some(OperationAction::Close),
+            OTHER,
+            ["Marking it closed\u{2026}", "Sharing trunk\u{2026}"],
+        ),
+        (
+            "a resume with no row listed",
+            true,
+            None,
+            LISTED,
+            ["Marking it closed\u{2026}", "Sharing trunk\u{2026}"],
+        ),
+    ];
+    for (name, pull_request, row, operation, want) in resumes {
+        let sharing = SharingFacts {
+            pull_request,
+            remote: Some("origin".to_owned()),
+        };
+        let mut operations = Operations::default();
+        let stamp = operations.load_pending(ROOT.to_owned());
+        operations.apply_pending(
+            stamp,
+            ReadResult::Ok(OperationListDto {
+                items: row.map(listed).into_iter().collect(),
+                complete: true,
+            }),
+        );
+        queue(&mut operations, 1, resumed(operation));
+        start(&mut operations, 1);
+        for (stage_at, want) in [ProgressStage::Recording, ProgressStage::Publishing]
+            .into_iter()
+            .zip(want)
+        {
+            stage(&mut operations, 1, stage_at, None);
+            let rows = derive_in(&operations, &|_| facts(), true, Some("trunk"), &sharing);
+            let row = row_of(&rows, 1);
+            let title = format!("Finishing an operation in demo\u{2026} \u{b7} {want}");
+            if row.title != title {
+                failures.push(format!("{name}: found {:?}, expected {title:?}", row.title));
+            }
+            if row.detail.last().map(String::as_str) != Some(want) {
+                failures.push(format!(
+                    "{name}: the tooltip ends {:?}, expected {want:?}",
+                    row.detail.last()
+                ));
             }
         }
     }

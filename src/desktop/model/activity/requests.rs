@@ -250,11 +250,11 @@ impl<'a> Row<'a> {
     }
 
     /// The path the request's stages take: its verb's, by the repository's
-    /// mode (Part F item 4).
+    /// mode (Part F item 4). A resume's verb is its lifecycle row's
+    /// (Ruling 7-2).
     fn path(&self) -> LifecyclePath {
-        self.request
-            .intent
-            .lifecycle_verb()
+        self.operations
+            .verb_of(&self.request.intent)
             .map_or(LifecyclePath::Direct, |verb| {
                 LifecyclePath::of_verb(verb, self.names.pull_request)
             })

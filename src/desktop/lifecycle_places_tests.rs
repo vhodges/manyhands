@@ -1039,6 +1039,8 @@ fn no_lifecycle_match_outside_the_ledger() {
         "view/lifecycle/running.rs",
         "view/operations.rs",
         "view/operations/resume.rs",
+        // Ruling 7-4: its key requests' `state_label` names the direct path.
+        "view/settings/keys/render.rs",
         "view/workspace/activity.rs",
         "view/workspace/activity_facts.rs",
     ];
@@ -1280,5 +1282,12 @@ static PATTERNS: &[Pattern] = &[
         alt(true, "LifecycleVerb::", &[""], false),
         alt(true, "SheetSource::", &["Approve", "lifecycle"], true),
         whole("published_item"),
+    ]),
+    // Ruling 7-4: the path and the plan Task 7 added: \bLifecyclePath::|\bwithout_preview\(|
+    // \bPlan::
+    Pattern(&[
+        alt(true, "LifecyclePath::", &[""], false),
+        alt(true, "without_preview(", &[""], false),
+        alt(true, "Plan::", &[""], false),
     ]),
 ];
