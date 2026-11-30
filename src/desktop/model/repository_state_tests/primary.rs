@@ -9,8 +9,11 @@ use super::*;
 struct Primary {
     name: &'static str,
     set: Set,
-    /// The menu's item for `repo sync`.
-    item: &'static str,
+    /// The menu's item for `repo sync`; `None` where the menu has none (R-9: a
+    /// pending first-time setup refuses writes, so it offers no Share or
+    /// Update), and the case then pins that the words still name the setup's
+    /// target as the primary (Acceptance 1).
+    item: Option<&'static str>,
     /// What the row's sentence says of main, when the case has a schedule.
     row: Option<[&'static str; 2]>,
 }
@@ -29,7 +32,7 @@ fn primary_words_name_the_configured_primary() {
         Primary {
             name: "development, direct",
             set: |s| configured(s, Some("development"), "direct", Some("origin")),
-            item: "Share development",
+            item: Some("Share development"),
             row: Some([
                 "Not shared yet: development.",
                 "Share development shares development.",
@@ -38,7 +41,7 @@ fn primary_words_name_the_configured_primary() {
         Primary {
             name: "development, pull request",
             set: |s| configured(s, Some("development"), "pull_request", Some("origin")),
-            item: "Update development",
+            item: Some("Update development"),
             row: Some([
                 "Not shared yet: development.",
                 "Update development brings in development from origin.",
@@ -47,13 +50,13 @@ fn primary_words_name_the_configured_primary() {
         Primary {
             name: "main, direct",
             set: |s| configured(s, Some("main"), "direct", Some("origin")),
-            item: "Share main",
+            item: Some("Share main"),
             row: Some(["Not shared yet: main.", "Share main shares main."]),
         },
         Primary {
             name: "main, pull request",
             set: |s| configured(s, Some("main"), "pull_request", Some("origin")),
-            item: "Update main",
+            item: Some("Update main"),
             row: Some([
                 "Not shared yet: main.",
                 "Update main brings in main from origin.",
@@ -62,7 +65,7 @@ fn primary_words_name_the_configured_primary() {
         Primary {
             name: "main, direct, no remote opens Settings",
             set: |s| s.unscheduled(None),
-            item: "Share main\u{2026}",
+            item: Some("Share main\u{2026}"),
             row: None,
         },
         Primary {
@@ -71,7 +74,7 @@ fn primary_words_name_the_configured_primary() {
                 s.unscheduled(None);
                 s.entry.summary.configuration.integration = Some("pull_request".to_owned());
             },
-            item: "Update main\u{2026}",
+            item: Some("Update main\u{2026}"),
             row: None,
         },
         Primary {
@@ -87,13 +90,13 @@ fn primary_words_name_the_configured_primary() {
                 s.entry.summary.setup = setup;
                 s.unscheduled(None);
             },
-            item: "Share trunk\u{2026}",
+            item: None,
             row: None,
         },
         Primary {
             name: "none at all",
             set: |s| configured(s, None, "direct", Some("origin")),
-            item: "Share the primary branch",
+            item: Some("Share the primary branch"),
             row: Some([
                 "Not shared yet: the primary branch.",
                 "Share the primary branch shares the primary branch.",
@@ -105,7 +108,7 @@ fn primary_words_name_the_configured_primary() {
                 configured(s, None, "direct", Some("origin"));
                 s.entry.summary.configuration.integration = None;
             },
-            item: "Share the primary branch",
+            item: Some("Share the primary branch"),
             row: Some([
                 "Not shared yet: the primary branch.",
                 "Share the primary branch shares the primary branch.",
@@ -120,9 +123,24 @@ fn primary_words_name_the_configured_primary() {
         let state = repository_state(&facts);
         let item = menu_items(&facts, &state)
             .into_iter()
-            .find(|item| item.choice == MenuChoice::ShareMain)
-            .expect("the menu always has the action");
-        assert_eq!(item.label, case.item, "{}: the menu's item", case.name);
+            .find(|item| item.choice == MenuChoice::ShareMain);
+        match case.item {
+            Some(label) => {
+                let item = item.expect("the menu has the action");
+                assert_eq!(item.label, label, "{}: the menu's item", case.name);
+            }
+            None => {
+                assert!(item.is_none(), "{}: the menu has no such item", case.name);
+                // What Activity's and the requests' words name the primary
+                // by (`Workspace::intent_label`): the setup's target.
+                assert_eq!(
+                    primary_words(&scene.entry.summary).known(),
+                    Some("trunk"),
+                    "{}: the target",
+                    case.name
+                );
+            }
+        }
         if let Some(row) = case.row {
             assert_eq!(state.sentence, row, "{}: the row's sentence", case.name);
         }
