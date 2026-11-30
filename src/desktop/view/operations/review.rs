@@ -73,10 +73,14 @@ impl Workspace {
         // A lifecycle child's own row offers nothing (I-2): its parent's
         // row does, so a resume of the child finds none here.
         let conflict = self.pending_conflict(root, &review.operation_id.to_string())?;
+        let listed = operations
+            .locks()
+            .verb_of(root, &review.operation_id.to_string());
         Some(Entry::of_pending(
             PathBuf::from(root),
             conflict,
             self.pull_request(root),
+            listed,
         ))
     }
 
@@ -119,7 +123,18 @@ impl Workspace {
         let Some(conflict) = self.pending_conflict(root, operation_id).cloned() else {
             return;
         };
-        let entry = Entry::of_pending(PathBuf::from(root), &conflict, self.pull_request(root));
+        let listed = self
+            .services()
+            .operations()
+            .read(cx)
+            .locks()
+            .verb_of(root, operation_id);
+        let entry = Entry::of_pending(
+            PathBuf::from(root),
+            &conflict,
+            self.pull_request(root),
+            listed,
+        );
         let known = self.known(root);
         self.show_resolve(entry.opening(known, origin), window, cx);
     }

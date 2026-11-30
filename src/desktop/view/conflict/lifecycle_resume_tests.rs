@@ -178,24 +178,39 @@ async fn a_withdraw_rows_conflict_follows_on_as_the_withdraw(cx: &mut TestAppCon
         },
         view::{
             activity_support::{act, offered, refresh},
-            conflict::REVIEW_CHANGES,
+            conflict::{NOTE_CLOSE, NOTE_WITHDRAW, REVIEW_CHANGES},
         },
     };
 
     let mut failures: Vec<String> = Vec::new();
-    for (name, command, verb) in [
+    for (name, command, verb, note) in [
         (
             "K163 a withdraw's row",
             Some("ticket withdraw-closure"),
             LifecycleVerb::Withdraw,
+            NOTE_WITHDRAW,
         ),
         (
             "K166 a close's row",
             Some("ticket close"),
             LifecycleVerb::Close,
+            NOTE_CLOSE,
         ),
-        ("K165 a row with no command", None, LifecycleVerb::Close),
+        (
+            "K165 a row with no command",
+            None,
+            LifecycleVerb::Close,
+            NOTE_CLOSE,
+        ),
     ] {
+        // The dialog an earlier row opened is another window's: its weak
+        // handle stays upgradeable while that window lives, so the wait below
+        // would end on it (under load, the close's row read the withdraw's).
+        cx.update(|cx| {
+            if cx.has_global::<OpenedLifecycle>() {
+                cx.remove_global::<OpenedLifecycle>();
+            }
+        });
         let (shell, root, operation) = local_shell(cx, |fixture, root| {
             fixture.commit_ticket(root, TICKET, "Untitled", "");
             fixture.refresh(root);
@@ -258,6 +273,14 @@ async fn a_withdraw_rows_conflict_follows_on_as_the_withdraw(cx: &mut TestAppCon
         );
         act(&shell, &entry, REVIEW_CHANGES, cx);
         until_present(&shell, "conflict-save", cx).await;
+        // The sheet words the row's verb, as the lifecycle row lists it, not
+        // the pending row's source (final review M-2).
+        let shown = shell.label("conflict-note", cx);
+        if shown.as_deref() != Some(note) {
+            failures.push(format!(
+                "{name}: the sheet says {shown:?}, expected {note:?}"
+            ));
+        }
         shell.click(("conflict-keep-mine", 0usize), cx);
         shell
             .backend

@@ -438,8 +438,7 @@ impl ResolveSheet {
             .operations()
             .read(cx)
             .locks()
-            .item_of(self.root.to_str()?, &self.operation_id.to_string())
-            .map(|(verb, _, _)| verb)
+            .verb_of(self.root.to_str()?, &self.operation_id.to_string())
     }
 
     /// Resume: the synchronization goes on with no input (P15), and the

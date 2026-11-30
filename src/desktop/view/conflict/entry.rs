@@ -103,13 +103,21 @@ impl Entry {
             }
             Intent::OperationResume { root, .. } => {
                 let (item, kind) = review.item.as_ref()?;
+                // The row's own verb, as the rows last read list it, tells a
+                // withdraw from a close (final review M-2); the kind only
+                // when the row is not listed.
+                let listed = operations
+                    .locks()
+                    .verb_of(root.to_str()?, &review.operation_id.to_string());
                 let source = match (review.of, kind) {
                     (ReviewOf::Local, _) => SheetSource::Local,
                     (ReviewOf::Lifecycle, ItemDtoKind::Ticket) => {
-                        lifecycle_source(LifecycleVerb::Close, pull_request, None)
+                        let verb = listed.unwrap_or(LifecycleVerb::Close);
+                        lifecycle_source(verb, pull_request, None)
                     }
                     (ReviewOf::Lifecycle, ItemDtoKind::Document) => {
-                        lifecycle_source(LifecycleVerb::Promote, pull_request, None)
+                        let verb = listed.unwrap_or(LifecycleVerb::Promote);
+                        lifecycle_source(verb, pull_request, None)
                     }
                     (ReviewOf::Synchronization, _) => return None,
                 };
@@ -130,17 +138,24 @@ impl Entry {
 
     /// A pending row of `root` whose conflict waits to be resolved. A
     /// lifecycle's parent is read as its child's, whose resolution resumes
-    /// the row (R-10).
+    /// the row (R-10). `listed` is the row's verb as the rows last read list
+    /// it (`LifecycleLocks::verb_of`), which tells a withdraw's row from a
+    /// close's; a row not listed is read by its source.
     pub(crate) fn of_pending(
         root: PathBuf,
         conflict: &PendingConflict,
         pull_request: bool,
+        listed: Option<LifecycleVerb>,
     ) -> Self {
         let source = match conflict.source {
             PendingSource::Local => SheetSource::Local,
             PendingSource::Synchronization => SheetSource::Share,
-            PendingSource::Close => lifecycle_source(LifecycleVerb::Close, pull_request, None),
-            PendingSource::Promote => lifecycle_source(LifecycleVerb::Promote, pull_request, None),
+            PendingSource::Close => {
+                lifecycle_source(listed.unwrap_or(LifecycleVerb::Close), pull_request, None)
+            }
+            PendingSource::Promote => {
+                lifecycle_source(listed.unwrap_or(LifecycleVerb::Promote), pull_request, None)
+            }
         };
         Self {
             source,

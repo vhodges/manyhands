@@ -1313,6 +1313,40 @@ fn lp2_every_place_knows_a_lifecycle() {
         [host_cleanup, stopped_cleanup].map(|id| conflicts.review(id).is_none()),
         [true, true],
     );
+    // Final review M-2: a resume whose answer stopped on a lifecycle's child
+    // conflict reads the verb of the row it names, as the rows last read list
+    // it; a row not listed reads as its kind's (a ticket's, a close).
+    let resumed_conflict = queue(&mut conflicts, 7, resume(LISTED));
+    finish(&mut conflicts, resumed_conflict, child_conflict());
+    let resume_source = |conflicts: &Operations| {
+        let request = conflicts.request(resumed_conflict).expect("the request");
+        Entry::of_request(request, conflicts, true).map(|entry| entry.source())
+    };
+    rows.expect(
+        "M-2 a resume of a row not listed reads as its kind's",
+        resume_source(&conflicts),
+        Some(SheetSource::Close(None)),
+    );
+    let stamp = conflicts.load_pending(ROOT.to_owned());
+    conflicts.apply_pending(
+        stamp,
+        ReadResult::Ok(OperationListDto {
+            items: vec![OperationDto {
+                operation_id: Some(PARENT.to_owned()),
+                attribution: manyhands::repository::OperationAttributionDto {
+                    command: Some("ticket withdraw-closure".to_owned()),
+                    ..Default::default()
+                },
+                ..pending_row(OperationAction::Close, TICKET)
+            }],
+            complete: true,
+        }),
+    );
+    rows.expect(
+        "M-2 a resume of a withdraw's listed row reads as the withdraw's",
+        resume_source(&conflicts),
+        Some(SheetSource::Withdraw(None)),
+    );
     // K83: a withdraw's listed row is a `Close` row, so it reads as its
     // kind's: Review changes… on it resumes the row.
     let withdrawn_row = OperationDto {
@@ -1414,7 +1448,7 @@ fn lp2_every_place_knows_a_lifecycle() {
         };
         rows.expect(
             &format!("K82 a pending {name} row (pull request {pull_request})"),
-            Entry::of_pending(root(), &conflict, pull_request).source(),
+            Entry::of_pending(root(), &conflict, pull_request, None).source(),
             expected,
         );
     }

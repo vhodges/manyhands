@@ -376,6 +376,14 @@ impl LifecycleLocks {
             .map(|row| (row.verb, row.kind, row.item_id.as_str()))
     }
 
+    /// The verb of the lifecycle row that is operation `operation_id` of
+    /// `root`, as the rows last read list it (`LifecycleVerb::of_row`), when
+    /// it is listed: the one place a sheet or an entry that knows only the
+    /// operation takes its verb from.
+    pub(crate) fn verb_of(&self, root: &str, operation_id: &str) -> Option<LifecycleVerb> {
+        self.item_of(root, operation_id).map(|(verb, _, _)| verb)
+    }
+
     /// Who holds `key`, for the lock's words (LP4), from the same sources
     /// `state` reads, in the same order: an open dialog's verb, else the
     /// verb of the worker's request of it (`worker`; none for a resume,
