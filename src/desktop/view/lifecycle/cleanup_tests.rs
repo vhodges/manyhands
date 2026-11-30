@@ -299,12 +299,48 @@ async fn clean_up_from_activity_opens_the_dialog(cx: &mut TestAppContext) {
         ],
         index_pending: false,
     };
-    rig.services.scheduler().update(cx, |scheduler, cx| {
-        scheduler.schedule_mut().after(&now, &attempt);
-        cx.notify();
-    });
-    shell.run(cx);
-    refresh(shell, cx);
+    // LP6, before any request exists to touch an item: once the lists have
+    // shown when the ticket and the document changed (selecting the repository
+    // reads both), an attempt that completed before that offers neither, and
+    // one that completed after offers both. Only Activity's `changed` decides,
+    // so this is where the lists' time reaches the rows. The last attempt is
+    // the one the rest of the test runs on.
+    shell.click(("repo-row", 0usize), cx);
+    shell.use_list(Pane::Tickets, cx);
+    let changed = shell
+        .workspace
+        .read_with(cx, |workspace, _| {
+            workspace.changed_at(&key(&root), &item_id(TICKET))
+        })
+        .expect("the list showed when the ticket changed");
+    for (completed, offered) in [
+        (changed - time::Duration::hours(1), false),
+        (changed + time::Duration::hours(1), true),
+        (now.utc, true),
+    ] {
+        let attempt = PollAttempt {
+            completed_at: Some(completed),
+            ..attempt.clone()
+        };
+        rig.services.scheduler().update(cx, |scheduler, cx| {
+            scheduler.schedule_mut().after(&now, &attempt);
+            cx.notify();
+        });
+        shell.run(cx);
+        refresh(shell, cx);
+        for item in [TICKET, DOCUMENT] {
+            let offer = RowKey::CleanupOffer {
+                root: key(&root),
+                item: item_id(item),
+            };
+            assert_eq!(
+                row(shell, &offer, cx).is_some(),
+                offered,
+                "{item}: an attempt completed at {completed}, the list showed it changed at \
+                 {changed}"
+            );
+        }
+    }
 
     for (action, item, prepared) in [
         (Action::Cleanup, TICKET, ticket_prepared),
@@ -367,45 +403,6 @@ async fn clean_up_from_activity_opens_the_dialog(cx: &mut TestAppContext) {
             "{action:?}: its offer is left out once it was asked to clean up"
         );
     }
-    // LP6: once the lists have shown when the ticket and the document changed
-    // (selecting the repository reads both), an attempt that completed before
-    // that no longer offers either, and one that completed after offers both
-    // again, the cleanups they were asked for being before it.
-    shell.click(("repo-row", 0usize), cx);
-    shell.use_list(Pane::Tickets, cx);
-    let changed = shell
-        .workspace
-        .read_with(cx, |workspace, _| {
-            workspace.changed_at(&key(&root), &item_id(TICKET))
-        })
-        .expect("the list showed when the ticket changed");
-    for (completed, offered) in [
-        (changed - time::Duration::hours(1), false),
-        (changed + time::Duration::hours(1), true),
-    ] {
-        let attempt = PollAttempt {
-            completed_at: Some(completed),
-            ..attempt.clone()
-        };
-        rig.services.scheduler().update(cx, |scheduler, cx| {
-            scheduler.schedule_mut().after(&now, &attempt);
-            cx.notify();
-        });
-        shell.run(cx);
-        refresh(shell, cx);
-        for item in [TICKET, DOCUMENT] {
-            let offer = RowKey::CleanupOffer {
-                root: key(&root),
-                item: item_id(item),
-            };
-            assert_eq!(
-                row(shell, &offer, cx).is_some(),
-                offered,
-                "{item}: an attempt completed at {completed}, the list showed it changed at \
-                 {changed}"
-            );
-        }
-    }
     assert!(
         shell
             .requests(cx, |request| matches!(
@@ -417,6 +414,96 @@ async fn clean_up_from_activity_opens_the_dialog(cx: &mut TestAppContext) {
             ))
             .is_empty(),
         "no close, approval, withdraw or retirement was sent"
+    );
+}
+
+/// LP6 at the workspace (Table K place S45): an offer is left out while a
+/// retirement of its item is queued or running in the worker, and is offered
+/// again once it has ended. Polling is off, so the scheduler hears no request
+/// and the request's touch does not leave the offer out: only the retirement
+/// the worker holds does. The retirement is held at its job and answered by a
+/// canned answer, and no clock moves.
+#[gpui_kit::test]
+async fn a_retirement_in_the_worker_leaves_out_the_offer(cx: &mut TestAppContext) {
+    use manyhands::repository::{AuthoringKind, ContextRetirementState, RetirementRemoval};
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    saved_ticket(&fixture, &root, "Merged", "");
+    fixture.refresh(&root);
+    let rig = Rig::over(fixture, vec![root.clone()], cx);
+    let shell = &rig.shell;
+    rig.schedule(0, cx);
+    shell.operations(cx).update(cx, |operations, cx| {
+        let stamp = operations.load_pending(key(&root));
+        let listed = ReadResult::Ok(OperationListDto {
+            items: Vec::new(),
+            complete: true,
+        });
+        assert!(operations.apply_pending(stamp, listed));
+        cx.notify();
+    });
+    let now = rig.clock.now();
+    let attempt = PollAttempt {
+        root: key(&root),
+        operation: OperationId::new(),
+        answer: Answer::Completed,
+        completed_at: Some(now.utc),
+        next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
+        targets: vec![AttemptTarget {
+            item_id: Some(item_id(TICKET)),
+            kind: Some(TargetKind::Ticket),
+            disposition: Disposition::Merged,
+            main: false,
+        }],
+        index_pending: false,
+    };
+    rig.services.scheduler().update(cx, |scheduler, cx| {
+        scheduler.schedule_mut().after(&now, &attempt);
+        cx.notify();
+    });
+    shell.run(cx);
+    refresh(shell, cx);
+    let offer = RowKey::CleanupOffer {
+        root: key(&root),
+        item: item_id(TICKET),
+    };
+    assert!(row(shell, &offer, cx).is_some(), "offered before");
+
+    let held = shell.backend.hold_job(JobKind::ContextRetire);
+    shell.backend.answer_job(
+        JobKind::ContextRetire,
+        crate::desktop::test_support::retire::answer(
+            ContextRetirementState::Retired,
+            ResultCode::Ok,
+            RetirementRemoval::Observed,
+        ),
+    );
+    let job = rig.services.worker().submit(
+        Intent::ContextRetire {
+            root: root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: item_id(TICKET),
+        },
+        Lane::Background,
+        None,
+        None,
+    );
+    held.wait_reached();
+    shell.run(cx);
+    refresh(shell, cx);
+    assert!(
+        row(shell, &offer, cx).is_none(),
+        "a retirement of the item runs, so it is not offered"
+    );
+    held.release();
+    shell.until_ended(job, cx).await;
+    shell.run(cx);
+    refresh(shell, cx);
+    assert!(
+        row(shell, &offer, cx).is_some(),
+        "the retirement ended, and the offer is back"
     );
 }
 
