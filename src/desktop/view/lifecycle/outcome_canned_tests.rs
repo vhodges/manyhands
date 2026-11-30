@@ -3683,15 +3683,18 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         envelope.command = Action::Cleanup.command().to_owned();
         envelope
     };
-    let first = confirmed_as(&shell, Action::Cleanup, owed_cleanup(), cx).await;
+    confirmed_as(&shell, Action::Cleanup, owed_cleanup(), cx).await;
     let before = seen(&shell, cx);
+    // Earlier rows left cleanups of their own: the retry is the one request
+    // that is new.
+    let sent_before = own_requests_as(&shell, Action::Cleanup, cx);
     shell
         .backend
         .answer_job(JobKind::ContextCleanup, owed_cleanup());
     shell.click("lifecycle-retry", cx);
     let again = own_requests_as(&shell, Action::Cleanup, cx)
         .into_iter()
-        .find(|id| *id != first)
+        .find(|id| !sent_before.contains(id))
         .expect("Retry sent the request again");
     shell.until_ended(again, cx).await;
     shell.run(cx);
