@@ -569,5 +569,67 @@ fn pull_request_answer_lines() {
             failures.push(format!("{name}: found {found:?}, expected {want:?}"));
         }
     }
+    // Ruling 9-4: a finished resume whose lifecycle row has dropped from the
+    // list (the resume settled it) names no verb, so its path is the
+    // answer's data's, in LP8's order; its words are the pull-request words.
+    for (name, envelope, want) in [
+        (
+            "a resumed pull-request close, its row gone",
+            Envelope::mutation(
+                "operation resume",
+                Scope {
+                    branch: Some("manyhands/ticket/tk".to_owned()),
+                    ..Scope::default()
+                },
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("close", Some("published"))),
+            "Recorded on manyhands/ticket/tk. Shared with origin.",
+        ),
+        (
+            "a resumed pull-request promote, its row gone",
+            Envelope::mutation(
+                "operation resume",
+                Scope::default(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(promote_data(Some("published"), false)),
+            "Shared with origin.",
+        ),
+        (
+            "a resumed withdraw, its row gone",
+            Envelope::mutation(
+                "operation resume",
+                Scope::default(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("withdraw", Some("published"))),
+            "The pull request stays open: decline it on the forge, or close the ticket again later.",
+        ),
+    ] {
+        let mut operations = Operations::default();
+        queue(
+            &mut operations,
+            1,
+            Intent::OperationResume {
+                root: root(),
+                operation_id: OperationId::parse(LISTED).unwrap(),
+            },
+        );
+        start(&mut operations, 1);
+        finish(&mut operations, 1, envelope);
+        let sharing = SharingFacts {
+            pull_request: true,
+            remote: Some("origin".to_owned()),
+        };
+        let rows = derive_in(&operations, &|_| facts(), true, Some("trunk"), &sharing);
+        let found = row_of(&rows, 1).description.clone();
+        if found.as_deref() != Some(want) {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

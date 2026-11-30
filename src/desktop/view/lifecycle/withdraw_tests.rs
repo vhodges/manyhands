@@ -434,10 +434,9 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     reads = item_reads(shell);
     refresh(shell, cx);
     // The resumed row says what the answer says (K32), in the withdraw's
-    // words: it names its verb by the row of its operation, which the
-    // workspace's own reread dropped once the resume settled it, so the row
-    // is listed as it was while the resume ran.
-    seed(shell, cx);
+    // words, with its lifecycle row gone from the list: the workspace's own
+    // reread dropped it once the resume settled it, and the answer's data
+    // names the path (Ruling 9-4).
     refresh(shell, cx);
     let described = row(shell, &RowKey::Request(resume), cx).map(|row| {
         (

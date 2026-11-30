@@ -8,7 +8,7 @@ use std::path::Path;
 
 use manyhands::{
     canonical::ItemId,
-    repository::{AuthoringKind, ProgressStage},
+    repository::{AuthoringKind, ItemDtoKind, MutationDataDto, ProgressStage},
     results::Outcome,
 };
 
@@ -249,10 +249,28 @@ impl<'a> Row<'a> {
         }
     }
 
-    /// The path the request's stages take: its verb's, by the repository's
-    /// mode (Part F item 4). A resume's verb is its lifecycle row's
-    /// (Ruling 7-2).
+    /// The path the request's stages and outcome take, in LP8's order (Ruling
+    /// 6a-5, Ruling 9-4): the shown answer's data when it names a
+    /// pull-request path or a cleanup, which a finished resume still names
+    /// after its lifecycle row has dropped from the list; else its verb's,
+    /// by the repository's mode (Part F item 4), where a resume's verb is
+    /// its lifecycle row's (Ruling 7-2); a request with no answer keeps that.
     fn path(&self) -> LifecyclePath {
+        let data = self
+            .operations
+            .lifecycle_answer(self.id())
+            .and_then(|envelope| envelope.data.as_ref())
+            .filter(|data| {
+                matches!(
+                    data,
+                    MutationDataDto::PullRequestClosure(_)
+                        | MutationDataDto::PullRequestPromotion(_)
+                        | MutationDataDto::ContextCleanup(_)
+                )
+            });
+        if let Some(path) = LifecyclePath::without_preview(data, None, None, ItemDtoKind::Ticket) {
+            return path;
+        }
         self.operations
             .verb_of(&self.request.intent)
             .map_or(LifecyclePath::Direct, |verb| {
