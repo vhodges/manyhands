@@ -932,14 +932,11 @@ fn a_direct_close_keeps_its_steps() {
 /// closure…" (a withdraw's, "Withdrawing the closure…") and `publishing`
 /// "Sharing the branch…"; a cleanup's
 /// `cleaning_up` reads "Cleaning up…"; every other stage, and every stage of
-/// a direct path, reads as before. The dialog's step note, Activity's stage
-/// words and `view/operations.rs`'s running label read the one function.
+/// a direct path, reads as before. The dialog's step note and Activity's stage
+/// words read the one function.
 #[test]
 fn pull_request_stage_words() {
-    use crate::desktop::{
-        model::operations::stage_words, services::requests::RequestState,
-        view::operations::state_label,
-    };
+    use crate::desktop::model::operations::stage_words;
     use ProgressStage::{CleaningUp, Publishing, Recording};
     let overrides = |path: LifecyclePath, stage: ProgressStage| -> Option<&'static str> {
         match (path, stage) {
@@ -973,20 +970,6 @@ fn pull_request_stage_words() {
                 found.clone(),
                 want.clone(),
             );
-            // The operation area's label says the same, whether the request
-            // is accepted or not.
-            for accepted in [false, true] {
-                let state = RequestState::Running {
-                    stage: Some(stage),
-                    accepted,
-                };
-                judge(
-                    &mut failures,
-                    &format!("{path:?}, {stage:?}: the running label (accepted {accepted})"),
-                    state_label(&state, path),
-                    format!("Running: {}", stage_words(stage, None, path)),
-                );
-            }
         }
     }
     // The direct words, pinned as they were.
@@ -1002,19 +985,6 @@ fn pull_request_stage_words() {
             words.to_owned(),
         );
     }
-    // The label of a pull-request close that is recording.
-    judge(
-        &mut failures,
-        "the label of a pull-request close recording",
-        state_label(
-            &RequestState::Running {
-                stage: Some(Recording),
-                accepted: true,
-            },
-            LifecyclePath::PullRequestClose,
-        ),
-        "Running: Recording the closure…".to_owned(),
-    );
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 

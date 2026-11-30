@@ -14,12 +14,15 @@ use std::path::PathBuf;
 use gpui_kit::FocusHandle;
 use manyhands::{
     canonical::ItemId,
-    repository::{AuthoringKind, ItemDtoKind, OperationId},
+    repository::{ItemDtoKind, OperationId},
 };
 
 use super::{Opening, SheetSource};
 use crate::desktop::{
-    model::operations::{Operations, ReviewOf},
+    model::{
+        activity::states::dto_kind,
+        operations::{Operations, ReviewOf},
+    },
     services::{
         pending_conflicts::{PendingConflict, PendingSource},
         requests::{DesktopRequest, DesktopRequestId, Intent, LifecycleVerb},
@@ -39,13 +42,6 @@ pub(crate) struct Entry {
     kind: ItemDtoKind,
     slug: Option<String>,
     folder: Option<PathBuf>,
-}
-
-fn kind_of(kind: AuthoringKind) -> ItemDtoKind {
-    match kind {
-        AuthoringKind::Document => ItemDtoKind::Document,
-        AuthoringKind::Ticket => ItemDtoKind::Ticket,
-    }
 }
 
 /// The sheet's source of a child's conflict of the lifecycle `verb`, which
@@ -94,12 +90,12 @@ impl Entry {
             });
         }
         let (source, root, kind, item) = match &request.intent {
-            Intent::ItemSync { root, kind, id } => (SheetSource::Share, root, kind_of(*kind), id),
+            Intent::ItemSync { root, kind, id } => (SheetSource::Share, root, dto_kind(*kind), id),
             Intent::CommentAdd { root, kind, id, .. } => {
-                (SheetSource::Post, root, kind_of(*kind), id)
+                (SheetSource::Post, root, dto_kind(*kind), id)
             }
             Intent::LocalContextSync { root, kind, id, .. } => {
-                (SheetSource::Local, root, kind_of(*kind), id)
+                (SheetSource::Local, root, dto_kind(*kind), id)
             }
             Intent::OperationResume { root, .. } => {
                 let (item, kind) = review.item.as_ref()?;

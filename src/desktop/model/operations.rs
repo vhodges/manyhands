@@ -175,14 +175,15 @@ pub(crate) struct Changed {
     /// ruling R-B2): their open tabs are read again too.
     pub items: BTreeSet<RepoKey>,
     /// Those whose registration this session's `repo remove` took out, or
-    /// found already gone (ruling R-T13a): their tabs close and their
-    /// selection goes (design, Repositories).
+    /// found already gone (ruling R-T13a), or whose first-time setup's
+    /// cancel unregistered (`Intent::unregisters`): their tabs close and
+    /// their selection goes (design, Repositories).
     pub removed: BTreeSet<RepoKey>,
-    /// Those of `removed` whose `repo remove` request the user confirmed
-    /// and the worker ran. A preview that found the registration gone was
-    /// never confirmed: a tab whose edit session holds unsaved text that no
-    /// draft holds stays open, as when a repository leaves the list (Part C
-    /// fix 1, I1).
+    /// Those of `removed` whose `repo remove` request, or setup cancel that
+    /// unregistered, the user confirmed and the worker ran. A preview that
+    /// found the registration gone was never confirmed: a tab whose edit
+    /// session holds unsaved text that no draft holds stays open, as when a
+    /// repository leaves the list (Part C fix 1, I1).
     pub confirmed: BTreeSet<RepoKey>,
     /// Where a finished New folder made a folder or a Move put a document,
     /// by repository and path from the repository root: the Documents tree

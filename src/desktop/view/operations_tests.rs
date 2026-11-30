@@ -899,19 +899,10 @@ async fn a_recovery_dialog_gives_focus_back_to_the_action_that_opened_it(cx: &mu
 #[test]
 fn state_label_shows_stages() {
     let running = |stage, accepted| RequestState::Running { stage, accepted };
+    assert_eq!(state_label(&running(None, false)), "Running");
+    assert_eq!(state_label(&running(None, true)), "Finishing");
     assert_eq!(
-        state_label(&running(None, false), LifecyclePath::Direct),
-        "Running"
-    );
-    assert_eq!(
-        state_label(&running(None, true), LifecyclePath::Direct),
-        "Finishing"
-    );
-    assert_eq!(
-        state_label(
-            &running(Some(ProgressStage::Writing), true),
-            LifecyclePath::Direct
-        ),
+        state_label(&running(Some(ProgressStage::Writing), true)),
         "Running: Saving…"
     );
     for stage in ProgressStage::ALL {
@@ -919,7 +910,7 @@ fn state_label_shows_stages() {
             crate::desktop::model::operations::stage_words(stage, None, LifecyclePath::Direct);
         for accepted in [false, true] {
             assert_eq!(
-                state_label(&running(Some(stage), accepted), LifecyclePath::Direct),
+                state_label(&running(Some(stage), accepted)),
                 format!("Running: {words}"),
                 "{stage:?} accepted {accepted}"
             );

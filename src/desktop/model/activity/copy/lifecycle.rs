@@ -38,6 +38,9 @@ pub(crate) const COULDNT_CLEAN_UP: &str = "Couldn't clean up";
 /// dialog's own: `publishing` ("Sharing the branch…"). Its `recording` is
 /// `RECORDING_THE_CLOSURE`, and a cleanup's `cleaning_up` `CLEANING_UP_TITLE`.
 pub(crate) const SHARING_THE_BRANCH: &str = "Sharing the branch\u{2026}";
+/// What a running request reads at its `writing` stage, whatever its intent
+/// (F3), and a post's own `writing` words.
+pub(crate) const SAVING: &str = "Saving\u{2026}";
 /// What the words call the remote where none is known.
 pub(crate) const THE_REMOTE: &str = "the remote";
 /// What a withdraw's `recording` stage reads, which only a rerun, retry,

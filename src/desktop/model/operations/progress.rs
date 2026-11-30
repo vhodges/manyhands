@@ -5,7 +5,10 @@ use manyhands::repository::ProgressStage;
 
 use super::{Intent, STOPPED_AFTER_PART, STOPPED_BEFORE_SENDING, ShareTarget, primary_name};
 use crate::desktop::model::activity::{
-    copy::{CLEANING_UP_TITLE, RECORDING_THE_CLOSURE, SHARING_THE_BRANCH, WITHDRAWING_THE_CLOSURE},
+    copy::{
+        CLEANING_UP_TITLE, RECORDING_THE_CLOSURE, SAVING, SHARING_THE_BRANCH,
+        WITHDRAWING_THE_CLOSURE,
+    },
     lifecycle_lines::LifecyclePath,
 };
 
@@ -113,7 +116,7 @@ pub(crate) fn stage_text(
             "Getting a private copy ready…"
         }
         (ProgressStage::Writing, Progressing::Share | Progressing::Check) => return None,
-        (ProgressStage::Writing, Progressing::Post) => "Saving…",
+        (ProgressStage::Writing, Progressing::Post) => SAVING,
         (ProgressStage::Writing, Progressing::Retire) => "Removing the local copy…",
         (ProgressStage::Connecting, _) => {
             return Some(match remote {
@@ -141,7 +144,7 @@ pub(crate) fn stage_text(
 
 /// What a running request says at `stage`, whatever its intent: the share
 /// column of `stage_text` with no remote, except that `Writing` reads
-/// "Saving…" (F3). Integrating and Publishing name `primary`, else "the
+/// `SAVING` (F3). Integrating and Publishing name `primary`, else "the
 /// primary branch". On a pull-request `path` `recording` reads "Recording
 /// the closure…" (a withdraw's, "Withdrawing the closure…") and `publishing`
 /// "Sharing the branch…", and a cleanup's
@@ -153,7 +156,7 @@ pub(crate) fn stage_words(
     path: LifecyclePath,
 ) -> String {
     if stage == ProgressStage::Writing {
-        return "Saving…".to_owned();
+        return SAVING.to_owned();
     }
     match (path, stage) {
         (LifecyclePath::Direct, _) => {}

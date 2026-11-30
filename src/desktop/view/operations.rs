@@ -54,14 +54,17 @@ pub(crate) use crate::desktop::model::activity::copy::RESUME;
 pub(crate) const ABANDON: &str = "Abandon";
 
 /// A request's state in fixed text.
-pub(crate) fn state_label(state: &RequestState, path: LifecyclePath) -> String {
+pub(crate) fn state_label(state: &RequestState) -> String {
     match state {
         RequestState::Queued => QUEUED.to_owned(),
         // A stage's words, accepted or not (F3); an accepted request with
         // no stage yet is finishing.
         RequestState::Running {
             stage: Some(stage), ..
-        } => format!("{RUNNING}: {}", stage_words(*stage, None, path)),
+        } => format!(
+            "{RUNNING}: {}",
+            stage_words(*stage, None, LifecyclePath::Direct)
+        ),
         RequestState::Running { accepted: true, .. } => FINISHING.to_owned(),
         RequestState::Running { stage: None, .. } => RUNNING.to_owned(),
         RequestState::Finished(outcome, ..) => outcome_label(*outcome).to_owned(),

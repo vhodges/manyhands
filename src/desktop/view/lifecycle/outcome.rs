@@ -37,7 +37,8 @@ use manyhands::{
 use super::{
     COULDNT_CLOSE, close_title,
     confirm::{
-        KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP, cleanup_steps, pull_request_steps,
+        KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, SHARE_WITH_THE_REMOTE, Step, TIDY_UP, cleanup_steps,
+        pull_request_steps,
     },
 };
 // The outcome types, words and lines live in the model so Activity's rows
@@ -208,7 +209,7 @@ pub(crate) fn steps_by_kind(
         (false, Some(remote)) => {
             Step::new(StepKey::ShareContext, format!("Share with {remote}"), "")
         }
-        (false, None) => Step::new(StepKey::ShareContext, "Share with the remote", ""),
+        (false, None) => Step::new(StepKey::ShareContext, SHARE_WITH_THE_REMOTE, ""),
     });
     if kind == ItemDtoKind::Ticket {
         steps.push(Step::new(StepKey::MarkClosed, MARK_CLOSED, ""));

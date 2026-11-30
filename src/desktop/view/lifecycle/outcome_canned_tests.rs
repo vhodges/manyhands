@@ -3633,13 +3633,16 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             vec![retry(RequestId::new())],
         )
     };
-    let first = confirmed(&shell, ItemDtoKind::Document, owed(), cx).await;
+    confirmed(&shell, ItemDtoKind::Document, owed(), cx).await;
     let before = seen(&shell, cx);
+    // Earlier rows left promotions of their own, and they ended long ago:
+    // the retry is the one request that is new, and the row waits for it.
+    let sent_before = own_requests(&shell, ItemDtoKind::Document, cx);
     shell.backend.answer_job(JobKind::DocumentPromote, owed());
     shell.click("lifecycle-retry", cx);
     let again = own_requests(&shell, ItemDtoKind::Document, cx)
         .into_iter()
-        .find(|id| *id != first)
+        .find(|id| !sent_before.contains(id))
         .expect("Retry sent the request again");
     shell.until_ended(again, cx).await;
     shell.run(cx);
@@ -3714,15 +3717,17 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         envelope.command = Action::Withdraw.command().to_owned();
         envelope
     };
-    let first = confirmed_as(&shell, Action::Withdraw, owed_withdraw(), cx).await;
+    confirmed_as(&shell, Action::Withdraw, owed_withdraw(), cx).await;
     let before = seen(&shell, cx);
+    // As above: the withdraws earlier rows sent ended long ago.
+    let sent_before = own_requests_as(&shell, Action::Withdraw, cx);
     shell
         .backend
         .answer_job(JobKind::TicketWithdrawClosure, owed_withdraw());
     shell.click("lifecycle-retry", cx);
     let again = own_requests_as(&shell, Action::Withdraw, cx)
         .into_iter()
-        .find(|id| *id != first)
+        .find(|id| !sent_before.contains(id))
         .expect("Retry sent the request again");
     shell.until_ended(again, cx).await;
     shell.run(cx);

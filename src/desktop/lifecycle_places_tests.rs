@@ -1678,8 +1678,6 @@ fn no_lifecycle_match_outside_the_ledger() {
         "view/lifecycle/running.rs",
         "view/operations.rs",
         "view/operations/resume.rs",
-        // Ruling 7-4: its key requests' `state_label` names the direct path.
-        "view/settings/keys/render.rs",
         "view/workspace/activity.rs",
         "view/workspace/activity_facts.rs",
     ];

@@ -62,6 +62,8 @@ pub(crate) const STALE: &str = "Something changed since you confirmed.";
 pub(crate) const SAVE_STEP: &str = "Save your latest edits";
 /// Step 2 for a repository with no publication remote.
 pub(crate) const KEEP_LOCAL: &str = "Keep on this computer (sharing pending)";
+/// Step 2 for a repository whose publication remote is not named.
+pub(crate) const SHARE_WITH_THE_REMOTE: &str = "Share with the remote";
 pub(crate) const MARK_CLOSED: &str = "Mark as closed";
 pub(crate) const ALREADY_MARKED: &str = "Already marked closed";
 pub(crate) const TIDY_UP: &str = "Tidy up";
