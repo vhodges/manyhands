@@ -404,14 +404,8 @@ fn resend(
     };
     let held = operations.requests().iter().find(|request| {
         request.request_id == named
-            && matches!(
-                request.intent,
-                Intent::TicketClose { .. }
-                    | Intent::TicketWithdrawClosure { .. }
-                    | Intent::ContextCleanup { .. }
-                    | Intent::DocumentPromote { .. }
-                    | Intent::PollOnce { .. }
-            )
+            && (request.intent.lifecycle_verb().is_some()
+                || matches!(request.intent, Intent::PollOnce { .. }))
     });
     // Never a second desktop request under the same request ID (review M1).
     if let Some(held) = held {

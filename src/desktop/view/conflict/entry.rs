@@ -52,7 +52,7 @@ fn kind_of(kind: AuthoringKind) -> ItemDtoKind {
 /// `held` is when this session holds its request: a pull-request
 /// repository's promote merges nothing, so it is told from a direct one
 /// (K90c).
-fn lifecycle_source(
+pub(crate) fn lifecycle_source(
     verb: LifecycleVerb,
     pull_request: bool,
     held: Option<DesktopRequestId>,

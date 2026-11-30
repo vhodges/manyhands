@@ -54,6 +54,7 @@ use manyhands::{
 };
 
 use crate::desktop::model::{
+    activity::states::{authoring, dto_kind},
     lifecycle_lock::{self as model_lock, LockKey, LockState},
     list_state::ListState,
     operations::Operations,
@@ -1003,19 +1004,7 @@ impl Services {
             .read(cx)
             .retire_offers(&root.to_owned())
             .iter()
-            .any(|offer| {
-                offer.item.to_string() == id
-                    && matches!(
-                        (offer.kind, kind),
-                        (
-                            model_polling::TargetKind::Ticket,
-                            manyhands::repository::ItemDtoKind::Ticket
-                        ) | (
-                            model_polling::TargetKind::Document,
-                            manyhands::repository::ItemDtoKind::Document
-                        )
-                    )
-            });
+            .any(|offer| offer.item.to_string() == id && dto_kind(authoring(offer.kind)) == kind);
         self.operations.read(cx).cleanup_open(
             root,
             kind,

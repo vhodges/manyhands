@@ -40,7 +40,7 @@ mod external;
 mod render;
 mod submit;
 
-pub(crate) use entry::Entry;
+pub(crate) use entry::{Entry, lifecycle_source};
 
 use std::path::PathBuf;
 

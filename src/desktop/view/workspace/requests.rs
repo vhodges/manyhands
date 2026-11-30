@@ -388,18 +388,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        // The dialog takes focus before the next frame: the fallback is the
-        // caller's region.
-        self.last_region = Some(self.region_of(&restore, window));
-        confirm(
+        self.confirm_for_repository(
             Intent::RepoRemove {
                 root: PathBuf::from(root),
             },
             restore,
-            &self.services,
             window,
             cx,
         );
@@ -416,19 +409,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        self.last_region = Some(self.region_of(&restore, window));
-        confirm(
+        self.confirm_for_repository(
             Intent::RepoSetupCancel {
                 root: PathBuf::from(root),
             },
             restore,
-            &self.services,
             window,
             cx,
         );
+    }
+
+    /// The generic confirmation of `intent`, one of a repository's own (its
+    /// removal, its setup's cancel): it refuses only under a dialog, and the
+    /// dialog takes focus before the next frame, so the fallback is the
+    /// caller's region.
+    fn confirm_for_repository(
+        &mut self,
+        intent: Intent,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.last_region = Some(self.region_of(&restore, window));
+        confirm(intent, restore, &self.services, window, cx);
     }
 
     pub(in crate::desktop::view) fn cancel_request(
