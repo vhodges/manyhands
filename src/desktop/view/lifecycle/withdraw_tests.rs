@@ -151,12 +151,12 @@ async fn withdraw_submits_ticket_withdraw_closure(cx: &mut TestAppContext) {
 /// it, so its words are read by `a_withdraw_says_withdrawing_in_the_drafts_row`,
 /// beside this test.
 ///
-/// LP9 (K172, K174, K175b) is not read here: polling is off in a window over
-/// a fixture, so the scheduler hears nothing, and with it on a repository
-/// with no publication remote is forgotten by the scheduler's registration
-/// read (a repository with one is polled over SSH, which no test may
-/// reach). The scheduler's own `lp9_a_published_lifecycle_records_what_it_shared`
-/// holds those rows for a withdraw, own and resumed.
+/// LP9 (K172, K174, K175b) is read through the scheduler: the repository is
+/// published over SSH (`publish_over_ssh`, nothing is contacted), paused, with
+/// polling on and the clock moved by hand, so it stays scheduled and no poll
+/// and no real wait happens. The ticket's unshared row is gone once a
+/// published answer is heard (K172 the run's, K174 the resume's, K172 the
+/// resend's) and present after a committed but unpublished one (K175b).
 #[gpui_kit::test]
 async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -164,12 +164,42 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     let root = fixture.create_repository("a");
     saved_ticket(&fixture, &root, "Closing", "");
     fixture.refresh(&root);
+    // The library's prepare of the ticket, made while no remote stands in
+    // its way, gives the canned preview a real confirmation.
+    let prepared = {
+        use manyhands::repository::{Mutation, PrepareDataDto, TicketCloseInput};
+        let mut prepared = fixture
+            .service()
+            .prepare(&Mutation::TicketClose(TicketCloseInput {
+                root: root.clone(),
+                id: item_id(TICKET),
+            }));
+        let Some(PrepareDataDto::Preview(preview)) = prepared.data.as_mut() else {
+            panic!("the real prepare is ready");
+        };
+        preview.details = super::outcome_canned_tests::details(&root, Action::Withdraw);
+        prepared
+    };
+    fixture.publish_over_ssh(&root);
+    // Paused, so no poll replaces what a test reports.
+    fixture.pause_polling(&root);
     let rig = Rig::over(fixture, vec![root.clone()], cx);
     let shell = &rig.shell;
-    rig.schedule(0, cx);
+    let _ = rig.services.clone().with_polling();
+    rig.policy(
+        0,
+        crate::desktop::model::polling::Policy {
+            paused: true,
+            ..crate::desktop::view::settings::polling_support::policy()
+        },
+        cx,
+    );
     // The ticket is unshared, as a poll that found it unpublished leaves it,
     // so that Activity has its row.
     let seed_unshared = |shell: &Shell, cx: &mut TestAppContext| {
+        // Each answer is timed when heard: the hand-moved clock moves on, so
+        // that no two are heard at one instant.
+        rig.clock.advance(std::time::Duration::from_secs(1));
         let now = rig.clock.now();
         let attempt = PollAttempt {
             root: key(&root),
@@ -199,6 +229,11 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     let mut failures: Vec<String> = Vec::new();
 
     // The lock's words at the tab and in Activity's unshared row.
+    let is_unshared = |shell: &Shell, cx: &mut TestAppContext| {
+        shell.run(cx);
+        refresh(shell, cx);
+        row(shell, &unshared, cx).is_some()
+    };
     let says_in_activity = |shell: &Shell, words: &str, cx: &mut TestAppContext| {
         refresh(shell, cx);
         row(shell, &unshared, cx).is_some_and(|row| row.row.detail.iter().any(|line| line == words))
@@ -247,15 +282,9 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     if header.as_deref() != Some("Withdraw closure\u{2026}") {
         failures.push(format!("1 the header reads {header:?}"));
     }
-    shell.backend.answer_next_prepare(
-        Action::Withdraw.command(),
-        super::outcome_canned_tests::canned_prepare(
-            shell,
-            &root,
-            ItemDtoKind::Ticket,
-            super::outcome_canned_tests::details(&root, Action::Withdraw),
-        ),
-    );
+    shell
+        .backend
+        .answer_next_prepare(Action::Withdraw.command(), prepared);
     shell.click(LIFECYCLE_ACTION, cx);
     until_present(shell, "lifecycle-confirm", cx).await;
     let dialog = super::tests::dialog(cx);
@@ -328,10 +357,35 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     {
         failures.push(format!("2 running: Activity's row reads {title:?}"));
     }
+    // Escape hides the dialog; the run goes on, locking by the worker.
+    shell.keys("escape", cx);
+    shell.run(cx);
+    failures.extend(tab_and_activity("2 running, hidden", shell, cx));
     gate.release();
     shell.until_ended(run, cx).await;
     shell.run(cx);
-    // The dialog is at its Done stage, in the withdraw's words.
+    // The dialog, opened again on the finished run, is at its Done stage, in
+    // the withdraw's words.
+    let services = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.services().clone());
+    let request = shell
+        .operations(cx)
+        .read_with(cx, |operations, _| operations.request(run).cloned())
+        .expect("the withdraw is listed");
+    shell.visual(cx).update(|window, cx| {
+        let origin = cx.focus_handle();
+        let heading = super::Heading {
+            kind: ItemDtoKind::Ticket,
+            short: super::short_id(TICKET),
+            title: None,
+            repository: "a".to_owned(),
+            primary: Some("main".to_owned()),
+            remote: Some(Some("origin".to_owned())),
+        };
+        super::reopen_as(&request, heading, origin, &services, window, cx);
+    });
+    until_present(shell, "lifecycle-ending", cx).await;
     let found = read_dialog(shell, cx);
     if found != withdrawn() {
         failures.push(format!("2 answered: the dialog reads {found:?}"));
@@ -351,6 +405,12 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     {
         failures.push(format!("2 answered: Activity's row reads {done:?}"));
     }
+    // K172: its published answer was heard, so the ticket is no longer
+    // unshared.
+    if is_unshared(shell, cx) {
+        failures.push("2 answered: the ticket still reads unshared (K172)".to_owned());
+    }
+    seed_unshared(shell, cx);
     // 3. Answered again, to an `OperationResume` of the withdraw's row: the
     // row is listed with its command, so the resume is the withdraw's by
     // verb; its answer is a withdraw's data that shared the branch.
@@ -461,6 +521,11 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     }
     shell.keys("escape", cx);
     shell.run(cx);
+    // K174: the published resume was heard.
+    if is_unshared(shell, cx) {
+        failures.push("3 resumed: the ticket still reads unshared (K174)".to_owned());
+    }
+    seed_unshared(shell, cx);
     // 4. Resent after a restart: a resume answered `original_request_required`
     // names the request that holds the operation, which this session never
     // had; the withdraw is rebuilt from the row's verb and sent again under
@@ -587,6 +652,75 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     }
     shell.keys("escape", cx);
     shell.run(cx);
+    // K172: the resent withdraw shared the branch.
+    if is_unshared(shell, cx) {
+        failures.push("4 resent: the ticket still reads unshared (K172)".to_owned());
+    }
+
+    // 5. LP9 on its own: a withdraw that committed and did not publish is
+    // heard as a save of the ticket, so the ticket reads unshared (K175b); a
+    // resume that published is heard as shared, and it reads shared (K174).
+    let unpublished = {
+        let mut envelope = branch_answer(
+            &root,
+            ItemDtoKind::Ticket,
+            ResultCode::Ok,
+            Outcome::Success,
+            Some(closure(
+                "withdraw",
+                "withdrawn",
+                None,
+                true,
+                false,
+                Link::None,
+                &[],
+            )),
+            effects(true, false),
+            vec![],
+        );
+        envelope.command = Action::Withdraw.command().to_owned();
+        envelope
+    };
+    rig.clock.advance(std::time::Duration::from_secs(1));
+    shell
+        .backend
+        .answer_job(JobKind::TicketWithdrawClosure, unpublished);
+    let saved = rig.services.worker().submit(
+        Intent::TicketWithdrawClosure {
+            root: root.clone(),
+            id: item_id(TICKET),
+        },
+        Lane::User,
+        None,
+        None,
+    );
+    shell.until_ended(saved, cx).await;
+    if !is_unshared(shell, cx) {
+        failures.push("5 committed, not published: the ticket reads shared (K175b)".to_owned());
+    }
+    seed(shell, cx);
+    let published = {
+        let mut envelope = shared_withdraw(&root);
+        envelope.command = "operation resume".to_owned();
+        envelope
+    };
+    rig.clock.advance(std::time::Duration::from_secs(1));
+    shell
+        .backend
+        .answer_job(JobKind::OperationResume, published);
+    let shared = rig.services.worker().submit(
+        Intent::OperationResume {
+            root: root.clone(),
+            operation_id: operation,
+        },
+        Lane::User,
+        None,
+        None,
+    );
+    shell.until_ended(shared, cx).await;
+    if is_unshared(shell, cx) {
+        failures.push("5 resumed and published: the ticket reads unshared (K174)".to_owned());
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
