@@ -392,6 +392,10 @@ pub(crate) fn share_words(
             format!("Nothing to share in {subject} yet"),
             Some("It has no saved changes.".to_owned()),
         ),
+        // Neither caller reaches this: Activity's words it with the remote's
+        // name (`Said::share_said`), and an item's share is never one. It
+        // keeps the match whole, with the words' own fallback where no remote
+        // is named.
         SyncOutcome::PrimaryAhead { commits, complete } => {
             return primary_ahead_words(subject, None, commits, *complete);
         }

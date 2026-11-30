@@ -404,18 +404,20 @@ async fn the_scheduler_keeps_the_setup_link(cx: &mut TestAppContext) {
                 .keep_inspected(&root, sequence, read)
         })
     };
-    assert!(keep(newer, Some(inspected("newer")), cx));
-    assert!(!keep(older, Some(inspected("older")), cx), "the older read");
+    keep(newer, Some(inspected("newer")), cx);
     assert_eq!(kept(cx), Some(inspected("newer")));
-    assert!(!keep(newer + 1, None, cx), "the failed read");
-    assert_eq!(kept(cx), Some(inspected("newer")));
+    keep(older, Some(inspected("older")), cx);
+    assert_eq!(kept(cx), Some(inspected("newer")), "the older read");
+    keep(newer + 1, None, cx);
+    assert_eq!(kept(cx), Some(inspected("newer")), "the failed read");
     // A repository with no schedule keeps nothing.
     let plain = world.plain_repo("plain");
-    assert!(!world.services.scheduler().update(cx, |scheduler, _| {
+    world.services.scheduler().update(cx, |scheduler, _| {
         scheduler
             .schedule_mut()
-            .keep_inspected(&plain, newer, Some(inspected("plain")))
-    }));
+            .keep_inspected(&plain, newer, Some(inspected("plain")));
+        assert!(scheduler.schedule().repo(&plain).is_none());
+    });
 }
 
 /// Wave 06 Cycle 06, Part D (R-8, R-39): the scheduler keeps the checkout
@@ -472,9 +474,13 @@ async fn the_scheduler_keeps_the_checkout_problem(cx: &mut TestAppContext) {
                 .keep_inspected(&root, sequence, read)
         })
     };
-    assert!(!keep(100, None, cx), "the failed read");
-    assert_eq!(kept(cx), Some(Some(CheckoutProblem::Dirty)));
-    assert!(keep(101, Some(inspected(None)), cx));
+    keep(100, None, cx);
+    assert_eq!(
+        kept(cx),
+        Some(Some(CheckoutProblem::Dirty)),
+        "the failed read"
+    );
+    keep(101, Some(inspected(None)), cx);
     assert_eq!(kept(cx), Some(None), "the root is back on the primary");
 }
 
