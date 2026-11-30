@@ -77,7 +77,7 @@ Authorities, in order:
 - The RFC's "Promoting again while the link is outstanding answers `already_applied`, with the same link": it synchronizes first, so saves made since reach the pull request (decision 2).
 - The RFC's "`item sync` is unchanged": it gives the link for a document with an outstanding link (decision 4), as Cycle 03's decision 12 does for a closing ticket.
 - The RFC's "An outstanding link ends when its item is reported done, or when its branch is retired or abandoned": it ends when the content proof shows the primary holds the document (decision 3), or by retirement. No verb abandons a published document context (K-4).
-- The RFC's "The clone that gave a link keeps it in its registry, so that `repo inspect`, `ticket show`, `document show` and the desktop can offer it again": `repo inspect` and the desktop offer it from Cycle 06 (decision 12, K-10).
+- The RFC's "The clone that gave a link keeps it in its registry, so that `repo inspect`, `ticket show`, `document show` and the desktop can offer it again": `repo inspect` and the desktop offer it from Cycle 06 (decision 12, K-10). Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): the desktop offers it from the item, in a Pull request control of the item's header and in the result of an approve; `repo inspect`'s listing of the link is the follow-on ticket vh-5qq1g's (decision 12, as amended).
 - The CLI contract's known limit of decision 35 and Cycle 03's close keep `history_unknown` as a prepare blocker: the pull-request promote does not (decision 10).
 - The RFC does not say what promote answers once the primary holds the document: `already_applied` with no link, at prepare when this clone has seen the merge (design R-4).
 
