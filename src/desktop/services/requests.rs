@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use manyhands::{
     repository::{
         AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, ItemDtoKind,
-        OperationAction, OperationDto, OperationId, ProgressStage, RelationshipWrite, RequestId,
-        SharedKeyId, transport::SshAuthority,
+        MutationDataDto, OperationAction, OperationDto, OperationId, ProgressStage,
+        RelationshipWrite, RequestId, SharedKeyId, transport::SshAuthority,
     },
     results::{Effects, FailureClass, Outcome, RecoveryAction, RecoveryActionKind, ResultCode},
 };
@@ -637,6 +637,20 @@ impl Intent {
         match self {
             Self::RepoCreate { root, .. } | Self::RepoEnable { root, .. } => Some(root.clone()),
             _ => None,
+        }
+    }
+
+    /// Whether this intent, answered `data` and gone through, left its
+    /// repository unregistered: a removal always, a setup's cancel when its
+    /// own answer says it removed the registration (a first-time setup's
+    /// does, a setting change's does not). Any other intent does not.
+    pub(crate) fn unregisters(&self, data: Option<&MutationDataDto>) -> bool {
+        match self {
+            Self::RepoRemove { .. } => true,
+            Self::RepoSetupCancel { .. } => {
+                matches!(data, Some(MutationDataDto::SetupCancel(cancel)) if cancel.unregistered)
+            }
+            _ => false,
         }
     }
 

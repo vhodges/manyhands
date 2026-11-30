@@ -341,12 +341,13 @@ impl Operations {
                     ));
                 // A removal that succeeded took its registration out, and one
                 // answered `already_applied` found it gone (ruling R-T13a); a
-                // refused one left it.
+                // refused one left it. So did a first-time setup's cancel
+                // that says so (final review I-1, Ruling 2-4).
                 let removed = envelope.outcome == Outcome::Success
                     || envelope.code == ResultCode::AlreadyApplied;
                 let root = self.request(id).and_then(|request| {
                     let root = request.intent.root()?.to_str()?.to_owned();
-                    let removed = removed && matches!(request.intent, Intent::RepoRemove { .. });
+                    let removed = removed && request.intent.unregisters(envelope.data.as_ref());
                     // A retirement changes the items of its repository only
                     // when it removed something (A20).
                     let items = retirement

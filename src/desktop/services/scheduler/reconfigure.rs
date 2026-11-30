@@ -175,20 +175,6 @@ fn root_of(intent: &Intent) -> Option<Root> {
     intent.root()?.to_str().map(str::to_owned)
 }
 
-/// Whether `envelope`, the answer to `intent` that went through, left its
-/// repository unregistered, so that its schedule goes: a removal always, a
-/// setup's cancel when its own answer says it removed the registration (a
-/// first-time setup's does, a setting change's does not).
-fn unregistered(intent: &Intent, envelope: &Envelope<MutationDataDto>) -> bool {
-    match intent {
-        Intent::RepoSetupCancel { .. } => matches!(
-            &envelope.data,
-            Some(MutationDataDto::SetupCancel(cancel)) if cancel.unregistered
-        ),
-        _ => true,
-    }
-}
-
 /// The scope of a reconfiguring intent, if it is one.
 pub(in crate::desktop::services) fn scope_of(intent: &Intent, gone: bool) -> Option<Scope> {
     Some(match intent {
@@ -532,7 +518,7 @@ pub(crate) fn heard(event: &WorkerEvent, operations: &Operations) -> Option<Hear
             }
             let went_through =
                 envelope.outcome == Outcome::Success || envelope.code == ResultCode::AlreadyApplied;
-            let gone = went_through && unregistered(intent, envelope);
+            let gone = went_through && intent.unregisters(envelope.data.as_ref());
             match scope_of(intent, gone) {
                 Some(scope) => {
                     let moment = if went_through {
