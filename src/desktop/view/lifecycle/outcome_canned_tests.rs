@@ -2559,7 +2559,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
 
 /// The dialog opened on the resume `resume` of the run `action` sends, as
 /// Resume on an entry does: it holds no preview.
-fn follow_resume_of(
+pub(super) fn follow_resume_of(
     shell: &Shell,
     root: &Path,
     action: Action,

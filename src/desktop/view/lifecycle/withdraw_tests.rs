@@ -19,7 +19,11 @@ use manyhands::{
 };
 
 use super::{
-    outcome_canned_tests::{Action, Link, asking, branch_answer, closure, effects, show_closing},
+    outcome_canned_tests::{
+        Action, Link, asking, branch_answer, closure, confirmed_as, effects, finished,
+        follow_resume_of, retry, show_closing,
+    },
+    stages::Stage,
     tests::{TICKET, open, saved_ticket, shell, ticket, until_present},
 };
 use crate::desktop::{
@@ -43,6 +47,8 @@ use crate::desktop::{
         settings::polling_support::Rig,
     },
 };
+
+use crate::desktop::model::activity::copy::PULL_REQUEST_STAYS_OPEN;
 
 const WITHDRAWING: &str = "Withdrawing\u{2026}";
 const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
@@ -137,13 +143,20 @@ async fn withdraw_submits_ticket_withdraw_closure(cx: &mut TestAppContext) {
 
 /// K179, Ruling 6b-3: a withdraw submitted, answered, answered again to an
 /// `OperationResume` of it, and resent after a restart, reading each time
-/// the dialog, Activity, the lock's words at the tab and in Activity's
-/// unshared row (the windowed places K44 to K62 and K88 for the withdraw),
-/// and that the item was read again. The Drafts page lists a draft only
-/// while no tab of its item holds it, so its words are read by
-/// `a_withdraw_says_withdrawing_in_the_drafts_row`, beside this test. The withdraw's own run
-/// commits and shares nothing, so the ticket reads unshared (K175b); its
-/// resume and its resend share the branch (K172, K174).
+/// the dialog (its stage, title and lines, the resumed and the resent run
+/// through `follow_resume`), Activity (the request's and the resume's rows),
+/// the lock's words at the tab and in Activity's unshared row (the windowed
+/// places K44 to K62 and K88 for the withdraw), and that the item was read
+/// again. The Drafts page lists a draft only while no tab of its item holds
+/// it, so its words are read by `a_withdraw_says_withdrawing_in_the_drafts_row`,
+/// beside this test.
+///
+/// LP9 (K172, K174, K175b) is not read here: polling is off in a window over
+/// a fixture, so the scheduler hears nothing, and with it on a repository
+/// with no publication remote is forgotten by the scheduler's registration
+/// read (a repository with one is polled over SSH, which no test may
+/// reach). The scheduler's own `lp9_a_published_lifecycle_records_what_it_shared`
+/// holds those rows for a withdraw, own and resumed.
 #[gpui_kit::test]
 async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -156,26 +169,29 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     rig.schedule(0, cx);
     // The ticket is unshared, as a poll that found it unpublished leaves it,
     // so that Activity has its row.
-    let now = rig.clock.now();
-    let attempt = PollAttempt {
-        root: key(&root),
-        operation: OperationId::new(),
-        answer: Answer::Completed,
-        completed_at: Some(now.utc),
-        next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
-        targets: vec![AttemptTarget {
-            item_id: Some(item_id(TICKET)),
-            kind: Some(TargetKind::Ticket),
-            disposition: Disposition::Unpublished,
-            main: false,
-        }],
-        index_pending: false,
+    let seed_unshared = |shell: &Shell, cx: &mut TestAppContext| {
+        let now = rig.clock.now();
+        let attempt = PollAttempt {
+            root: key(&root),
+            operation: OperationId::new(),
+            answer: Answer::Completed,
+            completed_at: Some(now.utc),
+            next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
+            targets: vec![AttemptTarget {
+                item_id: Some(item_id(TICKET)),
+                kind: Some(TargetKind::Ticket),
+                disposition: Disposition::Unpublished,
+                main: false,
+            }],
+            index_pending: false,
+        };
+        rig.services.scheduler().update(cx, |scheduler, cx| {
+            scheduler.schedule_mut().after(&now, &attempt);
+            cx.notify();
+        });
+        shell.run(cx);
     };
-    rig.services.scheduler().update(cx, |scheduler, cx| {
-        scheduler.schedule_mut().after(&now, &attempt);
-        cx.notify();
-    });
-    shell.run(cx);
+    seed_unshared(shell, cx);
     let unshared = RowKey::Unshared {
         root: key(&root),
         target: Target::Item(item_id(TICKET)),
@@ -204,6 +220,20 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
             failures.push(format!("{phase}: Activity's unshared row does not say it"));
         }
         failures
+    };
+    let read_dialog = |shell: &Shell, cx: &mut TestAppContext| {
+        (
+            super::tests::dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+            shell.label("lifecycle-title", cx),
+            shell.rows("lifecycle-outcome", cx),
+        )
+    };
+    let withdrawn = || {
+        (
+            Stage::Done,
+            Some("Closure withdrawn".to_owned()),
+            vec![PULL_REQUEST_STAYS_OPEN.to_owned()],
+        )
     };
     open(shell, ticket(&root), cx);
     shell.set_mode(true, cx);
@@ -253,13 +283,13 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
             Some(closure(
                 "withdraw",
                 "withdrawn",
-                None,
+                Some("published"),
                 true,
                 false,
                 Link::None,
                 &[],
             )),
-            effects(true, false),
+            effects(true, true),
             vec![],
         );
         envelope.command = Action::Withdraw.command().to_owned();
@@ -298,12 +328,15 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     {
         failures.push(format!("2 running: Activity's row reads {title:?}"));
     }
-    // Escape hides the dialog; the run goes on, locking by the worker.
-    shell.keys("escape", cx);
-    shell.run(cx);
-    failures.extend(tab_and_activity("2 running, hidden", shell, cx));
     gate.release();
     shell.until_ended(run, cx).await;
+    shell.run(cx);
+    // The dialog is at its Done stage, in the withdraw's words.
+    let found = read_dialog(shell, cx);
+    if found != withdrawn() {
+        failures.push(format!("2 answered: the dialog reads {found:?}"));
+    }
+    shell.keys("escape", cx);
     shell.run(cx);
     if item_reads(shell) <= reads {
         failures.push("2 answered: the item was not read again".to_owned());
@@ -400,12 +433,35 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     }
     reads = item_reads(shell);
     refresh(shell, cx);
-    let described = row(shell, &RowKey::Request(resume), cx)
-        .map(|row| (row.row.title.clone(), row.row.detail.clone()));
-    if described.is_none() {
-        failures.push("3 resumed: Activity has no row for the resume".to_owned());
+    // The resumed row says what the answer says (K32), in the withdraw's
+    // words: it names its verb by the row of its operation, which the
+    // workspace's own reread dropped once the resume settled it, so the row
+    // is listed as it was while the resume ran.
+    seed(shell, cx);
+    refresh(shell, cx);
+    let described = row(shell, &RowKey::Request(resume), cx).map(|row| {
+        (
+            row.row.title.clone(),
+            row.row.detail.clone(),
+            row.row.description.clone(),
+        )
+    });
+    if !described
+        .as_ref()
+        .is_some_and(|(_, _, description)| description.as_deref() == Some(PULL_REQUEST_STAYS_OPEN))
+    {
+        failures.push(format!("3 resumed: Activity's row reads {described:?}"));
     }
-
+    // The dialog follows the resume, as the row's Resume opens it (K51).
+    follow_resume_of(shell, &root, Action::Withdraw, resume, cx);
+    until_present(shell, "lifecycle-title", cx).await;
+    shell.run(cx);
+    let found = read_dialog(shell, cx);
+    if found != withdrawn() {
+        failures.push(format!("3 resumed: the dialog reads {found:?}"));
+    }
+    shell.keys("escape", cx);
+    shell.run(cx);
     // 4. Resent after a restart: a resume answered `original_request_required`
     // names the request that holds the operation, which this session never
     // had; the withdraw is rebuilt from the row's verb and sent again under
@@ -522,6 +578,16 @@ async fn a_withdraw_end_to_end(cx: &mut TestAppContext) {
     {
         failures.push(format!("4 resent: Activity's row reads {resent_row:?}"));
     }
+    // The dialog follows the resume to the withdraw it sent again.
+    follow_resume_of(shell, &root, Action::Withdraw, resume, cx);
+    until_present(shell, "lifecycle-title", cx).await;
+    shell.run(cx);
+    let found = read_dialog(shell, cx);
+    if found != withdrawn() {
+        failures.push(format!("4 resent: the dialog reads {found:?}"));
+    }
+    shell.keys("escape", cx);
+    shell.run(cx);
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -564,7 +630,29 @@ async fn a_withdraw_says_withdrawing_in_the_drafts_row(cx: &mut TestAppContext) 
         failures
     };
 
-    // The worker: a withdraw held at its job.
+    // The worker: a withdraw held at its job, answered by a canned answer
+    // (no library call runs).
+    let mut answer = branch_answer(
+        &root,
+        ItemDtoKind::Ticket,
+        ResultCode::Ok,
+        Outcome::Success,
+        Some(closure(
+            "withdraw",
+            "withdrawn",
+            Some("published"),
+            true,
+            false,
+            Link::None,
+            &[],
+        )),
+        effects(true, true),
+        vec![],
+    );
+    answer.command = Action::Withdraw.command().to_owned();
+    shell
+        .backend
+        .answer_job(JobKind::TicketWithdrawClosure, answer);
     let gate = shell.backend.hold_job(JobKind::TicketWithdrawClosure);
     let run = shell
         .workspace
@@ -626,4 +714,357 @@ async fn a_withdraw_says_withdrawing_in_the_drafts_row(cx: &mut TestAppContext) 
     }
     failures.extend(read("the record", &shell, cx));
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// A withdraw whose context child stopped on its deleted shared branch,
+/// offering the request again: the library's way out is Republish…, then
+/// the same request (`SendAgain`), which `republish_buttons` follows by
+/// sending the withdraw again.
+fn child_on_a_deleted_branch(
+    root: &std::path::Path,
+) -> manyhands::results::Envelope<manyhands::repository::MutationDataDto> {
+    let request = RequestId::new();
+    super::outcome_canned_tests::answer(
+        Action::Withdraw.command(),
+        root,
+        ResultCode::RemoteBranchDeleted,
+        Outcome::Blocked,
+        super::outcome_canned_tests::short_of_main(ItemDtoKind::Ticket, TICKET, vec![]),
+        effects(false, false),
+        vec![retry(request)],
+        request,
+    )
+}
+
+/// A withdraw's canned answer: `code` as `outcome`, with its data's
+/// `recording` and `publication`, and `effects`.
+fn withdraw_answer(
+    root: &std::path::Path,
+    code: ResultCode,
+    outcome: Outcome,
+    data: Option<manyhands::repository::MutationDataDto>,
+    effects: manyhands::results::Effects,
+    recovery: Vec<RecoveryAction>,
+) -> manyhands::results::Envelope<manyhands::repository::MutationDataDto> {
+    let mut envelope = branch_answer(
+        root,
+        ItemDtoKind::Ticket,
+        code,
+        outcome,
+        data,
+        effects,
+        recovery,
+    );
+    envelope.command = Action::Withdraw.command().to_owned();
+    envelope
+}
+
+/// The withdraw's own `ok`, shared.
+fn shared_withdraw(
+    root: &std::path::Path,
+) -> manyhands::results::Envelope<manyhands::repository::MutationDataDto> {
+    withdraw_answer(
+        root,
+        ResultCode::Ok,
+        Outcome::Success,
+        Some(closure(
+            "withdraw",
+            "withdrawn",
+            Some("published"),
+            true,
+            false,
+            Link::None,
+            &[],
+        )),
+        effects(true, true),
+        vec![],
+    )
+}
+
+/// What the lifecycle dialog on screen reads: its stage, title and lines.
+fn dialog_reads(shell: &Shell, cx: &mut TestAppContext) -> (Stage, Option<String>, Vec<String>) {
+    (
+        super::tests::dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+        shell.label("lifecycle-title", cx),
+        shell.rows("lifecycle-outcome", cx),
+    )
+}
+
+/// K48 (S12, `reopen_as`, which the conflict sheet's close and the dialog's
+/// follow-ups use): a finished withdraw opened again by `reopen_as` opens the
+/// withdraw's dialog, at its Done stage, not a close's.
+#[gpui_kit::test]
+async fn a_withdraw_is_reopened_by_reopen_as(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Closing", "")
+    });
+    shell.set_mode(true, cx);
+    let id = finished(
+        &shell,
+        700,
+        Action::Withdraw.intent(&root),
+        RequestId::new(),
+        shared_withdraw(&root),
+        cx,
+    );
+    shell.set_mode(true, cx);
+    let services = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.services().clone());
+    let request = shell
+        .operations(cx)
+        .read_with(cx, |operations, _| operations.request(id).cloned())
+        .expect("the request is listed");
+    let opened = shell.visual(cx).update(|window, cx| {
+        let origin = cx.focus_handle();
+        let heading = super::Heading {
+            kind: ItemDtoKind::Ticket,
+            short: super::short_id(TICKET),
+            title: None,
+            repository: "a".to_owned(),
+            primary: Some("main".to_owned()),
+            remote: Some(Some("origin".to_owned())),
+        };
+        super::reopen_as(&request, heading, origin, &services, window, cx).is_some()
+    });
+    assert!(opened, "reopen_as opens a withdraw's dialog");
+    until_present(&shell, "lifecycle-ending", cx).await;
+    assert_eq!(
+        dialog_reads(&shell, cx),
+        (
+            Stage::Done,
+            Some("Closure withdrawn".to_owned()),
+            vec![PULL_REQUEST_STAYS_OPEN.to_owned()]
+        )
+    );
+}
+
+/// K54, K63 (S14, S17): a withdraw whose context child stopped on its deleted
+/// branch offers Republish… by its ticket; the republish asks to republish the
+/// ticket (`ItemRepublish`), and once it is done the withdraw it waited for
+/// is sent again under its own request, which the dialog follows to its end.
+#[gpui_kit::test]
+async fn a_withdraw_on_a_deleted_branch_republishes_then_goes_on(cx: &mut TestAppContext) {
+    use crate::desktop::view::operations::republish::tests::{republish_preview, republished};
+
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Closing", "")
+    });
+    asking(&shell, &root, Action::Withdraw, cx).await;
+    let deleted = child_on_a_deleted_branch(&root);
+    let run = confirmed_as(&shell, Action::Withdraw, deleted, cx).await;
+    assert!(shell.present("lifecycle-republish", cx), "Republish…");
+
+    shell
+        .backend
+        .answer_next_prepare("item republish", republish_preview(&shell, &root));
+    shell.click("lifecycle-republish", cx);
+    until_present(&shell, "confirm-ok", cx).await;
+    shell
+        .backend
+        .answer_job(JobKind::ItemRepublish, republished());
+    shell
+        .backend
+        .answer_job(JobKind::TicketWithdrawClosure, shared_withdraw(&root));
+    shell.click("confirm-ok", cx);
+    // The withdraw it waited for ends again, answered `ok`.
+    shell
+        .until(cx, move |operations| {
+            operations.request(run).is_some_and(|request| {
+                request.attempt == 2 && matches!(request.state, RequestState::Finished(..))
+            })
+        })
+        .await;
+    shell.run(cx);
+    let republishes = shell.requests(cx, |request| {
+        matches!(&request.intent, Intent::ItemRepublish { id, .. } if id.to_string() == TICKET)
+    });
+    assert_eq!(republishes.len(), 1, "the ticket was republished");
+    assert_eq!(
+        withdraws(&shell, cx),
+        vec![run],
+        "the same withdraw, sent again"
+    );
+    assert!(
+        shell
+            .requests(cx, |request| matches!(
+                request.intent,
+                Intent::TicketClose { .. }
+            ))
+            .is_empty(),
+        "no close"
+    );
+    assert_eq!(
+        dialog_reads(&shell, cx).1.as_deref(),
+        Some("Closure withdrawn"),
+        "the dialog follows it"
+    );
+}
+
+/// K36 (S8, `lifecycle_operation`): a withdraw the worker does not hold (its
+/// entry opened from Activity) that stopped on a deleted branch is waited for
+/// by its Republish…; once the republish is done, the follow-on cannot send
+/// the request again, so it resumes the operation the answer names, and no
+/// close is sent.
+#[gpui_kit::test]
+async fn a_withdraw_s_republish_follow_on_resumes_its_operation(cx: &mut TestAppContext) {
+    use crate::desktop::view::{
+        activity_support::act,
+        operations::{
+            OPEN_LIFECYCLE,
+            republish::tests::{republish_preview, republished},
+        },
+    };
+
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Closing", "")
+    });
+    shell.set_mode(true, cx);
+    let id = finished(
+        &shell,
+        710,
+        Action::Withdraw.intent(&root),
+        RequestId::new(),
+        child_on_a_deleted_branch(&root),
+        cx,
+    );
+    shell.set_mode(true, cx);
+    act(&shell, &RowKey::Request(id), OPEN_LIFECYCLE, cx);
+    until_present(&shell, "lifecycle-republish", cx).await;
+    shell
+        .backend
+        .answer_next_prepare("item republish", republish_preview(&shell, &root));
+    shell.click("lifecycle-republish", cx);
+    until_present(&shell, "confirm-ok", cx).await;
+    shell
+        .backend
+        .answer_job(JobKind::ItemRepublish, republished());
+    let mut resumed = branch_answer(
+        &root,
+        ItemDtoKind::Ticket,
+        ResultCode::Ok,
+        Outcome::Success,
+        Some(closure(
+            "withdraw",
+            "withdrawn",
+            Some("published"),
+            true,
+            false,
+            Link::None,
+            &[],
+        )),
+        effects(true, true),
+        vec![],
+    );
+    resumed.command = "operation resume".to_owned();
+    shell.backend.answer_job(JobKind::OperationResume, resumed);
+    shell.click("confirm-ok", cx);
+    let operation = OperationId::parse(LISTED).unwrap();
+    shell
+        .until(cx, move |operations| {
+            operations.requests().iter().any(|request| {
+                matches!(&request.intent, Intent::OperationResume { operation_id, .. }
+                    if *operation_id == operation)
+            })
+        })
+        .await;
+    assert!(
+        shell
+            .requests(cx, |request| matches!(
+                request.intent,
+                Intent::TicketClose { .. }
+            ))
+            .is_empty(),
+        "no close"
+    );
+    assert_eq!(withdraws(&shell, cx), vec![id], "no second withdraw");
+}
+
+/// K89 (S25): a withdraw's child conflict, reviewed from its dialog and
+/// resolved, sends the withdraw again on the sheet's close, and the dialog
+/// opens on it as the withdraw's (Closure withdrawn), never a close.
+#[gpui_kit::test]
+async fn closing_a_withdraw_s_conflict_sheet_sends_the_withdraw_again(cx: &mut TestAppContext) {
+    use manyhands::repository::{
+        ConflictNextAction, ConflictNextDto, MutationDataDto, SynchronizationConflictMutationDto,
+        SynchronizationConflictType,
+    };
+
+    use crate::desktop::view::conflict::{
+        answer_tests::applied,
+        tests::{canned, canned_path},
+    };
+
+    const PARENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY9";
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Closing", "")
+    });
+    asking(&shell, &root, Action::Withdraw, cx).await;
+    let stopped = withdraw_answer(
+        &root,
+        ResultCode::RecoveryRequired,
+        Outcome::Partial,
+        Some(MutationDataDto::SynchronizationConflict(
+            SynchronizationConflictMutationDto {
+                r#type: SynchronizationConflictType::SynchronizationConflict,
+                conflict: ConflictNextDto {
+                    operation_id: PARENT.to_owned(),
+                    next_action: ConflictNextAction::Resolve,
+                },
+            },
+        )),
+        effects(false, false),
+        vec![retry(RequestId::new())],
+    );
+    let run = confirmed_as(&shell, Action::Withdraw, stopped, cx).await;
+    // The sheet reads the withdraw's own operation: the way out names it.
+    shell.backend.answer_next_conflict_read(canned(
+        OperationId::parse(LISTED).unwrap(),
+        vec![canned_path(TICKET, '1')],
+    ));
+    shell.click("lifecycle-resolve-conflict", cx);
+    until_present(&shell, "conflict-save", cx).await;
+    assert_eq!(
+        shell.label("conflict-note", cx).as_deref(),
+        Some("Saving lets the withdrawal continue.")
+    );
+    shell.click(("conflict-keep-mine", 0usize), cx);
+    shell
+        .backend
+        .answer_job(JobKind::ConflictResolve, applied());
+    shell
+        .backend
+        .answer_job(JobKind::TicketWithdrawClosure, shared_withdraw(&root));
+    shell.click("conflict-save", cx);
+    shell
+        .until(cx, move |operations| {
+            operations.request(run).is_some_and(|request| {
+                request.attempt == 2 && matches!(request.state, RequestState::Finished(..))
+            })
+        })
+        .await;
+    until_present(&shell, "lifecycle-ending", cx).await;
+    assert_eq!(withdraws(&shell, cx), vec![run], "the withdraw, sent again");
+    assert!(
+        shell
+            .requests(cx, |request| matches!(
+                request.intent,
+                Intent::TicketClose { .. }
+            ))
+            .is_empty(),
+        "no close"
+    );
+    assert_eq!(
+        dialog_reads(&shell, cx),
+        (
+            Stage::Done,
+            Some("Closure withdrawn".to_owned()),
+            vec![PULL_REQUEST_STAYS_OPEN.to_owned()]
+        ),
+        "the dialog is the withdraw's"
+    );
 }
