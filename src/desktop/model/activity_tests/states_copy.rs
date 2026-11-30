@@ -17,7 +17,8 @@ use manyhands::repository::OperationNextAction;
 /// P6: B4's tables, row by row; the pending action table is total.
 #[test]
 fn state_copy_table() {
-    // The five dispositions' sentences, S5's table: every problem has one.
+    // The dispositions' sentences, S5's table: every problem has one, and so
+    // have the two Clean up… offers' (Part I item 2).
     let sentences = [
         (
             Disposition::Dirty,
@@ -69,6 +70,16 @@ fn state_copy_table() {
             "Not reached",
             "The check didn't reach it this time.",
         ),
+        (
+            Disposition::Merged,
+            "Merged",
+            "It is merged, but its branch is still on the shared copy.",
+        ),
+        (
+            Disposition::Unheld,
+            "Unheld",
+            "It is closed, but its branch has changes the primary branch doesn't have.",
+        ),
     ];
     for (disposition, name, sentence) in sentences {
         assert_eq!(
@@ -84,8 +95,6 @@ fn state_copy_table() {
         (Disposition::LocalAhead, "Local ahead"),
         (Disposition::Unpublished, "Unpublished"),
         (Disposition::Diverged, "Diverged"),
-        (Disposition::Merged, "Merged"),
-        (Disposition::Unheld, "Unheld"),
     ] {
         assert_eq!(disposition_name(disposition), name, "{disposition:?}");
         assert_eq!(disposition_sentence(disposition), None, "{disposition:?}");
@@ -96,8 +105,6 @@ fn state_copy_table() {
         Disposition::Materialized,
         Disposition::Closed,
         Disposition::Promoted,
-        Disposition::Merged,
-        Disposition::Unheld,
     ] {
         assert_eq!(disposition_sentence(disposition), None, "{disposition:?}");
     }

@@ -42,6 +42,7 @@ use crate::desktop::{
 
 pub(super) const CLOSING: &str = "Closing\u{2026}";
 pub(super) const MERGING: &str = "Merging\u{2026}";
+pub(super) const APPROVING: &str = "Approving\u{2026}";
 pub(super) const NOT_TIDIED: &str = "Merged, but not tidied up: the working copy changed";
 pub(super) const LOCKED_NOTE: &str = "item-locked-note";
 const SHARE_LOCKED: &str = "item-share-locked";

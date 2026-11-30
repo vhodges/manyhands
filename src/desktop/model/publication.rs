@@ -323,6 +323,16 @@ pub(crate) enum SyncOutcome {
     NoRemote,
     /// Share on an item that has nothing saved (`NOTHING_TO_SHARE`).
     NothingToShare,
+    /// `repo sync` of a pull-request repository refused
+    /// (`primary_has_local_commits`): the local primary has commits the
+    /// remote does not, which a pull-only sync never merges or pushes. The
+    /// summaries are the newest commits, newest first; `complete` says
+    /// whether that is all of them. Retrying cannot succeed until the
+    /// commits move, so no retry is offered (R-3).
+    PrimaryAhead {
+        commits: Vec<String>,
+        complete: bool,
+    },
     /// Any other failure; `retry` when the same request can still get
     /// past it.
     Failed {
@@ -389,6 +399,18 @@ fn classify_sync(envelope: &Envelope<MutationDataDto>, attempt: ShareAttempt) ->
     if let Some(MutationDataDto::SynchronizationConflict(conflict)) = &envelope.data {
         return SyncOutcome::Conflict {
             next: conflict.conflict.clone(),
+        };
+    }
+    if let (ResultCode::PrimaryHasLocalCommits, Some(MutationDataDto::PrimaryLocalCommits(ahead))) =
+        (code, &envelope.data)
+    {
+        return SyncOutcome::PrimaryAhead {
+            commits: ahead
+                .local_commits
+                .iter()
+                .map(|commit| commit.summary.clone())
+                .collect(),
+            complete: ahead.complete,
         };
     }
     match code {
@@ -459,7 +481,8 @@ impl SyncResult {
             | SyncOutcome::Conflict { .. }
             | SyncOutcome::BranchDeleted
             | SyncOutcome::HistoryUnresolved
-            | SyncOutcome::NothingToShare => Vec::new(),
+            | SyncOutcome::NothingToShare
+            | SyncOutcome::PrimaryAhead { .. } => Vec::new(),
             SyncOutcome::Stopped { .. } => vec![O::Share],
             SyncOutcome::NeedsUnlock => vec![resend(O::Unlock)],
             SyncOutcome::NeedsKey => fix(O::OpenSharingAndKeys),

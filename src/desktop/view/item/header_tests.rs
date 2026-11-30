@@ -24,7 +24,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
-        item::{APPROVE_AND_MERGE, CLOSE_TICKET, ItemReads, REPAIR},
+        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, ItemReads, REPAIR, WITHDRAW_CLOSURE},
         list_state::LABEL_BUSY,
         navigation::OpenTarget,
     },
@@ -1028,4 +1028,861 @@ fn the_pill_adds_a_kept_draft_to_closed_and_needs_attention(cx: &mut TestAppCont
         shell.label("item-pill", cx).as_deref(),
         Some("Needs attention · unsaved changes kept")
     );
+}
+
+/// Wave 06 Cycle 06, Part E (R-12, R-34): a ticket whose closure is on its
+/// branch and not yet on the primary reads Closing in its pill, its facts'
+/// lifecycle and its closure sentence, which follows the repository's mode
+/// (the workspace tells the tab, as it does the primary's name) and, in a
+/// pull-request repository, whether the closure is shared yet. A closing
+/// ticket still offers Edit, and keeps a kept draft in its words. Each row's
+/// failures are collected.
+#[gpui_kit::test]
+fn the_closing_ticket_s_pill_and_facts(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState};
+
+    fn said(failures: &mut Vec<String>, name: &str, what: &str, got: Option<String>, wanted: &str) {
+        if got.as_deref() != Some(wanted) {
+            failures.push(format!("{name}: {what} reads {got:?}, not {wanted:?}"));
+        }
+    }
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Closing soon", "");
+    });
+    open(&shell, ticket(&root, CODED), cx);
+    let (by, at) = ("Ada <ada@example.invalid>", "2026-11-29T10:00:00Z");
+    let recorded = format!("Closing: recorded by {by} on {at}");
+    let mut failures = Vec::new();
+    for (name, pull_request, publication, sentence) in [
+        (
+            "pull request, shared",
+            true,
+            Some(ClosurePublication::Published),
+            format!("{recorded}, waiting for its pull request to merge into main."),
+        ),
+        (
+            "pull request, not read here",
+            true,
+            None,
+            format!("{recorded}, waiting for its pull request to merge into main."),
+        ),
+        (
+            "pull request, not shared yet",
+            true,
+            Some(ClosurePublication::Pending),
+            format!("{recorded}, not shared yet."),
+        ),
+        (
+            "direct",
+            false,
+            None,
+            format!("{recorded}, not yet merged into main."),
+        ),
+    ] {
+        shell.set_mode(pull_request, cx);
+        let mut item = shown(&shell, &root, CODED);
+        item.closure = Some(ClosureDto {
+            state: ClosureState::Closing,
+            closed_at: Some(at.to_owned()),
+            closed_by: Some(by.to_owned()),
+            merged_at: None,
+            publication,
+        });
+        show_read(&shell, item.clone(), cx);
+        said(
+            &mut failures,
+            name,
+            "the pill",
+            shell.label("item-pill", cx),
+            "Closing",
+        );
+        said(
+            &mut failures,
+            name,
+            "the pill with a draft kept",
+            Some(pill_words(viewing_state(&item, true)).to_owned()),
+            "Closing · unsaved changes kept",
+        );
+        if !shell.present("item-edit", cx) {
+            failures.push(format!("{name}: Edit is not offered"));
+        }
+        shell.click(ChipField::All.id(), cx);
+        said(
+            &mut failures,
+            name,
+            "the lifecycle",
+            shell.label("item-lifecycle", cx),
+            "Closing",
+        );
+        said(
+            &mut failures,
+            name,
+            "the closure",
+            shell.label("sheet-closure", cx),
+            &sentence,
+        );
+        shell.keys("escape", cx);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part E item 3, R-13, R-34: in a pull-request repository a ticket's header
+/// offers Close ticket… while it is open, Withdraw closure… while it is
+/// closing (and no Close ticket…), and nothing once closed; in a direct
+/// repository a closing ticket keeps Close ticket…, which finishes it, and
+/// has no Withdraw. Edit is offered for a closing ticket in both. Read as the
+/// action's words (`lifecycle_action`) and in the open tab's header, with
+/// the mode the workspace tells it.
+#[gpui_kit::test]
+fn a_closing_ticket_offers_withdraw_by_mode(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState};
+
+    use super::header::lifecycle_action;
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Closing soon", "");
+    });
+    open(&shell, ticket(&root, CODED), cx);
+    let closure = |state: Option<ClosureState>| {
+        state.map(|state| ClosureDto {
+            state,
+            closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+            closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+            merged_at: None,
+            publication: Some(ClosurePublication::Published),
+        })
+    };
+    let (open_, closing, closed) = (
+        None,
+        Some(ClosureState::Closing),
+        Some(ClosureState::Closed),
+    );
+    let mut failures = Vec::new();
+    for (name, pull_request, state, want) in [
+        (
+            "a pull-request ticket, open",
+            true,
+            open_,
+            Some(CLOSE_TICKET),
+        ),
+        (
+            "a pull-request ticket, closing",
+            true,
+            closing,
+            Some(WITHDRAW_CLOSURE),
+        ),
+        ("a pull-request ticket, closed", true, closed, None),
+        ("a direct ticket, open", false, open_, Some(CLOSE_TICKET)),
+        (
+            "a direct ticket, closing",
+            false,
+            closing,
+            Some(CLOSE_TICKET),
+        ),
+        ("a direct ticket, closed", false, closed, None),
+    ] {
+        let mut item = shown(&shell, &root, CODED);
+        item.closure = closure(state);
+        let found = lifecycle_action(Some(ItemDtoKind::Ticket), Some(&item), pull_request);
+        if found != want {
+            failures.push(format!("{name}: the words are {found:?}, not {want:?}"));
+        }
+        // The tab's header, over the mode the list gave it.
+        shell.set_mode(pull_request, cx);
+        show_read(&shell, item, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != want {
+            failures.push(format!("{name}: the header reads {found:?}, not {want:?}"));
+        }
+        // Edit is offered for an open or a closing ticket, in both.
+        if state != closed && !shell.present("item-edit", cx) {
+            failures.push(format!("{name}: Edit is not offered"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part F item 8, R-19: in a pull-request repository a document's header
+/// action reads Approve…, since nothing is merged; in a direct one it reads
+/// Approve and merge…. A ticket's is Close ticket… in both.
+#[gpui_kit::test]
+fn approve_reads_approve_in_a_pull_request_repository(cx: &mut TestAppContext) {
+    use super::header::lifecycle_action;
+
+    let mut failures = Vec::new();
+    for (name, kind, pull_request, want) in [
+        (
+            "a direct document",
+            ItemDtoKind::Document,
+            false,
+            APPROVE_AND_MERGE,
+        ),
+        (
+            "a pull-request document",
+            ItemDtoKind::Document,
+            true,
+            APPROVE,
+        ),
+        ("a direct ticket", ItemDtoKind::Ticket, false, CLOSE_TICKET),
+        (
+            "a pull-request ticket",
+            ItemDtoKind::Ticket,
+            true,
+            CLOSE_TICKET,
+        ),
+    ] {
+        let found = lifecycle_action(Some(kind), None, pull_request);
+        if found != Some(want) {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    // In the header the pull-request tab's mode decides, as the workspace's
+    // list gave it.
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.create_document(root, DOCUMENT, "docs/first.md", "First");
+    });
+    open(&shell, document(&root, DOCUMENT), cx);
+    for (name, pull_request, want) in [
+        ("the header of a direct document", false, APPROVE_AND_MERGE),
+        ("the header of a pull-request document", true, APPROVE),
+    ] {
+        shell.set_mode(pull_request, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != Some(want) {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part G, R-20, A8: the header's Pull request control, after Share, is
+/// offered when the item's read gives a link and not otherwise, for an open
+/// or a closing ticket and for a document; its menu is the link actions
+/// (`LinkActions`): with an address, Open pull request page and Copy link,
+/// without one the sentence and Copy branch name. Open reaches the browser
+/// and Copy the clipboard.
+#[gpui_kit::test]
+fn the_header_offers_the_item_s_link(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState, PullRequestDto};
+
+    use super::header::PULL_REQUEST_CONTROL;
+    use crate::desktop::{
+        model::link_actions::{COPY_BRANCH_NAME, COPY_LINK, OPEN_PULL_REQUEST_PAGE, open_by_hand},
+        view::repositories::tests::support::{choose, labels},
+    };
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Linked", "");
+        fixture.create_document(root, DOCUMENT, "docs/first.md", "First");
+    });
+    let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+    let mut failures = Vec::new();
+    // `address`: None for no link, Some(true) for a link with an address,
+    // Some(false) for one without. Each address is its own, so a page opened
+    // by an earlier row cannot stand for this one's.
+    for (n, (name, document_, state, address)) in [
+        ("an open ticket with an address", false, None, Some(true)),
+        (
+            "a closing ticket with an address",
+            false,
+            Some(ClosureState::Closing),
+            Some(true),
+        ),
+        ("an open ticket with no link", false, None, None),
+        ("a document with no address", true, None, Some(false)),
+        ("a document with no link", true, None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let page = format!("https://forge.example.invalid/acme/app/pull/{n}");
+        let link = address.map(|address| PullRequestDto {
+            source: format!("manyhands/ticket/{n}"),
+            target: "main".to_owned(),
+            forge: None,
+            url: address.then(|| page.clone()),
+        });
+        let wanted = link.as_ref().map(|link| match &link.url {
+            Some(_) => vec![OPEN_PULL_REQUEST_PAGE.to_owned(), COPY_LINK.to_owned()],
+            None => vec![
+                open_by_hand(&link.source, &link.target),
+                COPY_BRANCH_NAME.to_owned(),
+            ],
+        });
+        let target = if document_ {
+            document(&root, DOCUMENT)
+        } else {
+            ticket(&root, CODED)
+        };
+        open(&shell, target, cx);
+        let mut item = shown(&shell, &root, if document_ { DOCUMENT } else { CODED });
+        item.closure = state.map(|state| ClosureDto {
+            state,
+            closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+            closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+            merged_at: None,
+            publication: Some(ClosurePublication::Published),
+        });
+        item.pull_request = link.clone();
+        show_read(&shell, item, cx);
+        let offered = shell.present(PULL_REQUEST_CONTROL, cx);
+        if offered != wanted.is_some() {
+            failures.push(format!("{name}: the control is offered: {offered}"));
+            continue;
+        }
+        let (Some(wanted), Some(link)) = (wanted, link) else {
+            continue;
+        };
+        if !in_header(&shell, PULL_REQUEST_CONTROL, cx) {
+            failures.push(format!("{name}: the control is not in the header"));
+        }
+        shell.click(PULL_REQUEST_CONTROL, cx);
+        let found = labels(&shell, cx);
+        if found != wanted {
+            failures.push(format!("{name}: the menu reads {found:?}, not {wanted:?}"));
+        }
+        // Copy link, or Copy branch name when there is no address.
+        let (copy, text) = match &link.url {
+            Some(url) => (COPY_LINK, url.clone()),
+            None => (COPY_BRANCH_NAME, link.source.clone()),
+        };
+        choose(&shell, copy, cx);
+        if copied(cx).as_deref() != Some(text.as_str()) {
+            failures.push(format!("{name}: {copy} copied {:?}", copied(cx)));
+        }
+        if let Some(url) = &link.url {
+            shell.click(PULL_REQUEST_CONTROL, cx);
+            choose(&shell, OPEN_PULL_REQUEST_PAGE, cx);
+            if cx.opened_url().as_deref() != Some(url.as_str()) {
+                failures.push(format!("{name}: Open opened {:?}", cx.opened_url()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part H, R-21, A9: when a closed ticket's `closure.merged_at` or a
+/// document's `merged_at` is set, the facts say when it reached the primary
+/// branch (a ticket's closure sentence gains "; reached main on <time>.", a
+/// document's facts gain "Reached main: <time>") and the details give a
+/// "Merged at" row, a ticket's beside "Closed at". The times are the
+/// library's, as `closed_at`'s are. Unset, nothing is said, and a closed
+/// ticket's sentence is as it was. Read as the facts' labels in the item's
+/// details sheet and the details row of a file read by its path.
+#[gpui_kit::test]
+fn merged_at_is_shown_where_known(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosureState};
+
+    const SHEET: &str = "sheet-closure";
+    const REACHED: &str = "item-reached";
+    const MERGED_AT: &str = "item-merged-at";
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Merged", "");
+        fixture.create_document(root, DOCUMENT, "docs/first.md", "First");
+    });
+    let (by, closed, merged) = (
+        "Ada <ada@example.invalid>",
+        "2026-11-29T10:00:00Z",
+        "2026-11-30T09:15:00Z",
+    );
+    let mut failures = Vec::new();
+    fn said(
+        failures: &mut Vec<String>,
+        name: &str,
+        what: &str,
+        got: Option<String>,
+        wanted: Option<String>,
+    ) {
+        if got != wanted {
+            failures.push(format!("{name}: {what} reads {got:?}, not {wanted:?}"));
+        }
+    }
+    for (name, document_, merged_at) in [
+        (
+            "a closed ticket that reached the primary",
+            false,
+            Some(merged),
+        ),
+        ("a closed ticket with no arrival", false, None),
+        ("a document that reached the primary", true, Some(merged)),
+        ("a document with no record", true, None),
+    ] {
+        let id = if document_ { DOCUMENT } else { CODED };
+        let read = |shell: &Shell| {
+            let mut item = shown(shell, &root, id);
+            if document_ {
+                item.merged_at = merged_at.map(str::to_owned);
+            } else {
+                item.closure = Some(ClosureDto {
+                    state: ClosureState::Closed,
+                    closed_at: Some(closed.to_owned()),
+                    closed_by: Some(by.to_owned()),
+                    merged_at: merged_at.map(str::to_owned),
+                    publication: None,
+                });
+            }
+            item
+        };
+        // The facts, in the item's details sheet.
+        open(
+            &shell,
+            if document_ {
+                document(&root, id)
+            } else {
+                ticket(&root, id)
+            },
+            cx,
+        );
+        show_read(&shell, read(&shell), cx);
+        shell.click(ChipField::All.id(), cx);
+        let (facts, wanted) = if document_ {
+            (REACHED, merged_at.map(|at| format!("Reached main: {at}")))
+        } else {
+            let closed_by = format!("Closed by {by} on {closed}");
+            (
+                SHEET,
+                Some(match merged_at {
+                    Some(at) => format!("{closed_by}; reached main on {at}."),
+                    None => closed_by,
+                }),
+            )
+        };
+        said(
+            &mut failures,
+            name,
+            "the facts",
+            shell.label(facts, cx),
+            wanted,
+        );
+        // The clause is read with the part before it, in one element, so
+        // the words read "on <closed_at>; reached main on <merged_at>." with
+        // no space before the semicolon and no line starting with it.
+        if let (false, Some(at)) = (document_, merged_at) {
+            for id in ["item-closed-at", REACHED] {
+                if !inside(&shell, id, "sheet-closure-end", cx) {
+                    failures.push(format!("{name}: {id} is not in the sentence's last part"));
+                }
+            }
+            said(
+                &mut failures,
+                name,
+                "the last part's words",
+                Some(format!(
+                    "{}{}",
+                    shell.label("item-closed-at", cx).unwrap_or_default(),
+                    shell.label(REACHED, cx).unwrap_or_default()
+                )),
+                Some(format!("{closed}; reached main on {at}.")),
+            );
+        }
+        if document_ && merged_at.is_none() && shell.present(REACHED, cx) {
+            failures.push(format!("{name}: a Reached fact is drawn with no time"));
+        }
+        shell.keys("escape", cx);
+        // The details of the same item, read by its path.
+        let path = if document_ {
+            "docs/first.md".to_owned()
+        } else {
+            ticket_path(CODED)
+        };
+        open(&shell, inspect(&root, &path), cx);
+        show_read(&shell, read(&shell), cx);
+        said(
+            &mut failures,
+            name,
+            "the Merged at row",
+            shell.label(MERGED_AT, cx),
+            merged_at.map(str::to_owned),
+        );
+        if !document_ {
+            said(
+                &mut failures,
+                name,
+                "the Closed at row",
+                shell.label("item-closed-at", cx),
+                Some(closed.to_owned()),
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part I item 3, R-23, R-24, R-36, LP6 (K143 to K148): a closed ticket
+/// whose context is still active offers Clean up…, in either mode, once its
+/// repository's rows have been read and the last read did not fail (a `Busy`
+/// read keeps the last read's standing), no lifecycle row is listed for it,
+/// with an operation ID or without, locked or not, and no retirement of it is
+/// offered, queued or running. An open ticket keeps Close ticket…, a closing
+/// one in a pull-request repository Withdraw closure…, and a document is
+/// never offered Clean up from its header, its `merged_at` set or not: only
+/// the poll's `merged` offers it.
+#[gpui_kit::test]
+fn the_header_offers_clean_up(cx: &mut TestAppContext) {
+    use manyhands::repository::{
+        ClosureDto, ClosurePublication, ClosureState, ItemContextKind, OperationAction,
+        OperationDto, OperationFamily, OperationId, OperationListDto, OperationNextAction,
+        OperationOwner,
+    };
+
+    use super::header::lifecycle_action;
+    use crate::desktop::{
+        model::{
+            item::CLEAN_UP,
+            polling::{Answer, AttemptTarget, Clock, Disposition, Policy, PollAttempt, TargetKind},
+        },
+        services::ReadFailure,
+        view::settings::polling_support::{Rig, policy},
+    };
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.publish_over_ssh(&root);
+    fixture.commit_ticket(&root, CODED, "Merged", "");
+    fixture.create_document(&root, DOCUMENT, "docs/first.md", "First");
+    fixture.refresh(&root);
+    fixture.pause_polling(&root);
+    let rig = Rig::over(fixture, vec![root.clone()], cx);
+    let _ = rig.services.clone().with_polling();
+    rig.policy(
+        0,
+        Policy {
+            paused: true,
+            ..policy()
+        },
+        cx,
+    );
+    let shell = &rig.shell;
+    let repo = key(&root);
+
+    /// What the rows of the repository say.
+    #[derive(Clone, Copy)]
+    enum Rows {
+        /// Read, and listing nothing of the item.
+        None,
+        /// Never read.
+        Unread,
+        /// The last read failed.
+        Failed,
+        /// A good read, then a busy one.
+        ThenBusy,
+        /// A failed read, then a busy one.
+        FailedThenBusy,
+        /// A lifecycle row of the item in `step`, with an operation ID or not.
+        Listed(&'static str, bool),
+    }
+    /// What the retirement of the item is.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Retirement {
+        None,
+        Offered,
+        Queued,
+    }
+    let set_rows = |rows: Rows, cx: &mut TestAppContext| {
+        let list = |items| {
+            ReadResult::Ok(OperationListDto {
+                items,
+                complete: true,
+            })
+        };
+        let row = |step: &str, with_id: bool| OperationDto {
+            operation_id: with_id.then(|| OperationId::new().to_string()),
+            family: OperationFamily::Remote,
+            owner: OperationOwner::Repository,
+            action: OperationAction::Close,
+            state: step.to_owned(),
+            completed_step: None,
+            next_action: Some(OperationNextAction::Resume),
+            item_id: Some(CODED.to_owned()),
+            key_id: None,
+            worktree: None,
+            updated_at: None,
+            failure_code: None,
+            attribution: Default::default(),
+        };
+        let failed = || {
+            ReadResult::<OperationListDto>::Failed(ReadFailure {
+                code: ResultCode::RepositoryNotRegistered,
+                recovery: Vec::new(),
+            })
+        };
+        shell.operations(cx).update(cx, |operations, _| {
+            let locks = operations.locks_mut();
+            match rows {
+                Rows::None => locks.rows_read(&repo, &list(vec![])),
+                Rows::Unread => locks.forget(&repo),
+                Rows::Failed => locks.rows_read(&repo, &failed()),
+                Rows::ThenBusy => {
+                    locks.rows_read(&repo, &list(vec![]));
+                    locks.rows_read(&repo, &ReadResult::Busy);
+                }
+                Rows::FailedThenBusy => {
+                    locks.rows_read(&repo, &failed());
+                    locks.rows_read(&repo, &ReadResult::Busy);
+                }
+                Rows::Listed(step, with_id) => {
+                    locks.rows_read(&repo, &list(vec![row(step, with_id)]));
+                }
+            }
+        });
+    };
+    // The poll's latest completed attempt, reporting the item closed, or
+    // nothing.
+    let report = |offered: bool, cx: &mut TestAppContext| {
+        let now = rig.clock.now();
+        let attempt = PollAttempt {
+            root: repo.clone(),
+            operation: OperationId::new(),
+            answer: Answer::Completed,
+            completed_at: Some(now.utc),
+            next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
+            targets: offered
+                .then(|| AttemptTarget {
+                    item_id: Some(item_id(CODED)),
+                    kind: Some(TargetKind::Ticket),
+                    disposition: Disposition::Closed,
+                    main: false,
+                })
+                .into_iter()
+                .collect(),
+            index_pending: false,
+        };
+        rig.services.scheduler().update(cx, |scheduler, cx| {
+            scheduler.schedule_mut().after(&now, &attempt);
+            cx.notify();
+        });
+    };
+    let item_of = |state: Option<ClosureState>, context: ItemContextKind| {
+        let mut item = shown(shell, &root, CODED);
+        item.closure = state.map(|state| ClosureDto {
+            state,
+            closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+            closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+            merged_at: Some("2026-11-29T11:00:00Z".to_owned()),
+            publication: Some(ClosurePublication::Published),
+        });
+        item.context.kind = context;
+        item
+    };
+    let (closed, closing) = (Some(ClosureState::Closed), Some(ClosureState::Closing));
+    let (active, primary) = (ItemContextKind::Active, ItemContextKind::Primary);
+
+    open(shell, ticket(&root, CODED), cx);
+    let mut failures = Vec::new();
+    let row = |name: &'static str,
+               pull_request: bool,
+               state: Option<ClosureState>,
+               context: ItemContextKind,
+               rows: Rows,
+               retirement: Retirement,
+               want: Option<&'static str>| {
+        (name, pull_request, state, context, rows, retirement, want)
+    };
+    for (name, pull_request, state, context, rows, retirement, want) in [
+        // K143: offered, in either mode.
+        row(
+            "K143 a closed ticket, an active context, no row, a pull-request repository",
+            true,
+            closed,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(CLEAN_UP),
+        ),
+        row(
+            "K143 the same in a direct repository",
+            false,
+            closed,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(CLEAN_UP),
+        ),
+        // K144, K145: any lifecycle row listed for it, locked or not, with an
+        // operation ID or without.
+        row(
+            "K144 a row with an operation ID, locking",
+            true,
+            closed,
+            active,
+            Rows::Listed("integrating", true),
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K144 a row with an operation ID, not locking",
+            true,
+            closed,
+            active,
+            Rows::Listed("confirmed", true),
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K145 a row with no operation ID, locking",
+            true,
+            closed,
+            active,
+            Rows::Listed("integrating", false),
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K145 a row with no operation ID, not locking",
+            false,
+            closed,
+            active,
+            Rows::Listed("context_synchronized", false),
+            Retirement::None,
+            None,
+        ),
+        // K146: rows never read, or the last read failed; a busy read keeps
+        // the last read's standing.
+        row(
+            "K146 the rows never read",
+            true,
+            closed,
+            active,
+            Rows::Unread,
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K146 the last read failed",
+            true,
+            closed,
+            active,
+            Rows::Failed,
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K146 a busy read after a good one keeps it",
+            true,
+            closed,
+            active,
+            Rows::ThenBusy,
+            Retirement::None,
+            Some(CLEAN_UP),
+        ),
+        row(
+            "K146 a busy read after a failed one keeps that",
+            true,
+            closed,
+            active,
+            Rows::FailedThenBusy,
+            Retirement::None,
+            None,
+        ),
+        // K147: a retirement of it offered, queued or running.
+        row(
+            "K147 a retirement offered",
+            true,
+            closed,
+            active,
+            Rows::None,
+            Retirement::Offered,
+            None,
+        ),
+        row(
+            "K147 a retirement queued or running",
+            false,
+            closed,
+            active,
+            Rows::None,
+            Retirement::Queued,
+            None,
+        ),
+        // K148: an open ticket offers its close, a closing one its
+        // withdrawal; a closed one with no active context has nothing to
+        // clean up.
+        row(
+            "K148 an open ticket",
+            true,
+            None,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(CLOSE_TICKET),
+        ),
+        row(
+            "K148 a closing ticket, a pull-request repository",
+            true,
+            closing,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(WITHDRAW_CLOSURE),
+        ),
+        row(
+            "K148 a closed ticket with no active context",
+            true,
+            closed,
+            primary,
+            Rows::None,
+            Retirement::None,
+            None,
+        ),
+    ] {
+        shell.set_mode(pull_request, cx);
+        report(retirement == Retirement::Offered, cx);
+        set_rows(rows, cx);
+        let mark = (retirement == Retirement::Queued).then(|| {
+            shell.operations(cx).update(cx, |operations, _| {
+                operations.mark_retiring((repo.clone(), ItemDtoKind::Ticket, CODED.to_owned()))
+            })
+        });
+        let item = item_of(state, context);
+        let by_item = lifecycle_action(Some(ItemDtoKind::Ticket), Some(&item), pull_request);
+        show_read(shell, item, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != want {
+            failures.push(format!("{name}: the header reads {found:?}, not {want:?}"));
+        }
+        // The item's own words never say Clean up…: it is the rows and the
+        // retirement that offer it.
+        if by_item == Some(CLEAN_UP) {
+            failures.push(format!("{name}: the item alone offers Clean up…"));
+        }
+        if let Some(mark) = mark {
+            shell.operations(cx).update(cx, |operations, _| {
+                operations.unmark_retiring(mark);
+            });
+        }
+    }
+
+    // K148: a document is never offered Clean up from its header, merged or
+    // not, its context active or not (R-23, R-36).
+    set_rows(Rows::None, cx);
+    report(false, cx);
+    open(shell, document(&root, DOCUMENT), cx);
+    for (name, pull_request, merged, want) in [
+        (
+            "K148 a document with merged_at set and an active context",
+            true,
+            true,
+            APPROVE,
+        ),
+        (
+            "K148 a document with merged_at set, a direct repository",
+            false,
+            true,
+            APPROVE_AND_MERGE,
+        ),
+        ("K148 a document with no merged_at", true, false, APPROVE),
+    ] {
+        shell.set_mode(pull_request, cx);
+        set_rows(Rows::None, cx);
+        let mut item = shown(shell, &root, DOCUMENT);
+        item.context.kind = active;
+        item.merged_at = merged.then(|| "2026-11-29T11:00:00Z".to_owned());
+        show_read(shell, item, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != Some(want) {
+            failures.push(format!("{name}: the header reads {found:?}, not {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

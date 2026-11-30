@@ -1,16 +1,19 @@
 //! S5 to S7: what the unshared list says of a repository's items (R-17), and
-//! the Retire… offers. Problems need a look and count; reminders and offers
+//! the Retire… and Clean up… offers. Problems need a look and count; reminders and offers
 //! are information.
 
 use manyhands::repository::AuthoringKind;
 
-use super::{RepositoryInput, ShareState, StateInputs, authoring, item_label, menu_of, primary_of};
+use super::{
+    RepositoryInput, ShareState, StateInputs, authoring, dto_kind, item_label, menu_of, primary_of,
+};
 use crate::desktop::model::{
     activity::{
         copy::{
-            OPEN, SHARE_MAIN, SHARING, UNNAMED_ITEM, disposition_sentence, item_of_unknown_kind,
-            main_in, problem_detail, problem_title, retire_offer_title, unshared_detail,
-            unshared_title, upper_first,
+            OPEN, SHARING, UNNAMED_ITEM, cleanup_offer_button, cleanup_offer_detail,
+            cleanup_offer_title, disposition_sentence, item_of_unknown_kind, main_in,
+            problem_detail, problem_title, retire_offer_title, unshared_detail, unshared_title,
+            upper_first,
         },
         rows::{ActivityAction, Derived, Group, ItemRef, Kind, Offer, RowKey, Target},
     },
@@ -18,6 +21,7 @@ use crate::desktop::model::{
         AttemptTarget,
         entry::{RETIRE, SHARE, short_code},
     },
+    repository_state::{PrimaryName, repo_sync_words},
     stamp::RepoKey,
 };
 
@@ -123,7 +127,10 @@ pub(super) fn unshared_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
                         root: repository.root.clone(),
                         item: None,
                     },
-                    SHARE_MAIN,
+                    repo_sync_words(
+                        PrimaryName::new((inputs.primary)(&repository.root).as_deref()),
+                        (inputs.sharing)(&repository.root).pull_request,
+                    ),
                 ))
             } else {
                 item.as_ref().map(|item| {
@@ -132,14 +139,14 @@ pub(super) fn unshared_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
                             root: repository.root.clone(),
                             item: Some((item.kind, item.id.clone())),
                         },
-                        SHARE,
+                        SHARE.to_owned(),
                     )
                 })
             };
             let button = action.map(|(action, label)| match state {
-                ShareState::Ready => Offer::new(action, label, true),
+                ShareState::Ready => Offer::new(action, &label, true),
                 ShareState::Sharing => Offer::new(action, SHARING, false),
-                ShareState::Locked(_) => Offer::new(action, label, false),
+                ShareState::Locked(_) => Offer::new(action, &label, false),
             });
             let mut detail = vec![unshared_detail(target.disposition)];
             if let ShareState::Locked(words) = state {
@@ -203,6 +210,87 @@ pub(super) fn retire_offer_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
                     },
                     Kind::Info,
                     retire_offer_title(&name, kind == AuthoringKind::Ticket),
+                )
+            });
+        }
+    }
+    rows
+}
+
+/// S7b: a Clean up… offer for each item the latest completed attempt reported
+/// `merged`, or `unheld` for a ticket, whose branch is still on the remote.
+/// LP6 leaves an offer out while a lifecycle row is listed for its item, its
+/// repository's rows are unread or failed, or a retirement of it is offered,
+/// queued or running (`Operations::cleanup_open`, which the item's header
+/// asks too), and when a list read shows it changed after the attempt
+/// completed. What this process asked of the item since the attempt is left
+/// out by `PollSchedule::cleanup_offers`.
+pub(super) fn cleanup_offer_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
+    let mut rows = Vec::new();
+    for repository in inputs.repositories {
+        for offer in &repository.cleanup_offers {
+            let kind = authoring(offer.kind);
+            let id = offer.item.to_string();
+            let retire_offered = repository
+                .retire_offers
+                .iter()
+                .any(|held| held.kind == offer.kind && held.item == offer.item);
+            if !inputs.operations.cleanup_open(
+                &repository.root,
+                dto_kind(kind),
+                &id,
+                retire_offered,
+                repository.retiring.contains(&offer.item),
+            ) {
+                continue;
+            }
+            let changed_later = repository.changed.get(&offer.item).is_some_and(|changed| {
+                offer.reported_at.is_none_or(|reported| *changed > reported)
+            });
+            if changed_later {
+                continue;
+            }
+            let name = upper_first(&item_label(inputs, &repository.root, kind, &offer.item));
+            let primary = primary_of(inputs, &repository.root);
+            let button = Offer::new(
+                ActivityAction::Cleanup {
+                    root: repository.root.clone(),
+                    kind: offer.kind,
+                    item: offer.item.clone(),
+                },
+                cleanup_offer_button(offer.disposition),
+                true,
+            );
+            rows.push(Derived {
+                repo: Some(repository.name.clone()),
+                menu: menu_of(Some(&button), Vec::new()),
+                button: Some(button),
+                detail: vec![cleanup_offer_detail(
+                    offer.disposition,
+                    &primary,
+                    repository.remote.as_deref(),
+                )],
+                item: Some(ItemRef {
+                    root: repository.root.clone(),
+                    kind,
+                    id: offer.item.clone(),
+                }),
+                group: Group {
+                    roots: vec![repository.root.clone()],
+                    ..Group::default()
+                },
+                ..Derived::new(
+                    RowKey::CleanupOffer {
+                        root: repository.root.clone(),
+                        item: offer.item.clone(),
+                    },
+                    Kind::Info,
+                    cleanup_offer_title(
+                        &name,
+                        offer.disposition,
+                        &primary,
+                        repository.remote.as_deref(),
+                    ),
                 )
             });
         }

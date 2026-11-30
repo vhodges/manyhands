@@ -18,8 +18,8 @@ use std::collections::HashMap;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        ClosureFilter, ClosureState, ItemContextKind, ItemDto, ItemListDto, ReadinessFilter,
-        ReadinessReasonCode, ReadinessState, TicketFilter,
+        ClosureFilter, ClosureState, DependencyState, ItemContextKind, ItemDto, ItemListDto,
+        ReadinessFilter, ReadinessReasonCode, ReadinessState, TicketFilter,
     },
     results::ProblemCode,
 };
@@ -128,12 +128,13 @@ pub(crate) fn read_filter() -> TicketFilter {
 }
 
 pub(crate) const OPEN_DEPENDENCY: &str = "Waits for open ticket";
+pub(crate) const CLOSING_DEPENDENCY: &str = "Waits for closing ticket";
 pub(crate) const UNRESOLVED_DEPENDENCY: &str = "Waits for a ticket not found";
 pub(crate) const DEPENDENCY_CYCLE: &str = "On a dependency cycle";
 pub(crate) const INCOMPLETE: &str = "incomplete";
 
 /// Why `item` is blocked, one line per reason the library gave, in its
-/// order: an open dependency by the blocker's short code and title, an
+/// order: an open or closing dependency by the blocker's short code and title, an
 /// unresolved one by the ID it names, and a cycle by the tickets on it.
 /// A ticket is named from `by_id`, the rows the library returned, keyed by
 /// ID; one not there is named by its ID alone, and one with no title by
@@ -157,9 +158,14 @@ pub(crate) fn blocked_reasons(item: &ItemDto, by_id: &HashMap<String, ItemDto>) 
         .iter()
         .map(|reason| {
             let text = match reason.code {
-                ReadinessReasonCode::OpenDependency | ReadinessReasonCode::ClosingDependency => {
+                code @ (ReadinessReasonCode::OpenDependency
+                | ReadinessReasonCode::ClosingDependency) => {
+                    let waits = match code {
+                        ReadinessReasonCode::ClosingDependency => CLOSING_DEPENDENCY,
+                        _ => OPEN_DEPENDENCY,
+                    };
                     format!(
-                        "{OPEN_DEPENDENCY}: {}",
+                        "{waits}: {}",
                         reason.ids.iter().map(named).collect::<Vec<_>>().join(", ")
                     )
                 }
@@ -185,7 +191,33 @@ pub(crate) fn blocked_reasons(item: &ItemDto, by_id: &HashMap<String, ItemDto>) 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Lifecycle {
     Open,
+    /// The closure is on the ticket's branch and not yet on the primary.
+    /// It counts as open wherever the library says so (R-12): ask
+    /// `!= Closed`, never `== Open`.
+    Closing,
     Closed,
+}
+
+impl Lifecycle {
+    /// What a ticket's closure state reads as.
+    pub(crate) fn of_closure(state: ClosureState) -> Self {
+        match state {
+            ClosureState::Open => Self::Open,
+            ClosureState::Closing => Self::Closing,
+            ClosureState::Closed => Self::Closed,
+        }
+    }
+
+    /// What a related ticket's state reads as; `None` for one no context
+    /// holds.
+    pub(crate) fn of_dependency(state: DependencyState) -> Option<Self> {
+        match state {
+            DependencyState::Open => Some(Self::Open),
+            DependencyState::Closing => Some(Self::Closing),
+            DependencyState::Closed => Some(Self::Closed),
+            DependencyState::Unresolved => None,
+        }
+    }
 }
 
 /// One row of the list, as the library listed it. Nothing is made up: a
@@ -239,10 +271,10 @@ impl TicketRow {
             status: item.status.clone(),
             project: item.project.clone(),
             team: item.team.clone(),
-            lifecycle: item.closure.as_ref().map(|closure| match closure.state {
-                ClosureState::Open | ClosureState::Closing => Lifecycle::Open,
-                ClosureState::Closed => Lifecycle::Closed,
-            }),
+            lifecycle: item
+                .closure
+                .as_ref()
+                .map(|closure| Lifecycle::of_closure(closure.state)),
             changed_at: item.changed_at.clone(),
             path: item.path.clone(),
             worktree: item.context.worktree.clone(),

@@ -34,11 +34,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{ElementId, TestAppContext, test::TestWindowExt};
+use gpui_kit::{ElementId, TestAppContext, component::select::SelectEvent, test::TestWindowExt};
 use manyhands::results::{Outcome, ResultCode};
 
 use super::{
-    ada, checks, finished, focus_in, set,
+    ada, checks, finished, focus_in, set, sheet,
     support::{
         Table, browse_failed, canned, has_dialog, holds, land, needs_fixing, settle, sheet_open,
     },
@@ -460,6 +460,39 @@ fn recovery(table: &mut Table, shell: &Shell, folders: &Folders, cx: &mut TestAp
     shell.keys("escape", cx);
 }
 
+/// E-7 (Wave 06 Cycle 06 design Part B item 7): with a remote the library
+/// does not recognise chosen to share through, Tab runs from Share changes
+/// through to Kind, Web address and the mode, then on to the prefix; the
+/// controls that were there keep their order among themselves.
+fn remote_order(table: &mut Table, shell: &Shell, remote: &Path, cx: &mut TestAppContext) {
+    let row = "A remote the library does not recognise";
+    shell.keys("secondary-1", cx);
+    if !tab_to(table, shell, row, "tab", PLUS, cx) {
+        return;
+    }
+    open_on_path(table, shell, row, cx);
+    check(shell, remote, cx);
+    let origin = Some("origin".to_owned());
+    let select = sheet(shell, cx).read_with(cx, |sheet, _| sheet.share_select());
+    shell.visual(cx).update(|window, cx| {
+        select.update(cx, |select, cx| {
+            select.set_selected_value(&origin, window, cx);
+            cx.emit(SelectEvent::Confirm(Some(origin.clone())));
+        })
+    });
+    shell.run(cx);
+    settle(shell, cx);
+    if tab_to(table, shell, row, "tab", "add-share", cx) {
+        for next in ["add-forge-kind", "add-forge-web", "add-way", "add-prefix"] {
+            shell.keys("tab", cx);
+            let held = holds(shell, next, cx);
+            let step = format!("{row}: Tab reaches {next}, in order");
+            focus_row(table, shell, &step, held, next, cx);
+        }
+    }
+    shell.keys("escape", cx);
+}
+
 /// An action whose button went with the check it started: the check ran
 /// again, and focus is on the folder field (Ruling 22).
 fn lost(table: &mut Table, shell: &Shell, row: &str, cx: &mut TestAppContext) {
@@ -479,6 +512,9 @@ fn lost(table: &mut Table, shell: &Shell, row: &str, cx: &mut TestAppContext) {
 struct Folders {
     plain: PathBuf,
     other: PathBuf,
+    /// A repository Git has an identity for, whose remote `origin` is at an
+    /// address the library does not recognise (E-7).
+    remote: PathBuf,
     loose: PathBuf,
     missing: PathBuf,
 }
@@ -494,9 +530,15 @@ async fn add_and_create_by_keyboard(cx: &mut TestAppContext) {
     let folders = Folders {
         plain: fixture.plain_repository("plain", None),
         other: fixture.plain_repository("other", Some(identity())),
+        remote: fixture.plain_repository("remote", Some(identity())),
         loose: fixture.empty_directory("loose"),
         missing: fixture.parent().join("missing"),
     };
+    fixture.add_remote(
+        &folders.remote,
+        "origin",
+        "ssh://git@example.invalid/team/repo.git",
+    );
     std::fs::write(folders.loose.join("notes.txt"), "kept\n").unwrap();
     let made = fixture.empty_directory("made");
     let shell = Shell::open(fixture, cx);
@@ -504,6 +546,7 @@ async fn add_and_create_by_keyboard(cx: &mut TestAppContext) {
     if add(&mut table, &shell, &folders.plain, cx).await {
         create(&mut table, &shell, &made, cx).await;
         recovery(&mut table, &shell, &folders, cx);
+        remote_order(&mut table, &shell, &folders.remote, cx);
     }
     table.done();
 }

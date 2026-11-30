@@ -190,6 +190,33 @@ pub(super) fn table() -> Vec<Line> {
             "You can also choose \"Keep on this computer\" and set this up later. Only SSH addresses can be used for sharing."
         ),
         c!(add_repository::KEEP_LOCAL, Acts, "Keep on this computer"),
+        // Wave 06 Cycle 06, Part B: how changes reach the main branch, and
+        // the forge a remote the library does not recognise asks for.
+        c!(add_repository::BY_PULL_REQUEST, Acts, "By pull request"),
+        c!(add_repository::DIRECTLY, Acts, "Directly"),
+        c!(add_repository::FORGE_KIND, Words, "Kind"),
+        c!(add_repository::FORGE_WEB, Words, "Web address (optional)"),
+        c!(add_repository::BITBUCKET_CLOUD, Acts, "Bitbucket Cloud"),
+        c!(
+            add_repository::BITBUCKET_DATA_CENTER,
+            Acts,
+            "Bitbucket Data Center"
+        ),
+        c!(add_repository::GITHUB, Acts, "GitHub"),
+        c!(add_repository::GITLAB, Acts, "GitLab"),
+        c!(add_repository::NO_FORGE, Acts, "None"),
+        f!(
+            add_repository::how_changes_reach("trunk"),
+            "How changes reach trunk"
+        ),
+        f!(
+            add_repository::reach_by_pull_request("trunk"),
+            "Changes reach trunk by pull request"
+        ),
+        f!(
+            add_repository::reach_directly("trunk"),
+            "Changes reach trunk directly"
+        ),
         c!(
             add_repository::SSH_ONLY,
             Words,

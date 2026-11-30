@@ -708,6 +708,7 @@ async fn retire_resume_resends_original(cx: &mut TestAppContext) {
                 conflict_waits: &|_, _| false,
                 title: &|_, _, _| None,
                 primary: &|_| None,
+                sharing: &|_| Default::default(),
                 unlock_target: &|_| false,
                 lifecycle_running: &|_, _| false,
             });

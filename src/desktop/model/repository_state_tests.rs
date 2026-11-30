@@ -17,24 +17,46 @@ use crate::desktop::{
         },
     },
     services::scheduler::SharedCopy,
-    view::sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP, SHARING},
+    view::sidebar::SHARING,
 };
 use manyhands::results::{ProblemCode, ResultCode};
 
 #[path = "repository_state_tests/causes.rs"]
 mod causes;
+#[path = "repository_state_tests/checkout.rs"]
+mod checkout;
 #[path = "repository_state_tests/menus.rs"]
 mod menus;
 #[path = "repository_state_tests/pairs.rs"]
 mod pairs;
+#[path = "repository_state_tests/primary.rs"]
+mod primary;
 #[path = "repository_state_tests/scene.rs"]
 mod scene;
+#[path = "repository_state_tests/setups.rs"]
+mod setups;
 #[path = "repository_state_tests/states.rs"]
 mod states;
 #[path = "repository_state_tests/tips.rs"]
 mod tips;
 
 use scene::{ROOT, Scene, attempt, id, item, key, main_ahead, problem, ulid, unreachable, waiting};
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, which is what the scene's configuration says.
+fn share_main() -> String {
+    repo_sync_words(PrimaryName::named("main"), false)
+}
+
+/// The same with no publication remote, where it opens Settings.
+fn share_main_set_up() -> String {
+    format!("{}\u{2026}", share_main())
+}
+
+/// What the row says Share main does, for the same repository.
+fn share_main_shares() -> String {
+    repo_sync_shares(PrimaryName::named("main"), false, Some("origin"))
+}
 
 /// What a state's action is, without the data inside it.
 #[derive(Debug, PartialEq)]
@@ -485,6 +507,17 @@ fn a_setup_pending_repository_reads_waiting_not_needs_fixing() {
         assert_eq!(state.label.as_deref(), label, "{name}: label");
         if kind == StateKind::SetupPending {
             assert_eq!(act_of(&state.action), Act::None, "{name}: no action");
+            // The menu (E-5): Cancel setup… and Check now, and neither
+            // Share nor Update, which a pending first-time setup refuses.
+            let titles = |_: &manyhands::canonical::ItemId| None;
+            let facts = scene.facts(&titles);
+            let choices: Vec<MenuChoice> = menu_items(&facts, &state)
+                .iter()
+                .map(|item| item.choice)
+                .collect();
+            assert!(choices.contains(&MenuChoice::CancelSetup), "{name}: Cancel");
+            assert!(choices.contains(&MenuChoice::CheckNow), "{name}: Check now");
+            assert!(!choices.contains(&MenuChoice::ShareMain), "{name}: Share");
         }
     }
 }

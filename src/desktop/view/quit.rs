@@ -97,7 +97,7 @@ impl Workspace {
             return Some(STILL_STOPPING.to_owned());
         }
         Some(match operations.request(id) {
-            Some(request) => format!("Finishing {}", request.intent.label()),
+            Some(request) => format!("Finishing {}", self.intent_label(&request.intent)),
             None if self.services().worker().runs_poll(id) => FINISHING_POLL.to_owned(),
             None => "Finishing".to_owned(),
         })
