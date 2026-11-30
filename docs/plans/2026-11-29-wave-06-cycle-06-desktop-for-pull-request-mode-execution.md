@@ -292,6 +292,13 @@ Task 0 complete: no name changed shape (Fact 12's one changed claim is a stateme
 - Minors deferred to the final review (progress ledger), four for the owner's eye: the live-holder exclusion only at `abandoned`; a queued abandon does not block Abandon; "Nothing to do." on a stranded row; "Abandon" against "Abandon…"; awkward unnamed-item titles; no shell test through a cleanup's Abandon confirmation; a cleanup's Review changes… follow-on unpinned.
 - Task 13: complete (commits `1d8976fd..76d01323`, review clean after 1 fix round).
 
+## Task 14: The Document And Skill Amendments
+
+- BASE `e3b44679` (after the Task 13 ledger, published by `item sync`, request `01M8PBFRP414AR8SQZQVJ4PTDC`). The six amended documents were checked before dispatch: each is a managed document with its context on the primary (no active document branch), so the Git edits on the ticket branch merge with the ticket as Cycles 01 to 05's did. Implementer (`cycle-implementer`, Sonnet 5.5, high) dispatched with D-1 to D-4 and D-6, Ruling P-2 (each skills copy's own sentence, then a grep of both), dated 2026-11-30, naming vh-p7st2 (and vh-5qq1g for D-2 and D-3); D-5 left for closure.
+- Implementer DONE_WITH_CONCERNS, commit `c59c8b42` (12 files: the two RFCs, Cycles 02 to 05, three skills files in each copy; front matter untouched). It also corrected the Pull-Request Mode RFC's 2026-11-28 sentence "The desktop reads the same field" with K-13, and rewrote `manyhands-repositories` line 164's stale "until Cycles 05 and 06" in both copies. Links added: `pull-request-mode.md`, `desktop-information-architecture-and-editor.md`, `../RFC/pull-request-mode.md`, each `test -e` from its document's directory: exist. `grep -rn "Cycle 06" skills .agents/skills`: no output (Ruling P-2). `skills::skills_are_well_formed`, `skills::skill_links_stay_inside_the_set_and_resolve`, `skills::skill_commands_are_catalogued` (`--test cli`): 1 passed each.
+- Review (Sonnet): spec ✅, Approved; every D-item present, rewritten lines lose nothing, claims checked against `src/desktop/`. Four Minors deferred to the final review, one an inaccuracy: the RFC's "Desktop" amendment and Cycle 02's K-4 note imply the unpublished setup row offers the link actions (`offered_link` gives none until published).
+- Task 14: complete (commit `c59c8b42`, review clean).
+
 ## Appendix A: Baseline Facts re-check, Task 0 Step 2 (research agent, verbatim)
 
 # Task 0 Step 2: baseline facts check
