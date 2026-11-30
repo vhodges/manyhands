@@ -34,7 +34,9 @@ mod retire;
 pub(crate) use retire::{Entered, RetireEvent, RetiringKey};
 mod review;
 
-pub(crate) use pending::{LifecycleRow, ResumeOffer, abandon_offered, resume_offer};
+pub(crate) use pending::{
+    LifecycleRow, ResumeOffer, abandon_offered, resume_offer, stranded_cleanup,
+};
 use pending::{check_now_left_active, takes_up_remote_work};
 pub(crate) use polls::{record_note_words, resume_offer_among};
 pub(crate) use progress::{Progressing, progress_words, stage_text, stage_words, stopped_text};

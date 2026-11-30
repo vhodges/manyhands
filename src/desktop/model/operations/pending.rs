@@ -254,8 +254,41 @@ pub(crate) fn resume_offer(operation: &OperationDto) -> ResumeOffer {
     }
 }
 
-/// Abandon is offered for a pending local operation with an ID.
+/// Whether a pending row is a cleanup's: a lifecycle row whose request's
+/// command is `context cleanup` (design Part K, LP3).
+fn is_cleanup(operation: &OperationDto) -> bool {
+    LifecycleVerb::of_row(operation) == Some(LifecycleVerb::Cleanup)
+}
+
+/// Whether a pending row is a cleanup the record lists as abandoned and
+/// stranded (design Part K, LP5; Baseline Fact 27): the library lists an
+/// abandoned cleanup only while its reservation row is held by a lost
+/// process, and a holder that still works under the row is not stranded
+/// (`attribution.live`): that holder is never taken from.
+pub(crate) fn stranded_cleanup(operation: &OperationDto) -> bool {
+    is_cleanup(operation)
+        && operation.state == ABANDONED
+        && operation.attribution.live != Some(true)
+}
+
+/// The steps of a cleanup record before its remote deletion was observed,
+/// at which `operation abandon` ends it (`bridges/abandon.rs`).
+const ABANDONABLE_CLEANUP_STEPS: [&str; 2] = ["confirmed", "remote_deleting"];
+
+/// The step of a cleanup record that was abandoned.
+const ABANDONED: &str = "abandoned";
+
+/// Abandon is offered for a pending local operation with an ID, and for a
+/// cleanup row (design Part K, LP5; R-37) with an operation ID that is before
+/// its remote deletion was observed, at `confirmed` or `remote_deleting`, or
+/// is stranded. A cleanup row of the request this process runs or has queued
+/// is offered none: its caller leaves it out, as it knows the worker.
 pub(crate) fn abandon_offered(operation: &OperationDto) -> bool {
+    if is_cleanup(operation) {
+        return operation.operation_id.is_some()
+            && (ABANDONABLE_CLEANUP_STEPS.contains(&operation.state.as_str())
+                || stranded_cleanup(operation));
+    }
     operation.family == OperationFamily::Local
         && operation.operation_id.is_some()
         && !is_synchronization(operation)

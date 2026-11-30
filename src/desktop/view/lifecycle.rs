@@ -649,6 +649,11 @@ impl LifecycleDialog {
         &self.focus
     }
 
+    /// The request the dialog is on.
+    pub(crate) fn intent(&self) -> &Intent {
+        &self.intent
+    }
+
     /// The run the dialog sent.
     pub(crate) fn submitted(&self) -> Option<DesktopRequestId> {
         match self.phase {

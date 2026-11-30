@@ -2383,3 +2383,362 @@ fn lp3_rows_carry_their_verb() {
         failures.join("\n")
     );
 }
+
+/// The rows Activity derives over `operations`: every item's title is
+/// "Plan", the repository's folder is `a`, and `running` says whether every
+/// item's lifecycle is in flight in the worker. `pull_request` is the
+/// repository's mode.
+fn pending_rows(
+    operations: &Operations,
+    running: bool,
+    pull_request: bool,
+) -> Vec<crate::desktop::model::activity::rows::Derived> {
+    use manyhands::{canonical::ItemId, repository::AuthoringKind};
+
+    use crate::desktop::model::{
+        activity::{Inputs, SharingFacts, derive, requests::RequestFacts, states::DraftsInput},
+        polling::{KeyId, PollSchedule},
+        stamp::RepoKey,
+    };
+
+    let schedule = PollSchedule::default();
+    let requests = |_: DesktopRequestId| RequestFacts::none();
+    let waits = |_: &RepoKey, _: &str| false;
+    let title = |_: &RepoKey, _: AuthoringKind, _: &ItemId| Some("Plan".to_owned());
+    let primary = |_: &RepoKey| Some("trunk".to_owned());
+    let sharing = |_: &RepoKey| SharingFacts {
+        pull_request,
+        remote: None,
+    };
+    let unlock = |_: &KeyId| false;
+    let running = |_: &RepoKey, _: &ItemId| running;
+    let pending = operations.pending_shown();
+    derive(&Inputs {
+        operations,
+        pending: &pending,
+        schedule: &schedule,
+        repositories: &[],
+        drafts: DraftsInput {
+            flush_failures: Vec::new(),
+            unavailable: None,
+            recovered: None,
+        },
+        requests: &requests,
+        conflict_waits: &waits,
+        title: &title,
+        primary: &primary,
+        sharing: &sharing,
+        unlock_target: &unlock,
+        lifecycle_running: &running,
+    })
+}
+
+/// Design Part J item 1 and Part K's LP3 and LP5 (K134 to K142): a lifecycle
+/// row is named by its command, in each mode, and offers what its command
+/// allows. A close, a withdraw and a cleanup are `Close` rows and a promote
+/// and a cleanup of a document are `Promote` rows; the command tells them
+/// apart (R-25). The row says "Closing", "Approving", "Withdrawing the
+/// closure of" or "Cleaning up" with the item's name (a direct close's and
+/// promote's words are today's, K141), and a stranded cleanup says it
+/// stopped, not that it didn't finish (K140). Resume is offered where the
+/// row has a next action (a lifecycle row, which says "Still running…" while
+/// the item's lifecycle is in flight here); Abandon… only for a cleanup row
+/// with an operation ID that this process has not queued or running, at
+/// `confirmed`, at `remote_deleting` and at `abandoned` when stranded (LP5,
+/// R-37, Baseline Fact 27: the library lists an `abandoned` cleanup only
+/// while its reservation row is stranded, and a holder that still works is
+/// not stranded). The rows are built as `read/status.rs` lists them, and
+/// every row is built and then judged, so one run names every row that
+/// fails.
+#[test]
+fn lifecycle_rows_say_their_verb_and_offer_its_actions() {
+    use manyhands::repository::OperationAttributionDto;
+
+    use crate::desktop::model::activity::{
+        copy::{ABANDON, RESUME},
+        lifecycle_lines::STILL_RUNNING,
+        rows::RowKey,
+    };
+
+    const ROOT: &str = "/fixture/a";
+    const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+    const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD0";
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+
+    struct Case {
+        name: &'static str,
+        action: OperationAction,
+        command: Option<&'static str>,
+        state: &'static str,
+        next: Option<OperationNextAction>,
+        operation_id: bool,
+        /// Whether a holder works under the row (`attribution.live`).
+        live: Option<bool>,
+        /// Whether this process has the item's lifecycle queued or running.
+        running: bool,
+        /// The row's title in a direct repository, and in a pull-request one.
+        titles: [&'static str; 2],
+        offers: &'static [&'static str],
+    }
+    let resume = Some(OperationNextAction::Resume);
+    let closing = ["Closing \u{201c}Plan\u{201d} didn't finish"; 2];
+    let approving = [
+        "Approving and merging \u{201c}Plan\u{201d} didn't finish",
+        "Approving \u{201c}Plan\u{201d} didn't finish",
+    ];
+    let withdrawing = ["Withdrawing the closure of \u{201c}Plan\u{201d} didn't finish"; 2];
+    let cleaning = ["Cleaning up \u{201c}Plan\u{201d} didn't finish"; 2];
+    let stopped = ["Cleaning up \u{201c}Plan\u{201d} stopped"; 2];
+    let case = |name, action, command, state, next, titles, offers| Case {
+        name,
+        action,
+        command,
+        state,
+        next,
+        operation_id: true,
+        live: None,
+        running: false,
+        titles,
+        offers,
+    };
+    let cleanup = |name, action, state, next, titles, offers| {
+        case(
+            name,
+            action,
+            Some("context cleanup"),
+            state,
+            next,
+            titles,
+            offers,
+        )
+    };
+    let table = vec![
+        // The lifecycle rows that are not a cleanup: Resume, never Abandon
+        // (K139, K141, K142).
+        case(
+            "K141 close, ticket close",
+            OperationAction::Close,
+            Some("ticket close"),
+            "integrating",
+            resume,
+            closing,
+            &[RESUME],
+        ),
+        case(
+            "K141 close, command null",
+            OperationAction::Close,
+            None,
+            "closing",
+            resume,
+            closing,
+            &[RESUME],
+        ),
+        case(
+            "K141 K142 promote, document promote",
+            OperationAction::Promote,
+            Some("document promote"),
+            "integrating",
+            resume,
+            approving,
+            &[RESUME],
+        ),
+        case(
+            "K142 promote, command null",
+            OperationAction::Promote,
+            None,
+            "integrating",
+            resume,
+            approving,
+            &[RESUME],
+        ),
+        case(
+            "K142 withdraw, ticket withdraw-closure",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            "integrating",
+            resume,
+            withdrawing,
+            &[RESUME],
+        ),
+        // The cleanup rows (K134 to K140, K142), a ticket's and a document's.
+        cleanup(
+            "K134 K142 cleanup at confirmed",
+            OperationAction::Close,
+            "confirmed",
+            resume,
+            cleaning,
+            &[RESUME, ABANDON],
+        ),
+        cleanup(
+            "K134 K142 a document's cleanup at confirmed",
+            OperationAction::Promote,
+            "confirmed",
+            resume,
+            cleaning,
+            &[RESUME, ABANDON],
+        ),
+        cleanup(
+            "K135 cleanup at remote_deleting",
+            OperationAction::Close,
+            "remote_deleting",
+            resume,
+            cleaning,
+            &[RESUME, ABANDON],
+        ),
+        cleanup(
+            "K136 K140 cleanup at abandoned, stranded",
+            OperationAction::Close,
+            "abandoned",
+            None,
+            stopped,
+            &[ABANDON],
+        ),
+        cleanup(
+            "K136 K140 a document's cleanup at abandoned, stranded",
+            OperationAction::Promote,
+            "abandoned",
+            None,
+            stopped,
+            &[ABANDON],
+        ),
+        cleanup(
+            "K137 cleanup at remote_deleted",
+            OperationAction::Close,
+            "remote_deleted",
+            resume,
+            cleaning,
+            &[RESUME],
+        ),
+        cleanup(
+            "K137 cleanup at worktree_removing",
+            OperationAction::Close,
+            "worktree_removing",
+            resume,
+            cleaning,
+            &[RESUME],
+        ),
+        Case {
+            running: true,
+            ..cleanup(
+                "K138 cleanup at confirmed, running here",
+                OperationAction::Close,
+                "confirmed",
+                resume,
+                cleaning,
+                &[STILL_RUNNING],
+            )
+        },
+        Case {
+            running: true,
+            ..cleanup(
+                "K138 cleanup at abandoned, queued here",
+                OperationAction::Close,
+                "abandoned",
+                None,
+                stopped,
+                &[],
+            )
+        },
+        Case {
+            live: Some(true),
+            ..cleanup(
+                "K139a cleanup at abandoned, not stranded (a holder works under it)",
+                OperationAction::Close,
+                "abandoned",
+                None,
+                cleaning,
+                &[],
+            )
+        },
+        Case {
+            operation_id: false,
+            ..cleanup(
+                "K139b cleanup at confirmed, no operation ID",
+                OperationAction::Close,
+                "confirmed",
+                resume,
+                cleaning,
+                &[],
+            )
+        },
+        Case {
+            operation_id: false,
+            ..cleanup(
+                "K139b cleanup at abandoned, no operation ID",
+                OperationAction::Close,
+                "abandoned",
+                None,
+                stopped,
+                &[],
+            )
+        },
+    ];
+
+    let mut failures: Vec<String> = Vec::new();
+    for case in table {
+        for (at, pull_request) in [false, true].into_iter().enumerate() {
+            let listed = OperationDto {
+                operation_id: case.operation_id.then(|| LISTED.to_owned()),
+                item_id: Some(
+                    if case.action == OperationAction::Promote {
+                        DOCUMENT
+                    } else {
+                        TICKET
+                    }
+                    .to_owned(),
+                ),
+                state: case.state.to_owned(),
+                completed_step: Some(case.state.to_owned()),
+                attribution: OperationAttributionDto {
+                    command: case.command.map(str::to_owned),
+                    live: case.live,
+                    ..Default::default()
+                },
+                ..operation(OperationFamily::Remote, case.action, case.next)
+            };
+            let mut operations = Operations::default();
+            let stamp = operations.load_pending(ROOT.to_owned());
+            operations.apply_pending(stamp, ReadResult::Ok(list(vec![listed])));
+            let rows = pending_rows(&operations, case.running, pull_request);
+            let key = RowKey::Pending {
+                root: ROOT.to_owned(),
+                operation: if case.operation_id {
+                    LISTED.to_owned()
+                } else {
+                    "#0".to_owned()
+                },
+            };
+            let who = format!(
+                "{} ({})",
+                case.name,
+                if pull_request {
+                    "pull request"
+                } else {
+                    "direct"
+                }
+            );
+            let Some(row) = rows.iter().find(|row| row.key == key) else {
+                failures.push(format!("{who}: no row"));
+                continue;
+            };
+            if row.title != case.titles[at] {
+                failures.push(format!(
+                    "{who}: the title is {:?}, expected {:?}",
+                    row.title, case.titles[at]
+                ));
+            }
+            let offers: Vec<&str> = row.menu.iter().map(|offer| offer.label.as_str()).collect();
+            if offers != case.offers {
+                failures.push(format!(
+                    "{who}: the offers are {offers:?}, expected {:?}",
+                    case.offers
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the rows that fail:\n{}",
+        failures.join("\n")
+    );
+}

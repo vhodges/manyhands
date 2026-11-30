@@ -610,3 +610,37 @@ fn lp4_lock_words_follow_the_verb() {
         failures.join("\n")
     );
 }
+
+/// R-26 and K-4 (design Part J item 2): a record the list shows at
+/// `confirmed` leaves its item editable, whatever its command and mode. The
+/// list cannot tell a pull-request close's record on a new branch from a
+/// close stopped at its synchronization, which stays editable so the person
+/// can fix it, so a pull-request repository's `confirmed` record does not
+/// lock either. Unchanged behaviour: this row is exempt from a red run.
+#[test]
+fn a_new_branch_record_at_confirmed_stays_unlocked() {
+    for (name, action, command) in [
+        ("a close", OperationAction::Close, "ticket close"),
+        (
+            "a withdraw",
+            OperationAction::Close,
+            "ticket withdraw-closure",
+        ),
+        ("a promote", OperationAction::Promote, "document promote"),
+        ("a cleanup", OperationAction::Close, "context cleanup"),
+    ] {
+        for pull_request in [false, true] {
+            let mut locks = LifecycleLocks::default();
+            locks.set_mode(ROOT, pull_request);
+            let mut listed = row("confirmed", "t1");
+            listed.action = action;
+            listed.attribution.command = Some(command.to_owned());
+            locks.rows_read(ROOT, &read(vec![listed]));
+            assert_eq!(
+                state(&locks),
+                LockState::Open,
+                "{name} at confirmed, pull request {pull_request}"
+            );
+        }
+    }
+}

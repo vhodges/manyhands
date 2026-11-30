@@ -7,10 +7,13 @@
 
 use manyhands::repository::{OperationAction, OperationNextAction};
 
-use crate::desktop::model::{
-    item::CLEAN_UP,
-    polling::{Disposition, Reason, entry::text_of},
-    repository_state::{RepoState, sentence_line},
+use crate::desktop::{
+    model::{
+        item::CLEAN_UP,
+        polling::{Disposition, Reason, entry::text_of},
+        repository_state::{RepoState, sentence_line},
+    },
+    services::requests::LifecycleVerb,
 };
 
 /// Open, a problem's button.
@@ -360,6 +363,44 @@ pub(crate) fn pending_title(words: &str, item: Option<&str>, repo: &str) -> Stri
         Some(name) => format!("{words} {name} didn't finish"),
         None => format!("{words} didn't finish in {repo}"),
     }
+}
+
+/// A pending approval of a pull-request repository: its promote shares the
+/// document's branch for a pull request and merges nothing (Part F item 4).
+const APPROVING_ROW: &str = "Approving";
+/// A pending withdrawal of a ticket's closure, before the item's name.
+const WITHDRAWING_ROW: &str = "Withdrawing the closure of";
+/// A pending withdrawal whose item is not known.
+const WITHDRAWING_UNNAMED_ROW: &str = "Withdrawing a closure";
+/// A pending cleanup of an item's merged context.
+const CLEANING_UP_ROW: &str = "Cleaning up";
+
+/// S9's title for a lifecycle row by its verb (design Part K, LP3 and Part J
+/// item 1): a close's, and a direct repository's promote's, are the
+/// action's words (`None`), a pull-request repository's promote's, a
+/// withdraw's and a cleanup's are their verb's. A stranded cleanup (LP5) says
+/// it stopped, not that it didn't finish. `item` is the item's name when its
+/// title is known.
+pub(crate) fn lifecycle_pending_title(
+    verb: LifecycleVerb,
+    pull_request: bool,
+    stranded: bool,
+    item: Option<&str>,
+    repo: &str,
+) -> Option<String> {
+    let words = match verb {
+        LifecycleVerb::Close => return None,
+        LifecycleVerb::Promote if !pull_request => return None,
+        LifecycleVerb::Promote => APPROVING_ROW,
+        LifecycleVerb::Withdraw if item.is_some() => WITHDRAWING_ROW,
+        LifecycleVerb::Withdraw => WITHDRAWING_UNNAMED_ROW,
+        LifecycleVerb::Cleanup => CLEANING_UP_ROW,
+    };
+    Some(match (stranded, item) {
+        (true, Some(name)) => format!("{words} {name} stopped"),
+        (true, None) => format!("{words} stopped in {repo}"),
+        (false, _) => pending_title(words, item, repo),
+    })
 }
 
 /// S9's description, by the next action the operation waits for.

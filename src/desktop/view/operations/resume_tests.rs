@@ -582,3 +582,179 @@ async fn a_resumed_child_conflict_offers_resolve_and_resume(cx: &mut TestAppCont
     assert!(shell.present("lifecycle-resolve-conflict", cx));
     assert!(shell.present("lifecycle-resume", cx));
 }
+
+/// Design Part K's LP11 (K163 to K167; S30 and S54): Resume on a lifecycle
+/// row opens the dialog of the row's verb, which `LifecycleVerb::of_row`
+/// reads from the row's command, never the dialog of its kind alone: a
+/// withdraw's row opens the withdraw's dialog (K163), a cleanup's row the
+/// cleanup's with the row's kind, a ticket's and a document's (K164), a
+/// withdraw listed before its reservation row exists, with no command, the
+/// close's (K165, K-11), and a close's and a promote's rows theirs, as ever
+/// (K166). The row's Resume is Activity's `ResumeLifecycle`, which carries the
+/// verb (S30), and the resume it sends is answered by a canned answer: no
+/// library call runs. Every row is opened and then judged, so one run names
+/// every row that fails. A conflict resolution's follow-on (S25) is Task 9's
+/// `closing_a_withdraw_s_conflict_sheet_sends_the_withdraw_again`.
+#[gpui_kit::test]
+async fn resume_opens_the_verb_s_dialog(cx: &mut TestAppContext) {
+    use manyhands::repository::{
+        OperationAttributionDto, OperationFamily, OperationListDto, OperationNextAction,
+        OperationOwner,
+    };
+
+    use crate::desktop::services::{ReadResult, requests::LifecycleVerb};
+
+    const WITHDRAWN: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC1";
+    const CLEANED: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC2";
+    const UNNAMED: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC3";
+    const MERGED: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD1";
+    const PROMOTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5KD2";
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.refresh(&root);
+    let shell = Shell::open(fixture, cx);
+    shell.set_mode(true, cx);
+
+    let table = [
+        (
+            "K163 a withdraw's row",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            WITHDRAWN,
+            "01ARZ3NDEKTSV4RRFFQ69G5FY1",
+            LifecycleVerb::Withdraw,
+            ItemDtoKind::Ticket,
+        ),
+        (
+            "K164 a ticket's cleanup row",
+            OperationAction::Close,
+            Some("context cleanup"),
+            CLEANED,
+            "01ARZ3NDEKTSV4RRFFQ69G5FY2",
+            LifecycleVerb::Cleanup,
+            ItemDtoKind::Ticket,
+        ),
+        (
+            "K164 a document's cleanup row",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            MERGED,
+            "01ARZ3NDEKTSV4RRFFQ69G5FY3",
+            LifecycleVerb::Cleanup,
+            ItemDtoKind::Document,
+        ),
+        (
+            "K165 a withdraw's row with no command (K-11)",
+            OperationAction::Close,
+            None,
+            UNNAMED,
+            "01ARZ3NDEKTSV4RRFFQ69G5FY4",
+            LifecycleVerb::Close,
+            ItemDtoKind::Ticket,
+        ),
+        (
+            "K166 a close's row",
+            OperationAction::Close,
+            Some("ticket close"),
+            TICKET,
+            "01ARZ3NDEKTSV4RRFFQ69G5FY5",
+            LifecycleVerb::Close,
+            ItemDtoKind::Ticket,
+        ),
+        (
+            "K166 a promote's row",
+            OperationAction::Promote,
+            Some("document promote"),
+            PROMOTED,
+            "01ARZ3NDEKTSV4RRFFQ69G5FY6",
+            LifecycleVerb::Promote,
+            ItemDtoKind::Document,
+        ),
+    ];
+    let listed: Vec<OperationDto> = table
+        .iter()
+        .map(|(_, action, command, item, operation, _, _)| OperationDto {
+            operation_id: Some((*operation).to_owned()),
+            family: OperationFamily::Remote,
+            owner: OperationOwner::Repository,
+            action: *action,
+            state: "confirmed".to_owned(),
+            completed_step: None,
+            next_action: Some(OperationNextAction::Resume),
+            item_id: Some((*item).to_owned()),
+            key_id: None,
+            worktree: None,
+            updated_at: None,
+            failure_code: None,
+            attribution: OperationAttributionDto {
+                command: command.map(str::to_owned),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let list = OperationListDto {
+        items: listed,
+        complete: true,
+    };
+    // Every finished request reads the list again: it is listed again each
+    // time, as the library lists these rows until they finish.
+    let seed = |cx: &mut TestAppContext| {
+        shell.backend.answer_pending(Some(list.clone()));
+        shell.operations(cx).update(cx, |operations, _| {
+            let stamp = operations.load_pending(key(&root));
+            operations.apply_pending(stamp, ReadResult::Ok(list.clone()));
+        });
+    };
+
+    let mut failures: Vec<String> = Vec::new();
+    for (name, _, _, item, operation, verb, kind) in table {
+        seed(cx);
+        shell.backend.answer_job(
+            JobKind::OperationResume,
+            Envelope::<MutationDataDto>::failure(
+                "operation resume",
+                Scope::default(),
+                ResultCode::OperationNotFound,
+                Vec::new(),
+            ),
+        );
+        let before = resumes(&shell, cx);
+        let entry = RowKey::Pending {
+            root: key(&root),
+            operation: operation.to_owned(),
+        };
+        act(&shell, &entry, RESUME, cx);
+        let sent: Vec<DesktopRequestId> = resumes(&shell, cx)
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        if sent.len() != 1 {
+            failures.push(format!("{name}: {} resumes were sent", sent.len()));
+            continue;
+        }
+        let opened = dialog(cx).map(|dialog| {
+            dialog.read_with(cx, |dialog, _| {
+                dialog
+                    .intent()
+                    .lifecycle_item()
+                    .map(|(verb, kind, id)| (verb, kind, id.to_string()))
+            })
+        });
+        let expected = Some((verb, kind, item.to_owned()));
+        if opened != Some(expected.clone()) {
+            failures.push(format!(
+                "{name}: the dialog opened on {opened:?}, expected {expected:?}"
+            ));
+        }
+        shell.until_ended(sent[0], cx).await;
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    assert!(
+        failures.is_empty(),
+        "the rows that fail:\n{}",
+        failures.join("\n")
+    );
+}
