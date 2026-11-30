@@ -47,6 +47,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Gives the lock each listed repository's mode, as navigation lists it:
+    /// the words of a promote and what a lifecycle shared follow it. Every
+    /// way a list is applied calls it, the shell fixture's included.
+    fn give_modes(&self, cx: &mut Context<Self>) {
+        let modes: Vec<(RepoKey, bool)> = self
+            .navigation
+            .repositories()
+            .rows()
+            .map(|rows| {
+                rows.iter()
+                    .map(|entry| (entry.key().clone(), is_pull_request(&entry.summary)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.services.operations().update(cx, |operations, cx| {
+            for (root, pull_request) in &modes {
+                operations.locks_mut().set_mode(root, *pull_request);
+            }
+            cx.notify();
+        });
+    }
+
     pub(super) fn listed(&self) -> Option<Vec<RepoKey>> {
         self.navigation
             .repositories()
@@ -84,24 +106,11 @@ impl Workspace {
                 }
             }
         }
-        // The modes the lock's words and a lifecycle's share follow.
-        let modes: Vec<(RepoKey, bool)> = self
-            .navigation
-            .repositories()
-            .rows()
-            .map(|rows| {
-                rows.iter()
-                    .map(|entry| (entry.key().clone(), is_pull_request(&entry.summary)))
-                    .collect()
-            })
-            .unwrap_or_default();
         self.services.operations().update(cx, |operations, cx| {
             operations.retain_pending(&roots);
-            for (root, pull_request) in &modes {
-                operations.locks_mut().set_mode(root, *pull_request);
-            }
             cx.notify();
         });
+        self.give_modes(cx);
         self.pending_reads.retain(|root, _| roots.contains(root));
         self.retain_titles(&roots);
         // A removed repository's conflict offers go, and a read of them
@@ -160,6 +169,7 @@ impl Workspace {
         let stamp = self.navigation.load_repositories();
         self.navigation
             .apply_repositories(stamp, crate::desktop::services::ReadResult::Ok(list));
+        self.give_modes(cx);
         cx.notify();
     }
 

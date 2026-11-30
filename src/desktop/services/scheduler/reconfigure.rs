@@ -1581,6 +1581,29 @@ mod tests {
                 effects(Committed, Published, none),
                 shared(ITEM, false),
             ),
+            // Ruling 6c-2: what committed and did not publish is a save of the
+            // item, whatever the data: a pull-request promote's document, and
+            // a resumed lifecycle that stopped on a host with its commit made.
+            row(
+                "6c-2 a pull-request promote committed, publication pending",
+                true,
+                Listed::Nothing,
+                promote(),
+                Some(promotion(DOC)),
+                Some(DOC),
+                effects(Committed, Pending, none),
+                saved(DOC, TargetKind::Document),
+            ),
+            row(
+                "6c-2 a pull-request resume stopped on a host, committed",
+                true,
+                Listed::Close(Some("ticket close")),
+                resume(LISTED),
+                Some(host()),
+                None,
+                effects(Committed, Pending, none),
+                saved(ITEM, TargetKind::Ticket),
+            ),
             // A cleanup shares nothing, whatever the effects say.
             row(
                 "K174 a resumed cleanup, ContextCleanup data",

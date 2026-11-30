@@ -1220,7 +1220,8 @@ static PATTERNS: &[Pattern] = &[
     // 5: OperationAction::(Close|Promote)\b
     Pattern(&[alt(false, "OperationAction::", &["Close", "Promote"], true)]),
     // 6: \b(lifecycle_data|lifecycle_answer|lifecycle_answered|lifecycle_of|lock_words|
-    //    locked_text|lifecycle_verb|lifecycle_item)\b
+    //    locked_text|lifecycle_verb|lifecycle_item)\b, and (Ruling 6c-2)
+    //    \b(lock_words_of|locked_text_of|lock_held)\b
     Pattern(&[
         whole("lifecycle_data"),
         whole("lifecycle_answer"),
@@ -1228,6 +1229,10 @@ static PATTERNS: &[Pattern] = &[
         whole("lifecycle_of"),
         whole("lock_words"),
         whole("locked_text"),
+        // Ruling 6c-2's lock-words places.
+        whole("lock_words_of"),
+        whole("locked_text_of"),
+        whole("lock_held"),
         whole("lifecycle_verb"),
         whole("lifecycle_item"),
     ]),
