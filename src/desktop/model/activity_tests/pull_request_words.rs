@@ -728,5 +728,47 @@ fn pull_request_answer_lines() {
             failures.push(format!("{name}: found {found:?}, expected {want:?}"));
         }
     }
+    // Ruling 11-1, F7-46: a cleanup that stopped with `pending`
+    // `recovery_required` and no remote branch passed, for a cause that is
+    // not the removal's (the library gives `recovery_required` to every stop
+    // but a cancel, a changed configuration, busy and a yielding poll): the
+    // row says that cause, the answer's own message, and never that the
+    // copy's removal failed.
+    for code in [
+        ResultCode::TransportUnavailable,
+        ResultCode::UnlockRequired,
+        ResultCode::PushRejected,
+    ] {
+        let mut operations = Operations::default();
+        queue(&mut operations, 1, clean_up());
+        start(&mut operations, 1);
+        finish(
+            &mut operations,
+            1,
+            Envelope::mutation(
+                "context cleanup",
+                Scope {
+                    branch: Some("trunk".to_owned()),
+                    ..Scope::default()
+                },
+                Outcome::Partial,
+                code,
+            )
+            .with_data(cleanup_data(None, Some("recovery_required"))),
+        );
+        let sharing = SharingFacts {
+            pull_request: true,
+            remote: Some("origin".to_owned()),
+        };
+        let rows = derive_in(&operations, &|_| facts(), true, Some("trunk"), &sharing);
+        let found = row_of(&rows, 1).description.clone();
+        let want = format!("{} Your work is safe on this computer.", code.message());
+        if found.as_deref() != Some(want.as_str()) {
+            failures.push(format!(
+                "a cleanup stopped by {}: found {found:?}, expected {want:?}",
+                code.as_str()
+            ));
+        }
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

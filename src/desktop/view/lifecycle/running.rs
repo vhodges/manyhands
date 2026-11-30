@@ -67,7 +67,7 @@ use crate::desktop::{
             },
             lifecycle_lines::{
                 BranchNames, BranchOutcome, LifecyclePath, answer_blockers, branch_outcome,
-                branch_written, cleanup_pending, scope_branch,
+                branch_written, cleanup_pending, cleanup_stop_cause, scope_branch,
             },
         },
         link_actions::{LinkAction, LinkActions},
@@ -630,7 +630,9 @@ impl LifecycleDialog {
                     .into_any_element(),
             );
         }
-        if matches!(ending, Ending::Failed | Ending::StillRunning) {
+        // A cleanup stopped by another cause says it as a failure does (Ruling
+        // 11-1).
+        if matches!(ending, Ending::Failed | Ending::StillRunning) || cleanup_stop_cause(envelope) {
             if failed.is_none() {
                 lines.push(
                     text("lifecycle-message", message.clone())

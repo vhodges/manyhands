@@ -242,6 +242,17 @@ pub(crate) fn cleanup_pending(
     }
 }
 
+/// Whether a cleanup's Stopped stage also says the stop's own cause (Ruling
+/// 11-1): the library gives `pending` `recovery_required` to every stop but a
+/// cancel, a changed configuration, busy and a yielding poll, so those words
+/// name no cause, and an answer whose code is another (`transport_unavailable`,
+/// `unlock_required`, `push_rejected`, …) carries its own, read as the Failed
+/// stage reads it: the message and the code.
+pub(crate) fn cleanup_stop_cause(envelope: &Envelope<MutationDataDto>) -> bool {
+    cleanup_pending(envelope) == Some(ContextCleanupPending::RecoveryRequired)
+        && envelope.code != ResultCode::RecoveryRequired
+}
+
 /// A cleanup's data, when the answer is one.
 fn cleanup_data(envelope: &Envelope<MutationDataDto>) -> Option<&ContextCleanupMutationDto> {
     match &envelope.data {

@@ -118,7 +118,7 @@ pub(crate) const COPY_REMOVED: &str = "Removed the copy on this computer.";
 /// item 7; for the owner's eye).
 pub(crate) const CLEANUP_CANCELLED: &str = "The cleanup was stopped before it finished.";
 pub(crate) const CLEANUP_NEEDS_RECOVERY: &str =
-    "Removing the copy on this computer needs recovery before the cleanup can finish.";
+    "The cleanup stopped, and the repository needs attention before it can finish.";
 pub(crate) const CLEANUP_CONFIGURATION_CHANGED: &str = "The publication remote or the primary branch changed since the cleanup began. Restore it, then retry.";
 pub(crate) const CLEANUP_BUSY: &str =
     "Another operation holds the repository. Retry once it has finished.";

@@ -2380,7 +2380,7 @@ fn cleanup_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationData
             ResultCode::RecoveryRequired,
             Outcome::Partial,
             "recovery_required",
-            "Removing the copy on this computer needs recovery before the cleanup can finish.",
+            "The cleanup stopped, and the repository needs attention before it can finish.",
         ),
         (
             "F7-47 a cleanup whose configuration changed (today Failed)",
@@ -2410,6 +2410,43 @@ fn cleanup_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationData
         let (envelope, want) = stopped(action, code, outcome, pending, line);
         rows.push((name, action, envelope, want));
     }
+    // Ruling 11-1, F7-46: the library gives `pending` `recovery_required` to
+    // every stop but a cancel, a changed configuration, busy and a yielding
+    // poll, a failed remote delete among them, which carries its own code
+    // (`transport_unavailable`, `unlock_required`, `push_rejected`, …) with the
+    // cleanup's data, `pending` `recovery_required` and no remote branch. The
+    // Stopped stage says the cause as the Failed stage does (its message and
+    // code, read by `pull_request_outcomes`), with that code's offers.
+    for (name, code, outcome, buttons) in [
+        (
+            "F7-46 a cleanup whose remote delete could not reach the remote",
+            ResultCode::TransportUnavailable,
+            Outcome::Partial,
+            vec!["lifecycle-retry"],
+        ),
+        (
+            "F7-46 a cleanup whose remote delete found the key locked: the credential offers",
+            ResultCode::UnlockRequired,
+            Outcome::Blocked,
+            vec!["lifecycle-unlock", "lifecycle-sharing-and-keys"],
+        ),
+        (
+            "F7-46 a cleanup whose remote delete the remote refused",
+            ResultCode::PushRejected,
+            Outcome::Blocked,
+            vec!["lifecycle-retry"],
+        ),
+    ] {
+        let (envelope, mut want) = stopped(
+            ticket,
+            code,
+            outcome,
+            "recovery_required",
+            "The cleanup stopped, and the repository needs attention before it can finish.",
+        );
+        want.buttons = buttons;
+        rows.push((name, ticket, envelope, want));
+    }
     rows.extend([
         // F7-51, decision 9: today's handling, never NO_RECORD.
         (
@@ -2437,19 +2474,6 @@ fn cleanup_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationData
                 vec![retry_(), prepare()],
             ),
             failed(vec!["lifecycle-retry", "lifecycle-check-host"]),
-        ),
-        (
-            "F7-51 a cleanup stopped at a locked key: the credential offers",
-            ticket,
-            answered(
-                ticket,
-                ResultCode::UnlockRequired,
-                Outcome::Blocked,
-                None,
-                none(),
-                vec![retry_(), prepare()],
-            ),
-            failed(vec!["lifecycle-unlock", "lifecycle-sharing-and-keys"]),
         ),
         (
             "F7-51 a cleanup stopped at a completed step, with no data",
@@ -2622,7 +2646,30 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
     let says_cancelled = |shell: &Shell, cx: &mut TestAppContext| {
         shell.present("lifecycle-cancellation", cx) || shell.present("lifecycle-completed", cx)
     };
+    // A cleanup's Stopped stage says the stop's own cause when its `pending`
+    // is `recovery_required` under another code, as the Failed stage reads it:
+    // the message and the code (Ruling 11-1); every other Stopped cleanup says
+    // none, its `pending` words naming theirs.
+    let reads_cause = |shell: &Shell, cx: &mut TestAppContext| {
+        (
+            shell.label("lifecycle-message", cx),
+            shell.label("lifecycle-code", cx),
+        )
+    };
     for (name, action, envelope, want) in rows {
+        let cause = (action.is_cleanup() && want.stage == Stage::Stopped).then(|| {
+            let caused = matches!(&envelope.data, Some(MutationDataDto::ContextCleanup(data))
+                    if data.pending == Some(manyhands::repository::ContextCleanupPending::RecoveryRequired))
+                && envelope.code != ResultCode::RecoveryRequired;
+            if caused {
+                (
+                    Some(envelope.code.message().to_owned()),
+                    Some(envelope.code.as_str().to_owned()),
+                )
+            } else {
+                (None, None)
+            }
+        });
         // A canned `busy` is waited out and taken again by the worker, so
         // that the run's own answer is never one (F7-48): it is read shown
         // from Activity (B) and as a resume's (C), which `Operations` hears
@@ -2638,6 +2685,14 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             if action.is_cleanup() && says_cancelled(&shell, cx) {
                 failures.push(format!("A, {name}: says a cancellation finished"));
             }
+            if let Some(want) = &cause {
+                let found = reads_cause(&shell, cx);
+                if found != *want {
+                    failures.push(format!(
+                        "A, {name}: the cause reads {found:?}, expected {want:?}"
+                    ));
+                }
+            }
             shell.keys("escape", cx);
             shell.run(cx);
         }
@@ -2651,6 +2706,14 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         }
         if action.is_cleanup() && says_cancelled(&shell, cx) {
             failures.push(format!("B, {name}: says a cancellation finished"));
+        }
+        if let Some(want) = &cause {
+            let found = reads_cause(&shell, cx);
+            if found != *want {
+                failures.push(format!(
+                    "B, {name}: the cause reads {found:?}, expected {want:?}"
+                ));
+            }
         }
         shell.keys("escape", cx);
         shell.run(cx);
@@ -2666,6 +2729,14 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             }
             if action.is_cleanup() && says_cancelled(&shell, cx) {
                 failures.push(format!("C, {name}: says a cancellation finished"));
+            }
+            if let Some(want) = &cause {
+                let found = reads_cause(&shell, cx);
+                if found != *want {
+                    failures.push(format!(
+                        "C, {name}: the cause reads {found:?}, expected {want:?}"
+                    ));
+                }
             }
             shell.keys("escape", cx);
             shell.run(cx);
