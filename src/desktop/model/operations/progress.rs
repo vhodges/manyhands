@@ -5,7 +5,8 @@ use manyhands::repository::ProgressStage;
 
 use super::{Intent, STOPPED_AFTER_PART, STOPPED_BEFORE_SENDING, ShareTarget, primary_name};
 use crate::desktop::model::activity::{
-    copy::WITHDRAWING_THE_CLOSURE, lifecycle_lines::LifecyclePath,
+    copy::{CLEANING_UP_TITLE, RECORDING_THE_CLOSURE, SHARING_THE_BRANCH, WITHDRAWING_THE_CLOSURE},
+    lifecycle_lines::LifecyclePath,
 };
 
 /// What a share, a post or a Check now is, for the words of its stages.
@@ -157,7 +158,7 @@ pub(crate) fn stage_words(
     match (path, stage) {
         (LifecyclePath::Direct, _) => {}
         (LifecyclePath::Cleanup, ProgressStage::CleaningUp) => {
-            return "Cleaning up…".to_owned();
+            return CLEANING_UP_TITLE.to_owned();
         }
         (LifecyclePath::Cleanup, _) => {}
         // Only a rerun, retry, resend or resume reports it, and it lights
@@ -165,8 +166,8 @@ pub(crate) fn stage_words(
         (LifecyclePath::Withdraw, ProgressStage::Recording) => {
             return WITHDRAWING_THE_CLOSURE.to_owned();
         }
-        (_, ProgressStage::Recording) => return "Recording the closure…".to_owned(),
-        (_, ProgressStage::Publishing) => return "Sharing the branch…".to_owned(),
+        (_, ProgressStage::Recording) => return RECORDING_THE_CLOSURE.to_owned(),
+        (_, ProgressStage::Publishing) => return SHARING_THE_BRANCH.to_owned(),
         _ => {}
     }
     stage_text(Progressing::Share, stage, None, primary).unwrap_or_default()

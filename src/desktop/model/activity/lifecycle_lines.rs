@@ -29,7 +29,7 @@ use super::copy::{
     CLOSURE_RECORDED_ON_NEW_BRANCH, CLOSURE_WITHDRAWN, COPY_REMOVED, NO_REMOTE_BRANCH,
     NOTHING_TO_WITHDRAW, OLD_COPY_REMOVED, PULL_REQUEST_STAYS_OPEN, READY_FOR_A_PULL_REQUEST,
     REMOTE_CHANGED, REPUBLISH_TO_SHARE_THE_WITHDRAWAL, SAVES_SINCE_SHARED, SHARING_IS_PENDING,
-    already_gone_from, already_in, branch_gone_approve_again, branch_gone_close_again,
+    THE_REMOTE, already_gone_from, already_in, branch_gone_approve_again, branch_gone_close_again,
     branch_gone_withdraw_again, deleted_on, primary_holds_a_closure, primary_holds_the_closure,
     primary_holds_the_document, primary_or_branch_holds_a_closure, recorded_on, shared_with,
     withdrawn_on,
@@ -537,7 +537,7 @@ pub(crate) fn branch_outcome(
     path: LifecyclePath,
     names: &BranchNames,
 ) -> Option<BranchOutcome> {
-    let remote = names.remote.unwrap_or("the remote");
+    let remote = names.remote.unwrap_or(THE_REMOTE);
     let mut outcome = BranchOutcome::default();
     let code = envelope.code;
     // A close's answer says which record it was: the row's verb alone cannot

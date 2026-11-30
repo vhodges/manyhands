@@ -50,7 +50,7 @@ use super::{
 use crate::desktop::{
     assets::icon_path,
     model::activity::copy::{
-        LEAD_APPROVE, LEAD_CLEANUP, LEAD_WITHDRAW, WITHDRAW_AND_SHARE, branch_line,
+        LEAD_APPROVE, LEAD_CLEANUP, LEAD_WITHDRAW, THE_REMOTE, WITHDRAW_AND_SHARE, branch_line,
         delete_and_remove_copy, old_copy_line, primary_lacks, remote_line, tip_line,
     },
     services::requests::{Lane, RequestState},
@@ -67,7 +67,6 @@ pub(crate) const ALREADY_MARKED: &str = "Already marked closed";
 pub(crate) const TIDY_UP: &str = "Tidy up";
 /// A pull-request path's steps (Part F item 3), naming the primary branch
 /// and the remote; `THE_REMOTE` where the workspace knows none.
-const THE_REMOTE: &str = "the remote";
 const RECORD_CLOSURE: &str = "Record the closure";
 fn bring_in_and_share(primary: &str, remote: &str) -> String {
     format!("Bring in {primary} and share with {remote}")
