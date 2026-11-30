@@ -11,14 +11,17 @@
 
 use manyhands::{
     repository::{
-        LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
+        ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
         LifecycleIntegrationKind, LifecycleMutationDto, LifecyclePublicationPendingReason,
-        LifecyclePublicationState, MutationDataDto,
+        LifecyclePublicationState, MutationDataDto, PullRequestClosureAction,
+        PullRequestClosureRecording,
     },
     results::{
         CleanupEffect, Effects, Envelope, IntegrationEffect, Outcome, PublicationEffect, ResultCode,
     },
 };
+
+use crate::desktop::services::requests::LifecycleVerb;
 
 /// Continue and Resume wait while the item's lifecycle runs (P22).
 pub(crate) const STILL_RUNNING: &str = "Still running\u{2026}";
@@ -43,16 +46,100 @@ pub(crate) const ALREADY_SHARED: &str = "Already shared";
 pub(crate) const SHARING_PENDING: &str = "Sharing pending (no remote)";
 pub(crate) const TIDIED_UP: &str = "Tidied up";
 
-/// A step of the run, in the library's order (R-8).
+/// A step of the run, in the library's order (R-8). `RecordClosure` and
+/// `ShareBranch` are a pull-request path's own, declared before
+/// `MarkClosed`, so that no stage of a pull-request path passes `Merge`
+/// and the direct paths' order is unchanged (Ruling 0-1, R-38).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StepKey {
     Save,
-    /// Share with origin, or Keep on this computer.
+    /// Share with origin, or Keep on this computer; in a pull-request path,
+    /// bring in the primary and share.
     ShareContext,
+    /// A pull-request path's closure, recorded on the ticket's branch.
+    RecordClosure,
+    /// A pull-request path's branch, shared with the remote.
+    ShareBranch,
     MarkClosed,
     Merge,
     SharePrimary,
     TidyUp,
+}
+
+/// The path a lifecycle run takes (design Part F items 3 and 4; LP8): which
+/// steps it shows, which stage lights which step, and the words of its
+/// stages. `Direct` is the merge into the primary branch, today's, and also
+/// every request that is no lifecycle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LifecyclePath {
+    Direct,
+    /// A pull-request repository's close: the closure recorded on the
+    /// ticket's branch and the branch shared.
+    PullRequestClose,
+    /// The same close, through a new branch from the primary.
+    NewBranch,
+    /// A pull-request repository's promote: the document's branch shared.
+    PullRequestPromote,
+    /// A withdrawn closure. Its steps are Task 9's.
+    Withdraw,
+    /// A cleanup. Its step is Task 11's.
+    Cleanup,
+}
+
+impl LifecyclePath {
+    /// The path of a request of `verb` in a repository whose mode is
+    /// `pull_request`: a close or a promote reads by the mode.
+    pub(crate) fn of_verb(verb: LifecycleVerb, pull_request: bool) -> Self {
+        match verb {
+            LifecycleVerb::Close if pull_request => Self::PullRequestClose,
+            LifecycleVerb::Promote if pull_request => Self::PullRequestPromote,
+            LifecycleVerb::Close | LifecycleVerb::Promote => Self::Direct,
+            LifecycleVerb::Withdraw => Self::Withdraw,
+            LifecycleVerb::Cleanup => Self::Cleanup,
+        }
+    }
+
+    /// The path of a branch record's `action`.
+    pub(crate) fn of_action(action: PullRequestClosureAction) -> Self {
+        match action {
+            PullRequestClosureAction::Close => Self::PullRequestClose,
+            PullRequestClosureAction::NewBranch => Self::NewBranch,
+            PullRequestClosureAction::Withdraw => Self::Withdraw,
+        }
+    }
+
+    /// The path of a run whose preview the dialog does not hold (LP8, Ruling
+    /// 6a-5): the answer's data variant when it names a pull-request path,
+    /// else the row's `verb` (a close or a promote by the mode), else the
+    /// item's `kind` by the mode `pull_request`; `None` when nothing is
+    /// known, so that no steps are shown, only the outcome.
+    pub(crate) fn without_preview(
+        data: Option<&MutationDataDto>,
+        verb: Option<LifecycleVerb>,
+        pull_request: Option<bool>,
+        kind: ItemDtoKind,
+    ) -> Option<Self> {
+        match data {
+            Some(MutationDataDto::PullRequestClosure(data)) => {
+                return Some(Self::of_action(data.action));
+            }
+            Some(MutationDataDto::PullRequestPromotion(_)) => {
+                return Some(Self::PullRequestPromote);
+            }
+            Some(MutationDataDto::ContextCleanup(_)) => return Some(Self::Cleanup),
+            // `Lifecycle` data is not only a direct answer's: a branch
+            // record's blocked stop and a resume's refused consent carry it
+            // (D5), so it is read by the verb or the mode like no data.
+            _ => {}
+        }
+        let verb = verb.or_else(|| {
+            pull_request.map(|_| match kind {
+                ItemDtoKind::Ticket => LifecycleVerb::Close,
+                ItemDtoKind::Document => LifecycleVerb::Promote,
+            })
+        })?;
+        Some(Self::of_verb(verb, pull_request.unwrap_or(false)))
+    }
 }
 
 /// Where a step stands.
@@ -137,6 +224,9 @@ pub(crate) fn lifecycle_data(
 
 /// How far an ended run got, from its answer and the last stage seen.
 pub(crate) struct Reach {
+    /// What a branch record's answer reports (a pull-request path), none for
+    /// any other answer.
+    branch: Option<BranchReach>,
     /// Main holds the item: its data says how, or its effects report a
     /// merge with a tidy-up asked for, which only follows one into main
     /// (before it, an integration is the context's own).
@@ -147,6 +237,51 @@ pub(crate) struct Reach {
     reached: Option<StepKey>,
     /// The step the answer's blockers stand in the way of (review M-1).
     blocked_at: Option<StepKey>,
+}
+
+/// What a pull-request path's answer says it did (Table F3's marks): the
+/// branch's own, never the primary's.
+#[derive(Clone, Copy)]
+struct BranchReach {
+    /// A promote's one step is its sharing alone.
+    promote: bool,
+    /// The record wrote or kept a closure, or shared the branch.
+    started: bool,
+    /// The closure is recorded, or the branch already held it.
+    recorded: bool,
+    /// The branch is published, or the remote held it.
+    shared: bool,
+}
+
+impl BranchReach {
+    fn of(data: Option<&MutationDataDto>) -> Option<Self> {
+        match data? {
+            MutationDataDto::PullRequestClosure(data) => {
+                let shared = data.publication.is_some();
+                Some(Self {
+                    promote: false,
+                    started: data.closure.recording != PullRequestClosureRecording::Nothing
+                        || shared,
+                    recorded: matches!(
+                        data.closure.recording,
+                        PullRequestClosureRecording::Recorded
+                            | PullRequestClosureRecording::Existing
+                    ),
+                    shared,
+                })
+            }
+            MutationDataDto::PullRequestPromotion(data) => {
+                let shared = data.publication.is_some();
+                Some(Self {
+                    promote: true,
+                    started: shared,
+                    recorded: false,
+                    shared,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Reach {
@@ -174,6 +309,7 @@ impl Reach {
             ))
             || past(StepKey::SharePrimary);
         Self {
+            branch: BranchReach::of(envelope.data.as_ref()),
             integrated,
             recorded: data.is_some_and(|data| data.recording.is_some())
                 || effects.checkpoint == manyhands::results::CheckpointEffect::Committed
@@ -190,19 +326,32 @@ impl Reach {
     fn done(&self, key: StepKey, local: bool) -> bool {
         match key {
             StepKey::Save => true,
+            // A promote's one step is its sharing, whatever else committed.
+            StepKey::ShareContext if self.branch.is_some_and(|branch| branch.promote) => {
+                self.branch.is_some_and(|branch| branch.shared)
+            }
             StepKey::ShareContext => {
                 self.recorded
                     || self.integrated
-                    || self
-                        .reached
-                        .is_some_and(|reached| reached > StepKey::ShareContext)
+                    || self.branch.is_some_and(|branch| branch.started)
+                    || self.passed(StepKey::ShareContext)
             }
+            StepKey::RecordClosure => {
+                self.branch.is_some_and(|branch| branch.recorded)
+                    || self.passed(StepKey::RecordClosure)
+            }
+            StepKey::ShareBranch => self.branch.is_some_and(|branch| branch.shared),
             StepKey::MarkClosed => self.recorded,
             StepKey::Merge => self.integrated,
             // Local-only, main waits for a remote: nothing to do now.
             StepKey::SharePrimary => self.shared || (local && self.integrated),
             StepKey::TidyUp => self.tidied,
         }
+    }
+
+    /// Whether the last stage seen lit a step after `key`.
+    fn passed(&self, key: StepKey) -> bool {
+        self.reached.is_some_and(|reached| reached > key)
     }
 
     /// Each step's state once the run ended as `ending`.

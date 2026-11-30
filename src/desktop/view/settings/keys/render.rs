@@ -15,7 +15,7 @@ use manyhands::results::Outcome;
 use super::super::{Wrapped, field_column, wrapped};
 use super::{COPIED, Copied, KEYS_NOTE, KeysPage, RETRY_OFFER, RETRY_OFFER_ID};
 use crate::desktop::{
-    model::list_state::LABEL_BUSY,
+    model::{activity::lifecycle_lines::LifecyclePath, list_state::LABEL_BUSY},
     services::{KEY_STORE_UNAVAILABLE, requests::RequestState},
     view::{
         operations::{outcome_label, state_label},
@@ -119,7 +119,7 @@ impl KeysPage {
                     };
                     (line, Some(code.as_str()))
                 }
-                RequestState::NotSent(_) => (state_label(state), None),
+                RequestState::NotSent(_) => (state_label(state, LifecyclePath::Direct), None),
                 _ => return None,
             }
         };

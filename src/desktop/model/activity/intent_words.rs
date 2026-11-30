@@ -246,10 +246,24 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Moved {item}"),
             &format!("move {item}"),
         ),
+        // A pull-request repository's promote shares the document's branch
+        // for a pull request, and merges nothing (Part F item 4).
+        Intent::DocumentPromote { .. } if names.pull_request => both(
+            &format!("Approving {item}"),
+            &format!("Approved {item}"),
+            &format!("approve {item}"),
+        ),
         Intent::DocumentPromote { .. } => both(
             &format!("Approving and merging {item}"),
             &format!("Approved and merged {item}"),
             &format!("approve and merge {item}"),
+        ),
+        // A pull-request repository's close records the closure on the
+        // ticket's branch (Part F item 4).
+        Intent::TicketClose { .. } if names.pull_request => both(
+            &format!("Recording the closure of {item}"),
+            &format!("Recorded the closure of {item}"),
+            &format!("record the closure of {item}"),
         ),
         Intent::TicketClose { .. } => both(
             &format!("Closing {item}"),

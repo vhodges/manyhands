@@ -19,7 +19,7 @@ use super::{
         lower_first, primary_ahead_words, scope_name, share_words,
     },
     intent_words::{Names, Words, intent_words, item_of},
-    lifecycle_lines::{Reach, outcome_lines},
+    lifecycle_lines::{LifecyclePath, Reach, outcome_lines},
     rows::{ActivityAction, Derived, Family, Group, ItemRef, Kind, Offer, RowKey, Subject},
 };
 use crate::desktop::{
@@ -245,8 +245,19 @@ impl<'a> Row<'a> {
         let primary = Some(self.names.primary.as_str());
         match Progressing::of(&self.request.intent) {
             Some(kind) => stage_text(kind, stage, None, primary),
-            None => Some(stage_words(stage, primary)),
+            None => Some(stage_words(stage, primary, self.path())),
         }
+    }
+
+    /// The path the request's stages take: its verb's, by the repository's
+    /// mode (Part F item 4).
+    fn path(&self) -> LifecyclePath {
+        self.request
+            .intent
+            .lifecycle_verb()
+            .map_or(LifecyclePath::Direct, |verb| {
+                LifecyclePath::of_verb(verb, self.names.pull_request)
+            })
     }
 
     fn said(&self, words: &Words, owed: Option<bool>) -> Said {

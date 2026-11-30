@@ -28,24 +28,26 @@
 //! - **Made ready.** Below the outcome box of a closure that reached
 //!   main, `made_ready.rs`'s part, and its Open ready tickets.
 
+use std::path::Path;
+
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled,
     component::{ActiveTheme, v_flex},
 };
 use manyhands::{
     repository::{
-        ItemDtoKind, LifecycleMutationDto, LifecyclePublicationPendingReason, MutationDataDto,
-        ProgressStage, lifecycle_way_out,
+        ItemDtoKind, LifecyclePublicationPendingReason, MutationDataDto, ProgressStage,
+        lifecycle_way_out,
     },
     results::{Envelope, ResultCode},
 };
 
 use super::{
-    LifecycleDialog, NOT_SENT, OPEN_FOLDER, PREPARE_AGAIN, RESUME, RETRY, RUNNING_LEAD,
+    LifecycleDialog, NOT_SENT, OPEN_FOLDER, PREPARE_AGAIN, Plan, RESUME, RETRY, RUNNING_LEAD,
     STILL_RUNNING,
     actions::Offers,
     button,
-    confirm::{Step, git_row, steps},
+    confirm::{Step, git_row},
     outcome::{
         CANCELLATION_FINISHED, CHECK_HOST, Credential, DISMISSED, Ending, FINISHED_BEFORE_STOP,
         NO_RECORD, OPEN_SHARING_AND_KEYS, REMOVED, Reach, STOP, STOPPING, StepState, UNLOCK,
@@ -57,6 +59,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
+        activity::lifecycle_lines::LifecyclePath,
         operations::{primary_name, stage_words},
         publication::host_authority,
     },
@@ -85,17 +88,54 @@ impl LifecycleDialog {
         }
     }
 
-    /// The steps shown: the confirmed preview's, or by the item's kind.
-    pub(super) fn shown_steps(&self, answer: Option<&LifecycleMutationDto>) -> Vec<Step> {
-        match &self.plan {
-            Some(plan) => steps(plan),
-            None => steps_by_kind(
-                self.heading.kind,
-                answer,
-                &self.primary(),
-                self.heading.remote.as_ref().map(Option::as_deref),
-            ),
+    /// The steps shown: the confirmed preview's, or by the path a run
+    /// without its preview takes (LP8), none when nothing says which.
+    pub(super) fn shown_steps(
+        &self,
+        answer: Option<&Envelope<MutationDataDto>>,
+        cx: &App,
+    ) -> Vec<Step> {
+        if let Some(plan) = &self.plan {
+            return plan.steps();
         }
+        let Some(path) = self.path(answer.and_then(|envelope| envelope.data.as_ref()), cx) else {
+            return Vec::new();
+        };
+        steps_by_kind(
+            path,
+            self.heading.kind,
+            answer.and_then(lifecycle_data),
+            &self.primary(),
+            self.heading.remote.as_ref().map(Option::as_deref),
+        )
+    }
+
+    /// The path the shown run takes (LP8, Ruling 6a-5): the held preview's,
+    /// else the one its answer's `data`, the request's verb or the
+    /// repository's mode names; `None` when none is known.
+    pub(super) fn path(&self, data: Option<&MutationDataDto>, cx: &App) -> Option<LifecyclePath> {
+        if let Some(plan) = &self.plan {
+            return Some(plan.path());
+        }
+        LifecyclePath::without_preview(
+            data,
+            self.intent.lifecycle_verb(),
+            self.pull_request(cx),
+            self.heading.kind,
+        )
+    }
+
+    /// Whether the dialog's repository is in pull-request mode, as the
+    /// workspace's list gave the locks (`give_modes`).
+    pub(super) fn pull_request(&self, cx: &App) -> Option<bool> {
+        let root = self.root().and_then(Path::to_str)?;
+        Some(
+            self.services
+                .operations()
+                .read(cx)
+                .locks()
+                .pull_request(root),
+        )
     }
 
     /// The primary branch's name (R-35): the confirmed preview's, else the
@@ -103,7 +143,7 @@ impl LifecycleDialog {
     pub(super) fn known_primary(&self) -> Option<String> {
         self.plan
             .as_ref()
-            .map(|plan| plan.primary_branch.clone())
+            .map(|plan| plan.primary_branch().to_owned())
             .or_else(|| self.heading.primary.clone())
     }
 
@@ -171,13 +211,14 @@ impl LifecycleDialog {
         id: DesktopRequestId,
         cx: &Context<Self>,
     ) -> (AnyElement, Vec<(bool, AnyElement)>) {
-        let steps = self.shown_steps(None);
+        let steps = self.shown_steps(None, cx);
         let keys: Vec<_> = steps.iter().map(|step| step.key).collect();
         let states = running_states(&keys, self.reached);
         // The Running step says which stage the run is at, with or without
         // the preview; the other steps keep the preview's notes (A3).
         let stage = self.stage_at(id, cx);
         let primary = self.known_primary();
+        let path = self.path(None, cx).unwrap_or(LifecyclePath::Direct);
         let rows = steps
             .iter()
             .zip(&states)
@@ -185,7 +226,9 @@ impl LifecycleDialog {
                 title: &step.title,
                 mark: Mark::State(*state),
                 note: Note::Words(match (state, stage) {
-                    (StepState::Running, Some(stage)) => stage_words(stage, primary.as_deref()),
+                    (StepState::Running, Some(stage)) => {
+                        stage_words(stage, primary.as_deref(), path)
+                    }
                     _ => step.note.clone(),
                 }),
             })
@@ -194,7 +237,12 @@ impl LifecycleDialog {
             .gap_2()
             .child(text("lifecycle-state", RUNNING_LEAD).text_sm())
             .child(step_rows(rows, cx))
-            .children(self.plan.as_deref().map(|plan| git_row(plan, cx)))
+            .children(
+                self.plan
+                    .as_ref()
+                    .and_then(Plan::direct)
+                    .map(|plan| git_row(plan, cx)),
+            )
             .into_any_element();
         let stop = if self.stop_pressed {
             // A Tab stop that does nothing: with none, Tab would leave the
@@ -227,7 +275,7 @@ impl LifecycleDialog {
         let reach = Reach::of(envelope, self.reached);
         let way_out = lifecycle_way_out(envelope);
         let offers = self.offers(id, envelope, ending, &reach, &way_out, cx);
-        let steps = self.shown_steps(data);
+        let steps = self.shown_steps(Some(envelope), cx);
         let keys: Vec<_> = steps.iter().map(|step| step.key).collect();
         let local = data.is_some_and(|data| {
             data.publication_pending == Some(LifecyclePublicationPendingReason::NoPublicationRemote)
@@ -364,7 +412,12 @@ impl LifecycleDialog {
             .child(step_rows(rows, cx))
             .child(outcome_box(ending, lines, cx))
             .children(made_ready)
-            .children(self.plan.as_deref().map(|plan| git_row(plan, cx)));
+            .children(
+                self.plan
+                    .as_ref()
+                    .and_then(Plan::direct)
+                    .map(|plan| git_row(plan, cx)),
+            );
         let mut buttons = self.republish_buttons(id, envelope, &way_out, offers.waiting, cx);
         buttons.extend(self.ended_buttons(envelope, &offers, cx));
         buttons.extend(open_ready);

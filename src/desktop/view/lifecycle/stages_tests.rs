@@ -28,8 +28,8 @@ use manyhands::{
 
 use super::{
     CANCEL, CLOSE, CLOSED, CLOSING, CONFIRM_HINT, COULDNT_CLOSE, COULDNT_MERGE, DONE, HIDE_HINT,
-    Heading, MERGING, NOT_NOW, Opening, PREPARING, RUNNING_LEAD, STILL_RUNNING, approve_title,
-    close_title,
+    Heading, MERGING, NOT_NOW, Opening, PREPARING, Plan, RUNNING_LEAD, STILL_RUNNING,
+    approve_title, close_title,
     confirm::steps,
     confirm_tests::{confirming, worktree},
     outcome::{
@@ -51,7 +51,9 @@ use super::{
     },
 };
 use crate::desktop::{
-    model::{navigation::OpenTarget, operations::stage_words},
+    model::{
+        activity::lifecycle_lines::LifecyclePath, navigation::OpenTarget, operations::stage_words,
+    },
     services::{
         JobKind, ReadKind,
         requests::{DesktopRequest, DesktopRequestId, Intent, Lane, RequestState},
@@ -488,9 +490,9 @@ fn marks(shell: &Shell, cx: &mut TestAppContext) -> Vec<String> {
 
 /// The notes the preview gives its steps.
 fn own_notes(cx: &mut TestAppContext) -> Vec<Option<String>> {
-    let plan = dialog(cx)
-        .read_with(cx, |dialog, _| dialog.plan.clone())
-        .expect("the dialog holds its preview");
+    let Some(Plan::Direct(plan)) = dialog(cx).read_with(cx, |dialog, _| dialog.plan.clone()) else {
+        panic!("the dialog holds its direct preview");
+    };
     steps(&plan)
         .into_iter()
         .map(|step| Some(step.note))
@@ -560,7 +562,11 @@ async fn steps_show_their_state_and_progress(cx: &mut TestAppContext) {
         "held, with the preview"
     );
     let mut expected = own_notes(cx);
-    expected[2] = Some(stage_words(ProgressStage::Integrating, Some("main")));
+    expected[2] = Some(stage_words(
+        ProgressStage::Integrating,
+        Some("main"),
+        LifecyclePath::Direct,
+    ));
     assert_eq!(notes(&shell, 4, cx), expected, "held, with the preview");
     assert_eq!(
         shell.label("lifecycle-state", cx).as_deref(),
@@ -695,7 +701,11 @@ async fn steps_show_their_state_and_progress(cx: &mut TestAppContext) {
         assert_eq!(marks(&shell, cx), words(&states), "{name}");
         let mut expected = vec![None; states.len()];
         if message.is_none() {
-            expected[3] = Some(stage_words(ProgressStage::Integrating, Some("main")));
+            expected[3] = Some(stage_words(
+                ProgressStage::Integrating,
+                Some("main"),
+                LifecyclePath::Direct,
+            ));
         }
         assert_eq!(
             notes(&shell, states.len(), cx),
@@ -1453,4 +1463,409 @@ async fn the_backdrop_hides_only_a_running_dialog(cx: &mut TestAppContext) {
     gate.release();
     shell.until_ended(id, cx).await;
     assert_eq!(code(&shell, id, cx), Some(ResultCode::Ok));
+}
+
+/// LP8 (Table K's K153 to K162, Ruling 6a-5): the path a run without its
+/// preview takes comes from the kept answer's data variant when it names a
+/// pull-request path, else the row's verb (a close or a promote by the
+/// repository's mode), else the item's kind by the mode; with none known it
+/// shows no steps, only its outcome.
+#[test]
+fn lp8_a_run_without_its_preview_takes_its_path() {
+    use manyhands::repository::{
+        LifecycleMutationDto, LifecycleMutationType, MutationDataDto,
+        PullRequestClosureMutationDto, PullRequestPromotionMutationDto,
+    };
+    use serde_json::json;
+
+    use crate::desktop::{
+        model::activity::lifecycle_lines::LifecyclePath as Path, services::requests::LifecycleVerb,
+    };
+
+    let closure = |action: &str| {
+        MutationDataDto::PullRequestClosure(Box::new(
+            PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_closure",
+                "action": action,
+                "closure": {"recording": "recorded", "closed_at": null},
+                "checkpoint_oid": null,
+                "publication": "published",
+                "retired_context": null,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request closure's data"),
+        ))
+    };
+    let promotion = || {
+        MutationDataDto::PullRequestPromotion(Box::new(
+            PullRequestPromotionMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_promotion",
+                "item_id": TICKET,
+                "publication": "published",
+                "primary_holds": false,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request promotion's data"),
+        ))
+    };
+    let cleanup = || {
+        MutationDataDto::ContextCleanup(Box::new(
+            manyhands::repository::ContextCleanupMutationDto::from_stored_for_testing(&json!({
+                "type": "context_cleanup",
+                "item_id": TICKET,
+                "kind": "ticket",
+                "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FY1",
+                "remote_branch": null,
+                "pending": null,
+                "configuration": null,
+            }))
+            .expect("a cleanup's data"),
+        ))
+    };
+    // A direct answer's data: a branch record's blocked stop and a resume's
+    // refused consent carry it in every repository (D5).
+    let direct_data = || {
+        MutationDataDto::Lifecycle(Box::new(LifecycleMutationDto {
+            r#type: LifecycleMutationType::Lifecycle,
+            kind: ItemDtoKind::Ticket,
+            item_id: TICKET.to_owned(),
+            recording: None,
+            checkpoint_oid: None,
+            integration: None,
+            integration_oid: None,
+            publication: None,
+            publication_oid: None,
+            publication_pending: None,
+            cleanup: None,
+            cleanup_pending: None,
+            blockers: Vec::new(),
+            made_ready: None,
+            made_ready_state: None,
+        }))
+    };
+    let (ticket, document) = (ItemDtoKind::Ticket, ItemDtoKind::Document);
+    let (close, promote) = (Some(LifecycleVerb::Close), Some(LifecycleVerb::Promote));
+    // Row, data, verb, mode, kind, and the path.
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        &str,
+        Option<MutationDataDto>,
+        Option<LifecycleVerb>,
+        Option<bool>,
+        ItemDtoKind,
+        Option<Path>,
+    )> = vec![
+        (
+            "K153 a direct close, no data: today's steps by kind",
+            None,
+            close,
+            Some(false),
+            ticket,
+            Some(Path::Direct),
+        ),
+        (
+            "K153 a direct promote, no data",
+            None,
+            promote,
+            Some(false),
+            document,
+            Some(Path::Direct),
+        ),
+        (
+            "K153 a direct answer in a direct repository",
+            Some(direct_data()),
+            close,
+            Some(false),
+            ticket,
+            Some(Path::Direct),
+        ),
+        (
+            "K154 a pull-request close's data",
+            Some(closure("close")),
+            close,
+            Some(true),
+            ticket,
+            Some(Path::PullRequestClose),
+        ),
+        (
+            "K154 a pull-request close's data names its path, whatever the mode known",
+            Some(closure("close")),
+            close,
+            Some(false),
+            ticket,
+            Some(Path::PullRequestClose),
+        ),
+        (
+            "K155 a new branch's data beats the row's close",
+            Some(closure("new_branch")),
+            close,
+            Some(true),
+            ticket,
+            Some(Path::NewBranch),
+        ),
+        (
+            "K156 a withdraw's data (its steps are Task 9's)",
+            Some(closure("withdraw")),
+            close,
+            Some(true),
+            ticket,
+            Some(Path::Withdraw),
+        ),
+        (
+            "K157 a pull-request promote's data",
+            Some(promotion()),
+            promote,
+            Some(true),
+            document,
+            Some(Path::PullRequestPromote),
+        ),
+        (
+            "K158 a cleanup's data (its step is Task 11's)",
+            Some(cleanup()),
+            close,
+            Some(true),
+            ticket,
+            Some(Path::Cleanup),
+        ),
+        (
+            "K159 direct data in a pull-request repository: a close, not direct",
+            Some(direct_data()),
+            close,
+            Some(true),
+            ticket,
+            Some(Path::PullRequestClose),
+        ),
+        (
+            "K159 direct data in a pull-request repository: a promote",
+            Some(direct_data()),
+            promote,
+            Some(true),
+            document,
+            Some(Path::PullRequestPromote),
+        ),
+        (
+            "K160 no data, a close, in a pull-request repository",
+            None,
+            close,
+            Some(true),
+            ticket,
+            Some(Path::PullRequestClose),
+        ),
+        (
+            "K160 no data, a promote, in a pull-request repository",
+            None,
+            promote,
+            Some(true),
+            document,
+            Some(Path::PullRequestPromote),
+        ),
+        (
+            "K160 no data, a withdraw, whatever the mode",
+            None,
+            Some(LifecycleVerb::Withdraw),
+            Some(false),
+            ticket,
+            Some(Path::Withdraw),
+        ),
+        (
+            "K160 no data, a cleanup, whatever the mode",
+            None,
+            Some(LifecycleVerb::Cleanup),
+            Some(true),
+            ticket,
+            Some(Path::Cleanup),
+        ),
+        (
+            "K161 no data, no verb, a ticket in a pull-request repository",
+            None,
+            None,
+            Some(true),
+            ticket,
+            Some(Path::PullRequestClose),
+        ),
+        (
+            "K161 no data, no verb, a document in a pull-request repository",
+            None,
+            None,
+            Some(true),
+            document,
+            Some(Path::PullRequestPromote),
+        ),
+        (
+            "K161 no data, no verb, a direct repository",
+            None,
+            None,
+            Some(false),
+            ticket,
+            Some(Path::Direct),
+        ),
+        (
+            "K162 nothing known: no steps, only the outcome",
+            None,
+            None,
+            None,
+            ticket,
+            None,
+        ),
+        (
+            "K162 direct data and nothing else known",
+            Some(direct_data()),
+            None,
+            None,
+            ticket,
+            None,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, data, verb, mode, kind, want) in rows {
+        let found = Path::without_preview(data.as_ref(), verb, mode, kind);
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// LP8 in the dialog (K154, K155, K157, K159): a run shown without its
+/// preview, opened again from Activity, shows the steps of its path, by its
+/// canned answer, the row's verb and the repository's mode; a direct one
+/// keeps today's.
+#[gpui_kit::test]
+async fn lp8_a_reopened_run_shows_its_path(cx: &mut TestAppContext) {
+    use manyhands::repository::{MutationDataDto, PullRequestClosureMutationDto};
+    use serde_json::json;
+
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| saved_ticket(fixture, root, "Paths", ""));
+    let closure = |action: &str| {
+        MutationDataDto::PullRequestClosure(Box::new(
+            PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_closure",
+                "action": action,
+                "closure": {"recording": "recorded", "closed_at": null},
+                "checkpoint_oid": null,
+                "publication": "published",
+                "retired_context": null,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request closure's data"),
+        ))
+    };
+    // The fixture has no remote, so a direct run keeps its sharing pending.
+    let direct_steps = [
+        "Save your latest edits",
+        "Keep on this computer (sharing pending)",
+        "Mark as closed",
+        "Merge into main",
+        "Tidy up",
+    ];
+    // Name, the repository's mode, the answer's data (the direct blocked
+    // stop's when none is named), and the steps the dialog shows.
+    #[allow(clippy::type_complexity)]
+    let rows: [(&str, ItemDtoKind, bool, Option<MutationDataDto>, Vec<&str>); 5] = [
+        (
+            "K153 a direct repository's blocked stop",
+            ItemDtoKind::Ticket,
+            false,
+            None,
+            direct_steps.to_vec(),
+        ),
+        (
+            "K154 a pull-request close's answer",
+            ItemDtoKind::Ticket,
+            true,
+            Some(closure("close")),
+            vec![
+                "Save your latest edits",
+                "Bring in main and share with the remote",
+                "Record the closure",
+                "Share the branch with the remote",
+            ],
+        ),
+        (
+            "K155 a new branch's answer",
+            ItemDtoKind::Ticket,
+            true,
+            Some(closure("new_branch")),
+            vec![
+                "Record the closure on a new branch from main",
+                "Share the branch with the remote",
+            ],
+        ),
+        (
+            "K159 a blocked stop (direct data) in a pull-request repository",
+            ItemDtoKind::Ticket,
+            true,
+            None,
+            vec![
+                "Save your latest edits",
+                "Bring in main and share with the remote",
+                "Record the closure",
+                "Share the branch with the remote",
+            ],
+        ),
+        (
+            "K157 a pull-request promote's answer",
+            ItemDtoKind::Document,
+            true,
+            Some(MutationDataDto::PullRequestPromotion(Box::new(
+                manyhands::repository::PullRequestPromotionMutationDto::from_stored_for_testing(
+                    &json!({
+                        "type": "pull_request_promotion",
+                        "item_id": DOCUMENT,
+                        "publication": "published",
+                        "primary_holds": false,
+                        "pull_request": null,
+                        "blockers": [],
+                    }),
+                )
+                .expect("a pull-request promotion's data"),
+            ))),
+            vec![
+                "Save your latest edits",
+                "Bring in main and share the branch with the remote",
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (n, (name, kind, pull_request, data, want)) in rows.into_iter().enumerate() {
+        let request_id = RequestId::new();
+        let mut envelope = answer(
+            "ticket close",
+            &root,
+            ResultCode::RecoveryRequired,
+            Outcome::Blocked,
+            short_of_main(kind, TICKET, vec![]),
+            Effects::not_requested(),
+            vec![retry(request_id)],
+            request_id,
+        );
+        if data.is_some() {
+            envelope.data = data;
+        }
+        let id = finished(
+            &shell,
+            300 + n as u64,
+            intent(&root, kind),
+            request_id,
+            envelope,
+            cx,
+        );
+        let root_text = root.to_str().expect("a UTF-8 root").to_owned();
+        shell.operations(cx).update(cx, |operations, _| {
+            operations.locks_mut().set_mode(&root_text, pull_request);
+        });
+        open_entry(&shell, id, cx).await;
+        shell.run(cx);
+        let found = shell.rows("lifecycle-step", cx);
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

@@ -29,7 +29,10 @@ pub(crate) use outcomes::{share_result, share_words};
 
 use super::{lifecycle, workspace::Workspace};
 use crate::desktop::{
-    model::operations::{RecoveryControl, stage_words},
+    model::{
+        activity::lifecycle_lines::LifecyclePath,
+        operations::{RecoveryControl, stage_words},
+    },
     services::{
         KEY_STORE_UNAVAILABLE,
         requests::{DesktopRequestId, NotSent, RequestState},
@@ -51,14 +54,14 @@ pub(crate) use crate::desktop::model::activity::copy::RESUME;
 pub(crate) const ABANDON: &str = "Abandon";
 
 /// A request's state in fixed text.
-pub(crate) fn state_label(state: &RequestState) -> String {
+pub(crate) fn state_label(state: &RequestState, path: LifecyclePath) -> String {
     match state {
         RequestState::Queued => QUEUED.to_owned(),
         // A stage's words, accepted or not (F3); an accepted request with
         // no stage yet is finishing.
         RequestState::Running {
             stage: Some(stage), ..
-        } => format!("{RUNNING}: {}", stage_words(*stage, None)),
+        } => format!("{RUNNING}: {}", stage_words(*stage, None, path)),
         RequestState::Running { accepted: true, .. } => FINISHING.to_owned(),
         RequestState::Running { stage: None, .. } => RUNNING.to_owned(),
         RequestState::Finished(outcome, ..) => outcome_label(*outcome).to_owned(),

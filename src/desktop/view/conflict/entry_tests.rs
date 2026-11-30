@@ -436,6 +436,80 @@ async fn resolve_conflict_opens_the_childs_sheet(cx: &mut TestAppContext) {
     assert_eq!(folder, worktree);
 }
 
+/// K90c, canned: a promote stopped on its context child's conflict opens the
+/// sheet from the dialog's Resolve conflict… as the merge's in a direct
+/// repository, and as the approval's in a pull-request one, which merges
+/// nothing; a close's is the close's in both. The dialog knows the mode from
+/// the workspace's list, which the fixture's own gives as direct.
+#[gpui_kit::test]
+async fn a_pull_request_promotes_review_opens_the_approvals_sheet(cx: &mut TestAppContext) {
+    let (shell, root) = ticket_shell(cx);
+    let parent = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+    let operation = OperationId::parse(parent).unwrap();
+    let root_text = root.to_str().expect("a UTF-8 root").to_owned();
+    let rows = [
+        (
+            "a direct promote",
+            false,
+            Intent::DocumentPromote {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+        (
+            "a pull-request promote",
+            true,
+            Intent::DocumentPromote {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+        (
+            "a pull-request close",
+            true,
+            Intent::TicketClose {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (n, (name, pull_request, intent)) in rows.into_iter().enumerate() {
+        let request = fabricate(
+            &shell,
+            10 + n as u64,
+            intent.clone(),
+            child_conflict(&root, parent, RequestId::new()),
+            cx,
+        );
+        // After the request's own refresh, which lists the repository as
+        // the fixture has it: direct.
+        shell.operations(cx).update(cx, |operations, _| {
+            operations.locks_mut().set_mode(&root_text, pull_request);
+        });
+        act(&shell, &RowKey::Request(request), OPEN_LIFECYCLE, cx);
+        until_present(&shell, "lifecycle-resolve-conflict", cx).await;
+        shell
+            .backend
+            .answer_next_conflict_read(canned(operation, vec![canned_path(TICKET, '1')]));
+        shell.click("lifecycle-resolve-conflict", cx);
+        until_present(&shell, "conflict-save", cx).await;
+        let sheet = opened(cx).expect("the sheet is open");
+        let (source, ..) = opened_on(&sheet, cx);
+        let want = match (&intent, pull_request) {
+            (Intent::TicketClose { .. }, _) => SheetSource::Close(Some(request)),
+            (_, false) => SheetSource::Merge(Some(request)),
+            (_, true) => SheetSource::Approve(Some(request)),
+        };
+        if source != want {
+            failures.push(format!("{name}: found {source:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 /// Task 13: a local conflict's Open folder opens the item's work context,
 /// not the repository's, when the sheet is opened with no folder named: it
 /// reads the item's. Real: an untracked file in the work context sends the

@@ -16,6 +16,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
+        activity::lifecycle_lines::LifecyclePath,
         list_state::LABEL_EMPTY,
         publication::{SyncOffer, SyncOutcome},
     },
@@ -1257,7 +1258,7 @@ fn stages_are_shown() {
     for (stage, words) in rows {
         for (primary, name) in [(None, "the primary branch"), (Some("trunk"), "trunk")] {
             assert_eq!(
-                stage_words(stage, primary),
+                stage_words(stage, primary, LifecyclePath::Direct),
                 words.replace("{primary}", name),
                 "{stage:?} {primary:?}"
             );

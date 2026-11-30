@@ -4,6 +4,7 @@
 use manyhands::repository::ProgressStage;
 
 use super::{Intent, STOPPED_AFTER_PART, STOPPED_BEFORE_SENDING, ShareTarget, primary_name};
+use crate::desktop::model::activity::lifecycle_lines::LifecyclePath;
 
 /// What a share, a post or a Check now is, for the words of its stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,10 +137,27 @@ pub(crate) fn stage_text(
 /// What a running request says at `stage`, whatever its intent: the share
 /// column of `stage_text` with no remote, except that `Writing` reads
 /// "Saving…" (F3). Integrating and Publishing name `primary`, else "the
-/// primary branch".
-pub(crate) fn stage_words(stage: ProgressStage, primary: Option<&str>) -> String {
+/// primary branch". On a pull-request `path` `recording` reads "Recording
+/// the closure…" and `publishing` "Sharing the branch…", and a cleanup's
+/// `cleaning_up` "Cleaning up…" (Part F item 4); every other stage, and every
+/// stage of a direct path, reads as before.
+pub(crate) fn stage_words(
+    stage: ProgressStage,
+    primary: Option<&str>,
+    path: LifecyclePath,
+) -> String {
     if stage == ProgressStage::Writing {
         return "Saving…".to_owned();
+    }
+    match (path, stage) {
+        (LifecyclePath::Direct, _) => {}
+        (LifecyclePath::Cleanup, ProgressStage::CleaningUp) => {
+            return "Cleaning up…".to_owned();
+        }
+        (LifecyclePath::Cleanup, _) => {}
+        (_, ProgressStage::Recording) => return "Recording the closure…".to_owned(),
+        (_, ProgressStage::Publishing) => return "Sharing the branch…".to_owned(),
+        _ => {}
     }
     stage_text(Progressing::Share, stage, None, primary).unwrap_or_default()
 }

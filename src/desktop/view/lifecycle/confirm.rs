@@ -42,8 +42,8 @@ use manyhands::{
 };
 
 use super::{
-    LifecycleDialog, Phase, closed_by, closed_by_today,
-    outcome::{StepKey, stage_step},
+    LifecycleDialog, Phase, Plan, closed_by, closed_by_today,
+    outcome::{LifecyclePath, StepKey, stage_step},
     rows::{Mark, Note, StepRow, step_rows},
     text,
 };
@@ -61,6 +61,22 @@ pub(crate) const KEEP_LOCAL: &str = "Keep on this computer (sharing pending)";
 pub(crate) const MARK_CLOSED: &str = "Mark as closed";
 pub(crate) const ALREADY_MARKED: &str = "Already marked closed";
 pub(crate) const TIDY_UP: &str = "Tidy up";
+/// A pull-request path's steps (Part F item 3), naming the primary branch
+/// and the remote; `THE_REMOTE` where the workspace knows none.
+const THE_REMOTE: &str = "the remote";
+const RECORD_CLOSURE: &str = "Record the closure";
+fn bring_in_and_share(primary: &str, remote: &str) -> String {
+    format!("Bring in {primary} and share with {remote}")
+}
+fn record_on_new_branch(primary: &str) -> String {
+    format!("Record the closure on a new branch from {primary}")
+}
+fn share_branch(remote: &str) -> String {
+    format!("Share the branch with {remote}")
+}
+fn bring_in_and_share_branch(primary: &str, remote: &str) -> String {
+    format!("Bring in {primary} and share the branch with {remote}")
+}
 /// The changed paths' list scrolls past this height.
 const PATHS_MAX_HEIGHT: f32 = 180.;
 
@@ -157,6 +173,64 @@ pub(crate) fn steps(details: &LifecyclePreviewDto) -> Vec<Step> {
         tidy_note(&details.cleanup, details.remote.as_deref()),
     ));
     steps
+}
+
+impl Plan {
+    /// The steps the plan shows (Part F item 3, Table F3): a direct
+    /// preview's own, or a pull-request path's.
+    pub(super) fn steps(&self) -> Vec<Step> {
+        match self {
+            Self::Direct(details) => steps(details),
+            Self::PullRequestClose(details) => pull_request_steps(
+                LifecyclePath::of_action(details.action),
+                &details.primary_branch,
+                details.remote.as_deref(),
+            ),
+            Self::PullRequestPromote(details) => pull_request_steps(
+                LifecyclePath::PullRequestPromote,
+                &details.primary_branch,
+                details.remote.as_deref(),
+            ),
+        }
+    }
+}
+
+/// The steps of a pull-request path, naming the primary branch and the
+/// remote: none for the direct paths, whose steps are the preview's, and
+/// for a withdraw and a cleanup until Tasks 9 and 11.
+pub(crate) fn pull_request_steps(
+    path: LifecyclePath,
+    primary: &str,
+    remote: Option<&str>,
+) -> Vec<Step> {
+    let remote = remote.unwrap_or(THE_REMOTE);
+    let save = Step::new(StepKey::Save, SAVE_STEP, "");
+    let share_branch = Step::new(StepKey::ShareBranch, share_branch(remote), "");
+    match path {
+        LifecyclePath::PullRequestClose => vec![
+            save,
+            Step::new(
+                StepKey::ShareContext,
+                bring_in_and_share(primary, remote),
+                "",
+            ),
+            Step::new(StepKey::RecordClosure, RECORD_CLOSURE, ""),
+            share_branch,
+        ],
+        LifecyclePath::NewBranch => vec![
+            Step::new(StepKey::RecordClosure, record_on_new_branch(primary), ""),
+            share_branch,
+        ],
+        LifecyclePath::PullRequestPromote => vec![
+            save,
+            Step::new(
+                StepKey::ShareContext,
+                bring_in_and_share_branch(primary, remote),
+                "",
+            ),
+        ],
+        LifecyclePath::Direct | LifecyclePath::Withdraw | LifecyclePath::Cleanup => Vec::new(),
+    }
 }
 
 /// What the tidy-up removes, in words: the remote branch by its remote's
@@ -259,10 +333,7 @@ impl LifecycleDialog {
             return;
         };
         let confirmation = *confirmation;
-        self.plan = match &preview.details {
-            PreviewDetailsDto::Lifecycle(details) => Some(details.clone()),
-            _ => None,
-        };
+        self.plan = Plan::of(&preview.details);
         self.following_anew();
         let worker = self.services.worker();
         let (request, attempt) = match self.confirmed {
@@ -332,7 +403,9 @@ impl LifecycleDialog {
         {
             Some(RequestState::Running {
                 stage: Some(stage), ..
-            }) => stage_step(*stage),
+            }) => self
+                .path(None, cx)
+                .and_then(|path| stage_step(path, *stage)),
             _ => None,
         };
         // Stages come in order: the latest seen is the furthest.

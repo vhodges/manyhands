@@ -11,6 +11,9 @@
 //!   `cleaning_up` Tidy up. The steps before it are done. Save is done
 //!   before the run starts. `integrating` comes only when a merge runs
 //!   (R-14), so an already-contained merge is done once a later stage comes.
+//!   A pull-request path lights its own steps (`stage_step` by path): the
+//!   primary is never merged into or shared, so no stage of it passes
+//!   `Merge`.
 //! - **Ending.** Success or no change is Done: a local-only run whose
 //!   tidy-up completed among them (R-7). `cancelled` is Stopped, `busy` still
 //!   running (P22) unless main was already reached with sharing or the
@@ -31,7 +34,7 @@ use manyhands::{
     results::ResultCode,
 };
 
-use super::confirm::{KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP};
+use super::confirm::{KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP, pull_request_steps};
 // The outcome types, words and lines live in the model so Activity's rows
 // can read them without a view module (R-41); each keeps its old path.
 #[cfg(all(test, feature = "desktop-test-support"))]
@@ -40,7 +43,7 @@ pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
     STATE_NOT_DONE, STATE_NOT_STARTED, STATE_RUNNING, TIDIED_UP, merged, not_merged,
 };
 pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
-    Ending, Reach, StepKey, StepState, cleanup_reason, lifecycle_data, outcome_lines,
+    Ending, LifecyclePath, Reach, StepKey, StepState, cleanup_reason, lifecycle_data, outcome_lines,
 };
 use crate::desktop::{
     model::publication::{HOST_CODES, KEY_CODES},
@@ -66,35 +69,72 @@ pub(crate) const REMOVED: &str = "Cancelled before it ran. Nothing was changed."
 pub(crate) const DISMISSED: &str = "This run was dismissed from Activity.";
 pub(crate) const OPEN_REPOSITORY_DETAILS: &str = "Open repository details\u{2026}";
 
-/// The step a stage lights (L3); `None` for a stage before the steps, or
-/// one no lifecycle reports.
-pub(crate) fn stage_step(stage: ProgressStage) -> Option<StepKey> {
+/// The step a stage lights (L3) on `path`; `None` for a stage before the
+/// steps, one no lifecycle reports, or one the path never reports. A direct
+/// path's mapping is today's; a pull-request path's maps `recording` to
+/// `RecordClosure` (where the path has it) and `publishing` to
+/// `ShareBranch`, and never passes `Merge` (Ruling 0-1, R-17, R-38):
+///
+/// - a pull-request close: `connecting` to `pushing` bring in the primary
+///   and share, `recording` records, `publishing` shares the branch;
+/// - a new branch: no context child, so `recording` and `publishing` only;
+/// - a withdraw: `recording`, which only a rerun, retry, resend or resume
+///   reports, lights its second step as `publishing` does (Ruling 6a-4);
+/// - a pull-request promote reports `connecting` to `pushing` only
+///   (decision 12);
+/// - a cleanup's `cleaning_up` is its one step.
+pub(crate) fn stage_step(path: LifecyclePath, stage: ProgressStage) -> Option<StepKey> {
     use ProgressStage::{
         Accepted, CleaningUp, Connecting, Fetching, Indexing, Integrating, Observing, Publishing,
         Pushing, Recording, Stopping, UpdatingLocal, Verifying, Writing,
     };
-    match stage {
-        Connecting | Fetching | UpdatingLocal | Pushing => Some(StepKey::ShareContext),
-        Recording => Some(StepKey::MarkClosed),
-        Integrating => Some(StepKey::Merge),
-        Publishing => Some(StepKey::SharePrimary),
-        CleaningUp => Some(StepKey::TidyUp),
-        Accepted | Observing | Writing | Verifying | Indexing | Stopping => None,
+    let context = matches!(stage, Connecting | Fetching | UpdatingLocal | Pushing);
+    match (path, stage) {
+        (LifecyclePath::Direct, _) => match stage {
+            Connecting | Fetching | UpdatingLocal | Pushing => Some(StepKey::ShareContext),
+            Recording => Some(StepKey::MarkClosed),
+            Integrating => Some(StepKey::Merge),
+            Publishing => Some(StepKey::SharePrimary),
+            CleaningUp => Some(StepKey::TidyUp),
+            Accepted | Observing | Writing | Verifying | Indexing | Stopping => None,
+        },
+        (LifecyclePath::PullRequestClose, Recording) => Some(StepKey::RecordClosure),
+        (LifecyclePath::NewBranch, Recording) => Some(StepKey::RecordClosure),
+        (LifecyclePath::Withdraw, Recording) => Some(StepKey::ShareBranch),
+        (
+            LifecyclePath::PullRequestClose | LifecyclePath::NewBranch | LifecyclePath::Withdraw,
+            Publishing,
+        ) => Some(StepKey::ShareBranch),
+        (
+            LifecyclePath::PullRequestClose
+            | LifecyclePath::PullRequestPromote
+            | LifecyclePath::Withdraw,
+            _,
+        ) if context => Some(StepKey::ShareContext),
+        (LifecyclePath::Cleanup, CleaningUp) => Some(StepKey::TidyUp),
+        _ => None,
     }
 }
 
 /// The steps of a run whose preview this dialog does not hold (opened
-/// again from the operation area, or a Continue or Resume): by the item's
-/// kind, naming the main branch `primary` and the publication remote the
-/// workspace knows (`remote`: `None` when it knows none, `Some(None)` when the
-/// repository has none). Local-only when it has none, or the answer says main
-/// waits for one (review M-5).
+/// again from the operation area, or a Continue or Resume): by the `path` its
+/// verb, answer and the repository's mode name (LP8), naming the main branch
+/// `primary` and the publication remote the workspace knows (`remote`:
+/// `None` when it knows none, `Some(None)` when the repository has none). A
+/// direct path's are by the item's kind, local-only when it has no remote, or
+/// the answer says main waits for one (review M-5); a pull-request path's
+/// are `pull_request_steps`, and a withdraw's and a cleanup's none until
+/// Tasks 9 and 11.
 pub(crate) fn steps_by_kind(
+    path: LifecyclePath,
     kind: ItemDtoKind,
     answer: Option<&LifecycleMutationDto>,
     primary: &str,
     remote: Option<Option<&str>>,
 ) -> Vec<Step> {
+    if path != LifecyclePath::Direct {
+        return pull_request_steps(path, primary, remote.flatten());
+    }
     let local = remote == Some(None)
         || answer.is_some_and(|data| {
             data.publication_pending == Some(LifecyclePublicationPendingReason::NoPublicationRemote)
