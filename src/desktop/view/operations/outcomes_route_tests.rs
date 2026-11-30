@@ -349,7 +349,8 @@ async fn show_it_focuses_the_entry_of_the_possible_holder(cx: &mut TestAppContex
     assert_eq!(outcome_of(&shell, busy, cx), SyncOutcome::Busy);
     refresh(&shell, cx);
     let (busy_key, holder_key) = (RowKey::Request(busy), RowKey::Request(holder));
-    let waiting = may_be_waiting_for("Share main");
+    let waiting =
+        may_be_waiting_for(&Intent::RepoSync { root: root.clone() }.label_in(Some("main"), false));
     assert!(
         row(&shell, &busy_key, cx)
             .and_then(|row| row.row.description)

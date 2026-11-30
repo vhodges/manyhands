@@ -34,14 +34,16 @@ mod retire;
 pub(crate) use retire::{Entered, RetireEvent, RetiringKey};
 mod review;
 
-pub(crate) use pending::{LifecycleRow, ResumeOffer, abandon_offered, resume_offer};
+pub(crate) use pending::{
+    LifecycleRow, ResumeOffer, abandon_offered, resume_offer, stranded_cleanup,
+};
 use pending::{check_now_left_active, takes_up_remote_work};
 pub(crate) use polls::{record_note_words, resume_offer_among};
 pub(crate) use progress::{Progressing, progress_words, stage_text, stage_words, stopped_text};
 #[cfg(test)]
 pub(crate) use recovery::recovery_label;
 pub(crate) use recovery::{RecoveryControl, RecoveryStep, parse_authority, recovery_control};
-pub(crate) use review::{Review, ReviewOf};
+pub(crate) use review::{Review, ReviewOf, conflict_of};
 
 pub(crate) use outcomes::{
     ANOTHER_SHARE_HOLDS, CONFLICT_BANNER, HISTORY_UNRESOLVED_BLOCKER, HISTORY_UNRESOLVED_GUIDANCE,
@@ -173,14 +175,15 @@ pub(crate) struct Changed {
     /// ruling R-B2): their open tabs are read again too.
     pub items: BTreeSet<RepoKey>,
     /// Those whose registration this session's `repo remove` took out, or
-    /// found already gone (ruling R-T13a): their tabs close and their
-    /// selection goes (design, Repositories).
+    /// found already gone (ruling R-T13a), or whose first-time setup's
+    /// cancel unregistered (`Intent::unregisters`): their tabs close and
+    /// their selection goes (design, Repositories).
     pub removed: BTreeSet<RepoKey>,
-    /// Those of `removed` whose `repo remove` request the user confirmed
-    /// and the worker ran. A preview that found the registration gone was
-    /// never confirmed: a tab whose edit session holds unsaved text that no
-    /// draft holds stays open, as when a repository leaves the list (Part C
-    /// fix 1, I1).
+    /// Those of `removed` whose `repo remove` request, or setup cancel that
+    /// unregistered, the user confirmed and the worker ran. A preview that
+    /// found the registration gone was never confirmed: a tab whose edit
+    /// session holds unsaved text that no draft holds stays open, as when a
+    /// repository leaves the list (Part C fix 1, I1).
     pub confirmed: BTreeSet<RepoKey>,
     /// Where a finished New folder made a folder or a Move put a document,
     /// by repository and path from the repository root: the Documents tree
@@ -316,16 +319,10 @@ impl Operations {
                         self.share_results.insert(id, result);
                     }
                 }
-                if self.request(id).is_some_and(|request| {
-                    matches!(
-                        request.intent,
-                        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-                    )
-                }) || matches!(envelope.data, Some(MutationDataDto::Lifecycle(_)))
-                {
+                if self.keeps_lifecycle_answer(id, &envelope) {
                     self.lifecycles.insert(id, envelope.clone());
+                    self.lifecycle_answered(id, &envelope);
                 }
-                self.lifecycle_answered(id, &envelope);
                 match &envelope.data {
                     Some(MutationDataDto::Ticket(ticket)) if !ticket.rejected.is_empty() => {
                         self.rejected.insert(id, ticket.rejected.clone());
@@ -345,12 +342,13 @@ impl Operations {
                     ));
                 // A removal that succeeded took its registration out, and one
                 // answered `already_applied` found it gone (ruling R-T13a); a
-                // refused one left it.
+                // refused one left it. So did a first-time setup's cancel
+                // that says so (final review I-1, Ruling 2-4).
                 let removed = envelope.outcome == Outcome::Success
                     || envelope.code == ResultCode::AlreadyApplied;
                 let root = self.request(id).and_then(|request| {
                     let root = request.intent.root()?.to_str()?.to_owned();
-                    let removed = removed && matches!(request.intent, Intent::RepoRemove { .. });
+                    let removed = removed && request.intent.unregisters(envelope.data.as_ref());
                     // A retirement changes the items of its repository only
                     // when it removed something (A20).
                     let items = retirement

@@ -438,6 +438,16 @@ impl Workspace {
             .iter()
             .find(|conflict| conflict.operation_id.to_string() == operation_id)
     }
+    /// A test's way to hold what the probe of `root`'s pending rows found,
+    /// with no library list to probe: the rows whose conflicts wait.
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    pub(crate) fn seed_pending_conflicts(
+        &mut self,
+        root: RepoKey,
+        conflicts: Vec<PendingConflict>,
+    ) {
+        self.pending_conflicts.insert(root, conflicts);
+    }
     pub(crate) fn documents(&self) -> &Documents {
         &self.documents
     }

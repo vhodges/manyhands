@@ -24,6 +24,7 @@ use crate::desktop::{
     assets::icon_path,
     model::{
         navigation::{Navigation, OpenTarget},
+        repository_state::is_pull_request,
         stamp::{RepoKey, TabId, ViewScope},
         tabs::{TabKey, Tabs},
     },
@@ -441,7 +442,8 @@ impl TabContent {
     }
 
     /// Gives every open tab its repository's publication remote, and its
-    /// primary branch (R-35), as `navigation` lists them (design, Share controls), so no tab reads
+    /// primary branch (R-35) and mode (Part E), as `navigation` lists them
+    /// (design, Share controls), so no tab reads
     /// remotes itself (D3's fact 41). The workspace calls it whenever it
     /// changes, which covers a tab just opened or followed and a list read
     /// that gave a new summary. A tab whose repository navigation does not
@@ -457,16 +459,19 @@ impl TabContent {
                 entry.summary.configuration.publication_remote.as_deref(),
             );
             let primary = entry.summary.configuration.primary_branch.clone();
+            let pull_request = is_pull_request(&entry.summary);
             if let Some(pane) = self.panes.get(id) {
                 let given = pane.read(cx);
-                let (remote_changed, primary_changed) = (
+                let (remote_changed, primary_changed, mode_changed) = (
                     *given.publication_remote() != remote,
                     given.primary_branch() != primary.as_deref(),
+                    given.pull_request() != pull_request,
                 );
-                if remote_changed || primary_changed {
+                if remote_changed || primary_changed || mode_changed {
                     pane.update(cx, |pane, cx| {
                         pane.set_publication_remote(remote, cx);
                         pane.set_primary_branch(primary, cx);
+                        pane.set_pull_request(pull_request, cx);
                     });
                 }
             }

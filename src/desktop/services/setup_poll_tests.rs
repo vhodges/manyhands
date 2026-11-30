@@ -72,6 +72,82 @@ fn inspection(
     }
 }
 
+/// Wave 06 Cycle 06, Part C item 1: what the scheduler keeps of an
+/// inspection is the setup's ID and its link, for either kind and either
+/// state, and nothing for a repository with no setup.
+#[test]
+fn an_inspection_keeps_the_setup_id_and_link() {
+    let pull_request = |state: &str| setup("change", state, "origin").pull_request;
+    let cases = [
+        ("no setup", inspection(None, Vec::new()), None),
+        (
+            "a published first-time setup",
+            inspection(Some(setup("enable", "published", "origin")), Vec::new()),
+            Some((ULID.to_owned(), pull_request("published"))),
+        ),
+        (
+            "a recorded change",
+            inspection(Some(setup("change", "recorded", "fork")), Vec::new()),
+            Some((ULID.to_owned(), pull_request("recorded"))),
+        ),
+    ];
+    for (name, inspection, expected) in cases {
+        assert_eq!(
+            inspected_of(&inspection),
+            Inspected {
+                setup: expected,
+                checkout: None
+            },
+            "{name}"
+        );
+    }
+}
+
+/// Wave 06 Cycle 06, Part D item 1: the checkout problem the scheduler keeps
+/// is the inspection's `primary_not_checked_out` or `primary_dirty`, whatever
+/// other problems the configuration lists, and nothing without one.
+#[test]
+fn an_inspection_keeps_the_checkout_problem() {
+    use manyhands::{repository::ProblemDto, results::ProblemCode};
+
+    let problem = |code| ProblemDto {
+        code,
+        path: None,
+        target_id: None,
+    };
+    let cases = [
+        ("no problems", Vec::new(), None),
+        (
+            "not on the primary",
+            vec![problem(ProblemCode::PrimaryNotCheckedOut)],
+            Some(CheckoutProblem::NotOnPrimary),
+        ),
+        (
+            "the primary has changes",
+            vec![problem(ProblemCode::PrimaryDirty)],
+            Some(CheckoutProblem::Dirty),
+        ),
+        (
+            "among the configuration's own problems",
+            vec![
+                problem(ProblemCode::InvalidPath),
+                problem(ProblemCode::PrimaryDirty),
+            ],
+            Some(CheckoutProblem::Dirty),
+        ),
+        (
+            "another problem is not the checkout's",
+            vec![problem(ProblemCode::InvalidPath)],
+            None,
+        ),
+    ];
+    for (name, problems, expected) in cases {
+        let mut inspection = inspection(None, Vec::new());
+        inspection.configuration.problems = problems;
+        assert_eq!(inspected_of(&inspection).checkout, expected, "{name}");
+    }
+}
+
 /// Only a published setup is polled; a first-time one replaces today's
 /// poll, a change follows it unless it is on the remote today's poll
 /// already checks.

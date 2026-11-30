@@ -27,7 +27,7 @@ use super::{
     outcome::Ending, running::Shown,
 };
 use crate::desktop::{
-    model::activity::lifecycle_lines::{ENDING_STOPPED, merged},
+    model::activity::lifecycle_lines::{ENDING_DONE, ENDING_STOPPED, merged},
     view::frame::{Header, Tone},
 };
 
@@ -72,17 +72,34 @@ impl LifecycleDialog {
             (_, true) => (IconName::Archive, Tone::Accent),
             (_, false) => (IconName::GitMerge, Tone::Accent),
         };
-        let title = match (stage, ticket) {
-            (Stage::Ask, true) => close_title(short),
-            (Stage::Ask, false) => approve_title(short),
-            (Stage::Running, true) => CLOSING.to_owned(),
-            (Stage::Running, false) => MERGING.to_owned(),
+        let title = match (stage, self.titles(cx)) {
             (Stage::Waiting, _) => STILL_RUNNING.to_owned(),
-            (Stage::Done, true) => CLOSED.to_owned(),
-            (Stage::Done, false) => merged(&self.primary()),
-            (Stage::Failed, true) => COULDNT_CLOSE.to_owned(),
-            (Stage::Failed, false) => COULDNT_MERGE.to_owned(),
             (Stage::Stopped, _) => ENDING_STOPPED.to_owned(),
+            // A pull-request path's titles (Part F item 5): Done and the
+            // refusals that have their own header read the answer's.
+            (stage, Some(titles)) => {
+                let header = match stage {
+                    Stage::Ask => self.answered_header(cx),
+                    Stage::Done | Stage::Failed => {
+                        self.shown_outcome(cx).and_then(|outcome| outcome.header)
+                    }
+                    _ => None,
+                };
+                header.unwrap_or_else(|| match stage {
+                    Stage::Ask => titles.ask,
+                    Stage::Running => titles.running.to_owned(),
+                    Stage::Done => ENDING_DONE.to_owned(),
+                    _ => titles.failed.to_owned(),
+                })
+            }
+            (Stage::Ask, None) if ticket => close_title(short),
+            (Stage::Ask, None) => approve_title(short),
+            (Stage::Running, None) if ticket => CLOSING.to_owned(),
+            (Stage::Running, None) => MERGING.to_owned(),
+            (Stage::Done, None) if ticket => CLOSED.to_owned(),
+            (Stage::Done, None) => merged(&self.primary()),
+            (Stage::Failed, None) if ticket => COULDNT_CLOSE.to_owned(),
+            (_, None) => COULDNT_MERGE.to_owned(),
         };
         Header {
             icon: Some(icon),

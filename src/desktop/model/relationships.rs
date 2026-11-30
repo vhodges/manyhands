@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use manyhands::{
     canonical::ItemId,
     repository::{
-        ClosureState, DependencyDto, DependencyState, DependencyTreeDto, ItemDto, ItemDtoKind,
-        ItemListDto, ProblemDto,
+        DependencyDto, DependencyState, DependencyTreeDto, ItemDto, ItemDtoKind, ItemListDto,
+        ProblemDto,
     },
     results::ProblemCode,
 };
@@ -98,11 +98,8 @@ pub(crate) struct RelatedRow {
 
 impl RelatedRow {
     fn from_dependency(dependency: &DependencyDto, named: Option<(&Option<String>, &str)>) -> Self {
-        let (lifecycle, resolved) = match dependency.state {
-            DependencyState::Open | DependencyState::Closing => (Some(Lifecycle::Open), true),
-            DependencyState::Closed => (Some(Lifecycle::Closed), true),
-            DependencyState::Unresolved => (None, false),
-        };
+        let lifecycle = Lifecycle::of_dependency(dependency.state);
+        let resolved = lifecycle.is_some();
         let (slug, title) = match named.filter(|_| resolved) {
             Some((slug, title)) => (slug.clone(), Some(title.to_owned())),
             None => (None, None),
@@ -295,19 +292,13 @@ impl Relationships {
             .iter()
             .filter(|line| line.depth == 1)
             .map(|line| {
-                let (lifecycle, resolved) = match line.state {
-                    DependencyState::Open | DependencyState::Closing => {
-                        (Some(Lifecycle::Open), true)
-                    }
-                    DependencyState::Closed => (Some(Lifecycle::Closed), true),
-                    DependencyState::Unresolved => (None, false),
-                };
+                let lifecycle = Lifecycle::of_dependency(line.state);
                 RelatedRow {
                     id: line.id.clone(),
                     slug: line.slug.clone(),
                     title: line.title.clone(),
                     lifecycle,
-                    resolved,
+                    resolved: lifecycle.is_some(),
                 }
             })
             .collect()
@@ -335,10 +326,10 @@ impl Relationships {
                     id: item.id.clone()?,
                     slug: item.slug.clone(),
                     title: item.title.clone(),
-                    lifecycle: item.closure.as_ref().map(|closure| match closure.state {
-                        ClosureState::Closed => Lifecycle::Closed,
-                        ClosureState::Open | ClosureState::Closing => Lifecycle::Open,
-                    }),
+                    lifecycle: item
+                        .closure
+                        .as_ref()
+                        .map(|closure| Lifecycle::of_closure(closure.state)),
                     resolved: true,
                 })
             })
