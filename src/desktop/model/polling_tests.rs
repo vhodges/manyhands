@@ -94,12 +94,14 @@ fn cleanup_offers_follow_the_last_attempt() {
     // A request heard after the attempt completed takes its item's offer
     // away; one heard before, or of another item, or another repository's,
     // takes none.
-    fx.schedule.touched(&r, saved.clone(), fx.at(1));
-    fx.schedule.touched(&r, before.clone(), fx.at(-1));
-    fx.schedule.touched(&r, ItemId::generate(), fx.at(1));
+    // It says whether it stored the request, which the scheduler's entity
+    // asks before it publishes: a repository with no schedule keeps nothing.
+    assert!(fx.schedule.touched(&r, saved.clone(), fx.at(1)));
+    assert!(fx.schedule.touched(&r, before.clone(), fx.at(-1)));
+    assert!(fx.schedule.touched(&r, ItemId::generate(), fx.at(1)));
     fx.add("s", policy(None));
-    fx.schedule.touched(&root("s"), merged.clone(), fx.at(1));
-    fx.schedule.touched(&root("x"), merged.clone(), fx.at(1));
+    assert!(fx.schedule.touched(&root("s"), merged.clone(), fx.at(1)));
+    assert!(!fx.schedule.touched(&root("x"), merged.clone(), fx.at(1)));
     let mut left = expected.clone();
     left.remove(3);
     assert_eq!(fx.schedule.cleanup_offers(&r), left);

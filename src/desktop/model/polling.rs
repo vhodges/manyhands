@@ -777,17 +777,19 @@ impl PollSchedule {
     /// A request of this process of a kind that Clean up… must not offer an
     /// item after (a cleanup or retirement, a save, a comment, a move or a
     /// synchronization of it) was heard at `at` (LP6). A root with no
-    /// schedule keeps nothing.
-    pub fn touched(&mut self, root: &Root, item: ItemId, at: OffsetDateTime) {
-        if self.repos.contains_key(root) {
-            let held = self
-                .touches
-                .entry(root.clone())
-                .or_default()
-                .entry(item)
-                .or_insert(at);
-            *held = (*held).max(at);
+    /// schedule keeps nothing; true when the request was stored.
+    pub fn touched(&mut self, root: &Root, item: ItemId, at: OffsetDateTime) -> bool {
+        if !self.repos.contains_key(root) {
+            return false;
         }
+        let held = self
+            .touches
+            .entry(root.clone())
+            .or_default()
+            .entry(item)
+            .or_insert(at);
+        *held = (*held).max(at);
+        true
     }
 
     /// The items Clean up… is offered for in `root` (Part I item 2): every

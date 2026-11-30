@@ -586,8 +586,9 @@ impl Scheduler {
                 }
                 Heard::Touched { root, item } => {
                     let at = self.clock.utc();
-                    self.schedule.touched(&root, item, at);
-                    changed = true;
+                    // Only a request that was stored changes what Activity
+                    // offers: a root with no schedule keeps nothing.
+                    changed |= self.schedule.touched(&root, item, at);
                 }
                 Heard::Retirement(retiring) => self.retiring(retiring, cx),
                 Heard::Reconfiguration(Moment::Submitted, scope) => {
