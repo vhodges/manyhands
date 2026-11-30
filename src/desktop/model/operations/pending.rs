@@ -11,6 +11,7 @@ use manyhands::repository::{
 use super::{Operations, SYNCHRONIZATION_UNAVAILABLE};
 use crate::desktop::{
     model::{
+        lifecycle_lock::stranded_cleanup_step,
         list_state::ListState,
         navigation::UNAVAILABLE_CODES,
         stamp::{RepoKey, Stamp, ViewScope},
@@ -261,33 +262,30 @@ fn is_cleanup(operation: &OperationDto) -> bool {
 }
 
 /// Whether a pending row is a cleanup the record lists as abandoned and
-/// stranded (design Part K, LP5; Baseline Fact 27): the library lists an
-/// abandoned cleanup only while its reservation row is held by a lost
-/// process, and a holder that still works under the row is not stranded
-/// (`attribution.live`): that holder is never taken from.
+/// stranded (design Part K, LP4 and LP5; Baseline Fact 27; Ruling 13-1a): a
+/// listed cleanup at `abandoned`, as the lock reads it, through the one
+/// predicate they share.
 pub(crate) fn stranded_cleanup(operation: &OperationDto) -> bool {
-    is_cleanup(operation)
-        && operation.state == ABANDONED
-        && operation.attribution.live != Some(true)
+    LifecycleVerb::of_row(operation)
+        .is_some_and(|verb| stranded_cleanup_step(verb, &operation.state))
 }
 
 /// The steps of a cleanup record before its remote deletion was observed,
 /// at which `operation abandon` ends it (`bridges/abandon.rs`).
 const ABANDONABLE_CLEANUP_STEPS: [&str; 2] = ["confirmed", "remote_deleting"];
 
-/// The step of a cleanup record that was abandoned.
-const ABANDONED: &str = "abandoned";
-
 /// Abandon is offered for a pending local operation with an ID, and for a
 /// cleanup row (design Part K, LP5; R-37) with an operation ID that is before
 /// its remote deletion was observed, at `confirmed` or `remote_deleting`, or
-/// is stranded. A cleanup row of the request this process runs or has queued
-/// is offered none: its caller leaves it out, as it knows the worker.
+/// is stranded. A stranded one is offered it only while no holder still
+/// works under its row (`attribution.live`): a live holder is never taken
+/// from (Ruling 13-1a). A cleanup row of the request this process runs or has
+/// queued is offered none: its caller leaves it out, as it knows the worker.
 pub(crate) fn abandon_offered(operation: &OperationDto) -> bool {
     if is_cleanup(operation) {
         return operation.operation_id.is_some()
             && (ABANDONABLE_CLEANUP_STEPS.contains(&operation.state.as_str())
-                || stranded_cleanup(operation));
+                || (stranded_cleanup(operation) && operation.attribution.live != Some(true)));
     }
     operation.family == OperationFamily::Local
         && operation.operation_id.is_some()

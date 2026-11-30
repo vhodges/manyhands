@@ -118,6 +118,15 @@ pub(crate) struct Held {
 /// (Baseline Fact 27).
 const ABANDONED: &str = "abandoned";
 
+/// Whether a listed lifecycle row of `verb` at `step` is a stranded
+/// cleanup (design Part K, LP4 and LP5; Ruling 13-1a): a cleanup at
+/// `abandoned`, which the library lists only while its reservation row is
+/// held by a lost process (`read/status.rs`). The lock's words and
+/// Activity's say the same of it.
+pub(crate) fn stranded_cleanup_step(verb: LifecycleVerb, step: &str) -> bool {
+    verb == LifecycleVerb::Cleanup && step == ABANDONED
+}
+
 /// A lifecycle row of L2, as the lock reads it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct RecordRow {
@@ -400,8 +409,7 @@ impl LifecycleLocks {
             .or_else(|| rows().next());
         Held {
             verb: row.map(|row| row.verb),
-            stopped: row
-                .is_some_and(|row| row.verb == LifecycleVerb::Cleanup && row.step == ABANDONED),
+            stopped: row.is_some_and(|row| stranded_cleanup_step(row.verb, &row.step)),
             pull_request,
         }
     }

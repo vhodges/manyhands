@@ -16,8 +16,8 @@
 use gpui_kit::TestAppContext;
 use manyhands::{
     repository::{
-        CancellationToken, ConfirmationId, FailurePoint, Mutation, MutationCall, NoProgress,
-        OperationAction, OperationId, PrepareDataDto, RepositoryService, RequestId,
+        CancellationToken, ConfirmationId, FailurePoint, Mutation, MutationCall, MutationDataDto,
+        NoProgress, OperationAction, OperationId, PrepareDataDto, RepositoryService, RequestId,
         TicketCloseInput, keys::SessionCredentials,
     },
     results::ResultCode,
@@ -31,7 +31,10 @@ use super::{
     },
 };
 use crate::desktop::{
-    model::lifecycle_lock::{LockSource, LockState},
+    model::{
+        activity::rows::RowKey,
+        lifecycle_lock::{LockSource, LockState},
+    },
     services::{
         JobKind,
         requests::{Intent, RequestState},
@@ -149,4 +152,162 @@ async fn a_child_resolutions_resume_sends_the_holding_close_again(cx: &mut TestA
         "it shows the close sent again"
     );
     assert_eq!(shell.label("lifecycle-ending", cx).as_deref(), Some("Done"));
+}
+
+/// K83 and K163 (S25; design LP11, Ruling 13-2), canned: a withdraw's
+/// listed row is a `Close` row, so Review changes… on it in Activity opens
+/// the sheet as the close's, which holds no request (`PendingSource::Close`
+/// reads as `SheetSource::Close(None)`, K83's row). The resolution's
+/// follow-on resumes the row, and the dialog that follows the resume is the
+/// row's verb's by its command: the withdraw's. A close's row, and a
+/// promote's, still open theirs. The rows, the conflict reads and the
+/// answers are canned: nothing is asserted of the repository.
+#[gpui_kit::test]
+async fn a_withdraw_rows_conflict_follows_on_as_the_withdraw(cx: &mut TestAppContext) {
+    use manyhands::repository::{
+        ItemDtoKind, OperationAttributionDto, OperationDto, OperationFamily, OperationListDto,
+        OperationNextAction, OperationOwner,
+    };
+    use manyhands::results::{Envelope, Scope};
+
+    use crate::desktop::{
+        services::{
+            ReadKind, ReadResult,
+            pending_conflicts::{PendingConflict, PendingSource},
+            requests::LifecycleVerb,
+        },
+        view::{
+            activity_support::{act, offered, refresh},
+            conflict::REVIEW_CHANGES,
+        },
+    };
+
+    let mut failures: Vec<String> = Vec::new();
+    for (name, command, verb) in [
+        (
+            "K163 a withdraw's row",
+            Some("ticket withdraw-closure"),
+            LifecycleVerb::Withdraw,
+        ),
+        (
+            "K166 a close's row",
+            Some("ticket close"),
+            LifecycleVerb::Close,
+        ),
+        ("K165 a row with no command", None, LifecycleVerb::Close),
+    ] {
+        let (shell, root, operation) = local_shell(cx, |fixture, root| {
+            fixture.commit_ticket(root, TICKET, "Untitled", "");
+            fixture.refresh(root);
+            fixture.save_ticket(root, TICKET, "Held");
+            fixture.refresh(root);
+            OperationId::new()
+        });
+        let list = OperationListDto {
+            items: vec![OperationDto {
+                operation_id: Some(operation.to_string()),
+                family: OperationFamily::Remote,
+                owner: OperationOwner::Repository,
+                action: OperationAction::Close,
+                state: "integrating".to_owned(),
+                completed_step: None,
+                next_action: Some(OperationNextAction::Resume),
+                item_id: Some(TICKET.to_owned()),
+                key_id: None,
+                worktree: None,
+                updated_at: None,
+                failure_code: None,
+                attribution: OperationAttributionDto {
+                    command: command.map(str::to_owned),
+                    ..Default::default()
+                },
+            }],
+            complete: true,
+        };
+        // The rows as the library lists them, and the probe's finding that
+        // the row's conflict waits (the real list read cannot be canned).
+        shell.backend.answer_pending(Some(list.clone()));
+        shell.operations(cx).update(cx, |operations, _| {
+            let stamp = operations.load_pending(key(&root));
+            operations.apply_pending(stamp, ReadResult::Ok(list));
+        });
+        shell
+            .backend
+            .answer_next_conflict_read(canned(operation, vec![canned_path(TICKET, '1')]));
+        shell.workspace.update(cx, |workspace, _| {
+            workspace.seed_pending_conflicts(
+                key(&root),
+                vec![PendingConflict {
+                    operation_id: operation,
+                    source: PendingSource::Close,
+                    item: item_id(TICKET),
+                    kind: ItemDtoKind::Ticket,
+                    slug: None,
+                    folder: None,
+                }],
+            )
+        });
+        let entry = RowKey::Pending {
+            root: key(&root),
+            operation: operation.to_string(),
+        };
+        refresh(&shell, cx);
+        assert!(
+            offered(&shell, &entry, REVIEW_CHANGES, cx).is_some(),
+            "{name}: Review changes… is offered on the row"
+        );
+        act(&shell, &entry, REVIEW_CHANGES, cx);
+        until_present(&shell, "conflict-save", cx).await;
+        shell.click(("conflict-keep-mine", 0usize), cx);
+        shell
+            .backend
+            .hold_job_return_answering(JobKind::ConflictResolve, applied())
+            .release();
+        shell.backend.answer_job(
+            JobKind::OperationResume,
+            Envelope::<MutationDataDto>::failure(
+                "operation resume",
+                Scope::default(),
+                ResultCode::OperationNotFound,
+                Vec::new(),
+            ),
+        );
+        // The list is read again after each request, and the real one lists
+        // none of these rows: the reread waits until the dialog has opened.
+        let _list = shell.backend.hold_read(ReadKind::Operations);
+        shell.click("conflict-save", cx);
+        shell
+            .until_drawn(cx, "the dialog follows the resume", |_, cx| {
+                cx.update(|cx| {
+                    cx.try_global::<OpenedLifecycle>()
+                        .and_then(|opened| opened.0.upgrade())
+                })
+                .is_some()
+            })
+            .await;
+        let opened = cx
+            .update(|cx| {
+                cx.try_global::<OpenedLifecycle>()
+                    .and_then(|opened| opened.0.upgrade())
+            })
+            .map(|dialog| {
+                dialog.read_with(cx, |dialog, _| {
+                    dialog
+                        .intent()
+                        .lifecycle_item()
+                        .map(|(verb, _, id)| (verb, id.to_string()))
+                })
+            });
+        let expected = Some((verb, TICKET.to_owned()));
+        if opened != Some(expected.clone()) {
+            failures.push(format!(
+                "{name}: the dialog opened on {opened:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the rows that fail:\n{}",
+        failures.join("\n")
+    );
 }

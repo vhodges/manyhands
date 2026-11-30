@@ -593,8 +593,13 @@ async fn a_resumed_child_conflict_offers_resolve_and_resume(cx: &mut TestAppCont
 /// (K166). The row's Resume is Activity's `ResumeLifecycle`, which carries the
 /// verb (S30), and the resume it sends is answered by a canned answer: no
 /// library call runs. Every row is opened and then judged, so one run names
-/// every row that fails. A conflict resolution's follow-on (S25) is Task 9's
-/// `closing_a_withdraw_s_conflict_sheet_sends_the_withdraw_again`.
+/// every row that fails. A conflict resolution's follow-on (S25) has two
+/// routes, each with its own test: the sheet opened from a withdraw's own
+/// dialog (Task 9's
+/// `closing_a_withdraw_s_conflict_sheet_sends_the_withdraw_again`), and the
+/// sheet opened from a withdraw row's Review changes… in Activity, which
+/// holds no request and takes its verb from the listed row (Ruling 13-2;
+/// `conflict::lifecycle_resume_tests::a_withdraw_rows_conflict_follows_on_as_the_withdraw`).
 #[gpui_kit::test]
 async fn resume_opens_the_verb_s_dialog(cx: &mut TestAppContext) {
     use manyhands::repository::{

@@ -2446,8 +2446,9 @@ fn pending_rows(
 /// with an operation ID that this process has not queued or running, at
 /// `confirmed`, at `remote_deleting` and at `abandoned` when stranded (LP5,
 /// R-37, Baseline Fact 27: the library lists an `abandoned` cleanup only
-/// while its reservation row is stranded, and a holder that still works is
-/// not stranded). The rows are built as `read/status.rs` lists them, and
+/// while its reservation row is stranded, so every listed one is stranded
+/// for the words; a holder that still works under it is never taken from, so
+/// Abandon is not offered for it: Ruling 13-1a). The rows are built as `read/status.rs` lists them, and
 /// every row is built and then judged, so one run names every row that
 /// fails.
 #[test]
@@ -2642,11 +2643,11 @@ fn lifecycle_rows_say_their_verb_and_offer_its_actions() {
         Case {
             live: Some(true),
             ..cleanup(
-                "K139a cleanup at abandoned, not stranded (a holder works under it)",
+                "K139a cleanup at abandoned, a holder works under it",
                 OperationAction::Close,
                 "abandoned",
                 None,
-                cleaning,
+                stopped,
                 &[],
             )
         },
@@ -2734,6 +2735,94 @@ fn lifecycle_rows_say_their_verb_and_offer_its_actions() {
                     case.offers
                 ));
             }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the rows that fail:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Ruling 13-1a (LP4 and LP5): a listed cleanup at `abandoned` is stranded
+/// for the words, whoever holds its row: the lock says "Cleanup stopped" and
+/// Activity "Cleaning up … stopped" for the same row, with or without a
+/// holder that still works under it (`attribution.live`), through the one
+/// predicate they share. Only Abandon differs: it is never offered for a
+/// live holder's row.
+#[test]
+fn a_stranded_cleanup_reads_the_same_in_the_lock_and_in_activity() {
+    use manyhands::repository::{ItemDtoKind, OperationAttributionDto};
+
+    use crate::desktop::{
+        model::{activity::rows::RowKey, lifecycle_lock::LockKey},
+        view::item::lock_words_of,
+    };
+
+    const ROOT: &str = "/fixture/a";
+    const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5KC0";
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+
+    let mut failures: Vec<String> = Vec::new();
+    for (name, step, live, stopped, abandon) in [
+        ("abandoned, no holder", "abandoned", None, true, true),
+        (
+            "abandoned, a lost holder",
+            "abandoned",
+            Some(false),
+            true,
+            true,
+        ),
+        (
+            "abandoned, a holder that works",
+            "abandoned",
+            Some(true),
+            true,
+            false,
+        ),
+        ("confirmed", "confirmed", None, false, true),
+        ("remote_deleted", "remote_deleted", None, false, false),
+    ] {
+        let listed = OperationDto {
+            operation_id: Some(LISTED.to_owned()),
+            item_id: Some(ITEM.to_owned()),
+            state: step.to_owned(),
+            attribution: OperationAttributionDto {
+                command: Some("context cleanup".to_owned()),
+                live,
+                ..Default::default()
+            },
+            ..operation(
+                OperationFamily::Remote,
+                OperationAction::Close,
+                (step != "abandoned").then_some(OperationNextAction::Resume),
+            )
+        };
+        let mut operations = Operations::default();
+        let stamp = operations.load_pending(ROOT.to_owned());
+        operations.apply_pending(stamp, ReadResult::Ok(list(vec![listed])));
+        let held = operations.locks().held(&LockKey::new(ROOT, ITEM), None);
+        if held.stopped != stopped
+            || (lock_words_of(ItemDtoKind::Ticket, held) == "Cleanup stopped") != stopped
+        {
+            failures.push(format!("{name}: the lock's stopped is {}", held.stopped));
+        }
+        let rows = pending_rows(&operations, false, true);
+        let key = RowKey::Pending {
+            root: ROOT.to_owned(),
+            operation: LISTED.to_owned(),
+        };
+        let title = rows.iter().find(|row| row.key == key).map(|row| &row.title);
+        let says_stopped = title.is_some_and(|title| title.ends_with(" stopped"));
+        if says_stopped != stopped {
+            failures.push(format!("{name}: Activity reads {title:?}"));
+        }
+        let offers_abandon = rows
+            .iter()
+            .find(|row| row.key == key)
+            .is_some_and(|row| row.menu.iter().any(|offer| offer.label == "Abandon"));
+        if offers_abandon != abandon {
+            failures.push(format!("{name}: Abandon is offered: {offers_abandon}"));
         }
     }
     assert!(

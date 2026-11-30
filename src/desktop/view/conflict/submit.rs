@@ -11,7 +11,7 @@ use super::{CHANGED, EARLIER_USED, NOT_SENT_AGAIN, ResolveSheet, SheetSource};
 use crate::desktop::{
     model::conflict::ConflictModel,
     services::{
-        requests::{DesktopRequestId, Intent, Lane, PathResolution, RequestState},
+        requests::{DesktopRequestId, Intent, Lane, LifecycleVerb, PathResolution, RequestState},
         resolutions::{Followed, Followup, KeptSet, ResolutionStore, ResolutionStoreError},
     },
     view::{
@@ -386,7 +386,14 @@ impl ResolveSheet {
         let followed = self.services.followups().take_followed(resolution);
         if let (Some(Followed::Resumed(resume)), Some(intent)) = (
             followed,
-            self.source.lifecycle().map(|(verb, _)| {
+            self.source.lifecycle().map(|(verb, held)| {
+                // A source that holds no request, a pending row's, reads
+                // as its kind's close or promote; the verb is the listed
+                // row's, by its command (LP11).
+                let verb = match held {
+                    None => self.listed_verb(cx).unwrap_or(verb),
+                    Some(_) => verb,
+                };
                 verb.request(self.root.clone(), self.item.clone(), self.heading.kind)
             }),
         ) {
@@ -422,6 +429,17 @@ impl ResolveSheet {
                 cx,
             );
         }
+    }
+
+    /// The verb of the lifecycle row the sheet's operation is, as the rows
+    /// last read list it (`LifecycleVerb::of_row`), when it is listed.
+    fn listed_verb(&self, cx: &App) -> Option<LifecycleVerb> {
+        self.services
+            .operations()
+            .read(cx)
+            .locks()
+            .item_of(self.root.to_str()?, &self.operation_id.to_string())
+            .map(|(verb, _, _)| verb)
     }
 
     /// Resume: the synchronization goes on with no input (P15), and the
