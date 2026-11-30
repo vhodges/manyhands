@@ -485,6 +485,26 @@ async fn cleanup_lifecycle(
             ..Default::default()
         },
     };
+    // The resume settled its row, and the list no longer holds it: what
+    // Activity says of the resumed row comes from the answer alone.
+    let unlist = |cx: &mut TestAppContext| -> bool {
+        let empty = OperationListDto {
+            items: vec![],
+            complete: true,
+        };
+        shell.backend.answer_pending(Some(empty.clone()));
+        shell.operations(cx).update(cx, |operations, _| {
+            let stamp = operations.load_pending(key(root));
+            operations.apply_pending(stamp, ReadResult::Ok(empty.clone()));
+            operations
+                .locks_mut()
+                .rows_read(&key(root), &ReadResult::Ok(empty));
+        });
+        shell.run(cx);
+        shell.operations(cx).read_with(cx, |operations, _| {
+            operations.locks().item_of(&root_text, LISTED).is_none()
+        })
+    };
     let seed = |cx: &mut TestAppContext| {
         let list = OperationListDto {
             items: vec![listed.clone()],
@@ -526,9 +546,13 @@ async fn cleanup_lifecycle(
     }
     reads = item_reads();
     // The resumed row says what the answer says (K33), in the cleanup's
-    // words, with its lifecycle row gone from the list: the workspace's own
-    // reread dropped it once the resume settled it, and the answer's data
+    // words, with its lifecycle row gone from the list: the answer's data
     // names the path (Ruling 9-4).
+    if !unlist(cx) {
+        failures.push(format!(
+            "{who} 3 resumed: the lifecycle row is still listed"
+        ));
+    }
     let after_resume = described(cx, resume);
     if !after_resume
         .as_ref()

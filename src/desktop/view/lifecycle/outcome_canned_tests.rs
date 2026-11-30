@@ -2616,6 +2616,12 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
     // its preview, which names the remote as the workspace does, none here.
     let rows = pull_request_rows(&root);
     let mut n = 0;
+    // A cleanup that stopped says why in its outcome lines, from its `pending`
+    // value (F7-45 to F7-49): never that a cancellation finished, nor which
+    // steps completed, which are a stopped close's words.
+    let says_cancelled = |shell: &Shell, cx: &mut TestAppContext| {
+        shell.present("lifecycle-cancellation", cx) || shell.present("lifecycle-completed", cx)
+    };
     for (name, action, envelope, want) in rows {
         // A canned `busy` is waited out and taken again by the worker, so
         // that the run's own answer is never one (F7-48): it is read shown
@@ -2629,6 +2635,9 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             if found != expected {
                 failures.push(format!("A, {name}: found {found:?}, expected {expected:?}"));
             }
+            if action.is_cleanup() && says_cancelled(&shell, cx) {
+                failures.push(format!("A, {name}: says a cancellation finished"));
+            }
             shell.keys("escape", cx);
             shell.run(cx);
         }
@@ -2639,6 +2648,9 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         let expected = want.seen("the remote");
         if found != expected {
             failures.push(format!("B, {name}: found {found:?}, expected {expected:?}"));
+        }
+        if action.is_cleanup() && says_cancelled(&shell, cx) {
+            failures.push(format!("B, {name}: says a cancellation finished"));
         }
         shell.keys("escape", cx);
         shell.run(cx);
@@ -2651,6 +2663,9 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             let found = seen(&shell, cx);
             if found != expected {
                 failures.push(format!("C, {name}: found {found:?}, expected {expected:?}"));
+            }
+            if action.is_cleanup() && says_cancelled(&shell, cx) {
+                failures.push(format!("C, {name}: says a cancellation finished"));
             }
             shell.keys("escape", cx);
             shell.run(cx);
