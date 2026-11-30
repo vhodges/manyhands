@@ -279,14 +279,7 @@ impl LifecycleDialog {
             return;
         }
         let reach = Reach::of(&envelope, self.reached);
-        let offers = self.offers(
-            id,
-            &envelope,
-            ending,
-            &reach,
-            &self.way_out(&envelope, cx),
-            cx,
-        );
+        let offers = self.offers(id, &envelope, ending, &reach, &self.way_out(&envelope), cx);
         if offers.retry && !offers.waiting {
             self.resend(cx);
         } else if offers.credential == Some(Credential::Locked) && !offers.waiting {

@@ -1187,12 +1187,6 @@ fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<Mutatio
     let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
     let inspect_ = || inspect(root);
     let retry_ = || retry(RequestId::new());
-    let history = || {
-        RecoveryAction::new(
-            RecoveryActionKind::RemoteHistory,
-            [("root", key(root).into())],
-        )
-    };
     let answered = |action: Action, code, outcome, data, effects, recovery| {
         branch_answer(root, action.kind(), code, outcome, data, effects, recovery)
     };
@@ -1461,27 +1455,6 @@ fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<Mutatio
             close,
             remote_changed(close, "close"),
             remote_changed_want(),
-        ),
-        (
-            "F7-16a a close stopped at an unresolved history",
-            close,
-            answered(
-                close,
-                ResultCode::RecoveryRequired,
-                Outcome::Partial,
-                None,
-                effects(true, false),
-                vec![history(), prepare()],
-            ),
-            Want {
-                stage: failed,
-                title: "Couldn't finish closing",
-                lines: vec![],
-                guidance: vec![HISTORY_UNRESOLVED_GUIDANCE],
-                buttons: vec![],
-                link: Link::None,
-                no_record: false,
-            },
         ),
         (
             "F7-17 a close whose index step is owed",
@@ -1884,6 +1857,66 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         let expected = want.seen("the remote");
         if found != expected {
             failures.push(format!("B, {name}: found {found:?}, expected {expected:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+
+    // F7-16a and F7-23 (Ruling 8-1): the library answers a close's unresolved
+    // history and a new branch's refused removal of its old copy alike, with
+    // `recovery_required`, no data and no recovery. The held preview tells
+    // them apart: the existing-branch path gives the history guidance, a new
+    // branch and a run with no preview (a resumed one) give none. None offers
+    // NO_RECORD or Prepare again.
+    for (name, action, held, guidance) in [
+        (
+            "F7-16a a close, its preview held",
+            Action::Close,
+            true,
+            vec![HISTORY_UNRESOLVED_GUIDANCE],
+        ),
+        (
+            "F7-23 a new branch, its preview held",
+            Action::NewBranch,
+            true,
+            vec![],
+        ),
+        (
+            "F7-23 a close, no preview held",
+            Action::Close,
+            false,
+            vec![],
+        ),
+    ] {
+        let stopped = branch_answer(
+            &root,
+            ItemDtoKind::Ticket,
+            ResultCode::RecoveryRequired,
+            Outcome::Partial,
+            None,
+            effects(true, false),
+            vec![],
+        );
+        if held {
+            asking(&shell, &root, action, cx).await;
+            confirmed(&shell, ItemDtoKind::Ticket, stopped, cx).await;
+        } else {
+            n += 1;
+            reopened(&shell, &root, 400 + n, ItemDtoKind::Ticket, stopped, cx).await;
+        }
+        let found = seen(&shell, cx);
+        let want = Want {
+            stage: Stage::Failed,
+            title: "Couldn't finish closing",
+            lines: vec![],
+            guidance,
+            buttons: vec![],
+            link: Link::None,
+            no_record: false,
+        }
+        .seen("origin");
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
         }
         shell.keys("escape", cx);
         shell.run(cx);

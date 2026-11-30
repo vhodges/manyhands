@@ -40,7 +40,7 @@ use manyhands::{
         ItemDtoKind, LifecycleBlocker, LifecyclePublicationPendingReason, LifecycleWayOut,
         MutationDataDto, ProgressStage, PullRequestDto, lifecycle_way_out,
     },
-    results::{Envelope, RecoveryActionKind, ResultCode},
+    results::{Envelope, ResultCode},
 };
 
 use super::{
@@ -230,16 +230,27 @@ impl LifecycleDialog {
         }
     }
 
+    /// The path the dialog's held preview plans, once confirmed or at the
+    /// confirm stage; `None` where it holds none (a resume or a reopened run).
+    fn held_path(&self) -> Option<LifecyclePath> {
+        if let Some(plan) = &self.plan {
+            return Some(plan.path());
+        }
+        match &self.phase {
+            Phase::Confirm { preview, .. } => Plan::of(&preview.details).map(|plan| plan.path()),
+            _ => None,
+        }
+    }
+
     /// The way out of `envelope`: the library's; for a resume that stopped on
     /// a child's conflict, whose command the library routes none for, Review
     /// changes… on the operation the answer names (decision 11); and for a
-    /// pull-request close's stop with no data whose recovery names the remote
-    /// history, resolving it (F7-16a).
-    pub(super) fn way_out(
-        &self,
-        envelope: &Envelope<MutationDataDto>,
-        cx: &App,
-    ) -> Vec<LifecycleWayOut> {
+    /// close's `recovery_required` with no data, which the library gives
+    /// alike for an unresolved history and for a refused removal of a new
+    /// branch's old copy (Ruling 8-1), the history guidance when the held
+    /// preview names the existing-branch path (F7-16a), and none when it
+    /// names a new branch or none is held (F7-23).
+    pub(super) fn way_out(&self, envelope: &Envelope<MutationDataDto>) -> Vec<LifecycleWayOut> {
         let mut route = lifecycle_way_out(envelope);
         if !route
             .iter()
@@ -256,11 +267,7 @@ impl LifecycleDialog {
         }
         if envelope.data.is_none()
             && envelope.code == ResultCode::RecoveryRequired
-            && envelope
-                .recovery
-                .iter()
-                .any(|action| action.action == RecoveryActionKind::RemoteHistory)
-            && self.outcome_of(envelope, cx).is_some()
+            && self.held_path() == Some(LifecyclePath::PullRequestClose)
         {
             route.push(LifecycleWayOut::ResolveHistory);
         }
@@ -463,7 +470,7 @@ impl LifecycleDialog {
         let ending = Ending::of(envelope);
         let data = lifecycle_data(envelope);
         let reach = Reach::of(envelope, self.reached);
-        let way_out = self.way_out(envelope, cx);
+        let way_out = self.way_out(envelope);
         let outcome = self.outcome_of(envelope, cx);
         let message = self.message_of(envelope.code, &envelope.message);
         let offers = self.offers(id, envelope, ending, &reach, &way_out, cx);
@@ -642,7 +649,7 @@ impl LifecycleDialog {
         offers: &Offers,
         cx: &Context<Self>,
     ) -> Vec<(bool, AnyElement)> {
-        let mut buttons = self.repair_buttons(&self.way_out(envelope, cx), offers.waiting, cx);
+        let mut buttons = self.repair_buttons(&self.way_out(envelope), offers.waiting, cx);
         if offers.retry && !offers.waiting {
             let retry = self.on(cx, |dialog, _, cx| dialog.resend(cx));
             buttons.push(button("lifecycle-retry", RETRY, true, retry));
