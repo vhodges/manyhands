@@ -226,8 +226,10 @@ pub(crate) fn shared_copy_line(copy: &SharedCopy) -> String {
     format!("Shared copy: {} \u{b7} {}", copy.name, copy.location)
 }
 
-/// How an item not shared yet is named: main as "main", an item by its
-/// title when it has a kind and its title is known, else by its ID.
+/// How an item not shared yet is named: main by the primary branch's name
+/// (the configured one, else the setup's target, else "the primary branch"),
+/// an item by its title when it has a kind and its title is known, else by
+/// its ID.
 fn target_name(facts: &RepoFacts<'_>, target: &AttemptTarget) -> String {
     if target.main {
         return primary_words(&facts.entry.summary).text().to_owned();

@@ -468,8 +468,10 @@ fn kind_of(kind: AuthoringKind) -> TargetKind {
 
 /// The item a request is of, when it is a kind of request a Clean up… offer
 /// of that item must not outlive (LP6): a cleanup or a retirement, a save, a
-/// checkpoint of a conflict's or a local sync's resolution, a comment, a
-/// move, or a synchronization.
+/// comment, a move, or a synchronization (a share, a republish or a local
+/// sync). A conflict's resolution and a local sync's are not counted here:
+/// a local sync's that committed is heard as a save when it finishes
+/// (`sharing`).
 fn touched(intent: &Intent) -> Option<Heard> {
     let item = match intent {
         Intent::ContextCleanup { id, .. }
@@ -497,8 +499,9 @@ pub(crate) fn heard(event: &WorkerEvent, operations: &Operations) -> Option<Hear
         return Some(Heard::Retirement(retiring));
     }
     match event {
-        // A retry or a Prepare again is not a new submission.
         WorkerEvent::Queued(request) => {
+            // A retry or a Prepare again is not a new submission: it is no
+            // `Submitted` moment, but it still touches its item.
             let scope = scope_of(&request.intent, false).filter(|_| request.attempt <= 1);
             match scope {
                 Some(scope) => Some(Heard::Reconfiguration(Moment::Submitted, scope)),

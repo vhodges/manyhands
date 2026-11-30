@@ -15,7 +15,7 @@ use crate::desktop::services::requests::Intent;
 pub(super) struct Names {
     /// The repository: its folder name, or "Application" for a key command.
     pub repo: String,
-    /// The repository's main branch when known, else "main".
+    /// The repository's main branch when known, else "the primary branch".
     pub primary: String,
     /// The repository is in pull-request mode: its action on the primary
     /// branch is an update, not a share (R-2).

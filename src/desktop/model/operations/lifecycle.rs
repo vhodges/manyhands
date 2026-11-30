@@ -23,8 +23,9 @@ pub(crate) struct Subject {
     pub item: ItemId,
     /// The item's kind, when the request, the row or the data says.
     pub kind: Option<ItemDtoKind>,
-    /// The verb of the lifecycle row a resume names, when the rows list it
-    /// (R-25); none for a request's own answer.
+    /// The request's own verb when it is a lifecycle request, else, for a
+    /// resume, that of the lifecycle row it names when the rows list it
+    /// (R-25).
     pub verb: Option<LifecycleVerb>,
 }
 
