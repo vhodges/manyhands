@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06 design](2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md) (revision 4), under the [Cycle document](../Cycles/wave-06-cycle-06-desktop-for-pull-request-mode.md) and the [Pull-Request Mode RFC](../RFC/pull-request-mode.md).
 
-Status: **approved**, 2026-11-29 (Cycle document decision 7): revision 4, with the approval's edits in revision 5 (the status, the follow-on ticket's name, vh-fk279's closure). Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 and revision 5's edits have not been independently reviewed. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for Task 6a's checkpoint and the final review.
+Status: **approved**, 2026-11-29 (Cycle document decision 7): revision 4, with the approval's edits in revision 5 (the status, the follow-on ticket's name, vh-fk279's closure). Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 and revision 5's edits have not been independently reviewed. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for Task 6a's checkpoint and the final review. Implementation: **done**: the owner approved the review on 2026-11-30, and the ticket was closed and merged on 2026-11-30 at `413fd62b`.
 
 ## Global Constraints
 
