@@ -64,6 +64,7 @@ use crate::desktop::{
             copy::{SHARE_ITEM, VERB_APPROVING, VERB_CLOSING, setup_pending},
             lifecycle_lines::{
                 BranchNames, BranchOutcome, LifecyclePath, answer_blockers, branch_outcome,
+                branch_written,
             },
         },
         link_actions::{LinkAction, LinkActions},
@@ -242,14 +243,23 @@ impl LifecycleDialog {
         }
     }
 
+    /// Whether `envelope` is a close's unresolved history (F7-16a, Ruling
+    /// 8-1a): `recovery_required` with no data and nothing written, from a
+    /// run whose held preview names the existing-branch path. The library's
+    /// close runs its context child before it records anything, so this stop
+    /// writes nothing; a no-data stop with a commit written is F7-23's, and
+    /// one with no such preview (a new branch, a resume) is today's.
+    pub(super) fn history_stop(&self, envelope: &Envelope<MutationDataDto>) -> bool {
+        envelope.data.is_none()
+            && envelope.code == ResultCode::RecoveryRequired
+            && !branch_written(envelope)
+            && self.held_path() == Some(LifecyclePath::PullRequestClose)
+    }
+
     /// The way out of `envelope`: the library's; for a resume that stopped on
     /// a child's conflict, whose command the library routes none for, Review
     /// changes… on the operation the answer names (decision 11); and for a
-    /// close's `recovery_required` with no data, which the library gives
-    /// alike for an unresolved history and for a refused removal of a new
-    /// branch's old copy (Ruling 8-1), the history guidance when the held
-    /// preview names the existing-branch path (F7-16a), and none when it
-    /// names a new branch or none is held (F7-23).
+    /// close's unresolved history (`history_stop`), the history guidance.
     pub(super) fn way_out(&self, envelope: &Envelope<MutationDataDto>) -> Vec<LifecycleWayOut> {
         let mut route = lifecycle_way_out(envelope);
         if !route
@@ -265,10 +275,7 @@ impl LifecycleDialog {
                 operation_id: review.operation_id.to_string(),
             });
         }
-        if envelope.data.is_none()
-            && envelope.code == ResultCode::RecoveryRequired
-            && self.held_path() == Some(LifecyclePath::PullRequestClose)
-        {
+        if self.history_stop(envelope) {
             route.push(LifecycleWayOut::ResolveHistory);
         }
         route

@@ -530,9 +530,10 @@ pub(crate) fn branch_outcome(
                     outcome.lines.push(REMOTE_CHANGED.to_owned());
                     outcome.own_way_on = true;
                 }
-                ResultCode::RecoveryRequired if envelope.data.is_none() => {
-                    outcome.own_way_on = true;
-                }
+                // A no-data `recovery_required` is a stop of today's kind
+                // unless its commit was written (`branch_written`) or the
+                // dialog's held preview makes it an unresolved history
+                // (Ruling 8-1a): the dialog reads those.
                 ResultCode::DiscoveryPending => outcome.own_way_on = true,
                 _ => {}
             }
@@ -575,10 +576,12 @@ pub(crate) fn branch_outcome(
                     outcome.lines.push(branch_gone_approve_again(remote));
                     outcome.own_way_on = true;
                 }
+                // Its history stop carries data (F7-31); a no-data stop is
+                // today's (Ruling 8-1a).
                 ResultCode::RecoveryRequired
                     if matches!(
                         envelope.data,
-                        None | Some(MutationDataDto::PullRequestPromotion(_))
+                        Some(MutationDataDto::PullRequestPromotion(_))
                     ) =>
                 {
                     outcome.own_way_on = true;

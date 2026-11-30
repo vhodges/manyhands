@@ -392,7 +392,7 @@ async fn each_way_out_offers_its_button(cx: &mut TestAppContext) {
     shell.click("lifecycle-resume", cx);
     let resumed = shell.requests(cx, |request| {
         matches!(&request.intent, Intent::OperationResume { operation_id, .. }
-            if *operation_id == OperationId::parse(OPERATION).unwrap())
+            if *operation_id == OperationId::parse(RESUMED_OPERATION).unwrap())
     });
     assert_eq!(resumed.len(), 1, "Resume sent its operation");
     shell.until_ended(resumed[0], cx).await;
@@ -886,7 +886,9 @@ pub(super) fn details(root: &Path, action: Action) -> PreviewDetailsDto {
                 branch: BRANCH.to_owned(),
                 primary_branch: "main".to_owned(),
                 remote: Some("origin".to_owned()),
-                context_oid: Some(TIP.to_owned()),
+                // A new branch's `context_oid` is the old copy's tip, which is
+                // also what it retires, as the library gives it.
+                context_oid: Some(if new_branch { OLD_TIP } else { TIP }.to_owned()),
                 tracking_primary_oid: None,
                 closure: LifecyclePlannedClosureDto {
                     recording: LifecycleRecording::Record,
@@ -1507,6 +1509,38 @@ fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<Mutatio
             },
         ),
         (
+            "Ruling 8-2 a new branch recorded, sharing pending",
+            new_branch,
+            answered(
+                new_branch,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "new_branch",
+                    "recorded",
+                    None,
+                    true,
+                    true,
+                    Link::NoUrl,
+                    &[],
+                )),
+                effects(true, false),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure recorded on a new branch",
+                lines: vec![
+                    "The old copy was removed.",
+                    "Sharing is pending: share the ticket to finish.",
+                ],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::NoUrl,
+                no_record: false,
+            },
+        ),
+        (
             "F7-21 a new branch already closing",
             new_branch,
             answered(
@@ -1820,7 +1854,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>(),
             Some(format!("Branch: {BRANCH}")),
             Some("Remote: origin".to_owned()),
-            Some(tip.to_owned()),
+            (action != Action::NewBranch).then(|| tip.to_owned()),
             unheld
                 .iter()
                 .map(|path| (*path).to_owned())
@@ -1852,7 +1886,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         shell.run(cx);
 
         n += 1;
-        reopened(&shell, &root, 400 + n, action.kind(), envelope, cx).await;
+        reopened(&shell, &root, 400 + n, action.kind(), envelope.clone(), cx).await;
         let found = seen(&shell, cx);
         let expected = want.seen("the remote");
         if found != expected {
@@ -1860,61 +1894,122 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         }
         shell.keys("escape", cx);
         shell.run(cx);
+
+        // C: an answer that carries data, as the answer of a resume the
+        // dialog follows (a resume answered with no data stays `Resumed`).
+        if envelope.data.is_some() {
+            n += 1;
+            resumed_dialog(&shell, &root, 400 + n, action.kind(), envelope, cx).await;
+            let found = seen(&shell, cx);
+            if found != expected {
+                failures.push(format!("C, {name}: found {found:?}, expected {expected:?}"));
+            }
+            shell.keys("escape", cx);
+            shell.run(cx);
+        }
     }
 
-    // F7-16a and F7-23 (Ruling 8-1): the library answers a close's unresolved
-    // history and a new branch's refused removal of its old copy alike, with
-    // `recovery_required`, no data and no recovery. The held preview tells
-    // them apart: the existing-branch path gives the history guidance, a new
-    // branch and a run with no preview (a resumed one) give none. None offers
-    // NO_RECORD or Prepare again.
-    for (name, action, held, guidance) in [
+    // A close's or promote's `recovery_required` with no data and no recovery
+    // (Ruling 8-1a). The library runs a close's context child before it
+    // records anything, so an unresolved history writes nothing (F7-16a: the
+    // history guidance, when the held preview names the existing-branch
+    // path); a new branch's refused removal of its old copy comes after its
+    // commit (F7-23). A stop with a commit written never says nothing of it
+    // is kept and offers no Prepare again; one with nothing written and no
+    // such preview is today's (F7-18): Prepare again and NO_RECORD. The
+    // answers offer `request.prepare` so that a withheld offer shows.
+    let nothing = || Effects::not_requested();
+    let again = |no_record: bool| Want {
+        stage: Stage::Failed,
+        title: "Couldn't finish closing",
+        lines: vec![],
+        guidance: vec![],
+        buttons: vec!["lifecycle-prepare-again"],
+        link: Link::None,
+        no_record,
+    };
+    let plain = |title: &'static str, guidance: Vec<&'static str>| Want {
+        stage: Stage::Failed,
+        title,
+        lines: vec![],
+        guidance,
+        buttons: vec![],
+        link: Link::None,
+        no_record: false,
+    };
+    let no_data_rows = [
         (
-            "F7-16a a close, its preview held",
+            "F7-16a a close, its preview held, nothing written",
             Action::Close,
             true,
-            vec![HISTORY_UNRESOLVED_GUIDANCE],
+            nothing(),
+            plain("Couldn't finish closing", vec![HISTORY_UNRESOLVED_GUIDANCE]),
         ),
         (
-            "F7-23 a new branch, its preview held",
+            "F7-23 a new branch, its preview held, commit written",
             Action::NewBranch,
             true,
-            vec![],
+            effects(true, false),
+            plain("Couldn't finish closing", vec![]),
         ),
         (
-            "F7-23 a close, no preview held",
+            "F7-23 a close, no preview held, commit written",
             Action::Close,
             false,
-            vec![],
+            effects(true, false),
+            plain("Couldn't finish closing", vec![]),
         ),
-    ] {
+        (
+            "F7-23 a close, its preview held, commit written",
+            Action::Close,
+            true,
+            effects(true, false),
+            plain("Couldn't finish closing", vec![]),
+        ),
+        (
+            "F7-18 a close, no preview held, nothing written: as today",
+            Action::Close,
+            false,
+            nothing(),
+            again(true),
+        ),
+        (
+            "F7-18 a new branch, its preview held, nothing written: as today",
+            Action::NewBranch,
+            true,
+            nothing(),
+            again(true),
+        ),
+        (
+            "F7-18 a promote, its preview held, nothing written: as today",
+            Action::Promote,
+            true,
+            nothing(),
+            Want {
+                title: "Couldn't finish approving",
+                ..again(true)
+            },
+        ),
+    ];
+    for (name, action, held, effects, want) in no_data_rows {
         let stopped = branch_answer(
             &root,
-            ItemDtoKind::Ticket,
+            action.kind(),
             ResultCode::RecoveryRequired,
             Outcome::Partial,
             None,
-            effects(true, false),
-            vec![],
+            effects,
+            vec![RecoveryAction::new(RecoveryActionKind::RequestPrepare, [])],
         );
         if held {
             asking(&shell, &root, action, cx).await;
-            confirmed(&shell, ItemDtoKind::Ticket, stopped, cx).await;
+            confirmed(&shell, action.kind(), stopped, cx).await;
         } else {
             n += 1;
-            reopened(&shell, &root, 400 + n, ItemDtoKind::Ticket, stopped, cx).await;
+            reopened(&shell, &root, 400 + n, action.kind(), stopped, cx).await;
         }
         let found = seen(&shell, cx);
-        let want = Want {
-            stage: Stage::Failed,
-            title: "Couldn't finish closing",
-            lines: vec![],
-            guidance,
-            buttons: vec![],
-            link: Link::None,
-            no_record: false,
-        }
-        .seen("origin");
+        let want = want.seen("origin");
         if found != want {
             failures.push(format!("{name}: found {found:?}, expected {want:?}"));
         }
@@ -2060,6 +2155,78 @@ fn follow_resume_of(
     });
 }
 
+/// The operation a canned resume names, and the lifecycle row that lists it.
+const RESUMED_OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+
+/// The pending list of `root` lists the lifecycle row of the item of `kind`
+/// that `RESUMED_OPERATION` is, so that an answer of its resume that carries
+/// data is kept (decision 11, Ruling 6a-7).
+fn list_lifecycle_row(shell: &Shell, root: &Path, kind: ItemDtoKind, cx: &mut TestAppContext) {
+    use manyhands::repository::{
+        OperationAction, OperationDto, OperationFamily, OperationListDto, OperationNextAction,
+        OperationOwner,
+    };
+    let (action, item) = match kind {
+        ItemDtoKind::Ticket => (OperationAction::Close, TICKET),
+        ItemDtoKind::Document => (OperationAction::Promote, DOCUMENT),
+    };
+    let listed = OperationDto {
+        operation_id: Some(RESUMED_OPERATION.to_owned()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action,
+        state: "integrating".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(item.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: Default::default(),
+    };
+    let root_key = key(root);
+    shell.operations(cx).update(cx, |operations, _| {
+        let stamp = operations.load_pending(root_key);
+        operations.apply_pending(
+            stamp,
+            crate::desktop::services::ReadResult::Ok(OperationListDto {
+                items: vec![listed],
+                complete: true,
+            }),
+        );
+    });
+}
+
+/// The answer `envelope` as the answer of a resume of the lifecycle row of
+/// `kind`'s item, which the dialog follows with no preview held.
+async fn resumed_dialog(
+    shell: &Shell,
+    root: &Path,
+    n: u64,
+    kind: ItemDtoKind,
+    mut envelope: Envelope<MutationDataDto>,
+    cx: &mut TestAppContext,
+) {
+    list_lifecycle_row(shell, root, kind, cx);
+    envelope.command = "operation resume".to_owned();
+    let resume = finished(
+        shell,
+        n,
+        Intent::OperationResume {
+            root: root.to_owned(),
+            operation_id: OperationId::parse(RESUMED_OPERATION).unwrap(),
+        },
+        RequestId::new(),
+        envelope,
+        cx,
+    );
+    shell.set_mode(true, cx);
+    follow_resume_of(shell, root, kind, resume, cx);
+    until_present(shell, "lifecycle-title", cx).await;
+    shell.set_mode(true, cx);
+}
+
 /// Table F7's failures in a pull-request path: a stale confirm (Prepare
 /// again), a blocked prepare, a held item, a stop at a safe point, a replayed
 /// answer, a resumed run without its preview that stops on a conflict or a
@@ -2071,8 +2238,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         view::operations::republish::tests::republish_preview,
     };
     use manyhands::repository::{
-        ConflictNextAction, ConflictNextDto, LifecycleBlockedDto, OperationAction, OperationDto,
-        OperationFamily, OperationListDto, OperationNextAction, OperationOwner,
+        ConflictNextAction, ConflictNextDto, LifecycleBlockedDto,
         SynchronizationConflictMutationDto, SynchronizationConflictType,
         SynchronizationMutationDto,
     };
@@ -2318,22 +2484,6 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     // F7-18a, decision 11: a resumed close or approval, with no preview,
     // that stops on its child's conflict or on a host shows the stop as its
     // own run does: Review changes… and Check host.
-    const OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
-    let listed = |action: OperationAction, item: &str| OperationDto {
-        operation_id: Some(OPERATION.to_owned()),
-        family: OperationFamily::Remote,
-        owner: OperationOwner::Repository,
-        action,
-        state: "integrating".to_owned(),
-        completed_step: None,
-        next_action: Some(OperationNextAction::Resume),
-        item_id: Some(item.to_owned()),
-        key_id: None,
-        worktree: None,
-        updated_at: None,
-        failure_code: None,
-        attribution: Default::default(),
-    };
     for (n, (name, kind, stop)) in [
         ("conflict", ItemDtoKind::Ticket, true),
         ("host", ItemDtoKind::Ticket, false),
@@ -2343,21 +2493,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     .into_iter()
     .enumerate()
     {
-        let (action, item) = match kind {
-            ItemDtoKind::Ticket => (OperationAction::Close, TICKET),
-            ItemDtoKind::Document => (OperationAction::Promote, DOCUMENT),
-        };
-        let root_key = key(&root);
-        shell.operations(cx).update(cx, |operations, _| {
-            let stamp = operations.load_pending(root_key);
-            operations.apply_pending(
-                stamp,
-                crate::desktop::services::ReadResult::Ok(OperationListDto {
-                    items: vec![listed(action, item)],
-                    complete: true,
-                }),
-            );
-        });
+        list_lifecycle_row(&shell, &root, kind, cx);
         let (code, data, recovery) = if stop {
             (
                 ResultCode::RecoveryRequired,
@@ -2399,7 +2535,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             500 + n as u64,
             Intent::OperationResume {
                 root: root.clone(),
-                operation_id: OperationId::parse(OPERATION).unwrap(),
+                operation_id: OperationId::parse(RESUMED_OPERATION).unwrap(),
             },
             RequestId::new(),
             envelope,
@@ -2429,6 +2565,114 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             ),
         );
         escape(cx);
+    }
+
+    // F7-18: the stops of a pull-request close's and promote's own run that
+    // carry no outcome of their own: a child's conflict, a locked key, the
+    // transport and a blocker. Their outcome lines are empty (nothing is said
+    // of a merge), no NO_RECORD shows for a written commit, and the blockers
+    // of the answer's data are listed. Each answer offers `request.prepare`
+    // so that a withheld Prepare again shows.
+    for (name_of, action) in [("close", Action::Close), ("promote", Action::Promote)] {
+        let kind = action.kind();
+        let (title, item) = match kind {
+            ItemDtoKind::Ticket => ("Couldn't finish closing", "ticket"),
+            ItemDtoKind::Document => ("Couldn't finish approving", "document"),
+        };
+        let conflict =
+            MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
+                r#type: SynchronizationConflictType::SynchronizationConflict,
+                conflict: ConflictNextDto {
+                    operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FY9".to_owned(),
+                    next_action: ConflictNextAction::Resolve,
+                },
+            });
+        let blocked = MutationDataDto::Lifecycle(Box::new(short_of_main(
+            kind,
+            match kind {
+                ItemDtoKind::Ticket => TICKET,
+                ItemDtoKind::Document => DOCUMENT,
+            },
+            vec![LifecycleBlocker::PrimaryDirty],
+        )));
+        let stop_rows = [
+            (
+                "a child's conflict",
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                Some(conflict),
+                effects(true, false),
+                vec!["lifecycle-retry", "lifecycle-resolve-conflict"],
+                vec![format!(
+                    "This {item}'s shared copy has a conflict to resolve first, then retry."
+                )],
+                0,
+            ),
+            (
+                "a locked key",
+                ResultCode::UnlockRequired,
+                Outcome::Blocked,
+                None,
+                effects(true, false),
+                vec!["lifecycle-unlock", "lifecycle-sharing-and-keys"],
+                vec![],
+                0,
+            ),
+            (
+                "the transport",
+                ResultCode::TransportUnavailable,
+                Outcome::Partial,
+                None,
+                effects(true, false),
+                vec!["lifecycle-retry"],
+                vec![],
+                0,
+            ),
+            (
+                "a blocker",
+                ResultCode::RecoveryRequired,
+                Outcome::Blocked,
+                Some(blocked),
+                effects(true, false),
+                vec!["lifecycle-retry", "lifecycle-open-folder"],
+                vec![],
+                1,
+            ),
+        ];
+        for (stop, code, outcome, data, effects, buttons, guidance, blockers) in stop_rows {
+            asking(&shell, &root, action, cx).await;
+            let answer = branch_answer(
+                &root,
+                kind,
+                code,
+                outcome,
+                data,
+                effects,
+                vec![retry(RequestId::new()), prepare()],
+            );
+            confirmed(&shell, kind, answer, cx).await;
+            let found = (seen(&shell, cx), shell.rows("lifecycle-blocker", cx).len());
+            let want = (
+                Seen {
+                    stage: Stage::Failed,
+                    title: title.to_owned(),
+                    lines: vec![],
+                    guidance,
+                    buttons,
+                    link: vec![],
+                    sentence: None,
+                    no_record: false,
+                    made_ready: false,
+                },
+                blockers,
+            );
+            judge(
+                &format!("F7-18 a {name_of} stopped by {stop}"),
+                format!("{found:?}"),
+                format!("{want:?}"),
+            );
+            escape(cx);
+        }
     }
 
     // F7-29: a promote whose branch was deleted offers Republish…, which

@@ -216,7 +216,8 @@ impl LifecycleDialog {
         // decisions 9 and 10).
         let kept = self
             .outcome_of(envelope, cx)
-            .is_some_and(|outcome| outcome.own_way_on || branch_written(envelope));
+            .is_some_and(|outcome| outcome.own_way_on || branch_written(envelope))
+            || self.history_stop(envelope);
         let prepare = if kept {
             way_out.contains(&LifecycleWayOut::PrepareAgain)
         } else {

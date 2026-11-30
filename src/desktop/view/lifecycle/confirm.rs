@@ -36,7 +36,7 @@ use manyhands::{
     repository::{
         ItemDtoKind, LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
         LifecyclePlannedIntegration, LifecyclePlannedPublication, LifecyclePreviewDto,
-        LifecycleRecording, PreviewDetailsDto, PreviewDto,
+        LifecycleRecording, PreviewDetailsDto, PreviewDto, PullRequestClosureAction,
     },
     results::ResultCode,
 };
@@ -585,8 +585,13 @@ impl LifecycleDialog {
             cx,
         );
         let (tip, unheld, retired) = match plan {
+            // A new branch's `context_oid` is the old copy's tip, which its
+            // old-copy line names (F7-19).
             Plan::PullRequestClose(details) => (
-                details.context_oid.as_deref(),
+                details
+                    .context_oid
+                    .as_deref()
+                    .filter(|_| details.action != PullRequestClosureAction::NewBranch),
                 details.unheld.as_slice(),
                 details.retired_context.as_deref(),
             ),

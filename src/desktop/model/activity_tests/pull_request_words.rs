@@ -399,5 +399,82 @@ fn pull_request_answer_lines() {
             failures.push(format!("{name}: names a merge: {found:?}"));
         }
     }
+    // Ruling 7-2, K31: the resume of a lifecycle row, which names no verb,
+    // reads the pull-request words of the row's verb: a resumed close and a
+    // resumed promote say what the answer says, not "Nothing was merged into
+    // <primary>.".
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+    for (name, action, envelope, want) in [
+        (
+            "a resumed pull-request close",
+            OperationAction::Close,
+            Envelope::mutation(
+                "operation resume",
+                Scope {
+                    branch: Some("manyhands/ticket/tk".to_owned()),
+                    ..Scope::default()
+                },
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("close", Some("published"))),
+            "Recorded on manyhands/ticket/tk. Shared with origin.",
+        ),
+        (
+            "a resumed pull-request promote",
+            OperationAction::Promote,
+            Envelope::mutation(
+                "operation resume",
+                Scope::default(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(promote_data(Some("published"), false)),
+            "Shared with origin.",
+        ),
+    ] {
+        let mut operations = Operations::default();
+        let stamp = operations.load_pending(ROOT.to_owned());
+        operations.apply_pending(
+            stamp,
+            ReadResult::Ok(OperationListDto {
+                items: vec![OperationDto {
+                    operation_id: Some(LISTED.to_owned()),
+                    family: OperationFamily::Remote,
+                    owner: OperationOwner::Repository,
+                    action,
+                    state: "integrating".to_owned(),
+                    completed_step: None,
+                    next_action: Some(OperationNextAction::Resume),
+                    item_id: Some(ITEM.to_owned()),
+                    key_id: None,
+                    worktree: None,
+                    updated_at: None,
+                    failure_code: None,
+                    attribution: Default::default(),
+                }],
+                complete: true,
+            }),
+        );
+        queue(
+            &mut operations,
+            1,
+            Intent::OperationResume {
+                root: root(),
+                operation_id: OperationId::parse(LISTED).unwrap(),
+            },
+        );
+        start(&mut operations, 1);
+        finish(&mut operations, 1, envelope);
+        let sharing = SharingFacts {
+            pull_request: true,
+            remote: Some("origin".to_owned()),
+        };
+        let rows = derive_in(&operations, &|_| facts(), true, Some("trunk"), &sharing);
+        let found = row_of(&rows, 1).description.clone();
+        if found.as_deref() != Some(want) {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
