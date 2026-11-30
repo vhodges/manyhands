@@ -10,9 +10,10 @@ use super::{
 use crate::desktop::model::{
     activity::{
         copy::{
-            OPEN, SHARING, UNNAMED_ITEM, cleanup_offer_button, cleanup_offer_title,
-            disposition_sentence, item_of_unknown_kind, main_in, problem_detail, problem_title,
-            retire_offer_title, unshared_detail, unshared_title, upper_first,
+            OPEN, SHARING, UNNAMED_ITEM, cleanup_offer_button, cleanup_offer_detail,
+            cleanup_offer_title, disposition_sentence, item_of_unknown_kind, main_in,
+            problem_detail, problem_title, retire_offer_title, unshared_detail, unshared_title,
+            upper_first,
         },
         rows::{ActivityAction, Derived, Group, ItemRef, Kind, Offer, RowKey, Target},
     },
@@ -264,7 +265,11 @@ pub(super) fn cleanup_offer_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
                 repo: Some(repository.name.clone()),
                 menu: menu_of(Some(&button), Vec::new()),
                 button: Some(button),
-                detail: vec![problem_detail(offer.disposition)],
+                detail: vec![cleanup_offer_detail(
+                    offer.disposition,
+                    &primary,
+                    repository.remote.as_deref(),
+                )],
                 item: Some(ItemRef {
                     root: repository.root.clone(),
                     kind,

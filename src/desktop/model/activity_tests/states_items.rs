@@ -418,7 +418,7 @@ fn cleanup_offer_words() {
             Some("origin"),
             "\u{201c}Plan\u{201d} is merged into trunk, but its branch is still on origin"
                 .to_owned(),
-            "Merged: It is merged, but its branch is still on the shared copy.",
+            "Merged: It is merged into trunk, but its branch is still on origin.",
             "Clean up\u{2026}",
             Disposition::Merged,
         ),
@@ -429,7 +429,7 @@ fn cleanup_offer_words() {
             format!(
                 "The ticket {SHORT} is merged into trunk, but its branch is still on the shared copy"
             ),
-            "Merged: It is merged, but its branch is still on the shared copy.",
+            "Merged: It is merged into trunk, but its branch is still on the shared copy.",
             "Clean up\u{2026}",
             Disposition::Merged,
         ),
@@ -439,7 +439,7 @@ fn cleanup_offer_words() {
             Some("origin"),
             "\u{201c}Plan\u{201d} is closed, but its branch has changes trunk doesn't have"
                 .to_owned(),
-            "Unheld: It is closed, but its branch has changes the primary branch doesn't have.",
+            "Unheld: It is closed, but its branch has changes trunk doesn't have.",
             "Review and clean up\u{2026}",
             Disposition::Unheld,
         ),

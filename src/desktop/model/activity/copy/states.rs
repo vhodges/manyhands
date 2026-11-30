@@ -284,6 +284,28 @@ pub(crate) fn cleanup_offer_title(
     }
 }
 
+/// S7b's tooltip line: "{disposition}: {sentence}", naming the primary
+/// branch and the shared copy as the row's title does (Contract 1). With no
+/// shared copy named the words say "the shared copy". Any other disposition
+/// reads as `problem_detail`.
+pub(crate) fn cleanup_offer_detail(
+    disposition: Disposition,
+    primary: &str,
+    remote: Option<&str>,
+) -> String {
+    let name = disposition_name(disposition);
+    match disposition {
+        Disposition::Merged => format!(
+            "{name}: It is merged into {primary}, but its branch is still on {}.",
+            remote.unwrap_or("the shared copy")
+        ),
+        Disposition::Unheld => {
+            format!("{name}: It is closed, but its branch has changes {primary} doesn't have.")
+        }
+        _ => problem_detail(disposition),
+    }
+}
+
 /// The button of a Clean up… offer: `merged` is cleaned up, and `unheld`
 /// has changes to look at first.
 pub(crate) fn cleanup_offer_button(disposition: Disposition) -> &'static str {
