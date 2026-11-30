@@ -472,6 +472,16 @@ async fn a_pull_request_promotes_review_opens_the_approvals_sheet(cx: &mut TestA
                 id: item_id(TICKET),
             },
         ),
+        // K60, K80: a withdraw's is the withdrawal's, which takes a closure
+        // back and closes nothing.
+        (
+            "a withdraw",
+            true,
+            Intent::TicketWithdrawClosure {
+                root: root.clone(),
+                id: item_id(TICKET),
+            },
+        ),
     ];
     let mut failures = Vec::new();
     for (n, (name, pull_request, intent)) in rows.into_iter().enumerate() {
@@ -498,6 +508,7 @@ async fn a_pull_request_promotes_review_opens_the_approvals_sheet(cx: &mut TestA
         let (source, ..) = opened_on(&sheet, cx);
         let want = match (&intent, pull_request) {
             (Intent::TicketClose { .. }, _) => SheetSource::Close(Some(request)),
+            (Intent::TicketWithdrawClosure { .. }, _) => SheetSource::Withdraw(Some(request)),
             (_, false) => SheetSource::Merge(Some(request)),
             (_, true) => SheetSource::Approve(Some(request)),
         };
