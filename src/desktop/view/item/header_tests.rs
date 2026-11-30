@@ -1255,3 +1255,235 @@ fn approve_reads_approve_in_a_pull_request_repository(cx: &mut TestAppContext) {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Part G, R-20, A8: the header's Pull request control, after Share, is
+/// offered when the item's read gives a link and not otherwise, for an open
+/// or a closing ticket and for a document; its menu is the link actions
+/// (`LinkActions`): with an address, Open pull request page and Copy link,
+/// without one the sentence and Copy branch name. Open reaches the browser
+/// and Copy the clipboard.
+#[gpui_kit::test]
+fn the_header_offers_the_item_s_link(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState, PullRequestDto};
+
+    use super::header::PULL_REQUEST_CONTROL;
+    use crate::desktop::{
+        model::link_actions::{COPY_BRANCH_NAME, COPY_LINK, OPEN_PULL_REQUEST_PAGE, open_by_hand},
+        view::repositories::tests::support::{choose, labels},
+    };
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Linked", "");
+        fixture.create_document(root, DOCUMENT, "docs/first.md", "First");
+    });
+    let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+    let mut failures = Vec::new();
+    // `address`: None for no link, Some(true) for a link with an address,
+    // Some(false) for one without. Each address is its own, so a page opened
+    // by an earlier row cannot stand for this one's.
+    for (n, (name, document_, state, address)) in [
+        ("an open ticket with an address", false, None, Some(true)),
+        (
+            "a closing ticket with an address",
+            false,
+            Some(ClosureState::Closing),
+            Some(true),
+        ),
+        ("an open ticket with no link", false, None, None),
+        ("a document with no address", true, None, Some(false)),
+        ("a document with no link", true, None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let page = format!("https://forge.example.invalid/acme/app/pull/{n}");
+        let link = address.map(|address| PullRequestDto {
+            source: format!("manyhands/ticket/{n}"),
+            target: "main".to_owned(),
+            forge: None,
+            url: address.then(|| page.clone()),
+        });
+        let wanted = link.as_ref().map(|link| match &link.url {
+            Some(_) => vec![OPEN_PULL_REQUEST_PAGE.to_owned(), COPY_LINK.to_owned()],
+            None => vec![
+                open_by_hand(&link.source, &link.target),
+                COPY_BRANCH_NAME.to_owned(),
+            ],
+        });
+        let target = if document_ {
+            document(&root, DOCUMENT)
+        } else {
+            ticket(&root, CODED)
+        };
+        open(&shell, target, cx);
+        let mut item = shown(&shell, &root, if document_ { DOCUMENT } else { CODED });
+        item.closure = state.map(|state| ClosureDto {
+            state,
+            closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+            closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+            merged_at: None,
+            publication: Some(ClosurePublication::Published),
+        });
+        item.pull_request = link.clone();
+        show_read(&shell, item, cx);
+        let offered = shell.present(PULL_REQUEST_CONTROL, cx);
+        if offered != wanted.is_some() {
+            failures.push(format!("{name}: the control is offered: {offered}"));
+            continue;
+        }
+        let (Some(wanted), Some(link)) = (wanted, link) else {
+            continue;
+        };
+        if !in_header(&shell, PULL_REQUEST_CONTROL, cx) {
+            failures.push(format!("{name}: the control is not in the header"));
+        }
+        shell.click(PULL_REQUEST_CONTROL, cx);
+        let found = labels(&shell, cx);
+        if found != wanted {
+            failures.push(format!("{name}: the menu reads {found:?}, not {wanted:?}"));
+        }
+        // Copy link, or Copy branch name when there is no address.
+        let (copy, text) = match &link.url {
+            Some(url) => (COPY_LINK, url.clone()),
+            None => (COPY_BRANCH_NAME, link.source.clone()),
+        };
+        choose(&shell, copy, cx);
+        if copied(cx).as_deref() != Some(text.as_str()) {
+            failures.push(format!("{name}: {copy} copied {:?}", copied(cx)));
+        }
+        if let Some(url) = &link.url {
+            shell.click(PULL_REQUEST_CONTROL, cx);
+            choose(&shell, OPEN_PULL_REQUEST_PAGE, cx);
+            if cx.opened_url().as_deref() != Some(url.as_str()) {
+                failures.push(format!("{name}: Open opened {:?}", cx.opened_url()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part H, R-21, A9: when a closed ticket's `closure.merged_at` or a
+/// document's `merged_at` is set, the facts say when it reached the primary
+/// branch (a ticket's closure sentence gains "; reached main on <time>.", a
+/// document's facts gain "Reached main: <time>") and the details give a
+/// "Merged at" row, a ticket's beside "Closed at". The times are the
+/// library's, as `closed_at`'s are. Unset, nothing is said, and a closed
+/// ticket's sentence is as it was. Read as the facts' labels in the item's
+/// details sheet and the details row of a file read by its path.
+#[gpui_kit::test]
+fn merged_at_is_shown_where_known(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosureState};
+
+    const SHEET: &str = "sheet-closure";
+    const REACHED: &str = "item-reached";
+    const MERGED_AT: &str = "item-merged-at";
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Merged", "");
+        fixture.create_document(root, DOCUMENT, "docs/first.md", "First");
+    });
+    let (by, closed, merged) = (
+        "Ada <ada@example.invalid>",
+        "2026-11-29T10:00:00Z",
+        "2026-11-30T09:15:00Z",
+    );
+    let mut failures = Vec::new();
+    fn said(
+        failures: &mut Vec<String>,
+        name: &str,
+        what: &str,
+        got: Option<String>,
+        wanted: Option<String>,
+    ) {
+        if got != wanted {
+            failures.push(format!("{name}: {what} reads {got:?}, not {wanted:?}"));
+        }
+    }
+    for (name, document_, merged_at) in [
+        (
+            "a closed ticket that reached the primary",
+            false,
+            Some(merged),
+        ),
+        ("a closed ticket with no arrival", false, None),
+        ("a document that reached the primary", true, Some(merged)),
+        ("a document with no record", true, None),
+    ] {
+        let id = if document_ { DOCUMENT } else { CODED };
+        let read = |shell: &Shell| {
+            let mut item = shown(shell, &root, id);
+            if document_ {
+                item.merged_at = merged_at.map(str::to_owned);
+            } else {
+                item.closure = Some(ClosureDto {
+                    state: ClosureState::Closed,
+                    closed_at: Some(closed.to_owned()),
+                    closed_by: Some(by.to_owned()),
+                    merged_at: merged_at.map(str::to_owned),
+                    publication: None,
+                });
+            }
+            item
+        };
+        // The facts, in the item's details sheet.
+        open(
+            &shell,
+            if document_ {
+                document(&root, id)
+            } else {
+                ticket(&root, id)
+            },
+            cx,
+        );
+        show_read(&shell, read(&shell), cx);
+        shell.click(ChipField::All.id(), cx);
+        let (facts, wanted) = if document_ {
+            (REACHED, merged_at.map(|at| format!("Reached main: {at}")))
+        } else {
+            let closed_by = format!("Closed by {by} on {closed}");
+            (
+                SHEET,
+                Some(match merged_at {
+                    Some(at) => format!("{closed_by}; reached main on {at}."),
+                    None => closed_by,
+                }),
+            )
+        };
+        said(
+            &mut failures,
+            name,
+            "the facts",
+            shell.label(facts, cx),
+            wanted,
+        );
+        if document_ && merged_at.is_none() && shell.present(REACHED, cx) {
+            failures.push(format!("{name}: a Reached fact is drawn with no time"));
+        }
+        shell.keys("escape", cx);
+        // The details of the same item, read by its path.
+        let path = if document_ {
+            "docs/first.md".to_owned()
+        } else {
+            ticket_path(CODED)
+        };
+        open(&shell, inspect(&root, &path), cx);
+        show_read(&shell, read(&shell), cx);
+        said(
+            &mut failures,
+            name,
+            "the Merged at row",
+            shell.label(MERGED_AT, cx),
+            merged_at.map(str::to_owned),
+        );
+        if !document_ {
+            said(
+                &mut failures,
+                name,
+                "the Closed at row",
+                shell.label("item-closed-at", cx),
+                Some(closed.to_owned()),
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

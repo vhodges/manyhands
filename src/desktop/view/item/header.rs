@@ -8,7 +8,8 @@
 //! pane, and still come first in the tab order (strip, header actions,
 //! chips, page). After the pill, Comments {n} jumps to the discussion
 //! (`discussion`), then Edit while viewing, or Done while editing
-//! (`edit`), then Share (`share`), then the item's lifecycle action: Close
+//! (`edit`), then Share (`share`), then Pull request when the item has an
+//! outstanding link (Part G), then the item's lifecycle action: Close
 //! ticket… on a ticket the lifecycle has not closed, Approve and merge… on a
 //! document (D5, A1). It opens the lifecycle dialog (`view::lifecycle`,
 //! A2), the tab's unsaved edits saved first; on a tab whose item has no ID,
@@ -18,12 +19,14 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     component::{
         ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        h_flex, v_flex,
+        h_flex,
+        menu::{DropdownMenu, PopupMenuItem},
+        v_flex,
     },
     div, px, relative,
 };
@@ -38,7 +41,8 @@ use crate::desktop::{
     assets::icon_path,
     model::{
         edit::Phase,
-        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, WITHDRAW_CLOSURE},
+        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, PULL_REQUEST, WITHDRAW_CLOSURE},
+        link_actions::{LinkAction, LinkActions},
         navigation::OpenTarget,
         tabs::TabKey,
     },
@@ -63,6 +67,9 @@ pub(crate) const CRUMB_SEPARATOR: &str = " › ";
 pub(crate) const TICKETS: &str = "Tickets";
 /// The header's lifecycle action: Close ticket… or Approve and merge….
 pub(crate) const LIFECYCLE_ACTION: &str = "item-lifecycle-action";
+/// The header's Pull request control, after Share, which holds the item's
+/// link actions (Part G).
+pub(crate) const PULL_REQUEST_CONTROL: &str = "item-pull-request";
 /// The lifecycle action's wrapper, which tracks its focus.
 const LIFECYCLE_FOCUS: &str = "item-lifecycle-focus";
 /// Why the lifecycle action is disabled, as an element that carries it as
@@ -252,6 +259,7 @@ impl ItemPane {
             .children(self.comments_button(window, cx))
             .children(self.edit_action(read, window, cx))
             .children(self.share_button(window, cx))
+            .children(self.pull_request_button(read))
             .children(self.lifecycle_button(item, cx));
         let title = item.and_then(|item| item.title.clone()).map(|title| {
             text("item-title", title)
@@ -315,6 +323,46 @@ impl ItemPane {
             .child(row)
             .children(slot)
             .into_any_element()
+    }
+
+    /// The Pull request control, after Share (Part G, R-20): a button with a
+    /// menu of the link actions (`LinkActions`), when the item's read gives
+    /// a link. The library decides whether one is outstanding, so a closed
+    /// ticket's and a merged document's read gives none, and neither does a
+    /// stand-in, which nothing was read for.
+    fn pull_request_button(&self, read: Option<&ItemDto>) -> Option<AnyElement> {
+        let link = read?.pull_request.as_ref()?;
+        let LinkActions { sentence, actions } = LinkActions::of(link);
+        Some(
+            Button::new(PULL_REQUEST_CONTROL)
+                .label(PULL_REQUEST)
+                .small()
+                .dropdown_menu(move |menu, _, _| {
+                    let menu = match &sentence {
+                        // In a menu the sentence is a disabled item above
+                        // the action (R-7).
+                        Some(sentence) => {
+                            menu.item(PopupMenuItem::new(sentence.clone()).disabled(true))
+                        }
+                        None => menu,
+                    };
+                    actions.iter().fold(menu, |menu, action| {
+                        let action = action.clone();
+                        menu.item(
+                            PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
+                                match &action {
+                                    LinkAction::OpenPage(url) => cx.open_url(url),
+                                    LinkAction::CopyLink(text)
+                                    | LinkAction::CopyBranchName(text) => cx.write_to_clipboard(
+                                        ClipboardItem::new_string(text.clone()),
+                                    ),
+                                }
+                            }),
+                        )
+                    })
+                })
+                .into_any_element(),
+        )
     }
 
     /// The lifecycle action's button, when the item offers one: live once

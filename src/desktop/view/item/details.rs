@@ -21,7 +21,7 @@ use super::{COPY_ID, COPY_SLUG, ItemPane, NONCONFORMING_FILE, banners};
 use crate::desktop::{
     model::{
         item::{
-            CONTEXT_PROBLEMS, NOT_REPRESENTABLE, context_kind_label, context_problems,
+            CONTEXT_PROBLEMS, MERGED_AT, NOT_REPRESENTABLE, context_kind_label, context_problems,
             metadata_value, provenance_label,
         },
         navigation::OpenTarget,
@@ -216,9 +216,16 @@ impl ItemPane {
             if let Some(at) = closure.closed_at.clone() {
                 fields = fields.child(field("item-closed-at", "Closed at", at, cx));
             }
+            if let Some(at) = closure.merged_at.clone() {
+                fields = fields.child(field("item-merged-at", MERGED_AT, at, cx));
+            }
             if let Some(by) = closure.closed_by.clone() {
                 fields = fields.child(field("item-closed-by", "Closed by", by, cx));
             }
+        }
+        // A document's own time, on its own (Part H).
+        if let Some(at) = item.merged_at.clone() {
+            fields = fields.child(field("item-merged-at", MERGED_AT, at, cx));
         }
         for (id, name, value) in [
             ("item-status", "Status", &item.status),

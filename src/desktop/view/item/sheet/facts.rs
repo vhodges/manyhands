@@ -23,19 +23,30 @@ use super::{
     FACTS, LABEL_SIZE, NOT_CLOSED,
 };
 use crate::desktop::{
-    model::operations::primary_name,
+    model::{
+        item::{reached_clause, reached_fact},
+        operations::primary_name,
+    },
     view::item::{ChipField, ItemPane, text},
 };
 
 /// A closed ticket's closure: who closed it and when, as far as the file
-/// says.
-pub(crate) fn closed_sentence(by: Option<&str>, at: Option<&str>) -> String {
+/// says, and, once it reached the primary branch `primary`, when
+/// (`closure.merged_at`, Part H).
+pub(crate) fn closed_sentence(
+    by: Option<&str>,
+    at: Option<&str>,
+    reached: Option<(&str, &str)>,
+) -> String {
     let mut sentence = "Closed".to_owned();
     if let Some(by) = by {
         sentence.push_str(&format!(" by {by}"));
     }
     if let Some(at) = at {
         sentence.push_str(&format!(" on {at}"));
+    }
+    if let Some((primary, merged_at)) = reached {
+        sentence.push_str(&reached_clause(primary, merged_at));
     }
     sentence
 }
@@ -100,6 +111,7 @@ fn code(value: impl IntoElement, copy: impl IntoElement) -> impl IntoElement {
 /// each part D1's own element.
 fn closure(
     item: &ItemDto,
+    primary: &str,
     closing: impl FnOnce(&ClosureDto) -> String,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -110,10 +122,15 @@ fn closure(
             .into_any_element()
     } else if closure.state == ClosureState::Closed {
         let (by, at) = (closure.closed_by.clone(), closure.closed_at.clone());
+        let merged = closure.merged_at.clone();
         h_flex()
             .id("sheet-closure")
             .test_support()
-            .aria_label(closed_sentence(by.as_deref(), at.as_deref()))
+            .aria_label(closed_sentence(
+                by.as_deref(),
+                at.as_deref(),
+                merged.as_deref().map(|merged| (primary, merged)),
+            ))
             .flex_wrap()
             .gap_1()
             .text_sm()
@@ -130,6 +147,7 @@ fn closure(
                     .child("on")
                     .child(text("item-closed-at", at))
             }))
+            .children(merged.map(|merged| text("item-reached", reached_clause(primary, &merged))))
             .into_any_element()
     } else {
         text("sheet-closure", NOT_CLOSED)
@@ -195,6 +213,7 @@ impl ItemPane {
                     read.then(|| {
                         closure(
                             item,
+                            primary_name(self.primary_branch()),
                             |closure| {
                                 closing_sentence(
                                     closure.closed_by.as_deref(),
@@ -212,6 +231,15 @@ impl ItemPane {
         }
         if let Some(changed) = &item.changed_at {
             facts = facts.child(self.updated(changed, window, cx));
+        }
+        if let (ItemDtoKind::Document, Some(merged)) = (kind, &item.merged_at) {
+            facts = facts.child(
+                text(
+                    "item-reached",
+                    reached_fact(primary_name(self.primary_branch()), merged),
+                )
+                .text_sm(),
+            );
         }
         facts = match kind {
             ItemDtoKind::Ticket => facts.child(field("item-path", "File", item.path.clone(), cx)),
