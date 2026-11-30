@@ -37,8 +37,9 @@ use super::{
         merged,
     },
     outcome_canned_tests::{
-        answer, finished, inspect, intent, reached, reached_effects, reopen as open_entry, retry,
-        short_of_main,
+        Action, Link, answer, asking, branch_answer, closure, command_of, confirmed, effects,
+        finished, inspect, intent, job_of, own_requests, promotion, reached, reached_effects,
+        reopen as open_entry, retry, short_of_main, target,
     },
     outcome_tests::{at_stage, stopped_at_integrating},
     privacy_promote_tests::saved_document,
@@ -1863,6 +1864,251 @@ async fn lp8_a_reopened_run_shows_its_path(cx: &mut TestAppContext) {
         let found = shell.rows("lifecycle-step", cx);
         if found != want {
             failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Part F item 5, R-18, R-19: the titles of a pull-request close, a close
+/// through a new branch and a pull-request promote. Ask is the close's, and
+/// "Approve <short> for a pull request?" for a document; Running reads
+/// "Recording the closure…" and "Sharing…"; Failed reads "Couldn't finish
+/// closing" and "Couldn't finish approving"; Stopped keeps today's words.
+/// Done reads the answer's own header (`pull_request_outcomes`). The
+/// approval's source note says "approval", not "merge" (K90c).
+#[gpui_kit::test]
+async fn pull_request_titles(cx: &mut TestAppContext) {
+    use crate::desktop::{
+        model::activity::copy::approve_for_pull_request_title, view::conflict::SheetSource,
+    };
+
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Titles", "");
+        saved_document(fixture, root);
+    });
+    let mut failures = Vec::new();
+    let close_ask = close_title(&short_id(TICKET));
+    let approve_ask = approve_for_pull_request_title(&short_id(DOCUMENT));
+    let rows = [
+        (
+            "a pull-request close",
+            Action::Close,
+            close_ask.clone(),
+            "Recording the closure\u{2026}",
+            "Couldn't finish closing",
+            closure(
+                "close",
+                "recorded",
+                Some("published"),
+                true,
+                false,
+                Link::Url,
+                &[],
+            ),
+        ),
+        (
+            "a close through a new branch",
+            Action::NewBranch,
+            close_ask,
+            "Recording the closure\u{2026}",
+            "Couldn't finish closing",
+            closure(
+                "new_branch",
+                "recorded",
+                Some("published"),
+                true,
+                true,
+                Link::Url,
+                &[],
+            ),
+        ),
+        (
+            "a pull-request promote",
+            Action::Promote,
+            approve_ask,
+            "Sharing\u{2026}",
+            "Couldn't finish approving",
+            promotion(Some("published"), false, Link::Url, &[]),
+        ),
+    ];
+    for (name, action, ask, running, failed, data) in rows {
+        let kind = action.kind();
+        asking(&shell, &root, action, cx).await;
+        let found = header(&shell, cx);
+        if (found.0, found.1.as_deref()) != (Stage::Ask, Some(ask.as_str())) {
+            failures.push(format!("{name}, Ask: found {found:?}, expected {ask:?}"));
+        }
+        // Running: the job is held before it answers.
+        let owed = branch_answer(
+            &root,
+            kind,
+            ResultCode::DiscoveryPending,
+            Outcome::Partial,
+            Some(data.clone()),
+            effects(true, true),
+            vec![retry(RequestId::new())],
+        );
+        let gate = shell.backend.hold_job(job_of(kind));
+        shell.backend.answer_job(job_of(kind), owed);
+        shell.click("lifecycle-confirm", cx);
+        until_present(&shell, "lifecycle-stop", cx).await;
+        let found = header(&shell, cx);
+        if (found.0, found.1.as_deref()) != (Stage::Running, Some(running)) {
+            failures.push(format!(
+                "{name}, Running: found {found:?}, expected {running:?}"
+            ));
+        }
+        gate.release();
+        let id = own_requests(&shell, kind, cx)
+            .pop()
+            .expect("the run was sent");
+        shell.until_ended(id, cx).await;
+        shell.run(cx);
+        let found = header(&shell, cx);
+        if (found.0, found.1.as_deref()) != (Stage::Failed, Some(failed)) {
+            failures.push(format!(
+                "{name}, Failed: found {found:?}, expected {failed:?}"
+            ));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+
+        // Stopped keeps today's words.
+        asking(&shell, &root, action, cx).await;
+        let stopped = branch_answer(
+            &root,
+            kind,
+            ResultCode::Cancelled,
+            Outcome::Cancelled,
+            Some(data),
+            effects(true, false),
+            vec![],
+        );
+        confirmed(&shell, kind, stopped, cx).await;
+        let found = header(&shell, cx);
+        if (found.0, found.1.as_deref()) != (Stage::Stopped, Some(ENDING_STOPPED)) {
+            failures.push(format!("{name}, Stopped: found {found:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+    let approve = SheetSource::Approve(None).note("main");
+    if approve != "Saving lets the approval continue." {
+        failures.push(format!("K90c the approval's note: found {approve:?}"));
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Part C item 5, R-27: a lifecycle prepare or confirm answered
+/// `setup_pending` says that the repository's setting change has not merged
+/// yet, naming the verb: "Closing" for a close, "Approving" for an approval,
+/// in either mode.
+#[gpui_kit::test]
+async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Waiting", "");
+        saved_document(fixture, root);
+    });
+    let mut failures = Vec::new();
+    let words = |verb: &str| {
+        format!(
+            "A setting change in a hasn't merged yet. {verb} waits until a check sees it on main."
+        )
+    };
+    let refused = |kind: ItemDtoKind| {
+        let mut envelope = branch_answer(
+            &root,
+            kind,
+            ResultCode::SetupPending,
+            Outcome::Blocked,
+            None,
+            Effects::not_requested(),
+            vec![],
+        );
+        envelope.data = None;
+        envelope
+    };
+    // The mode, the item, and the verb its words name.
+    for (name, pull_request, kind, verb) in [
+        ("a pull-request close", true, ItemDtoKind::Ticket, "Closing"),
+        (
+            "a pull-request approval",
+            true,
+            ItemDtoKind::Document,
+            "Approving",
+        ),
+        ("a direct close", false, ItemDtoKind::Ticket, "Closing"),
+        ("a direct merge", false, ItemDtoKind::Document, "Approving"),
+    ] {
+        // The prepare: nothing to confirm, the words in place of the library's.
+        let mut prepared = Envelope::<PrepareDataDto>::failure(
+            command_of(kind),
+            Scope {
+                repository: Some(key(&root)),
+                ..Scope::default()
+            },
+            ResultCode::SetupPending,
+            vec![],
+        );
+        prepared.outcome = Outcome::Blocked;
+        shell
+            .backend
+            .answer_next_prepare(command_of(kind), prepared);
+        open(&shell, target(kind, &root), cx);
+        shell.set_mode(pull_request, cx);
+        shell.click(LIFECYCLE_ACTION, cx);
+        until_present(&shell, "lifecycle-code", cx).await;
+        shell.set_mode(pull_request, cx);
+        let found = (
+            shell.label("lifecycle-message", cx),
+            shell.label("lifecycle-code", cx),
+            shell.present("lifecycle-confirm", cx),
+        );
+        let want = (Some(words(verb)), Some("setup_pending".to_owned()), false);
+        if found != want {
+            failures.push(format!(
+                "{name}, prepare: found {found:?}, expected {want:?}"
+            ));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+
+        // The confirm: the first run refused, Failed, the words in place of
+        // the library's message.
+        if pull_request {
+            let action = if kind == ItemDtoKind::Ticket {
+                Action::Close
+            } else {
+                Action::Promote
+            };
+            asking(&shell, &root, action, cx).await;
+            confirmed(&shell, kind, refused(kind), cx).await;
+        } else {
+            open(&shell, target(kind, &root), cx);
+            shell.set_mode(false, cx);
+            shell.click(LIFECYCLE_ACTION, cx);
+            until_present(&shell, "lifecycle-confirm", cx).await;
+            shell.backend.answer_job(job_of(kind), refused(kind));
+            shell.click("lifecycle-confirm", cx);
+            let id = own_requests(&shell, kind, cx)
+                .pop()
+                .expect("the run was sent");
+            shell.until_ended(id, cx).await;
+            shell.run(cx);
+        }
+        let found = (
+            shell.label("lifecycle-message", cx),
+            dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+        );
+        let want = (Some(words(verb)), Stage::Failed);
+        if found != want {
+            failures.push(format!(
+                "{name}, confirm: found {found:?}, expected {want:?}"
+            ));
         }
         shell.keys("escape", cx);
         shell.run(cx);

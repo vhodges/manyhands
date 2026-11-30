@@ -4,6 +4,7 @@
 //! `effects_text`, `scope_name`) live here too, so the model
 //! reads no view module (R-41); each is re-exported from its old path.
 
+mod lifecycle;
 mod states;
 
 use std::path::Path;
@@ -14,7 +15,7 @@ use manyhands::{
     results::{Effects, Outcome, ResultCode},
 };
 
-pub(crate) use self::states::*;
+pub(crate) use self::{lifecycle::*, states::*};
 use super::rows::Derived;
 use crate::desktop::model::{
     item::SHARE,

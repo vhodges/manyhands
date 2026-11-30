@@ -14,13 +14,20 @@ use manyhands::{
         ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
         LifecycleIntegrationKind, LifecycleMutationDto, LifecyclePublicationPendingReason,
         LifecyclePublicationState, MutationDataDto, PullRequestClosureAction,
-        PullRequestClosureRecording,
+        PullRequestClosureRecording, PullRequestDto, PullRequestPromotionPublication,
     },
     results::{
         CleanupEffect, Effects, Envelope, IntegrationEffect, Outcome, PublicationEffect, ResultCode,
     },
 };
 
+use super::copy::{
+    ALREADY_APPROVED, ALREADY_CLOSED, ALREADY_CLOSING, ALREADY_SHARED_BRANCH, BRANCH_DELETED,
+    BRANCH_HOLDS_A_CLOSURE, CLOSURE_RECORDED, CLOSURE_RECORDED_ON_NEW_BRANCH, OLD_COPY_REMOVED,
+    READY_FOR_A_PULL_REQUEST, REMOTE_CHANGED, SAVES_SINCE_SHARED, SHARING_IS_PENDING, already_in,
+    branch_gone_approve_again, branch_gone_close_again, primary_holds_a_closure,
+    primary_holds_the_document, recorded_on, shared_with,
+};
 use crate::desktop::services::requests::LifecycleVerb;
 
 /// Continue and Resume wait while the item's lifecycle runs (P22).
@@ -222,6 +229,18 @@ pub(crate) fn lifecycle_data(
     }
 }
 
+/// What stands in the way, as the answer's data names it: a direct or
+/// blocked answer's, or a pull-request close's or promote's own (Ruling 6a-3,
+/// F11).
+pub(crate) fn answer_blockers(envelope: &Envelope<MutationDataDto>) -> &[LifecycleBlocker] {
+    match &envelope.data {
+        Some(MutationDataDto::Lifecycle(data)) => &data.blockers,
+        Some(MutationDataDto::PullRequestClosure(data)) => &data.blockers,
+        Some(MutationDataDto::PullRequestPromotion(data)) => &data.blockers,
+        _ => &[],
+    }
+}
+
 /// How far an ended run got, from its answer and the last stage seen.
 pub(crate) struct Reach {
     /// What a branch record's answer reports (a pull-request path), none for
@@ -399,13 +418,194 @@ fn blocked_step(blockers: &[LifecycleBlocker]) -> Option<StepKey> {
         .min()
 }
 
+/// What a pull-request path's words name: the primary branch, the
+/// publication remote and the ticket's or document's branch, where each is
+/// known. `remote` is `None` where the workspace knows none: the words then
+/// say "the remote".
+pub(crate) struct BranchNames<'a> {
+    pub primary: &'a str,
+    pub remote: Option<&'a str>,
+    pub branch: Option<&'a str>,
+}
+
+/// What the dialog and Activity say of a pull-request close's, a new
+/// branch's or a promote's answer (Part F item 7, Table F7). Nothing in it
+/// names a merge into the primary branch or a sharing of it (Ruling 0-1).
+#[derive(Default)]
+pub(crate) struct BranchOutcome {
+    /// The dialog's title once the run is done or failed, where the answer
+    /// has one of its own; `None`: the path's Failed title.
+    pub header: Option<String>,
+    pub lines: Vec<String>,
+    /// Where to open the pull request, where the answer gives a link.
+    pub link: Option<PullRequestDto>,
+    /// The answer has a way on of its own, which the library's route names
+    /// (or no way on at all): nothing of it "is not kept", whatever its
+    /// commit, and Prepare again is offered only where the route names it
+    /// (decisions 9 and 10, Ruling 6a-3).
+    pub own_way_on: bool,
+}
+
+/// Whether the answer's commit was written: its data names one, or its
+/// effects say it was committed. Such an answer never says that nothing of
+/// it is kept (Ruling 6a-3).
+pub(crate) fn branch_written(envelope: &Envelope<MutationDataDto>) -> bool {
+    let named = match &envelope.data {
+        Some(MutationDataDto::PullRequestClosure(data)) => data.checkpoint_oid.is_some(),
+        _ => false,
+    };
+    named || envelope.effects.checkpoint == manyhands::results::CheckpointEffect::Committed
+}
+
+/// The outcome of `envelope` on `path`, a pull-request close, new branch or
+/// promote; `None` on any other path, which says what it says today.
+pub(crate) fn branch_outcome(
+    envelope: &Envelope<MutationDataDto>,
+    path: LifecyclePath,
+    names: &BranchNames,
+) -> Option<BranchOutcome> {
+    let remote = names.remote.unwrap_or("the remote");
+    let mut outcome = BranchOutcome::default();
+    let code = envelope.code;
+    // A close's answer says which record it was: the row's verb alone cannot
+    // tell a close from a new branch.
+    let path = match (&envelope.data, path) {
+        (
+            Some(MutationDataDto::PullRequestClosure(data)),
+            LifecyclePath::PullRequestClose | LifecyclePath::NewBranch,
+        ) => LifecyclePath::of_action(data.action),
+        _ => path,
+    };
+    match path {
+        LifecyclePath::PullRequestClose | LifecyclePath::NewBranch => {
+            let new_branch = path == LifecyclePath::NewBranch;
+            let data = match &envelope.data {
+                Some(MutationDataDto::PullRequestClosure(data)) => Some(data),
+                _ => None,
+            };
+            let shared = data.is_some_and(|data| data.publication.is_some());
+            match code {
+                ResultCode::Ok if new_branch => {
+                    outcome.header = Some(CLOSURE_RECORDED_ON_NEW_BRANCH.to_owned());
+                    if data.is_some_and(|data| data.retired_context.is_some()) {
+                        outcome.lines.push(OLD_COPY_REMOVED.to_owned());
+                    }
+                    if !shared {
+                        outcome.lines.push(SHARING_IS_PENDING.to_owned());
+                    }
+                    outcome.link = data.and_then(|data| data.pull_request.clone());
+                }
+                ResultCode::Ok => {
+                    outcome.header = Some(CLOSURE_RECORDED.to_owned());
+                    outcome.lines.extend(names.branch.map(recorded_on));
+                    outcome.lines.push(if shared {
+                        shared_with(remote)
+                    } else {
+                        SHARING_IS_PENDING.to_owned()
+                    });
+                    outcome.link = data.and_then(|data| data.pull_request.clone());
+                }
+                ResultCode::AlreadyClosing => {
+                    outcome.header = Some(ALREADY_CLOSING.to_owned());
+                    outcome.lines.push(BRANCH_HOLDS_A_CLOSURE.to_owned());
+                    outcome.link = data.and_then(|data| data.pull_request.clone());
+                }
+                ResultCode::TicketClosed => {
+                    outcome.header = Some(ALREADY_CLOSED.to_owned());
+                    outcome.lines.push(primary_holds_a_closure(names.primary));
+                    outcome.own_way_on = true;
+                }
+                ResultCode::RemoteBranchDeleted => {
+                    outcome.header = Some(BRANCH_DELETED.to_owned());
+                    outcome.lines.push(branch_gone_close_again(remote));
+                    outcome.own_way_on = true;
+                }
+                // The publication remote changed after the commit was
+                // written (decision 10); with no data, a stop of the
+                // context child (C-7).
+                ResultCode::RecoveryRequired if data.is_some() => {
+                    if data.is_some_and(|data| data.checkpoint_oid.is_some()) {
+                        outcome.lines.extend(names.branch.map(recorded_on));
+                    }
+                    outcome.lines.push(REMOTE_CHANGED.to_owned());
+                    outcome.own_way_on = true;
+                }
+                ResultCode::RecoveryRequired if envelope.data.is_none() => {
+                    outcome.own_way_on = true;
+                }
+                ResultCode::DiscoveryPending => outcome.own_way_on = true,
+                _ => {}
+            }
+        }
+        LifecyclePath::PullRequestPromote => {
+            let data = match &envelope.data {
+                Some(MutationDataDto::PullRequestPromotion(data)) => Some(data),
+                _ => None,
+            };
+            let publication = data.and_then(|data| data.publication);
+            match code {
+                ResultCode::Ok => {
+                    outcome.header = Some(READY_FOR_A_PULL_REQUEST.to_owned());
+                    match publication {
+                        Some(PullRequestPromotionPublication::Published) => {
+                            outcome.lines.push(shared_with(remote));
+                        }
+                        Some(PullRequestPromotionPublication::Current) => {
+                            outcome.lines.push(ALREADY_SHARED_BRANCH.to_owned());
+                        }
+                        None => {}
+                    }
+                    outcome.link = data.and_then(|data| data.pull_request.clone());
+                }
+                ResultCode::AlreadyApplied if data.is_none_or(|data| data.primary_holds) => {
+                    outcome.header = Some(already_in(names.primary));
+                    outcome
+                        .lines
+                        .push(primary_holds_the_document(names.primary));
+                }
+                ResultCode::AlreadyApplied => {
+                    outcome.header = Some(ALREADY_APPROVED.to_owned());
+                    if publication == Some(PullRequestPromotionPublication::Published) {
+                        outcome.lines.push(SAVES_SINCE_SHARED.to_owned());
+                    }
+                    outcome.link = data.and_then(|data| data.pull_request.clone());
+                }
+                ResultCode::RemoteBranchDeleted => {
+                    outcome.header = Some(BRANCH_DELETED.to_owned());
+                    outcome.lines.push(branch_gone_approve_again(remote));
+                    outcome.own_way_on = true;
+                }
+                ResultCode::RecoveryRequired
+                    if matches!(
+                        envelope.data,
+                        None | Some(MutationDataDto::PullRequestPromotion(_))
+                    ) =>
+                {
+                    outcome.own_way_on = true;
+                }
+                ResultCode::DiscoveryPending => outcome.own_way_on = true,
+                _ => {}
+            }
+        }
+        LifecyclePath::Direct | LifecyclePath::Withdraw | LifecyclePath::Cleanup => return None,
+    }
+    Some(outcome)
+}
+
 /// The outcome lines (A3): the merge, the sharing and the tidy-up, each
-/// apart; before main, that nothing was merged.
+/// apart; before main, that nothing was merged. A pull-request close, new
+/// branch or promote says what its branch did instead, and never names a
+/// merge into the primary branch (`branch_outcome`).
 pub(crate) fn outcome_lines(
     envelope: &Envelope<MutationDataDto>,
     reach: &Reach,
-    primary: &str,
+    path: LifecyclePath,
+    names: &BranchNames,
 ) -> Vec<String> {
+    if let Some(outcome) = branch_outcome(envelope, path, names) {
+        return outcome.lines;
+    }
+    let primary = names.primary;
     if !reach.integrated {
         return vec![not_merged(primary)];
     }

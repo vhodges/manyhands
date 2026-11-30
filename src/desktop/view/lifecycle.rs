@@ -439,6 +439,24 @@ impl Plan {
         }
     }
 
+    /// The branch the preview plans on: the item's editing branch.
+    pub(crate) fn branch(&self) -> &str {
+        match self {
+            Self::Direct(details) => &details.branch,
+            Self::PullRequestClose(details) => &details.branch,
+            Self::PullRequestPromote(details) => &details.branch,
+        }
+    }
+
+    /// The publication remote the preview names, if it does.
+    pub(crate) fn remote(&self) -> Option<&str> {
+        match self {
+            Self::Direct(details) => details.remote.as_deref(),
+            Self::PullRequestClose(details) => details.remote.as_deref(),
+            Self::PullRequestPromote(details) => details.remote.as_deref(),
+        }
+    }
+
     /// The path the preview plans.
     pub(crate) fn path(&self) -> LifecyclePath {
         match self {

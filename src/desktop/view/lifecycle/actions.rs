@@ -8,17 +8,18 @@
 
 use gpui_kit::{AnyElement, App, Context, Window};
 use manyhands::{
-    repository::{LifecycleBlocker, LifecycleWayOut, MutationDataDto, lifecycle_way_out},
+    repository::{LifecycleBlocker, LifecycleWayOut, MutationDataDto},
     results::{Envelope, RecoveryActionKind, ResultCode},
 };
 
 use super::{
     LifecycleDialog, Phase, button,
-    outcome::{Credential, Ending, OPEN_REPOSITORY_DETAILS, Reach, lifecycle_data},
+    outcome::{Credential, Ending, OPEN_REPOSITORY_DETAILS, Reach},
 };
 use crate::desktop::{
+    model::activity::lifecycle_lines::{answer_blockers, branch_written},
     services::{
-        requests::{DesktopRequestId, Lane},
+        requests::{DesktopRequestId, Intent, Lane},
         worker::{CancelResult, GaveUp, RecordState},
     },
     view::{
@@ -39,6 +40,9 @@ pub(super) struct Offers {
     pub(super) credential: Option<Credential>,
     pub(super) inspect: bool,
     pub(super) open_folder: bool,
+    /// Share…, the item's share, which a stop at a changed publication remote
+    /// leaves to finish (decision 10).
+    pub(super) share: bool,
     /// Retry, Resume and Unlock… wait: the item's lifecycle is in flight.
     pub(super) waiting: bool,
 }
@@ -152,6 +156,30 @@ impl LifecycleDialog {
         button("lifecycle-inspect", OPEN_REPOSITORY_DETAILS, false, go)
     }
 
+    /// Share…: the item's share (`item sync`), sent on the user lane, unless
+    /// one is queued or running or the item's lifecycle is (decision 10).
+    pub(super) fn share_item(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(id)) = (self.root().map(|root| root.to_path_buf()), self.item_id())
+        else {
+            return;
+        };
+        let (kind, id) = (self.authoring_kind(), id.clone());
+        if self.in_flight_with(None, cx) {
+            return;
+        }
+        let sharing = self.services.worker().in_flight(|intent| {
+            matches!(intent, Intent::ItemSync { root: asked, kind: asked_kind, id: asked_id }
+                if *asked == root && *asked_kind == kind && *asked_id == id)
+        });
+        if sharing {
+            return;
+        }
+        self.services
+            .worker()
+            .submit(Intent::ItemSync { root, kind, id }, Lane::User, None, None);
+        cx.notify();
+    }
+
     /// What the ended run `id`, answered `envelope`, offers.
     pub(super) fn offers(
         &self,
@@ -182,10 +210,22 @@ impl LifecycleDialog {
             && !reach.integrated
             && record == Some(RecordState::Finished)
             && !offered(RecoveryActionKind::RequestRetry);
-        let prepare = offered(RecoveryActionKind::RequestPrepare) || ended_short;
+        // A pull-request path whose commit was written, or whose answer has a
+        // way on of its own, never says that nothing of it is kept, and offers
+        // Prepare again only where the library's route names it (Ruling 6a-3,
+        // decisions 9 and 10).
+        let kept = self
+            .outcome_of(envelope, cx)
+            .is_some_and(|outcome| outcome.own_way_on || branch_written(envelope));
+        let prepare = if kept {
+            way_out.contains(&LifecycleWayOut::PrepareAgain)
+        } else {
+            offered(RecoveryActionKind::RequestPrepare) || ended_short
+        };
         // A stored refusal names its blockers; one with none kept nothing.
-        let blocked = lifecycle_data(envelope).is_some_and(|data| !data.blockers.is_empty());
-        let no_record = offered(RecoveryActionKind::RequestPrepare) || (ended_short && !blocked);
+        let blocked = !answer_blockers(envelope).is_empty();
+        let no_record =
+            !kept && (offered(RecoveryActionKind::RequestPrepare) || (ended_short && !blocked));
         let retry = ending != Ending::Done
             && !prepare
             && !republish
@@ -209,8 +249,10 @@ impl LifecycleDialog {
             resume,
             credential: credential.filter(|_| ending != Ending::Done),
             inspect: way_out.contains(&LifecycleWayOut::Inspect),
-            open_folder: lifecycle_data(envelope)
-                .is_some_and(|data| data.blockers.contains(&LifecycleBlocker::PrimaryDirty)),
+            open_folder: answer_blockers(envelope).contains(&LifecycleBlocker::PrimaryDirty),
+            share: way_out
+                .iter()
+                .any(|step| matches!(step, LifecycleWayOut::SyncItem { .. })),
             waiting,
         }
     }
@@ -242,7 +284,7 @@ impl LifecycleDialog {
             &envelope,
             ending,
             &reach,
-            &lifecycle_way_out(&envelope),
+            &self.way_out(&envelope, cx),
             cx,
         );
         if offers.retry && !offers.waiting {

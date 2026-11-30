@@ -16,11 +16,16 @@ use std::path::Path;
 use gpui_kit::TestAppContext;
 use manyhands::{
     repository::{
-        ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
-        LifecycleIntegrationKind, LifecycleMadeReadyState, LifecycleMutationDto,
-        LifecycleMutationType, LifecyclePlannedPublication, LifecyclePublicationPendingReason,
-        LifecyclePublicationState, LifecycleRecording, Mutation, MutationDataDto, OperationId,
-        PreviewDetailsDto, RequestId, TicketCloseInput,
+        DocumentPromoteInput, ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason,
+        LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyState,
+        LifecycleMutationDto, LifecycleMutationType, LifecyclePathChangeDto,
+        LifecyclePathChangeKind, LifecyclePlannedClosureDto, LifecyclePlannedPublication,
+        LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording, Mutation,
+        MutationDataDto, OperationId, PrepareDataDto, PreviewDetailsDto, PullRequestClosureAction,
+        PullRequestClosureMutationDto, PullRequestClosurePreviewDto, PullRequestClosurePreviewType,
+        PullRequestDto, PullRequestPromotionMutationDto, PullRequestPromotionPreviewDto,
+        PullRequestPromotionPreviewType, PullRequestPromotionSituation, RequestId,
+        TicketCloseInput,
     },
     results::{
         CheckpointEffect, CleanupEffect, DiscoveryEffect, Effects, Envelope, IntegrationEffect,
@@ -29,12 +34,22 @@ use manyhands::{
     },
 };
 
+use serde_json::json;
+
 use super::{
     outcome::{ENDING_FAILED, OPEN_REPOSITORY_DETAILS, SHARED, STATE_DONE, STATE_FAILED, merged},
-    tests::{DOCUMENT, TICKET, closes, request, saved_ticket, shell, ticket, until_present},
+    privacy_promote_tests::saved_document,
+    stages::Stage,
+    tests::{
+        DOCUMENT, TICKET, closes, dialog, open, request, saved_ticket, shell, ticket, until_present,
+    },
 };
 use crate::desktop::{
-    model::activity::rows::{ActivityAction, RowKey},
+    model::{
+        activity::rows::{ActivityAction, RowKey},
+        navigation::OpenTarget,
+        operations::HISTORY_UNRESOLVED_GUIDANCE,
+    },
     services::{
         JobKind,
         requests::{DesktopRequest, DesktopRequestId, Intent, Lane, RequestState},
@@ -688,4 +703,1723 @@ fn busy_is_failed_only_when_a_remote_share_was_left_pending() {
         );
         assert!(Ending::of(&envelope) == expected, "{name}");
     }
+}
+
+// Task 8: the pull-request paths' outcomes (design Part F items 5 to 7,
+// Table F7). Every answer is canned: a real prepare whose preview's details
+// are a pull-request path's (`answer_next_prepare`), and a first run answered
+// without a library call (`answer_job`), or a finished request opened again
+// from Activity. A pull-request repository is the fixture repository with
+// its list entry's mode replaced (`set_mode`).
+
+/// The branch every canned answer names, and the address of the pull
+/// request a link has.
+pub(super) const BRANCH: &str = "manyhands/ticket/tk";
+pub(super) const PAGE: &str = "https://forge.invalid/ada/demo/pull/7";
+const OLD_TIP: &str = "89abcdef0123456789abcdef0123456789abcdef";
+const TIP: &str = "0123456789012345678901234567890123456789";
+
+/// Which link a canned answer gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Link {
+    None,
+    Url,
+    NoUrl,
+}
+
+fn link_json(link: Link) -> serde_json::Value {
+    match link {
+        Link::None => serde_json::Value::Null,
+        Link::Url => json!({
+            "source": BRANCH, "target": "main", "forge": "github", "url": PAGE,
+        }),
+        Link::NoUrl => json!({
+            "source": BRANCH, "target": "main", "forge": null, "url": null,
+        }),
+    }
+}
+
+pub(super) fn link_dto(url: bool) -> PullRequestDto {
+    PullRequestDto {
+        source: BRANCH.to_owned(),
+        target: "main".to_owned(),
+        forge: url.then(|| "github".to_owned()),
+        url: url.then(|| PAGE.to_owned()),
+    }
+}
+
+/// A pull-request close's or new branch's answer data.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn closure(
+    action: &str,
+    recording: &str,
+    publication: Option<&str>,
+    written: bool,
+    retired: bool,
+    link: Link,
+    blockers: &[&str],
+) -> MutationDataDto {
+    MutationDataDto::PullRequestClosure(Box::new(
+        PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+            "type": "pull_request_closure",
+            "action": action,
+            "closure": {"recording": recording, "closed_at": null},
+            "checkpoint_oid": written.then_some(TIP),
+            "publication": publication,
+            "retired_context": retired.then_some(OLD_TIP),
+            "pull_request": link_json(link),
+            "blockers": blockers,
+        }))
+        .expect("a pull-request closure's data"),
+    ))
+}
+
+/// A pull-request promote's answer data.
+pub(super) fn promotion(
+    publication: Option<&str>,
+    primary_holds: bool,
+    link: Link,
+    blockers: &[&str],
+) -> MutationDataDto {
+    MutationDataDto::PullRequestPromotion(Box::new(
+        PullRequestPromotionMutationDto::from_stored_for_testing(&json!({
+            "type": "pull_request_promotion",
+            "item_id": DOCUMENT,
+            "publication": publication,
+            "primary_holds": primary_holds,
+            "pull_request": link_json(link),
+            "blockers": blockers,
+        }))
+        .expect("a pull-request promotion's data"),
+    ))
+}
+
+/// What a run that wrote its commit and shared (or did not) reports.
+pub(super) fn effects(committed: bool, published: bool) -> Effects {
+    Effects {
+        checkpoint: if committed {
+            CheckpointEffect::Committed
+        } else {
+            CheckpointEffect::NotRequested
+        },
+        publication: if published {
+            PublicationEffect::Published
+        } else {
+            PublicationEffect::NotRequested
+        },
+        ..Effects::not_requested()
+    }
+}
+
+/// A canned answer of `kind`'s command in `root`, as a pull-request
+/// path answers it: `data` its own, naming the branch in its scope.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn branch_answer(
+    root: &Path,
+    kind: ItemDtoKind,
+    code: ResultCode,
+    outcome: Outcome,
+    data: Option<MutationDataDto>,
+    effects: Effects,
+    recovery: Vec<manyhands::results::RecoveryAction>,
+) -> Envelope<MutationDataDto> {
+    let (command, item) = match kind {
+        ItemDtoKind::Ticket => ("ticket close", TICKET),
+        ItemDtoKind::Document => ("document promote", DOCUMENT),
+    };
+    // The helper builds no cancellation: the code is set on what it builds.
+    let built = if code == ResultCode::Cancelled {
+        ResultCode::Busy
+    } else {
+        code
+    };
+    let mut envelope = answer(
+        command,
+        root,
+        built,
+        outcome,
+        short_of_main(kind, item, vec![]),
+        effects,
+        recovery,
+        RequestId::new(),
+    );
+    envelope.code = code;
+    envelope.data = data;
+    envelope.scope.branch = Some(BRANCH.to_owned());
+    envelope
+}
+
+/// Which path a canned preview plans.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Action {
+    Close,
+    NewBranch,
+    Promote,
+}
+
+impl Action {
+    pub(super) fn kind(self) -> ItemDtoKind {
+        match self {
+            Self::Close | Self::NewBranch => ItemDtoKind::Ticket,
+            Self::Promote => ItemDtoKind::Document,
+        }
+    }
+}
+
+/// The details of a canned preview of `action`: a remote `origin`, the
+/// branch `BRANCH`, and for a new branch two changes the primary does
+/// not hold and an old copy to retire.
+pub(super) fn details(root: &Path, action: Action) -> PreviewDetailsDto {
+    match action {
+        Action::Close | Action::NewBranch => {
+            let new_branch = action == Action::NewBranch;
+            PreviewDetailsDto::PullRequestClosure(Box::new(PullRequestClosurePreviewDto {
+                r#type: PullRequestClosurePreviewType::PullRequestClosurePreview,
+                root: key(root),
+                action: if new_branch {
+                    PullRequestClosureAction::NewBranch
+                } else {
+                    PullRequestClosureAction::Close
+                },
+                item_id: TICKET.to_owned(),
+                slug: None,
+                branch: BRANCH.to_owned(),
+                primary_branch: "main".to_owned(),
+                remote: Some("origin".to_owned()),
+                context_oid: Some(TIP.to_owned()),
+                tracking_primary_oid: None,
+                closure: LifecyclePlannedClosureDto {
+                    recording: LifecycleRecording::Record,
+                    closed_by: "Ada <ada@example.invalid>".to_owned(),
+                },
+                retired_context: new_branch.then(|| OLD_TIP.to_owned()),
+                unheld: if new_branch {
+                    vec![
+                        LifecyclePathChangeDto {
+                            path: "docs/notes.md".to_owned(),
+                            change: LifecyclePathChangeKind::Added,
+                        },
+                        LifecyclePathChangeDto {
+                            path: "src/lib.rs".to_owned(),
+                            change: LifecyclePathChangeKind::Modified,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                },
+                pull_request: Some(link_dto(true)),
+            }))
+        }
+        Action::Promote => {
+            PreviewDetailsDto::PullRequestPromotion(Box::new(PullRequestPromotionPreviewDto {
+                r#type: PullRequestPromotionPreviewType::PullRequestPromotionPreview,
+                item_id: DOCUMENT.to_owned(),
+                path: "docs/plan.md".to_owned(),
+                branch: BRANCH.to_owned(),
+                primary_branch: "main".to_owned(),
+                remote: Some("origin".to_owned()),
+                context_oid: TIP.to_owned(),
+                remote_context_oid: None,
+                situation: PullRequestPromotionSituation::First,
+                pull_request: link_dto(true),
+            }))
+        }
+    }
+}
+
+pub(super) fn command_of(kind: ItemDtoKind) -> &'static str {
+    match kind {
+        ItemDtoKind::Ticket => "ticket close",
+        ItemDtoKind::Document => "document promote",
+    }
+}
+
+pub(super) fn job_of(kind: ItemDtoKind) -> JobKind {
+    match kind {
+        ItemDtoKind::Ticket => JobKind::TicketClose,
+        ItemDtoKind::Document => JobKind::DocumentPromote,
+    }
+}
+
+pub(super) fn target(kind: ItemDtoKind, root: &Path) -> OpenTarget {
+    let id = match kind {
+        ItemDtoKind::Ticket => TICKET,
+        ItemDtoKind::Document => DOCUMENT,
+    };
+    OpenTarget::Item {
+        repo: key(root),
+        kind,
+        id: item_id(id),
+    }
+}
+
+/// The library's real prepare of `kind`'s command, its preview's details
+/// replaced by `details`: a canned preview, with a real confirmation.
+pub(super) fn canned_prepare(
+    shell: &Shell,
+    root: &Path,
+    kind: ItemDtoKind,
+    details: PreviewDetailsDto,
+) -> Envelope<PrepareDataDto> {
+    let mutation = match kind {
+        ItemDtoKind::Ticket => Mutation::TicketClose(TicketCloseInput {
+            root: root.to_owned(),
+            id: item_id(TICKET),
+        }),
+        ItemDtoKind::Document => Mutation::DocumentPromote(DocumentPromoteInput {
+            root: root.to_owned(),
+            id: item_id(DOCUMENT),
+        }),
+    };
+    let mut prepared = shell.fixture.service().prepare(&mutation);
+    let Some(PrepareDataDto::Preview(preview)) = prepared.data.as_mut() else {
+        panic!("the real prepare is ready");
+    };
+    preview.details = details;
+    prepared
+}
+
+/// Opens the item's tab and the dialog on a canned preview of `action`,
+/// and waits for its confirm stage.
+pub(super) async fn asking(shell: &Shell, root: &Path, action: Action, cx: &mut TestAppContext) {
+    let kind = action.kind();
+    shell.backend.answer_next_prepare(
+        command_of(kind),
+        canned_prepare(shell, root, kind, details(root, action)),
+    );
+    open(shell, target(kind, root), cx);
+    // Opening the tab read the list again: its mode is the fixture's until
+    // the list says otherwise.
+    shell.set_mode(true, cx);
+    shell.click(LIFECYCLE_ACTION, cx);
+    until_present(shell, "lifecycle-confirm", cx).await;
+}
+
+/// Confirms the open dialog, the run answered `envelope` without a
+/// library call, and waits for it to end.
+pub(super) async fn confirmed(
+    shell: &Shell,
+    kind: ItemDtoKind,
+    envelope: Envelope<MutationDataDto>,
+    cx: &mut TestAppContext,
+) -> DesktopRequestId {
+    shell.backend.answer_job(job_of(kind), envelope);
+    shell.click("lifecycle-confirm", cx);
+    let id = own_requests(shell, kind, cx)
+        .pop()
+        .expect("Confirm sent the run");
+    shell.until_ended(id, cx).await;
+    shell.run(cx);
+    id
+}
+
+/// The runs this dialog sent for `kind`, not the fabricated ones.
+pub(super) fn own_requests(
+    shell: &Shell,
+    kind: ItemDtoKind,
+    cx: &mut TestAppContext,
+) -> Vec<DesktopRequestId> {
+    let mut sent = shell.requests(cx, |request| {
+        matches!(
+            (&request.intent, kind),
+            (Intent::TicketClose { .. }, ItemDtoKind::Ticket)
+                | (Intent::DocumentPromote { .. }, ItemDtoKind::Document)
+        ) && request.id.0 < FABRICATED
+    });
+    // The oldest first, so that the last is the one just sent.
+    sent.sort_by_key(|id| id.0);
+    sent
+}
+
+/// The canned finished request `n` of `kind`, opened again from Activity
+/// as `reopen` does for a run whose preview the dialog does not hold.
+pub(super) async fn reopened(
+    shell: &Shell,
+    root: &Path,
+    n: u64,
+    kind: ItemDtoKind,
+    envelope: Envelope<MutationDataDto>,
+    cx: &mut TestAppContext,
+) {
+    let id = finished(shell, n, intent(root, kind), RequestId::new(), envelope, cx);
+    // The request's own refresh read the list again: its mode is the
+    // fixture's until the list says otherwise.
+    shell.set_mode(true, cx);
+    let services = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.services().clone());
+    let request = shell
+        .operations(cx)
+        .read_with(cx, |operations, _| operations.request(id).cloned())
+        .expect("the request is listed");
+    shell.visual(cx).update(|window, cx| {
+        let origin = cx.focus_handle();
+        super::reopen(
+            &request,
+            (Some("main".to_owned()), Some(None)),
+            origin,
+            &services,
+            window,
+            cx,
+        )
+    });
+    until_present(shell, "lifecycle-title", cx).await;
+    shell.run(cx);
+}
+
+/// What an open dialog shows of an outcome.
+#[derive(PartialEq, Eq, Debug)]
+pub(super) struct Seen {
+    pub stage: Stage,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub guidance: Vec<String>,
+    pub buttons: Vec<&'static str>,
+    pub link: Vec<&'static str>,
+    pub sentence: Option<String>,
+    pub no_record: bool,
+    /// The made-ready part, which only a direct closure's answer has (K26).
+    pub made_ready: bool,
+}
+
+/// Every button a pull-request outcome may offer, by ID.
+const BUTTONS: [&str; 14] = [
+    "lifecycle-retry",
+    "lifecycle-repair-locally",
+    "lifecycle-resolve-conflict",
+    "lifecycle-resume",
+    "lifecycle-prepare-again",
+    "lifecycle-unlock",
+    "lifecycle-sharing-and-keys",
+    "lifecycle-check-host",
+    "lifecycle-share",
+    "lifecycle-inspect",
+    "lifecycle-open-folder",
+    "lifecycle-stop-and-republish",
+    "lifecycle-republish",
+    "lifecycle-confirm",
+];
+const LINKS: [&str; 3] = [
+    "lifecycle-open-pull-request",
+    "lifecycle-copy-link",
+    "lifecycle-copy-branch-name",
+];
+
+pub(super) fn seen(shell: &Shell, cx: &mut TestAppContext) -> Seen {
+    Seen {
+        stage: dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+        title: shell.label("lifecycle-title", cx).unwrap_or_default(),
+        lines: shell.rows("lifecycle-outcome", cx),
+        guidance: shell.rows("lifecycle-way-out", cx),
+        buttons: BUTTONS
+            .into_iter()
+            .filter(|id| shell.present(*id, cx))
+            .collect(),
+        link: LINKS
+            .into_iter()
+            .filter(|id| shell.present(*id, cx))
+            .collect(),
+        sentence: shell.label("lifecycle-link-sentence", cx),
+        no_record: shell.present("lifecycle-no-record", cx),
+        made_ready: [
+            "lifecycle-made-ready-lead",
+            "lifecycle-made-ready-unknown",
+            "lifecycle-open-ready",
+        ]
+        .into_iter()
+        .any(|id| shell.present(id, cx)),
+    }
+}
+
+/// What an outcome row expects.
+pub(super) struct Want {
+    pub stage: Stage,
+    pub title: &'static str,
+    /// `{remote}` reads "origin" for a run with its preview, "the
+    /// remote" for one without.
+    pub lines: Vec<&'static str>,
+    pub guidance: Vec<&'static str>,
+    pub buttons: Vec<&'static str>,
+    pub link: Link,
+    pub no_record: bool,
+}
+
+impl Want {
+    pub(super) fn seen(&self, remote: &str) -> Seen {
+        let (link, sentence) = match self.link {
+            Link::None => (vec![], None),
+            Link::Url => (
+                vec!["lifecycle-open-pull-request", "lifecycle-copy-link"],
+                None,
+            ),
+            Link::NoUrl => (
+                vec!["lifecycle-copy-branch-name"],
+                Some(format!("Open a pull request from {BRANCH} into main")),
+            ),
+        };
+        Seen {
+            stage: self.stage,
+            title: self.title.to_owned(),
+            lines: self
+                .lines
+                .iter()
+                .map(|line| line.replace("{remote}", remote).replace("{branch}", BRANCH))
+                .collect(),
+            guidance: self
+                .guidance
+                .iter()
+                .map(|line| (*line).to_owned())
+                .collect(),
+            buttons: self.buttons.clone(),
+            link,
+            sentence,
+            no_record: self.no_record,
+            made_ready: false,
+        }
+    }
+}
+
+/// The outcome rows of Table F7 for a pull-request close (C), a close
+/// through a new branch (N) and a pull-request promote (P): the dialog's
+/// stage, its header, its outcome lines, its way out and its link box, from
+/// each answer.
+fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationDataDto>, Want)> {
+    let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
+    let inspect_ = || inspect(root);
+    let retry_ = || retry(RequestId::new());
+    let history = || {
+        RecoveryAction::new(
+            RecoveryActionKind::RemoteHistory,
+            [("root", key(root).into())],
+        )
+    };
+    let answered = |action: Action, code, outcome, data, effects, recovery| {
+        branch_answer(root, action.kind(), code, outcome, data, effects, recovery)
+    };
+    let none = || Effects::not_requested();
+    let (done, failed) = (Stage::Done, Stage::Failed);
+    let (close, new_branch, promote) = (Action::Close, Action::NewBranch, Action::Promote);
+    // A close's and a new branch's rows that read alike.
+    let closed_already = |action: Action, name_action: &str| {
+        answered(
+            action,
+            ResultCode::TicketClosed,
+            Outcome::Blocked,
+            Some(closure(
+                name_action,
+                "none",
+                None,
+                false,
+                false,
+                Link::None,
+                &["already_closed"],
+            )),
+            none(),
+            vec![prepare()],
+        )
+    };
+    let closed_already_want = || Want {
+        stage: failed,
+        title: "Already closed",
+        lines: vec!["main already holds a closure of this ticket."],
+        guidance: vec![],
+        buttons: vec![],
+        link: Link::None,
+        no_record: false,
+    };
+    let branch_gone = |action: Action, name_action: &str| {
+        answered(
+            action,
+            ResultCode::RemoteBranchDeleted,
+            Outcome::Blocked,
+            Some(closure(
+                name_action,
+                "recorded",
+                None,
+                true,
+                false,
+                Link::None,
+                &[],
+            )),
+            effects(true, false),
+            vec![prepare()],
+        )
+    };
+    let branch_gone_want = || Want {
+        stage: failed,
+        title: "Its branch was deleted",
+        lines: vec![
+            "Its branch is gone from {remote}. Close the ticket again to record the closure on a new branch.",
+        ],
+        guidance: vec![],
+        buttons: vec!["lifecycle-prepare-again"],
+        link: Link::None,
+        no_record: false,
+    };
+    let remote_changed = |action: Action, name_action: &str| {
+        answered(
+            action,
+            ResultCode::RecoveryRequired,
+            Outcome::Partial,
+            Some(closure(
+                name_action,
+                "recorded",
+                None,
+                true,
+                false,
+                Link::None,
+                &[],
+            )),
+            effects(true, false),
+            vec![inspect_(), prepare()],
+        )
+    };
+    let remote_changed_want = || Want {
+        stage: failed,
+        title: "Couldn't finish closing",
+        lines: vec![
+            "Recorded on {branch}.",
+            "The remote changed, so the branch wasn't shared: share the ticket to finish.",
+        ],
+        guidance: vec!["The repository's details in Repositories say more."],
+        buttons: vec!["lifecycle-share", "lifecycle-inspect"],
+        link: Link::None,
+        no_record: false,
+    };
+    let retrying = |title: &'static str| Want {
+        stage: failed,
+        title,
+        lines: vec![],
+        guidance: vec![],
+        buttons: vec!["lifecycle-retry"],
+        link: Link::None,
+        no_record: false,
+    };
+    vec![
+        (
+            "F7-9 a close recorded and shared",
+            close,
+            answered(
+                close,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "close",
+                    "recorded",
+                    Some("published"),
+                    true,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                effects(true, true),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure recorded",
+                lines: vec!["Recorded on {branch}.", "Shared with {remote}."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-10 a close recorded, sharing pending, no address",
+            close,
+            answered(
+                close,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "close",
+                    "recorded",
+                    None,
+                    true,
+                    false,
+                    Link::NoUrl,
+                    &[],
+                )),
+                effects(true, false),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure recorded",
+                lines: vec![
+                    "Recorded on {branch}.",
+                    "Sharing is pending: share the ticket to finish.",
+                ],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::NoUrl,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-11 the primary holds this closure (kept, found current)",
+            close,
+            answered(
+                close,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "close",
+                    "existing",
+                    Some("current"),
+                    false,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure recorded",
+                lines: vec!["Recorded on {branch}.", "Shared with {remote}."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-12 the published head holds no closure",
+            close,
+            answered(
+                close,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "close",
+                    "none",
+                    Some("published"),
+                    true,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                effects(true, true),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure recorded",
+                lines: vec!["Recorded on {branch}.", "Shared with {remote}."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-13 a close already closing",
+            close,
+            answered(
+                close,
+                ResultCode::AlreadyClosing,
+                Outcome::Noop,
+                Some(closure(
+                    "close",
+                    "existing",
+                    Some("published"),
+                    false,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Already closing",
+                lines: vec!["The branch already holds a closure."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-14 a close of a ticket closed on the primary",
+            close,
+            closed_already(close, "close"),
+            closed_already_want(),
+        ),
+        (
+            "F7-15 a close whose branch was deleted",
+            close,
+            branch_gone(close, "close"),
+            branch_gone_want(),
+        ),
+        (
+            "F7-16 a close whose remote changed",
+            close,
+            remote_changed(close, "close"),
+            remote_changed_want(),
+        ),
+        (
+            "F7-16a a close stopped at an unresolved history",
+            close,
+            answered(
+                close,
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                None,
+                effects(true, false),
+                vec![history(), prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Couldn't finish closing",
+                lines: vec![],
+                guidance: vec![HISTORY_UNRESOLVED_GUIDANCE],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-17 a close whose index step is owed",
+            close,
+            answered(
+                close,
+                ResultCode::DiscoveryPending,
+                Outcome::Partial,
+                Some(closure(
+                    "close",
+                    "recorded",
+                    Some("published"),
+                    true,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                effects(true, true),
+                vec![retry_()],
+            ),
+            retrying("Couldn't finish closing"),
+        ),
+        (
+            "F7-20 a new branch recorded and shared",
+            new_branch,
+            answered(
+                new_branch,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "new_branch",
+                    "recorded",
+                    Some("published"),
+                    true,
+                    true,
+                    Link::Url,
+                    &[],
+                )),
+                effects(true, true),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure recorded on a new branch",
+                lines: vec!["The old copy was removed."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-21 a new branch already closing",
+            new_branch,
+            answered(
+                new_branch,
+                ResultCode::AlreadyClosing,
+                Outcome::Noop,
+                Some(closure(
+                    "new_branch",
+                    "existing",
+                    Some("published"),
+                    false,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Already closing",
+                lines: vec!["The branch already holds a closure."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-22 a new branch of a ticket closed on the primary",
+            new_branch,
+            closed_already(new_branch, "new_branch"),
+            closed_already_want(),
+        ),
+        (
+            "F7-22a a new branch whose branch was deleted",
+            new_branch,
+            branch_gone(new_branch, "new_branch"),
+            branch_gone_want(),
+        ),
+        (
+            "F7-22b a new branch whose remote changed",
+            new_branch,
+            remote_changed(new_branch, "new_branch"),
+            remote_changed_want(),
+        ),
+        (
+            "F7-23 a new branch whose old copy's removal was refused",
+            new_branch,
+            answered(
+                new_branch,
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                None,
+                effects(true, false),
+                vec![prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Couldn't finish closing",
+                lines: vec![],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-24 a promote shared",
+            promote,
+            answered(
+                promote,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(promotion(Some("published"), false, Link::Url, &[])),
+                effects(false, true),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Ready for a pull request",
+                lines: vec!["Shared with {remote}."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-25 a promote found shared, no address",
+            promote,
+            answered(
+                promote,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(promotion(Some("current"), false, Link::NoUrl, &[])),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Ready for a pull request",
+                lines: vec!["Already shared."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::NoUrl,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-26 a promote already approved, saves shared since",
+            promote,
+            answered(
+                promote,
+                ResultCode::AlreadyApplied,
+                Outcome::Noop,
+                Some(promotion(Some("published"), false, Link::Url, &[])),
+                effects(false, true),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Already approved",
+                lines: vec!["Saves made since were shared."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-26 a promote already approved, nothing shared since",
+            promote,
+            answered(
+                promote,
+                ResultCode::AlreadyApplied,
+                Outcome::Noop,
+                Some(promotion(Some("current"), false, Link::Url, &[])),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Already approved",
+                lines: vec![],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::Url,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-27 a promote of a document the primary holds",
+            promote,
+            answered(
+                promote,
+                ResultCode::AlreadyApplied,
+                Outcome::Noop,
+                Some(promotion(None, true, Link::None, &[])),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Already in main",
+                lines: vec!["main already holds this document."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-29 a promote whose branch was deleted",
+            promote,
+            answered(
+                promote,
+                ResultCode::RemoteBranchDeleted,
+                Outcome::Blocked,
+                Some(promotion(None, false, Link::None, &[])),
+                none(),
+                vec![prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Its branch was deleted",
+                lines: vec!["Its branch is gone from {remote}. Republish it, then approve again."],
+                guidance: vec![],
+                buttons: vec!["lifecycle-prepare-again", "lifecycle-republish"],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-31 a promote stopped at an unresolved history",
+            promote,
+            answered(
+                promote,
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                Some(promotion(None, false, Link::None, &["history_unresolved"])),
+                none(),
+                vec![prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Couldn't finish approving",
+                lines: vec![],
+                guidance: vec![HISTORY_UNRESOLVED_GUIDANCE],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-32 a promote whose index step is owed",
+            promote,
+            answered(
+                promote,
+                ResultCode::DiscoveryPending,
+                Outcome::Partial,
+                Some(promotion(Some("published"), false, Link::Url, &[])),
+                effects(false, true),
+                vec![retry_()],
+            ),
+            retrying("Couldn't finish approving"),
+        ),
+    ]
+}
+
+/// Table F7's rows, from a canned preview and answer (A) and from the same
+/// answer shown without its preview (B, a finished request opened again from
+/// Activity): a pull-request close's, a new branch's and a promote's header,
+/// lines, way out and link, with a link address and without; and the Ask
+/// stage's lists. No outcome names a merge into the primary branch or a
+/// sharing of it (Ruling 0-1).
+#[gpui_kit::test]
+async fn pull_request_outcomes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Outcomes", "");
+        saved_document(fixture, root);
+    });
+    shell.set_mode(true, cx);
+    let mut failures = Vec::new();
+
+    // The Ask stage (Part F item 6, R-35): the steps, the branch, the remote
+    // and the tip that is shared; for a new branch what the old copy holds
+    // that the primary does not, and the old copy that goes. No paths of a
+    // merge, and no Git line.
+    let tip = "Shared tip: 01234567";
+    type Ask = (
+        &'static str,
+        Action,
+        Vec<&'static str>,
+        Vec<&'static str>,
+        Vec<&'static str>,
+    );
+    let asks: [Ask; 3] = [
+        (
+            "a close",
+            Action::Close,
+            vec![
+                "Save your latest edits",
+                "Bring in main and share with origin",
+                "Record the closure",
+                "Share the branch with origin",
+            ],
+            vec![],
+            vec![],
+        ),
+        (
+            "a new branch",
+            Action::NewBranch,
+            vec![
+                "Record the closure on a new branch from main",
+                "Share the branch with origin",
+            ],
+            vec!["docs/notes.md", "src/lib.rs"],
+            vec!["The old copy, at 89abcdef, is removed."],
+        ),
+        (
+            "a promote",
+            Action::Promote,
+            vec![
+                "Save your latest edits",
+                "Bring in main and share the branch with origin",
+            ],
+            vec![],
+            vec![],
+        ),
+    ];
+    for (name, action, steps, unheld, old_copy) in asks {
+        asking(&shell, &root, action, cx).await;
+        let seen = (
+            shell.rows("lifecycle-step", cx),
+            shell.label("lifecycle-branch", cx),
+            shell.label("lifecycle-remote", cx),
+            shell.label("lifecycle-tip", cx),
+            shell.rows("lifecycle-path", cx),
+            shell.label("lifecycle-unheld-heading", cx),
+            shell.label("lifecycle-old-copy", cx),
+            shell.present("lifecycle-paths-heading", cx) || shell.present("lifecycle-git", cx),
+        );
+        let heading =
+            (action == Action::NewBranch).then(|| "main doesn't hold these changes".to_owned());
+        let want = (
+            steps
+                .iter()
+                .map(|step| (*step).to_owned())
+                .collect::<Vec<_>>(),
+            Some(format!("Branch: {BRANCH}")),
+            Some("Remote: origin".to_owned()),
+            Some(tip.to_owned()),
+            unheld
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect::<Vec<_>>(),
+            heading,
+            old_copy.first().map(|line| (*line).to_owned()),
+            false,
+        );
+        if seen != want {
+            failures.push(format!("Ask, {name}: found {seen:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+
+    // A: the canned preview and answer; B: the same answer shown without
+    // its preview, which names the remote as the workspace does, none here.
+    let rows = pull_request_rows(&root);
+    let mut n = 0;
+    for (name, action, envelope, want) in rows {
+        asking(&shell, &root, action, cx).await;
+        confirmed(&shell, action.kind(), envelope.clone(), cx).await;
+        let found = seen(&shell, cx);
+        let expected = want.seen("origin");
+        if found != expected {
+            failures.push(format!("A, {name}: found {found:?}, expected {expected:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+
+        n += 1;
+        reopened(&shell, &root, 400 + n, action.kind(), envelope, cx).await;
+        let found = seen(&shell, cx);
+        let expected = want.seen("the remote");
+        if found != expected {
+            failures.push(format!("B, {name}: found {found:?}, expected {expected:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
+
+    // F7-28: a promote's prepare of a document the primary already holds.
+    let mut holds = Envelope::<PrepareDataDto>::failure(
+        "document promote",
+        Scope {
+            repository: Some(key(&root)),
+            item_id: Some(DOCUMENT.to_owned()),
+            ..Scope::default()
+        },
+        ResultCode::AlreadyApplied,
+        vec![],
+    );
+    holds.outcome = Outcome::Noop;
+    shell.backend.answer_next_prepare("document promote", holds);
+    open(&shell, target(ItemDtoKind::Document, &root), cx);
+    shell.set_mode(true, cx);
+    shell.click(LIFECYCLE_ACTION, cx);
+    until_present(&shell, "lifecycle-code", cx).await;
+    // The refused prepare made the views read the list again.
+    shell.set_mode(true, cx);
+    let found = (
+        shell.label("lifecycle-title", cx),
+        shell.rows("lifecycle-outcome", cx),
+        shell.present("lifecycle-confirm", cx),
+    );
+    let want = (
+        Some("Already in main".to_owned()),
+        vec!["main already holds this document.".to_owned()],
+        false,
+    );
+    if found != want {
+        failures.push(format!("F7-28: found {found:?}, expected {want:?}"));
+    }
+    shell.keys("escape", cx);
+    shell.run(cx);
+
+    // The link box acts through `LinkActions` (R-7): with an address, Open
+    // pull request page opens it and Copy link copies it; without, Copy
+    // branch name copies the source branch.
+    asking(&shell, &root, Action::Close, cx).await;
+    let with_url = branch_answer(
+        &root,
+        ItemDtoKind::Ticket,
+        ResultCode::Ok,
+        Outcome::Success,
+        Some(closure(
+            "close",
+            "recorded",
+            Some("published"),
+            true,
+            false,
+            Link::Url,
+            &[],
+        )),
+        effects(true, true),
+        vec![],
+    );
+    confirmed(&shell, ItemDtoKind::Ticket, with_url, cx).await;
+    let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+    if cx.opened_url().is_some() {
+        failures.push("a page was opened before Open pull request page".to_owned());
+    }
+    shell.click("lifecycle-open-pull-request", cx);
+    if cx.opened_url().as_deref() != Some(PAGE) {
+        failures.push(format!(
+            "Open pull request page opened {:?}",
+            cx.opened_url()
+        ));
+    }
+    shell.click("lifecycle-copy-link", cx);
+    if copied(cx).as_deref() != Some(PAGE) {
+        failures.push(format!("Copy link copied {:?}", copied(cx)));
+    }
+    shell.keys("escape", cx);
+    shell.run(cx);
+    asking(&shell, &root, Action::Close, cx).await;
+    let without_url = branch_answer(
+        &root,
+        ItemDtoKind::Ticket,
+        ResultCode::Ok,
+        Outcome::Success,
+        Some(closure(
+            "close",
+            "recorded",
+            None,
+            true,
+            false,
+            Link::NoUrl,
+            &[],
+        )),
+        effects(true, false),
+        vec![],
+    );
+    confirmed(&shell, ItemDtoKind::Ticket, without_url, cx).await;
+    shell.click("lifecycle-copy-branch-name", cx);
+    if copied(cx).as_deref() != Some(BRANCH) {
+        failures.push(format!("Copy branch name copied {:?}", copied(cx)));
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// The dialog opened on the resume `resume` of the close or approval of
+/// `kind`, as Resume on an entry does: it holds no preview.
+fn follow_resume_of(
+    shell: &Shell,
+    root: &Path,
+    kind: ItemDtoKind,
+    resume: DesktopRequestId,
+    cx: &mut TestAppContext,
+) {
+    let services = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.services().clone());
+    let item = match kind {
+        ItemDtoKind::Ticket => TICKET,
+        ItemDtoKind::Document => DOCUMENT,
+    };
+    let heading = super::Heading {
+        kind,
+        short: super::short_id(item),
+        title: None,
+        repository: "a".to_owned(),
+        primary: Some("main".to_owned()),
+        remote: Some(None),
+    };
+    shell.visual(cx).update(|window, cx| {
+        let origin = cx.focus_handle();
+        super::follow_resume(
+            intent(root, kind),
+            heading,
+            resume,
+            origin,
+            &services,
+            window,
+            cx,
+        )
+    });
+}
+
+/// Table F7's failures in a pull-request path: a stale confirm (Prepare
+/// again), a blocked prepare, a held item, a stop at a safe point, a replayed
+/// answer, a resumed run without its preview that stops on a conflict or a
+/// host (decision 11), and a promote's deleted branch offering Republish….
+#[gpui_kit::test]
+async fn pull_request_failures(cx: &mut TestAppContext) {
+    use crate::desktop::{
+        model::activity::copy::approve_for_pull_request_title,
+        view::operations::republish::tests::republish_preview,
+    };
+    use manyhands::repository::{
+        ConflictNextAction, ConflictNextDto, LifecycleBlockedDto, OperationAction, OperationDto,
+        OperationFamily, OperationListDto, OperationNextAction, OperationOwner,
+        SynchronizationConflictMutationDto, SynchronizationConflictType,
+        SynchronizationMutationDto,
+    };
+
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Failures", "");
+        saved_document(fixture, root);
+    });
+    let mut failures = Vec::new();
+    let mut judge = |name: &str, found: String, want: String| {
+        if found != want {
+            failures.push(format!("{name}: found {found}, expected {want}"));
+        }
+    };
+    let escape = |cx: &mut TestAppContext| {
+        shell.keys("escape", cx);
+        shell.run(cx);
+    };
+    let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
+    let close_ask = super::close_title(&super::short_id(TICKET));
+    let approve_ask = approve_for_pull_request_title(&super::short_id(DOCUMENT));
+
+    // F7-5, F7-30: a refused consent is Stale, with Prepare again, which
+    // prepares afresh (a new confirm stage); nothing is lost of the run.
+    for (name, action, data, title) in [
+        (
+            "close",
+            Action::Close,
+            closure("close", "none", None, false, false, Link::None, &[]),
+            &close_ask,
+        ),
+        (
+            "new branch",
+            Action::NewBranch,
+            closure("new_branch", "none", None, false, false, Link::None, &[]),
+            &close_ask,
+        ),
+        (
+            "promote",
+            Action::Promote,
+            promotion(None, false, Link::None, &[]),
+            &approve_ask,
+        ),
+    ] {
+        asking(&shell, &root, action, cx).await;
+        let refused = branch_answer(
+            &root,
+            action.kind(),
+            ResultCode::ExternalChange,
+            Outcome::Blocked,
+            Some(data),
+            effects(false, false),
+            vec![prepare()],
+        );
+        confirmed(&shell, action.kind(), refused, cx).await;
+        let found = (
+            shell.label("lifecycle-title", cx),
+            shell.present("lifecycle-stale", cx),
+            shell.present("lifecycle-prepare-again", cx),
+            shell.present("lifecycle-confirm", cx),
+            shell.present("lifecycle-no-record", cx),
+        );
+        judge(
+            &format!("F7-5 a stale {name}"),
+            format!("{found:?}"),
+            format!("{:?}", (Some(title.clone()), true, true, false, false)),
+        );
+        shell.backend.answer_next_prepare(
+            command_of(action.kind()),
+            canned_prepare(&shell, &root, action.kind(), details(&root, action)),
+        );
+        shell.click("lifecycle-prepare-again", cx);
+        until_present(&shell, "lifecycle-confirm", cx).await;
+        escape(cx);
+    }
+
+    // F7-3, F7-4: a blocked prepare lists its blockers, and a held item
+    // offers Continue, as in a direct repository; a closed ticket offers
+    // nothing to prepare again.
+    for (name, kind, code, blockers, again) in [
+        (
+            "blocked",
+            ItemDtoKind::Ticket,
+            ResultCode::RecoveryRequired,
+            vec![LifecycleBlocker::PrimaryAheadOfRemote],
+            true,
+        ),
+        (
+            "a closed ticket",
+            ItemDtoKind::Ticket,
+            ResultCode::TicketClosed,
+            vec![LifecycleBlocker::AlreadyClosed],
+            false,
+        ),
+        (
+            "blocked document",
+            ItemDtoKind::Document,
+            ResultCode::RecoveryRequired,
+            vec![LifecycleBlocker::PrimaryAheadOfRemote],
+            true,
+        ),
+    ] {
+        let mut blocked = Envelope::<PrepareDataDto>::failure(
+            command_of(kind),
+            Scope {
+                repository: Some(key(&root)),
+                item_id: Some(
+                    match kind {
+                        ItemDtoKind::Ticket => TICKET,
+                        ItemDtoKind::Document => DOCUMENT,
+                    }
+                    .to_owned(),
+                ),
+                ..Scope::default()
+            },
+            code,
+            vec![],
+        );
+        blocked.data = Some(PrepareDataDto::LifecycleBlocked(LifecycleBlockedDto {
+            blockers: blockers.clone(),
+        }));
+        shell.backend.answer_next_prepare(command_of(kind), blocked);
+        open(&shell, target(kind, &root), cx);
+        shell.click(LIFECYCLE_ACTION, cx);
+        until_present(&shell, "lifecycle-lead", cx).await;
+        shell.set_mode(true, cx);
+        let found = (
+            shell.label("lifecycle-title", cx),
+            shell.rows("lifecycle-blocker", cx).len(),
+            shell.present("lifecycle-prepare-again", cx),
+            shell.present("lifecycle-confirm", cx),
+        );
+        let title = match kind {
+            ItemDtoKind::Ticket => close_ask.clone(),
+            ItemDtoKind::Document => approve_ask.clone(),
+        };
+        judge(
+            &format!("F7-3 {name}"),
+            format!("{found:?}"),
+            format!("{:?}", (Some(title), blockers.len(), again, false)),
+        );
+        escape(cx);
+    }
+    let held = Envelope::<PrepareDataDto>::failure(
+        "ticket close",
+        Scope {
+            repository: Some(key(&root)),
+            item_id: Some(TICKET.to_owned()),
+            ..Scope::default()
+        },
+        ResultCode::RecoveryRequired,
+        vec![retry(RequestId::new())],
+    );
+    shell.backend.answer_next_prepare("ticket close", held);
+    open(&shell, target(ItemDtoKind::Ticket, &root), cx);
+    shell.click(LIFECYCLE_ACTION, cx);
+    until_present(&shell, "lifecycle-lead", cx).await;
+    judge(
+        "F7-4 a held close offers Continue",
+        format!("{}", shell.present("lifecycle-continue", cx)),
+        "true".to_owned(),
+    );
+    escape(cx);
+
+    // F7-6: a stop at a safe point is Stopped, naming the steps that
+    // completed, and no merge.
+    asking(&shell, &root, Action::Close, cx).await;
+    let stopped = branch_answer(
+        &root,
+        ItemDtoKind::Ticket,
+        ResultCode::Cancelled,
+        Outcome::Cancelled,
+        Some(closure(
+            "close",
+            "recorded",
+            None,
+            true,
+            false,
+            Link::None,
+            &[],
+        )),
+        effects(true, false),
+        vec![],
+    );
+    confirmed(&shell, ItemDtoKind::Ticket, stopped, cx).await;
+    let found = (
+        dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+        shell.label("lifecycle-title", cx),
+        shell.label("lifecycle-completed", cx),
+        shell.rows("lifecycle-outcome", cx),
+    );
+    judge(
+        "F7-6 a stopped close",
+        format!("{found:?}"),
+        format!(
+            "{:?}",
+            (
+                Stage::Stopped,
+                Some("Stopped at a safe point".to_owned()),
+                Some(
+                    "Completed: Save your latest edits, Bring in main and share with origin, Record the closure."
+                        .to_owned()
+                ),
+                // Nothing is said of a merge, or of a sharing not asked.
+                Vec::<String>::new(),
+            )
+        ),
+    );
+    escape(cx);
+
+    // F7-7: the same request answered again, as a replay, shows the same
+    // outcome as the first.
+    asking(&shell, &root, Action::Promote, cx).await;
+    let owed = || {
+        branch_answer(
+            &root,
+            ItemDtoKind::Document,
+            ResultCode::DiscoveryPending,
+            Outcome::Partial,
+            Some(promotion(Some("published"), false, Link::Url, &[])),
+            effects(false, true),
+            vec![retry(RequestId::new())],
+        )
+    };
+    let first = confirmed(&shell, ItemDtoKind::Document, owed(), cx).await;
+    let before = seen(&shell, cx);
+    shell.backend.answer_job(JobKind::DocumentPromote, owed());
+    shell.click("lifecycle-retry", cx);
+    let again = own_requests(&shell, ItemDtoKind::Document, cx)
+        .into_iter()
+        .find(|id| *id != first)
+        .expect("Retry sent the request again");
+    shell.until_ended(again, cx).await;
+    shell.run(cx);
+    judge(
+        "F7-7 a replayed answer",
+        format!("{:?}", seen(&shell, cx)),
+        format!("{before:?}"),
+    );
+    escape(cx);
+
+    // F7-18a, decision 11: a resumed close or approval, with no preview,
+    // that stops on its child's conflict or on a host shows the stop as its
+    // own run does: Review changes… and Check host.
+    const OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+    let listed = |action: OperationAction, item: &str| OperationDto {
+        operation_id: Some(OPERATION.to_owned()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action,
+        state: "integrating".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(item.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: Default::default(),
+    };
+    for (n, (name, kind, stop)) in [
+        ("conflict", ItemDtoKind::Ticket, true),
+        ("host", ItemDtoKind::Ticket, false),
+        ("conflict", ItemDtoKind::Document, true),
+        ("host", ItemDtoKind::Document, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (action, item) = match kind {
+            ItemDtoKind::Ticket => (OperationAction::Close, TICKET),
+            ItemDtoKind::Document => (OperationAction::Promote, DOCUMENT),
+        };
+        let root_key = key(&root);
+        shell.operations(cx).update(cx, |operations, _| {
+            let stamp = operations.load_pending(root_key);
+            operations.apply_pending(
+                stamp,
+                crate::desktop::services::ReadResult::Ok(OperationListDto {
+                    items: vec![listed(action, item)],
+                    complete: true,
+                }),
+            );
+        });
+        let (code, data, recovery) = if stop {
+            (
+                ResultCode::RecoveryRequired,
+                MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
+                    r#type: SynchronizationConflictType::SynchronizationConflict,
+                    conflict: ConflictNextDto {
+                        operation_id: "01ARZ3NDEKTSV4RRFFQ69G5FY9".to_owned(),
+                        next_action: ConflictNextAction::Resolve,
+                    },
+                }),
+                vec![],
+            )
+        } else {
+            (
+                ResultCode::HostApprovalRequired,
+                MutationDataDto::Synchronization(SynchronizationMutationDto {
+                    host: "git.example.invalid".to_owned(),
+                    port: 22,
+                    presented_algorithm: "ssh-ed25519".to_owned(),
+                    presented_fingerprint: "SHA256:fixture".to_owned(),
+                    pinned_algorithm: None,
+                    pinned_fingerprint: None,
+                }),
+                vec![],
+            )
+        };
+        let mut envelope = branch_answer(
+            &root,
+            kind,
+            code,
+            Outcome::Partial,
+            Some(data),
+            effects(false, false),
+            recovery,
+        );
+        envelope.command = "operation resume".to_owned();
+        let resume = finished(
+            &shell,
+            500 + n as u64,
+            Intent::OperationResume {
+                root: root.clone(),
+                operation_id: OperationId::parse(OPERATION).unwrap(),
+            },
+            RequestId::new(),
+            envelope,
+            cx,
+        );
+        shell.set_mode(true, cx);
+        follow_resume_of(&shell, &root, kind, resume, cx);
+        until_present(&shell, "lifecycle-title", cx).await;
+        shell.set_mode(true, cx);
+        let found = (
+            dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+            shell.label("lifecycle-title", cx),
+            shell.present("lifecycle-resolve-conflict", cx),
+            shell.present("lifecycle-check-host", cx),
+            shell.present("lifecycle-no-record", cx),
+        );
+        let title = match kind {
+            ItemDtoKind::Ticket => "Couldn't finish closing",
+            ItemDtoKind::Document => "Couldn't finish approving",
+        };
+        judge(
+            &format!("F7-18a a resumed {kind:?} stopped on a {name}"),
+            format!("{found:?}"),
+            format!(
+                "{:?}",
+                (Stage::Failed, Some(title.to_owned()), stop, !stop, false)
+            ),
+        );
+        escape(cx);
+    }
+
+    // F7-29: a promote whose branch was deleted offers Republish…, which
+    // asks to republish the item.
+    asking(&shell, &root, Action::Promote, cx).await;
+    let deleted = branch_answer(
+        &root,
+        ItemDtoKind::Document,
+        ResultCode::RemoteBranchDeleted,
+        Outcome::Blocked,
+        Some(promotion(None, false, Link::None, &[])),
+        effects(false, false),
+        vec![prepare()],
+    );
+    confirmed(&shell, ItemDtoKind::Document, deleted, cx).await;
+    shell
+        .backend
+        .answer_next_prepare("item republish", republish_preview(&shell, &root));
+    shell.click("lifecycle-republish", cx);
+    until_present(&shell, "confirm-ok", cx).await;
+    judge(
+        "F7-29 Republish… asks to republish",
+        format!("{}", shell.present("confirm-ok", cx)),
+        "true".to_owned(),
+    );
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

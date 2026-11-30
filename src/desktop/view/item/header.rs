@@ -38,7 +38,7 @@ use crate::desktop::{
     assets::icon_path,
     model::{
         edit::Phase,
-        item::{APPROVE_AND_MERGE, CLOSE_TICKET},
+        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET},
         navigation::OpenTarget,
         tabs::TabKey,
     },
@@ -129,11 +129,14 @@ pub(crate) fn crumbs(target: &OpenTarget, item: Option<&ItemDto>) -> (Option<Str
 /// Close ticket… for a ticket, unless the lifecycle closed it (its closure,
 /// not its status text, says `closed`), and Approve and merge… for a
 /// document that has a working copy of its own to merge: one read from the
-/// primary branch has none, and promoting it only comes back blocked. None
-/// while the kind is not known.
+/// primary branch has none, and promoting it only comes back blocked. In a
+/// pull-request repository (`pull_request`) the document's action reads
+/// Approve…, since nothing is merged (Part F item 8). None while the kind is
+/// not known.
 pub(crate) fn lifecycle_action(
     kind: Option<ItemDtoKind>,
     item: Option<&ItemDto>,
+    pull_request: bool,
 ) -> Option<&'static str> {
     match kind? {
         ItemDtoKind::Ticket => {
@@ -147,7 +150,11 @@ pub(crate) fn lifecycle_action(
             let nothing_to_merge = item.is_some_and(|item| {
                 item.id.is_some() && item.context.kind != ItemContextKind::Active
             });
-            (!nothing_to_merge).then_some(APPROVE_AND_MERGE)
+            (!nothing_to_merge).then_some(if pull_request {
+                APPROVE
+            } else {
+                APPROVE_AND_MERGE
+            })
         }
     }
 }
@@ -300,7 +307,7 @@ impl ItemPane {
         item: Option<&ItemDto>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let label = lifecycle_action(self.shown_kind(item), item)?;
+        let label = lifecycle_action(self.shown_kind(item), item, self.pull_request())?;
         let target = self.lifecycle_target(cx);
         let ready = matches!(target, LifecycleTarget::Ready { .. }) && !self.lifecycle_busy(cx);
         let mut button = Button::new(LIFECYCLE_ACTION)

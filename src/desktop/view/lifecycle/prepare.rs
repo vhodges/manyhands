@@ -3,7 +3,7 @@
 //! blocked or held, with its way out (L1).
 
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement, Styled, Window,
+    AnyElement, App, Context, ElementId, IntoElement, ParentElement, Styled, Window,
     component::{ActiveTheme, v_flex},
 };
 use manyhands::{
@@ -20,6 +20,10 @@ use super::{
 };
 use crate::desktop::{
     model::{
+        activity::{
+            copy::{already_in, primary_holds_the_document},
+            lifecycle_lines::LifecyclePath,
+        },
         lifecycle_lock::LockKey,
         operations::{
             HISTORY_UNRESOLVED_BLOCKER, HISTORY_UNRESOLVED_GUIDANCE, primary_name, primary_subject,
@@ -250,6 +254,42 @@ impl LifecycleDialog {
             });
         }
         cx.notify();
+    }
+
+    /// The header of a prepare that gave no preview, where it has one of its
+    /// own: a pull-request promote of a document the primary already holds
+    /// (F7-28).
+    pub(super) fn answered_header(&self, cx: &App) -> Option<String> {
+        let Phase::Answered { code, .. } = &self.phase else {
+            return None;
+        };
+        (*code == ResultCode::AlreadyApplied
+            && self.path(None, cx) == Some(LifecyclePath::PullRequestPromote))
+        .then(|| already_in(&self.primary()))
+    }
+
+    /// The body of a prepare that gave no preview: the library's message and
+    /// code, in R-27's words for `setup_pending`, and in the promote's for a
+    /// document the primary holds.
+    pub(super) fn answered_body(&self, code: ResultCode, message: &str, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (id, line): (ElementId, String) = if self.answered_header(cx).is_some() {
+            (
+                ("lifecycle-outcome", 0usize).into(),
+                primary_holds_the_document(&self.primary()),
+            )
+        } else {
+            ("lifecycle-message".into(), self.message_of(code, message))
+        };
+        v_flex()
+            .gap_1()
+            .child(text(id, line).text_sm())
+            .child(
+                text("lifecycle-code", code.as_str())
+                    .text_xs()
+                    .text_color(muted),
+            )
+            .into_any_element()
     }
 
     /// Whether the item's lifecycle is queued or running in this process,

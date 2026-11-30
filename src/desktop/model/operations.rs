@@ -41,7 +41,7 @@ pub(crate) use progress::{Progressing, progress_words, stage_text, stage_words, 
 #[cfg(test)]
 pub(crate) use recovery::recovery_label;
 pub(crate) use recovery::{RecoveryControl, RecoveryStep, parse_authority, recovery_control};
-pub(crate) use review::{Review, ReviewOf};
+pub(crate) use review::{Review, ReviewOf, conflict_of};
 
 pub(crate) use outcomes::{
     ANOTHER_SHARE_HOLDS, CONFLICT_BANNER, HISTORY_UNRESOLVED_BLOCKER, HISTORY_UNRESOLVED_GUIDANCE,

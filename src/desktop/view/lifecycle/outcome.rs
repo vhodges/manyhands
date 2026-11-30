@@ -34,7 +34,10 @@ use manyhands::{
     results::ResultCode,
 };
 
-use super::confirm::{KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP, pull_request_steps};
+use super::{
+    COULDNT_CLOSE, close_title,
+    confirm::{KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP, pull_request_steps},
+};
 // The outcome types, words and lines live in the model so Activity's rows
 // can read them without a view module (R-41); each keeps its old path.
 #[cfg(all(test, feature = "desktop-test-support"))]
@@ -46,7 +49,13 @@ pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
     Ending, LifecyclePath, Reach, StepKey, StepState, cleanup_reason, lifecycle_data, outcome_lines,
 };
 use crate::desktop::{
-    model::publication::{HOST_CODES, KEY_CODES},
+    model::{
+        activity::copy::{
+            COULDNT_FINISH_APPROVING, RECORDING_THE_CLOSURE, SHARING,
+            approve_for_pull_request_title,
+        },
+        publication::{HOST_CODES, KEY_CODES},
+    },
     services::requests::Intent,
 };
 
@@ -68,6 +77,34 @@ pub(crate) const REMOVED: &str = "Cancelled before it ran. Nothing was changed."
 /// with it.
 pub(crate) const DISMISSED: &str = "This run was dismissed from Activity.";
 pub(crate) const OPEN_REPOSITORY_DETAILS: &str = "Open repository details\u{2026}";
+
+/// A pull-request path's titles (Part F item 5, R-18, R-19): what Ask, Running
+/// and Failed read; Done reads the answer's own header, and Stopped and
+/// Waiting keep today's words.
+pub(crate) struct Titles {
+    pub ask: String,
+    pub running: &'static str,
+    pub failed: &'static str,
+}
+
+/// The titles of `path` for the item `short` names; `None` for the direct
+/// paths, whose titles stay Wave 04 Cycle 05b's, and for a withdraw and a
+/// cleanup until Tasks 9 and 11.
+pub(crate) fn titles(path: LifecyclePath, short: &str) -> Option<Titles> {
+    match path {
+        LifecyclePath::PullRequestClose | LifecyclePath::NewBranch => Some(Titles {
+            ask: close_title(short),
+            running: RECORDING_THE_CLOSURE,
+            failed: COULDNT_CLOSE,
+        }),
+        LifecyclePath::PullRequestPromote => Some(Titles {
+            ask: approve_for_pull_request_title(short),
+            running: SHARING,
+            failed: COULDNT_FINISH_APPROVING,
+        }),
+        LifecyclePath::Direct | LifecyclePath::Withdraw | LifecyclePath::Cleanup => None,
+    }
+}
 
 /// The step a stage lights (L3) on `path`; `None` for a stage before the
 /// steps, one no lifecycle reports, or one the path never reports. A direct

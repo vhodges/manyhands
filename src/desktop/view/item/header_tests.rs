@@ -24,7 +24,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
-        item::{APPROVE_AND_MERGE, CLOSE_TICKET, ItemReads, REPAIR},
+        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, ItemReads, REPAIR},
         list_state::LABEL_BUSY,
         navigation::OpenTarget,
     },
@@ -1123,6 +1123,59 @@ fn the_closing_ticket_s_pill_and_facts(cx: &mut TestAppContext) {
             &sentence,
         );
         shell.keys("escape", cx);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part F item 8, R-19: in a pull-request repository a document's header
+/// action reads Approve…, since nothing is merged; in a direct one it reads
+/// Approve and merge…. A ticket's is Close ticket… in both.
+#[gpui_kit::test]
+fn approve_reads_approve_in_a_pull_request_repository(cx: &mut TestAppContext) {
+    use super::header::lifecycle_action;
+
+    let mut failures = Vec::new();
+    for (name, kind, pull_request, want) in [
+        (
+            "a direct document",
+            ItemDtoKind::Document,
+            false,
+            APPROVE_AND_MERGE,
+        ),
+        (
+            "a pull-request document",
+            ItemDtoKind::Document,
+            true,
+            APPROVE,
+        ),
+        ("a direct ticket", ItemDtoKind::Ticket, false, CLOSE_TICKET),
+        (
+            "a pull-request ticket",
+            ItemDtoKind::Ticket,
+            true,
+            CLOSE_TICKET,
+        ),
+    ] {
+        let found = lifecycle_action(Some(kind), None, pull_request);
+        if found != Some(want) {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    // In the header the pull-request tab's mode decides, as the workspace's
+    // list gave it.
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.create_document(root, DOCUMENT, "docs/first.md", "First");
+    });
+    open(&shell, document(&root, DOCUMENT), cx);
+    for (name, pull_request, want) in [
+        ("the header of a direct document", false, APPROVE_AND_MERGE),
+        ("the header of a pull-request document", true, APPROVE),
+    ] {
+        shell.set_mode(pull_request, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != Some(want) {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -92,7 +92,8 @@ pub(crate) fn note_local(primary: &str) -> String {
 }
 pub(crate) const NOTE_CLOSE: &str = "Saving lets the close continue.";
 pub(crate) const NOTE_MERGE: &str = "Saving lets the merge continue.";
-/// A pull-request promote's: nothing merges (Part F item 7; for the owner's
+/// A pull-request promote's: nothing merges, and the verb is the promote's
+/// own, "Approving" and "Approved" (Part F items 4 and 7; for the owner's
 /// eye).
 pub(crate) const NOTE_APPROVE: &str = "Saving lets the approval continue.";
 /// `external_change`: the comparison was read again (P11).

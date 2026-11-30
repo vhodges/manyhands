@@ -231,3 +231,173 @@ fn pull_request_request_words() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+/// K31, Part F item 7: a kept pull-request answer's entry in Activity says
+/// what the answer says (its outcome lines), never "Nothing was merged into
+/// <primary>.". A direct answer's words are today's.
+#[test]
+fn pull_request_answer_lines() {
+    use manyhands::{
+        repository::{
+            MutationDataDto, PullRequestClosureMutationDto, PullRequestPromotionMutationDto,
+        },
+        results::{Envelope, Outcome, ResultCode, Scope},
+    };
+    use serde_json::json;
+
+    let close_data = |action: &str, publication: Option<&str>| {
+        MutationDataDto::PullRequestClosure(Box::new(
+            PullRequestClosureMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_closure",
+                "action": action,
+                "closure": {"recording": "recorded", "closed_at": null},
+                "checkpoint_oid": "0123456789012345678901234567890123456789",
+                "publication": publication,
+                "retired_context": null,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request closure's data"),
+        ))
+    };
+    let promote_data = |publication: Option<&str>, holds: bool| {
+        MutationDataDto::PullRequestPromotion(Box::new(
+            PullRequestPromotionMutationDto::from_stored_for_testing(&json!({
+                "type": "pull_request_promotion",
+                "item_id": ITEM,
+                "publication": publication,
+                "primary_holds": holds,
+                "pull_request": null,
+                "blockers": [],
+            }))
+            .expect("a pull-request promotion's data"),
+        ))
+    };
+    let scope = Scope {
+        branch: Some("manyhands/ticket/tk".to_owned()),
+        ..Scope::default()
+    };
+    let close = || Intent::TicketClose {
+        root: root(),
+        id: item(),
+    };
+    let promote = || Intent::DocumentPromote {
+        root: root(),
+        id: item(),
+    };
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(&str, Intent, bool, Envelope<MutationDataDto>, Option<&str>)> = vec![
+        (
+            "a pull-request close, shared",
+            close(),
+            true,
+            Envelope::mutation(
+                "ticket close",
+                scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("close", Some("published"))),
+            Some("Recorded on manyhands/ticket/tk. Shared with origin."),
+        ),
+        (
+            "a pull-request close, sharing pending",
+            close(),
+            true,
+            Envelope::mutation(
+                "ticket close",
+                scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("close", None)),
+            Some(
+                "Recorded on manyhands/ticket/tk. Sharing is pending: share the ticket to finish.",
+            ),
+        ),
+        (
+            "a new branch",
+            close(),
+            true,
+            Envelope::mutation(
+                "ticket close",
+                scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("new_branch", Some("published"))),
+            None,
+        ),
+        (
+            "a pull-request close already closing",
+            close(),
+            true,
+            Envelope::mutation(
+                "ticket close",
+                scope.clone(),
+                Outcome::Noop,
+                ResultCode::AlreadyClosing,
+            )
+            .with_data(close_data("close", Some("published"))),
+            Some("The branch already holds a closure."),
+        ),
+        (
+            "a pull-request promote, shared",
+            promote(),
+            true,
+            Envelope::mutation(
+                "document promote",
+                scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(promote_data(Some("published"), false)),
+            Some("Shared with origin."),
+        ),
+        (
+            "a pull-request promote of a document the primary holds",
+            promote(),
+            true,
+            Envelope::mutation(
+                "document promote",
+                scope.clone(),
+                Outcome::Noop,
+                ResultCode::AlreadyApplied,
+            )
+            .with_data(promote_data(None, true)),
+            Some("trunk already holds this document."),
+        ),
+        (
+            "a direct close that kept nothing of main",
+            close(),
+            false,
+            Envelope::mutation("ticket close", scope, Outcome::Success, ResultCode::Ok),
+            Some("Nothing was merged into trunk."),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, intent, pull_request, envelope, want) in rows {
+        let sharing = SharingFacts {
+            pull_request,
+            remote: Some("origin".to_owned()),
+        };
+        let mut operations = Operations::default();
+        queue(&mut operations, 1, intent);
+        start(&mut operations, 1);
+        finish(&mut operations, 1, envelope);
+        let rows = derive_in(&operations, &|_| facts(), true, Some("trunk"), &sharing);
+        let found = row_of(&rows, 1).description.clone();
+        let want = want.map(str::to_owned);
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+        if found
+            .as_deref()
+            .is_some_and(|found| found.contains("merged into"))
+            && pull_request
+        {
+            failures.push(format!("{name}: names a merge: {found:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

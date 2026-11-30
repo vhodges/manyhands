@@ -33,6 +33,9 @@ pub(crate) const UNKNOWN_AUTHOR: &str = "unknown author";
 pub(crate) const EDIT: &str = "Edit";
 pub(crate) const SHARE: &str = "Share";
 pub(crate) const APPROVE_AND_MERGE: &str = "Approve and merge…";
+/// In a pull-request repository nothing is merged, so the document's action
+/// reads Approve… (Part F item 8, R-19; for the owner's eye).
+pub(crate) const APPROVE: &str = "Approve…";
 pub(crate) const CLOSE_TICKET: &str = "Close ticket…";
 /// The "Needs fixing" banner's action, and an Inspect tab's: it opens the
 /// repair view (Part E).
