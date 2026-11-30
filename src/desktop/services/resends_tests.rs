@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use manyhands::{
     repository::{
-        MutationDataDto, OperationAction, OperationDto, OperationFamily, OperationId,
+        ItemDtoKind, MutationDataDto, OperationAction, OperationDto, OperationFamily, OperationId,
         OperationListDto, OperationNextAction, OperationOwner, RequestId,
     },
     results::{Effects, Envelope, Outcome, RecoveryAction, RecoveryActionKind, ResultCode, Scope},
@@ -589,13 +589,12 @@ fn resume_dead_check_now() {
 /// Design Part K's LP3 (R-42): after `original_request_required`, a resend
 /// is rebuilt from the row's verb, kind and item: a close and a promote as
 /// before (K107, K108), a Check now's row as the poll once (K109), and a
-/// withdraw's row as the withdraw (K111). A cleanup row has no request of its
-/// own until Task 11: it is sent again as the close or promote of its kind,
-/// as before, and a withdraw listed before its reservation row exists, with
-/// no command, as a close, which the library refuses `request_mismatch`
-/// (K112, K-11, R-42). A withdraw the session holds under the named request
-/// ID is found and sent again, not a second one (K111). Every row is built
-/// and then judged.
+/// withdraw's row as the withdraw (K111) and a cleanup's row as the cleanup of
+/// its kind (K113). A withdraw listed before its reservation row exists, with
+/// no command, is a close, which the library refuses `request_mismatch`
+/// (K112, K-11, R-42). A withdraw or a cleanup the session holds under the
+/// named request ID is found and sent again, not a second one (K111, K113).
+/// Every row is built and then judged.
 #[test]
 fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
     use futures::StreamExt;
@@ -636,18 +635,18 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
             "close",
         ),
         (
-            "a ticket's cleanup is sent again as its kind's close",
+            "K113 a ticket's cleanup is rebuilt as the cleanup",
             OperationAction::Close,
             Some("context cleanup"),
             TICKET,
-            "close",
+            "cleanup of a ticket",
         ),
         (
-            "a document's cleanup is sent again as its kind's promote",
+            "K113 a document's cleanup is rebuilt as the cleanup",
             OperationAction::Promote,
             Some("context cleanup"),
             DOCUMENT,
-            "promote",
+            "cleanup of a document",
         ),
         (
             "K109 a Check now's row",
@@ -720,6 +719,20 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
             Intent::TicketClose { id, .. } if id.to_string() == TICKET => "close",
             Intent::TicketWithdrawClosure { id, .. } if id.to_string() == TICKET => "withdraw",
             Intent::DocumentPromote { id, .. } if id.to_string() == DOCUMENT => "promote",
+            Intent::ContextCleanup { id, kind, .. } if id.to_string() == TICKET => {
+                if *kind == ItemDtoKind::Ticket {
+                    "cleanup of a ticket"
+                } else {
+                    "cleanup, with the wrong kind"
+                }
+            }
+            Intent::ContextCleanup { id, kind, .. } if id.to_string() == DOCUMENT => {
+                if *kind == ItemDtoKind::Document {
+                    "cleanup of a document"
+                } else {
+                    "cleanup, with the wrong kind"
+                }
+            }
             Intent::PollOnce { .. } => "poll",
             _ => "something else",
         };
@@ -786,6 +799,62 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
     resends.ended(resume, &original_request(held_id), &operations, &worker);
     if resends.follow(resume).is_some() {
         failures.push("K111 a held withdraw: a second request was sent".to_owned());
+    }
+    // K113: the cleanup this session holds under the named request ID is
+    // found too, and never sent a second time.
+    let operation = OperationId::new();
+    let row = OperationDto {
+        operation_id: Some(operation.to_string()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action: OperationAction::Close,
+        state: "closing".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(TICKET.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: OperationAttributionDto {
+            command: Some("context cleanup".to_owned()),
+            ..Default::default()
+        },
+    };
+    let mut operations = Operations::default();
+    let stamp = operations.load_pending(root.to_str().unwrap().to_owned());
+    let list = OperationListDto {
+        items: vec![row],
+        complete: true,
+    };
+    operations
+        .locks_mut()
+        .rows_read(root.to_str().unwrap(), &ReadResult::Ok(list.clone()));
+    operations.apply_pending(stamp, ReadResult::Ok(list));
+    let held_id = RequestId::new();
+    let held = finished(
+        &mut operations,
+        910,
+        Intent::ContextCleanup {
+            root: root.clone(),
+            id: item_id(TICKET),
+            kind: ItemDtoKind::Ticket,
+        },
+        held_id,
+    );
+    operations.apply(WorkerEvent::Removed(held));
+    let resume = finished(
+        &mut operations,
+        911,
+        Intent::OperationResume {
+            root: root.clone(),
+            operation_id: operation,
+        },
+        RequestId::new(),
+    );
+    resends.ended(resume, &original_request(held_id), &operations, &worker);
+    if resends.follow(resume).is_some() {
+        failures.push("K113 a held cleanup: a second request was sent".to_owned());
     }
     assert!(
         failures.is_empty(),

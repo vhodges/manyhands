@@ -4,8 +4,8 @@
 //! `Words.verb` forms "record the closure of <item>" and "approve <item>"
 //! and the stage words of the path. A direct repository's words are today's.
 //! A withdraw reads "Withdrawing the closure of <item>" and "Withdrew the
-//! closure of <item>" (Task 9); the cleanup's words come with its intent
-//! (Task 11).
+//! closure of <item>" (Task 9), and a cleanup "Cleaning up <item>" and
+//! "Cleaned up <item>" (Task 11).
 
 use manyhands::repository::{
     OperationAction, OperationDto, OperationFamily, OperationId, OperationListDto,
@@ -34,6 +34,11 @@ fn pull_request_request_words() {
     let withdraw = || Intent::TicketWithdrawClosure {
         root: root(),
         id: item(),
+    };
+    let clean_up = || Intent::ContextCleanup {
+        root: root(),
+        id: item(),
+        kind: manyhands::repository::ItemDtoKind::Ticket,
     };
     // Intent, the repository's mode, then what its row says queued, running
     // at a stage, finished and refused.
@@ -65,6 +70,21 @@ fn pull_request_request_words() {
                 "Withdrawing the closure of \u{201c}Plan\u{201d}\u{2026} \u{b7} Sharing the branch\u{2026}",
                 "Withdrew the closure of \u{201c}Plan\u{201d}",
                 "Couldn't withdraw the closure of \u{201c}Plan\u{201d}",
+            ],
+        ),
+        (
+            "a cleanup",
+            clean_up(),
+            true,
+            // Its one step: the remote's branch deleted reports nothing, and
+            // `cleaning_up` says what the step does (Part F item 4).
+            [ProgressStage::Observing, ProgressStage::CleaningUp],
+            [
+                "Waiting to clean up \u{201c}Plan\u{201d}",
+                "Cleaning up \u{201c}Plan\u{201d}\u{2026} \u{b7} Getting ready\u{2026}",
+                "Cleaning up \u{201c}Plan\u{201d}\u{2026} \u{b7} Cleaning up\u{2026}",
+                "Cleaned up \u{201c}Plan\u{201d}",
+                "Couldn't clean up \u{201c}Plan\u{201d}",
             ],
         ),
         (
@@ -313,6 +333,31 @@ fn pull_request_answer_lines() {
             .expect("a pull-request promotion's data"),
         ))
     };
+    let cleanup_data = |remote_branch: Option<&str>, pending: Option<&str>| {
+        MutationDataDto::ContextCleanup(Box::new(
+            manyhands::repository::ContextCleanupMutationDto::from_stored_for_testing(&json!({
+                "type": "context_cleanup",
+                "item_id": ITEM,
+                "kind": "ticket",
+                "operation_id": LISTED,
+                "remote_branch": remote_branch,
+                "pending": pending,
+                "configuration": null,
+            }))
+            .expect("a cleanup's data"),
+        ))
+    };
+    // A cleanup's scope names the primary branch it is placed on, not the
+    // item's branch: its words never name it.
+    let primary_scope = Scope {
+        branch: Some("trunk".to_owned()),
+        ..Scope::default()
+    };
+    let clean_up = || Intent::ContextCleanup {
+        root: root(),
+        id: item(),
+        kind: manyhands::repository::ItemDtoKind::Ticket,
+    };
     let scope = Scope {
         branch: Some("manyhands/ticket/tk".to_owned()),
         ..Scope::default()
@@ -331,6 +376,47 @@ fn pull_request_answer_lines() {
     };
     #[allow(clippy::type_complexity)]
     let rows: Vec<(&str, Intent, bool, Envelope<MutationDataDto>, Option<&str>)> = vec![
+        // F7-42 to F7-45, K33: a cleanup's lines, the remote's name from the
+        // repository, no branch named, and a stop's reason.
+        (
+            "a cleanup that deleted its branch",
+            clean_up(),
+            true,
+            Envelope::mutation(
+                "context cleanup",
+                primary_scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(cleanup_data(Some("deleted"), None)),
+            Some("Deleted the branch on origin. Removed the copy on this computer."),
+        ),
+        (
+            "a cleanup that found its branch gone",
+            clean_up(),
+            false,
+            Envelope::mutation(
+                "context cleanup",
+                primary_scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(cleanup_data(Some("absent"), None)),
+            Some("The branch was already gone from origin. Removed the copy on this computer."),
+        ),
+        (
+            "a cleanup with no remote branch",
+            clean_up(),
+            true,
+            Envelope::mutation(
+                "context cleanup",
+                primary_scope,
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(cleanup_data(Some("none"), None)),
+            Some("No remote branch to delete. Removed the copy on this computer."),
+        ),
         (
             "a pull-request close, shared",
             close(),
@@ -597,6 +683,17 @@ fn pull_request_answer_lines() {
             )
             .with_data(promote_data(Some("published"), false)),
             "Shared with origin.",
+        ),
+        (
+            "a resumed cleanup, its row gone",
+            Envelope::mutation(
+                "operation resume",
+                Scope::default(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(cleanup_data(Some("deleted"), None)),
+            "Deleted the branch on origin. Removed the copy on this computer.",
         ),
         (
             "a resumed withdraw, its row gone",

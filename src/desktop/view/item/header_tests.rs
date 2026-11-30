@@ -1508,3 +1508,381 @@ fn merged_at_is_shown_where_known(cx: &mut TestAppContext) {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Part I item 3, R-23, R-24, R-36, LP6 (K143 to K148): a closed ticket
+/// whose context is still active offers Clean up…, in either mode, once its
+/// repository's rows have been read and the last read did not fail (a `Busy`
+/// read keeps the last read's standing), no lifecycle row is listed for it,
+/// with an operation ID or without, locked or not, and no retirement of it is
+/// offered, queued or running. An open ticket keeps Close ticket…, a closing
+/// one in a pull-request repository Withdraw closure…, and a document is
+/// never offered Clean up from its header, its `merged_at` set or not: only
+/// the poll's `merged` offers it.
+#[gpui_kit::test]
+fn the_header_offers_clean_up(cx: &mut TestAppContext) {
+    use manyhands::repository::{
+        ClosureDto, ClosurePublication, ClosureState, ItemContextKind, OperationAction,
+        OperationDto, OperationFamily, OperationId, OperationListDto, OperationNextAction,
+        OperationOwner,
+    };
+
+    use super::header::lifecycle_action;
+    use crate::desktop::{
+        model::{
+            item::CLEAN_UP,
+            polling::{Answer, AttemptTarget, Clock, Disposition, Policy, PollAttempt, TargetKind},
+        },
+        services::ReadFailure,
+        view::settings::polling_support::{Rig, policy},
+    };
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.publish_over_ssh(&root);
+    fixture.commit_ticket(&root, CODED, "Merged", "");
+    fixture.create_document(&root, DOCUMENT, "docs/first.md", "First");
+    fixture.refresh(&root);
+    fixture.pause_polling(&root);
+    let rig = Rig::over(fixture, vec![root.clone()], cx);
+    let _ = rig.services.clone().with_polling();
+    rig.policy(
+        0,
+        Policy {
+            paused: true,
+            ..policy()
+        },
+        cx,
+    );
+    let shell = &rig.shell;
+    let repo = key(&root);
+
+    /// What the rows of the repository say.
+    #[derive(Clone, Copy)]
+    enum Rows {
+        /// Read, and listing nothing of the item.
+        None,
+        /// Never read.
+        Unread,
+        /// The last read failed.
+        Failed,
+        /// A good read, then a busy one.
+        ThenBusy,
+        /// A failed read, then a busy one.
+        FailedThenBusy,
+        /// A lifecycle row of the item in `step`, with an operation ID or not.
+        Listed(&'static str, bool),
+    }
+    /// What the retirement of the item is.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Retirement {
+        None,
+        Offered,
+        Queued,
+    }
+    let set_rows = |rows: Rows, cx: &mut TestAppContext| {
+        let list = |items| {
+            ReadResult::Ok(OperationListDto {
+                items,
+                complete: true,
+            })
+        };
+        let row = |step: &str, with_id: bool| OperationDto {
+            operation_id: with_id.then(|| OperationId::new().to_string()),
+            family: OperationFamily::Remote,
+            owner: OperationOwner::Repository,
+            action: OperationAction::Close,
+            state: step.to_owned(),
+            completed_step: None,
+            next_action: Some(OperationNextAction::Resume),
+            item_id: Some(CODED.to_owned()),
+            key_id: None,
+            worktree: None,
+            updated_at: None,
+            failure_code: None,
+            attribution: Default::default(),
+        };
+        let failed = || {
+            ReadResult::<OperationListDto>::Failed(ReadFailure {
+                code: ResultCode::RepositoryNotRegistered,
+                recovery: Vec::new(),
+            })
+        };
+        shell.operations(cx).update(cx, |operations, _| {
+            let locks = operations.locks_mut();
+            match rows {
+                Rows::None => locks.rows_read(&repo, &list(vec![])),
+                Rows::Unread => locks.forget(&repo),
+                Rows::Failed => locks.rows_read(&repo, &failed()),
+                Rows::ThenBusy => {
+                    locks.rows_read(&repo, &list(vec![]));
+                    locks.rows_read(&repo, &ReadResult::Busy);
+                }
+                Rows::FailedThenBusy => {
+                    locks.rows_read(&repo, &failed());
+                    locks.rows_read(&repo, &ReadResult::Busy);
+                }
+                Rows::Listed(step, with_id) => {
+                    locks.rows_read(&repo, &list(vec![row(step, with_id)]));
+                }
+            }
+        });
+    };
+    // The poll's latest completed attempt, reporting the item closed, or
+    // nothing.
+    let report = |offered: bool, cx: &mut TestAppContext| {
+        let now = rig.clock.now();
+        let attempt = PollAttempt {
+            root: repo.clone(),
+            operation: OperationId::new(),
+            answer: Answer::Completed,
+            completed_at: Some(now.utc),
+            next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
+            targets: offered
+                .then(|| AttemptTarget {
+                    item_id: Some(item_id(CODED)),
+                    kind: Some(TargetKind::Ticket),
+                    disposition: Disposition::Closed,
+                    main: false,
+                })
+                .into_iter()
+                .collect(),
+            index_pending: false,
+        };
+        rig.services.scheduler().update(cx, |scheduler, cx| {
+            scheduler.schedule_mut().after(&now, &attempt);
+            cx.notify();
+        });
+    };
+    let item_of = |state: Option<ClosureState>, context: ItemContextKind| {
+        let mut item = shown(shell, &root, CODED);
+        item.closure = state.map(|state| ClosureDto {
+            state,
+            closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+            closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+            merged_at: Some("2026-11-29T11:00:00Z".to_owned()),
+            publication: Some(ClosurePublication::Published),
+        });
+        item.context.kind = context;
+        item
+    };
+    let (closed, closing) = (Some(ClosureState::Closed), Some(ClosureState::Closing));
+    let (active, primary) = (ItemContextKind::Active, ItemContextKind::Primary);
+
+    open(shell, ticket(&root, CODED), cx);
+    let mut failures = Vec::new();
+    let row = |name: &'static str,
+               pull_request: bool,
+               state: Option<ClosureState>,
+               context: ItemContextKind,
+               rows: Rows,
+               retirement: Retirement,
+               want: Option<&'static str>| {
+        (name, pull_request, state, context, rows, retirement, want)
+    };
+    for (name, pull_request, state, context, rows, retirement, want) in [
+        // K143: offered, in either mode.
+        row(
+            "K143 a closed ticket, an active context, no row, a pull-request repository",
+            true,
+            closed,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(CLEAN_UP),
+        ),
+        row(
+            "K143 the same in a direct repository",
+            false,
+            closed,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(CLEAN_UP),
+        ),
+        // K144, K145: any lifecycle row listed for it, locked or not, with an
+        // operation ID or without.
+        row(
+            "K144 a row with an operation ID, locking",
+            true,
+            closed,
+            active,
+            Rows::Listed("integrating", true),
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K144 a row with an operation ID, not locking",
+            true,
+            closed,
+            active,
+            Rows::Listed("confirmed", true),
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K145 a row with no operation ID, locking",
+            true,
+            closed,
+            active,
+            Rows::Listed("integrating", false),
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K145 a row with no operation ID, not locking",
+            false,
+            closed,
+            active,
+            Rows::Listed("context_synchronized", false),
+            Retirement::None,
+            None,
+        ),
+        // K146: rows never read, or the last read failed; a busy read keeps
+        // the last read's standing.
+        row(
+            "K146 the rows never read",
+            true,
+            closed,
+            active,
+            Rows::Unread,
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K146 the last read failed",
+            true,
+            closed,
+            active,
+            Rows::Failed,
+            Retirement::None,
+            None,
+        ),
+        row(
+            "K146 a busy read after a good one keeps it",
+            true,
+            closed,
+            active,
+            Rows::ThenBusy,
+            Retirement::None,
+            Some(CLEAN_UP),
+        ),
+        row(
+            "K146 a busy read after a failed one keeps that",
+            true,
+            closed,
+            active,
+            Rows::FailedThenBusy,
+            Retirement::None,
+            None,
+        ),
+        // K147: a retirement of it offered, queued or running.
+        row(
+            "K147 a retirement offered",
+            true,
+            closed,
+            active,
+            Rows::None,
+            Retirement::Offered,
+            None,
+        ),
+        row(
+            "K147 a retirement queued or running",
+            false,
+            closed,
+            active,
+            Rows::None,
+            Retirement::Queued,
+            None,
+        ),
+        // K148: an open ticket offers its close, a closing one its
+        // withdrawal; a closed one with no active context has nothing to
+        // clean up.
+        row(
+            "K148 an open ticket",
+            true,
+            None,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(CLOSE_TICKET),
+        ),
+        row(
+            "K148 a closing ticket, a pull-request repository",
+            true,
+            closing,
+            active,
+            Rows::None,
+            Retirement::None,
+            Some(WITHDRAW_CLOSURE),
+        ),
+        row(
+            "K148 a closed ticket with no active context",
+            true,
+            closed,
+            primary,
+            Rows::None,
+            Retirement::None,
+            None,
+        ),
+    ] {
+        shell.set_mode(pull_request, cx);
+        report(retirement == Retirement::Offered, cx);
+        set_rows(rows, cx);
+        let mark = (retirement == Retirement::Queued).then(|| {
+            shell.operations(cx).update(cx, |operations, _| {
+                operations.mark_retiring((repo.clone(), ItemDtoKind::Ticket, CODED.to_owned()))
+            })
+        });
+        let item = item_of(state, context);
+        let by_item = lifecycle_action(Some(ItemDtoKind::Ticket), Some(&item), pull_request);
+        show_read(shell, item, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != want {
+            failures.push(format!("{name}: the header reads {found:?}, not {want:?}"));
+        }
+        // The item's own words never say Clean up…: it is the rows and the
+        // retirement that offer it.
+        if by_item == Some(CLEAN_UP) {
+            failures.push(format!("{name}: the item alone offers Clean up…"));
+        }
+        if let Some(mark) = mark {
+            shell.operations(cx).update(cx, |operations, _| {
+                operations.unmark_retiring(mark);
+            });
+        }
+    }
+
+    // K148: a document is never offered Clean up from its header, merged or
+    // not, its context active or not (R-23, R-36).
+    set_rows(Rows::None, cx);
+    report(false, cx);
+    open(shell, document(&root, DOCUMENT), cx);
+    for (name, pull_request, merged, want) in [
+        (
+            "K148 a document with merged_at set and an active context",
+            true,
+            true,
+            APPROVE,
+        ),
+        (
+            "K148 a document with merged_at set, a direct repository",
+            false,
+            true,
+            APPROVE_AND_MERGE,
+        ),
+        ("K148 a document with no merged_at", true, false, APPROVE),
+    ] {
+        shell.set_mode(pull_request, cx);
+        set_rows(Rows::None, cx);
+        let mut item = shown(shell, &root, DOCUMENT);
+        item.context.kind = active;
+        item.merged_at = merged.then(|| "2026-11-29T11:00:00Z".to_owned());
+        show_read(shell, item, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != Some(want) {
+            failures.push(format!("{name}: the header reads {found:?}, not {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

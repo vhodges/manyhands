@@ -71,6 +71,7 @@ impl Progressing {
             | Intent::DocumentPromote { .. }
             | Intent::TicketClose { .. }
             | Intent::TicketWithdrawClosure { .. }
+            | Intent::ContextCleanup { .. }
             | Intent::ConflictResolve { .. }
             | Intent::LocalContextSync { .. }
             | Intent::LocalContextResolve { .. } => None,

@@ -198,6 +198,7 @@ pub(crate) enum JobKind {
     DocumentPromote,
     TicketClose,
     TicketWithdrawClosure,
+    ContextCleanup,
     ConflictResolve,
     LocalContextSync,
     LocalContextResolve,
@@ -982,6 +983,46 @@ impl Services {
             || self.worker.retirement_in_flight(root, kind, id)
     }
 
+    /// Whether Clean up… may be offered for the item `id` of `kind` in `root`
+    /// as far as the lifecycle rows, the worker and the poll's retirement
+    /// offers say (design Part K, LP6): no lifecycle row is listed for it,
+    /// with or without an operation ID, locked or not; its repository's
+    /// rows have been read and the last read did not fail; and no
+    /// retirement of it is offered, queued or running. A prepare would
+    /// refuse the item otherwise (Cycle 05 CC3), or a retirement would
+    /// take its copy.
+    pub(crate) fn cleanup_open(
+        &self,
+        root: &str,
+        kind: manyhands::repository::ItemDtoKind,
+        id: &str,
+        cx: &App,
+    ) -> bool {
+        let locks = self.operations.read(cx).locks();
+        if !locks.rows_known(root) || locks.lists(&LockKey::new(root, id)) {
+            return false;
+        }
+        let offered = self
+            .scheduler
+            .read(cx)
+            .retire_offers(&root.to_owned())
+            .iter()
+            .any(|offer| {
+                offer.item.to_string() == id
+                    && matches!(
+                        (offer.kind, kind),
+                        (
+                            model_polling::TargetKind::Ticket,
+                            manyhands::repository::ItemDtoKind::Ticket
+                        ) | (
+                            model_polling::TargetKind::Document,
+                            manyhands::repository::ItemDtoKind::Document
+                        )
+                    )
+            });
+        !offered && !self.retiring(root, kind, id, cx)
+    }
+
     /// Where the item `id` of `kind` in `root` stands under every lock: the
     /// lifecycle's (`lifecycle_lock`), then "Retiring…" (D6 decision 19). A
     /// lifecycle that holds the item says so first.
@@ -1165,8 +1206,9 @@ pub(crate) fn published_item(
             Some((intent.root()?, id))
         }
         _ => {
-            let (_, _, id) = intent.lifecycle_item()?;
-            Some((intent.root()?, id))
+            let (verb, _, id) = intent.lifecycle_item()?;
+            // A cleanup publishes nothing (K93).
+            (verb != requests::LifecycleVerb::Cleanup).then_some((intent.root()?, id))
         }
     }
 }

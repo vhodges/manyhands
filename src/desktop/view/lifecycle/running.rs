@@ -61,10 +61,13 @@ use super::{
 use crate::desktop::{
     model::{
         activity::{
-            copy::{SHARE_ITEM, VERB_APPROVING, VERB_CLOSING, VERB_WITHDRAWING, setup_pending},
+            copy::{
+                SHARE_ITEM, VERB_APPROVING, VERB_CLEANING_UP, VERB_CLOSING, VERB_WITHDRAWING,
+                setup_pending,
+            },
             lifecycle_lines::{
                 BranchNames, BranchOutcome, LifecyclePath, answer_blockers, branch_outcome,
-                branch_written,
+                branch_written, cleanup_pending, scope_branch,
             },
         },
         link_actions::{LinkAction, LinkActions},
@@ -191,11 +194,14 @@ impl LifecycleDialog {
         f: impl FnOnce(&BranchNames) -> R,
     ) -> R {
         let (primary, remote) = (self.primary(), self.known_remote());
+        // A cleanup's scope names the primary branch it is placed on, not the
+        // item's: its words name the branch only where the preview does.
+        let cleanup = self.intent.lifecycle_verb() == Some(LifecycleVerb::Cleanup);
         let branch = self
             .plan
             .as_ref()
             .map(|plan| plan.branch().to_owned())
-            .or_else(|| envelope.scope.branch.clone());
+            .or_else(|| scope_branch(envelope, cleanup).map(str::to_owned));
         f(&BranchNames {
             primary: &primary,
             remote: remote.as_deref(),
@@ -292,6 +298,7 @@ impl LifecycleDialog {
     pub(super) fn setup_pending_words(&self) -> String {
         let verb = match (self.intent.lifecycle_verb(), self.heading.kind) {
             (Some(LifecycleVerb::Withdraw), _) => VERB_WITHDRAWING,
+            (Some(LifecycleVerb::Cleanup), _) => VERB_CLEANING_UP,
             (_, ItemDtoKind::Ticket) => VERB_CLOSING,
             (_, ItemDtoKind::Document) => VERB_APPROVING,
         };
@@ -482,7 +489,10 @@ impl LifecycleDialog {
         let muted = cx.theme().muted_foreground;
         let ending = Ending::of(envelope);
         let data = lifecycle_data(envelope);
-        let reach = Reach::of(envelope, self.reached);
+        let path = self
+            .path(envelope.data.as_ref(), cx)
+            .unwrap_or(LifecyclePath::Direct);
+        let reach = Reach::of(envelope, self.reached, path);
         let way_out = self.way_out(envelope);
         let outcome = self.outcome_of(envelope, cx);
         let message = self.message_of(envelope.code, &envelope.message);
@@ -517,7 +527,9 @@ impl LifecycleDialog {
                 .font_weight(FontWeight::SEMIBOLD)
                 .into_any_element(),
         ];
-        if ending == Ending::Stopped {
+        // A cleanup that stopped says why in its outcome lines, from its
+        // `pending` value, not that a cancellation finished.
+        if ending == Ending::Stopped && cleanup_pending(envelope).is_none() {
             let completed: Vec<&str> = steps
                 .iter()
                 .zip(&states)
@@ -529,14 +541,16 @@ impl LifecycleDialog {
                     .text_sm()
                     .into_any_element(),
             );
-            lines.push(
-                text(
-                    "lifecycle-completed",
-                    format!("Completed: {}.", completed.join(", ")),
-                )
-                .text_sm()
-                .into_any_element(),
-            );
+            if !completed.is_empty() {
+                lines.push(
+                    text(
+                        "lifecycle-completed",
+                        format!("Completed: {}.", completed.join(", ")),
+                    )
+                    .text_sm()
+                    .into_any_element(),
+                );
+            }
         }
         if ending == Ending::Done && self.stop_pressed {
             lines.push(

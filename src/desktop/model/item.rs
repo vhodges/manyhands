@@ -40,6 +40,10 @@ pub(crate) const CLOSE_TICKET: &str = "Close ticket…";
 /// A closing ticket's action in a pull-request repository, in place of Close
 /// ticket… (Part E item 3, R-13; for the owner's eye).
 pub(crate) const WITHDRAW_CLOSURE: &str = "Withdraw closure…";
+/// A closed ticket's action while its merged context is still on this
+/// computer, in place of Close ticket… (Part I item 3, R-23; for the owner's
+/// eye). A document's header never offers it.
+pub(crate) const CLEAN_UP: &str = "Clean up…";
 /// The header's control for the item's pull request link: its menu holds the
 /// link actions (Part G; for the owner's eye).
 pub(crate) const PULL_REQUEST: &str = "Pull request";

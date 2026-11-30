@@ -16,14 +16,15 @@ use std::path::Path;
 use gpui_kit::TestAppContext;
 use manyhands::{
     repository::{
-        DocumentPromoteInput, ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason,
-        LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyState,
-        LifecycleMutationDto, LifecycleMutationType, LifecyclePathChangeDto,
-        LifecyclePathChangeKind, LifecyclePlannedClosureDto, LifecyclePlannedPublication,
-        LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording, Mutation,
-        MutationDataDto, OperationId, PrepareDataDto, PreviewDetailsDto, PullRequestClosureAction,
-        PullRequestClosureMutationDto, PullRequestClosurePreviewDto, PullRequestClosurePreviewType,
-        PullRequestDto, PullRequestPromotionMutationDto, PullRequestPromotionPreviewDto,
+        ContextCleanupPreviewDto, ContextCleanupPreviewType, DocumentPromoteInput, ItemDtoKind,
+        LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
+        LifecycleIntegrationKind, LifecycleMadeReadyState, LifecycleMutationDto,
+        LifecycleMutationType, LifecyclePathChangeDto, LifecyclePathChangeKind,
+        LifecyclePlannedClosureDto, LifecyclePlannedPublication, LifecyclePublicationPendingReason,
+        LifecyclePublicationState, LifecycleRecording, Mutation, MutationDataDto, OperationId,
+        PrepareDataDto, PreviewDetailsDto, PullRequestClosureAction, PullRequestClosureMutationDto,
+        PullRequestClosurePreviewDto, PullRequestClosurePreviewType, PullRequestDto,
+        PullRequestPromotionMutationDto, PullRequestPromotionPreviewDto,
         PullRequestPromotionPreviewType, PullRequestPromotionSituation, RequestId,
         TicketCloseInput,
     },
@@ -857,15 +858,24 @@ pub(super) enum Action {
     NewBranch,
     /// A closing ticket's withdraw (Task 9): a pull-request repository's only.
     Withdraw,
+    /// A closed ticket's cleanup, and a merged document's (Task 11): neither
+    /// is offered by a header's action but a ticket's.
+    Cleanup,
+    CleanupDocument,
     Promote,
 }
 
 impl Action {
     pub(super) fn kind(self) -> ItemDtoKind {
         match self {
-            Self::Close | Self::NewBranch | Self::Withdraw => ItemDtoKind::Ticket,
-            Self::Promote => ItemDtoKind::Document,
+            Self::Close | Self::NewBranch | Self::Withdraw | Self::Cleanup => ItemDtoKind::Ticket,
+            Self::Promote | Self::CleanupDocument => ItemDtoKind::Document,
         }
+    }
+
+    /// Whether the run is a cleanup's.
+    pub(super) fn is_cleanup(self) -> bool {
+        matches!(self, Self::Cleanup | Self::CleanupDocument)
     }
 
     /// The action of the close or promote of `kind`.
@@ -881,6 +891,7 @@ impl Action {
         match self {
             Self::Close | Self::NewBranch => "ticket close",
             Self::Withdraw => "ticket withdraw-closure",
+            Self::Cleanup | Self::CleanupDocument => "context cleanup",
             Self::Promote => "document promote",
         }
     }
@@ -890,6 +901,7 @@ impl Action {
         match self {
             Self::Close | Self::NewBranch => JobKind::TicketClose,
             Self::Withdraw => JobKind::TicketWithdrawClosure,
+            Self::Cleanup | Self::CleanupDocument => JobKind::ContextCleanup,
             Self::Promote => JobKind::DocumentPromote,
         }
     }
@@ -900,6 +912,16 @@ impl Action {
             Self::Withdraw => Intent::TicketWithdrawClosure {
                 root: root.to_owned(),
                 id: item_id(TICKET),
+            },
+            Self::Cleanup => Intent::ContextCleanup {
+                root: root.to_owned(),
+                id: item_id(TICKET),
+                kind: ItemDtoKind::Ticket,
+            },
+            Self::CleanupDocument => Intent::ContextCleanup {
+                root: root.to_owned(),
+                id: item_id(DOCUMENT),
+                kind: ItemDtoKind::Document,
             },
             other => intent(root, other.kind()),
         }
@@ -998,6 +1020,37 @@ pub(super) fn details(root: &Path, action: Action) -> PreviewDetailsDto {
                 pull_request: Some(link_dto(true)),
             }))
         }
+        // A ticket's cleanup finds the remote's branch at a tip and two
+        // changes the primary does not hold; a document's finds neither.
+        Action::Cleanup | Action::CleanupDocument => {
+            let ticket = action == Action::Cleanup;
+            PreviewDetailsDto::ContextCleanup(Box::new(ContextCleanupPreviewDto {
+                r#type: ContextCleanupPreviewType::ContextCleanupPreview,
+                item_id: if ticket { TICKET } else { DOCUMENT }.to_owned(),
+                kind: action.kind(),
+                slug: None,
+                branch: BRANCH.to_owned(),
+                primary_branch: "main".to_owned(),
+                remote: Some("origin".to_owned()),
+                context_oid: TIP.to_owned(),
+                remote_context_oid: ticket.then(|| OLD_TIP.to_owned()),
+                primary_oid: TIP.to_owned(),
+                unheld: if ticket {
+                    vec![
+                        LifecyclePathChangeDto {
+                            path: "docs/notes.md".to_owned(),
+                            change: LifecyclePathChangeKind::Added,
+                        },
+                        LifecyclePathChangeDto {
+                            path: "src/lib.rs".to_owned(),
+                            change: LifecyclePathChangeKind::Modified,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                },
+            }))
+        }
         Action::Promote => {
             PreviewDetailsDto::PullRequestPromotion(Box::new(PullRequestPromotionPreviewDto {
                 r#type: PullRequestPromotionPreviewType::PullRequestPromotionPreview,
@@ -1079,11 +1132,56 @@ pub(super) async fn asking(shell: &Shell, root: &Path, action: Action, cx: &mut 
     // Opening the tab read the list again: its mode is the fixture's until
     // the list says otherwise.
     shell.set_mode(true, cx);
+    if action.is_cleanup() {
+        // No header offers a document's cleanup, and a ticket's waits for the
+        // rows and a context: the dialog opens as Activity's offer opens it
+        // (Task 12), and the header's own offer is `the_header_offers_clean_up`.
+        open_cleanup(shell, root, action, cx);
+        until_present(shell, "lifecycle-confirm", cx).await;
+        return;
+    }
     if action.kind() == ItemDtoKind::Ticket {
         show_ticket(shell, root, action == Action::Withdraw, cx);
     }
     shell.click(LIFECYCLE_ACTION, cx);
     until_present(shell, "lifecycle-confirm", cx).await;
+}
+
+/// Opens the lifecycle dialog on the cleanup `action` sends, as the poll's
+/// offer does: no header's action is pressed.
+pub(super) fn open_cleanup(shell: &Shell, root: &Path, action: Action, cx: &mut TestAppContext) {
+    let services = shell
+        .workspace
+        .read_with(cx, |workspace, _| workspace.services().clone());
+    let item = match action.kind() {
+        ItemDtoKind::Ticket => TICKET,
+        ItemDtoKind::Document => DOCUMENT,
+    };
+    let heading = super::Heading {
+        kind: action.kind(),
+        short: super::short_id(item),
+        title: None,
+        repository: "a".to_owned(),
+        primary: Some("main".to_owned()),
+        remote: None,
+    };
+    shell.visual(cx).update(|window, cx| {
+        let origin = cx.focus_handle();
+        super::open(
+            super::Opening {
+                intent: action.intent(root),
+                heading,
+                origin,
+                saving: None,
+                following: None,
+                repaired: false,
+            },
+            &services,
+            window,
+            cx,
+        )
+    });
+    shell.run(cx);
 }
 
 /// Confirms the open dialog, the run answered `envelope` without a
@@ -1136,6 +1234,10 @@ pub(super) fn own_requests_as(
                 Intent::TicketClose { .. },
                 Action::Close | Action::NewBranch
             ) | (Intent::TicketWithdrawClosure { .. }, Action::Withdraw)
+                | (
+                    Intent::ContextCleanup { .. },
+                    Action::Cleanup | Action::CleanupDocument
+                )
                 | (Intent::DocumentPromote { .. }, Action::Promote)
         ) && request.id.0 < FABRICATED
     });
@@ -1266,6 +1368,13 @@ pub(super) struct Want {
 
 impl Want {
     pub(super) fn seen(&self, remote: &str) -> Seen {
+        // A cleanup's scope names the primary branch, not the item's: its
+        // words name the branch only with the preview held (shown as "origin").
+        let (cleaned, upper) = if remote == "origin" {
+            (BRANCH, BRANCH)
+        } else {
+            ("the branch", "The branch")
+        };
         let (link, sentence) = match self.link {
             Link::None => (vec![], None),
             Link::Url => (
@@ -1283,7 +1392,12 @@ impl Want {
             lines: self
                 .lines
                 .iter()
-                .map(|line| line.replace("{remote}", remote).replace("{branch}", BRANCH))
+                .map(|line| {
+                    line.replace("{remote}", remote)
+                        .replace("{branch}", BRANCH)
+                        .replace("{cleaned}", cleaned)
+                        .replace("{Cleaned}", upper)
+                })
                 .collect(),
             guidance: self
                 .guidance
@@ -2099,6 +2213,272 @@ fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<Mutatio
             retrying("Couldn't withdraw the closure"),
         ),
     ]
+    .into_iter()
+    .chain(cleanup_rows(root))
+    .collect()
+}
+
+/// Table F7's cleanup rows, F7-42 to F7-51: a finished cleanup's header and
+/// lines by what became of the remote's branch, a stopped one's reason in
+/// the Stopped stage whatever its code (D8), and the stops that keep today's
+/// Failed handling, with Retry or the credential and host offers and never
+/// NO_RECORD (decision 9). A cleanup has no child and the library routes it
+/// no way out (D9), so no row offers Review changes…, Republish… or Open
+/// repository details…: the buttons are read whole (K61, K64, K90).
+fn cleanup_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationDataDto>, Want)> {
+    use crate::desktop::lifecycle_places_tests::{cleaned, host_stop};
+
+    let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
+    let retry_ = || retry(RequestId::new());
+    // A cleanup's answer: its scope names the primary branch it is placed on,
+    // not the item's branch.
+    let answered = |action: Action, code, outcome, data, effects, recovery| {
+        let mut envelope =
+            branch_answer(root, action.kind(), code, outcome, data, effects, recovery);
+        envelope.command = action.command().to_owned();
+        envelope.scope.branch = Some("main".to_owned());
+        envelope
+    };
+    let data = |action: Action, remote_branch: Option<&str>, pending: Option<&str>| {
+        let (kind, item) = match action.kind() {
+            ItemDtoKind::Ticket => ("ticket", TICKET),
+            ItemDtoKind::Document => ("document", DOCUMENT),
+        };
+        Some(cleaned(kind, item, remote_branch, pending))
+    };
+    let none = || Effects::not_requested();
+    let ended = |action: Action, remote_branch: &str, lines: Vec<&'static str>| {
+        (
+            answered(
+                action,
+                ResultCode::Ok,
+                Outcome::Success,
+                data(action, Some(remote_branch), None),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: Stage::Done,
+                title: "Cleaned up",
+                lines,
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        )
+    };
+    // A cleanup that stopped: the Stopped stage, its reason, and Retry.
+    let stopped = |action: Action, code, outcome, pending: &str, line: &'static str| {
+        (
+            answered(
+                action,
+                code,
+                outcome,
+                data(action, None, Some(pending)),
+                none(),
+                vec![retry_(), prepare()],
+            ),
+            Want {
+                stage: Stage::Stopped,
+                title: "Stopped at a safe point",
+                lines: vec![line],
+                guidance: vec![],
+                buttons: vec!["lifecycle-retry"],
+                link: Link::None,
+                no_record: false,
+            },
+        )
+    };
+    // The stops that stay Failed: no outcome lines, no NO_RECORD, no Prepare
+    // again (each answer offers `request.prepare`, so that a withheld offer
+    // shows).
+    let failed = |buttons: Vec<&'static str>| Want {
+        stage: Stage::Failed,
+        title: "Couldn't clean up",
+        lines: vec![],
+        guidance: vec![],
+        buttons,
+        link: Link::None,
+        no_record: false,
+    };
+    let deleted = [
+        "Deleted {cleaned} on {remote}.",
+        "Removed the copy on this computer.",
+    ];
+    let absent = [
+        "{Cleaned} was already gone from {remote}.",
+        "Removed the copy on this computer.",
+    ];
+    let unneeded = [
+        "No remote branch to delete.",
+        "Removed the copy on this computer.",
+    ];
+    let (ticket, document) = (Action::Cleanup, Action::CleanupDocument);
+    let mut rows = Vec::new();
+    for (name, action, remote_branch, lines) in [
+        (
+            "F7-42 a ticket's cleanup deleted its branch",
+            ticket,
+            "deleted",
+            deleted.to_vec(),
+        ),
+        (
+            "F7-42 a document's cleanup deleted its branch",
+            document,
+            "deleted",
+            deleted.to_vec(),
+        ),
+        (
+            "F7-43 a ticket's cleanup found its branch gone",
+            ticket,
+            "absent",
+            absent.to_vec(),
+        ),
+        (
+            "F7-43 a document's cleanup found its branch gone",
+            document,
+            "absent",
+            absent.to_vec(),
+        ),
+        (
+            "F7-44 a ticket's cleanup with no remote branch",
+            ticket,
+            "none",
+            unneeded.to_vec(),
+        ),
+        (
+            "F7-44 a document's cleanup with no remote branch",
+            document,
+            "none",
+            unneeded.to_vec(),
+        ),
+    ] {
+        let (envelope, want) = ended(action, remote_branch, lines);
+        rows.push((name, action, envelope, want));
+    }
+    for (name, action, code, outcome, pending, line) in [
+        (
+            "F7-45 a ticket's cleanup cancelled",
+            ticket,
+            ResultCode::Cancelled,
+            Outcome::Cancelled,
+            "cancelled",
+            "The cleanup was stopped before it finished.",
+        ),
+        (
+            "F7-45 a document's cleanup cancelled",
+            document,
+            ResultCode::Cancelled,
+            Outcome::Cancelled,
+            "cancelled",
+            "The cleanup was stopped before it finished.",
+        ),
+        (
+            "F7-46 a cleanup that needs recovery (today Failed)",
+            ticket,
+            ResultCode::RecoveryRequired,
+            Outcome::Partial,
+            "recovery_required",
+            "Removing the copy on this computer needs recovery before the cleanup can finish.",
+        ),
+        (
+            "F7-47 a cleanup whose configuration changed (today Failed)",
+            ticket,
+            ResultCode::RecoveryRequired,
+            Outcome::Partial,
+            "configuration_changed",
+            "The publication remote or the primary branch changed since the cleanup began. Restore it, then retry.",
+        ),
+        (
+            "F7-48 a cleanup refused as busy (today Still running)",
+            ticket,
+            ResultCode::Busy,
+            Outcome::Blocked,
+            "busy",
+            "Another operation holds the repository. Retry once it has finished.",
+        ),
+        (
+            "F7-49 a cleanup refused for a poll yielding (today Failed)",
+            ticket,
+            ResultCode::PollYielding,
+            Outcome::Blocked,
+            "poll_yielding",
+            "A check for others' changes holds the repository. Retry once it has finished.",
+        ),
+    ] {
+        let (envelope, want) = stopped(action, code, outcome, pending, line);
+        rows.push((name, action, envelope, want));
+    }
+    rows.extend([
+        // F7-51, decision 9: today's handling, never NO_RECORD.
+        (
+            "F7-51 a cleanup whose index step is owed",
+            ticket,
+            answered(
+                ticket,
+                ResultCode::DiscoveryPending,
+                Outcome::Partial,
+                data(ticket, Some("deleted"), None),
+                none(),
+                vec![retry_(), prepare()],
+            ),
+            failed(vec!["lifecycle-retry"]),
+        ),
+        (
+            "F7-51 a cleanup stopped at a host that is not trusted: the host offers",
+            ticket,
+            answered(
+                ticket,
+                ResultCode::HostApprovalRequired,
+                Outcome::Partial,
+                Some(host_stop()),
+                none(),
+                vec![retry_(), prepare()],
+            ),
+            failed(vec!["lifecycle-retry", "lifecycle-check-host"]),
+        ),
+        (
+            "F7-51 a cleanup stopped at a locked key: the credential offers",
+            ticket,
+            answered(
+                ticket,
+                ResultCode::UnlockRequired,
+                Outcome::Blocked,
+                None,
+                none(),
+                vec![retry_(), prepare()],
+            ),
+            failed(vec!["lifecycle-unlock", "lifecycle-sharing-and-keys"]),
+        ),
+        (
+            "F7-51 a cleanup stopped at a completed step, with no data",
+            ticket,
+            answered(
+                ticket,
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                None,
+                none(),
+                vec![retry_(), prepare()],
+            ),
+            failed(vec!["lifecycle-retry"]),
+        ),
+        (
+            "F7-51 a document's cleanup stopped at a completed step, with no data",
+            document,
+            answered(
+                document,
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                None,
+                none(),
+                vec![retry_(), prepare()],
+            ),
+            failed(vec!["lifecycle-retry"]),
+        ),
+    ]);
+    rows
 }
 
 /// Table F7's rows, from a canned preview and answer (A) and from the same
@@ -2129,7 +2509,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         Vec<&'static str>,
         Vec<&'static str>,
     );
-    let asks: [Ask; 4] = [
+    let asks: [Ask; 6] = [
         (
             "a close",
             Action::Close,
@@ -2173,6 +2553,23 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             vec![],
             vec![],
         ),
+        // F7-40: a cleanup's one step, the branch, the remote and its tip,
+        // and what the primary does not hold, listed under the primary's
+        // name. The step names the branch the preview does.
+        (
+            "a ticket's cleanup",
+            Action::Cleanup,
+            vec!["Delete manyhands/ticket/tk on origin and remove the copy on this computer"],
+            vec!["docs/notes.md", "src/lib.rs"],
+            vec![],
+        ),
+        (
+            "a document's cleanup",
+            Action::CleanupDocument,
+            vec!["Delete manyhands/ticket/tk on origin and remove the copy on this computer"],
+            vec![],
+            vec![],
+        ),
     ];
     for (name, action, steps, unheld, old_copy) in asks {
         asking(&shell, &root, action, cx).await;
@@ -2186,8 +2583,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             shell.label("lifecycle-old-copy", cx),
             shell.present("lifecycle-paths-heading", cx) || shell.present("lifecycle-git", cx),
         );
-        let heading =
-            (action == Action::NewBranch).then(|| "main doesn't hold these changes".to_owned());
+        let heading = (!unheld.is_empty()).then(|| "main doesn't hold these changes".to_owned());
         let want = (
             steps
                 .iter()
@@ -2195,7 +2591,12 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>(),
             Some(format!("Branch: {BRANCH}")),
             Some("Remote: origin".to_owned()),
-            (action != Action::NewBranch).then(|| tip.to_owned()),
+            match action {
+                Action::NewBranch | Action::CleanupDocument => None,
+                // A cleanup's tip is the remote branch's, which goes.
+                Action::Cleanup => Some("Shared tip: 89abcdef".to_owned()),
+                _ => Some(tip.to_owned()),
+            },
             unheld
                 .iter()
                 .map(|path| (*path).to_owned())
@@ -2216,15 +2617,21 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
     let rows = pull_request_rows(&root);
     let mut n = 0;
     for (name, action, envelope, want) in rows {
-        asking(&shell, &root, action, cx).await;
-        confirmed_as(&shell, action, envelope.clone(), cx).await;
-        let found = seen(&shell, cx);
-        let expected = want.seen("origin");
-        if found != expected {
-            failures.push(format!("A, {name}: found {found:?}, expected {expected:?}"));
+        // A canned `busy` is waited out and taken again by the worker, so
+        // that the run's own answer is never one (F7-48): it is read shown
+        // from Activity (B) and as a resume's (C), which `Operations` hears
+        // as the library gave it.
+        if envelope.code != ResultCode::Busy {
+            asking(&shell, &root, action, cx).await;
+            confirmed_as(&shell, action, envelope.clone(), cx).await;
+            let found = seen(&shell, cx);
+            let expected = want.seen("origin");
+            if found != expected {
+                failures.push(format!("A, {name}: found {found:?}, expected {expected:?}"));
+            }
+            shell.keys("escape", cx);
+            shell.run(cx);
         }
-        shell.keys("escape", cx);
-        shell.run(cx);
 
         n += 1;
         reopened(&shell, &root, 400 + n, action, envelope.clone(), cx).await;
@@ -2708,6 +3115,10 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     let approve_ask = approve_for_pull_request_title(&super::short_id(DOCUMENT));
     let withdraw_ask =
         crate::desktop::model::activity::copy::withdraw_title(&super::short_id(TICKET));
+    let clean_up_ask =
+        crate::desktop::model::activity::copy::clean_up_title(&super::short_id(TICKET));
+    let clean_up_document_ask =
+        crate::desktop::model::activity::copy::clean_up_title(&super::short_id(DOCUMENT));
 
     // F7-5, F7-30: a refused consent is Stale, with Prepare again, which
     // prepares afresh (a new confirm stage); nothing is lost of the run.
@@ -2715,26 +3126,58 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         (
             "close",
             Action::Close,
-            closure("close", "none", None, false, false, Link::None, &[]),
+            Some(closure(
+                "close",
+                "none",
+                None,
+                false,
+                false,
+                Link::None,
+                &[],
+            )),
             &close_ask,
         ),
         (
             "new branch",
             Action::NewBranch,
-            closure("new_branch", "none", None, false, false, Link::None, &[]),
+            Some(closure(
+                "new_branch",
+                "none",
+                None,
+                false,
+                false,
+                Link::None,
+                &[],
+            )),
             &close_ask,
         ),
         (
             "withdraw",
             Action::Withdraw,
-            closure("withdraw", "none", None, false, false, Link::None, &[]),
+            Some(closure(
+                "withdraw",
+                "none",
+                None,
+                false,
+                false,
+                Link::None,
+                &[],
+            )),
             &withdraw_ask,
         ),
         (
             "promote",
             Action::Promote,
-            promotion(None, false, Link::None, &[]),
+            Some(promotion(None, false, Link::None, &[])),
             &approve_ask,
+        ),
+        // F7-50: a cleanup's refused consent carries no data.
+        ("cleanup", Action::Cleanup, None, &clean_up_ask),
+        (
+            "document cleanup",
+            Action::CleanupDocument,
+            None,
+            &clean_up_document_ask,
         ),
     ] {
         asking(&shell, &root, action, cx).await;
@@ -2743,7 +3186,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             action.kind(),
             ResultCode::ExternalChange,
             Outcome::Blocked,
-            Some(data),
+            data,
             effects(false, false),
             vec![prepare()],
         );
@@ -2845,6 +3288,112 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     until_present(&shell, "lifecycle-lead", cx).await;
     judge(
         "F7-4 a held withdraw offers Continue",
+        format!("{}", shell.present("lifecycle-continue", cx)),
+        "true".to_owned(),
+    );
+    escape(cx);
+
+    // F7-3, F7-4, F7-41 for a cleanup: a blocked prepare lists its blockers,
+    // `not_done_on_primary` in its own words, and offers Prepare again; a
+    // held item offers Continue.
+    for (name, action, blockers, words) in [
+        (
+            "not done on the primary",
+            Action::Cleanup,
+            vec![LifecycleBlocker::NotDoneOnPrimary],
+            vec!["This item is not on the primary branch in this repository yet."],
+        ),
+        (
+            "behind the remote",
+            Action::Cleanup,
+            vec![LifecycleBlocker::ContextBehindRemote],
+            vec!["This item's working copy is behind its shared copy."],
+        ),
+        (
+            "a document's, dirty and not done",
+            Action::CleanupDocument,
+            vec![
+                LifecycleBlocker::ContextDirty,
+                LifecycleBlocker::NotDoneOnPrimary,
+            ],
+            vec![
+                "This item's working copy has changes that are not saved.",
+                "This item is not on the primary branch in this repository yet.",
+            ],
+        ),
+    ] {
+        let (kind, item) = match action.kind() {
+            ItemDtoKind::Ticket => (ItemDtoKind::Ticket, TICKET),
+            ItemDtoKind::Document => (ItemDtoKind::Document, DOCUMENT),
+        };
+        let mut blocked = Envelope::<PrepareDataDto>::failure(
+            action.command(),
+            Scope {
+                repository: Some(key(&root)),
+                item_id: Some(item.to_owned()),
+                ..Scope::default()
+            },
+            ResultCode::RecoveryRequired,
+            vec![],
+        );
+        blocked.data = Some(PrepareDataDto::LifecycleBlocked(LifecycleBlockedDto {
+            blockers,
+        }));
+        shell.backend.answer_next_prepare(action.command(), blocked);
+        open(&shell, target(kind, &root), cx);
+        shell.set_mode(true, cx);
+        open_cleanup(&shell, &root, action, cx);
+        until_present(&shell, "lifecycle-lead", cx).await;
+        let found = (
+            shell.label("lifecycle-title", cx),
+            shell.rows("lifecycle-blocker", cx),
+            shell.present("lifecycle-prepare-again", cx),
+            shell.present("lifecycle-confirm", cx),
+            shell.present("lifecycle-no-record", cx),
+        );
+        let ask = if kind == ItemDtoKind::Ticket {
+            &clean_up_ask
+        } else {
+            &clean_up_document_ask
+        };
+        judge(
+            &format!("F7-3 F7-41 a cleanup, {name}"),
+            format!("{found:?}"),
+            format!(
+                "{:?}",
+                (
+                    Some(ask.clone()),
+                    words
+                        .iter()
+                        .map(|line| (*line).to_owned())
+                        .collect::<Vec<_>>(),
+                    true,
+                    false,
+                    false
+                )
+            ),
+        );
+        escape(cx);
+    }
+    let held_cleanup = Envelope::<PrepareDataDto>::failure(
+        Action::Cleanup.command(),
+        Scope {
+            repository: Some(key(&root)),
+            item_id: Some(TICKET.to_owned()),
+            ..Scope::default()
+        },
+        ResultCode::RecoveryRequired,
+        vec![retry(RequestId::new())],
+    );
+    shell
+        .backend
+        .answer_next_prepare(Action::Cleanup.command(), held_cleanup);
+    open(&shell, target(ItemDtoKind::Ticket, &root), cx);
+    shell.set_mode(true, cx);
+    open_cleanup(&shell, &root, Action::Cleanup, cx);
+    until_present(&shell, "lifecycle-lead", cx).await;
+    judge(
+        "F7-4 a held cleanup offers Continue",
         format!("{}", shell.present("lifecycle-continue", cx)),
         "true".to_owned(),
     );
@@ -3098,6 +3647,46 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     );
     escape(cx);
 
+    // F7-7 for a cleanup: the same request answered again shows the same
+    // outcome.
+    asking(&shell, &root, Action::Cleanup, cx).await;
+    let owed_cleanup = || {
+        let mut envelope = branch_answer(
+            &root,
+            ItemDtoKind::Ticket,
+            ResultCode::DiscoveryPending,
+            Outcome::Partial,
+            Some(crate::desktop::lifecycle_places_tests::cleaned(
+                "ticket",
+                TICKET,
+                Some("deleted"),
+                None,
+            )),
+            effects(false, false),
+            vec![retry(RequestId::new())],
+        );
+        envelope.command = Action::Cleanup.command().to_owned();
+        envelope
+    };
+    let first = confirmed_as(&shell, Action::Cleanup, owed_cleanup(), cx).await;
+    let before = seen(&shell, cx);
+    shell
+        .backend
+        .answer_job(JobKind::ContextCleanup, owed_cleanup());
+    shell.click("lifecycle-retry", cx);
+    let again = own_requests_as(&shell, Action::Cleanup, cx)
+        .into_iter()
+        .find(|id| *id != first)
+        .expect("Retry sent the request again");
+    shell.until_ended(again, cx).await;
+    shell.run(cx);
+    judge(
+        "F7-7 a replayed cleanup answer",
+        format!("{:?}", seen(&shell, cx)),
+        format!("{before:?}"),
+    );
+    escape(cx);
+
     // F7-18a, decision 11: a resumed close or approval, with no preview,
     // that stops on its child's conflict or on a host shows the stop as its
     // own run does: Review changes… and Check host.
@@ -3108,6 +3697,8 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         ("host", Action::Withdraw, false),
         ("conflict", Action::Promote, true),
         ("host", Action::Promote, false),
+        // A cleanup has no child, so only a host stops its resume.
+        ("host", Action::Cleanup, false),
     ]
     .into_iter()
     .enumerate()
@@ -3175,6 +3766,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         let title = match action {
             Action::Close | Action::NewBranch => "Couldn't finish closing",
             Action::Withdraw => "Couldn't withdraw the closure",
+            Action::Cleanup | Action::CleanupDocument => "Couldn't clean up",
             Action::Promote => "Couldn't finish approving",
         };
         judge(
@@ -3204,6 +3796,9 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             Action::Close | Action::NewBranch => ("Couldn't finish closing", "ticket"),
             Action::Withdraw => ("Couldn't withdraw the closure", "ticket"),
             Action::Promote => ("Couldn't finish approving", "document"),
+            Action::Cleanup | Action::CleanupDocument => {
+                unreachable!("a cleanup has no child: its stops are F7-51's")
+            }
         };
         let conflict =
             MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {

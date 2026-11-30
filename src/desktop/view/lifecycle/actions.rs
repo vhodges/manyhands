@@ -14,7 +14,7 @@ use manyhands::{
 
 use super::{
     LifecycleDialog, Phase, button,
-    outcome::{Credential, Ending, OPEN_REPOSITORY_DETAILS, Reach},
+    outcome::{Credential, Ending, LifecyclePath, OPEN_REPOSITORY_DETAILS, Reach},
 };
 use crate::desktop::{
     model::activity::lifecycle_lines::{answer_blockers, branch_written},
@@ -279,7 +279,10 @@ impl LifecycleDialog {
             self.close(window, cx);
             return;
         }
-        let reach = Reach::of(&envelope, self.reached);
+        let path = self
+            .path(envelope.data.as_ref(), cx)
+            .unwrap_or(LifecyclePath::Direct);
+        let reach = Reach::of(&envelope, self.reached, path);
         let offers = self.offers(id, &envelope, ending, &reach, &self.way_out(&envelope), cx);
         if offers.retry && !offers.waiting {
             self.resend(cx);

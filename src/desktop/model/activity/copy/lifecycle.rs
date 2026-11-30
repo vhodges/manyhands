@@ -25,6 +25,15 @@ pub(crate) fn withdraw_title(short: &str) -> String {
 }
 pub(crate) const WITHDRAWING: &str = "Withdrawing\u{2026}";
 pub(crate) const COULDNT_WITHDRAW: &str = "Couldn't withdraw the closure";
+
+/// The titles of a cleanup (Part F item 5): Ask names the item's short code
+/// or ID, Running and Failed are fixed, and Done is the outcome's own header
+/// (`CLEANED_UP`).
+pub(crate) fn clean_up_title(short: &str) -> String {
+    format!("Clean up {short}?")
+}
+pub(crate) const CLEANING_UP_TITLE: &str = "Cleaning up\u{2026}";
+pub(crate) const COULDNT_CLEAN_UP: &str = "Couldn't clean up";
 /// What a withdraw's `recording` stage reads, which only a rerun, retry,
 /// resend or resume reports (Ruling 6a-4; for the owner's eye): it lights
 /// the withdraw's own second step.
@@ -42,6 +51,8 @@ pub(crate) const BRANCH_DELETED: &str = "Its branch was deleted";
 /// `ALREADY_CLOSED`, and its deleted branch `BRANCH_DELETED`.
 pub(crate) const CLOSURE_WITHDRAWN: &str = "Closure withdrawn";
 pub(crate) const NOTHING_TO_WITHDRAW: &str = "Nothing to withdraw";
+/// The outcome header of a cleanup that finished.
+pub(crate) const CLEANED_UP: &str = "Cleaned up";
 /// The outcome headers of a pull-request promote.
 pub(crate) const READY_FOR_A_PULL_REQUEST: &str = "Ready for a pull request";
 pub(crate) const ALREADY_APPROVED: &str = "Already approved";
@@ -89,6 +100,30 @@ pub(crate) const REPUBLISH_TO_SHARE_THE_WITHDRAWAL: &str = "Republish it to shar
 pub(crate) fn withdrawn_on(branch: &str) -> String {
     format!("Withdrawn on {branch}.")
 }
+/// A cleanup's lines (Part F item 7): what became of the branch on the
+/// remote, then the copy on this computer. `branch` is the item's branch
+/// where the dialog knows it, else the words say "the branch".
+pub(crate) fn deleted_on(branch: Option<&str>, remote: &str) -> String {
+    format!("Deleted {} on {remote}.", branch.unwrap_or("the branch"))
+}
+pub(crate) fn already_gone_from(branch: Option<&str>, remote: &str) -> String {
+    match branch {
+        Some(branch) => format!("{branch} was already gone from {remote}."),
+        None => format!("The branch was already gone from {remote}."),
+    }
+}
+pub(crate) const NO_REMOTE_BRANCH: &str = "No remote branch to delete.";
+pub(crate) const COPY_REMOVED: &str = "Removed the copy on this computer.";
+/// What a cleanup that stopped says of why, by its `pending` value (Part F
+/// item 7; for the owner's eye).
+pub(crate) const CLEANUP_CANCELLED: &str = "The cleanup was stopped before it finished.";
+pub(crate) const CLEANUP_NEEDS_RECOVERY: &str =
+    "Removing the copy on this computer needs recovery before the cleanup can finish.";
+pub(crate) const CLEANUP_CONFIGURATION_CHANGED: &str = "The publication remote or the primary branch changed since the cleanup began. Restore it, then retry.";
+pub(crate) const CLEANUP_BUSY: &str =
+    "Another operation holds the repository. Retry once it has finished.";
+pub(crate) const CLEANUP_POLL_YIELDING: &str =
+    "A check for others' changes holds the repository. Retry once it has finished.";
 pub(crate) fn branch_gone_approve_again(remote: &str) -> String {
     format!("Its branch is gone from {remote}. Republish it, then approve again.")
 }
@@ -107,6 +142,9 @@ pub(crate) const SHARE_ITEM: &str = "Share\u{2026}";
 
 /// The Ask stage's leads. A close's is the direct close's.
 pub(crate) const LEAD_APPROVE: &str = "Approving runs these steps in order. If one fails, it stops there and nothing after it happens.";
+/// A cleanup's, for the owner's eye.
+pub(crate) const LEAD_CLEANUP: &str =
+    "Cleaning up runs this step. If it fails, it stops there and nothing after it happens.";
 /// A withdraw's, for the owner's eye.
 pub(crate) const LEAD_WITHDRAW: &str = "Withdrawing runs these steps in order. If one fails, it stops there and nothing after it happens.";
 /// The Ask stage's facts: the branch, the remote and the tip that is shared
@@ -142,6 +180,26 @@ pub(crate) fn setup_pending(repository: &str, verb: &str, primary: &str) -> Stri
 pub(crate) const VERB_CLOSING: &str = "Closing";
 pub(crate) const VERB_APPROVING: &str = "Approving";
 pub(crate) const VERB_WITHDRAWING: &str = "Withdrawing the closure";
+pub(crate) const VERB_CLEANING_UP: &str = "Cleaning up";
 /// A withdraw's steps (Table F3): it has no Save step, and it brings in the
 /// primary and shares before it withdraws.
 pub(crate) const WITHDRAW_AND_SHARE: &str = "Withdraw the closure and share the branch";
+/// A cleanup's one step (Table F3): the branch on the remote, then the copy on
+/// this computer. `branch` is where the dialog knows it, and `remote` the
+/// remote's name; with none (`Some(None)`) there is no remote branch to
+/// delete, and with none known (`None`) the words say "the remote".
+pub(crate) fn delete_and_remove_copy(branch: Option<&str>, remote: Option<Option<&str>>) -> String {
+    match remote {
+        Some(None) => REMOVE_THE_COPY.to_owned(),
+        Some(Some(remote)) => format!(
+            "Delete {} on {remote} and remove the copy on this computer",
+            branch.unwrap_or("the branch")
+        ),
+        None => format!(
+            "Delete {} on the remote and remove the copy on this computer",
+            branch.unwrap_or("the branch")
+        ),
+    }
+}
+/// A cleanup's step in a repository with no publication remote.
+pub(crate) const REMOVE_THE_COPY: &str = "Remove the copy on this computer";

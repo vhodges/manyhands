@@ -277,6 +277,13 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Withdrew the closure of {item}"),
             &format!("withdraw the closure of {item}"),
         ),
+        // A cleanup takes a merged item's branch and copy away (Part F item
+        // 4).
+        Intent::ContextCleanup { .. } => both(
+            &format!("Cleaning up {item}"),
+            &format!("Cleaned up {item}"),
+            &format!("clean up {item}"),
+        ),
         Intent::ContextPrepare { .. } => both(
             &format!("Getting a private copy of {item} ready"),
             &format!("A private copy of {item} is ready"),

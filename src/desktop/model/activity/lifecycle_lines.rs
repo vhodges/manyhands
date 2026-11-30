@@ -11,7 +11,8 @@
 
 use manyhands::{
     repository::{
-        ItemDtoKind, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
+        ContextCleanupMutationDto, ContextCleanupPending, ContextCleanupRemoteBranch, ItemDtoKind,
+        LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
         LifecycleIntegrationKind, LifecycleMutationDto, LifecyclePublicationPendingReason,
         LifecyclePublicationState, MutationDataDto, PullRequestClosureAction,
         PullRequestClosureRecording, PullRequestDto, PullRequestPromotionPublication,
@@ -23,13 +24,15 @@ use manyhands::{
 
 use super::copy::{
     ALREADY_APPROVED, ALREADY_CLOSED, ALREADY_CLOSING, ALREADY_SHARED_BRANCH, BRANCH_DELETED,
-    BRANCH_HOLDS_A_CLOSURE, BRANCH_HOLDS_NO_CLOSURE, CLOSURE_RECORDED,
-    CLOSURE_RECORDED_ON_NEW_BRANCH, CLOSURE_WITHDRAWN, NOTHING_TO_WITHDRAW, OLD_COPY_REMOVED,
-    PULL_REQUEST_STAYS_OPEN, READY_FOR_A_PULL_REQUEST, REMOTE_CHANGED,
-    REPUBLISH_TO_SHARE_THE_WITHDRAWAL, SAVES_SINCE_SHARED, SHARING_IS_PENDING, already_in,
-    branch_gone_approve_again, branch_gone_close_again, branch_gone_withdraw_again,
-    primary_holds_a_closure, primary_holds_the_closure, primary_holds_the_document,
-    primary_or_branch_holds_a_closure, recorded_on, shared_with, withdrawn_on,
+    BRANCH_HOLDS_A_CLOSURE, BRANCH_HOLDS_NO_CLOSURE, CLEANED_UP, CLEANUP_BUSY, CLEANUP_CANCELLED,
+    CLEANUP_CONFIGURATION_CHANGED, CLEANUP_NEEDS_RECOVERY, CLEANUP_POLL_YIELDING, CLOSURE_RECORDED,
+    CLOSURE_RECORDED_ON_NEW_BRANCH, CLOSURE_WITHDRAWN, COPY_REMOVED, NO_REMOTE_BRANCH,
+    NOTHING_TO_WITHDRAW, OLD_COPY_REMOVED, PULL_REQUEST_STAYS_OPEN, READY_FOR_A_PULL_REQUEST,
+    REMOTE_CHANGED, REPUBLISH_TO_SHARE_THE_WITHDRAWAL, SAVES_SINCE_SHARED, SHARING_IS_PENDING,
+    already_gone_from, already_in, branch_gone_approve_again, branch_gone_close_again,
+    branch_gone_withdraw_again, deleted_on, primary_holds_a_closure, primary_holds_the_closure,
+    primary_holds_the_document, primary_or_branch_holds_a_closure, recorded_on, shared_with,
+    withdrawn_on,
 };
 use crate::desktop::services::requests::LifecycleVerb;
 
@@ -93,7 +96,8 @@ pub(crate) enum LifecyclePath {
     /// A withdrawn closure: the closure taken back on the ticket's branch
     /// and the branch shared.
     Withdraw,
-    /// A cleanup. Its step is Task 11's.
+    /// A cleanup: the item's branch on the remote deleted and its copy on this
+    /// computer removed.
     Cleanup,
 }
 
@@ -189,6 +193,11 @@ pub(crate) enum Ending {
 
 impl Ending {
     pub(crate) fn of(envelope: &Envelope<MutationDataDto>) -> Self {
+        // A cleanup that stopped is Stopped whatever its code: the answer
+        // names why in its `pending` value (Part F item 7, D8).
+        if cleanup_pending(envelope).is_some() {
+            return Self::Stopped;
+        }
         match (envelope.outcome, envelope.code) {
             (Outcome::Success | Outcome::Noop, _) => Self::Done,
             (_, ResultCode::Cancelled) => Self::Stopped,
@@ -220,6 +229,24 @@ impl Ending {
             Self::Stopped => ENDING_STOPPED,
             Self::StillRunning => STILL_RUNNING,
         }
+    }
+}
+
+/// Why a cleanup's answer stopped, from its data.
+pub(crate) fn cleanup_pending(
+    envelope: &Envelope<MutationDataDto>,
+) -> Option<ContextCleanupPending> {
+    match &envelope.data {
+        Some(MutationDataDto::ContextCleanup(data)) => data.pending,
+        _ => None,
+    }
+}
+
+/// A cleanup's data, when the answer is one.
+fn cleanup_data(envelope: &Envelope<MutationDataDto>) -> Option<&ContextCleanupMutationDto> {
+    match &envelope.data {
+        Some(MutationDataDto::ContextCleanup(data)) => Some(data),
+        _ => None,
     }
 }
 
@@ -313,17 +340,31 @@ impl BranchReach {
 }
 
 impl Reach {
-    pub(crate) fn of(envelope: &Envelope<MutationDataDto>, reached: Option<StepKey>) -> Self {
+    /// How far the run of `path` got: its answer `envelope`'s, and the last
+    /// stage this dialog saw (`reached`). A cleanup's answer, or any answer of
+    /// a run on the cleanup's path, is the cleanup's whatever its data
+    /// (Table F3).
+    pub(crate) fn of(
+        envelope: &Envelope<MutationDataDto>,
+        reached: Option<StepKey>,
+        path: LifecyclePath,
+    ) -> Self {
         let data = lifecycle_data(envelope);
         let effects = &envelope.effects;
         let branch = BranchReach::of(envelope.data.as_ref());
-        // A branch record's answer says what it did: the lit step alone never
-        // reads as a merge or a sharing of the primary, even if a run in a
-        // repository not yet listed lit it through the direct map (Ruling
-        // 0-1, Ruling 7-3).
-        let past = |key: StepKey| branch.is_none() && reached.is_some_and(|reached| reached > key);
+        let cleans = path == LifecyclePath::Cleanup || cleanup_data(envelope).is_some();
+        let cleanup = cleanup_data(envelope);
+        // A branch record's or a cleanup's answer says what it did: the lit
+        // step alone never reads as a merge or a sharing of the primary,
+        // even if a run in a repository not yet listed lit it through the
+        // direct map (Ruling 0-1, Ruling 7-3; Table F3's cleanup row, whose
+        // lit TidyUp is above Merge and SharePrimary).
+        let past = |key: StepKey| {
+            branch.is_none() && !cleans && reached.is_some_and(|reached| reached > key)
+        };
         let integrated = data.is_some_and(|data| data.integration.is_some())
-            || (effects.integration == IntegrationEffect::Complete
+            || (!cleans
+                && effects.integration == IntegrationEffect::Complete
                 && effects.cleanup != CleanupEffect::NotRequested)
             || past(StepKey::Merge);
         let shared = data.is_some_and(|data| {
@@ -346,12 +387,21 @@ impl Reach {
             integrated,
             recorded: data.is_some_and(|data| data.recording.is_some())
                 || (effects.checkpoint == manyhands::results::CheckpointEffect::Committed
-                    && !branch.is_some_and(|branch| branch.withdraw))
+                    && !branch.is_some_and(|branch| branch.withdraw)
+                    && !cleans)
                 || integrated
                 || past(StepKey::MarkClosed),
             shared,
-            tidied: data.is_some_and(|data| data.cleanup == Some(LifecycleCleanupState::Complete))
-                || effects.cleanup == CleanupEffect::Complete,
+            // A cleanup's one step is done when it went past the remote's
+            // branch and nothing is pending (Table F3).
+            tidied: match cleanup {
+                Some(data) => data.remote_branch.is_some() && data.pending.is_none(),
+                None if cleans => false,
+                None => {
+                    data.is_some_and(|data| data.cleanup == Some(LifecycleCleanupState::Complete))
+                        || effects.cleanup == CleanupEffect::Complete
+                }
+            },
             reached,
             blocked_at: data.and_then(|data| blocked_step(&data.blockers)),
         }
@@ -439,8 +489,9 @@ pub(crate) struct BranchNames<'a> {
 }
 
 /// What the dialog and Activity say of a pull-request close's, a new
-/// branch's, a withdraw's or a promote's answer (Part F item 7, Table F7). Nothing in it
-/// names a merge into the primary branch or a sharing of it (Ruling 0-1).
+/// branch's, a withdraw's, a promote's or a cleanup's answer (Part F item 7,
+/// Table F7). Nothing in it names a merge into the primary branch or a
+/// sharing of it (Ruling 0-1).
 #[derive(Default)]
 pub(crate) struct BranchOutcome {
     /// The dialog's title once the run is done or failed, where the answer
@@ -468,7 +519,8 @@ pub(crate) fn branch_written(envelope: &Envelope<MutationDataDto>) -> bool {
 }
 
 /// The outcome of `envelope` on `path`, a pull-request close, new branch,
-/// withdraw or promote; `None` on any other path, which says what it says today.
+/// withdraw or promote, or a cleanup; `None` on the direct path, which says
+/// what it says today.
 pub(crate) fn branch_outcome(
     envelope: &Envelope<MutationDataDto>,
     path: LifecyclePath,
@@ -656,9 +708,66 @@ pub(crate) fn branch_outcome(
                 _ => {}
             }
         }
-        LifecyclePath::Direct | LifecyclePath::Cleanup => return None,
+        LifecyclePath::Cleanup => cleanup_outcome(envelope, remote, names.branch, &mut outcome),
+        LifecyclePath::Direct => return None,
     }
     Some(outcome)
+}
+
+/// What a cleanup's answer says (Part F item 7, F7-42 to F7-51): a finished
+/// one, what became of the branch on the remote and that the copy was
+/// removed; one that stopped, why, from its `pending` value. Every other
+/// answer has a way on of its own, Retry or the credential and host offers,
+/// and never says that nothing of it is kept (decision 9); a refused consent
+/// (`external_change`) is the exception, which offers Prepare again.
+fn cleanup_outcome(
+    envelope: &Envelope<MutationDataDto>,
+    remote: &str,
+    branch: Option<&str>,
+    outcome: &mut BranchOutcome,
+) {
+    match (envelope.code, cleanup_data(envelope)) {
+        (ResultCode::Ok, Some(data)) if data.pending.is_none() => {
+            outcome.header = Some(CLEANED_UP.to_owned());
+            outcome.lines.push(match data.remote_branch {
+                Some(ContextCleanupRemoteBranch::Deleted) => deleted_on(branch, remote),
+                Some(ContextCleanupRemoteBranch::Absent) => already_gone_from(branch, remote),
+                Some(ContextCleanupRemoteBranch::Unneeded) | None => NO_REMOTE_BRANCH.to_owned(),
+            });
+            outcome.lines.push(COPY_REMOVED.to_owned());
+        }
+        (_, Some(data)) if data.pending.is_some() => {
+            outcome
+                .lines
+                .extend(data.pending.map(cleanup_pending_words));
+            outcome.own_way_on = true;
+        }
+        (ResultCode::ExternalChange, _) => {}
+        _ => outcome.own_way_on = true,
+    }
+}
+
+/// Why a cleanup stopped, in words (Part F item 7).
+pub(crate) fn cleanup_pending_words(pending: ContextCleanupPending) -> String {
+    match pending {
+        ContextCleanupPending::Cancelled => CLEANUP_CANCELLED,
+        ContextCleanupPending::RecoveryRequired => CLEANUP_NEEDS_RECOVERY,
+        ContextCleanupPending::ConfigurationChanged => CLEANUP_CONFIGURATION_CHANGED,
+        ContextCleanupPending::Busy => CLEANUP_BUSY,
+        ContextCleanupPending::PollYielding => CLEANUP_POLL_YIELDING,
+    }
+    .to_owned()
+}
+
+/// The branch an answer's words name where the answer's own scope names it:
+/// a pull-request path's does; a cleanup's scope names the primary branch it
+/// is placed on, not the item's.
+pub(crate) fn scope_branch(envelope: &Envelope<MutationDataDto>, cleanup: bool) -> Option<&str> {
+    envelope
+        .scope
+        .branch
+        .as_deref()
+        .filter(|_| !cleanup && cleanup_data(envelope).is_none())
 }
 
 /// The outcome lines (A3): the merge, the sharing and the tidy-up, each

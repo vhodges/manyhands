@@ -147,6 +147,16 @@ impl CreatedContexts {
             self.remove(&ContextKey::new(root, data.kind, &data.item_id));
             return false;
         }
+        // A cleanup that went past the remote's branch with nothing pending
+        // removed the item's copy, so no context of it stands (K78).
+        if let Some(MutationDataDto::ContextCleanup(data)) = &envelope.data
+            && data.remote_branch.is_some()
+            && data.pending.is_none()
+            && let Some(root) = intent.root().and_then(|root| root.to_str())
+        {
+            self.remove(&ContextKey::new(root, data.kind, &data.item_id));
+            return false;
+        }
         // A branch record that committed took the item's context out as a
         // save does, or its release on leaving would be refused (Ruling
         // 6a-1): a pull-request close, a new branch or a withdraw, own or

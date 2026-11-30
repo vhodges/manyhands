@@ -168,6 +168,10 @@ pub(crate) struct LifecycleLocks {
     pull_request: HashSet<RepoKey>,
     /// Each repository's last lifecycle rows read.
     records: HashMap<RepoKey, Vec<RecordRow>>,
+    /// The repositories whose last rows read failed: nothing is known of
+    /// their rows, which the lock reads as open (R-21) and Clean up… does
+    /// not (LP6).
+    failed: HashSet<RepoKey>,
     /// Items with a lifecycle answer whose rows have not been read since.
     answered: HashSet<LockKey>,
     exemptions: HashMap<LockKey, Exemption>,
@@ -224,6 +228,22 @@ impl LifecycleLocks {
         self.records.contains_key(root)
     }
 
+    /// Whether `root`'s rows are known: read at least once, and not failed
+    /// the last time (a `Busy` read keeps the last read's standing).
+    pub(crate) fn rows_known(&self, root: &str) -> bool {
+        self.read(root) && !self.failed.contains(root)
+    }
+
+    /// Whether a lifecycle row, with an operation ID or without, is listed
+    /// for `key`'s item, as the rows were last read.
+    pub(crate) fn lists(&self, key: &LockKey) -> bool {
+        self.records
+            .get(&key.root)
+            .into_iter()
+            .flatten()
+            .any(|row| row.item_id == key.id)
+    }
+
     /// A read of `root`'s pending operations landed (`result` borrowed).
     pub(crate) fn rows_read(&mut self, root: &str, result: &ReadResult<OperationListDto>) {
         let rows: Vec<RecordRow> = match result {
@@ -253,10 +273,12 @@ impl LifecycleLocks {
             // (R-22), and the next good read would lock it again.
             ReadResult::Failed(_) => {
                 self.answered.retain(|key| key.root != root);
+                self.failed.insert(root.to_owned());
                 self.records.insert(root.to_owned(), Vec::new());
                 return;
             }
         };
+        self.failed.remove(root);
         self.answered.retain(|key| key.root != root);
         self.exemptions.retain(|key, exemption| {
             if key.root != root {
@@ -279,6 +301,7 @@ impl LifecycleLocks {
     /// The repository at `root` is no longer listed, or does not resolve.
     pub(crate) fn forget(&mut self, root: &str) {
         self.records.remove(root);
+        self.failed.remove(root);
         self.pull_request.remove(root);
         self.answered.retain(|key| key.root != root);
         self.exemptions.retain(|key, _| key.root != root);

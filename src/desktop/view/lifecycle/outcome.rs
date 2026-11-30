@@ -36,7 +36,9 @@ use manyhands::{
 
 use super::{
     COULDNT_CLOSE, close_title,
-    confirm::{KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP, pull_request_steps},
+    confirm::{
+        KEEP_LOCAL, MARK_CLOSED, SAVE_STEP, Step, TIDY_UP, cleanup_steps, pull_request_steps,
+    },
 };
 // The outcome types, words and lines live in the model so Activity's rows
 // can read them without a view module (R-41); each keeps its old path.
@@ -51,8 +53,9 @@ pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
 use crate::desktop::{
     model::{
         activity::copy::{
-            COULDNT_FINISH_APPROVING, COULDNT_WITHDRAW, RECORDING_THE_CLOSURE, SHARING,
-            WITHDRAWING, approve_for_pull_request_title, withdraw_title,
+            CLEANING_UP_TITLE, COULDNT_CLEAN_UP, COULDNT_FINISH_APPROVING, COULDNT_WITHDRAW,
+            RECORDING_THE_CLOSURE, SHARING, WITHDRAWING, approve_for_pull_request_title,
+            clean_up_title, withdraw_title,
         },
         publication::{HOST_CODES, KEY_CODES},
     },
@@ -88,8 +91,7 @@ pub(crate) struct Titles {
 }
 
 /// The titles of `path` for the item `short` names; `None` for the direct
-/// paths, whose titles stay Wave 04 Cycle 05b's, and for a cleanup until
-/// Task 11.
+/// path, whose titles stay Wave 04 Cycle 05b's.
 pub(crate) fn titles(path: LifecyclePath, short: &str) -> Option<Titles> {
     match path {
         LifecyclePath::PullRequestClose | LifecyclePath::NewBranch => Some(Titles {
@@ -107,7 +109,12 @@ pub(crate) fn titles(path: LifecyclePath, short: &str) -> Option<Titles> {
             running: WITHDRAWING,
             failed: COULDNT_WITHDRAW,
         }),
-        LifecyclePath::Direct | LifecyclePath::Cleanup => None,
+        LifecyclePath::Cleanup => Some(Titles {
+            ask: clean_up_title(short),
+            running: CLEANING_UP_TITLE,
+            failed: COULDNT_CLEAN_UP,
+        }),
+        LifecyclePath::Direct => None,
     }
 }
 
@@ -175,7 +182,8 @@ pub(crate) fn lit(
 /// `None` when it knows none, `Some(None)` when the repository has none). A
 /// direct path's are by the item's kind, local-only when it has no remote, or
 /// the answer says main waits for one (review M-5); a pull-request path's
-/// are `pull_request_steps`, and a cleanup's none until Task 11.
+/// are `pull_request_steps`, and a cleanup's its one step, which names no
+/// branch here (the preview names it).
 pub(crate) fn steps_by_kind(
     path: LifecyclePath,
     kind: ItemDtoKind,
@@ -183,6 +191,9 @@ pub(crate) fn steps_by_kind(
     primary: &str,
     remote: Option<Option<&str>>,
 ) -> Vec<Step> {
+    if path == LifecyclePath::Cleanup {
+        return cleanup_steps(None, remote);
+    }
     if path != LifecyclePath::Direct {
         return pull_request_steps(path, primary, remote.flatten());
     }

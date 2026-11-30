@@ -38,7 +38,7 @@ use super::{
     },
     outcome_canned_tests::{
         Action, Link, answer, asking, branch_answer, closure, confirmed_as, effects, finished,
-        inspect, intent, job_of, own_requests, own_requests_as, promotion, reached,
+        inspect, intent, job_of, open_cleanup, own_requests, own_requests_as, promotion, reached,
         reached_effects, reopen as open_entry, retry, short_of_main, show_closing, target,
     },
     outcome_tests::{at_stage, stopped_at_integrating},
@@ -1917,6 +1917,66 @@ async fn lp8_a_reopened_run_shows_its_path(cx: &mut TestAppContext) {
         shell.keys("escape", cx);
         shell.run(cx);
     }
+    // K158: a cleanup's own request, opened again, shows its one step by its
+    // answer's data, or by its verb when the answer carries none; it names no
+    // branch, which no answer of a cleanup gives. A ticket's and a document's.
+    for (n, (name, action, data)) in [
+        (
+            "K158 a cleanup's answer",
+            Action::Cleanup,
+            Some(crate::desktop::lifecycle_places_tests::cleaned(
+                "ticket",
+                TICKET,
+                None,
+                Some("recovery_required"),
+            )),
+        ),
+        ("K158 a cleanup's stop with no data", Action::Cleanup, None),
+        (
+            "K158 a document's cleanup's stop with no data",
+            Action::CleanupDocument,
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request_id = RequestId::new();
+        let mut envelope = answer(
+            "context cleanup",
+            &root,
+            ResultCode::RecoveryRequired,
+            Outcome::Partial,
+            short_of_main(action.kind(), TICKET, vec![]),
+            Effects::not_requested(),
+            vec![retry(request_id)],
+            request_id,
+        );
+        envelope.data = data;
+        let id = finished(
+            &shell,
+            500 + n as u64,
+            action.intent(&root),
+            request_id,
+            envelope,
+            cx,
+        );
+        let root_text = root.to_str().expect("a UTF-8 root").to_owned();
+        shell.operations(cx).update(cx, |operations, _| {
+            operations.locks_mut().set_mode(&root_text, true);
+        });
+        open_entry(&shell, id, cx).await;
+        shell.run(cx);
+        let found = shell.rows("lifecycle-step", cx);
+        // The fixture's repository has no remote, so there is no branch on
+        // one to delete.
+        let want = vec!["Remove the copy on this computer"];
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -1942,6 +2002,7 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
     let close_ask = close_title(&short_id(TICKET));
     let approve_ask = approve_for_pull_request_title(&short_id(DOCUMENT));
     let withdraw_ask = crate::desktop::model::activity::copy::withdraw_title(&short_id(TICKET));
+    let clean_up_ask = crate::desktop::model::activity::copy::clean_up_title(&short_id(TICKET));
     let rows = [
         (
             "a pull-request close",
@@ -1998,6 +2059,21 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
             "Sharing\u{2026}",
             "Couldn't finish approving",
             promotion(Some("published"), false, Link::Url, &[]),
+        ),
+        // Part F item 5: Done reads the answer's own header, "Cleaned up"
+        // (`pull_request_outcomes`).
+        (
+            "a cleanup",
+            Action::Cleanup,
+            clean_up_ask,
+            "Cleaning up\u{2026}",
+            "Couldn't clean up",
+            crate::desktop::lifecycle_places_tests::cleaned(
+                "ticket",
+                TICKET,
+                Some("deleted"),
+                None,
+            ),
         ),
     ];
     for (name, action, ask, running, failed, data) in rows {
@@ -2078,7 +2154,8 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
 /// Part C item 5, R-27: a lifecycle prepare or confirm answered
 /// `setup_pending` says that the repository's setting change has not merged
 /// yet, naming the verb: "Closing" for a close, "Approving" for an approval,
-/// in either mode, and "Withdrawing the closure" for a withdraw.
+/// in either mode, "Withdrawing the closure" for a withdraw and "Cleaning up"
+/// for a cleanup.
 #[gpui_kit::test]
 async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -2122,6 +2199,7 @@ async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
             Action::Promote,
             "Approving",
         ),
+        ("a cleanup", true, Action::Cleanup, "Cleaning up"),
         ("a direct close", false, Action::Close, "Closing"),
         ("a direct merge", false, Action::Promote, "Approving"),
     ] {
@@ -2145,7 +2223,11 @@ async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
         if action == Action::Withdraw {
             show_closing(&shell, &root, cx);
         }
-        shell.click(LIFECYCLE_ACTION, cx);
+        if action.is_cleanup() {
+            open_cleanup(&shell, &root, action, cx);
+        } else {
+            shell.click(LIFECYCLE_ACTION, cx);
+        }
         until_present(&shell, "lifecycle-code", cx).await;
         shell.set_mode(pull_request, cx);
         let found = (

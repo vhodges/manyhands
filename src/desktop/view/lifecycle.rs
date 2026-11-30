@@ -87,9 +87,9 @@ use gpui_kit::{
 };
 use manyhands::{
     repository::{
-        ConfirmationId, ItemDto, ItemDtoKind, LifecycleBlocker, LifecyclePreviewDto,
-        LifecycleWayOut, PreviewDetailsDto, PreviewDto, PullRequestClosurePreviewDto,
-        PullRequestPromotionPreviewDto,
+        ConfirmationId, ContextCleanupPreviewDto, ItemDto, ItemDtoKind, LifecycleBlocker,
+        LifecyclePreviewDto, LifecycleWayOut, PreviewDetailsDto, PreviewDto,
+        PullRequestClosurePreviewDto, PullRequestPromotionPreviewDto,
     },
     results::ResultCode,
 };
@@ -397,13 +397,14 @@ enum Phase {
 
 /// The preview Confirm sent, by the path it plans (Part F item 2, R-16): a
 /// direct merge's, or a pull-request repository's close, new branch or
-/// promote (a withdraw's is a close's with its `action`). A cleanup's is
-/// Task 11's. Every reader of a direct preview matches `Plan::Direct`.
+/// promote (a withdraw's is a close's with its `action`), or a cleanup's.
+/// Every reader of a direct preview matches `Plan::Direct`.
 #[derive(Clone)]
 pub(crate) enum Plan {
     Direct(Box<LifecyclePreviewDto>),
     PullRequestClose(Box<PullRequestClosurePreviewDto>),
     PullRequestPromote(Box<PullRequestPromotionPreviewDto>),
+    Cleanup(Box<ContextCleanupPreviewDto>),
 }
 
 impl Plan {
@@ -418,6 +419,7 @@ impl Plan {
             PreviewDetailsDto::PullRequestPromotion(details) => {
                 Some(Self::PullRequestPromote(details.clone()))
             }
+            PreviewDetailsDto::ContextCleanup(details) => Some(Self::Cleanup(details.clone())),
             _ => None,
         }
     }
@@ -436,6 +438,7 @@ impl Plan {
             Self::Direct(details) => &details.primary_branch,
             Self::PullRequestClose(details) => &details.primary_branch,
             Self::PullRequestPromote(details) => &details.primary_branch,
+            Self::Cleanup(details) => &details.primary_branch,
         }
     }
 
@@ -445,6 +448,7 @@ impl Plan {
             Self::Direct(details) => &details.branch,
             Self::PullRequestClose(details) => &details.branch,
             Self::PullRequestPromote(details) => &details.branch,
+            Self::Cleanup(details) => &details.branch,
         }
     }
 
@@ -454,6 +458,7 @@ impl Plan {
             Self::Direct(details) => details.remote.as_deref(),
             Self::PullRequestClose(details) => details.remote.as_deref(),
             Self::PullRequestPromote(details) => details.remote.as_deref(),
+            Self::Cleanup(details) => details.remote.as_deref(),
         }
     }
 
@@ -463,6 +468,7 @@ impl Plan {
             Self::Direct(_) => LifecyclePath::Direct,
             Self::PullRequestClose(details) => LifecyclePath::of_action(details.action),
             Self::PullRequestPromote(_) => LifecyclePath::PullRequestPromote,
+            Self::Cleanup(_) => LifecyclePath::Cleanup,
         }
     }
 }
@@ -755,3 +761,7 @@ mod privacy_secret_tests;
 #[cfg(all(test, feature = "desktop-test-support"))]
 #[path = "lifecycle/withdraw_tests.rs"]
 mod withdraw_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+#[path = "lifecycle/cleanup_tests.rs"]
+mod cleanup_tests;

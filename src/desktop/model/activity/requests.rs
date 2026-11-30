@@ -19,7 +19,7 @@ use super::{
         lower_first, primary_ahead_words, scope_name, share_words,
     },
     intent_words::{Names, Words, intent_words, item_of},
-    lifecycle_lines::{BranchNames, LifecyclePath, Reach, outcome_lines},
+    lifecycle_lines::{BranchNames, LifecyclePath, Reach, outcome_lines, scope_branch},
     rows::{ActivityAction, Derived, Family, Group, ItemRef, Kind, Offer, RowKey, Subject},
 };
 use crate::desktop::{
@@ -381,13 +381,14 @@ impl<'a> Row<'a> {
     /// lifecycle's own request does (LP1, LP2).
     fn lifecycle_lines(&self) -> Option<String> {
         let envelope = self.operations.lifecycle_answer(self.id())?;
-        let reach = Reach::of(envelope, None);
+        let path = self.path();
+        let reach = Reach::of(envelope, None, path);
         let names = BranchNames {
             primary: &self.names.primary,
             remote: self.names.remote.as_deref(),
-            branch: envelope.scope.branch.as_deref(),
+            branch: scope_branch(envelope, path == LifecyclePath::Cleanup),
         };
-        let lines = outcome_lines(envelope, &reach, self.path(), &names);
+        let lines = outcome_lines(envelope, &reach, path, &names);
         // A pull-request answer may have nothing to add to its title.
         (!lines.is_empty()).then(|| lines_description(&lines))
     }

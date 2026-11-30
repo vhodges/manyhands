@@ -6,7 +6,7 @@ use std::{
 use manyhands::{
     canonical::{ForgeKind, ForgeSetting, Integration},
     repository::{
-        AuthoringKind, ContextPrepareIntent, InitialsChange, Mutation, OperationId,
+        AuthoringKind, ContextPrepareIntent, InitialsChange, ItemDtoKind, Mutation, OperationId,
         RelationshipWrite, SharedKeyId,
         keys::{KeyStore, SecretPassphrase},
         transport::SshAuthority,
@@ -245,12 +245,17 @@ fn every_intent(root: &Path) -> Vec<Intent> {
         },
         Intent::RepoSetupCancel { root: root.clone() },
         Intent::TicketWithdrawClosure {
+            root: root.clone(),
+            id: ITEM.parse().unwrap(),
+        },
+        Intent::ContextCleanup {
             root,
             id: ITEM.parse().unwrap(),
+            kind: ItemDtoKind::Ticket,
         },
     ];
     let listed: HashSet<usize> = intents.iter().map(variant).collect();
-    assert_eq!(listed.len(), 45, "one intent of every variant");
+    assert_eq!(listed.len(), 46, "one intent of every variant");
     intents
 }
 
@@ -301,6 +306,7 @@ fn variant(intent: &Intent) -> usize {
         Intent::ContextRetire { .. } => 42,
         Intent::RepoSetupCancel { .. } => 43,
         Intent::TicketWithdrawClosure { .. } => 44,
+        Intent::ContextCleanup { .. } => 45,
     }
 }
 
@@ -430,6 +436,7 @@ fn every_intent_builds_its_own_command() {
         "context retire",
         "repo setup-cancel",
         "ticket withdraw-closure",
+        "context cleanup",
     ];
     let intents = every_intent(fixture.home());
     // Every intent is checked: a zip would stop at the shorter list.
@@ -488,8 +495,9 @@ fn changes_items_names_the_intents_that_can_change_items() {
             // the eight Part C commands, the comment and the two syncs, the
             // two lifecycles, the resolutions and local synchronization, and
             // the republish, Check now (`PollOnce`) and the retirement.
-            // The withdraw (44) changes items as the two lifecycles do.
-            0 | 1 | 7 | 8 | 17..=38 | 42 | 44 => true,
+            // The withdraw (44) and the cleanup (45) change items as the two
+            // lifecycles do (LP10).
+            0 | 1 | 7 | 8 | 17..=38 | 42 | 44 | 45 => true,
             // RepoRemove closes the tabs instead; the rest change
             // settings, keys, hosts or polling policy, never an item, and a
             // setup's cancel (43) changes the repository's setup only.
@@ -577,8 +585,9 @@ fn syncs_comments_and_resume_stop_at_safe_points_and_saves_do_not() {
             // DocumentPromote, TicketClose, ConflictResolve,
             // LocalContextSync, LocalContextResolve, ItemRepublish, PollOnce,
             // ContextRetire.
-            // TicketWithdrawClosure (44) stops at them as the close does.
-            17 | 29..=38 | 42 | 44 => true,
+            // TicketWithdrawClosure (44) and ContextCleanup (45) stop at them
+            // as the close does.
+            17 | 29..=38 | 42 | 44 | 45 => true,
             // Every local command, the saves among them, and the three
             // poll policy verbs.
             0..=16 | 18..=28 | 39..=41 | 43 => false,

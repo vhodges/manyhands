@@ -1304,6 +1304,11 @@ mod tests {
             root: root.clone(),
             id: item(ITEM),
         };
+        let clean_up = || Intent::ContextCleanup {
+            root: root.clone(),
+            id: item(ITEM),
+            kind: ItemDtoKind::Ticket,
+        };
         let resume = |operation: &str| Intent::OperationResume {
             root: root.clone(),
             operation_id: OperationId::parse(operation).unwrap(),
@@ -1659,7 +1664,48 @@ mod tests {
                 effects(Committed, Pending, none),
                 saved(ITEM, TargetKind::Ticket),
             ),
-            // A cleanup shares nothing, whatever the effects say.
+            // A cleanup shares nothing, whatever the effects say, its own
+            // request's answer included (K173).
+            row(
+                "K173 a cleanup, own, direct",
+                false,
+                Listed::Nothing,
+                clean_up(),
+                Some(cleanup(ITEM)),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                None,
+            ),
+            row(
+                "K173 a cleanup, own, pull request",
+                true,
+                Listed::Nothing,
+                clean_up(),
+                Some(cleanup(ITEM)),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                None,
+            ),
+            row(
+                "K173 a cleanup's host stop, own",
+                true,
+                Listed::Nothing,
+                clean_up(),
+                Some(host()),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                None,
+            ),
+            row(
+                "K173 a cleanup, own, no data",
+                false,
+                Listed::Nothing,
+                clean_up(),
+                None,
+                Some(ITEM),
+                effects(Committed, Published, none),
+                None,
+            ),
             row(
                 "K174 a resumed cleanup, ContextCleanup data",
                 true,

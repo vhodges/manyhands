@@ -50,8 +50,8 @@ use super::{
 use crate::desktop::{
     assets::icon_path,
     model::activity::copy::{
-        LEAD_APPROVE, LEAD_WITHDRAW, WITHDRAW_AND_SHARE, branch_line, old_copy_line, primary_lacks,
-        remote_line, tip_line,
+        LEAD_APPROVE, LEAD_CLEANUP, LEAD_WITHDRAW, WITHDRAW_AND_SHARE, branch_line,
+        delete_and_remove_copy, old_copy_line, primary_lacks, remote_line, tip_line,
     },
     services::requests::{Lane, RequestState},
     view::confirm::{NOT_QUEUED, local_time, offers_prepare_again},
@@ -195,13 +195,28 @@ impl Plan {
                 &details.primary_branch,
                 details.remote.as_deref(),
             ),
+            Self::Cleanup(details) => {
+                cleanup_steps(Some(&details.branch), Some(details.remote.as_deref()))
+            }
         }
     }
 }
 
+/// A cleanup's one step (Table F3): the branch on the remote deleted and the
+/// copy on this computer removed, naming `branch` where it is known. `remote`
+/// is `None` where the workspace knows none, and `Some(None)` where the
+/// repository has none.
+pub(crate) fn cleanup_steps(branch: Option<&str>, remote: Option<Option<&str>>) -> Vec<Step> {
+    vec![Step::new(
+        StepKey::TidyUp,
+        delete_and_remove_copy(branch, remote),
+        "",
+    )]
+}
+
 /// The steps of a pull-request path, naming the primary branch and the
-/// remote: none for the direct paths, whose steps are the preview's, and
-/// for a cleanup until Task 11.
+/// remote: none for the direct path, whose steps are the preview's, and for
+/// a cleanup, whose step is `cleanup_steps`.
 pub(crate) fn pull_request_steps(
     path: LifecyclePath,
     primary: &str,
@@ -514,6 +529,7 @@ impl LifecycleDialog {
             {
                 LEAD_WITHDRAW
             }
+            (_, PreviewDetailsDto::ContextCleanup(_)) => LEAD_CLEANUP,
             (ItemDtoKind::Ticket, _) => {
                 "Closing runs these steps in order. If one fails, it stops there and nothing after it happens."
             }
@@ -613,6 +629,13 @@ impl LifecycleDialog {
             Plan::PullRequestPromote(details) => {
                 (Some(details.context_oid.as_str()), &[][..], None)
             }
+            // The remote branch's tip is what goes; what the primary does
+            // not hold is listed (F7-40).
+            Plan::Cleanup(details) => (
+                details.remote_context_oid.as_deref(),
+                details.unheld.as_slice(),
+                None,
+            ),
             Plan::Direct(_) => (None, &[][..], None),
         };
         v_flex()

@@ -9,8 +9,8 @@
 //! sheet's follow-up) decides through `Intent::lifecycle_item` or
 //! `SheetSource::lifecycle`, which its row feeds: the shell tests Table K
 //! names for the place run the rest. The withdraw's rows are Task 9's, and
-//! the cleanup's come in Task 11. Every row is built and then judged, so one
-//! run names every row that fails.
+//! the cleanup's Task 11's. Every row is built and then judged, so one run
+//! names every row that fails.
 
 use std::{
     fmt::Debug,
@@ -94,6 +94,58 @@ fn withdraw() -> Intent {
         root: root(),
         id: item_id(TICKET),
     }
+}
+
+fn clean_up() -> Intent {
+    Intent::ContextCleanup {
+        root: root(),
+        id: item_id(TICKET),
+        kind: ItemDtoKind::Ticket,
+    }
+}
+
+fn clean_up_document() -> Intent {
+    Intent::ContextCleanup {
+        root: root(),
+        id: item_id(DOCUMENT),
+        kind: ItemDtoKind::Document,
+    }
+}
+
+/// A cleanup's answer data: what became of the remote's branch, and why it
+/// stopped, as the library stores it.
+pub(crate) fn cleaned(
+    kind: &str,
+    item: &str,
+    remote_branch: Option<&str>,
+    pending: Option<&str>,
+) -> MutationDataDto {
+    MutationDataDto::ContextCleanup(Box::new(
+        manyhands::repository::ContextCleanupMutationDto::from_stored_for_testing(&json!({
+            "type": "context_cleanup",
+            "item_id": item,
+            "kind": kind,
+            "operation_id": LISTED,
+            "remote_branch": remote_branch,
+            "pending": pending,
+            "configuration": (pending == Some("configuration_changed"))
+                .then(|| json!({"remote": "origin", "primary_branch": "main"})),
+        }))
+        .expect("a cleanup's data"),
+    ))
+}
+
+/// A host stop's data, which a cleanup's stop at a host that is not trusted
+/// carries.
+pub(crate) fn host_stop() -> MutationDataDto {
+    MutationDataDto::Synchronization(manyhands::repository::SynchronizationMutationDto {
+        host: "git.example.invalid".to_owned(),
+        port: 22,
+        presented_algorithm: "ssh-ed25519".to_owned(),
+        presented_fingerprint: "SHA256:fixture".to_owned(),
+        pinned_algorithm: None,
+        pinned_fingerprint: None,
+    })
 }
 
 fn resume(operation: &str) -> Intent {
@@ -369,6 +421,22 @@ fn lp2_every_place_knows_a_lifecycle() {
             ItemDtoKind::Ticket,
             &ticket,
         ),
+        // K46 to K73, K97: a cleanup is a lifecycle of its ticket or its
+        // document, the kind its intent names.
+        (
+            "cleanup",
+            clean_up(),
+            LifecycleVerb::Cleanup,
+            ItemDtoKind::Ticket,
+            &ticket,
+        ),
+        (
+            "a document's cleanup",
+            clean_up_document(),
+            LifecycleVerb::Cleanup,
+            ItemDtoKind::Document,
+            &document,
+        ),
     ] {
         rows.expect(
             &format!("S11-S17 {name}: lifecycle_item"),
@@ -381,9 +449,7 @@ fn lp2_every_place_knows_a_lifecycle() {
             Some(verb),
         );
         // K59/K62: a request rebuilt of its verb is the request it was.
-        let rebuilt = verb
-            .request(root(), item.clone())
-            .expect("a close, a promote or a withdraw has its request");
+        let rebuilt = verb.request(root(), item.clone(), kind);
         rows.expect(
             &format!("S13, S25 {name}: rebuilt of its verb"),
             rebuilt
@@ -426,6 +492,21 @@ fn lp2_every_place_knows_a_lifecycle() {
         false,
     );
     rows.expect(
+        "K40 S9 cleanup of the key",
+        lifecycle_of(&clean_up(), &key, &[]),
+        true,
+    );
+    rows.expect(
+        "K40 S9 cleanup of another item",
+        lifecycle_of(&clean_up(), &LockKey::new(ROOT, OTHER), &[]),
+        false,
+    );
+    rows.expect(
+        "K40 S9 a document's cleanup of its key",
+        lifecycle_of(&clean_up_document(), &LockKey::new(ROOT, DOCUMENT), &[]),
+        true,
+    );
+    rows.expect(
         "S9 promote of another item",
         lifecycle_of(&promote(), &key, &[]),
         false,
@@ -464,6 +545,11 @@ fn lp2_every_place_knows_a_lifecycle() {
             Some((root(), item.clone())),
         );
     }
+    rows.expect(
+        "K93 S26 a cleanup publishes nothing, so none clear",
+        published_item(&clean_up()).is_none() && published_item(&clean_up_document()).is_none(),
+        true,
+    );
     rows.expect(
         "S26 a release publishes nothing",
         published_item(&Intent::ContextRelease {
@@ -545,6 +631,46 @@ fn lp2_every_place_knows_a_lifecycle() {
         rows.holds(
             "K42 another library request is another request",
             worker.submit_with_request_id(withdraw(TICKET), Lane::User, RequestId::new()) != first,
+        );
+        held.release();
+    }
+
+    // K43, S10: a cleanup sent again under a library request ID already out
+    // is that request, whatever lifecycle asks again; another is another.
+    {
+        let fixture = Fixture::new();
+        let repository = fixture.create_repository("a");
+        let backend = fixture.delaying_backend();
+        let held = backend.hold_job(JobKind::ContextCleanup);
+        let (worker, _events) = WorkerHandle::spawn(backend);
+        let named = RequestId::new();
+        let cleanup = |id: &str| Intent::ContextCleanup {
+            root: repository.clone(),
+            id: item_id(id),
+            kind: ItemDtoKind::Ticket,
+        };
+        let first = worker.submit_with_request_id(cleanup(TICKET), Lane::User, named);
+        held.wait_reached();
+        rows.expect(
+            "K43 the same cleanup again",
+            worker.submit_with_request_id(cleanup(TICKET), Lane::User, named),
+            first,
+        );
+        rows.expect(
+            "K43 a close under the cleanup's library request",
+            worker.submit_with_request_id(
+                Intent::TicketClose {
+                    root: repository.clone(),
+                    id: item_id(TICKET),
+                },
+                Lane::User,
+                named,
+            ),
+            first,
+        );
+        rows.holds(
+            "K43 another library request is another request",
+            worker.submit_with_request_id(cleanup(TICKET), Lane::User, RequestId::new()) != first,
         );
         held.release();
     }
@@ -684,6 +810,82 @@ fn lp2_every_place_knows_a_lifecycle() {
             Effects::not_requested(),
         ),
     );
+    // K33: a cleanup's own request and its resume read the kept answer too;
+    // a host stop is a failed run, offering Open… (K73); a stop with a
+    // reason pending is a stopped one (K24); neither reads made-ready
+    // tickets (K28). The resumed cleanup's operation is listed with the
+    // command of its request, as a cleanup's row is.
+    let own_cleanup = queue(&mut operations, 14, clean_up());
+    finish(
+        &mut operations,
+        own_cleanup,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(cleaned("ticket", TICKET, Some("deleted"), None)),
+            Effects::not_requested(),
+        ),
+    );
+    const CLEANED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY5";
+    let stamp = operations.load_pending(ROOT.to_owned());
+    operations.apply_pending(
+        stamp,
+        ReadResult::Ok(OperationListDto {
+            items: vec![OperationDto {
+                operation_id: Some(CLEANED.to_owned()),
+                attribution: manyhands::repository::OperationAttributionDto {
+                    command: Some("context cleanup".to_owned()),
+                    ..Default::default()
+                },
+                ..pending_row(OperationAction::Close, TICKET)
+            }],
+            complete: true,
+        }),
+    );
+    let resumed_cleanup = queue(&mut operations, 15, resume(CLEANED));
+    finish(
+        &mut operations,
+        resumed_cleanup,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(cleaned("ticket", TICKET, Some("deleted"), None)),
+            Effects::not_requested(),
+        ),
+    );
+    let failed_cleanup = queue(&mut operations, 16, clean_up());
+    finish(
+        &mut operations,
+        failed_cleanup,
+        answer(
+            Outcome::Partial,
+            ResultCode::HostApprovalRequired,
+            Some(host_stop()),
+            Effects::not_requested(),
+        ),
+    );
+    let stopped_cleanup = queue(&mut operations, 17, clean_up());
+    finish(
+        &mut operations,
+        stopped_cleanup,
+        answer(
+            Outcome::Cancelled,
+            ResultCode::Cancelled,
+            Some(cleaned("ticket", TICKET, None, Some("cancelled"))),
+            Effects::not_requested(),
+        ),
+    );
+    let own_document_cleanup = queue(&mut operations, 18, clean_up_document());
+    finish(
+        &mut operations,
+        own_document_cleanup,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(cleaned("document", DOCUMENT, Some("absent"), None)),
+            Effects::not_requested(),
+        ),
+    );
     // S5, S6: Enter and the made-ready titles read the kept answer.
     let ready_close = queue(&mut operations, 7, close());
     finish(
@@ -727,6 +929,14 @@ fn lp2_every_place_knows_a_lifecycle() {
         ("K23 a done withdraw", own_withdraw, Ending::Done),
         ("K23 a failed withdraw", failed_withdraw, Ending::Failed),
         ("K23 a stopped withdraw", stopped_withdraw, Ending::Stopped),
+        ("K24 a done cleanup", own_cleanup, Ending::Done),
+        ("K24 a failed cleanup", failed_cleanup, Ending::Failed),
+        ("K24 a stopped cleanup", stopped_cleanup, Ending::Stopped),
+        (
+            "K24 a done document cleanup",
+            own_document_cleanup,
+            Ending::Done,
+        ),
     ] {
         rows.expect(
             &format!("K21 Enter on {name} reads the kept answer"),
@@ -765,6 +975,7 @@ fn lp2_every_place_knows_a_lifecycle() {
         Some(None),
     );
     rows.expect("K27 a withdraw reads none", ready(own_withdraw), Some(None));
+    rows.expect("K28 a cleanup reads none", ready(own_cleanup), Some(None));
 
     let activity = derived(&operations, false);
     let described = |id| row_of(&activity, id).description.clone();
@@ -795,6 +1006,24 @@ fn lp2_every_place_knows_a_lifecycle() {
         described(resumed_withdraw),
         described(own_withdraw),
     );
+    rows.expect(
+        "K33 a cleanup's own row reads its kept answer",
+        described(own_cleanup),
+        Some("Deleted the branch on the remote. Removed the copy on this computer.".to_owned()),
+    );
+    rows.expect(
+        "K33 a resumed cleanup's row reads it too, its lifecycle row gone",
+        described(resumed_cleanup),
+        described(own_cleanup),
+    );
+    rows.expect(
+        "K33 a document's cleanup's own row",
+        described(own_document_cleanup),
+        Some(
+            "The branch was already gone from the remote. Removed the copy on this computer."
+                .to_owned(),
+        ),
+    );
     for (name, id, kind, item) in [
         ("close", failed_close, AuthoringKind::Ticket, &ticket),
         (
@@ -806,6 +1035,12 @@ fn lp2_every_place_knows_a_lifecycle() {
         (
             "K69 K72 withdraw",
             failed_withdraw,
+            AuthoringKind::Ticket,
+            &ticket,
+        ),
+        (
+            "K70 K73 cleanup",
+            failed_cleanup,
             AuthoringKind::Ticket,
             &ticket,
         ),
@@ -931,6 +1166,44 @@ fn lp2_every_place_knows_a_lifecycle() {
             Effects::not_requested(),
             false,
         ),
+        // K78: a cleanup that went past the remote's branch with nothing
+        // pending removed the item's copy; one that stopped did not, and one
+        // that has not gone past the branch has not.
+        (
+            "K78 a cleanup that deleted the remote's branch",
+            clean_up(),
+            cleaned("ticket", TICKET, Some("deleted"), None),
+            Effects::not_requested(),
+            true,
+        ),
+        (
+            "K78 a cleanup with no remote branch to delete",
+            clean_up(),
+            cleaned("ticket", TICKET, Some("none"), None),
+            Effects::not_requested(),
+            true,
+        ),
+        (
+            "K78 a resumed cleanup that finished",
+            resume(LISTED),
+            cleaned("ticket", TICKET, Some("absent"), None),
+            Effects::not_requested(),
+            true,
+        ),
+        (
+            "K78 a cleanup that stopped",
+            clean_up(),
+            cleaned("ticket", TICKET, Some("deleted"), Some("recovery_required")),
+            Effects::not_requested(),
+            false,
+        ),
+        (
+            "K78 a cleanup not past the remote's branch",
+            clean_up(),
+            cleaned("ticket", TICKET, None, None),
+            Effects::not_requested(),
+            false,
+        ),
     ] {
         let mut contexts = CreatedContexts::default();
         prepared(&mut contexts);
@@ -972,6 +1245,30 @@ fn lp2_every_place_knows_a_lifecycle() {
         branch_withdraw,
         branch_conflict("ticket withdraw-closure"),
     );
+    // K81: a cleanup has no child, so none of its answers is a conflict: a
+    // host stop and a stop with a reason pending open no sheet.
+    let host_cleanup = queue(&mut conflicts, 5, clean_up());
+    finish(
+        &mut conflicts,
+        host_cleanup,
+        answer(
+            Outcome::Partial,
+            ResultCode::HostApprovalRequired,
+            Some(host_stop()),
+            Effects::not_requested(),
+        ),
+    );
+    let stopped_cleanup = queue(&mut conflicts, 6, clean_up());
+    finish(
+        &mut conflicts,
+        stopped_cleanup,
+        answer(
+            Outcome::Partial,
+            ResultCode::RecoveryRequired,
+            Some(cleaned("ticket", TICKET, None, Some("recovery_required"))),
+            Effects::not_requested(),
+        ),
+    );
     let sourced = |id: DesktopRequestId, pull_request: bool| {
         let request = conflicts.request(id).expect("the request");
         Entry::of_request(request, &conflicts, pull_request).map(|entry| entry.source())
@@ -1001,6 +1298,21 @@ fn lp2_every_place_knows_a_lifecycle() {
         sourced(branch_withdraw, true),
         Some(SheetSource::Withdraw(Some(branch_withdraw))),
     );
+    rows.expect(
+        "K81 a cleanup's host stop opens no sheet",
+        sourced(host_cleanup, true),
+        None,
+    );
+    rows.expect(
+        "K81 a cleanup that stopped opens no sheet",
+        sourced(stopped_cleanup, false),
+        None,
+    );
+    rows.expect(
+        "K81 a cleanup's answers name no conflict",
+        [host_cleanup, stopped_cleanup].map(|id| conflicts.review(id).is_none()),
+        [true, true],
+    );
     // K83: a withdraw's listed row is a `Close` row, so it reads as its
     // kind's: Review changes… on it resumes the row.
     let withdrawn_row = OperationDto {
@@ -1021,6 +1333,51 @@ fn lp2_every_place_knows_a_lifecycle() {
         .collect::<Vec<_>>(),
         vec![(PendingSource::Close, TICKET.to_owned())],
     );
+    // K84: a cleanup's row is listed as a close's or a promote's, by its
+    // action, and its conflict read settles: it has no child, so Review
+    // changes… is never offered on it.
+    let cleanup_rows = |action, item| OperationListDto {
+        items: vec![OperationDto {
+            attribution: manyhands::repository::OperationAttributionDto {
+                command: Some("context cleanup".to_owned()),
+                ..Default::default()
+            },
+            ..pending_row(action, item)
+        }],
+        complete: true,
+    };
+    for (name, action, item, source) in [
+        (
+            "ticket",
+            OperationAction::Close,
+            TICKET,
+            PendingSource::Close,
+        ),
+        (
+            "document",
+            OperationAction::Promote,
+            DOCUMENT,
+            PendingSource::Promote,
+        ),
+    ] {
+        let candidates = candidates(&cleanup_rows(action, item));
+        rows.expect(
+            &format!("K84 a {name} cleanup's row is a candidate of its kind"),
+            candidates
+                .iter()
+                .map(|candidate| (candidate.source, candidate.item.to_string()))
+                .collect::<Vec<_>>(),
+            vec![(source, item.to_owned())],
+        );
+        rows.expect(
+            &format!("K84 a {name} cleanup's row offers no Review changes…"),
+            crate::desktop::services::pending_conflicts::offered(
+                &candidates,
+                &[crate::desktop::services::pending_conflicts::Probe::Settled],
+            ),
+            Vec::<usize>::new(),
+        );
+    }
     for (name, source, pull_request, expected) in [
         (
             "close",
@@ -1175,6 +1532,20 @@ fn lp2_every_place_knows_a_lifecycle() {
             Some("ticket withdraw-closure"),
             ItemDtoKind::Ticket,
             TICKET,
+        ),
+        (
+            "K96 K97 cleanup",
+            OperationAction::Close,
+            Some("context cleanup"),
+            ItemDtoKind::Ticket,
+            TICKET,
+        ),
+        (
+            "K96 K97 a document's cleanup",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            ItemDtoKind::Document,
+            DOCUMENT,
         ),
     ] {
         let listed = OperationDto {

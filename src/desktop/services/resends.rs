@@ -43,9 +43,7 @@ use std::{
 
 use manyhands::{
     canonical::ItemId,
-    repository::{
-        ItemDtoKind, MutationDataDto, OperationAction, OperationFamily, OperationId, RequestId,
-    },
+    repository::{MutationDataDto, OperationAction, OperationFamily, OperationId, RequestId},
     results::{Envelope, Outcome, RecoveryActionKind, ResultCode},
 };
 
@@ -399,21 +397,10 @@ fn resend(
             .item_of(root_text, &operation_id.to_string())?;
         let id: ItemId = item.parse().ok()?;
         let root = root.to_path_buf();
-        // The row's verb rebuilds its request (LP3, R-42). A cleanup's has
-        // none until Task 11: its row is sent again as the close or promote
-        // of its kind, as before. A withdraw listed before its reservation
-        // row exists has no command, so its verb reads as a close (K-11).
-        let by_kind = match kind {
-            ItemDtoKind::Ticket => Intent::TicketClose {
-                root: root.clone(),
-                id: id.clone(),
-            },
-            ItemDtoKind::Document => Intent::DocumentPromote {
-                root: root.clone(),
-                id: id.clone(),
-            },
-        };
-        verb.request(root, id).unwrap_or(by_kind)
+        // The row's verb rebuilds its request (LP3, R-42), a cleanup's
+        // included. A withdraw listed before its reservation row exists has
+        // no command, so its verb reads as a close (K-11).
+        verb.request(root, id, kind)
     };
     let held = operations.requests().iter().find(|request| {
         request.request_id == named
@@ -421,6 +408,7 @@ fn resend(
                 request.intent,
                 Intent::TicketClose { .. }
                     | Intent::TicketWithdrawClosure { .. }
+                    | Intent::ContextCleanup { .. }
                     | Intent::DocumentPromote { .. }
                     | Intent::PollOnce { .. }
             )

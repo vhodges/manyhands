@@ -1319,6 +1319,11 @@ fn lp1_every_lifecycle_answer_is_kept() {
         root: root(),
         id: item(TICKET),
     };
+    let clean_up = |text: &str, kind: ItemDtoKind| Intent::ContextCleanup {
+        root: root(),
+        id: item(text),
+        kind,
+    };
     let resume = |text: &str| Intent::OperationResume {
         root: root(),
         operation_id: operation_of(text),
@@ -1373,12 +1378,12 @@ fn lp1_every_lifecycle_answer_is_kept() {
             .expect("a pull-request promotion's data"),
         ))
     };
-    let cleanup = |item_id: &str| {
+    let cleanup_of = |item_id: &str, kind: &str| {
         MutationDataDto::ContextCleanup(Box::new(
             ContextCleanupMutationDto::from_stored_for_testing(&json!({
                 "type": "context_cleanup",
                 "item_id": item_id,
-                "kind": "ticket",
+                "kind": kind,
                 "operation_id": LISTED,
                 "remote_branch": null,
                 "pending": null,
@@ -1387,6 +1392,7 @@ fn lp1_every_lifecycle_answer_is_kept() {
             .expect("a cleanup's data"),
         ))
     };
+    let cleanup = |item_id: &str| cleanup_of(item_id, "ticket");
     let host = || {
         MutationDataDto::Synchronization(SynchronizationMutationDto {
             host: "git.example.invalid".to_owned(),
@@ -1461,6 +1467,8 @@ fn lp1_every_lifecycle_answer_is_kept() {
         Listed,
         /// The listed row is a withdraw's: its request's command names it.
         ListedWithdraw,
+        /// The listed row is a cleanup's, of the ticket.
+        ListedCleanup,
         Failed,
         Unread,
     }
@@ -1690,14 +1698,109 @@ fn lp1_every_lifecycle_answer_is_kept() {
             answer: answered(Some(host()), None, Some(LISTED)),
             kept: Some(TICKET),
         },
-        // A cleanup's data (K6, K12; Task 11 adds the intent): a resume
-        // answered it is kept, its item the data's.
+        // A cleanup's data (K6, K12): a resume answered it is kept, its item
+        // the data's.
         Row {
             name: "K6 resume of a listed row, ContextCleanup",
             intent: resume(LISTED),
             rows: Rows::Listed,
             answer: answered(Some(cleanup(TICKET)), None, Some(LISTED)),
             kept: Some(TICKET),
+        },
+        // K6, K12: a cleanup, own: kept whatever its data, a host stop and
+        // blockers among it; its item the data's, else the scope's, else
+        // the intent's, of a ticket or of a document.
+        Row {
+            name: "K6 cleanup, own, ContextCleanup",
+            intent: clean_up(TICKET, ItemDtoKind::Ticket),
+            rows: Rows::Unread,
+            answer: answered(Some(cleanup(TICKET)), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K6 cleanup, own, Synchronization (a host stop)",
+            intent: clean_up(TICKET, ItemDtoKind::Ticket),
+            rows: Rows::Unread,
+            answer: answered(Some(host()), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K6 cleanup, own, Lifecycle data (blockers)",
+            intent: clean_up(TICKET, ItemDtoKind::Ticket),
+            rows: Rows::Unread,
+            answer: answered(Some(direct(ItemDtoKind::Ticket, TICKET, None)), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K6 cleanup, own, no data",
+            intent: clean_up(TICKET, ItemDtoKind::Ticket),
+            rows: Rows::Unread,
+            answer: answered(None, None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K12 cleanup, own, ContextCleanup: the data's item over the intent's",
+            intent: clean_up(TICKET, ItemDtoKind::Ticket),
+            rows: Rows::Unread,
+            answer: answered(Some(cleanup(OTHER)), None, None),
+            kept: Some(OTHER),
+        },
+        Row {
+            name: "K12 cleanup, own, no data: the scope's item over the intent's",
+            intent: clean_up(TICKET, ItemDtoKind::Ticket),
+            rows: Rows::Unread,
+            answer: answered(None, Some(OTHER), None),
+            kept: Some(OTHER),
+        },
+        Row {
+            name: "K12 a document's cleanup, own, no data: the intent's item",
+            intent: clean_up(DOCUMENT, ItemDtoKind::Document),
+            rows: Rows::Unread,
+            answer: answered(None, None, None),
+            kept: Some(DOCUMENT),
+        },
+        Row {
+            name: "K12 a document's cleanup, own, ContextCleanup",
+            intent: clean_up(DOCUMENT, ItemDtoKind::Document),
+            rows: Rows::Unread,
+            answer: answered(Some(cleanup_of(DOCUMENT, "document")), None, None),
+            kept: Some(DOCUMENT),
+        },
+        // K6, K7a, K12: a resume of a cleanup's listed row (its request's
+        // command names it): kept with its data, with a host stop and with
+        // none of the other data; the item by LP1.
+        Row {
+            name: "K6 resume of a cleanup's row, ContextCleanup",
+            intent: resume(LISTED),
+            rows: Rows::ListedCleanup,
+            answer: answered(Some(cleanup(TICKET)), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K12 resume of a cleanup's row, the data's item",
+            intent: resume(LISTED),
+            rows: Rows::ListedCleanup,
+            answer: answered(Some(cleanup(OTHER)), None, Some(LISTED)),
+            kept: Some(OTHER),
+        },
+        Row {
+            name: "K7a resume of a cleanup's row, Synchronization (a host stop)",
+            intent: resume(LISTED),
+            rows: Rows::ListedCleanup,
+            answer: answered(Some(host()), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K17 resume of a cleanup's row, no data (busy): Resumed",
+            intent: resume(LISTED),
+            rows: Rows::ListedCleanup,
+            answer: {
+                let mut busy = answered(None, Some(TICKET), Some(LISTED));
+                busy.outcome = Outcome::Blocked;
+                busy.code = ResultCode::Busy;
+                busy
+            },
+            kept: None,
         },
         // K7a (decision 11, Ruling 6a-7): a resume of a listed lifecycle
         // row answered with a child's conflict or a host stop is kept, its
@@ -1855,7 +1958,17 @@ fn lp1_every_lifecycle_answer_is_kept() {
             },
             ..listed.clone()
         };
+        let cleaned = OperationDto {
+            attribution: manyhands::repository::OperationAttributionDto {
+                command: Some("context cleanup".to_owned()),
+                ..Default::default()
+            },
+            ..listed.clone()
+        };
         match row.rows {
+            Rows::ListedCleanup => operations
+                .locks_mut()
+                .rows_read(ROOT, &ReadResult::Ok(list(vec![cleaned]))),
             Rows::Listed => operations
                 .locks_mut()
                 .rows_read(ROOT, &ReadResult::Ok(list(vec![listed]))),
@@ -2007,6 +2120,25 @@ fn lp1_every_lifecycle_answer_is_kept() {
         failures.push("K15: a withdraw's answer ended an exemption it did not set".to_owned());
     }
 
+    // K16: as K14, a cleanup's own answer carries no `LifecycleMutationDto`,
+    // so it leaves the exemption standing and the item awaiting its rows.
+    let mut cleaned = request(7);
+    cleaned.intent = clean_up(TICKET, ItemDtoKind::Ticket);
+    let cleaned_id = cleaned.id;
+    operations.apply(WorkerEvent::Queued(cleaned));
+    operations.apply(WorkerEvent::Started(cleaned_id));
+    operations.apply(WorkerEvent::Finished(
+        cleaned_id,
+        Box::new(answered(Some(cleanup(TICKET)), None, None)),
+    ));
+    if operations.locks().state(&key, false, false) != LockState::Awaiting {
+        failures.push("K16: a cleanup's answer leaves the item open".to_owned());
+    }
+    read_rows(&mut operations);
+    if !untidied(&operations) {
+        failures.push("K16: a cleanup's answer ended an exemption it did not set".to_owned());
+    }
+
     // A resend: the same request queued again drops its answer until the
     // next one lands, which is kept as the first was.
     let mut again = request(4);
@@ -2052,6 +2184,30 @@ fn lp1_every_lifecycle_answer_is_kept() {
     ));
     if resent.lifecycle_answer(again_id).is_none() {
         failures.push("a withdraw's resend: its answer was not kept".to_owned());
+    }
+
+    // The same for a cleanup's resend (K6).
+    let mut again = request(8);
+    again.intent = clean_up(TICKET, ItemDtoKind::Ticket);
+    let again_id = again.id;
+    let mut resent = Operations::default();
+    resent.apply(WorkerEvent::Queued(again.clone()));
+    resent.apply(WorkerEvent::Finished(
+        again_id,
+        Box::new(answered(Some(cleanup(TICKET)), None, None)),
+    ));
+    resent.apply(WorkerEvent::Queued(again));
+    if resent.lifecycle_answer(again_id).is_some() {
+        failures
+            .push("a cleanup's resend: the earlier answer stays while it runs again".to_owned());
+    }
+    resent.apply(WorkerEvent::Started(again_id));
+    resent.apply(WorkerEvent::Finished(
+        again_id,
+        Box::new(answered(Some(cleanup(TICKET)), None, None)),
+    ));
+    if resent.lifecycle_answer(again_id).is_none() {
+        failures.push("a cleanup's resend: its answer was not kept".to_owned());
     }
 
     assert!(

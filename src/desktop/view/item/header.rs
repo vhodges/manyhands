@@ -41,7 +41,9 @@ use crate::desktop::{
     assets::icon_path,
     model::{
         edit::Phase,
-        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, PULL_REQUEST, WITHDRAW_CLOSURE},
+        item::{
+            APPROVE, APPROVE_AND_MERGE, CLEAN_UP, CLOSE_TICKET, PULL_REQUEST, WITHDRAW_CLOSURE,
+        },
         link_actions::{LinkAction, LinkActions},
         navigation::OpenTarget,
         tabs::TabKey,
@@ -176,6 +178,19 @@ pub(crate) fn lifecycle_action(
 fn closure_state(item: Option<&ItemDto>) -> Option<ClosureState> {
     item.and_then(|item| item.closure.as_ref())
         .map(|closure| closure.state)
+}
+
+/// Whether `item` is a closed ticket whose context is still on this
+/// computer: its merged copy, which Clean up… takes away (Part I item 3,
+/// R-23). A document is never read so, even a merged one: its `merged_at` is
+/// also set during a new edit of an already-merged document (R-36).
+fn closed_with_context(item: Option<&ItemDto>) -> bool {
+    item.is_some_and(|item| {
+        item.kind == ItemDtoKind::Ticket
+            && item.id.is_some()
+            && closure_state(Some(item)) == Some(ClosureState::Closed)
+            && item.context.kind == ItemContextKind::Active
+    })
 }
 
 /// Whether the ticket `item` is withdrawn rather than closed: it is closing,
@@ -374,7 +389,8 @@ impl ItemPane {
         item: Option<&ItemDto>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let label = lifecycle_action(self.shown_kind(item), item, self.pull_request())?;
+        let label = lifecycle_action(self.shown_kind(item), item, self.pull_request())
+            .or_else(|| self.cleanup_action(item, cx))?;
         let target = self.lifecycle_target(cx);
         let ready = matches!(target, LifecycleTarget::Ready { .. }) && !self.lifecycle_busy(cx);
         let mut button = Button::new(LIFECYCLE_ACTION)
@@ -422,6 +438,21 @@ impl ItemPane {
         Some(wrapper.into_any_element())
     }
 
+    /// Clean up…, for a closed ticket whose context is still on this
+    /// computer, once nothing holds the item (Part I item 3, LP6): no
+    /// lifecycle row is listed for it, locked or not, its repository's rows
+    /// have been read and the last read did not fail, and no retirement of it
+    /// is offered, queued or running.
+    fn cleanup_action(&self, item: Option<&ItemDto>, cx: &App) -> Option<&'static str> {
+        let id = item
+            .filter(|item| closed_with_context(Some(item)))?
+            .id
+            .as_deref()?;
+        self.services
+            .cleanup_open(self.repo(), ItemDtoKind::Ticket, id, cx)
+            .then_some(CLEAN_UP)
+    }
+
     /// The header's lifecycle action's focus, where its dialog gives focus
     /// back.
     #[cfg(all(test, feature = "desktop-test-support"))]
@@ -445,6 +476,11 @@ impl ItemPane {
             ItemDtoKind::Ticket if withdraws(Some(item), self.pull_request()) => {
                 Intent::TicketWithdrawClosure { root, id }
             }
+            ItemDtoKind::Ticket if closed_with_context(Some(item)) => Intent::ContextCleanup {
+                root,
+                id,
+                kind: ItemDtoKind::Ticket,
+            },
             ItemDtoKind::Ticket => Intent::TicketClose { root, id },
             ItemDtoKind::Document => Intent::DocumentPromote { root, id },
         };

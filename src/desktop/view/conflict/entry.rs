@@ -58,7 +58,8 @@ fn lifecycle_source(
     held: Option<DesktopRequestId>,
 ) -> SheetSource {
     match verb {
-        // A cleanup's has no source of its own: it has no child (Task 11).
+        // A cleanup has no child, so none of its answers is a conflict (K81):
+        // this arm is never reached for it.
         LifecycleVerb::Close | LifecycleVerb::Cleanup => SheetSource::Close(held),
         LifecycleVerb::Withdraw => SheetSource::Withdraw(held),
         LifecycleVerb::Promote if pull_request => SheetSource::Approve(held),

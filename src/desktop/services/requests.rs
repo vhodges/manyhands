@@ -39,20 +39,20 @@ pub(crate) enum LifecycleVerb {
     Promote,
     /// Withdraw closure…: a ticket's recorded closure taken back.
     Withdraw,
-    /// Clean up…: an item's merged context removed. Only a listed row
-    /// gives it, by its command; its own request is Task 11's.
+    /// Clean up…: an item's merged context removed.
     Cleanup,
 }
 
 impl LifecycleVerb {
-    /// The request of this verb on the item `id` of the repository at `root`:
-    /// none for a cleanup until Task 11 gives it one.
-    pub(crate) fn request(self, root: PathBuf, id: ItemId) -> Option<Intent> {
+    /// The request of this verb on the item `id` of `kind` in the
+    /// repository at `root`: a cleanup's names the kind for its heading (the
+    /// mutation takes only the item).
+    pub(crate) fn request(self, root: PathBuf, id: ItemId, kind: ItemDtoKind) -> Intent {
         match self {
-            Self::Close => Some(Intent::TicketClose { root, id }),
-            Self::Promote => Some(Intent::DocumentPromote { root, id }),
-            Self::Withdraw => Some(Intent::TicketWithdrawClosure { root, id }),
-            Self::Cleanup => None,
+            Self::Close => Intent::TicketClose { root, id },
+            Self::Promote => Intent::DocumentPromote { root, id },
+            Self::Withdraw => Intent::TicketWithdrawClosure { root, id },
+            Self::Cleanup => Intent::ContextCleanup { root, id, kind },
         }
     }
 
@@ -397,6 +397,15 @@ pub(crate) enum Intent {
         root: PathBuf,
         id: ItemId,
     },
+    /// Clean up…: an item's merged context removed, its branch on the
+    /// publication remote deleted and its copy on this computer taken away.
+    /// The mutation takes the repository and the item; `kind` is the item's,
+    /// for the dialog's heading and the lock's words.
+    ContextCleanup {
+        root: PathBuf,
+        id: ItemId,
+        kind: ItemDtoKind,
+    },
     /// Save resolution of a remote synchronization's conflict (D5 B3): the
     /// synchronization, a comment's operation or a lifecycle's, as the
     /// read was asked by; the read's observation; and every path's result.
@@ -447,7 +456,8 @@ impl Intent {
             | Self::ItemRepublish { .. }
             | Self::DocumentPromote { .. }
             | Self::TicketClose { .. }
-            | Self::TicketWithdrawClosure { .. } => true,
+            | Self::TicketWithdrawClosure { .. }
+            | Self::ContextCleanup { .. } => true,
             Self::RemoteAdd { .. }
             | Self::RemoteSelect { .. }
             | Self::IndexRefresh { .. }
@@ -538,6 +548,7 @@ impl Intent {
             Self::DocumentPromote { .. } => "Approve and merge",
             Self::TicketClose { .. } => "Close ticket",
             Self::TicketWithdrawClosure { .. } => "Withdraw closure",
+            Self::ContextCleanup { .. } => "Clean up",
             Self::ConflictResolve { .. } => "Resolve conflict",
             Self::LocalContextSync { .. } => "Repair locally",
             Self::LocalContextResolve { .. } => "Resolve local conflict",
@@ -583,6 +594,7 @@ impl Intent {
             | Self::DocumentPromote { root, .. }
             | Self::TicketClose { root, .. }
             | Self::TicketWithdrawClosure { root, .. }
+            | Self::ContextCleanup { root, .. }
             | Self::ConflictResolve { root, .. }
             | Self::LocalContextSync { root, .. }
             | Self::LocalContextResolve { root, .. } => Some(root),
@@ -614,6 +626,7 @@ impl Intent {
             Self::DocumentPromote { id, .. } => {
                 Some((LifecycleVerb::Promote, ItemDtoKind::Document, id))
             }
+            Self::ContextCleanup { id, kind, .. } => Some((LifecycleVerb::Cleanup, *kind, id)),
             _ => None,
         }
     }
@@ -658,6 +671,7 @@ impl Intent {
             | Self::DocumentPromote { .. }
             | Self::TicketClose { .. }
             | Self::TicketWithdrawClosure { .. }
+            | Self::ContextCleanup { .. }
             | Self::ConflictResolve { .. }
             | Self::LocalContextSync { .. }
             | Self::LocalContextResolve { .. } => true,
@@ -710,6 +724,7 @@ impl Intent {
             | Self::DocumentPromote { .. }
             | Self::TicketClose { .. }
             | Self::TicketWithdrawClosure { .. }
+            | Self::ContextCleanup { .. }
             | Self::ConflictResolve { .. }
             | Self::LocalContextSync { .. }
             | Self::LocalContextResolve { .. } => true,
@@ -865,6 +880,7 @@ impl Intent {
             Self::DocumentPromote { .. } => JobKind::DocumentPromote,
             Self::TicketClose { .. } => JobKind::TicketClose,
             Self::TicketWithdrawClosure { .. } => JobKind::TicketWithdrawClosure,
+            Self::ContextCleanup { .. } => JobKind::ContextCleanup,
             Self::ConflictResolve { .. } => JobKind::ConflictResolve,
             Self::LocalContextSync { .. } => JobKind::LocalContextSync,
             Self::LocalContextResolve { .. } => JobKind::LocalContextResolve,

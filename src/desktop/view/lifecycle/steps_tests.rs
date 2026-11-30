@@ -107,9 +107,10 @@ fn an_existing_closure_is_marked_once_integrating_comes() {
 
 use manyhands::{
     repository::{
-        ItemDtoKind, LifecyclePlannedClosureDto, LifecycleRecording, MutationDataDto,
-        PullRequestClosureAction, PullRequestClosurePreviewDto, PullRequestClosurePreviewType,
-        PullRequestDto, PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
+        ContextCleanupPreviewDto, ContextCleanupPreviewType, ItemDtoKind,
+        LifecyclePlannedClosureDto, LifecycleRecording, MutationDataDto, PullRequestClosureAction,
+        PullRequestClosurePreviewDto, PullRequestClosurePreviewType, PullRequestDto,
+        PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
         PullRequestPromotionSituation,
     },
     results::{CheckpointEffect, Effects, Envelope, Outcome, PublicationEffect, ResultCode, Scope},
@@ -255,6 +256,42 @@ fn promotion_data(publication: Option<&str>) -> MutationDataDto {
         }))
         .expect("a pull-request promotion's data"),
     ))
+}
+
+/// A cleanup's answer data: what became of the remote's branch, and why it
+/// stopped.
+fn cleanup_data(remote_branch: Option<&str>, pending: Option<&str>) -> MutationDataDto {
+    MutationDataDto::ContextCleanup(Box::new(
+        manyhands::repository::ContextCleanupMutationDto::from_stored_for_testing(&json!({
+            "type": "context_cleanup",
+            "item_id": ITEM,
+            "kind": "ticket",
+            "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FY1",
+            "remote_branch": remote_branch,
+            "pending": pending,
+            "configuration": (pending == Some("configuration_changed"))
+                .then(|| json!({"remote": "origin", "primary_branch": "main"})),
+        }))
+        .expect("a cleanup's data"),
+    ))
+}
+
+/// A cleanup's preview, of the branch `manyhands/ticket/a` and the remote
+/// `remote`.
+fn cleanup_plan(remote: Option<&str>) -> Plan {
+    Plan::Cleanup(Box::new(ContextCleanupPreviewDto {
+        r#type: ContextCleanupPreviewType::ContextCleanupPreview,
+        item_id: ITEM.to_owned(),
+        kind: ItemDtoKind::Ticket,
+        slug: None,
+        branch: "manyhands/ticket/a".to_owned(),
+        primary_branch: "main".to_owned(),
+        remote: remote.map(str::to_owned),
+        context_oid: "0123456789012345678901234567890123456789".to_owned(),
+        remote_context_oid: remote.map(|_| "89abcdef0123456789abcdef0123456789abcdef".to_owned()),
+        primary_oid: "0123456789012345678901234567890123456789".to_owned(),
+        unheld: Vec::new(),
+    }))
 }
 
 /// What a run answered `code` with `data` and `effects` reports.
@@ -496,6 +533,81 @@ fn pull_request_steps_light_in_order() {
             }
         }
     }
+    // Table F3's cleanup: its one step, TidyUp, names the branch where its
+    // preview does and the remote where there is one; `cleaning_up` lights
+    // it, and no stage the cleanup does not report lights anything (F7-40,
+    // K158).
+    const BRANCH_STEP: &str =
+        "Delete manyhands/ticket/a on origin and remove the copy on this computer";
+    const WITHOUT_BRANCH: &str = "Delete the branch on origin and remove the copy on this computer";
+    const NO_REMOTE: &str = "Remove the copy on this computer";
+    for (name, plan, remote, by_plan, by_path) in [
+        (
+            "a cleanup, a remote",
+            cleanup_plan(Some("origin")),
+            Some(Some("origin")),
+            BRANCH_STEP,
+            WITHOUT_BRANCH,
+        ),
+        (
+            "a cleanup, no remote",
+            cleanup_plan(None),
+            Some(None),
+            NO_REMOTE,
+            NO_REMOTE,
+        ),
+        (
+            "a cleanup, a remote the workspace does not know",
+            cleanup_plan(Some("origin")),
+            None,
+            BRANCH_STEP,
+            "Delete the branch on the remote and remove the copy on this computer",
+        ),
+    ] {
+        judge(
+            &mut failures,
+            &format!("{name}: by its plan"),
+            shown(&plan.steps()),
+            expected(&[("TidyUp", by_plan)]),
+        );
+        judge(
+            &mut failures,
+            &format!("{name}: its plan's path"),
+            plan.path(),
+            LifecyclePath::Cleanup,
+        );
+        judge(
+            &mut failures,
+            &format!("{name}: by its path"),
+            shown(&steps_by_kind(
+                LifecyclePath::Cleanup,
+                ItemDtoKind::Ticket,
+                None,
+                "main",
+                remote,
+            )),
+            expected(&[("TidyUp", by_path)]),
+        );
+    }
+    let keys = [StepKey::TidyUp];
+    let mut reached = None;
+    for (stage, want) in [
+        (ProgressStage::Observing, vec!["Not started"]),
+        (ProgressStage::Connecting, vec!["Not started"]),
+        (ProgressStage::Pushing, vec!["Not started"]),
+        (ProgressStage::Recording, vec!["Not started"]),
+        (ProgressStage::Publishing, vec!["Not started"]),
+        (ProgressStage::CleaningUp, vec!["Running"]),
+        (ProgressStage::Observing, vec!["Running"]),
+    ] {
+        reached = lit(reached, Some((LifecyclePath::Cleanup, stage)));
+        judge(
+            &mut failures,
+            &format!("a cleanup, after {stage:?}"),
+            words(running_states(&keys, reached)),
+            want,
+        );
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -504,7 +616,7 @@ fn pull_request_steps_light_in_order() {
 /// into the primary or shared (Ruling 0-1), whichever stage lit last.
 #[test]
 fn pull_request_done_marks_follow_the_answer() {
-    use ProgressStage::{Connecting, Publishing, Pushing, Recording};
+    use ProgressStage::{CleaningUp, Connecting, Publishing, Pushing, Recording};
     let committed = Effects {
         checkpoint: CheckpointEffect::Committed,
         ..Effects::not_requested()
@@ -675,6 +787,55 @@ fn pull_request_done_marks_follow_the_answer() {
             Some(Pushing),
             vec!["Done", "Not done"],
         ),
+        // Table F3's cleanup: TidyUp is done when `remote_branch` is set and
+        // `pending` is none, whatever the lit step says; the lit TidyUp is
+        // above Merge, SharePrimary and MarkClosed, which a cleanup never
+        // reaches.
+        (
+            "a cleanup that deleted the remote branch and removed the copy, its index step owed",
+            LifecyclePath::Cleanup,
+            ResultCode::DiscoveryPending,
+            Some(cleanup_data(Some("deleted"), None)),
+            Effects::not_requested(),
+            Some(CleaningUp),
+            vec!["Done"],
+        ),
+        (
+            "a cleanup with no remote branch to delete, its index step owed",
+            LifecyclePath::Cleanup,
+            ResultCode::DiscoveryPending,
+            Some(cleanup_data(Some("none"), None)),
+            Effects::not_requested(),
+            Some(CleaningUp),
+            vec!["Done"],
+        ),
+        (
+            "a cleanup stopped at the copy, the remote branch gone",
+            LifecyclePath::Cleanup,
+            ResultCode::RecoveryRequired,
+            Some(cleanup_data(Some("deleted"), Some("recovery_required"))),
+            Effects::not_requested(),
+            Some(CleaningUp),
+            vec!["Not done"],
+        ),
+        (
+            "a cleanup cancelled before the remote branch",
+            LifecyclePath::Cleanup,
+            ResultCode::Cancelled,
+            Some(cleanup_data(None, Some("cancelled"))),
+            Effects::not_requested(),
+            None,
+            vec!["Not done"],
+        ),
+        (
+            "a cleanup that failed after cleaning up began, with no data",
+            LifecyclePath::Cleanup,
+            ResultCode::RecoveryRequired,
+            None,
+            Effects::not_requested(),
+            Some(CleaningUp),
+            vec!["Failed"],
+        ),
     ];
     let mut failures = Vec::new();
     for (name, path, code, data, effects, last, want) in rows {
@@ -687,11 +848,12 @@ fn pull_request_done_marks_follow_the_answer() {
             ],
             LifecyclePath::NewBranch => vec![StepKey::RecordClosure, StepKey::ShareBranch],
             LifecyclePath::Withdraw => vec![StepKey::ShareContext, StepKey::ShareBranch],
+            LifecyclePath::Cleanup => vec![StepKey::TidyUp],
             _ => vec![StepKey::Save, StepKey::ShareContext],
         };
         let envelope = answered(code, data, effects);
         let reached = last.and_then(|stage| stage_step(path, stage));
-        let reach = Reach::of(&envelope, reached);
+        let reach = Reach::of(&envelope, reached, path);
         let marks = words(reach.states(&keys, Ending::of(&envelope), false));
         judge(&mut failures, &format!("{name}: the marks"), marks, want);
         judge(
@@ -700,8 +862,9 @@ fn pull_request_done_marks_follow_the_answer() {
             (reach.integrated, reach.shared),
             (false, false),
         );
-        // A withdraw's commit is no closure recorded (Table F3).
-        if path == LifecyclePath::Withdraw {
+        // A withdraw's commit is no closure recorded, and nor is a
+        // cleanup's lit step (Table F3).
+        if matches!(path, LifecyclePath::Withdraw | LifecyclePath::Cleanup) {
             judge(
                 &mut failures,
                 &format!("{name}: recorded"),
@@ -881,7 +1044,7 @@ fn a_branch_answer_is_never_integrated_by_the_lit_step() {
     for (name, data) in answers {
         let envelope = answered(ResultCode::PushRejected, data, Effects::not_requested());
         for lit in [StepKey::Merge, StepKey::SharePrimary, StepKey::TidyUp] {
-            let reach = Reach::of(&envelope, Some(lit));
+            let reach = Reach::of(&envelope, Some(lit), LifecyclePath::Direct);
             judge(
                 &mut failures,
                 &format!("{name}, lit {}: (integrated, shared)", name_of(lit)),
