@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-p7st2 (`01M87685PKX0TF007VW1MB1RGJ`), branch `manyhands/ticket/01M87685PKX0TF007VW1MB1RGJ`. Wave: [Wave 06](../Waves/wave-06-pull-request-workflow.md). Design: [Cycle 06 design](../plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-implementation.md). Folded in: vh-fk279 (`01M84H83Q65MCH42FYBS1WR5WP`, decision 3).
 
-Status: **approved**, 2026-11-29 (decision 7): revision 4, with the approval's edits in revision 5. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 and revision 5's edits have not been independently reviewed. Nothing has been built or run for this Cycle.
+Status: **approved**, 2026-11-29 (decision 7): revision 4, with the approval's edits in revision 5. Revisions 1 and 2 had two independent reviews each and revision 3 one; revision 4 and revision 5's edits have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer. Implementation: **done**: the owner approved the review on 2026-11-30, and the ticket was closed and merged on 2026-11-30 at `413fd62b`. The slow canned-answer tests are split out under vh-dbkt0 (decision 13).
 
 Revision history:
 
@@ -116,7 +116,7 @@ Authorities, in order:
 
 ## Product-Owner Decisions
 
-Decisions 1 to 12 are of 2026-11-29; decisions 9 to 12 were made at Task 6a's checkpoint, when the sweep found answers and a step the design had no row for.
+Decisions 1 to 12 are of 2026-11-29; decisions 9 to 12 were made at Task 6a's checkpoint, when the sweep found answers and a step the design had no row for. Decisions 13 and 14 are of 2026-11-30.
 
 1. **`repo inspect`'s listing of outstanding links is deferred to a follow-on ticket.** The desktop offers each item's link from the item, as `ticket show` and `document show` give it. This amends Cycle 04's decision 12 and K-10. Chosen over doing it in this Cycle, which needs a library read with the per-item outstanding rule, a `repo inspect` field, its schema, human output and goldens, and over dropping it from the RFC.
 2. **No arrival rows.** The desktop does not list the poll's `merged` arrivals: an arrival shows as the item's new state (Closed, or no longer offered for approval), its `merged_at`, its dependents' readiness, and the retirement or Clean up offer that follows. Chosen over rows from both poll paths, which needs a new public read of a poll's recorded arrivals because the automatic poll's report carries none, and over rows from Check now only, which would differ between the two paths.
@@ -130,6 +130,8 @@ Decisions 1 to 12 are of 2026-11-29; decisions 9 to 12 were made at Task 6a's ch
 10. **A close or withdraw whose publication remote changed while it ran offers Share…** (Task 6a, OS-3): the path's Failed title, "Recorded on <branch>." when its commit was written, "The remote changed, so the branch wasn't shared: share the ticket to finish.", and Share… (the item's share request), with no Prepare again; the ticket reads unshared meanwhile. Chosen over the same words with no button.
 11. **A resumed pull-request close, promote or withdraw that stops on a conflict or a host shows the stop as its own run does** (Task 6a, OS-5), with Review changes… and Check host: the plumbing keeps a resume's answer whenever its operation is a listed lifecycle row of the item, whatever its data, and the dialog finds the conflict's operation itself. Chosen over a known limit, in which a resumed run showed only the library's message and code.
 12. **A pull-request promote's steps are Save and one step, "Bring in <primary> and share the branch with <remote>"** (Task 6a, D1), lit from `connecting` to `pushing` and done when the branch is published or current: a pull-request promote reports no `recording` or `publishing`, so the design's separate share step could never light (R-17's rule). Chosen over keeping two steps, one of which never lights.
+13. **The review's parked items before merge, and the slow tests split out** (after review-ready). The final review's parked Minors and the `pull_request_failures` load failure (execution Rulings 15-4 and 15-5) were made as one commit before merge, `c091f101`. The split of `pull_request_outcomes` and `pull_request_failures` into model tables (the final review's I-3) is filed as vh-dbkt0, which depends on this Cycle.
+14. **Review approval.** The owner approved the merge with the ticket's status `done`, and the ticket was closed and merged at `413fd62b`. The review-ready comment's other questions were left as built: Activity's Clean up opens without a save first (Ruling 15-2), the cleanup's Ask keeps "Shared tip:" (M-9), and the words for the owner's eye are unchanged.
 ## Known Limits
 
 - K-1: The desktop reports no arrivals (decision 2): a merge shows only as the item's state, its `merged_at` and its dependents' readiness.
@@ -179,3 +181,4 @@ None at this revision. The rulings the approval message named for the owner's ey
 | Approval | Revision 4, its rulings, the named edits and the execution method | decision | Approved as recommended (decision 7); revision 5's edits not independently reviewed | Owner, 2026-11-29 |
 | Approval | vh-fk279's closure, planned for this Cycle's closure | decision | Closed at approval as superseded (decision 8) | Owner, 2026-11-29 |
 | Task 6a checkpoint | Answers with no row in Part F item 7 (OS-1 to OS-5) and a pull-request promote step that can never light (D1), found by the sweep and confirmed by an independent check | decision | Decisions 9 to 12 | Owner, 2026-11-29; the execution ledger's Task 6a section (`docs/plans/2026-11-29-wave-06-cycle-06-desktop-for-pull-request-mode-execution.md`) |
+| Final review (Opus 5.5) | Ready to merge with fixes: 0 Critical, 4 Important (I-1 to I-4, I-4 found by the fast tier), 9 Minor | correction | One fix wave (`55dbc6e6..a4b1da50`) and a scoped re-review, all addressed; the parked Minors in `c091f101` (decision 13); I-3 to vh-dbkt0 | The execution ledger's Task 15 section |
