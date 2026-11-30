@@ -1456,6 +1456,27 @@ fn merged_at_is_shown_where_known(cx: &mut TestAppContext) {
             shell.label(facts, cx),
             wanted,
         );
+        // The clause is read with the part before it, in one element, so
+        // the words read "on <closed_at>; reached main on <merged_at>." with
+        // no space before the semicolon and no line starting with it.
+        if let (false, Some(at)) = (document_, merged_at) {
+            for id in ["item-closed-at", REACHED] {
+                if !inside(&shell, id, "sheet-closure-end", cx) {
+                    failures.push(format!("{name}: {id} is not in the sentence's last part"));
+                }
+            }
+            said(
+                &mut failures,
+                name,
+                "the last part's words",
+                Some(format!(
+                    "{}{}",
+                    shell.label("item-closed-at", cx).unwrap_or_default(),
+                    shell.label(REACHED, cx).unwrap_or_default()
+                )),
+                Some(format!("{closed}; reached main on {at}.")),
+            );
+        }
         if document_ && merged_at.is_none() && shell.present(REACHED, cx) {
             failures.push(format!("{name}: a Reached fact is drawn with no time"));
         }

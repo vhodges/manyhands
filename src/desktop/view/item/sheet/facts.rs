@@ -30,6 +30,10 @@ use crate::desktop::{
     view::item::{ChipField, ItemPane, text},
 };
 
+/// The sentence's last part and the arrival clause that follows it, in one
+/// element with no gap between them.
+const CLOSURE_END: &str = "sheet-closure-end";
+
 /// A closed ticket's closure: who closed it and when, as far as the file
 /// says, and, once it reached the primary branch `primary`, when
 /// (`closure.merged_at`, Part H).
@@ -123,31 +127,48 @@ fn closure(
     } else if closure.state == ClosureState::Closed {
         let (by, at) = (closure.closed_by.clone(), closure.closed_at.clone());
         let merged = closure.merged_at.clone();
+        let label = closed_sentence(
+            by.as_deref(),
+            at.as_deref(),
+            merged.as_deref().map(|merged| (primary, merged)),
+        );
+        let mut parts = vec![div().child("Closed").into_any_element()];
+        parts.extend(by.map(|by| {
+            h_flex()
+                .gap_1()
+                .child("by")
+                .child(text("item-closed-by", by))
+                .into_any_element()
+        }));
+        parts.extend(at.map(|at| {
+            h_flex()
+                .gap_1()
+                .child("on")
+                .child(text("item-closed-at", at))
+                .into_any_element()
+        }));
+        // The clause is part of the sentence's last part, with no gap
+        // between them, so it neither opens with a space before its ";" nor
+        // starts a wrapped line (Part H).
+        if let Some(merged) = merged {
+            let last = parts.pop().expect("the sentence has a first part");
+            parts.push(
+                h_flex()
+                    .id(CLOSURE_END)
+                    .test_support()
+                    .child(last)
+                    .child(text("item-reached", reached_clause(primary, &merged)))
+                    .into_any_element(),
+            );
+        }
         h_flex()
             .id("sheet-closure")
             .test_support()
-            .aria_label(closed_sentence(
-                by.as_deref(),
-                at.as_deref(),
-                merged.as_deref().map(|merged| (primary, merged)),
-            ))
+            .aria_label(label)
             .flex_wrap()
             .gap_1()
             .text_sm()
-            .child("Closed")
-            .children(by.map(|by| {
-                h_flex()
-                    .gap_1()
-                    .child("by")
-                    .child(text("item-closed-by", by))
-            }))
-            .children(at.map(|at| {
-                h_flex()
-                    .gap_1()
-                    .child("on")
-                    .child(text("item-closed-at", at))
-            }))
-            .children(merged.map(|merged| text("item-reached", reached_clause(primary, &merged))))
+            .children(parts)
             .into_any_element()
     } else {
         text("sheet-closure", NOT_CLOSED)
