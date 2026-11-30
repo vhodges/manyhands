@@ -1,7 +1,7 @@
 //! S2-S14: the rows of everything that is not a request (Wave 04 Cycle 03b,
 //! design A2, B4): the checks that brought something in, the checking
 //! holds, each repository's state, the unshared list's problems and items,
-//! the Retire… offers and events, the pending operations, and the drafts and
+//! the Retire… and Clean up… offers and events, the pending operations, and the drafts and
 //! record notes. A pure function of the inputs the Workspace builds at each
 //! refresh; the model reads nothing else. A source leaves `attention` to the
 //! log.
@@ -75,6 +75,7 @@ pub(crate) fn state_rows(inputs: &StateInputs<'_>) -> Vec<Derived> {
     rows.extend(items::problem_rows(inputs));
     rows.extend(items::unshared_rows(inputs));
     rows.extend(items::retire_offer_rows(inputs));
+    rows.extend(items::cleanup_offer_rows(inputs));
     rows.extend(retired::rows(inputs));
     rows.extend(pending::rows(inputs));
     rows.extend(pending::list_rows(inputs));

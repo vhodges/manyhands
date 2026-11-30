@@ -584,6 +584,11 @@ impl Scheduler {
                     let at = self.clock.utc();
                     changed |= self.schedule.main_ahead(&root, at);
                 }
+                Heard::Touched { root, item } => {
+                    let at = self.clock.utc();
+                    self.schedule.touched(&root, item, at);
+                    changed = true;
+                }
                 Heard::Retirement(retiring) => self.retiring(retiring, cx),
                 Heard::Reconfiguration(Moment::Submitted, scope) => {
                     let reached = self.reached(&scope);

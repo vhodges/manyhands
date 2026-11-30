@@ -8,6 +8,7 @@
 use manyhands::repository::{OperationAction, OperationNextAction};
 
 use crate::desktop::model::{
+    item::CLEAN_UP,
     polling::{Disposition, Reason, entry::text_of},
     repository_state::{RepoState, sentence_line},
 };
@@ -181,7 +182,17 @@ pub(crate) fn unshared_title(name: &str) -> String {
     format!("{name} isn't shared yet")
 }
 
-/// S5's sentence for a disposition that needs a look; `None` for any other.
+/// What `Merged` says of an item (Part I item 2), without its name: the
+/// title says the same with the item, the primary branch and the remote.
+pub(crate) const MERGED_SENTENCE: &str =
+    "It is merged, but its branch is still on the shared copy.";
+
+/// What `Unheld` says of an item (Part I item 2), without its name.
+pub(crate) const UNHELD_SENTENCE: &str =
+    "It is closed, but its branch has changes the primary branch doesn't have.";
+
+/// S5's sentence for a disposition that needs a look, and the two Clean up…
+/// offers' (`Merged`, `Unheld`); `None` for any other.
 pub(crate) fn disposition_sentence(disposition: Disposition) -> Option<&'static str> {
     use Disposition::*;
     Some(match disposition {
@@ -195,8 +206,10 @@ pub(crate) fn disposition_sentence(disposition: Disposition) -> Option<&'static 
         RemotelyDeleted => "Its shared copy was deleted.",
         HistoryUnknown => "Manyhands can't confirm its shared history.",
         NotReached => "The check didn't reach it this time.",
+        Merged => MERGED_SENTENCE,
+        Unheld => UNHELD_SENTENCE,
         Current | FastForwarded | LocalAhead | Materialized | Closed | Promoted | Unpublished
-        | Diverged | Merged | Unheld => return None,
+        | Diverged => return None,
     })
 }
 
@@ -247,6 +260,38 @@ pub(crate) fn retire_offer_title(name: &str, ticket: bool) -> String {
     let what = if ticket { "is closed" } else { "is approved" };
     format!("{name} {what}, but its copy is still on this computer")
 }
+
+/// S7b: an item the primary holds, or closed, whose branch is still on the
+/// remote (Part I item 2). `primary` is the main branch as a row names it
+/// (B1), `remote` the shared copy's name when known.
+pub(crate) fn cleanup_offer_title(
+    name: &str,
+    disposition: Disposition,
+    primary: &str,
+    remote: Option<&str>,
+) -> String {
+    match disposition {
+        Disposition::Unheld => {
+            format!("{name} is closed, but its branch has changes {primary} doesn't have")
+        }
+        _ => format!(
+            "{name} is merged into {primary}, but its branch is still on {}",
+            remote.unwrap_or("the shared copy")
+        ),
+    }
+}
+
+/// The button of a Clean up… offer: `merged` is cleaned up, and `unheld`
+/// has changes to look at first.
+pub(crate) fn cleanup_offer_button(disposition: Disposition) -> &'static str {
+    match disposition {
+        Disposition::Unheld => REVIEW_AND_CLEAN_UP,
+        _ => CLEAN_UP,
+    }
+}
+
+/// The button of an `unheld` item's offer.
+pub(crate) const REVIEW_AND_CLEAN_UP: &str = "Review and clean up\u{2026}";
 
 /// S8, a retired copy.
 pub(crate) fn retired_title(name: &str) -> String {

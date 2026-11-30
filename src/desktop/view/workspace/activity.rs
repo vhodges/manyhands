@@ -328,13 +328,26 @@ impl Workspace {
             })
             .collect();
         let retire_offers = services.scheduler().read(cx).retire_offers(&root);
+        let cleanup_offers = services
+            .scheduler()
+            .read(cx)
+            .schedule()
+            .cleanup_offers(&root);
+        // The items Retire… or Clean up… is offered for that a retirement
+        // holds: the worker's queue and the request model's marks.
         let retiring = retire_offers
             .iter()
-            .filter(|offer| {
-                let dto = dto_kind(target_authoring(offer.kind));
-                services.retiring(&root, dto, &offer.item.to_string(), cx)
+            .map(|offer| (offer.kind, &offer.item))
+            .chain(cleanup_offers.iter().map(|offer| (offer.kind, &offer.item)))
+            .filter(|(kind, item)| {
+                let dto = dto_kind(target_authoring(*kind));
+                services.retiring(&root, dto, &item.to_string(), cx)
             })
-            .map(|offer| offer.item.clone())
+            .map(|(_, item)| item.clone())
+            .collect();
+        let changed = cleanup_offers
+            .iter()
+            .filter_map(|offer| Some((offer.item.clone(), self.changed_at(&root, &offer.item)?)))
             .collect();
         RepositoryInput {
             name: facts.entry.name(),
@@ -347,6 +360,8 @@ impl Workspace {
             sharing,
             retiring,
             retire_offers,
+            cleanup_offers,
+            changed,
             root,
         }
     }

@@ -21,7 +21,10 @@ impl Workspace {
     /// The main branch and publication remote navigation lists for the
     /// repository at `root`, for a sheet that may open the lifecycle
     /// dialog again.
-    pub(super) fn known(&self, root: &str) -> (Option<String>, Option<Option<String>>) {
+    pub(in crate::desktop::view) fn known(
+        &self,
+        root: &str,
+    ) -> (Option<String>, Option<Option<String>>) {
         self.navigation()
             .entry(root)
             .map(|entry| {

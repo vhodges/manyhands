@@ -51,6 +51,11 @@ pub(crate) enum RowKey {
         root: RepoKey,
         item: ItemId,
     },
+    /// S7b, a Clean up… offer (Part I item 2).
+    CleanupOffer {
+        root: RepoKey,
+        item: ItemId,
+    },
     /// S8, a Retired event: `RetireEvent.seq` (A2, R-51).
     Retired(u64),
     /// S8, an information event: the latest per item (R-59).
@@ -271,6 +276,12 @@ pub(crate) enum ActivityAction {
         item: Option<(AuthoringKind, ItemId)>,
     },
     Retire {
+        root: RepoKey,
+        kind: TargetKind,
+        item: ItemId,
+    },
+    /// S7b: the lifecycle dialog on a cleanup of the item.
+    Cleanup {
         root: RepoKey,
         kind: TargetKind,
         item: ItemId,

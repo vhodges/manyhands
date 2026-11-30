@@ -90,6 +90,8 @@ pub(in super::super) fn repository(root: &str, name: &str, state: RepoState) -> 
         sharing: BTreeMap::new(),
         retiring: Default::default(),
         retire_offers: Vec::new(),
+        cleanup_offers: Vec::new(),
+        changed: BTreeMap::new(),
     }
 }
 

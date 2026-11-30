@@ -98,6 +98,10 @@ pub(crate) struct PollSchedule {
     /// unshared list). A completed check that landed later replays those
     /// heard after it completed.
     changes: BTreeMap<Root, Vec<(Change, OffsetDateTime)>>,
+    /// The items this session asked something of that a Clean up… offer
+    /// would clash with, per repository, each with the time the scheduler
+    /// last heard such a request (LP6; `touched`).
+    touches: BTreeMap<Root, BTreeMap<ItemId, OffsetDateTime>>,
     /// The checks that brought something in, for the session (A5, K-4).
     brought: Vec<Brought>,
     /// How many completed attempts were applied to each repository, for the
@@ -123,6 +127,7 @@ impl PollSchedule {
         }
         self.repos.remove(root);
         self.changes.remove(root);
+        self.touches.remove(root);
         self.refused.forget_root(root);
         self.refused_kinds.retain(|(held, _), _| held != root);
     }
@@ -773,6 +778,53 @@ impl PollSchedule {
             }
         }
         offers
+    }
+
+    /// A request of this process of a kind that Clean up… must not offer an
+    /// item after (a cleanup or retirement, a save, a comment, a move or a
+    /// synchronization of it) was heard at `at` (LP6). A root with no
+    /// schedule keeps nothing.
+    pub fn touched(&mut self, root: &Root, item: ItemId, at: OffsetDateTime) {
+        if self.repos.contains_key(root) {
+            let held = self
+                .touches
+                .entry(root.clone())
+                .or_default()
+                .entry(item)
+                .or_insert(at);
+            *held = (*held).max(at);
+        }
+    }
+
+    /// The items Clean up… is offered for in `root` (Part I item 2): every
+    /// `Merged` or `Unheld` item its latest completed attempt reported with an
+    /// ID and a kind, in the poll's order, less the ones this process has
+    /// asked something of since that attempt completed: an offer for an item
+    /// that was saved, shared, commented on, moved, cleaned up or retired
+    /// since could invite the person to throw that away (LP6, R-43), and one
+    /// appears again with the next attempt that reports it. The caller leaves
+    /// out the rest of LP6: the lifecycle rows, the retirements and what the
+    /// lists show.
+    pub fn cleanup_offers(&self, root: &Root) -> Vec<entry::CleanupOffer> {
+        let Some(last) = self.repos.get(root).and_then(|repo| repo.last.as_ref()) else {
+            return Vec::new();
+        };
+        let heard = self.touches.get(root);
+        last.cleanup
+            .iter()
+            .filter_map(|target| {
+                Some(entry::CleanupOffer {
+                    kind: target.kind?,
+                    item: target.item_id.clone()?,
+                    disposition: target.disposition,
+                    reported_at: last.completed_at,
+                })
+            })
+            .filter(|offer| {
+                let at = heard.and_then(|heard| heard.get(&offer.item));
+                !at.is_some_and(|at| offer.reported_at.is_none_or(|reported| *at > reported))
+            })
+            .collect()
     }
 
     pub fn end_retiring(&mut self, root: &Root) {

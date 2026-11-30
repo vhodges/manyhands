@@ -21,6 +21,130 @@ mod retiring;
 #[path = "polling_schedule_tests.rs"]
 mod schedule;
 
+/// Part I item 2, LP6, R-43: Clean up… is offered for each `Merged` or
+/// `Unheld` item with an ID and a kind that the latest completed attempt
+/// reported, in the poll's order, with when that attempt completed; not for
+/// an item this process has asked something of since (a request heard after
+/// the attempt completed), until a later attempt reports it again; not for
+/// one the latest attempt no longer reports; and none for a repository the
+/// schedule does not hold, or one removed and added again.
+#[test]
+fn cleanup_offers_follow_the_last_attempt() {
+    use super::entry::CleanupOffer;
+
+    let ids: Vec<ItemId> = (1..=5)
+        .map(|n| format!("01ARZ3NDEKTSV4RRFFQ69G5FC{n}").parse().unwrap())
+        .collect();
+    let (merged, unheld, document, saved, before) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
+    let mut fx = Fx::new();
+    fx.add("r", policy(None));
+    let r = root("r");
+    let target = |item: &ItemId, kind, disposition| AttemptTarget {
+        item_id: Some(item.clone()),
+        kind,
+        disposition,
+        main: false,
+    };
+    let reports = |fx: &Fx, targets: Vec<AttemptTarget>| PollAttempt {
+        root: root("r"),
+        operation: OperationId::new(),
+        answer: Answer::Completed,
+        completed_at: Some(fx.at(0)),
+        next_eligible_at: None,
+        targets,
+        index_pending: false,
+    };
+    let ticket = Some(TargetKind::Ticket);
+    let first = reports(
+        &fx,
+        vec![
+            target(merged, ticket, Disposition::Merged),
+            target(unheld, ticket, Disposition::Unheld),
+            target(document, Some(TargetKind::Document), Disposition::Merged),
+            target(saved, ticket, Disposition::Merged),
+            target(before, ticket, Disposition::Merged),
+            // Not offered: the poll retires it, or it names no kind or ID.
+            target(&ItemId::generate(), ticket, Disposition::Closed),
+            target(&ItemId::generate(), None, Disposition::Merged),
+            AttemptTarget {
+                item_id: None,
+                kind: ticket,
+                disposition: Disposition::Unheld,
+                main: false,
+            },
+        ],
+    );
+    fx.schedule.after(&fx.now(), &first);
+    let offer = |item: &ItemId, kind, disposition, at| CleanupOffer {
+        kind,
+        item: item.clone(),
+        disposition,
+        reported_at: Some(at),
+    };
+    let t0 = fx.at(0);
+    let expected = vec![
+        offer(merged, TargetKind::Ticket, Disposition::Merged, t0),
+        offer(unheld, TargetKind::Ticket, Disposition::Unheld, t0),
+        offer(document, TargetKind::Document, Disposition::Merged, t0),
+        offer(saved, TargetKind::Ticket, Disposition::Merged, t0),
+        offer(before, TargetKind::Ticket, Disposition::Merged, t0),
+    ];
+    assert_eq!(fx.schedule.cleanup_offers(&r), expected);
+
+    // A request heard after the attempt completed takes its item's offer
+    // away; one heard before, or of another item, or another repository's,
+    // takes none.
+    fx.schedule.touched(&r, saved.clone(), fx.at(1));
+    fx.schedule.touched(&r, before.clone(), fx.at(-1));
+    fx.schedule.touched(&r, ItemId::generate(), fx.at(1));
+    fx.add("s", policy(None));
+    fx.schedule.touched(&root("s"), merged.clone(), fx.at(1));
+    fx.schedule.touched(&root("x"), merged.clone(), fx.at(1));
+    let mut left = expected.clone();
+    left.remove(3);
+    assert_eq!(fx.schedule.cleanup_offers(&r), left);
+    assert!(fx.schedule.cleanup_offers(&root("s")).is_empty());
+    assert!(fx.schedule.cleanup_offers(&root("x")).is_empty());
+
+    // The next completed attempt reports `saved` again: offered once more,
+    // as of the new attempt, and the items it no longer reports are not.
+    fx.clock.advance(secs(10));
+    let second = reports(
+        &fx,
+        vec![
+            target(saved, ticket, Disposition::Merged),
+            target(merged, ticket, Disposition::Current),
+        ],
+    );
+    fx.schedule.after(&fx.now(), &second);
+    assert_eq!(
+        fx.schedule.cleanup_offers(&r),
+        vec![offer(
+            saved,
+            TargetKind::Ticket,
+            Disposition::Merged,
+            fx.at(0)
+        )]
+    );
+
+    // The request is later than the attempt that reports it only if it was
+    // heard after it completed: one heard at the very instant is not.
+    fx.schedule.touched(&r, saved.clone(), fx.at(0));
+    assert_eq!(fx.schedule.cleanup_offers(&r).len(), 1);
+    fx.schedule.touched(&r, saved.clone(), fx.at(1));
+    assert!(fx.schedule.cleanup_offers(&r).is_empty());
+
+    // A repository removed forgets what it was asked: the request heard
+    // after the attempt completed does not leave out the offer of the
+    // attempt that reports the item once the repository is added again.
+    fx.schedule.remove(&r);
+    fx.add("r", policy(None));
+    assert!(fx.schedule.cleanup_offers(&r).is_empty());
+    let again = reports(&fx, vec![target(saved, ticket, Disposition::Merged)]);
+    fx.schedule.after(&fx.now(), &again);
+    assert_eq!(fx.schedule.cleanup_offers(&r).len(), 1);
+}
+
 pub(super) struct Fx {
     pub clock: TestClock,
     pub schedule: PollSchedule,

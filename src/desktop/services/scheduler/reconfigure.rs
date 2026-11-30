@@ -124,6 +124,13 @@ pub(crate) enum Heard {
     MainAhead {
         root: Root,
     },
+    /// A request of the item was queued that a Clean up… offer must not
+    /// outlive: a cleanup or retirement of it, a save, a comment, a move or
+    /// a synchronization (LP6). Heard at the submission, whatever its answer.
+    Touched {
+        root: Root,
+        item: ItemId,
+    },
     /// A Check now finished with success, or with `discovery_pending`: a
     /// completed poll, which clears the attention of its repository however
     /// the cause was fixed (C3), and proves the key it used unlocked. Its
@@ -473,6 +480,29 @@ fn kind_of(kind: AuthoringKind) -> TargetKind {
     }
 }
 
+/// The item a request is of, when it is a kind of request a Clean up… offer
+/// of that item must not outlive (LP6): a cleanup or a retirement, a save, a
+/// checkpoint of a conflict's or a local sync's resolution, a comment, a
+/// move, or a synchronization.
+fn touched(intent: &Intent) -> Option<Heard> {
+    let item = match intent {
+        Intent::ContextCleanup { id, .. }
+        | Intent::ContextRetire { id, .. }
+        | Intent::DocumentSave { id, .. }
+        | Intent::TicketSave { id, .. }
+        | Intent::DocumentMove { id, .. }
+        | Intent::CommentAdd { id, .. }
+        | Intent::ItemSync { id, .. }
+        | Intent::ItemRepublish { id, .. }
+        | Intent::LocalContextSync { id, .. } => id,
+        _ => return None,
+    };
+    Some(Heard::Touched {
+        root: root_of(intent)?,
+        item: item.clone(),
+    })
+}
+
 /// What `event` means to the scheduler, if anything. Called by the drain
 /// for each event before the request model applies it, so a finished
 /// request is still there to read.
@@ -482,8 +512,13 @@ pub(crate) fn heard(event: &WorkerEvent, operations: &Operations) -> Option<Hear
     }
     match event {
         // A retry or a Prepare again is not a new submission.
-        WorkerEvent::Queued(request) if request.attempt <= 1 => scope_of(&request.intent, false)
-            .map(|scope| Heard::Reconfiguration(Moment::Submitted, scope)),
+        WorkerEvent::Queued(request) => {
+            let scope = scope_of(&request.intent, false).filter(|_| request.attempt <= 1);
+            match scope {
+                Some(scope) => Some(Heard::Reconfiguration(Moment::Submitted, scope)),
+                None => touched(&request.intent),
+            }
+        }
         WorkerEvent::Finished(id, envelope) => {
             let intent = &operations.request(*id)?.intent;
             if let Some(sharing) = sharing(*id, intent, envelope, operations) {
@@ -1829,6 +1864,176 @@ mod tests {
         assert!(
             failures.is_empty(),
             "LP9's rows that fail:\n{}",
+            failures.join("\n")
+        );
+    }
+    /// LP6 (K150): the scheduler hears each request of a kind that a Clean
+    /// up… offer of its item must not outlive as it is queued, a retry
+    /// included, whatever the answer will be: a cleanup, a retirement, a
+    /// save, a checkpoint of a local sync, a comment, a move and a
+    /// synchronization. The others, and the requests of no item, are not
+    /// heard so.
+    #[test]
+    fn a_request_of_an_item_is_heard_as_touching_it() {
+        use crate::desktop::services::requests::{CommentBody, DesktopRequest, Lane, RequestState};
+        use manyhands::repository::{ItemDtoKind, RelationshipWrite};
+
+        let item: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FG0".parse().unwrap();
+        let root = PathBuf::from("/r");
+        let kind = AuthoringKind::Ticket;
+        let of = |id: &ItemId| Heard::Touched {
+            root: "/r".to_owned(),
+            item: id.clone(),
+        };
+        // (the row, the request, whether it touches its item)
+        let rows: Vec<(&str, Intent, bool)> = vec![
+            (
+                "a cleanup",
+                Intent::ContextCleanup {
+                    root: root.clone(),
+                    id: item.clone(),
+                    kind: ItemDtoKind::Ticket,
+                },
+                true,
+            ),
+            (
+                "a retirement",
+                Intent::ContextRetire {
+                    root: root.clone(),
+                    kind,
+                    id: item.clone(),
+                },
+                true,
+            ),
+            (
+                "a document's save",
+                Intent::DocumentSave {
+                    root: root.clone(),
+                    id: item.clone(),
+                    title: "T".to_owned(),
+                    body: "B".to_owned(),
+                    observation: None,
+                },
+                true,
+            ),
+            (
+                "a ticket's save",
+                Intent::TicketSave {
+                    root: root.clone(),
+                    id: item.clone(),
+                    title: "T".to_owned(),
+                    ticket_type: "task".to_owned(),
+                    status: "open".to_owned(),
+                    project: None,
+                    team: None,
+                    body: "B".to_owned(),
+                    deps: RelationshipWrite::Unchanged,
+                    parent: RelationshipWrite::Unchanged,
+                    observation: "o".to_owned(),
+                },
+                true,
+            ),
+            (
+                "a checkpoint of a local sync",
+                Intent::LocalContextSync {
+                    root: root.clone(),
+                    kind,
+                    id: item.clone(),
+                    observation: "o".to_owned(),
+                },
+                true,
+            ),
+            (
+                "a comment",
+                Intent::CommentAdd {
+                    root: root.clone(),
+                    kind,
+                    id: item.clone(),
+                    comment_id: ItemId::generate(),
+                    parent_id: None,
+                    body: CommentBody::new("C".to_owned()),
+                },
+                true,
+            ),
+            (
+                "a move",
+                Intent::DocumentMove {
+                    root: root.clone(),
+                    id: item.clone(),
+                    observation: None,
+                    destination_path: PathBuf::from("docs/b.md"),
+                    destination_observation: "o".to_owned(),
+                },
+                true,
+            ),
+            (
+                "a synchronization",
+                Intent::ItemSync {
+                    root: root.clone(),
+                    kind,
+                    id: item.clone(),
+                },
+                true,
+            ),
+            (
+                "a republish",
+                Intent::ItemRepublish {
+                    root: root.clone(),
+                    kind,
+                    id: item.clone(),
+                },
+                true,
+            ),
+            (
+                "a close",
+                Intent::TicketClose {
+                    root: root.clone(),
+                    id: item.clone(),
+                },
+                false,
+            ),
+            (
+                "a context's preparation",
+                Intent::ContextPrepare {
+                    root: root.clone(),
+                    kind,
+                    id: item.clone(),
+                    intent: manyhands::repository::ContextPrepareIntent::Edit,
+                },
+                false,
+            ),
+            (
+                "the primary's synchronization",
+                Intent::RepoSync { root: root.clone() },
+                false,
+            ),
+            ("a check", Intent::PollOnce { root: root.clone() }, false),
+        ];
+        let mut failures: Vec<String> = Vec::new();
+        for (name, intent, touches) in rows {
+            for attempt in [1, 2] {
+                let event = WorkerEvent::Queued(DesktopRequest {
+                    id: DesktopRequestId(1),
+                    request_id: RequestId::new(),
+                    intent: intent.clone(),
+                    confirmation: None,
+                    lane: Lane::User,
+                    attempt,
+                    state: RequestState::Queued,
+                    registered_root: None,
+                });
+                let found = heard(&event, &Operations::default());
+                let expected = touches.then(|| of(&item));
+                if found != expected {
+                    failures.push(format!(
+                        "{name}, attempt {attempt}: found {found:?}, expected {expected:?}"
+                    ));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "LP6's rows that fail:\n{}",
             failures.join("\n")
         );
     }

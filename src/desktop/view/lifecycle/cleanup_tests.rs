@@ -34,6 +34,7 @@ use crate::desktop::{
     model::{
         activity::rows::{RowKey, Target},
         lifecycle_lock::{LockSource, LockState},
+        navigation::Pane,
         polling::{Answer, AttemptTarget, Clock, Disposition, PollAttempt, TargetKind},
     },
     services::{
@@ -45,7 +46,7 @@ use crate::desktop::{
         fixtures::{Fixture, item_id},
     },
     view::{
-        activity_support::{refresh, row},
+        activity_support::{act, refresh, row},
         drafts::row_id,
         harness::{Shell, key},
         item::LIFECYCLE_ACTION,
@@ -212,6 +213,210 @@ async fn clean_up_submits_context_cleanup(cx: &mut TestAppContext) {
             Some("Cleaned up".to_owned()),
             vec![format!("Deleted {BRANCH} on origin."), REMOVED.to_owned()]
         )
+    );
+}
+
+/// Part I item 4, K149: a poll that reported a ticket and a document `merged`
+/// offers Clean up… for each in Activity, and the offer opens Task 11's
+/// dialog on a cleanup of that item, not of another, whose Confirm sends
+/// `ContextCleanup` of it, confirmed, naming its kind; nothing else is sent.
+/// Every answer is canned (the preview and the job), and the poll is the
+/// schedule's own, applied by hand, so nothing reaches a network and nothing
+/// waits on a clock.
+#[gpui_kit::test]
+async fn clean_up_from_activity_opens_the_dialog(cx: &mut TestAppContext) {
+    use manyhands::repository::DocumentPromoteInput;
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    saved_ticket(&fixture, &root, "Merged", "");
+    super::privacy_promote_tests::saved_document(&fixture, &root);
+    fixture.refresh(&root);
+    let prepared = |action: Action| {
+        let mutation = match action.kind() {
+            ItemDtoKind::Ticket => Mutation::TicketClose(TicketCloseInput {
+                root: root.clone(),
+                id: item_id(TICKET),
+            }),
+            ItemDtoKind::Document => Mutation::DocumentPromote(DocumentPromoteInput {
+                root: root.clone(),
+                id: item_id(DOCUMENT),
+            }),
+        };
+        let mut prepared = fixture.service().prepare(&mutation);
+        let Some(PrepareDataDto::Preview(preview)) = prepared.data.as_mut() else {
+            panic!("the real prepare is ready");
+        };
+        preview.details = details(&root, action);
+        prepared
+    };
+    let (ticket_prepared, document_prepared) =
+        (prepared(Action::Cleanup), prepared(Action::CleanupDocument));
+    // Paused, with polling on and the clock moved by hand, so that the
+    // scheduler hears the requests and no poll replaces what the test reports.
+    fixture.publish_over_ssh(&root);
+    fixture.pause_polling(&root);
+    let rig = Rig::over(fixture, vec![root.clone()], cx);
+    let _ = rig.services.clone().with_polling();
+    rig.policy(
+        0,
+        crate::desktop::model::polling::Policy {
+            paused: true,
+            ..crate::desktop::view::settings::polling_support::policy()
+        },
+        cx,
+    );
+    let shell = &rig.shell;
+    shell.set_mode(true, cx);
+    // The repository's lifecycle rows were read, and none is listed.
+    shell.operations(cx).update(cx, |operations, cx| {
+        let stamp = operations.load_pending(key(&root));
+        let listed = ReadResult::Ok(OperationListDto {
+            items: Vec::new(),
+            complete: true,
+        });
+        assert!(operations.apply_pending(stamp, listed));
+        cx.notify();
+    });
+    // The poll reported both `merged`.
+    let now = rig.clock.now();
+    let reported = |item: &str, kind| AttemptTarget {
+        item_id: Some(item_id(item)),
+        kind: Some(kind),
+        disposition: Disposition::Merged,
+        main: false,
+    };
+    let attempt = PollAttempt {
+        root: key(&root),
+        operation: OperationId::new(),
+        answer: Answer::Completed,
+        completed_at: Some(now.utc),
+        next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
+        targets: vec![
+            reported(TICKET, TargetKind::Ticket),
+            reported(DOCUMENT, TargetKind::Document),
+        ],
+        index_pending: false,
+    };
+    rig.services.scheduler().update(cx, |scheduler, cx| {
+        scheduler.schedule_mut().after(&now, &attempt);
+        cx.notify();
+    });
+    shell.run(cx);
+    refresh(shell, cx);
+
+    for (action, item, prepared) in [
+        (Action::Cleanup, TICKET, ticket_prepared),
+        (Action::CleanupDocument, DOCUMENT, document_prepared),
+    ] {
+        let offer = RowKey::CleanupOffer {
+            root: key(&root),
+            item: item_id(item),
+        };
+        let shown = row(shell, &offer, cx).unwrap_or_else(|| panic!("{action:?}: no offer"));
+        assert_eq!(
+            shown.row.button.as_ref().map(|offer| offer.label.as_str()),
+            Some("Clean up\u{2026}"),
+            "{action:?}: the offer's button"
+        );
+        let before = cleanups(shell, cx).len();
+        shell
+            .backend
+            .answer_next_prepare(action.command(), prepared);
+        act(shell, &offer, "Clean up\u{2026}", cx);
+        until_present(shell, "lifecycle-confirm", cx).await;
+        assert_eq!(
+            shell.label("lifecycle-confirm", cx).as_deref(),
+            Some("Clean up"),
+            "{action:?}: the dialog is the cleanup's"
+        );
+        assert_eq!(
+            cleanups(shell, cx).len(),
+            before,
+            "{action:?}: opening it sent nothing"
+        );
+        shell
+            .backend
+            .answer_job(JobKind::ContextCleanup, cleaned_up(&root, action, false));
+        // Time passes before the person confirms: the request is heard after
+        // the attempt completed.
+        rig.clock.advance(std::time::Duration::from_secs(1));
+        shell.click("lifecycle-confirm", cx);
+        let sent = cleanups(shell, cx);
+        assert_eq!(sent.len(), before + 1, "{action:?}: one cleanup was sent");
+        let last = *sent.last().expect("a cleanup");
+        let request = shell
+            .operations(cx)
+            .read_with(cx, |operations, _| operations.request(last).cloned())
+            .expect("the request is listed");
+        assert!(
+            matches!(&request.intent, Intent::ContextCleanup { root: asked, id, kind }
+                if *asked == root && id.to_string() == item && *kind == action.kind()),
+            "{action:?}: the cleanup of the item the offer is for"
+        );
+        assert!(request.confirmation.is_some(), "{action:?}: confirmed");
+        shell.until_ended(last, cx).await;
+        shell.run(cx);
+        shell.keys("escape", cx);
+        // LP6: the request the scheduler heard after the attempt completed
+        // takes the item's offer away, until a later attempt reports it.
+        refresh(shell, cx);
+        assert!(
+            row(shell, &offer, cx).is_none(),
+            "{action:?}: its offer is left out once it was asked to clean up"
+        );
+    }
+    // LP6: once the lists have shown when the ticket and the document changed
+    // (selecting the repository reads both), an attempt that completed before
+    // that no longer offers either, and one that completed after offers both
+    // again, the cleanups they were asked for being before it.
+    shell.click(("repo-row", 0usize), cx);
+    shell.use_list(Pane::Tickets, cx);
+    let changed = shell
+        .workspace
+        .read_with(cx, |workspace, _| {
+            workspace.changed_at(&key(&root), &item_id(TICKET))
+        })
+        .expect("the list showed when the ticket changed");
+    for (completed, offered) in [
+        (changed - time::Duration::hours(1), false),
+        (changed + time::Duration::hours(1), true),
+    ] {
+        let attempt = PollAttempt {
+            completed_at: Some(completed),
+            ..attempt.clone()
+        };
+        rig.services.scheduler().update(cx, |scheduler, cx| {
+            scheduler.schedule_mut().after(&now, &attempt);
+            cx.notify();
+        });
+        shell.run(cx);
+        refresh(shell, cx);
+        for item in [TICKET, DOCUMENT] {
+            let offer = RowKey::CleanupOffer {
+                root: key(&root),
+                item: item_id(item),
+            };
+            assert_eq!(
+                row(shell, &offer, cx).is_some(),
+                offered,
+                "{item}: an attempt completed at {completed}, the list showed it changed at \
+                 {changed}"
+            );
+        }
+    }
+    assert!(
+        shell
+            .requests(cx, |request| matches!(
+                request.intent,
+                Intent::TicketClose { .. }
+                    | Intent::DocumentPromote { .. }
+                    | Intent::TicketWithdrawClosure { .. }
+                    | Intent::ContextRetire { .. }
+            ))
+            .is_empty(),
+        "no close, approval, withdraw or retirement was sent"
     );
 }
 

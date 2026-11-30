@@ -183,6 +183,30 @@ impl Operations {
         &self.locks
     }
 
+    /// Whether Clean up… may be offered for the item `id` of `kind` in `root`
+    /// as far as the lifecycle rows and the retirements say (design Part K,
+    /// LP6), for the item's header and for the poll's offers alike: no
+    /// lifecycle row is listed for it, with or without an operation ID,
+    /// locked or not; its repository's rows have been read and the last read
+    /// did not fail; and no retirement of it is offered (`retire_offered`),
+    /// queued or running (`worker_retiring`, which only the worker knows, and
+    /// this model's marks and entries). A prepare would refuse the item
+    /// otherwise (Cycle 05 CC3), or a retirement would take its copy.
+    pub(crate) fn cleanup_open(
+        &self,
+        root: &str,
+        kind: ItemDtoKind,
+        id: &str,
+        retire_offered: bool,
+        worker_retiring: bool,
+    ) -> bool {
+        self.locks.rows_known(root)
+            && !self.locks.lists(&LockKey::new(root, id))
+            && !retire_offered
+            && !worker_retiring
+            && !self.is_retiring(root, kind, id)
+    }
+
     /// The lifecycle lock's state, to change.
     pub(crate) fn locks_mut(&mut self) -> &mut LifecycleLocks {
         &mut self.locks

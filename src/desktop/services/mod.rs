@@ -998,10 +998,6 @@ impl Services {
         id: &str,
         cx: &App,
     ) -> bool {
-        let locks = self.operations.read(cx).locks();
-        if !locks.rows_known(root) || locks.lists(&LockKey::new(root, id)) {
-            return false;
-        }
         let offered = self
             .scheduler
             .read(cx)
@@ -1020,7 +1016,13 @@ impl Services {
                         )
                     )
             });
-        !offered && !self.retiring(root, kind, id, cx)
+        self.operations.read(cx).cleanup_open(
+            root,
+            kind,
+            id,
+            offered,
+            self.worker.retirement_in_flight(root, kind, id),
+        )
     }
 
     /// Where the item `id` of `kind` in `root` stands under every lock: the
