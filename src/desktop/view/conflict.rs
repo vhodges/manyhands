@@ -96,6 +96,9 @@ pub(crate) const NOTE_MERGE: &str = "Saving lets the merge continue.";
 /// own, "Approving" and "Approved" (Part F items 4 and 7; for the owner's
 /// eye).
 pub(crate) const NOTE_APPROVE: &str = "Saving lets the approval continue.";
+/// A withdraw's: the closure is taken back, and nothing closes or merges (for
+/// the owner's eye).
+pub(crate) const NOTE_WITHDRAW: &str = "Saving lets the withdrawal continue.";
 /// `external_change`: the comparison was read again (P11).
 pub(crate) const CHANGED: &str = "This changed while you were choosing.";
 /// A Save found another window's set of this conflict (R-12).
@@ -163,6 +166,8 @@ pub(crate) enum SheetSource {
     Merge(Option<DesktopRequestId>),
     /// A pull-request promote's, likewise: it merges nothing.
     Approve(Option<DesktopRequestId>),
+    /// A withdraw's, likewise: it takes a closure back.
+    Withdraw(Option<DesktopRequestId>),
 }
 
 impl SheetSource {
@@ -174,6 +179,7 @@ impl SheetSource {
             Self::Close(_) => NOTE_CLOSE.to_owned(),
             Self::Merge(_) => NOTE_MERGE.to_owned(),
             Self::Approve(_) => NOTE_APPROVE.to_owned(),
+            Self::Withdraw(_) => NOTE_WITHDRAW.to_owned(),
         }
     }
 
@@ -183,6 +189,7 @@ impl SheetSource {
         match self {
             Self::Close(held) => Some((LifecycleVerb::Close, held)),
             Self::Merge(held) | Self::Approve(held) => Some((LifecycleVerb::Promote, held)),
+            Self::Withdraw(held) => Some((LifecycleVerb::Withdraw, held)),
             Self::Share | Self::Post | Self::Local => None,
         }
     }
@@ -190,9 +197,12 @@ impl SheetSource {
     fn conflict(self) -> ConflictSource {
         match self {
             Self::Local => ConflictSource::Local,
-            Self::Share | Self::Post | Self::Close(_) | Self::Merge(_) | Self::Approve(_) => {
-                ConflictSource::Remote
-            }
+            Self::Share
+            | Self::Post
+            | Self::Close(_)
+            | Self::Merge(_)
+            | Self::Approve(_)
+            | Self::Withdraw(_) => ConflictSource::Remote,
         }
     }
 }

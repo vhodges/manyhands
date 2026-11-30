@@ -11,7 +11,7 @@ use manyhands::repository::{
     OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput, PollResumeInput,
     RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput, RepoEnableInput,
     RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput, TicketCloseInput,
-    TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput,
+    TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput, TicketWithdrawClosureInput,
     keys::{KeyProtection, KeyStore, SecretPassphrase},
 };
 
@@ -374,6 +374,12 @@ impl Intent {
                 root: root.clone(),
                 id: id.clone(),
             }),
+            Self::TicketWithdrawClosure { root, id } => {
+                Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput {
+                    root: root.clone(),
+                    id: id.clone(),
+                })
+            }
             Self::ConflictResolve {
                 root,
                 operation_id,

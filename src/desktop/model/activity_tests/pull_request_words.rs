@@ -3,8 +3,9 @@
 //! of <item>", a promote "Approving <item>" and "Approved <item>", with the
 //! `Words.verb` forms "record the closure of <item>" and "approve <item>"
 //! and the stage words of the path. A direct repository's words are today's.
-//! The withdraw's and the cleanup's words come with their intents (Tasks 9
-//! and 11).
+//! A withdraw reads "Withdrawing the closure of <item>" and "Withdrew the
+//! closure of <item>" (Task 9); the cleanup's words come with its intent
+//! (Task 11).
 
 use manyhands::repository::{
     OperationAction, OperationDto, OperationFamily, OperationId, OperationListDto,
@@ -30,6 +31,10 @@ fn pull_request_request_words() {
         root: root(),
         id: item(),
     };
+    let withdraw = || Intent::TicketWithdrawClosure {
+        root: root(),
+        id: item(),
+    };
     // Intent, the repository's mode, then what its row says queued, running
     // at a stage, finished and refused.
     #[allow(clippy::type_complexity)]
@@ -45,6 +50,21 @@ fn pull_request_request_words() {
                 "Recording the closure of \u{201c}Plan\u{201d}\u{2026} \u{b7} Sharing the branch\u{2026}",
                 "Recorded the closure of \u{201c}Plan\u{201d}",
                 "Couldn't record the closure of \u{201c}Plan\u{201d}",
+            ],
+        ),
+        (
+            "a withdraw",
+            withdraw(),
+            true,
+            // `recording` is reported by a rerun, retry, resend or resume
+            // only, and says what the step does (Ruling 6a-4).
+            [ProgressStage::Recording, ProgressStage::Publishing],
+            [
+                "Waiting to withdraw the closure of \u{201c}Plan\u{201d}",
+                "Withdrawing the closure of \u{201c}Plan\u{201d}\u{2026} \u{b7} Withdrawing the closure\u{2026}",
+                "Withdrawing the closure of \u{201c}Plan\u{201d}\u{2026} \u{b7} Sharing the branch\u{2026}",
+                "Withdrew the closure of \u{201c}Plan\u{201d}",
+                "Couldn't withdraw the closure of \u{201c}Plan\u{201d}",
             ],
         ),
         (
@@ -133,7 +153,7 @@ fn pull_request_request_words() {
         root: root(),
         operation_id: OperationId::parse(operation).unwrap(),
     };
-    let listed = |action: OperationAction| OperationDto {
+    let listed = |(action, command): (OperationAction, Option<&'static str>)| OperationDto {
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -146,16 +166,26 @@ fn pull_request_request_words() {
         worktree: None,
         updated_at: None,
         failure_code: None,
-        attribution: Default::default(),
+        attribution: manyhands::repository::OperationAttributionDto {
+            command: command.map(str::to_owned),
+            ..Default::default()
+        },
     };
-    // Name, the mode, the row listed, the operation resumed, and the stage
-    // words after each of `Recording` and `Publishing`.
+    // Name, the mode, the row listed (its action and its request's
+    // command), the operation resumed, and the stage words after each of
+    // `Recording` and `Publishing`.
     #[allow(clippy::type_complexity)]
-    let resumes: Vec<(&str, bool, Option<OperationAction>, &str, [&str; 2])> = vec![
+    let resumes: Vec<(
+        &str,
+        bool,
+        Option<(OperationAction, Option<&'static str>)>,
+        &str,
+        [&str; 2],
+    )> = vec![
         (
             "a resumed pull-request close",
             true,
-            Some(OperationAction::Close),
+            Some((OperationAction::Close, None)),
             LISTED,
             [
                 "Recording the closure\u{2026}",
@@ -163,9 +193,19 @@ fn pull_request_request_words() {
             ],
         ),
         (
+            "a resumed withdraw (its row's command)",
+            true,
+            Some((OperationAction::Close, Some("ticket withdraw-closure"))),
+            LISTED,
+            [
+                "Withdrawing the closure\u{2026}",
+                "Sharing the branch\u{2026}",
+            ],
+        ),
+        (
             "a resumed pull-request promote",
             true,
-            Some(OperationAction::Promote),
+            Some((OperationAction::Promote, None)),
             LISTED,
             [
                 "Recording the closure\u{2026}",
@@ -175,14 +215,14 @@ fn pull_request_request_words() {
         (
             "a resumed direct close",
             false,
-            Some(OperationAction::Close),
+            Some((OperationAction::Close, None)),
             LISTED,
             ["Marking it closed\u{2026}", "Sharing trunk\u{2026}"],
         ),
         (
             "a resume of an operation no lifecycle row lists, in a pull-request repository",
             true,
-            Some(OperationAction::Close),
+            Some((OperationAction::Close, None)),
             OTHER,
             ["Marking it closed\u{2026}", "Sharing trunk\u{2026}"],
         ),
@@ -285,6 +325,10 @@ fn pull_request_answer_lines() {
         root: root(),
         id: item(),
     };
+    let withdraw = || Intent::TicketWithdrawClosure {
+        root: root(),
+        id: item(),
+    };
     #[allow(clippy::type_complexity)]
     let rows: Vec<(&str, Intent, bool, Envelope<MutationDataDto>, Option<&str>)> = vec![
         (
@@ -340,6 +384,34 @@ fn pull_request_answer_lines() {
             )
             .with_data(close_data("close", Some("published"))),
             Some("The branch already holds a closure."),
+        ),
+        (
+            "a withdraw, shared",
+            withdraw(),
+            true,
+            Envelope::mutation(
+                "ticket withdraw-closure",
+                scope.clone(),
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("withdraw", Some("published"))),
+            Some(
+                "The pull request stays open: decline it on the forge, or close the ticket again later.",
+            ),
+        ),
+        (
+            "a withdraw of a branch that holds no closure",
+            withdraw(),
+            true,
+            Envelope::mutation(
+                "ticket withdraw-closure",
+                scope.clone(),
+                Outcome::Noop,
+                ResultCode::AlreadyApplied,
+            )
+            .with_data(close_data("withdraw", None)),
+            Some("The branch holds no closure."),
         ),
         (
             "a pull-request promote, shared",
@@ -404,10 +476,27 @@ fn pull_request_answer_lines() {
     // resumed promote say what the answer says, not "Nothing was merged into
     // <primary>.".
     const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
-    for (name, action, envelope, want) in [
+    for (name, action, command, envelope, want) in [
+        (
+            "a resumed withdraw",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            Envelope::mutation(
+                "operation resume",
+                Scope {
+                    branch: Some("manyhands/ticket/tk".to_owned()),
+                    ..Scope::default()
+                },
+                Outcome::Success,
+                ResultCode::Ok,
+            )
+            .with_data(close_data("withdraw", Some("published"))),
+            "The pull request stays open: decline it on the forge, or close the ticket again later.",
+        ),
         (
             "a resumed pull-request close",
             OperationAction::Close,
+            None,
             Envelope::mutation(
                 "operation resume",
                 Scope {
@@ -423,6 +512,7 @@ fn pull_request_answer_lines() {
         (
             "a resumed pull-request promote",
             OperationAction::Promote,
+            None,
             Envelope::mutation(
                 "operation resume",
                 Scope::default(),
@@ -451,7 +541,10 @@ fn pull_request_answer_lines() {
                     worktree: None,
                     updated_at: None,
                     failure_code: None,
-                    attribution: Default::default(),
+                    attribution: manyhands::repository::OperationAttributionDto {
+                        command: command.map(str::to_owned),
+                        ..Default::default()
+                    },
                 }],
                 complete: true,
             }),

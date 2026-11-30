@@ -1300,6 +1300,10 @@ mod tests {
             root: root.clone(),
             id: item(DOC),
         };
+        let withdraw = || Intent::TicketWithdrawClosure {
+            root: root.clone(),
+            id: item(ITEM),
+        };
         let resume = |operation: &str| Intent::OperationResume {
             root: root.clone(),
             operation_id: OperationId::parse(operation).unwrap(),
@@ -1457,6 +1461,57 @@ mod tests {
                 Some(DOC),
                 effects(Unchanged, Published, none),
                 shared(DOC, false),
+            ),
+            // A withdraw, own: the branch, whatever the mode known (K172).
+            row(
+                "K172 a withdraw published",
+                true,
+                Listed::Nothing,
+                withdraw(),
+                Some(branch("withdraw")),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K172 a withdraw current",
+                true,
+                Listed::Nothing,
+                withdraw(),
+                Some(branch("withdraw")),
+                Some(ITEM),
+                effects(Committed, Current, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K172 a withdraw's blocked stop, published, in a repository not yet listed",
+                false,
+                Listed::Nothing,
+                withdraw(),
+                Some(direct(ItemDtoKind::Ticket, ITEM)),
+                Some(ITEM),
+                effects(Committed, Published, none),
+                shared(ITEM, false),
+            ),
+            row(
+                "K175b a withdraw committed, publication pending",
+                true,
+                Listed::Nothing,
+                withdraw(),
+                Some(branch("withdraw")),
+                Some(ITEM),
+                effects(Committed, Pending, none),
+                saved(ITEM, TargetKind::Ticket),
+            ),
+            row(
+                "K175b a withdraw that wrote nothing",
+                true,
+                Listed::Nothing,
+                withdraw(),
+                Some(branch("withdraw")),
+                Some(ITEM),
+                effects(Unchanged, NotRequested, none),
+                None,
             ),
             // A close or new branch that committed and did not publish is a
             // save: the ticket reads unshared (Ruling 6a-2).

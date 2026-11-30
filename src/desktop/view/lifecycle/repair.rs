@@ -54,7 +54,7 @@ use crate::desktop::{
     services::{
         ReadResult, Services,
         conflicts::LocalObservation,
-        requests::{DesktopRequestId, Intent, Lane, RequestState},
+        requests::{DesktopRequestId, Intent, Lane, LifecycleVerb, RequestState},
     },
     view::conflict::{Opening, ResolveSheet, SheetSource},
 };
@@ -358,7 +358,13 @@ impl LifecycleDialog {
         };
         // A pull-request repository's promote merges nothing, so its child's
         // conflict reads "approval", not "merge" (K90c).
+        // A withdraw's child's reads "withdrawal" (K90d).
         let source = match self.heading.kind {
+            ItemDtoKind::Ticket
+                if self.intent.lifecycle_verb() == Some(LifecycleVerb::Withdraw) =>
+            {
+                SheetSource::Withdraw(held)
+            }
             ItemDtoKind::Ticket => SheetSource::Close(held),
             ItemDtoKind::Document if self.pull_request(cx) == Some(true) => {
                 SheetSource::Approve(held)

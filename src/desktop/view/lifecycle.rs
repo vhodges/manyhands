@@ -751,3 +751,7 @@ mod stages_tests;
 #[cfg(all(test, feature = "desktop-test-support"))]
 #[path = "lifecycle/privacy_secret_tests.rs"]
 mod privacy_secret_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+#[path = "lifecycle/withdraw_tests.rs"]
+mod withdraw_tests;

@@ -61,7 +61,7 @@ use super::{
 use crate::desktop::{
     model::{
         activity::{
-            copy::{SHARE_ITEM, VERB_APPROVING, VERB_CLOSING, setup_pending},
+            copy::{SHARE_ITEM, VERB_APPROVING, VERB_CLOSING, VERB_WITHDRAWING, setup_pending},
             lifecycle_lines::{
                 BranchNames, BranchOutcome, LifecyclePath, answer_blockers, branch_outcome,
                 branch_written,
@@ -71,7 +71,7 @@ use crate::desktop::{
         operations::{conflict_of, primary_name, stage_words},
         publication::host_authority,
     },
-    services::requests::{DesktopRequestId, RequestState},
+    services::requests::{DesktopRequestId, LifecycleVerb, RequestState},
     view::item::ItemRoute,
 };
 
@@ -243,17 +243,22 @@ impl LifecycleDialog {
         }
     }
 
-    /// Whether `envelope` is a close's unresolved history (F7-16a, Ruling
-    /// 8-1a): `recovery_required` with no data and nothing written, from a
-    /// run whose held preview names the existing-branch path. The library's
-    /// close runs its context child before it records anything, so this stop
-    /// writes nothing; a no-data stop with a commit written is F7-23's, and
-    /// one with no such preview (a new branch, a resume) is today's.
+    /// Whether `envelope` is a close's or a withdraw's unresolved history
+    /// (F7-16a, F7-39a, Ruling 8-1a, Ruling 9-1): `recovery_required` with no
+    /// data and nothing written, from a run whose held preview names the
+    /// existing-branch path or a withdraw. The library's close and withdraw
+    /// run their context child before they record anything (`promote_branch`
+    /// at `confirmed`), so this stop writes nothing; a no-data stop with a
+    /// commit written is F7-23's, and one with no such preview (a new
+    /// branch, a resume) is today's.
     pub(super) fn history_stop(&self, envelope: &Envelope<MutationDataDto>) -> bool {
         envelope.data.is_none()
             && envelope.code == ResultCode::RecoveryRequired
             && !branch_written(envelope)
-            && self.held_path() == Some(LifecyclePath::PullRequestClose)
+            && matches!(
+                self.held_path(),
+                Some(LifecyclePath::PullRequestClose | LifecyclePath::Withdraw)
+            )
     }
 
     /// The way out of `envelope`: the library's; for a resume that stopped on
@@ -285,9 +290,10 @@ impl LifecycleDialog {
     /// message (R-27): the repository's setting change has not merged yet,
     /// and the verb of this request waits for it.
     pub(super) fn setup_pending_words(&self) -> String {
-        let verb = match self.heading.kind {
-            ItemDtoKind::Ticket => VERB_CLOSING,
-            ItemDtoKind::Document => VERB_APPROVING,
+        let verb = match (self.intent.lifecycle_verb(), self.heading.kind) {
+            (Some(LifecycleVerb::Withdraw), _) => VERB_WITHDRAWING,
+            (_, ItemDtoKind::Ticket) => VERB_CLOSING,
+            (_, ItemDtoKind::Document) => VERB_APPROVING,
         };
         setup_pending(&self.heading.repository, verb, &self.primary())
     }

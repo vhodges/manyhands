@@ -23,10 +23,13 @@ use manyhands::{
 
 use super::copy::{
     ALREADY_APPROVED, ALREADY_CLOSED, ALREADY_CLOSING, ALREADY_SHARED_BRANCH, BRANCH_DELETED,
-    BRANCH_HOLDS_A_CLOSURE, CLOSURE_RECORDED, CLOSURE_RECORDED_ON_NEW_BRANCH, OLD_COPY_REMOVED,
-    READY_FOR_A_PULL_REQUEST, REMOTE_CHANGED, SAVES_SINCE_SHARED, SHARING_IS_PENDING, already_in,
-    branch_gone_approve_again, branch_gone_close_again, primary_holds_a_closure,
-    primary_holds_the_document, recorded_on, shared_with,
+    BRANCH_HOLDS_A_CLOSURE, BRANCH_HOLDS_NO_CLOSURE, CLOSURE_RECORDED,
+    CLOSURE_RECORDED_ON_NEW_BRANCH, CLOSURE_WITHDRAWN, NOTHING_TO_WITHDRAW, OLD_COPY_REMOVED,
+    PULL_REQUEST_STAYS_OPEN, READY_FOR_A_PULL_REQUEST, REMOTE_CHANGED,
+    REPUBLISH_TO_SHARE_THE_WITHDRAWAL, SAVES_SINCE_SHARED, SHARING_IS_PENDING, already_in,
+    branch_gone_approve_again, branch_gone_close_again, branch_gone_withdraw_again,
+    primary_holds_a_closure, primary_holds_the_closure, primary_holds_the_document,
+    primary_or_branch_holds_a_closure, recorded_on, shared_with, withdrawn_on,
 };
 use crate::desktop::services::requests::LifecycleVerb;
 
@@ -87,7 +90,8 @@ pub(crate) enum LifecyclePath {
     NewBranch,
     /// A pull-request repository's promote: the document's branch shared.
     PullRequestPromote,
-    /// A withdrawn closure. Its steps are Task 9's.
+    /// A withdrawn closure: the closure taken back on the ticket's branch
+    /// and the branch shared.
     Withdraw,
     /// A cleanup. Its step is Task 11's.
     Cleanup,
@@ -264,6 +268,9 @@ pub(crate) struct Reach {
 struct BranchReach {
     /// A promote's one step is its sharing alone.
     promote: bool,
+    /// A withdraw's commit takes a closure back: it is no closure recorded
+    /// (Table F3).
+    withdraw: bool,
     /// The record wrote or kept a closure, or shared the branch.
     started: bool,
     /// The closure is recorded, or the branch already held it.
@@ -279,6 +286,7 @@ impl BranchReach {
                 let shared = data.publication.is_some();
                 Some(Self {
                     promote: false,
+                    withdraw: data.action == PullRequestClosureAction::Withdraw,
                     started: data.closure.recording != PullRequestClosureRecording::Nothing
                         || shared,
                     recorded: matches!(
@@ -293,6 +301,7 @@ impl BranchReach {
                 let shared = data.publication.is_some();
                 Some(Self {
                     promote: true,
+                    withdraw: false,
                     started: shared,
                     recorded: false,
                     shared,
@@ -336,7 +345,8 @@ impl Reach {
             branch,
             integrated,
             recorded: data.is_some_and(|data| data.recording.is_some())
-                || effects.checkpoint == manyhands::results::CheckpointEffect::Committed
+                || (effects.checkpoint == manyhands::results::CheckpointEffect::Committed
+                    && !branch.is_some_and(|branch| branch.withdraw))
                 || integrated
                 || past(StepKey::MarkClosed),
             shared,
@@ -429,7 +439,7 @@ pub(crate) struct BranchNames<'a> {
 }
 
 /// What the dialog and Activity say of a pull-request close's, a new
-/// branch's or a promote's answer (Part F item 7, Table F7). Nothing in it
+/// branch's, a withdraw's or a promote's answer (Part F item 7, Table F7). Nothing in it
 /// names a merge into the primary branch or a sharing of it (Ruling 0-1).
 #[derive(Default)]
 pub(crate) struct BranchOutcome {
@@ -457,8 +467,8 @@ pub(crate) fn branch_written(envelope: &Envelope<MutationDataDto>) -> bool {
     named || envelope.effects.checkpoint == manyhands::results::CheckpointEffect::Committed
 }
 
-/// The outcome of `envelope` on `path`, a pull-request close, new branch or
-/// promote; `None` on any other path, which says what it says today.
+/// The outcome of `envelope` on `path`, a pull-request close, new branch,
+/// withdraw or promote; `None` on any other path, which says what it says today.
 pub(crate) fn branch_outcome(
     envelope: &Envelope<MutationDataDto>,
     path: LifecyclePath,
@@ -590,7 +600,63 @@ pub(crate) fn branch_outcome(
                 _ => {}
             }
         }
-        LifecyclePath::Direct | LifecyclePath::Withdraw | LifecyclePath::Cleanup => return None,
+        LifecyclePath::Withdraw => {
+            let data = match &envelope.data {
+                Some(MutationDataDto::PullRequestClosure(data)) => Some(data),
+                _ => None,
+            };
+            match code {
+                // No link: a closing ticket's pull request is on the forge
+                // already, and the answer's link is the earlier close's
+                // (F7-36).
+                ResultCode::Ok => {
+                    outcome.header = Some(CLOSURE_WITHDRAWN.to_owned());
+                    outcome.lines.push(PULL_REQUEST_STAYS_OPEN.to_owned());
+                }
+                ResultCode::AlreadyApplied => {
+                    outcome.header = Some(NOTHING_TO_WITHDRAW.to_owned());
+                    outcome.lines.push(BRANCH_HOLDS_NO_CLOSURE.to_owned());
+                }
+                // Four sources reach here (F7-37): the data tells one apart
+                // by its `already_closed` blockers, and cannot tell the
+                // others (Ruling 6a-8).
+                ResultCode::TicketClosed => {
+                    outcome.header = Some(ALREADY_CLOSED.to_owned());
+                    outcome
+                        .lines
+                        .push(if data.is_some_and(|data| !data.blockers.is_empty()) {
+                            primary_holds_the_closure(names.primary)
+                        } else {
+                            primary_or_branch_holds_a_closure(names.primary)
+                        });
+                    outcome.own_way_on = true;
+                }
+                // The library routes Republish…, and a new prepare only when
+                // nothing was written (F7-38).
+                ResultCode::RemoteBranchDeleted => {
+                    outcome.header = Some(BRANCH_DELETED.to_owned());
+                    outcome.lines.push(if branch_written(envelope) {
+                        REPUBLISH_TO_SHARE_THE_WITHDRAWAL.to_owned()
+                    } else {
+                        branch_gone_withdraw_again(remote)
+                    });
+                    outcome.own_way_on = true;
+                }
+                // The publication remote changed after the commit was written
+                // (decision 10, F7-39); with no data, a stop of the context
+                // child (F7-39a).
+                ResultCode::RecoveryRequired if data.is_some() => {
+                    if data.is_some_and(|data| data.checkpoint_oid.is_some()) {
+                        outcome.lines.extend(names.branch.map(withdrawn_on));
+                    }
+                    outcome.lines.push(REMOTE_CHANGED.to_owned());
+                    outcome.own_way_on = true;
+                }
+                ResultCode::DiscoveryPending => outcome.own_way_on = true,
+                _ => {}
+            }
+        }
+        LifecyclePath::Direct | LifecyclePath::Cleanup => return None,
     }
     Some(outcome)
 }

@@ -24,7 +24,7 @@ use super::{
 };
 use crate::desktop::{
     model::{
-        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, ItemReads, REPAIR},
+        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, ItemReads, REPAIR, WITHDRAW_CLOSURE},
         list_state::LABEL_BUSY,
         navigation::OpenTarget,
     },
@@ -1123,6 +1123,82 @@ fn the_closing_ticket_s_pill_and_facts(cx: &mut TestAppContext) {
             &sentence,
         );
         shell.keys("escape", cx);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Part E item 3, R-13, R-34: in a pull-request repository a ticket's header
+/// offers Close ticket… while it is open, Withdraw closure… while it is
+/// closing (and no Close ticket…), and nothing once closed; in a direct
+/// repository a closing ticket keeps Close ticket…, which finishes it, and
+/// has no Withdraw. Edit is offered for a closing ticket in both. Read as the
+/// action's words (`lifecycle_action`) and in the open tab's header, with
+/// the mode the workspace tells it.
+#[gpui_kit::test]
+fn a_closing_ticket_offers_withdraw_by_mode(cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState};
+
+    use super::header::lifecycle_action;
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, CODED, "Closing soon", "");
+    });
+    open(&shell, ticket(&root, CODED), cx);
+    let closure = |state: Option<ClosureState>| {
+        state.map(|state| ClosureDto {
+            state,
+            closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+            closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+            merged_at: None,
+            publication: Some(ClosurePublication::Published),
+        })
+    };
+    let (open_, closing, closed) = (
+        None,
+        Some(ClosureState::Closing),
+        Some(ClosureState::Closed),
+    );
+    let mut failures = Vec::new();
+    for (name, pull_request, state, want) in [
+        (
+            "a pull-request ticket, open",
+            true,
+            open_,
+            Some(CLOSE_TICKET),
+        ),
+        (
+            "a pull-request ticket, closing",
+            true,
+            closing,
+            Some(WITHDRAW_CLOSURE),
+        ),
+        ("a pull-request ticket, closed", true, closed, None),
+        ("a direct ticket, open", false, open_, Some(CLOSE_TICKET)),
+        (
+            "a direct ticket, closing",
+            false,
+            closing,
+            Some(CLOSE_TICKET),
+        ),
+        ("a direct ticket, closed", false, closed, None),
+    ] {
+        let mut item = shown(&shell, &root, CODED);
+        item.closure = closure(state);
+        let found = lifecycle_action(Some(ItemDtoKind::Ticket), Some(&item), pull_request);
+        if found != want {
+            failures.push(format!("{name}: the words are {found:?}, not {want:?}"));
+        }
+        // The tab's header, over the mode the list gave it.
+        shell.set_mode(pull_request, cx);
+        show_read(&shell, item, cx);
+        let found = shell.label(LIFECYCLE_ACTION, cx);
+        if found.as_deref() != want {
+            failures.push(format!("{name}: the header reads {found:?}, not {want:?}"));
+        }
+        // Edit is offered for an open or a closing ticket, in both.
+        if state != closed && !shell.present("item-edit", cx) {
+            failures.push(format!("{name}: Edit is not offered"));
+        }
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }

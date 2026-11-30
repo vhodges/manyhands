@@ -3,7 +3,8 @@
 //! lines, the Ask stage's lists and the `setup_pending` sentence. A constant,
 //! or a formatting function for a string with values.
 //!
-//! Every header and line is the design's, for the owner's eye (R-18, R-19).
+//! Every header and line is the design's, for the owner's eye (R-18, R-19),
+//! the withdraw's among them (Part F items 4 to 7, the tables of record).
 //! None of them says a merge into the primary branch or a sharing of it:
 //! nothing reaches it on a pull-request path (Ruling 0-1).
 
@@ -16,6 +17,19 @@ pub(crate) fn approve_for_pull_request_title(short: &str) -> String {
     format!("Approve {short} for a pull request?")
 }
 
+/// The titles of a withdraw: Ask names the item's short code or ID, Running
+/// and Failed are fixed, and Done is the outcome's own header
+/// (`CLOSURE_WITHDRAWN`).
+pub(crate) fn withdraw_title(short: &str) -> String {
+    format!("Withdraw the closure of {short}?")
+}
+pub(crate) const WITHDRAWING: &str = "Withdrawing\u{2026}";
+pub(crate) const COULDNT_WITHDRAW: &str = "Couldn't withdraw the closure";
+/// What a withdraw's `recording` stage reads, which only a rerun, retry,
+/// resend or resume reports (Ruling 6a-4; for the owner's eye): it lights
+/// the withdraw's own second step.
+pub(crate) const WITHDRAWING_THE_CLOSURE: &str = "Withdrawing the closure\u{2026}";
+
 /// The outcome headers of a pull-request close and a new branch.
 pub(crate) const CLOSURE_RECORDED: &str = "Closure recorded";
 pub(crate) const CLOSURE_RECORDED_ON_NEW_BRANCH: &str = "Closure recorded on a new branch";
@@ -24,6 +38,10 @@ pub(crate) const ALREADY_CLOSING: &str = "Already closing";
 pub(crate) const ALREADY_CLOSED: &str = "Already closed";
 /// A deleted shared branch, for a close, a new branch and a promote.
 pub(crate) const BRANCH_DELETED: &str = "Its branch was deleted";
+/// The outcome headers of a withdraw. A withdraw's `ticket_closed` reads
+/// `ALREADY_CLOSED`, and its deleted branch `BRANCH_DELETED`.
+pub(crate) const CLOSURE_WITHDRAWN: &str = "Closure withdrawn";
+pub(crate) const NOTHING_TO_WITHDRAW: &str = "Nothing to withdraw";
 /// The outcome headers of a pull-request promote.
 pub(crate) const READY_FOR_A_PULL_REQUEST: &str = "Ready for a pull request";
 pub(crate) const ALREADY_APPROVED: &str = "Already approved";
@@ -50,6 +68,27 @@ pub(crate) fn branch_gone_close_again(remote: &str) -> String {
         "Its branch is gone from {remote}. Close the ticket again to record the closure on a new branch."
     )
 }
+/// A withdraw's lines (Part F item 7, decisions 9 and 10, Ruling 6a-8).
+pub(crate) const BRANCH_HOLDS_NO_CLOSURE: &str = "The branch holds no closure.";
+pub(crate) const PULL_REQUEST_STAYS_OPEN: &str =
+    "The pull request stays open: decline it on the forge, or close the ticket again later.";
+pub(crate) fn primary_holds_the_closure(primary: &str) -> String {
+    format!("{primary} already holds the closure, so it can't be withdrawn.")
+}
+/// A withdraw's `ticket_closed` whose data cannot tell the primary's closure
+/// from the shared branch's (Ruling 6a-8).
+pub(crate) fn primary_or_branch_holds_a_closure(primary: &str) -> String {
+    format!(
+        "{primary} or the ticket's shared branch already holds a closure, so it can't be withdrawn."
+    )
+}
+pub(crate) fn branch_gone_withdraw_again(remote: &str) -> String {
+    format!("Its branch is gone from {remote}. Republish it, then withdraw again.")
+}
+pub(crate) const REPUBLISH_TO_SHARE_THE_WITHDRAWAL: &str = "Republish it to share the withdrawal.";
+pub(crate) fn withdrawn_on(branch: &str) -> String {
+    format!("Withdrawn on {branch}.")
+}
 pub(crate) fn branch_gone_approve_again(remote: &str) -> String {
     format!("Its branch is gone from {remote}. Republish it, then approve again.")
 }
@@ -68,6 +107,8 @@ pub(crate) const SHARE_ITEM: &str = "Share\u{2026}";
 
 /// The Ask stage's leads. A close's is the direct close's.
 pub(crate) const LEAD_APPROVE: &str = "Approving runs these steps in order. If one fails, it stops there and nothing after it happens.";
+/// A withdraw's, for the owner's eye.
+pub(crate) const LEAD_WITHDRAW: &str = "Withdrawing runs these steps in order. If one fails, it stops there and nothing after it happens.";
 /// The Ask stage's facts: the branch, the remote and the tip that is shared
 /// (Part F item 6).
 pub(crate) fn branch_line(branch: &str) -> String {
@@ -100,3 +141,7 @@ pub(crate) fn setup_pending(repository: &str, verb: &str, primary: &str) -> Stri
 }
 pub(crate) const VERB_CLOSING: &str = "Closing";
 pub(crate) const VERB_APPROVING: &str = "Approving";
+pub(crate) const VERB_WITHDRAWING: &str = "Withdrawing the closure";
+/// A withdraw's steps (Table F3): it has no Save step, and it brings in the
+/// primary and shares before it withdraws.
+pub(crate) const WITHDRAW_AND_SHARE: &str = "Withdraw the closure and share the branch";

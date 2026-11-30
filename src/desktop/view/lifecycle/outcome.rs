@@ -51,8 +51,8 @@ pub(crate) use crate::desktop::model::activity::lifecycle_lines::{
 use crate::desktop::{
     model::{
         activity::copy::{
-            COULDNT_FINISH_APPROVING, RECORDING_THE_CLOSURE, SHARING,
-            approve_for_pull_request_title,
+            COULDNT_FINISH_APPROVING, COULDNT_WITHDRAW, RECORDING_THE_CLOSURE, SHARING,
+            WITHDRAWING, approve_for_pull_request_title, withdraw_title,
         },
         publication::{HOST_CODES, KEY_CODES},
     },
@@ -88,8 +88,8 @@ pub(crate) struct Titles {
 }
 
 /// The titles of `path` for the item `short` names; `None` for the direct
-/// paths, whose titles stay Wave 04 Cycle 05b's, and for a withdraw and a
-/// cleanup until Tasks 9 and 11.
+/// paths, whose titles stay Wave 04 Cycle 05b's, and for a cleanup until
+/// Task 11.
 pub(crate) fn titles(path: LifecyclePath, short: &str) -> Option<Titles> {
     match path {
         LifecyclePath::PullRequestClose | LifecyclePath::NewBranch => Some(Titles {
@@ -102,7 +102,12 @@ pub(crate) fn titles(path: LifecyclePath, short: &str) -> Option<Titles> {
             running: SHARING,
             failed: COULDNT_FINISH_APPROVING,
         }),
-        LifecyclePath::Direct | LifecyclePath::Withdraw | LifecyclePath::Cleanup => None,
+        LifecyclePath::Withdraw => Some(Titles {
+            ask: withdraw_title(short),
+            running: WITHDRAWING,
+            failed: COULDNT_WITHDRAW,
+        }),
+        LifecyclePath::Direct | LifecyclePath::Cleanup => None,
     }
 }
 
@@ -170,8 +175,7 @@ pub(crate) fn lit(
 /// `None` when it knows none, `Some(None)` when the repository has none). A
 /// direct path's are by the item's kind, local-only when it has no remote, or
 /// the answer says main waits for one (review M-5); a pull-request path's
-/// are `pull_request_steps`, and a withdraw's and a cleanup's none until
-/// Tasks 9 and 11.
+/// are `pull_request_steps`, and a cleanup's none until Task 11.
 pub(crate) fn steps_by_kind(
     path: LifecyclePath,
     kind: ItemDtoKind,

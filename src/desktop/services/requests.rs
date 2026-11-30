@@ -37,8 +37,7 @@ pub(crate) enum LifecycleVerb {
     Close,
     /// Approve and merge…: a document's work promoted.
     Promote,
-    /// Withdraw closure…: a ticket's recorded closure taken back. Only a
-    /// listed row gives it, by its command; its own request is Task 9's.
+    /// Withdraw closure…: a ticket's recorded closure taken back.
     Withdraw,
     /// Clean up…: an item's merged context removed. Only a listed row
     /// gives it, by its command; its own request is Task 11's.
@@ -47,12 +46,13 @@ pub(crate) enum LifecycleVerb {
 
 impl LifecycleVerb {
     /// The request of this verb on the item `id` of the repository at `root`:
-    /// none for a withdraw or a cleanup until Tasks 9 and 11 give them one.
+    /// none for a cleanup until Task 11 gives it one.
     pub(crate) fn request(self, root: PathBuf, id: ItemId) -> Option<Intent> {
         match self {
             Self::Close => Some(Intent::TicketClose { root, id }),
             Self::Promote => Some(Intent::DocumentPromote { root, id }),
-            Self::Withdraw | Self::Cleanup => None,
+            Self::Withdraw => Some(Intent::TicketWithdrawClosure { root, id }),
+            Self::Cleanup => None,
         }
     }
 
@@ -390,6 +390,13 @@ pub(crate) enum Intent {
         root: PathBuf,
         id: ItemId,
     },
+    /// Withdraw closure…: a closing ticket's recorded closure taken back on
+    /// its branch, which is shared. A pull-request repository's only; the
+    /// mutation takes no input but the repository and the item.
+    TicketWithdrawClosure {
+        root: PathBuf,
+        id: ItemId,
+    },
     /// Save resolution of a remote synchronization's conflict (D5 B3): the
     /// synchronization, a comment's operation or a lifecycle's, as the
     /// read was asked by; the read's observation; and every path's result.
@@ -439,7 +446,8 @@ impl Intent {
             | Self::TicketRepair { .. }
             | Self::ItemRepublish { .. }
             | Self::DocumentPromote { .. }
-            | Self::TicketClose { .. } => true,
+            | Self::TicketClose { .. }
+            | Self::TicketWithdrawClosure { .. } => true,
             Self::RemoteAdd { .. }
             | Self::RemoteSelect { .. }
             | Self::IndexRefresh { .. }
@@ -529,6 +537,7 @@ impl Intent {
             Self::ItemRepublish { .. } => "Republish",
             Self::DocumentPromote { .. } => "Approve and merge",
             Self::TicketClose { .. } => "Close ticket",
+            Self::TicketWithdrawClosure { .. } => "Withdraw closure",
             Self::ConflictResolve { .. } => "Resolve conflict",
             Self::LocalContextSync { .. } => "Repair locally",
             Self::LocalContextResolve { .. } => "Resolve local conflict",
@@ -573,6 +582,7 @@ impl Intent {
             | Self::ItemRepublish { root, .. }
             | Self::DocumentPromote { root, .. }
             | Self::TicketClose { root, .. }
+            | Self::TicketWithdrawClosure { root, .. }
             | Self::ConflictResolve { root, .. }
             | Self::LocalContextSync { root, .. }
             | Self::LocalContextResolve { root, .. } => Some(root),
@@ -598,6 +608,9 @@ impl Intent {
     pub(crate) fn lifecycle_item(&self) -> Option<(LifecycleVerb, ItemDtoKind, &ItemId)> {
         match self {
             Self::TicketClose { id, .. } => Some((LifecycleVerb::Close, ItemDtoKind::Ticket, id)),
+            Self::TicketWithdrawClosure { id, .. } => {
+                Some((LifecycleVerb::Withdraw, ItemDtoKind::Ticket, id))
+            }
             Self::DocumentPromote { id, .. } => {
                 Some((LifecycleVerb::Promote, ItemDtoKind::Document, id))
             }
@@ -644,6 +657,7 @@ impl Intent {
             | Self::ItemRepublish { .. }
             | Self::DocumentPromote { .. }
             | Self::TicketClose { .. }
+            | Self::TicketWithdrawClosure { .. }
             | Self::ConflictResolve { .. }
             | Self::LocalContextSync { .. }
             | Self::LocalContextResolve { .. } => true,
@@ -695,6 +709,7 @@ impl Intent {
             | Self::ItemRepublish { .. }
             | Self::DocumentPromote { .. }
             | Self::TicketClose { .. }
+            | Self::TicketWithdrawClosure { .. }
             | Self::ConflictResolve { .. }
             | Self::LocalContextSync { .. }
             | Self::LocalContextResolve { .. } => true,
@@ -849,6 +864,7 @@ impl Intent {
             Self::ItemRepublish { .. } => JobKind::ItemRepublish,
             Self::DocumentPromote { .. } => JobKind::DocumentPromote,
             Self::TicketClose { .. } => JobKind::TicketClose,
+            Self::TicketWithdrawClosure { .. } => JobKind::TicketWithdrawClosure,
             Self::ConflictResolve { .. } => JobKind::ConflictResolve,
             Self::LocalContextSync { .. } => JobKind::LocalContextSync,
             Self::LocalContextResolve { .. } => JobKind::LocalContextResolve,

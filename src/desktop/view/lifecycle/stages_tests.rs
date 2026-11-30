@@ -37,9 +37,9 @@ use super::{
         merged,
     },
     outcome_canned_tests::{
-        Action, Link, answer, asking, branch_answer, closure, command_of, confirmed, effects,
-        finished, inspect, intent, job_of, own_requests, promotion, reached, reached_effects,
-        reopen as open_entry, retry, short_of_main, target,
+        Action, Link, answer, asking, branch_answer, closure, confirmed_as, effects, finished,
+        inspect, intent, job_of, own_requests, own_requests_as, promotion, reached,
+        reached_effects, reopen as open_entry, retry, short_of_main, show_closing, target,
     },
     outcome_tests::{at_stage, stopped_at_integrating},
     privacy_promote_tests::saved_document,
@@ -1607,7 +1607,7 @@ fn lp8_a_run_without_its_preview_takes_its_path() {
             Some(Path::NewBranch),
         ),
         (
-            "K156 a withdraw's data (its steps are Task 9's)",
+            "K156 a withdraw's data",
             Some(closure("withdraw")),
             close,
             Some(true),
@@ -1868,6 +1868,55 @@ async fn lp8_a_reopened_run_shows_its_path(cx: &mut TestAppContext) {
         shell.keys("escape", cx);
         shell.run(cx);
     }
+    // K156: a withdraw's own request, opened again, shows its two steps by
+    // its answer's data, or by its verb when the answer is a blocked stop's
+    // (S50, S51).
+    for (n, (name, data)) in [
+        ("K156 a withdraw's answer", Some(closure("withdraw"))),
+        ("K156 a withdraw's blocked stop", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request_id = RequestId::new();
+        let mut envelope = answer(
+            "ticket withdraw-closure",
+            &root,
+            ResultCode::RecoveryRequired,
+            Outcome::Blocked,
+            short_of_main(ItemDtoKind::Ticket, TICKET, vec![]),
+            Effects::not_requested(),
+            vec![retry(request_id)],
+            request_id,
+        );
+        if data.is_some() {
+            envelope.data = data;
+        }
+        let id = finished(
+            &shell,
+            400 + n as u64,
+            Action::Withdraw.intent(&root),
+            request_id,
+            envelope,
+            cx,
+        );
+        let root_text = root.to_str().expect("a UTF-8 root").to_owned();
+        shell.operations(cx).update(cx, |operations, _| {
+            operations.locks_mut().set_mode(&root_text, true);
+        });
+        open_entry(&shell, id, cx).await;
+        shell.run(cx);
+        let found = shell.rows("lifecycle-step", cx);
+        let want = vec![
+            "Bring in main and share with the remote",
+            "Withdraw the closure and share the branch",
+        ];
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -1892,6 +1941,7 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
     let mut failures = Vec::new();
     let close_ask = close_title(&short_id(TICKET));
     let approve_ask = approve_for_pull_request_title(&short_id(DOCUMENT));
+    let withdraw_ask = crate::desktop::model::activity::copy::withdraw_title(&short_id(TICKET));
     let rows = [
         (
             "a pull-request close",
@@ -1926,6 +1976,22 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
             ),
         ),
         (
+            "a withdraw",
+            Action::Withdraw,
+            withdraw_ask,
+            "Withdrawing\u{2026}",
+            "Couldn't withdraw the closure",
+            closure(
+                "withdraw",
+                "withdrawn",
+                Some("published"),
+                true,
+                false,
+                Link::Url,
+                &[],
+            ),
+        ),
+        (
             "a pull-request promote",
             Action::Promote,
             approve_ask,
@@ -1942,7 +2008,7 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
             failures.push(format!("{name}, Ask: found {found:?}, expected {ask:?}"));
         }
         // Running: the job is held before it answers.
-        let owed = branch_answer(
+        let mut owed = branch_answer(
             &root,
             kind,
             ResultCode::DiscoveryPending,
@@ -1951,8 +2017,9 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
             effects(true, true),
             vec![retry(RequestId::new())],
         );
-        let gate = shell.backend.hold_job(job_of(kind));
-        shell.backend.answer_job(job_of(kind), owed);
+        owed.command = action.command().to_owned();
+        let gate = shell.backend.hold_job(action.job());
+        shell.backend.answer_job(action.job(), owed);
         shell.click("lifecycle-confirm", cx);
         until_present(&shell, "lifecycle-stop", cx).await;
         let found = header(&shell, cx);
@@ -1962,7 +2029,7 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
             ));
         }
         gate.release();
-        let id = own_requests(&shell, kind, cx)
+        let id = own_requests_as(&shell, action, cx)
             .pop()
             .expect("the run was sent");
         shell.until_ended(id, cx).await;
@@ -1978,7 +2045,7 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
 
         // Stopped keeps today's words.
         asking(&shell, &root, action, cx).await;
-        let stopped = branch_answer(
+        let mut stopped = branch_answer(
             &root,
             kind,
             ResultCode::Cancelled,
@@ -1987,7 +2054,8 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
             effects(true, false),
             vec![],
         );
-        confirmed(&shell, kind, stopped, cx).await;
+        stopped.command = action.command().to_owned();
+        confirmed_as(&shell, action, stopped, cx).await;
         let found = header(&shell, cx);
         if (found.0, found.1.as_deref()) != (Stage::Stopped, Some(ENDING_STOPPED)) {
             failures.push(format!("{name}, Stopped: found {found:?}"));
@@ -1999,13 +2067,18 @@ async fn pull_request_titles(cx: &mut TestAppContext) {
     if approve != "Saving lets the approval continue." {
         failures.push(format!("K90c the approval's note: found {approve:?}"));
     }
+    // K90d: a withdraw's child's conflict says "withdrawal", not "close".
+    let withdrawal = SheetSource::Withdraw(None).note("main");
+    if withdrawal != "Saving lets the withdrawal continue." {
+        failures.push(format!("K90d the withdrawal's note: found {withdrawal:?}"));
+    }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 /// Part C item 5, R-27: a lifecycle prepare or confirm answered
 /// `setup_pending` says that the repository's setting change has not merged
 /// yet, naming the verb: "Closing" for a close, "Approving" for an approval,
-/// in either mode.
+/// in either mode, and "Withdrawing the closure" for a withdraw.
 #[gpui_kit::test]
 async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -2019,10 +2092,10 @@ async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
             "A setting change in a hasn't merged yet. {verb} waits until a check sees it on main."
         )
     };
-    let refused = |kind: ItemDtoKind| {
+    let refused = |action: Action| {
         let mut envelope = branch_answer(
             &root,
-            kind,
+            action.kind(),
             ResultCode::SetupPending,
             Outcome::Blocked,
             None,
@@ -2030,23 +2103,32 @@ async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
             vec![],
         );
         envelope.data = None;
+        envelope.command = action.command().to_owned();
         envelope
     };
-    // The mode, the item, and the verb its words name.
-    for (name, pull_request, kind, verb) in [
-        ("a pull-request close", true, ItemDtoKind::Ticket, "Closing"),
+    // The mode, the item, and the verb its words name. A withdraw exists in
+    // a pull-request repository only (F7-1, F7-2).
+    for (name, pull_request, action, verb) in [
+        ("a pull-request close", true, Action::Close, "Closing"),
+        (
+            "a pull-request withdraw",
+            true,
+            Action::Withdraw,
+            "Withdrawing the closure",
+        ),
         (
             "a pull-request approval",
             true,
-            ItemDtoKind::Document,
+            Action::Promote,
             "Approving",
         ),
-        ("a direct close", false, ItemDtoKind::Ticket, "Closing"),
-        ("a direct merge", false, ItemDtoKind::Document, "Approving"),
+        ("a direct close", false, Action::Close, "Closing"),
+        ("a direct merge", false, Action::Promote, "Approving"),
     ] {
+        let kind = action.kind();
         // The prepare: nothing to confirm, the words in place of the library's.
         let mut prepared = Envelope::<PrepareDataDto>::failure(
-            command_of(kind),
+            action.command(),
             Scope {
                 repository: Some(key(&root)),
                 ..Scope::default()
@@ -2057,9 +2139,12 @@ async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
         prepared.outcome = Outcome::Blocked;
         shell
             .backend
-            .answer_next_prepare(command_of(kind), prepared);
+            .answer_next_prepare(action.command(), prepared);
         open(&shell, target(kind, &root), cx);
         shell.set_mode(pull_request, cx);
+        if action == Action::Withdraw {
+            show_closing(&shell, &root, cx);
+        }
         shell.click(LIFECYCLE_ACTION, cx);
         until_present(&shell, "lifecycle-code", cx).await;
         shell.set_mode(pull_request, cx);
@@ -2080,19 +2165,14 @@ async fn setup_pending_has_its_own_words(cx: &mut TestAppContext) {
         // The confirm: the first run refused, Failed, the words in place of
         // the library's message.
         if pull_request {
-            let action = if kind == ItemDtoKind::Ticket {
-                Action::Close
-            } else {
-                Action::Promote
-            };
             asking(&shell, &root, action, cx).await;
-            confirmed(&shell, kind, refused(kind), cx).await;
+            confirmed_as(&shell, action, refused(action), cx).await;
         } else {
             open(&shell, target(kind, &root), cx);
             shell.set_mode(false, cx);
             shell.click(LIFECYCLE_ACTION, cx);
             until_present(&shell, "lifecycle-confirm", cx).await;
-            shell.backend.answer_job(job_of(kind), refused(kind));
+            shell.backend.answer_job(job_of(kind), refused(action));
             shell.click("lifecycle-confirm", cx);
             let id = own_requests(&shell, kind, cx)
                 .pop()

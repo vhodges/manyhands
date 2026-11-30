@@ -143,7 +143,10 @@ impl Operations {
         Some(Subject {
             item,
             kind,
-            verb: listed.map(|(verb, ..)| verb),
+            // A request's own verb first; a resume's is its listed row's.
+            verb: intent
+                .lifecycle_verb()
+                .or_else(|| listed.map(|(verb, ..)| verb)),
         })
     }
 

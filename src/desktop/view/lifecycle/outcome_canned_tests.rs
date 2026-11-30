@@ -41,7 +41,8 @@ use super::{
     privacy_promote_tests::saved_document,
     stages::Stage,
     tests::{
-        DOCUMENT, TICKET, closes, dialog, open, request, saved_ticket, shell, ticket, until_present,
+        DOCUMENT, TICKET, closes, dialog, open, pane, request, saved_ticket, shell, shown, ticket,
+        until_present,
     },
 };
 use crate::desktop::{
@@ -854,16 +855,97 @@ pub(super) fn branch_answer(
 pub(super) enum Action {
     Close,
     NewBranch,
+    /// A closing ticket's withdraw (Task 9): a pull-request repository's only.
+    Withdraw,
     Promote,
 }
 
 impl Action {
     pub(super) fn kind(self) -> ItemDtoKind {
         match self {
-            Self::Close | Self::NewBranch => ItemDtoKind::Ticket,
+            Self::Close | Self::NewBranch | Self::Withdraw => ItemDtoKind::Ticket,
             Self::Promote => ItemDtoKind::Document,
         }
     }
+
+    /// The action of the close or promote of `kind`.
+    pub(super) fn of_kind(kind: ItemDtoKind) -> Self {
+        match kind {
+            ItemDtoKind::Ticket => Self::Close,
+            ItemDtoKind::Document => Self::Promote,
+        }
+    }
+
+    /// The library command the action's request runs.
+    pub(super) fn command(self) -> &'static str {
+        match self {
+            Self::Close | Self::NewBranch => "ticket close",
+            Self::Withdraw => "ticket withdraw-closure",
+            Self::Promote => "document promote",
+        }
+    }
+
+    /// The job its request is.
+    pub(super) fn job(self) -> JobKind {
+        match self {
+            Self::Close | Self::NewBranch => JobKind::TicketClose,
+            Self::Withdraw => JobKind::TicketWithdrawClosure,
+            Self::Promote => JobKind::DocumentPromote,
+        }
+    }
+
+    /// The request the action sends, of the fixture's item.
+    pub(super) fn intent(self, root: &Path) -> Intent {
+        match self {
+            Self::Withdraw => Intent::TicketWithdrawClosure {
+                root: root.to_owned(),
+                id: item_id(TICKET),
+            },
+            other => intent(root, other.kind()),
+        }
+    }
+}
+
+/// The ticket tab shows the item as closing, in a pull-request repository's
+/// words: the header then offers Withdraw closure…. A library that read a
+/// closure on a ticket's branch would say it (a closing ticket needs a
+/// published remote no fixture has), so the read is put in the tab as the
+/// header tests put theirs.
+pub(super) fn show_closing(shell: &Shell, root: &Path, cx: &mut TestAppContext) {
+    show_ticket(shell, root, true, cx);
+}
+
+/// The ticket tab shows the item as the library reads it (open), or as
+/// closing (`show_closing`): a tab that showed it closing earlier is put
+/// back, so the header offers Close ticket… again.
+pub(super) fn show_ticket(shell: &Shell, root: &Path, closing: bool, cx: &mut TestAppContext) {
+    use manyhands::repository::{ClosureDto, ClosurePublication, ClosureState};
+
+    use crate::desktop::{model::item::ItemReads, services::ReadResult};
+
+    let mut item = shown(shell, root, TICKET);
+    item.closure = closing.then(|| ClosureDto {
+        state: ClosureState::Closing,
+        closed_at: Some("2026-11-29T10:00:00Z".to_owned()),
+        closed_by: Some("Ada <ada@example.invalid>".to_owned()),
+        merged_at: None,
+        publication: Some(ClosurePublication::Published),
+    });
+    pane(shell, cx).update(cx, |pane, cx| {
+        let stamp = pane.model.reload();
+        assert!(pane.model.apply_reads(
+            stamp,
+            ItemReads {
+                item: ReadResult::Ok(item),
+                comments: None,
+                dependents: None,
+                children: None,
+                parent: None,
+            },
+        ));
+        cx.notify();
+    });
+    shell.run(cx);
 }
 
 /// The details of a canned preview of `action`: a remote `origin`, the
@@ -871,15 +953,15 @@ impl Action {
 /// not hold and an old copy to retire.
 pub(super) fn details(root: &Path, action: Action) -> PreviewDetailsDto {
     match action {
-        Action::Close | Action::NewBranch => {
+        Action::Close | Action::NewBranch | Action::Withdraw => {
             let new_branch = action == Action::NewBranch;
             PreviewDetailsDto::PullRequestClosure(Box::new(PullRequestClosurePreviewDto {
                 r#type: PullRequestClosurePreviewType::PullRequestClosurePreview,
                 root: key(root),
-                action: if new_branch {
-                    PullRequestClosureAction::NewBranch
-                } else {
-                    PullRequestClosureAction::Close
+                action: match action {
+                    Action::NewBranch => PullRequestClosureAction::NewBranch,
+                    Action::Withdraw => PullRequestClosureAction::Withdraw,
+                    _ => PullRequestClosureAction::Close,
                 },
                 item_id: TICKET.to_owned(),
                 slug: None,
@@ -891,7 +973,11 @@ pub(super) fn details(root: &Path, action: Action) -> PreviewDetailsDto {
                 context_oid: Some(if new_branch { OLD_TIP } else { TIP }.to_owned()),
                 tracking_primary_oid: None,
                 closure: LifecyclePlannedClosureDto {
-                    recording: LifecycleRecording::Record,
+                    recording: if action == Action::Withdraw {
+                        LifecycleRecording::Existing
+                    } else {
+                        LifecycleRecording::Record
+                    },
                     closed_by: "Ada <ada@example.invalid>".to_owned(),
                 },
                 retired_context: new_branch.then(|| OLD_TIP.to_owned()),
@@ -986,13 +1072,16 @@ pub(super) fn canned_prepare(
 pub(super) async fn asking(shell: &Shell, root: &Path, action: Action, cx: &mut TestAppContext) {
     let kind = action.kind();
     shell.backend.answer_next_prepare(
-        command_of(kind),
+        action.command(),
         canned_prepare(shell, root, kind, details(root, action)),
     );
     open(shell, target(kind, root), cx);
     // Opening the tab read the list again: its mode is the fixture's until
     // the list says otherwise.
     shell.set_mode(true, cx);
+    if action.kind() == ItemDtoKind::Ticket {
+        show_ticket(shell, root, action == Action::Withdraw, cx);
+    }
     shell.click(LIFECYCLE_ACTION, cx);
     until_present(shell, "lifecycle-confirm", cx).await;
 }
@@ -1005,9 +1094,19 @@ pub(super) async fn confirmed(
     envelope: Envelope<MutationDataDto>,
     cx: &mut TestAppContext,
 ) -> DesktopRequestId {
-    shell.backend.answer_job(job_of(kind), envelope);
+    confirmed_as(shell, Action::of_kind(kind), envelope, cx).await
+}
+
+/// `confirmed`, for the run `action` sends.
+pub(super) async fn confirmed_as(
+    shell: &Shell,
+    action: Action,
+    envelope: Envelope<MutationDataDto>,
+    cx: &mut TestAppContext,
+) -> DesktopRequestId {
+    shell.backend.answer_job(action.job(), envelope);
     shell.click("lifecycle-confirm", cx);
-    let id = own_requests(shell, kind, cx)
+    let id = own_requests_as(shell, action, cx)
         .pop()
         .expect("Confirm sent the run");
     shell.until_ended(id, cx).await;
@@ -1021,11 +1120,23 @@ pub(super) fn own_requests(
     kind: ItemDtoKind,
     cx: &mut TestAppContext,
 ) -> Vec<DesktopRequestId> {
+    own_requests_as(shell, Action::of_kind(kind), cx)
+}
+
+/// The runs this dialog sent for `action`, not the fabricated ones.
+pub(super) fn own_requests_as(
+    shell: &Shell,
+    action: Action,
+    cx: &mut TestAppContext,
+) -> Vec<DesktopRequestId> {
     let mut sent = shell.requests(cx, |request| {
         matches!(
-            (&request.intent, kind),
-            (Intent::TicketClose { .. }, ItemDtoKind::Ticket)
-                | (Intent::DocumentPromote { .. }, ItemDtoKind::Document)
+            (&request.intent, action),
+            (
+                Intent::TicketClose { .. },
+                Action::Close | Action::NewBranch
+            ) | (Intent::TicketWithdrawClosure { .. }, Action::Withdraw)
+                | (Intent::DocumentPromote { .. }, Action::Promote)
         ) && request.id.0 < FABRICATED
     });
     // The oldest first, so that the last is the one just sent.
@@ -1033,17 +1144,24 @@ pub(super) fn own_requests(
     sent
 }
 
-/// The canned finished request `n` of `kind`, opened again from Activity
+/// The canned finished request `n` of the run `action` sends, opened again from Activity
 /// as `reopen` does for a run whose preview the dialog does not hold.
 pub(super) async fn reopened(
     shell: &Shell,
     root: &Path,
     n: u64,
-    kind: ItemDtoKind,
+    action: Action,
     envelope: Envelope<MutationDataDto>,
     cx: &mut TestAppContext,
 ) {
-    let id = finished(shell, n, intent(root, kind), RequestId::new(), envelope, cx);
+    let id = finished(
+        shell,
+        n,
+        action.intent(root),
+        RequestId::new(),
+        envelope,
+        cx,
+    );
     // The request's own refresh read the list again: its mode is the
     // fixture's until the list says otherwise.
     shell.set_mode(true, cx);
@@ -1190,11 +1308,84 @@ fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<Mutatio
     let inspect_ = || inspect(root);
     let retry_ = || retry(RequestId::new());
     let answered = |action: Action, code, outcome, data, effects, recovery| {
-        branch_answer(root, action.kind(), code, outcome, data, effects, recovery)
+        let mut envelope =
+            branch_answer(root, action.kind(), code, outcome, data, effects, recovery);
+        envelope.command = action.command().to_owned();
+        envelope
     };
     let none = || Effects::not_requested();
     let (done, failed) = (Stage::Done, Stage::Failed);
     let (close, new_branch, promote) = (Action::Close, Action::NewBranch, Action::Promote);
+    let withdraw = Action::Withdraw;
+    // A withdraw's rows that read alike (Part F item 7, Table F7).
+    let withdraw_closed = |blockers: &'static [&'static str], line: &'static str| {
+        (
+            answered(
+                withdraw,
+                ResultCode::TicketClosed,
+                Outcome::Blocked,
+                Some(closure(
+                    "withdraw",
+                    "none",
+                    None,
+                    false,
+                    false,
+                    Link::None,
+                    blockers,
+                )),
+                none(),
+                vec![prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Already closed",
+                lines: vec![line],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        )
+    };
+    let withdraw_gone = |written: bool| {
+        (
+            answered(
+                withdraw,
+                ResultCode::RemoteBranchDeleted,
+                Outcome::Blocked,
+                Some(closure(
+                    "withdraw",
+                    if written { "withdrawn" } else { "none" },
+                    None,
+                    written,
+                    false,
+                    Link::None,
+                    &[],
+                )),
+                effects(written, false),
+                // The library names a new prepare only for a withdraw that
+                // wrote nothing (`way_out.rs`).
+                vec![prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Its branch was deleted",
+                lines: vec![if written {
+                    "Republish it to share the withdrawal."
+                } else {
+                    "Its branch is gone from {remote}. Republish it, then withdraw again."
+                }],
+                guidance: vec![],
+                buttons: if written {
+                    vec!["lifecycle-republish"]
+                } else {
+                    vec!["lifecycle-prepare-again", "lifecycle-republish"]
+                },
+                link: Link::None,
+                no_record: false,
+            },
+        )
+    };
     // A close's and a new branch's rows that read alike.
     let closed_already = |action: Action, name_action: &str| {
         answered(
@@ -1768,6 +1959,145 @@ fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<Mutatio
             ),
             retrying("Couldn't finish approving"),
         ),
+        // A withdraw's rows (F7-35 to F7-39b): no link, whatever the
+        // answer's data carries, and no merge into the primary.
+        (
+            "F7-35 a withdraw of a branch that holds no closure",
+            withdraw,
+            answered(
+                withdraw,
+                ResultCode::AlreadyApplied,
+                Outcome::Noop,
+                Some(closure("withdraw", "none", None, false, false, Link::None, &[])),
+                none(),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Nothing to withdraw",
+                lines: vec!["The branch holds no closure."],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-36 a withdraw, shared, whose data carries the earlier close's link",
+            withdraw,
+            answered(
+                withdraw,
+                ResultCode::Ok,
+                Outcome::Success,
+                Some(closure(
+                    "withdraw",
+                    "withdrawn",
+                    Some("published"),
+                    true,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                effects(true, true),
+                vec![],
+            ),
+            Want {
+                stage: done,
+                title: "Closure withdrawn",
+                lines: vec![
+                    "The pull request stays open: decline it on the forge, or close the ticket again later.",
+                ],
+                guidance: vec![],
+                buttons: vec![],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-37 a withdraw of a closure the primary or the shared branch holds",
+            withdraw,
+            withdraw_closed(
+                &[],
+                "main or the ticket's shared branch already holds a closure, so it can't be withdrawn.",
+            )
+            .0,
+            withdraw_closed(&[], "main or the ticket's shared branch already holds a closure, so it can't be withdrawn.").1,
+        ),
+        (
+            "F7-37 a withdraw of a ticket the primary closed (`already_closed`)",
+            withdraw,
+            withdraw_closed(
+                &["already_closed"],
+                "main already holds the closure, so it can't be withdrawn.",
+            )
+            .0,
+            withdraw_closed(&["already_closed"], "main already holds the closure, so it can't be withdrawn.").1,
+        ),
+        (
+            "F7-38 a withdraw whose branch was deleted, nothing written",
+            withdraw,
+            withdraw_gone(false).0,
+            withdraw_gone(false).1,
+        ),
+        (
+            "F7-38 a withdraw whose branch was deleted, its commit written",
+            withdraw,
+            withdraw_gone(true).0,
+            withdraw_gone(true).1,
+        ),
+        (
+            "F7-39 a withdraw whose remote changed",
+            withdraw,
+            answered(
+                withdraw,
+                ResultCode::RecoveryRequired,
+                Outcome::Partial,
+                Some(closure(
+                    "withdraw",
+                    "withdrawn",
+                    None,
+                    true,
+                    false,
+                    Link::None,
+                    &[],
+                )),
+                effects(true, false),
+                vec![inspect_(), prepare()],
+            ),
+            Want {
+                stage: failed,
+                title: "Couldn't withdraw the closure",
+                lines: vec![
+                    "Withdrawn on {branch}.",
+                    "The remote changed, so the branch wasn't shared: share the ticket to finish.",
+                ],
+                guidance: vec!["The repository's details in Repositories say more."],
+                buttons: vec!["lifecycle-share", "lifecycle-inspect"],
+                link: Link::None,
+                no_record: false,
+            },
+        ),
+        (
+            "F7-39b a withdraw whose index step is owed",
+            withdraw,
+            answered(
+                withdraw,
+                ResultCode::DiscoveryPending,
+                Outcome::Partial,
+                Some(closure(
+                    "withdraw",
+                    "withdrawn",
+                    Some("published"),
+                    true,
+                    false,
+                    Link::Url,
+                    &[],
+                )),
+                effects(true, true),
+                vec![retry_()],
+            ),
+            retrying("Couldn't withdraw the closure"),
+        ),
     ]
 }
 
@@ -1799,7 +2129,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         Vec<&'static str>,
         Vec<&'static str>,
     );
-    let asks: [Ask; 3] = [
+    let asks: [Ask; 4] = [
         (
             "a close",
             Action::Close,
@@ -1821,6 +2151,17 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             ],
             vec!["docs/notes.md", "src/lib.rs"],
             vec!["The old copy, at 89abcdef, is removed."],
+        ),
+        // F7-33: a withdraw has no Save step, and names the shared tip.
+        (
+            "a withdraw",
+            Action::Withdraw,
+            vec![
+                "Bring in main and share with origin",
+                "Withdraw the closure and share the branch",
+            ],
+            vec![],
+            vec![],
         ),
         (
             "a promote",
@@ -1876,7 +2217,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
     let mut n = 0;
     for (name, action, envelope, want) in rows {
         asking(&shell, &root, action, cx).await;
-        confirmed(&shell, action.kind(), envelope.clone(), cx).await;
+        confirmed_as(&shell, action, envelope.clone(), cx).await;
         let found = seen(&shell, cx);
         let expected = want.seen("origin");
         if found != expected {
@@ -1886,7 +2227,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         shell.run(cx);
 
         n += 1;
-        reopened(&shell, &root, 400 + n, action.kind(), envelope.clone(), cx).await;
+        reopened(&shell, &root, 400 + n, action, envelope.clone(), cx).await;
         let found = seen(&shell, cx);
         let expected = want.seen("the remote");
         if found != expected {
@@ -1899,7 +2240,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         // dialog follows (a resume answered with no data stays `Resumed`).
         if envelope.data.is_some() {
             n += 1;
-            resumed_dialog(&shell, &root, 400 + n, action.kind(), envelope, cx).await;
+            resumed_dialog(&shell, &root, 400 + n, action, envelope, cx).await;
             let found = seen(&shell, cx);
             if found != expected {
                 failures.push(format!("C, {name}: found {found:?}, expected {expected:?}"));
@@ -1980,6 +2321,35 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             nothing(),
             again(true),
         ),
+        // Ruling 9-1: a withdraw's context child runs at `confirmed`, before
+        // its record, as a close's does.
+        (
+            "F7-39a a withdraw, its preview held, nothing written",
+            Action::Withdraw,
+            true,
+            nothing(),
+            plain(
+                "Couldn't withdraw the closure",
+                vec![HISTORY_UNRESOLVED_GUIDANCE],
+            ),
+        ),
+        (
+            "F7-23 a withdraw, its preview held, commit written",
+            Action::Withdraw,
+            true,
+            effects(true, false),
+            plain("Couldn't withdraw the closure", vec![]),
+        ),
+        (
+            "F7-18 a withdraw, no preview held, nothing written: as today",
+            Action::Withdraw,
+            false,
+            nothing(),
+            Want {
+                title: "Couldn't withdraw the closure",
+                ..again(true)
+            },
+        ),
         (
             "F7-18 a promote, its preview held, nothing written: as today",
             Action::Promote,
@@ -1992,7 +2362,7 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
         ),
     ];
     for (name, action, held, effects, want) in no_data_rows {
-        let stopped = branch_answer(
+        let mut stopped = branch_answer(
             &root,
             action.kind(),
             ResultCode::RecoveryRequired,
@@ -2001,12 +2371,13 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
             effects,
             vec![RecoveryAction::new(RecoveryActionKind::RequestPrepare, [])],
         );
+        stopped.command = action.command().to_owned();
         if held {
             asking(&shell, &root, action, cx).await;
-            confirmed(&shell, action.kind(), stopped, cx).await;
+            confirmed_as(&shell, action, stopped, cx).await;
         } else {
             n += 1;
-            reopened(&shell, &root, 400 + n, action.kind(), stopped, cx).await;
+            reopened(&shell, &root, 400 + n, action, stopped, cx).await;
         }
         let found = seen(&shell, cx);
         let want = want.seen("origin");
@@ -2051,6 +2422,75 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
     }
     shell.keys("escape", cx);
     shell.run(cx);
+
+    // F7-34, F7-34a: a withdraw's prepare that finds the branch holds no
+    // closure says so, in the withdraw's words; one answered
+    // `publication_remote_required` stays Answered, with the library's message
+    // and code, and shows no NO_RECORD.
+    for (name, code, outcome, header, line) in [
+        (
+            "F7-34 nothing to withdraw",
+            ResultCode::AlreadyApplied,
+            Outcome::Noop,
+            Some("Nothing to withdraw".to_owned()),
+            Some("The branch holds no closure.".to_owned()),
+        ),
+        (
+            "F7-34a no publication remote",
+            ResultCode::PublicationRemoteRequired,
+            Outcome::Blocked,
+            None,
+            None,
+        ),
+    ] {
+        let mut refused = Envelope::<PrepareDataDto>::failure(
+            Action::Withdraw.command(),
+            Scope {
+                repository: Some(key(&root)),
+                item_id: Some(TICKET.to_owned()),
+                ..Scope::default()
+            },
+            code,
+            vec![],
+        );
+        refused.outcome = outcome;
+        let message = refused.message.clone();
+        shell
+            .backend
+            .answer_next_prepare(Action::Withdraw.command(), refused);
+        open(&shell, target(ItemDtoKind::Ticket, &root), cx);
+        shell.set_mode(true, cx);
+        show_closing(&shell, &root, cx);
+        shell.click(LIFECYCLE_ACTION, cx);
+        until_present(&shell, "lifecycle-code", cx).await;
+        // The refused prepare made the views read the list again.
+        shell.set_mode(true, cx);
+        let found = (
+            shell.label("lifecycle-title", cx),
+            shell.rows("lifecycle-outcome", cx),
+            shell.label("lifecycle-message", cx),
+            shell.label("lifecycle-code", cx),
+            shell.present("lifecycle-confirm", cx),
+            shell.present("lifecycle-no-record", cx),
+            shell.present("lifecycle-prepare-again", cx),
+        );
+        let want = (
+            Some(header.unwrap_or_else(|| {
+                crate::desktop::model::activity::copy::withdraw_title(&super::short_id(TICKET))
+            })),
+            line.iter().cloned().collect::<Vec<_>>(),
+            line.is_none().then_some(message),
+            Some(code.as_str().to_owned()),
+            false,
+            false,
+            false,
+        );
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+        shell.keys("escape", cx);
+        shell.run(cx);
+    }
 
     // The link box acts through `LinkActions` (R-7): with an address, Open
     // pull request page opens it and Copy link copies it; without, Copy
@@ -2117,15 +2557,16 @@ async fn pull_request_outcomes(cx: &mut TestAppContext) {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// The dialog opened on the resume `resume` of the close or approval of
-/// `kind`, as Resume on an entry does: it holds no preview.
+/// The dialog opened on the resume `resume` of the run `action` sends, as
+/// Resume on an entry does: it holds no preview.
 fn follow_resume_of(
     shell: &Shell,
     root: &Path,
-    kind: ItemDtoKind,
+    action: Action,
     resume: DesktopRequestId,
     cx: &mut TestAppContext,
 ) {
+    let kind = action.kind();
     let services = shell
         .workspace
         .read_with(cx, |workspace, _| workspace.services().clone());
@@ -2144,7 +2585,7 @@ fn follow_resume_of(
     shell.visual(cx).update(|window, cx| {
         let origin = cx.focus_handle();
         super::follow_resume(
-            intent(root, kind),
+            action.intent(root),
             heading,
             resume,
             origin,
@@ -2158,17 +2599,17 @@ fn follow_resume_of(
 /// The operation a canned resume names, and the lifecycle row that lists it.
 const RESUMED_OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
 
-/// The pending list of `root` lists the lifecycle row of the item of `kind`
-/// that `RESUMED_OPERATION` is, so that an answer of its resume that carries
+/// The pending list of `root` lists the lifecycle row of the run `action`
+/// sends (a withdraw's names its command, LP3), which `RESUMED_OPERATION` is, so that an answer of its resume that carries
 /// data is kept (decision 11, Ruling 6a-7).
-fn list_lifecycle_row(shell: &Shell, root: &Path, kind: ItemDtoKind, cx: &mut TestAppContext) {
+fn list_lifecycle_row(shell: &Shell, root: &Path, action: Action, cx: &mut TestAppContext) {
     use manyhands::repository::{
-        OperationAction, OperationDto, OperationFamily, OperationListDto, OperationNextAction,
-        OperationOwner,
+        OperationAction, OperationAttributionDto, OperationDto, OperationFamily, OperationListDto,
+        OperationNextAction, OperationOwner,
     };
-    let (action, item) = match kind {
-        ItemDtoKind::Ticket => (OperationAction::Close, TICKET),
-        ItemDtoKind::Document => (OperationAction::Promote, DOCUMENT),
+    let (action, item, command) = match action.kind() {
+        ItemDtoKind::Ticket => (OperationAction::Close, TICKET, action.command()),
+        ItemDtoKind::Document => (OperationAction::Promote, DOCUMENT, action.command()),
     };
     let listed = OperationDto {
         operation_id: Some(RESUMED_OPERATION.to_owned()),
@@ -2183,7 +2624,10 @@ fn list_lifecycle_row(shell: &Shell, root: &Path, kind: ItemDtoKind, cx: &mut Te
         worktree: None,
         updated_at: None,
         failure_code: None,
-        attribution: Default::default(),
+        attribution: OperationAttributionDto {
+            command: Some(command.to_owned()),
+            ..Default::default()
+        },
     };
     let root_key = key(root);
     shell.operations(cx).update(cx, |operations, _| {
@@ -2199,16 +2643,17 @@ fn list_lifecycle_row(shell: &Shell, root: &Path, kind: ItemDtoKind, cx: &mut Te
 }
 
 /// The answer `envelope` as the answer of a resume of the lifecycle row of
-/// `kind`'s item, which the dialog follows with no preview held.
+/// the item `action`'s run is about, which the dialog follows with no
+/// preview held.
 async fn resumed_dialog(
     shell: &Shell,
     root: &Path,
     n: u64,
-    kind: ItemDtoKind,
+    action: Action,
     mut envelope: Envelope<MutationDataDto>,
     cx: &mut TestAppContext,
 ) {
-    list_lifecycle_row(shell, root, kind, cx);
+    list_lifecycle_row(shell, root, action, cx);
     envelope.command = "operation resume".to_owned();
     let resume = finished(
         shell,
@@ -2222,7 +2667,7 @@ async fn resumed_dialog(
         cx,
     );
     shell.set_mode(true, cx);
-    follow_resume_of(shell, root, kind, resume, cx);
+    follow_resume_of(shell, root, action, resume, cx);
     until_present(shell, "lifecycle-title", cx).await;
     shell.set_mode(true, cx);
 }
@@ -2261,6 +2706,8 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
     let close_ask = super::close_title(&super::short_id(TICKET));
     let approve_ask = approve_for_pull_request_title(&super::short_id(DOCUMENT));
+    let withdraw_ask =
+        crate::desktop::model::activity::copy::withdraw_title(&super::short_id(TICKET));
 
     // F7-5, F7-30: a refused consent is Stale, with Prepare again, which
     // prepares afresh (a new confirm stage); nothing is lost of the run.
@@ -2278,6 +2725,12 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             &close_ask,
         ),
         (
+            "withdraw",
+            Action::Withdraw,
+            closure("withdraw", "none", None, false, false, Link::None, &[]),
+            &withdraw_ask,
+        ),
+        (
             "promote",
             Action::Promote,
             promotion(None, false, Link::None, &[]),
@@ -2285,7 +2738,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         ),
     ] {
         asking(&shell, &root, action, cx).await;
-        let refused = branch_answer(
+        let mut refused = branch_answer(
             &root,
             action.kind(),
             ResultCode::ExternalChange,
@@ -2294,7 +2747,8 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             effects(false, false),
             vec![prepare()],
         );
-        confirmed(&shell, action.kind(), refused, cx).await;
+        refused.command = action.command().to_owned();
+        confirmed_as(&shell, action, refused, cx).await;
         let found = (
             shell.label("lifecycle-title", cx),
             shell.present("lifecycle-stale", cx),
@@ -2308,13 +2762,93 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             format!("{:?}", (Some(title.clone()), true, true, false, false)),
         );
         shell.backend.answer_next_prepare(
-            command_of(action.kind()),
+            action.command(),
             canned_prepare(&shell, &root, action.kind(), details(&root, action)),
         );
         shell.click("lifecycle-prepare-again", cx);
         until_present(&shell, "lifecycle-confirm", cx).await;
         escape(cx);
     }
+
+    // F7-3, F7-4 for a withdraw: its header offers it for a closing ticket.
+    // A blocked prepare lists its blockers, a closed ticket offers nothing to
+    // prepare again, and a held item offers Continue.
+    for (name, code, blockers, again) in [
+        (
+            "blocked",
+            ResultCode::RecoveryRequired,
+            vec![LifecycleBlocker::PrimaryAheadOfRemote],
+            true,
+        ),
+        (
+            "a closed ticket",
+            ResultCode::TicketClosed,
+            vec![LifecycleBlocker::AlreadyClosed],
+            false,
+        ),
+    ] {
+        let mut blocked = Envelope::<PrepareDataDto>::failure(
+            Action::Withdraw.command(),
+            Scope {
+                repository: Some(key(&root)),
+                item_id: Some(TICKET.to_owned()),
+                ..Scope::default()
+            },
+            code,
+            vec![],
+        );
+        blocked.data = Some(PrepareDataDto::LifecycleBlocked(LifecycleBlockedDto {
+            blockers: blockers.clone(),
+        }));
+        shell
+            .backend
+            .answer_next_prepare(Action::Withdraw.command(), blocked);
+        open(&shell, target(ItemDtoKind::Ticket, &root), cx);
+        shell.set_mode(true, cx);
+        show_closing(&shell, &root, cx);
+        shell.click(LIFECYCLE_ACTION, cx);
+        until_present(&shell, "lifecycle-lead", cx).await;
+        shell.set_mode(true, cx);
+        let found = (
+            shell.label("lifecycle-title", cx),
+            shell.rows("lifecycle-blocker", cx).len(),
+            shell.present("lifecycle-prepare-again", cx),
+            shell.present("lifecycle-confirm", cx),
+        );
+        judge(
+            &format!("F7-3 a withdraw, {name}"),
+            format!("{found:?}"),
+            format!(
+                "{:?}",
+                (Some(withdraw_ask.clone()), blockers.len(), again, false)
+            ),
+        );
+        escape(cx);
+    }
+    let held_withdraw = Envelope::<PrepareDataDto>::failure(
+        Action::Withdraw.command(),
+        Scope {
+            repository: Some(key(&root)),
+            item_id: Some(TICKET.to_owned()),
+            ..Scope::default()
+        },
+        ResultCode::RecoveryRequired,
+        vec![retry(RequestId::new())],
+    );
+    shell
+        .backend
+        .answer_next_prepare(Action::Withdraw.command(), held_withdraw);
+    open(&shell, target(ItemDtoKind::Ticket, &root), cx);
+    shell.set_mode(true, cx);
+    show_closing(&shell, &root, cx);
+    shell.click(LIFECYCLE_ACTION, cx);
+    until_present(&shell, "lifecycle-lead", cx).await;
+    judge(
+        "F7-4 a held withdraw offers Continue",
+        format!("{}", shell.present("lifecycle-continue", cx)),
+        "true".to_owned(),
+    );
+    escape(cx);
 
     // F7-3, F7-4: a blocked prepare lists its blockers, and a held item
     // offers Continue, as in a direct repository; a closed ticket offers
@@ -2481,19 +3015,105 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     );
     escape(cx);
 
+    // F7-6, F7-7 for a withdraw: a stop at a safe point names the steps that
+    // completed, and a replayed answer shows the same outcome.
+    asking(&shell, &root, Action::Withdraw, cx).await;
+    let mut stopped = branch_answer(
+        &root,
+        ItemDtoKind::Ticket,
+        ResultCode::Cancelled,
+        Outcome::Cancelled,
+        Some(closure(
+            "withdraw",
+            "withdrawn",
+            None,
+            true,
+            false,
+            Link::None,
+            &[],
+        )),
+        effects(true, false),
+        vec![],
+    );
+    stopped.command = Action::Withdraw.command().to_owned();
+    confirmed_as(&shell, Action::Withdraw, stopped, cx).await;
+    let found = (
+        dialog(cx).read_with(cx, |dialog, cx| dialog.stage(cx)),
+        shell.label("lifecycle-title", cx),
+        shell.label("lifecycle-completed", cx),
+        shell.rows("lifecycle-outcome", cx),
+    );
+    judge(
+        "F7-6 a stopped withdraw",
+        format!("{found:?}"),
+        format!(
+            "{:?}",
+            (
+                Stage::Stopped,
+                Some("Stopped at a safe point".to_owned()),
+                Some("Completed: Bring in main and share with origin.".to_owned()),
+                Vec::<String>::new(),
+            )
+        ),
+    );
+    escape(cx);
+    asking(&shell, &root, Action::Withdraw, cx).await;
+    let owed_withdraw = || {
+        let mut envelope = branch_answer(
+            &root,
+            ItemDtoKind::Ticket,
+            ResultCode::DiscoveryPending,
+            Outcome::Partial,
+            Some(closure(
+                "withdraw",
+                "withdrawn",
+                Some("published"),
+                true,
+                false,
+                Link::Url,
+                &[],
+            )),
+            effects(true, true),
+            vec![retry(RequestId::new())],
+        );
+        envelope.command = Action::Withdraw.command().to_owned();
+        envelope
+    };
+    let first = confirmed_as(&shell, Action::Withdraw, owed_withdraw(), cx).await;
+    let before = seen(&shell, cx);
+    shell
+        .backend
+        .answer_job(JobKind::TicketWithdrawClosure, owed_withdraw());
+    shell.click("lifecycle-retry", cx);
+    let again = own_requests_as(&shell, Action::Withdraw, cx)
+        .into_iter()
+        .find(|id| *id != first)
+        .expect("Retry sent the request again");
+    shell.until_ended(again, cx).await;
+    shell.run(cx);
+    judge(
+        "F7-7 a replayed withdraw answer",
+        format!("{:?}", seen(&shell, cx)),
+        format!("{before:?}"),
+    );
+    escape(cx);
+
     // F7-18a, decision 11: a resumed close or approval, with no preview,
     // that stops on its child's conflict or on a host shows the stop as its
     // own run does: Review changes… and Check host.
-    for (n, (name, kind, stop)) in [
-        ("conflict", ItemDtoKind::Ticket, true),
-        ("host", ItemDtoKind::Ticket, false),
-        ("conflict", ItemDtoKind::Document, true),
-        ("host", ItemDtoKind::Document, false),
+    for (n, (name, action, stop)) in [
+        ("conflict", Action::Close, true),
+        ("host", Action::Close, false),
+        ("conflict", Action::Withdraw, true),
+        ("host", Action::Withdraw, false),
+        ("conflict", Action::Promote, true),
+        ("host", Action::Promote, false),
     ]
     .into_iter()
     .enumerate()
     {
-        list_lifecycle_row(&shell, &root, kind, cx);
+        let kind = action.kind();
+        list_lifecycle_row(&shell, &root, action, cx);
         let (code, data, recovery) = if stop {
             (
                 ResultCode::RecoveryRequired,
@@ -2542,7 +3162,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             cx,
         );
         shell.set_mode(true, cx);
-        follow_resume_of(&shell, &root, kind, resume, cx);
+        follow_resume_of(&shell, &root, action, resume, cx);
         until_present(&shell, "lifecycle-title", cx).await;
         shell.set_mode(true, cx);
         let found = (
@@ -2552,12 +3172,13 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
             shell.present("lifecycle-check-host", cx),
             shell.present("lifecycle-no-record", cx),
         );
-        let title = match kind {
-            ItemDtoKind::Ticket => "Couldn't finish closing",
-            ItemDtoKind::Document => "Couldn't finish approving",
+        let title = match action {
+            Action::Close | Action::NewBranch => "Couldn't finish closing",
+            Action::Withdraw => "Couldn't withdraw the closure",
+            Action::Promote => "Couldn't finish approving",
         };
         judge(
-            &format!("F7-18a a resumed {kind:?} stopped on a {name}"),
+            &format!("F7-18a a resumed {action:?} stopped on a {name}"),
             format!("{found:?}"),
             format!(
                 "{:?}",
@@ -2573,11 +3194,16 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
     // of a merge), no NO_RECORD shows for a written commit, and the blockers
     // of the answer's data are listed. Each answer offers `request.prepare`
     // so that a withheld Prepare again shows.
-    for (name_of, action) in [("close", Action::Close), ("promote", Action::Promote)] {
+    for (name_of, action) in [
+        ("close", Action::Close),
+        ("withdraw", Action::Withdraw),
+        ("promote", Action::Promote),
+    ] {
         let kind = action.kind();
-        let (title, item) = match kind {
-            ItemDtoKind::Ticket => ("Couldn't finish closing", "ticket"),
-            ItemDtoKind::Document => ("Couldn't finish approving", "document"),
+        let (title, item) = match action {
+            Action::Close | Action::NewBranch => ("Couldn't finish closing", "ticket"),
+            Action::Withdraw => ("Couldn't withdraw the closure", "ticket"),
+            Action::Promote => ("Couldn't finish approving", "document"),
         };
         let conflict =
             MutationDataDto::SynchronizationConflict(SynchronizationConflictMutationDto {
@@ -2641,7 +3267,7 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
         ];
         for (stop, code, outcome, data, effects, buttons, guidance, blockers) in stop_rows {
             asking(&shell, &root, action, cx).await;
-            let answer = branch_answer(
+            let mut answer = branch_answer(
                 &root,
                 kind,
                 code,
@@ -2650,7 +3276,8 @@ async fn pull_request_failures(cx: &mut TestAppContext) {
                 effects,
                 vec![retry(RequestId::new()), prepare()],
             );
-            confirmed(&shell, kind, answer, cx).await;
+            answer.command = action.command().to_owned();
+            confirmed_as(&shell, action, answer, cx).await;
             let found = (seen(&shell, cx), shell.rows("lifecycle-blocker", cx).len());
             let want = (
                 Seen {

@@ -1315,6 +1315,10 @@ fn lp1_every_lifecycle_answer_is_kept() {
         root: root(),
         id: item(DOCUMENT),
     };
+    let withdraw = || Intent::TicketWithdrawClosure {
+        root: root(),
+        id: item(TICKET),
+    };
     let resume = |text: &str| Intent::OperationResume {
         root: root(),
         operation_id: operation_of(text),
@@ -1455,6 +1459,8 @@ fn lp1_every_lifecycle_answer_is_kept() {
     #[derive(Clone, Copy)]
     enum Rows {
         Listed,
+        /// The listed row is a withdraw's: its request's command names it.
+        ListedWithdraw,
         Failed,
         Unread,
     }
@@ -1596,6 +1602,93 @@ fn lp1_every_lifecycle_answer_is_kept() {
             rows: Rows::Failed,
             answer: answered(Some(promotion(DOCUMENT)), None, Some(LISTED)),
             kept: Some(DOCUMENT),
+        },
+        // K5, K11: a withdraw, own: kept whatever its data; its item the
+        // intent's, else the data's or the scope's.
+        Row {
+            name: "K5 withdraw, own, PullRequestClosure withdraw",
+            intent: withdraw(),
+            rows: Rows::Unread,
+            answer: answered(Some(branch("withdraw")), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K5 withdraw, own, Lifecycle data (a blocked stop)",
+            intent: withdraw(),
+            rows: Rows::Unread,
+            answer: answered(Some(direct(ItemDtoKind::Ticket, TICKET, None)), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K5 withdraw, own, Synchronization (a host stop)",
+            intent: withdraw(),
+            rows: Rows::Unread,
+            answer: answered(Some(host()), None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K11 withdraw, own, no data: the intent's item",
+            intent: withdraw(),
+            rows: Rows::Unread,
+            answer: answered(None, None, None),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K11 withdraw, own, the scope's item over the intent's",
+            intent: withdraw(),
+            rows: Rows::Unread,
+            answer: answered(Some(branch("withdraw")), Some(OTHER), None),
+            kept: Some(OTHER),
+        },
+        // K5, K7a, K11: a resume of a withdraw's listed row (its request's
+        // command names it): kept with PullRequestClosure data, with the
+        // `Lifecycle` data of a blocked stop or a refused consent, and with a
+        // child's conflict or a host stop; the item by LP1.
+        Row {
+            name: "K5 resume of a withdraw's row, PullRequestClosure withdraw",
+            intent: resume(LISTED),
+            rows: Rows::ListedWithdraw,
+            answer: answered(Some(branch("withdraw")), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K5 resume of a withdraw's row, Lifecycle data naming its item",
+            intent: resume(LISTED),
+            rows: Rows::ListedWithdraw,
+            answer: answered(
+                Some(direct(ItemDtoKind::Ticket, TICKET, None)),
+                None,
+                Some(LISTED),
+            ),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K11 resume of a withdraw's row, the lock row's item",
+            intent: resume(LISTED),
+            rows: Rows::ListedWithdraw,
+            answer: answered(Some(branch("withdraw")), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K11 resume of a withdraw's row, the scope's item after a failed rows read",
+            intent: resume(LISTED),
+            rows: Rows::Failed,
+            answer: answered(Some(branch("withdraw")), Some(TICKET), Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K7a resume of a withdraw's row, SynchronizationConflict",
+            intent: resume(LISTED),
+            rows: Rows::ListedWithdraw,
+            answer: answered(Some(conflict()), None, Some(LISTED)),
+            kept: Some(TICKET),
+        },
+        Row {
+            name: "K7a resume of a withdraw's row, Synchronization (a host stop)",
+            intent: resume(LISTED),
+            rows: Rows::ListedWithdraw,
+            answer: answered(Some(host()), None, Some(LISTED)),
+            kept: Some(TICKET),
         },
         // A cleanup's data (K6, K12; Task 11 adds the intent): a resume
         // answered it is kept, its item the data's.
@@ -1755,10 +1848,20 @@ fn lp1_every_lifecycle_answer_is_kept() {
                 Some(OperationNextAction::Resume),
             )
         };
+        let withdrawn = OperationDto {
+            attribution: manyhands::repository::OperationAttributionDto {
+                command: Some("ticket withdraw-closure".to_owned()),
+                ..Default::default()
+            },
+            ..listed.clone()
+        };
         match row.rows {
             Rows::Listed => operations
                 .locks_mut()
                 .rows_read(ROOT, &ReadResult::Ok(list(vec![listed]))),
+            Rows::ListedWithdraw => operations
+                .locks_mut()
+                .rows_read(ROOT, &ReadResult::Ok(list(vec![withdrawn]))),
             Rows::Failed => operations.locks_mut().rows_read(
                 ROOT,
                 &ReadResult::Failed(ReadFailure {
@@ -1884,6 +1987,26 @@ fn lp1_every_lifecycle_answer_is_kept() {
         failures.push("K14: a branch record's answer ended an exemption it did not set".to_owned());
     }
 
+    // K15: as K14, a withdraw's own answer, which carries no
+    // `LifecycleMutationDto`, leaves the exemption standing and the item
+    // awaiting its rows.
+    let mut withdrawn = request(5);
+    withdrawn.intent = withdraw();
+    let withdrawn_id = withdrawn.id;
+    operations.apply(WorkerEvent::Queued(withdrawn));
+    operations.apply(WorkerEvent::Started(withdrawn_id));
+    operations.apply(WorkerEvent::Finished(
+        withdrawn_id,
+        Box::new(answered(Some(branch("withdraw")), Some(TICKET), None)),
+    ));
+    if operations.locks().state(&key, false, false) != LockState::Awaiting {
+        failures.push("K15: a withdraw's answer leaves the item open".to_owned());
+    }
+    read_rows(&mut operations);
+    if !untidied(&operations) {
+        failures.push("K15: a withdraw's answer ended an exemption it did not set".to_owned());
+    }
+
     // A resend: the same request queued again drops its answer until the
     // next one lands, which is kept as the first was.
     let mut again = request(4);
@@ -1906,6 +2029,29 @@ fn lp1_every_lifecycle_answer_is_kept() {
     ));
     if resent.lifecycle_answer(again_id).is_none() {
         failures.push("a resend: its answer was not kept".to_owned());
+    }
+    // The same for a withdraw's resend (K5).
+    let mut again = request(6);
+    again.intent = withdraw();
+    let again_id = again.id;
+    let mut resent = Operations::default();
+    resent.apply(WorkerEvent::Queued(again.clone()));
+    resent.apply(WorkerEvent::Finished(
+        again_id,
+        Box::new(answered(Some(branch("withdraw")), None, None)),
+    ));
+    resent.apply(WorkerEvent::Queued(again));
+    if resent.lifecycle_answer(again_id).is_some() {
+        failures
+            .push("a withdraw's resend: the earlier answer stays while it runs again".to_owned());
+    }
+    resent.apply(WorkerEvent::Started(again_id));
+    resent.apply(WorkerEvent::Finished(
+        again_id,
+        Box::new(answered(Some(branch("withdraw")), None, None)),
+    ));
+    if resent.lifecycle_answer(again_id).is_none() {
+        failures.push("a withdraw's resend: its answer was not kept".to_owned());
     }
 
     assert!(

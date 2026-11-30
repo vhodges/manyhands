@@ -38,7 +38,7 @@ use crate::desktop::{
     assets::icon_path,
     model::{
         edit::Phase,
-        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET},
+        item::{APPROVE, APPROVE_AND_MERGE, CLOSE_TICKET, WITHDRAW_CLOSURE},
         navigation::OpenTarget,
         tabs::TabKey,
     },
@@ -131,8 +131,10 @@ pub(crate) fn crumbs(target: &OpenTarget, item: Option<&ItemDto>) -> (Option<Str
 /// document that has a working copy of its own to merge: one read from the
 /// primary branch has none, and promoting it only comes back blocked. In a
 /// pull-request repository (`pull_request`) the document's action reads
-/// Approve…, since nothing is merged (Part F item 8). None while the kind is
-/// not known.
+/// Approve…, since nothing is merged (Part F item 8), and a closing ticket's
+/// reads Withdraw closure… in place of Close ticket… (Part E item 3, R-13);
+/// in a direct repository a closing ticket keeps Close ticket…, which
+/// finishes it (R-34). None while the kind is not known.
 pub(crate) fn lifecycle_action(
     kind: Option<ItemDtoKind>,
     item: Option<&ItemDto>,
@@ -140,10 +142,14 @@ pub(crate) fn lifecycle_action(
 ) -> Option<&'static str> {
     match kind? {
         ItemDtoKind::Ticket => {
-            let closed = item
-                .and_then(|item| item.closure.as_ref())
-                .is_some_and(|closure| closure.state == ClosureState::Closed);
-            (!closed).then_some(CLOSE_TICKET)
+            let closed = closure_state(item) == Some(ClosureState::Closed);
+            if closed {
+                None
+            } else if withdraws(item, pull_request) {
+                Some(WITHDRAW_CLOSURE)
+            } else {
+                Some(CLOSE_TICKET)
+            }
         }
         ItemDtoKind::Document => {
             // A file with no ID keeps its action, disabled and saying why.
@@ -157,6 +163,19 @@ pub(crate) fn lifecycle_action(
             })
         }
     }
+}
+
+/// The closure state `item` reads, when it reads one.
+fn closure_state(item: Option<&ItemDto>) -> Option<ClosureState> {
+    item.and_then(|item| item.closure.as_ref())
+        .map(|closure| closure.state)
+}
+
+/// Whether the ticket `item` is withdrawn rather than closed: it is closing,
+/// in a pull-request repository, where a closure waits for its pull request
+/// (Part E item 3).
+fn withdraws(item: Option<&ItemDto>, pull_request: bool) -> bool {
+    pull_request && closure_state(item) == Some(ClosureState::Closing)
 }
 
 impl ItemPane {
@@ -375,6 +394,9 @@ impl ItemPane {
         };
         let root = PathBuf::from(self.repo());
         let intent = match item.kind {
+            ItemDtoKind::Ticket if withdraws(Some(item), self.pull_request()) => {
+                Intent::TicketWithdrawClosure { root, id }
+            }
             ItemDtoKind::Ticket => Intent::TicketClose { root, id },
             ItemDtoKind::Document => Intent::DocumentPromote { root, id },
         };

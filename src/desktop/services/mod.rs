@@ -197,6 +197,7 @@ pub(crate) enum JobKind {
     ItemRepublish,
     DocumentPromote,
     TicketClose,
+    TicketWithdrawClosure,
     ConflictResolve,
     LocalContextSync,
     LocalContextResolve,

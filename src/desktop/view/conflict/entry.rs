@@ -58,11 +58,9 @@ fn lifecycle_source(
     held: Option<DesktopRequestId>,
 ) -> SheetSource {
     match verb {
-        // A withdraw's and a cleanup's conflicts have no source of their own
-        // until Tasks 9 and 11; no caller names them yet.
-        LifecycleVerb::Close | LifecycleVerb::Withdraw | LifecycleVerb::Cleanup => {
-            SheetSource::Close(held)
-        }
+        // A cleanup's has no source of its own: it has no child (Task 11).
+        LifecycleVerb::Close | LifecycleVerb::Cleanup => SheetSource::Close(held),
+        LifecycleVerb::Withdraw => SheetSource::Withdraw(held),
         LifecycleVerb::Promote if pull_request => SheetSource::Approve(held),
         LifecycleVerb::Promote => SheetSource::Merge(held),
     }

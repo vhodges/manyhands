@@ -8,9 +8,9 @@
 //! window to run (the dialog's reopening, its repair, its republish, the
 //! sheet's follow-up) decides through `Intent::lifecycle_item` or
 //! `SheetSource::lifecycle`, which its row feeds: the shell tests Table K
-//! names for the place run the rest. The withdraw and cleanup rows come in
-//! Tasks 9 and 11. Every row is built and then judged, so one run names
-//! every row that fails.
+//! names for the place run the rest. The withdraw's rows are Task 9's, and
+//! the cleanup's come in Task 11. Every row is built and then judged, so one
+//! run names every row that fails.
 
 use std::{
     fmt::Debug,
@@ -52,14 +52,14 @@ use crate::desktop::{
         JobKind, ReadResult,
         created_contexts::{ContextKey, CreatedContexts},
         lifecycle_of,
-        pending_conflicts::{PendingConflict, PendingSource},
+        pending_conflicts::{PendingConflict, PendingSource, candidates},
         published_item,
         requests::{DesktopRequest, DesktopRequestId, Intent, Lane, LifecycleVerb, RequestState},
         worker::{WorkerEvent, WorkerHandle},
     },
     test_support::fixtures::{Fixture, item_id},
     view::{
-        conflict::{Entry, NOTE_CLOSE, NOTE_MERGE, SheetSource},
+        conflict::{Entry, NOTE_CLOSE, NOTE_MERGE, NOTE_WITHDRAW, SheetSource},
         lifecycle::{MadeReady, item_of as dialog_item_of},
     },
 };
@@ -86,6 +86,13 @@ fn promote() -> Intent {
     Intent::DocumentPromote {
         root: root(),
         id: item_id(DOCUMENT),
+    }
+}
+
+fn withdraw() -> Intent {
+    Intent::TicketWithdrawClosure {
+        root: root(),
+        id: item_id(TICKET),
     }
 }
 
@@ -354,6 +361,14 @@ fn lp2_every_place_knows_a_lifecycle() {
             ItemDtoKind::Document,
             &document,
         ),
+        // K45 to K66, K69, K72, K97: a withdraw is a lifecycle of its ticket.
+        (
+            "withdraw",
+            withdraw(),
+            LifecycleVerb::Withdraw,
+            ItemDtoKind::Ticket,
+            &ticket,
+        ),
     ] {
         rows.expect(
             &format!("S11-S17 {name}: lifecycle_item"),
@@ -368,7 +383,7 @@ fn lp2_every_place_knows_a_lifecycle() {
         // K59/K62: a request rebuilt of its verb is the request it was.
         let rebuilt = verb
             .request(root(), item.clone())
-            .expect("a close or a promote has its request");
+            .expect("a close, a promote or a withdraw has its request");
         rows.expect(
             &format!("S13, S25 {name}: rebuilt of its verb"),
             rebuilt
@@ -401,6 +416,16 @@ fn lp2_every_place_knows_a_lifecycle() {
         true,
     );
     rows.expect(
+        "K39 S9 withdraw of the key",
+        lifecycle_of(&withdraw(), &key, &[]),
+        true,
+    );
+    rows.expect(
+        "K39 S9 withdraw of another item",
+        lifecycle_of(&withdraw(), &LockKey::new(ROOT, OTHER), &[]),
+        false,
+    );
+    rows.expect(
         "S9 promote of another item",
         lifecycle_of(&promote(), &key, &[]),
         false,
@@ -431,6 +456,7 @@ fn lp2_every_place_knows_a_lifecycle() {
     for (name, intent, item) in [
         ("close", close(), &ticket),
         ("promote", promote(), &document),
+        ("K92 withdraw", withdraw(), &ticket),
     ] {
         rows.expect(
             &format!("S26 {name}"),
@@ -481,6 +507,44 @@ fn lp2_every_place_knows_a_lifecycle() {
         rows.holds(
             "S10 another library request is another request",
             worker.submit_with_request_id(close(TICKET), Lane::User, RequestId::new()) != first,
+        );
+        held.release();
+    }
+    // K42, S10: a withdraw sent again under a library request ID already out
+    // is that request, whatever lifecycle asks again; another is another.
+    {
+        let fixture = Fixture::new();
+        let repository = fixture.create_repository("a");
+        let backend = fixture.delaying_backend();
+        let held = backend.hold_job(JobKind::TicketWithdrawClosure);
+        let (worker, _events) = WorkerHandle::spawn(backend);
+        let named = RequestId::new();
+        let withdraw = |id: &str| Intent::TicketWithdrawClosure {
+            root: repository.clone(),
+            id: item_id(id),
+        };
+        let first = worker.submit_with_request_id(withdraw(TICKET), Lane::User, named);
+        held.wait_reached();
+        rows.expect(
+            "K42 the same withdraw again",
+            worker.submit_with_request_id(withdraw(TICKET), Lane::User, named),
+            first,
+        );
+        rows.expect(
+            "K42 a close under the withdraw's library request",
+            worker.submit_with_request_id(
+                Intent::TicketClose {
+                    root: repository.clone(),
+                    id: item_id(TICKET),
+                },
+                Lane::User,
+                named,
+            ),
+            first,
+        );
+        rows.holds(
+            "K42 another library request is another request",
+            worker.submit_with_request_id(withdraw(TICKET), Lane::User, RequestId::new()) != first,
         );
         held.release();
     }
@@ -555,6 +619,71 @@ fn lp2_every_place_knows_a_lifecycle() {
             Effects::not_requested(),
         ),
     );
+    // K32: a withdraw's own request and its resume read the kept answer too;
+    // a failed one is a lifecycle's, offering Open… (K72); a stopped one is
+    // read by Enter (K23).
+    let own_withdraw = queue(&mut operations, 10, withdraw());
+    finish(
+        &mut operations,
+        own_withdraw,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(branch("withdraw")),
+            Effects::not_requested(),
+        ),
+    );
+    // The resumed withdraw's operation is listed with the command of its
+    // request, so the resume reads as the withdraw's by its row's verb.
+    const WITHDRAWN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY4";
+    let stamp = operations.load_pending(ROOT.to_owned());
+    operations.apply_pending(
+        stamp,
+        ReadResult::Ok(OperationListDto {
+            items: vec![OperationDto {
+                operation_id: Some(WITHDRAWN.to_owned()),
+                attribution: manyhands::repository::OperationAttributionDto {
+                    command: Some("ticket withdraw-closure".to_owned()),
+                    ..Default::default()
+                },
+                ..pending_row(OperationAction::Close, TICKET)
+            }],
+            complete: true,
+        }),
+    );
+    let resumed_withdraw = queue(&mut operations, 11, resume(WITHDRAWN));
+    finish(
+        &mut operations,
+        resumed_withdraw,
+        answer(
+            Outcome::Success,
+            ResultCode::Ok,
+            Some(branch("withdraw")),
+            Effects::not_requested(),
+        ),
+    );
+    let failed_withdraw = queue(&mut operations, 12, withdraw());
+    finish(
+        &mut operations,
+        failed_withdraw,
+        answer(
+            Outcome::Partial,
+            ResultCode::RecoveryRequired,
+            Some(branch("withdraw")),
+            Effects::not_requested(),
+        ),
+    );
+    let stopped_withdraw = queue(&mut operations, 13, withdraw());
+    finish(
+        &mut operations,
+        stopped_withdraw,
+        answer(
+            Outcome::Cancelled,
+            ResultCode::Cancelled,
+            None,
+            Effects::not_requested(),
+        ),
+    );
     // S5, S6: Enter and the made-ready titles read the kept answer.
     let ready_close = queue(&mut operations, 7, close());
     finish(
@@ -595,6 +724,9 @@ fn lp2_every_place_knows_a_lifecycle() {
         ("a done promote", ready_promote, Ending::Done),
         ("a failed promote", failed_promote, Ending::Failed),
         ("a stopped promote", stopped_promote, Ending::Stopped),
+        ("K23 a done withdraw", own_withdraw, Ending::Done),
+        ("K23 a failed withdraw", failed_withdraw, Ending::Failed),
+        ("K23 a stopped withdraw", stopped_withdraw, Ending::Stopped),
     ] {
         rows.expect(
             &format!("K21 Enter on {name} reads the kept answer"),
@@ -632,6 +764,7 @@ fn lp2_every_place_knows_a_lifecycle() {
         ready(ready_promote),
         Some(None),
     );
+    rows.expect("K27 a withdraw reads none", ready(own_withdraw), Some(None));
 
     let activity = derived(&operations, false);
     let described = |id| row_of(&activity, id).description.clone();
@@ -653,6 +786,15 @@ fn lp2_every_place_knows_a_lifecycle() {
         described(resumed_branch),
         described(own_branch),
     );
+    rows.holds(
+        "K32 a withdraw's own row reads its kept answer",
+        described(own_withdraw).is_some_and(|lines| !lines.is_empty()),
+    );
+    rows.expect(
+        "K32 a resumed withdraw's row reads it too",
+        described(resumed_withdraw),
+        described(own_withdraw),
+    );
     for (name, id, kind, item) in [
         ("close", failed_close, AuthoringKind::Ticket, &ticket),
         (
@@ -660,6 +802,12 @@ fn lp2_every_place_knows_a_lifecycle() {
             failed_promote,
             AuthoringKind::Document,
             &document,
+        ),
+        (
+            "K69 K72 withdraw",
+            failed_withdraw,
+            AuthoringKind::Ticket,
+            &ticket,
         ),
     ] {
         let row = row_of(&activity, id);
@@ -756,6 +904,20 @@ fn lp2_every_place_knows_a_lifecycle() {
             false,
         ),
         (
+            "K77 a withdraw's own request that committed",
+            withdraw(),
+            branch("withdraw"),
+            committed.clone(),
+            true,
+        ),
+        (
+            "K77 a withdraw's own request that wrote nothing",
+            withdraw(),
+            branch("withdraw"),
+            Effects::not_requested(),
+            false,
+        ),
+        (
             "K77 a resumed withdraw that committed",
             resume(LISTED),
             branch("withdraw"),
@@ -804,6 +966,12 @@ fn lp2_every_place_knows_a_lifecycle() {
         branch_promote,
         branch_conflict("document promote"),
     );
+    let branch_withdraw = queue(&mut conflicts, 4, withdraw());
+    finish(
+        &mut conflicts,
+        branch_withdraw,
+        branch_conflict("ticket withdraw-closure"),
+    );
     let sourced = |id: DesktopRequestId, pull_request: bool| {
         let request = conflicts.request(id).expect("the request");
         Entry::of_request(request, &conflicts, pull_request).map(|entry| entry.source())
@@ -827,6 +995,31 @@ fn lp2_every_place_knows_a_lifecycle() {
         "K90c a pull-request promote's own child conflict",
         sourced(branch_promote, true),
         Some(SheetSource::Approve(Some(branch_promote))),
+    );
+    rows.expect(
+        "K80 a withdraw's own child conflict",
+        sourced(branch_withdraw, true),
+        Some(SheetSource::Withdraw(Some(branch_withdraw))),
+    );
+    // K83: a withdraw's listed row is a `Close` row, so it reads as its
+    // kind's: Review changes… on it resumes the row.
+    let withdrawn_row = OperationDto {
+        attribution: manyhands::repository::OperationAttributionDto {
+            command: Some("ticket withdraw-closure".to_owned()),
+            ..Default::default()
+        },
+        ..pending_row(OperationAction::Close, TICKET)
+    };
+    rows.expect(
+        "K83 a withdraw's listed row is a close row's candidate",
+        candidates(&OperationListDto {
+            items: vec![withdrawn_row],
+            complete: true,
+        })
+        .into_iter()
+        .map(|candidate| (candidate.source, candidate.item.to_string()))
+        .collect::<Vec<_>>(),
+        vec![(PendingSource::Close, TICKET.to_owned())],
     );
     for (name, source, pull_request, expected) in [
         (
@@ -890,6 +1083,12 @@ fn lp2_every_place_knows_a_lifecycle() {
         review.map(|review| (review.of, review.item)),
         Some((ReviewOf::Synchronization, None)),
     );
+    let review = conflicts.review(branch_withdraw).cloned();
+    rows.expect(
+        "K87 a withdraw's child conflict names no item either",
+        review.map(|review| (review.of, review.item)),
+        Some((ReviewOf::Synchronization, None)),
+    );
 
     // S25, S55: the sheet's verb, and its note by it: the close's and the
     // direct merge's as today; a pull-request promote's carries its verb
@@ -909,6 +1108,11 @@ fn lp2_every_place_knows_a_lifecycle() {
             "approve",
             SheetSource::Approve(None),
             Some((LifecycleVerb::Promote, None)),
+        ),
+        (
+            "withdraw",
+            SheetSource::Withdraw(None),
+            Some((LifecycleVerb::Withdraw, None)),
         ),
         ("share", SheetSource::Share, None),
         ("post", SheetSource::Post, None),
@@ -930,6 +1134,16 @@ fn lp2_every_place_knows_a_lifecycle() {
         SheetSource::Merge(None).note("main"),
         NOTE_MERGE.to_owned(),
     );
+    let withdrawal = SheetSource::Withdraw(None).note("main");
+    rows.expect(
+        "K90d the withdraw's note",
+        withdrawal.clone(),
+        NOTE_WITHDRAW.to_owned(),
+    );
+    rows.holds(
+        "K90d the withdraw's note says neither a close nor a merge",
+        withdrawal != NOTE_CLOSE && withdrawal != NOTE_MERGE && !withdrawal.contains("merge"),
+    );
     let approve = SheetSource::Approve(None).note("main");
     rows.holds(
         "K90c the pull-request promote's note merges nothing",
@@ -940,16 +1154,36 @@ fn lp2_every_place_knows_a_lifecycle() {
     // of its item, its kind by its action; its Activity row reads "Still
     // running…", disabled, while that lifecycle is in flight (K94), and
     // Resume otherwise.
-    for (name, action, kind, item) in [
-        ("close", OperationAction::Close, ItemDtoKind::Ticket, TICKET),
+    for (name, action, command, kind, item) in [
+        (
+            "close",
+            OperationAction::Close,
+            None,
+            ItemDtoKind::Ticket,
+            TICKET,
+        ),
         (
             "promote",
             OperationAction::Promote,
+            None,
             ItemDtoKind::Document,
             DOCUMENT,
         ),
+        (
+            "K95 withdraw",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            ItemDtoKind::Ticket,
+            TICKET,
+        ),
     ] {
-        let listed = pending_row(action, item);
+        let listed = OperationDto {
+            attribution: manyhands::repository::OperationAttributionDto {
+                command: command.map(str::to_owned),
+                ..Default::default()
+            },
+            ..pending_row(action, item)
+        };
         rows.expect(
             &format!("S27, S28 the {name} row"),
             LifecycleRow::of(&listed).map(|row| (row.kind, row.item, row.operation)),

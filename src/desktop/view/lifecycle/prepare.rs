@@ -21,7 +21,10 @@ use super::{
 use crate::desktop::{
     model::{
         activity::{
-            copy::{already_in, primary_holds_the_document},
+            copy::{
+                BRANCH_HOLDS_NO_CLOSURE, NOTHING_TO_WITHDRAW, already_in,
+                primary_holds_the_document,
+            },
             lifecycle_lines::LifecyclePath,
         },
         lifecycle_lock::LockKey,
@@ -256,28 +259,43 @@ impl LifecycleDialog {
         cx.notify();
     }
 
-    /// The header of a prepare that gave no preview, where it has one of its
-    /// own: a pull-request promote of a document the primary already holds
-    /// (F7-28).
-    pub(super) fn answered_header(&self, cx: &App) -> Option<String> {
+    /// The header and line of a prepare that gave no preview, where it has
+    /// its own: a pull-request promote of a document the primary already
+    /// holds (F7-28), and a withdraw of a branch that holds no closure
+    /// (F7-34).
+    fn answered_words(&self, cx: &App) -> Option<(String, String)> {
         let Phase::Answered { code, .. } = &self.phase else {
             return None;
         };
-        (*code == ResultCode::AlreadyApplied
-            && self.path(None, cx) == Some(LifecyclePath::PullRequestPromote))
-        .then(|| already_in(&self.primary()))
+        if *code != ResultCode::AlreadyApplied {
+            return None;
+        }
+        match self.path(None, cx)? {
+            LifecyclePath::PullRequestPromote => Some((
+                already_in(&self.primary()),
+                primary_holds_the_document(&self.primary()),
+            )),
+            LifecyclePath::Withdraw => Some((
+                NOTHING_TO_WITHDRAW.to_owned(),
+                BRANCH_HOLDS_NO_CLOSURE.to_owned(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The header of a prepare that gave no preview, where it has one of its
+    /// own.
+    pub(super) fn answered_header(&self, cx: &App) -> Option<String> {
+        self.answered_words(cx).map(|(header, _)| header)
     }
 
     /// The body of a prepare that gave no preview: the library's message and
-    /// code, in R-27's words for `setup_pending`, and in the promote's for a
-    /// document the primary holds.
+    /// code, in R-27's words for `setup_pending`, and in the promote's or
+    /// the withdraw's for the answers that have their own.
     pub(super) fn answered_body(&self, code: ResultCode, message: &str, cx: &App) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let (id, line): (ElementId, String) = if self.answered_header(cx).is_some() {
-            (
-                ("lifecycle-outcome", 0usize).into(),
-                primary_holds_the_document(&self.primary()),
-            )
+        let (id, line): (ElementId, String) = if let Some((_, line)) = self.answered_words(cx) {
+            (("lifecycle-outcome", 0usize).into(), line)
         } else {
             ("lifecycle-message".into(), self.message_of(code, message))
         };

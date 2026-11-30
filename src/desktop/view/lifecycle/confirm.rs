@@ -50,7 +50,8 @@ use super::{
 use crate::desktop::{
     assets::icon_path,
     model::activity::copy::{
-        LEAD_APPROVE, branch_line, old_copy_line, primary_lacks, remote_line, tip_line,
+        LEAD_APPROVE, LEAD_WITHDRAW, WITHDRAW_AND_SHARE, branch_line, old_copy_line, primary_lacks,
+        remote_line, tip_line,
     },
     services::requests::{Lane, RequestState},
     view::confirm::{NOT_QUEUED, local_time, offers_prepare_again},
@@ -200,7 +201,7 @@ impl Plan {
 
 /// The steps of a pull-request path, naming the primary branch and the
 /// remote: none for the direct paths, whose steps are the preview's, and
-/// for a withdraw and a cleanup until Tasks 9 and 11.
+/// for a cleanup until Task 11.
 pub(crate) fn pull_request_steps(
     path: LifecyclePath,
     primary: &str,
@@ -232,7 +233,16 @@ pub(crate) fn pull_request_steps(
                 "",
             ),
         ],
-        LifecyclePath::Direct | LifecyclePath::Withdraw | LifecyclePath::Cleanup => Vec::new(),
+        // No Save step: a withdraw offers its action on the item as it is.
+        LifecyclePath::Withdraw => vec![
+            Step::new(
+                StepKey::ShareContext,
+                bring_in_and_share(primary, remote),
+                "",
+            ),
+            Step::new(StepKey::ShareBranch, WITHDRAW_AND_SHARE, ""),
+        ],
+        LifecyclePath::Direct | LifecyclePath::Cleanup => Vec::new(),
     }
 }
 
@@ -499,6 +509,11 @@ impl LifecycleDialog {
         );
         let lead = match (self.heading.kind, &preview.details) {
             (_, PreviewDetailsDto::PullRequestPromotion(_)) => LEAD_APPROVE,
+            (_, PreviewDetailsDto::PullRequestClosure(details))
+                if details.action == PullRequestClosureAction::Withdraw =>
+            {
+                LEAD_WITHDRAW
+            }
             (ItemDtoKind::Ticket, _) => {
                 "Closing runs these steps in order. If one fails, it stops there and nothing after it happens."
             }

@@ -296,6 +296,12 @@ fn pull_request_steps_light_in_order() {
         ),
         ("ShareBranch", "Share the branch with origin"),
     ];
+    // F7-33, Table F3: a withdraw has no Save step, and brings in the primary
+    // before it withdraws.
+    const WITHDRAW_STEPS: [(&str, &str); 2] = [
+        ("ShareContext", "Bring in main and share with origin"),
+        ("ShareBranch", "Withdraw the closure and share the branch"),
+    ];
     const PROMOTE_STEPS: [(&str, &str); 2] = [
         ("Save", "Save your latest edits"),
         (
@@ -383,6 +389,35 @@ fn pull_request_steps_light_in_order() {
                     "the closure is kept from the old tip: no recording",
                     vec![
                         (Observing, vec!["Not started", "Not started"]),
+                        (Publishing, vec!["Done", "Running"]),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "a withdraw",
+            LifecyclePath::Withdraw,
+            close_plan(PullRequestClosureAction::Withdraw),
+            ItemDtoKind::Ticket,
+            &WITHDRAW_STEPS,
+            vec![
+                (
+                    "a first run: `recording` is suppressed",
+                    vec![
+                        (Observing, vec!["Not started", "Not started"]),
+                        (Connecting, vec!["Running", "Not started"]),
+                        (Fetching, vec!["Running", "Not started"]),
+                        (UpdatingLocal, vec!["Running", "Not started"]),
+                        (Pushing, vec!["Running", "Not started"]),
+                        (Publishing, vec!["Done", "Running"]),
+                    ],
+                ),
+                (
+                    "a rerun, retry, resend or resume reports `recording` (Ruling 6a-4): it lights the withdraw's own step",
+                    vec![
+                        (Connecting, vec!["Running", "Not started"]),
+                        (Pushing, vec!["Running", "Not started"]),
+                        (Recording, vec!["Done", "Running"]),
                         (Publishing, vec!["Done", "Running"]),
                     ],
                 ),
@@ -481,6 +516,7 @@ fn pull_request_done_marks_follow_the_answer() {
     let close = |recording, publication| Some(closure_data("close", recording, publication));
     let new_branch =
         |recording, publication| Some(closure_data("new_branch", recording, publication));
+    let withdraw = |recording, publication| Some(closure_data("withdraw", recording, publication));
     // Name, path, the answer's code, data and effects, the last stage seen,
     // and each step's mark.
     #[allow(clippy::type_complexity)]
@@ -574,6 +610,44 @@ fn pull_request_done_marks_follow_the_answer() {
             Some(Publishing),
             vec!["Done", "Done"],
         ),
+        // Table F3's withdraw: ShareContext as a close's, ShareBranch from
+        // the publication alone; its commit takes a closure back.
+        (
+            "a withdraw that wrote nothing",
+            LifecyclePath::Withdraw,
+            ResultCode::Cancelled,
+            withdraw("none", None),
+            Effects::not_requested(),
+            Some(Connecting),
+            vec!["Not done", "Not done"],
+        ),
+        (
+            "a withdraw committed, not shared: the commit is no sharing",
+            LifecyclePath::Withdraw,
+            ResultCode::Cancelled,
+            withdraw("withdrawn", None),
+            committed.clone(),
+            Some(Recording),
+            vec!["Done", "Not done"],
+        ),
+        (
+            "a withdraw committed and shared",
+            LifecyclePath::Withdraw,
+            ResultCode::Cancelled,
+            withdraw("withdrawn", Some("published")),
+            shared.clone(),
+            Some(Publishing),
+            vec!["Done", "Done"],
+        ),
+        (
+            "a withdraw that found the branch shared",
+            LifecyclePath::Withdraw,
+            ResultCode::Cancelled,
+            withdraw("withdrawn", Some("current")),
+            Effects::not_requested(),
+            Some(Publishing),
+            vec!["Done", "Done"],
+        ),
         (
             "a promote that shared the branch",
             LifecyclePath::PullRequestPromote,
@@ -612,6 +686,7 @@ fn pull_request_done_marks_follow_the_answer() {
                 StepKey::ShareBranch,
             ],
             LifecyclePath::NewBranch => vec![StepKey::RecordClosure, StepKey::ShareBranch],
+            LifecyclePath::Withdraw => vec![StepKey::ShareContext, StepKey::ShareBranch],
             _ => vec![StepKey::Save, StepKey::ShareContext],
         };
         let envelope = answered(code, data, effects);
@@ -625,6 +700,15 @@ fn pull_request_done_marks_follow_the_answer() {
             (reach.integrated, reach.shared),
             (false, false),
         );
+        // A withdraw's commit is no closure recorded (Table F3).
+        if path == LifecyclePath::Withdraw {
+            judge(
+                &mut failures,
+                &format!("{name}: recorded"),
+                reach.recorded,
+                false,
+            );
+        }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
@@ -682,7 +766,8 @@ fn a_direct_close_keeps_its_steps() {
 }
 
 /// Part F item 4: in a pull-request path `recording` reads "Recording the
-/// closure…" and `publishing` "Sharing the branch…"; a cleanup's
+/// closure…" (a withdraw's, "Withdrawing the closure…") and `publishing`
+/// "Sharing the branch…"; a cleanup's
 /// `cleaning_up` reads "Cleaning up…"; every other stage, and every stage of
 /// a direct path, reads as before. The dialog's step note, Activity's stage
 /// words and `view/operations.rs`'s running label read the one function.
@@ -698,6 +783,9 @@ fn pull_request_stage_words() {
             (LifecyclePath::Direct, _) => None,
             (LifecyclePath::Cleanup, CleaningUp) => Some("Cleaning up…"),
             (LifecyclePath::Cleanup, _) => None,
+            // Task 7's Minor 3: only a rerun, retry, resend or resume reports
+            // `recording` on a withdraw, and it says what the step does.
+            (LifecyclePath::Withdraw, Recording) => Some("Withdrawing the closure…"),
             (_, Recording) => Some("Recording the closure…"),
             (_, Publishing) => Some("Sharing the branch…"),
             _ => None,

@@ -270,6 +270,13 @@ pub(super) fn intent_words(intent: &Intent, names: &Names) -> Words {
             &format!("Closed {item}"),
             &format!("close {item}"),
         ),
+        // A withdraw takes a recorded closure back and shares the branch; it
+        // exists in a pull-request repository only (Part F item 4).
+        Intent::TicketWithdrawClosure { .. } => both(
+            &format!("Withdrawing the closure of {item}"),
+            &format!("Withdrew the closure of {item}"),
+            &format!("withdraw the closure of {item}"),
+        ),
         Intent::ContextPrepare { .. } => both(
             &format!("Getting a private copy of {item} ready"),
             &format!("A private copy of {item} is ready"),

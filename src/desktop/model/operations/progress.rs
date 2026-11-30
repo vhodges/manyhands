@@ -4,7 +4,9 @@
 use manyhands::repository::ProgressStage;
 
 use super::{Intent, STOPPED_AFTER_PART, STOPPED_BEFORE_SENDING, ShareTarget, primary_name};
-use crate::desktop::model::activity::lifecycle_lines::LifecyclePath;
+use crate::desktop::model::activity::{
+    copy::WITHDRAWING_THE_CLOSURE, lifecycle_lines::LifecyclePath,
+};
 
 /// What a share, a post or a Check now is, for the words of its stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,6 +70,7 @@ impl Progressing {
             | Intent::ItemRepublish { .. }
             | Intent::DocumentPromote { .. }
             | Intent::TicketClose { .. }
+            | Intent::TicketWithdrawClosure { .. }
             | Intent::ConflictResolve { .. }
             | Intent::LocalContextSync { .. }
             | Intent::LocalContextResolve { .. } => None,
@@ -138,7 +141,8 @@ pub(crate) fn stage_text(
 /// column of `stage_text` with no remote, except that `Writing` reads
 /// "Saving…" (F3). Integrating and Publishing name `primary`, else "the
 /// primary branch". On a pull-request `path` `recording` reads "Recording
-/// the closure…" and `publishing` "Sharing the branch…", and a cleanup's
+/// the closure…" (a withdraw's, "Withdrawing the closure…") and `publishing`
+/// "Sharing the branch…", and a cleanup's
 /// `cleaning_up` "Cleaning up…" (Part F item 4); every other stage, and every
 /// stage of a direct path, reads as before.
 pub(crate) fn stage_words(
@@ -155,6 +159,11 @@ pub(crate) fn stage_words(
             return "Cleaning up…".to_owned();
         }
         (LifecyclePath::Cleanup, _) => {}
+        // Only a rerun, retry, resend or resume reports it, and it lights
+        // the withdraw's own step (Ruling 6a-4).
+        (LifecyclePath::Withdraw, ProgressStage::Recording) => {
+            return WITHDRAWING_THE_CLOSURE.to_owned();
+        }
         (_, ProgressStage::Recording) => return "Recording the closure…".to_owned(),
         (_, ProgressStage::Publishing) => return "Sharing the branch…".to_owned(),
         _ => {}

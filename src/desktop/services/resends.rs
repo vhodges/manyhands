@@ -399,9 +399,10 @@ fn resend(
             .item_of(root_text, &operation_id.to_string())?;
         let id: ItemId = item.parse().ok()?;
         let root = root.to_path_buf();
-        // The row's verb rebuilds its request (LP3, R-42). A withdraw's and a
-        // cleanup's have none until Tasks 9 and 11: the row is sent again as
-        // the close or promote of its kind, as before.
+        // The row's verb rebuilds its request (LP3, R-42). A cleanup's has
+        // none until Task 11: its row is sent again as the close or promote
+        // of its kind, as before. A withdraw listed before its reservation
+        // row exists has no command, so its verb reads as a close (K-11).
         let by_kind = match kind {
             ItemDtoKind::Ticket => Intent::TicketClose {
                 root: root.clone(),
@@ -419,6 +420,7 @@ fn resend(
             && matches!(
                 request.intent,
                 Intent::TicketClose { .. }
+                    | Intent::TicketWithdrawClosure { .. }
                     | Intent::DocumentPromote { .. }
                     | Intent::PollOnce { .. }
             )
