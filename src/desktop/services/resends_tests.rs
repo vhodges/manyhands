@@ -862,3 +862,71 @@ fn lp3_a_resend_is_rebuilt_from_the_row_s_verb() {
         failures.join("\n")
     );
 }
+
+/// K37 (S8): a cleanup's operation, which a follow-on that waits on it reads,
+/// is its last answer's top-level `operation_id`, as every verb's is; with
+/// none named, the one operation the rows list for its item.
+#[test]
+fn a_cleanup_s_operation_is_its_answers() {
+    use super::lifecycle_operation;
+
+    const NAMED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY3";
+    const LISTED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY4";
+    let root = PathBuf::from("/repo");
+    let item = item_id(TICKET);
+    let mut operations = Operations::default();
+    let cleanup = |operations: &mut Operations, n: u64, operation: Option<&str>| {
+        let id = finished(
+            operations,
+            n,
+            Intent::ContextCleanup {
+                root: root.clone(),
+                id: item.clone(),
+                kind: ItemDtoKind::Ticket,
+            },
+            RequestId::new(),
+        );
+        operations.apply(WorkerEvent::Started(id));
+        let mut envelope = answer("context cleanup", ResultCode::RecoveryRequired, vec![]);
+        envelope.operation_id = operation.map(str::to_owned);
+        operations.apply(WorkerEvent::Finished(id, Box::new(envelope)));
+        id
+    };
+    let named = cleanup(&mut operations, 1, Some(NAMED));
+    let unnamed = cleanup(&mut operations, 2, None);
+    let row = OperationDto {
+        operation_id: Some(LISTED.to_owned()),
+        family: OperationFamily::Remote,
+        owner: OperationOwner::Repository,
+        action: OperationAction::Close,
+        state: "cleaning_up".to_owned(),
+        completed_step: None,
+        next_action: Some(OperationNextAction::Resume),
+        item_id: Some(TICKET.to_owned()),
+        key_id: None,
+        worktree: None,
+        updated_at: None,
+        failure_code: None,
+        attribution: manyhands::repository::OperationAttributionDto {
+            command: Some("context cleanup".to_owned()),
+            ..Default::default()
+        },
+    };
+    operations.locks_mut().rows_read(
+        root.to_str().unwrap(),
+        &ReadResult::Ok(OperationListDto {
+            items: vec![row],
+            complete: true,
+        }),
+    );
+    assert_eq!(
+        lifecycle_operation(named, &root, &item, &operations),
+        Some(OperationId::parse(NAMED).unwrap()),
+        "K37 the answer's own operation"
+    );
+    assert_eq!(
+        lifecycle_operation(unnamed, &root, &item, &operations),
+        Some(OperationId::parse(LISTED).unwrap()),
+        "K37 an answer that names none: the one the rows list"
+    );
+}
