@@ -9,7 +9,8 @@ use manyhands::{
 use super::{
     super::support::{ITEM, ROOT},
     world::{
-        DOCUMENT, DOCUMENT_SHORT, SHORT, Want, World, assert_rows, counted, quiet, target, want,
+        DOCUMENT, DOCUMENT_SHORT, SHORT, Want, World, assert_rows, counted, operation, quiet,
+        target, want,
     },
 };
 use crate::desktop::model::{
@@ -17,7 +18,11 @@ use crate::desktop::model::{
         rows::{ActivityAction as Act, ItemRef, Kind, RowKey, Target},
         states::ShareState,
     },
-    polling::{AttemptTarget, Disposition, TargetKind, Unshared},
+    operations::Entered,
+    polling::{
+        Answer, AttemptTarget, Clock, Disposition, PollAttempt, TargetKind, Unshared,
+        entry::RetireOffer,
+    },
 };
 
 /// A case: its name, whether items are titled, what the list says, how each
@@ -203,7 +208,8 @@ pub(super) fn problems() {
 
 /// S6: a reminder for each unshared item, main included, never counted; its
 /// Share… is disabled while the item's share runs or while it is locked, and
-/// main's is "Share main".
+/// main's is "Share trunk", the
+/// fixture's primary branch.
 pub(super) fn unshared() {
     let key = |target| RowKey::Unshared {
         root: ROOT.to_owned(),
@@ -295,7 +301,7 @@ pub(super) fn unshared() {
                     "trunk in demo isn't shared yet",
                 )
                 .repo("demo")
-                .button(main_share.clone(), "Share main", true)
+                .button(main_share.clone(), "Share trunk", true)
                 .detail(&[&ahead])
                 .group(quiet(&[ROOT])),
             ],
@@ -349,4 +355,351 @@ pub(super) fn unshared() {
         world.repositories[0].sharing = sharing.into_iter().collect();
         assert_rows(&world.rows(), &wanted, &format!("S6 {name}"));
     }
+}
+
+/// S7b's key for the offer of `item`.
+fn cleanup_key(item: ItemId) -> RowKey {
+    RowKey::CleanupOffer {
+        root: ROOT.to_owned(),
+        item,
+    }
+}
+
+/// The poll `world`'s schedule heard, applied now: each target reported with
+/// its disposition.
+fn reported(world: &mut World, targets: Vec<AttemptTarget>) {
+    world.schedule_root(ROOT);
+    let attempt = PollAttempt {
+        root: ROOT.to_owned(),
+        operation: manyhands::repository::OperationId::new(),
+        answer: Answer::Completed,
+        completed_at: Some(world.utc()),
+        next_eligible_at: None,
+        targets,
+        index_pending: false,
+    };
+    world
+        .schedule
+        .after(&world.clock.now(), &attempt)
+        .expect("a scheduled repository");
+    offered_by_the_schedule(world);
+}
+
+/// The Workspace hands Activity what the schedule offers.
+fn offered_by_the_schedule(world: &mut World) {
+    world.repositories[0].cleanup_offers = world.schedule.cleanup_offers(&ROOT.to_owned());
+}
+
+/// K149 (Part I item 2): a completed attempt's `merged` ticket and document
+/// and its `unheld` ticket are each offered, with the words that name why and
+/// the button that opens Task 11's dialog; the words follow the primary
+/// branch and the shared copy's name where they are known.
+#[test]
+fn cleanup_offer_words() {
+    use manyhands::repository::AuthoringKind;
+
+    let (ticket, document, held) = (
+        id(),
+        ItemId::generate(),
+        "01ARZ3NDEKTSV4RRFFQ69G5FH1".parse::<ItemId>().unwrap(),
+    );
+    let tagged = |id: &ItemId, disposition, kind| AttemptTarget {
+        item_id: Some(id.clone()),
+        kind: Some(kind),
+        disposition,
+        main: false,
+    };
+    // (case, titled, the shared copy's name, the row's title, its tooltip
+    // line, its button, what the poll said)
+    let cases = [
+        (
+            "titled, on origin",
+            true,
+            Some("origin"),
+            "\u{201c}Plan\u{201d} is merged into trunk, but its branch is still on origin"
+                .to_owned(),
+            "Merged: It is merged into trunk, but its branch is still on origin.",
+            "Clean up\u{2026}",
+            Disposition::Merged,
+        ),
+        (
+            "untitled, no shared copy named",
+            false,
+            None,
+            format!(
+                "The ticket {SHORT} is merged into trunk, but its branch is still on the shared copy"
+            ),
+            "Merged: It is merged into trunk, but its branch is still on the shared copy.",
+            "Clean up\u{2026}",
+            Disposition::Merged,
+        ),
+        (
+            "unheld",
+            true,
+            Some("origin"),
+            "\u{201c}Plan\u{201d} is closed, but its branch has changes trunk doesn't have"
+                .to_owned(),
+            "Unheld: It is closed, but its branch has changes trunk doesn't have.",
+            "Review and clean up\u{2026}",
+            Disposition::Unheld,
+        ),
+    ];
+    for (name, titled, remote, title, detail, label, disposition) in cases {
+        let mut world = World::new();
+        world.titled = titled;
+        reported(
+            &mut world,
+            vec![tagged(&ticket, disposition, TargetKind::Ticket)],
+        );
+        world.repositories[0].remote = remote.map(str::to_owned);
+        world.pending(ROOT, Vec::new());
+        assert_rows(
+            &cleanup_rows(&world),
+            &[want(cleanup_key(ticket.clone()), Kind::Info, &title)
+                .repo("demo")
+                .button(
+                    Act::Cleanup {
+                        root: ROOT.to_owned(),
+                        kind: TargetKind::Ticket,
+                        item: ticket.clone(),
+                    },
+                    label,
+                    true,
+                )
+                .detail(&[detail])
+                .item(AuthoringKind::Ticket)
+                .group(quiet(&[ROOT]))],
+            &format!("K149 {name}"),
+        );
+    }
+
+    // A document is offered Clean up…, in the poll's order after a ticket.
+    let mut world = World::new();
+    reported(
+        &mut world,
+        vec![
+            tagged(&ticket, Disposition::Merged, TargetKind::Ticket),
+            tagged(&document, Disposition::Merged, TargetKind::Document),
+            tagged(&held, Disposition::Unheld, TargetKind::Ticket),
+        ],
+    );
+    world.pending(ROOT, Vec::new());
+    let rows = cleanup_rows(&world);
+    let said: Vec<(RowKey, String, Option<String>)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.key.clone(),
+                row.title.clone(),
+                row.button.as_ref().map(|offer| offer.label.clone()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            (
+                cleanup_key(ticket.clone()),
+                "\u{201c}Plan\u{201d} is merged into trunk, but its branch is still on the shared copy"
+                    .to_owned(),
+                Some("Clean up\u{2026}".to_owned())
+            ),
+            (
+                cleanup_key(document.clone()),
+                "\u{201c}Plan\u{201d} is merged into trunk, but its branch is still on the shared copy"
+                    .to_owned(),
+                Some("Clean up\u{2026}".to_owned())
+            ),
+            (
+                cleanup_key(held.clone()),
+                "\u{201c}Plan\u{201d} is closed, but its branch has changes trunk doesn't have"
+                    .to_owned(),
+                Some("Review and clean up\u{2026}".to_owned())
+            ),
+        ],
+        "K149 a ticket, a document and an unheld ticket"
+    );
+}
+
+/// The Clean up… rows `world` makes.
+fn cleanup_rows(world: &World) -> Vec<crate::desktop::model::activity::rows::Derived> {
+    world
+        .rows()
+        .into_iter()
+        .filter(|row| matches!(row.key, RowKey::CleanupOffer { .. }))
+        .collect()
+}
+
+/// K150, LP6 (R-43): an item the poll reported `merged` is not offered Clean
+/// up… while a lifecycle row is listed for it (with an operation ID or
+/// without one), while its repository's rows were never read or the last
+/// read failed, while a retirement of it is offered, queued, running or
+/// marked, once a request of this process asked something of it since the
+/// attempt (a cleanup or retirement, a save, a checkpoint, a comment, a move,
+/// a synchronization: the schedule's `touched`, which the scheduler's own
+/// test feeds from each kind of request), and once a list read shows it
+/// changed after the attempt completed. Each is its own row, judged at once.
+#[test]
+fn cleanup_offers_leave_out_what_lp6_names() {
+    use crate::desktop::services::{ReadFailure, ReadResult};
+    use manyhands::{
+        repository::{OperationAction, OperationFamily},
+        results::ResultCode,
+    };
+
+    /// A world with the ticket reported `merged` by a completed attempt, its
+    /// repository's rows read (empty) unless `unread`, then `setup`.
+    fn world_with(unread: bool, setup: impl FnOnce(&mut World)) -> World {
+        let mut world = World::new();
+        reported(&mut world, vec![target(Disposition::Merged)]);
+        if !unread {
+            world.pending(ROOT, Vec::new());
+        }
+        setup(&mut world);
+        offered_by_the_schedule(&mut world);
+        world
+    }
+    let at = |world: &World, seconds: i64| world.utc() + time::Duration::seconds(seconds);
+    let row = |operation_id: Option<&str>| manyhands::repository::OperationDto {
+        operation_id: operation_id.map(str::to_owned),
+        item_id: Some(ITEM.to_owned()),
+        ..operation(OperationAction::Close, OperationFamily::Local)
+    };
+    let item = id();
+    type Setup<'a> = Box<dyn FnOnce(&mut World) + 'a>;
+    // (the row, what holds, whether the offer is made)
+    let cases: Vec<(&str, bool, Setup, bool)> = vec![
+        ("nothing holds it", false, Box::new(|_| {}), true),
+        (
+            "a lifecycle row is listed, with an operation ID",
+            false,
+            Box::new(|world| world.pending(ROOT, vec![row(Some(super::world::OPERATION))])),
+            false,
+        ),
+        (
+            "a lifecycle row is listed, with no operation ID",
+            false,
+            Box::new(|world| world.pending(ROOT, vec![row(None)])),
+            false,
+        ),
+        ("the rows were never read", true, Box::new(|_| {}), false),
+        (
+            "the last read of the rows failed",
+            false,
+            Box::new(|world| {
+                let stamp = world.operations.load_pending(ROOT.to_owned());
+                let failed = ReadResult::Failed(ReadFailure {
+                    code: ResultCode::RepositoryNotRegistered,
+                    recovery: Vec::new(),
+                });
+                assert!(world.operations.apply_pending(stamp, failed));
+            }),
+            false,
+        ),
+        (
+            "a retirement of it is offered",
+            false,
+            Box::new(|world| {
+                world.repositories[0].retire_offers = vec![RetireOffer {
+                    kind: TargetKind::Ticket,
+                    item: id(),
+                }];
+            }),
+            false,
+        ),
+        (
+            "a retirement of it is queued or running",
+            false,
+            Box::new(|world| world.repositories[0].retiring = [id()].into_iter().collect()),
+            false,
+        ),
+        (
+            "a retirement of it is marked or held by the record",
+            false,
+            Box::new(|world| {
+                world.operations.set_retirement_entries(vec![Entered {
+                    root: ROOT.to_owned(),
+                    kind: TargetKind::Ticket,
+                    item: id(),
+                    request: None,
+                    operation: None,
+                }]);
+            }),
+            false,
+        ),
+        (
+            "a request of the item was heard since the attempt",
+            false,
+            Box::new(|world| {
+                let heard = at(world, 1);
+                world.schedule.touched(&ROOT.to_owned(), id(), heard);
+            }),
+            false,
+        ),
+        (
+            "a request of another item was heard since",
+            false,
+            Box::new(|world| {
+                let heard = at(world, 1);
+                world
+                    .schedule
+                    .touched(&ROOT.to_owned(), ItemId::generate(), heard);
+            }),
+            true,
+        ),
+        (
+            "a request of the item was heard before the attempt completed",
+            false,
+            Box::new(|world| {
+                let heard = at(world, -1);
+                world.schedule.touched(&ROOT.to_owned(), id(), heard);
+            }),
+            true,
+        ),
+        (
+            "a list read shows it changed after the attempt completed",
+            false,
+            Box::new(|world| {
+                let changed = at(world, 1);
+                world.repositories[0].changed.insert(id(), changed);
+            }),
+            false,
+        ),
+        (
+            "a list read shows it changed before the attempt completed",
+            false,
+            Box::new(|world| {
+                let changed = at(world, -1);
+                world.repositories[0].changed.insert(id(), changed);
+            }),
+            true,
+        ),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    for (name, unread, setup, offered) in cases {
+        let world = world_with(unread, setup);
+        let made: Vec<RowKey> = cleanup_rows(&world)
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        let wanted: Vec<RowKey> = offered
+            .then(|| cleanup_key(item.clone()))
+            .into_iter()
+            .collect();
+        if made != wanted {
+            failures.push(format!("{name}: made {made:?}, wanted {wanted:?}"));
+        }
+    }
+    // Another repository's rows do not stand for this one's.
+    let mut other = world_with(true, |_| {});
+    other.pending("/fixture/other", Vec::new());
+    offered_by_the_schedule(&mut other);
+    if !cleanup_rows(&other).is_empty() {
+        failures.push("another repository's read stood for this one's".to_owned());
+    }
+    assert!(
+        failures.is_empty(),
+        "K150, LP6's rows that fail:\n{}",
+        failures.join("\n")
+    );
 }

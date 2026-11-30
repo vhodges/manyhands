@@ -7,9 +7,13 @@
 
 use manyhands::repository::{OperationAction, OperationNextAction};
 
-use crate::desktop::model::{
-    polling::{Disposition, Reason, entry::text_of},
-    repository_state::{RepoState, sentence_line},
+use crate::desktop::{
+    model::{
+        item::CLEAN_UP,
+        polling::{Disposition, Reason, entry::text_of},
+        repository_state::{RepoState, sentence_line},
+    },
+    services::requests::LifecycleVerb,
 };
 
 /// Open, a problem's button.
@@ -181,7 +185,17 @@ pub(crate) fn unshared_title(name: &str) -> String {
     format!("{name} isn't shared yet")
 }
 
-/// S5's sentence for a disposition that needs a look; `None` for any other.
+/// What `Merged` says of an item (Part I item 2), without its name: the
+/// title says the same with the item, the primary branch and the remote.
+pub(crate) const MERGED_SENTENCE: &str =
+    "It is merged, but its branch is still on the shared copy.";
+
+/// What `Unheld` says of an item (Part I item 2), without its name.
+pub(crate) const UNHELD_SENTENCE: &str =
+    "It is closed, but its branch has changes the primary branch doesn't have.";
+
+/// S5's sentence for a disposition that needs a look, and the two Clean up…
+/// offers' (`Merged`, `Unheld`); `None` for any other.
 pub(crate) fn disposition_sentence(disposition: Disposition) -> Option<&'static str> {
     use Disposition::*;
     Some(match disposition {
@@ -195,8 +209,10 @@ pub(crate) fn disposition_sentence(disposition: Disposition) -> Option<&'static 
         RemotelyDeleted => "Its shared copy was deleted.",
         HistoryUnknown => "Manyhands can't confirm its shared history.",
         NotReached => "The check didn't reach it this time.",
+        Merged => MERGED_SENTENCE,
+        Unheld => UNHELD_SENTENCE,
         Current | FastForwarded | LocalAhead | Materialized | Closed | Promoted | Unpublished
-        | Diverged | Merged | Unheld => return None,
+        | Diverged => return None,
     })
 }
 
@@ -247,6 +263,60 @@ pub(crate) fn retire_offer_title(name: &str, ticket: bool) -> String {
     let what = if ticket { "is closed" } else { "is approved" };
     format!("{name} {what}, but its copy is still on this computer")
 }
+
+/// S7b: an item the primary holds, or closed, whose branch is still on the
+/// remote (Part I item 2). `primary` is the main branch as a row names it
+/// (B1), `remote` the shared copy's name when known.
+pub(crate) fn cleanup_offer_title(
+    name: &str,
+    disposition: Disposition,
+    primary: &str,
+    remote: Option<&str>,
+) -> String {
+    match disposition {
+        Disposition::Unheld => {
+            format!("{name} is closed, but its branch has changes {primary} doesn't have")
+        }
+        _ => format!(
+            "{name} is merged into {primary}, but its branch is still on {}",
+            remote.unwrap_or("the shared copy")
+        ),
+    }
+}
+
+/// S7b's tooltip line: "{disposition}: {sentence}", naming the primary
+/// branch and the shared copy as the row's title does (Contract 1). With no
+/// shared copy named the words say "the shared copy". Any other disposition
+/// reads as `problem_detail`.
+pub(crate) fn cleanup_offer_detail(
+    disposition: Disposition,
+    primary: &str,
+    remote: Option<&str>,
+) -> String {
+    let name = disposition_name(disposition);
+    match disposition {
+        Disposition::Merged => format!(
+            "{name}: It is merged into {primary}, but its branch is still on {}.",
+            remote.unwrap_or("the shared copy")
+        ),
+        Disposition::Unheld => {
+            format!("{name}: It is closed, but its branch has changes {primary} doesn't have.")
+        }
+        _ => problem_detail(disposition),
+    }
+}
+
+/// The button of a Clean up… offer: `merged` is cleaned up, and `unheld`
+/// has changes to look at first.
+pub(crate) fn cleanup_offer_button(disposition: Disposition) -> &'static str {
+    match disposition {
+        Disposition::Unheld => REVIEW_AND_CLEAN_UP,
+        _ => CLEAN_UP,
+    }
+}
+
+/// The button of an `unheld` item's offer.
+pub(crate) const REVIEW_AND_CLEAN_UP: &str = "Review and clean up\u{2026}";
 
 /// S8, a retired copy.
 pub(crate) fn retired_title(name: &str) -> String {
@@ -315,6 +385,44 @@ pub(crate) fn pending_title(words: &str, item: Option<&str>, repo: &str) -> Stri
         Some(name) => format!("{words} {name} didn't finish"),
         None => format!("{words} didn't finish in {repo}"),
     }
+}
+
+/// A pending approval of a pull-request repository: its promote shares the
+/// document's branch for a pull request and merges nothing (Part F item 4).
+const APPROVING_ROW: &str = "Approving";
+/// A pending withdrawal of a ticket's closure, before the item's name.
+const WITHDRAWING_ROW: &str = "Withdrawing the closure of";
+/// A pending withdrawal whose item is not known.
+const WITHDRAWING_UNNAMED_ROW: &str = "Withdrawing a closure";
+/// A pending cleanup of an item's merged context.
+const CLEANING_UP_ROW: &str = "Cleaning up";
+
+/// S9's title for a lifecycle row by its verb (design Part K, LP3 and Part J
+/// item 1): a close's, and a direct repository's promote's, are the
+/// action's words (`None`), a pull-request repository's promote's, a
+/// withdraw's and a cleanup's are their verb's. A stranded cleanup (LP5) says
+/// it stopped, not that it didn't finish. `item` is the item's name when its
+/// title is known.
+pub(crate) fn lifecycle_pending_title(
+    verb: LifecycleVerb,
+    pull_request: bool,
+    stranded: bool,
+    item: Option<&str>,
+    repo: &str,
+) -> Option<String> {
+    let words = match verb {
+        LifecycleVerb::Close => return None,
+        LifecycleVerb::Promote if !pull_request => return None,
+        LifecycleVerb::Promote => APPROVING_ROW,
+        LifecycleVerb::Withdraw if item.is_some() => WITHDRAWING_ROW,
+        LifecycleVerb::Withdraw => WITHDRAWING_UNNAMED_ROW,
+        LifecycleVerb::Cleanup => CLEANING_UP_ROW,
+    };
+    Some(match (stranded, item) {
+        (true, Some(name)) => format!("{words} {name} stopped"),
+        (true, None) => format!("{words} stopped in {repo}"),
+        (false, _) => pending_title(words, item, repo),
+    })
 }
 
 /// S9's description, by the next action the operation waits for.

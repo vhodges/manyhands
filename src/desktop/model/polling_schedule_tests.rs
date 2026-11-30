@@ -42,10 +42,12 @@ fn attempt_summary_counts() {
     ];
     // (answer, brought in, up to date, to share, problems, listed, to
     // retire): the fixture lists every disposition once, so four are up to date
-    // (`Current`, `LocalAhead` and, as `Current`, `Merged` and `Unheld`), three are to
-    // share (`LocalAhead`, `Unpublished`, `Diverged`) and ten need a look.
+    // (`Current`, `LocalAhead` and, as `Current`, `Merged` and `Unheld`), but a
+    // completed attempt takes the last two out for `cleanup`, so it counts
+    // two; three are to share (`LocalAhead`, `Unpublished`, `Diverged`) and ten
+    // need a look.
     let cases = [
-        (Answer::Completed, 2, 4, 3, 10, 12, 2),
+        (Answer::Completed, 2, 2, 3, 10, 12, 2),
         (Answer::Interrupted, 2, 4, 3, 10, 14, 0),
         (Answer::Cancelled(CancelCause::Quit), 2, 4, 3, 10, 14, 0),
     ];
@@ -147,6 +149,132 @@ fn attempt_summary_counts() {
         .expect("a repository");
     assert_eq!((summary.listed.len(), summary.retire.len()), (1, 0));
     assert!(!summary.changed());
+}
+
+/// Part I item 1, R-22 (K149): `Merged` and `Unheld` with an ID and a kind
+/// from a completed attempt enter `cleanup` and no longer count as up to
+/// date, and the attempt still carries targets (the unshared list is set from
+/// it); from an attempt that did not complete, or with no ID or kind, they
+/// count as up to date as before; `retire` is unchanged.
+#[test]
+fn cleanup_targets_are_summarized() {
+    use Disposition::*;
+    let tagged = |disposition, kind| AttemptTarget {
+        item_id: Some(ItemId::generate()),
+        kind,
+        disposition,
+        main: false,
+    };
+    let ticket = Some(TargetKind::Ticket);
+    // (case, answer, targets, cleanup, up to date, retire, carries targets)
+    let cases = [
+        (
+            "a completed attempt's merged and unheld",
+            Answer::Completed,
+            vec![
+                tagged(Merged, ticket),
+                tagged(Unheld, Some(TargetKind::Document)),
+            ],
+            2,
+            0,
+            0,
+            true,
+        ),
+        (
+            "with closed and promoted beside them",
+            Answer::Completed,
+            vec![
+                tagged(Merged, ticket),
+                tagged(Closed, ticket),
+                tagged(Promoted, Some(TargetKind::Document)),
+                tagged(Current, ticket),
+            ],
+            1,
+            1,
+            2,
+            true,
+        ),
+        (
+            "no kind, or no ID",
+            Answer::Completed,
+            vec![
+                tagged(Merged, None),
+                AttemptTarget {
+                    item_id: None,
+                    kind: ticket,
+                    disposition: Unheld,
+                    main: false,
+                },
+            ],
+            0,
+            2,
+            0,
+            true,
+        ),
+        (
+            "an interrupted attempt's",
+            Answer::Interrupted,
+            vec![tagged(Merged, ticket), tagged(Unheld, ticket)],
+            0,
+            2,
+            0,
+            true,
+        ),
+        (
+            "a cancelled attempt's",
+            Answer::Cancelled(CancelCause::Quit),
+            vec![tagged(Merged, ticket), tagged(Unheld, ticket)],
+            0,
+            2,
+            0,
+            true,
+        ),
+    ];
+    for (name, answer, targets, cleanup, up_to_date, retire, carries) in cases {
+        let mut fx = Fx::new();
+        fx.add("r", policy(None));
+        let attempt = PollAttempt {
+            root: root("r"),
+            operation: OperationId::new(),
+            answer,
+            completed_at: Some(fx.at(0)),
+            next_eligible_at: None,
+            targets,
+            index_pending: false,
+        };
+        let summary = AttemptSummary::of(&attempt);
+        assert_eq!(
+            (
+                summary.cleanup.len(),
+                summary.up_to_date,
+                summary.retire.len(),
+                summary.carries_targets()
+            ),
+            (cleanup, up_to_date, retire, carries),
+            "{name}"
+        );
+    }
+
+    // An attempt with only a merged item is not a replay: it sets the
+    // unshared list's time, which `unshared_after` does only for an attempt
+    // that carries targets.
+    let mut fx = Fx::new();
+    fx.add("r", policy(None));
+    let attempt = PollAttempt {
+        root: root("r"),
+        operation: OperationId::new(),
+        answer: Answer::Completed,
+        completed_at: Some(fx.at(0)),
+        next_eligible_at: None,
+        targets: vec![tagged(Merged, ticket)],
+        index_pending: false,
+    };
+    fx.schedule.after(&fx.now(), &attempt).expect("scheduled");
+    assert_eq!(fx.repo("r").unshared.as_of, Some(fx.at(0)));
+    assert_eq!(
+        fx.repo("r").last.as_ref().map(|last| last.cleanup.len()),
+        Some(1)
+    );
 }
 
 #[test]

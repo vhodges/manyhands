@@ -12,9 +12,11 @@ use super::{
         polling::status::{Controls, Shape},
         stamp::RepoKey,
     },
-    RepoFacts, RepoState, RowAction, StateKind, action_label, sentence_line,
+    RepoFacts, RepoState, RowAction, SETUP_FIRST_TIME, StateKind, action_label, is_pull_request,
+    offered_link, primary_words, repo_sync_words, sentence_line,
 };
-use crate::desktop::view::sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP, SHARING};
+use crate::desktop::model::link_actions::{LinkAction, LinkActions};
+use crate::desktop::view::sidebar::SHARING;
 
 pub(crate) const CHECK_NOW: &str = "Check now";
 pub(crate) const RETRY_NOW: &str = "Retry now";
@@ -22,6 +24,8 @@ pub(crate) const SET_UP_SHARING: &str = "Set up sharing\u{2026}";
 pub(crate) const SETTINGS: &str = "Settings\u{2026}";
 pub(crate) const OPEN_FOLDER: &str = "Open folder";
 pub(crate) const REMOVE_FROM_MANYHANDS: &str = "Remove from Manyhands\u{2026}";
+/// Ends a pending setup (Wave 06 Cycle 06, Part C item 3).
+pub(crate) const CANCEL_SETUP: &str = "Cancel setup\u{2026}";
 
 /// What an item of a repository's menu, or of More, does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,6 +35,13 @@ pub(crate) enum MenuChoice {
     /// The state's own action (`RepoState::action`).
     StateAction,
     CheckNow,
+    /// A pending setup's link actions (`LinkActions`): its page opens in the
+    /// browser, its address or its source branch is copied.
+    OpenPullRequest,
+    CopyLink,
+    CopyBranchName,
+    /// A pending setup ends, through the generic confirmation.
+    CancelSetup,
     ShareMain,
     OpenFolder,
     Settings,
@@ -91,30 +102,61 @@ pub(crate) fn menu_items(facts: &RepoFacts<'_>, state: &RepoState) -> Vec<MenuIt
         items.push(MenuItem::new(CheckNow, label, can_check));
     }
     let cant_open = state.kind == StateKind::CantOpen;
+    let summary = &facts.entry.summary;
+    if summary.setup.is_some() {
+        items.extend(setup_items(facts));
+    }
+    let share = repo_sync_words(primary_words(summary), is_pull_request(summary));
     let sharing = if facts.sharing_main {
-        SHARING
-    } else if facts
-        .entry
-        .summary
-        .configuration
-        .publication_remote
-        .is_some()
-    {
-        SHARE_MAIN
+        SHARING.to_owned()
+    } else if summary.configuration.publication_remote.is_some() {
+        share
     } else {
-        SHARE_MAIN_SET_UP
+        // It opens Settings › Remotes, as the item header's Share… does.
+        format!("{share}\u{2026}")
     };
     let not_ssh = state.kind == StateKind::NotSsh;
-    items.push(MenuItem::new(
-        ShareMain,
-        sharing,
-        !(facts.sharing_main || cant_open || not_ssh),
-    ));
+    // A pending first-time setup refuses writes: nothing to share or update.
+    let first_time = summary
+        .setup
+        .as_ref()
+        .is_some_and(|setup| setup.kind == SETUP_FIRST_TIME);
+    if !first_time {
+        items.push(MenuItem::new(
+            ShareMain,
+            &sharing,
+            !(facts.sharing_main || cant_open || not_ssh),
+        ));
+    }
     items.push(MenuItem::new(OpenFolder, OPEN_FOLDER, !cant_open));
     if state.action != Some(RowAction::Settings) {
         items.push(MenuItem::new(Settings, SETTINGS, true));
     }
     items.push(MenuItem::new(Remove, REMOVE_FROM_MANYHANDS, true));
+    items
+}
+
+/// What a pending setup adds to its repository's menu, after Check now: the
+/// link actions (the sentence that stands for a missing address first, as a
+/// disabled item) and Cancel setup… (R-7, R-9).
+fn setup_items(facts: &RepoFacts<'_>) -> Vec<MenuItem> {
+    use MenuChoice::*;
+    let mut items = Vec::new();
+    if let Some(link) = offered_link(facts.entry, facts.schedule) {
+        let offered = LinkActions::of(link);
+        if let Some(sentence) = &offered.sentence {
+            items.push(MenuItem::new(Sentence, sentence, false));
+        }
+        for action in &offered.actions {
+            let choice = match action {
+                LinkAction::OpenPage(_) => OpenPullRequest,
+                LinkAction::CopyLink(_) => CopyLink,
+                LinkAction::CopyBranchName(_) => CopyBranchName,
+            };
+            items.push(MenuItem::new(choice, action.label(), true));
+        }
+    }
+    items.push(MenuItem::new(CancelSetup, CANCEL_SETUP, true));
     items
 }
 

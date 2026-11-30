@@ -508,6 +508,39 @@ impl Shell {
         self.run(cx);
     }
 
+    /// Gives every listed repository the mode `pull_request` says, as a
+    /// list read that gave that configuration would (Part E): the workspace
+    /// then tells each open tab, as it does for the primary branch.
+    pub(crate) fn set_mode(&self, pull_request: bool, cx: &mut TestAppContext) {
+        let integration = if pull_request {
+            manyhands::canonical::Integration::PullRequest
+        } else {
+            manyhands::canonical::Integration::Direct
+        };
+        self.workspace.update(cx, |workspace, cx| {
+            let items = workspace
+                .navigation()
+                .repositories()
+                .rows()
+                .expect("the repositories are listed")
+                .iter()
+                .map(|entry| {
+                    let mut summary = entry.summary.clone();
+                    summary.configuration.integration = Some(integration.as_str().to_owned());
+                    summary
+                })
+                .collect();
+            workspace.apply_repository_list(
+                manyhands::repository::RepositoryListDto {
+                    items,
+                    complete: true,
+                },
+                cx,
+            );
+        });
+        self.run(cx);
+    }
+
     /// Uses the list `pane` last and focuses its region, as clicking its
     /// choice did (E-2).
     pub(crate) fn use_list(&self, pane: Pane, cx: &mut TestAppContext) {
