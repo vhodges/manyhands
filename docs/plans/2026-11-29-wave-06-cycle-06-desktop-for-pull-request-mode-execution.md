@@ -243,6 +243,19 @@ Task 0 complete: no name changed shape (Fact 12's one changed claim is a stateme
 - Task 9: fix round 2/5 (2 addressed, 0 open; commits 84b9aaf..9bfe444).
 - Task 9: complete (commits 9c5ef0c..9bfe444, review clean after two fix rounds; Minors 3, 5, 6 and 7 and the re-reviews' Minors deferred to the final review; the two new words for the owner's eye; S54's Resume by kind to Task 13, K163).
 
+## Task 10: The Item's Link And `merged_at`
+
+- BASE `b4d5c2ce` (after the Task 9 ledger, published). No Table F7 or Table K row is pinned by 10. Implementer (`cycle-implementer`, Sonnet 5.5, high) dispatched with design Parts G and H, R-20, R-21, Acceptances A8 and A9, and Task 2's `LinkActions`.
+- Implementer DONE at `ab5bce13` "desktop: the item's pull request link and when it reached the primary" (5 files under `src/desktop/`). `the_header_offers_the_item_s_link` and `merged_at_is_shown_where_known` green after one red run per stub; 9 required existing tests and 2 sheet tests green by exact name; static gates clean. Concerns, for the review: the visible "; reached main on <time>." tail may show a space before the semicolon (the flex row's gap; the accessible label is exact); "Merged at" is a row in `details.rs` `fields` only, as "Closed at" is; the Pull request button has no icon (none exists).
+- Review (Sonnet 5.5) of `b4d5c2ce..ab5bce13` dispatched.
+- Review (Sonnet 5.5) of `b4d5c2ce..ab5bce13`: spec ❌, task quality Needs fixes; 0 Critical, 1 Important, 3 Minor. Important: the visible closed sentence (`view/item/sheet/facts.rs` about 614-639) is an `h_flex().flex_wrap().gap_1()` of parts, so it reads "… on <closed_at> ; reached <primary> on <merged_at>." and can wrap to a line starting with ";", while only the untested accessible label is Part H's sentence. Strengths: the control is a pure function of `read.pull_request` through `LinkActions` (R-7, R-20), placed after Share; `merged_at` from `closure.merged_at` (ticket) and `item.merged_at` (document); raw times as `closed_at` (R-21); copy in `model/item.rs`; tests red-first through `show_read` with unique links. Cannot-verify A8 and A9: they are in the Cycle document's Acceptance table (rows A8, A9) and match the tests — settled.
+- Minor (deferred to the final review): (1) no header row for a closed ticket with a null link (the library's rule, Fact 17); (2) a document's "Reached <primary>" fact shows while a new edit of a merged document is in progress (Part H: whenever set; for the owner's eye); (3) the implementer's concerns 2 and 3 acceptable.
+- Fix round 1 sent to the implementer: the visible sentence.
+- Fix round 1: `1bf9ed1f` "desktop: the closed sentence reads as one" — with `merged_at` set, the sentence's last part and the clause sit in one no-gap element `sheet-closure-end`; `item-closed-at`, `item-closed-by` and the accessible label kept; `merged_at_is_shown_where_known` checks both texts inside `sheet-closure-end` joining to the sentence, red by the gap-layout stub; `ticket_details_show_every_row_of_the_design` green; static gates clean. Scoped re-review (Haiku 4.5) dispatched on `ab5bce13..1bf9ed1f`.
+- Re-review of `ab5bce13..1bf9ed1f`: ADDRESSED, no new breakage; checked the time, the name only and neither, and that a ticket without `merged_at` draws as before.
+- Task 10: fix round 1/5 (1 addressed, 0 open; commits ab5bce1..1bf9ed1).
+- Task 10: complete (commits b4d5c2c..1bf9ed1, review clean after one fix round; Minors 1 and 2 deferred to the final review).
+
 ## Appendix A: Baseline Facts re-check, Task 0 Step 2 (research agent, verbatim)
 
 # Task 0 Step 2: baseline facts check
