@@ -15,6 +15,7 @@ use manyhands::{
 use crate::desktop::{
     model::{
         activity::{
+            SharingFacts,
             requests::{RequestFacts, RequestInputs, request_rows},
             rows::Derived,
         },
@@ -133,13 +134,33 @@ pub(super) fn derive(
     facts: &dyn Fn(DesktopRequestId) -> RequestFacts,
     titled: bool,
 ) -> Vec<Derived> {
+    derive_in(
+        operations,
+        facts,
+        titled,
+        Some(PRIMARY),
+        &SharingFacts::default(),
+    )
+}
+
+/// `derive` in a repository whose primary branch is `primary` when it has
+/// one, with `sharing` for its mode and remote.
+pub(super) fn derive_in(
+    operations: &Operations,
+    facts: &dyn Fn(DesktopRequestId) -> RequestFacts,
+    titled: bool,
+    primary: Option<&str>,
+    sharing: &SharingFacts,
+) -> Vec<Derived> {
     let title = move |_: &RepoKey, _: AuthoringKind, _: &ItemId| titled.then(|| TITLE.to_owned());
-    let primary = |_: &RepoKey| Some(PRIMARY.to_owned());
+    let primary = |_: &RepoKey| primary.map(str::to_owned);
+    let sharing = |_: &RepoKey| sharing.clone();
     request_rows(&RequestInputs {
         operations,
         requests: facts,
         title: &title,
         primary: &primary,
+        sharing: &sharing,
     })
 }
 

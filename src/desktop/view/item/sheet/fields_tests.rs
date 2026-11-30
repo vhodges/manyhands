@@ -567,6 +567,52 @@ async fn suggestions_come_from_the_loaded_tickets_values(cx: &mut TestAppContext
     assert_eq!(shell.rows("sheet-project-suggestion", cx), ["alpha"]);
 }
 
+/// R-12 (Wave 06 Cycle 06, Part E): the suggestions are made from the
+/// library's open tickets, and a closing ticket counts as open: its values
+/// are suggested, a closed ticket's are not.
+#[test]
+fn a_closing_ticket_s_values_are_suggested_and_a_closed_ticket_s_are_not() {
+    use manyhands::repository::{ClosureDto, TicketFilter};
+
+    use crate::desktop::model::{edit::fields::Suggestions, tickets::TicketRow};
+
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.commit_ticket(&root, TICKET, "A ticket", "");
+    fixture.refresh(&root);
+    let service = fixture.service();
+    let repo = service.resolve_repository(&root).unwrap();
+    let template = service
+        .list_tickets(&repo, &TicketFilter::default())
+        .unwrap()
+        .items
+        .remove(0);
+    let rows: Vec<TicketRow> = [
+        ("task", ClosureState::Open),
+        ("bug", ClosureState::Closing),
+        ("chore", ClosureState::Closed),
+    ]
+    .into_iter()
+    .map(|(ticket_type, state)| {
+        let mut item = template.clone();
+        item.ticket_type = Some(ticket_type.to_owned());
+        item.closure = Some(ClosureDto {
+            state,
+            closed_at: None,
+            closed_by: None,
+            merged_at: None,
+            publication: None,
+        });
+        TicketRow::from_item(&item)
+    })
+    .collect();
+    assert_eq!(
+        Suggestions::of_open_rows(&rows).offered(Field::Type, ""),
+        ["bug", "task"],
+        "the open and the closing ticket's types, not the closed one's"
+    );
+}
+
 /// The element ID of `chip`'s field's suggestions.
 fn suggestion_id(chip: ChipField) -> &'static str {
     match chip {

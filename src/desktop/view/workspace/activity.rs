@@ -18,7 +18,7 @@ use super::Workspace;
 use crate::desktop::{
     model::{
         activity::{
-            Inputs, derive,
+            Inputs, SharingFacts, derive,
             log::{ActivityLog, pending_held},
             rows::{ItemRef, RowKey, Target},
             states::{
@@ -28,14 +28,14 @@ use crate::desktop::{
         },
         lifecycle_lock::LockKey,
         polling::{KeyId, TargetKind},
-        repository_state::{RepoFacts, repository_state},
+        repository_state::{RepoFacts, is_pull_request, primary_words, repository_state},
         stamp::RepoKey,
         tabs::TabKey,
     },
     services::lifecycle_of,
     view::{
         activity::{ActivityPane, menu::ActivityMenu, more::ActivityMore},
-        item::{ItemPane, locked_text},
+        item::{ItemPane, locked_text_of},
         repositories::each_repository,
     },
 };
@@ -223,7 +223,16 @@ impl Workspace {
         let primary = |root: &RepoKey| {
             self.navigation()
                 .entry(root)
-                .and_then(|entry| entry.summary.configuration.primary_branch.clone())
+                .and_then(|entry| primary_words(&entry.summary).known().map(str::to_owned))
+        };
+        let sharing = |root: &RepoKey| {
+            self.navigation()
+                .entry(root)
+                .map(|entry| SharingFacts {
+                    pull_request: is_pull_request(&entry.summary),
+                    remote: entry.summary.configuration.publication_remote.clone(),
+                })
+                .unwrap_or_default()
         };
         let unlock = |key: &KeyId| scheduler.unlock_target(*key, operations).is_some();
         let running = |root: &RepoKey, item: &ItemId| {
@@ -249,6 +258,7 @@ impl Workspace {
             conflict_waits: &waits,
             title: &title,
             primary: &primary,
+            sharing: &sharing,
             unlock_target: &unlock,
             lifecycle_running: &running,
         });
@@ -301,9 +311,11 @@ impl Workspace {
                     }
                     (Some(id), Some(kind)) => {
                         let dto = dto_kind(target_authoring(kind));
-                        let lock = services.lock(&root, dto, &id.to_string(), cx);
+                        let item = id.to_string();
+                        let lock = services.lock(&root, dto, &item, cx);
                         if lock.blocks() {
-                            ShareState::Locked(locked_text(lock, dto).to_owned())
+                            let held = services.lock_held(&root, &item, cx);
+                            ShareState::Locked(locked_text_of(lock, dto, held).to_owned())
                         } else if self.item_sharing(&root, kind, id) {
                             ShareState::Sharing
                         } else {
@@ -316,13 +328,26 @@ impl Workspace {
             })
             .collect();
         let retire_offers = services.scheduler().read(cx).retire_offers(&root);
+        let cleanup_offers = services
+            .scheduler()
+            .read(cx)
+            .schedule()
+            .cleanup_offers(&root);
+        // The items Retire… or Clean up… is offered for that a retirement
+        // holds: the worker's queue and the request model's marks.
         let retiring = retire_offers
             .iter()
-            .filter(|offer| {
-                let dto = dto_kind(target_authoring(offer.kind));
-                services.retiring(&root, dto, &offer.item.to_string(), cx)
+            .map(|offer| (offer.kind, &offer.item))
+            .chain(cleanup_offers.iter().map(|offer| (offer.kind, &offer.item)))
+            .filter(|(kind, item)| {
+                let dto = dto_kind(target_authoring(*kind));
+                services.retiring(&root, dto, &item.to_string(), cx)
             })
-            .map(|offer| offer.item.clone())
+            .map(|(_, item)| item.clone())
+            .collect();
+        let changed = cleanup_offers
+            .iter()
+            .filter_map(|offer| Some((offer.item.clone(), self.changed_at(&root, &offer.item)?)))
             .collect();
         RepositoryInput {
             name: facts.entry.name(),
@@ -335,6 +360,8 @@ impl Workspace {
             sharing,
             retiring,
             retire_offers,
+            cleanup_offers,
+            changed,
             root,
         }
     }

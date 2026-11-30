@@ -12,17 +12,20 @@ use crate::desktop::model::activity::copy::REVIEW_CHANGES;
 use crate::desktop::model::{
     activity::{
         copy::{
-            ABANDON, NO_OPERATION, RESUME, action_words, next_action_sentence, pending_list_busy,
-            pending_list_failed, pending_title,
+            ABANDON, NO_OPERATION, RESUME, action_words, lifecycle_pending_title,
+            next_action_sentence, pending_list_busy, pending_list_failed, pending_title,
         },
         lifecycle_lines::STILL_RUNNING,
         rows::{ActivityAction, Derived, Group, ItemRef, Kind, Offer, RowKey},
     },
     list_state::ListState,
     list_view::RETRY,
-    operations::{LifecycleRow, ResumeOffer, abandon_offered, resume_offer_among},
+    operations::{
+        LifecycleRow, ResumeOffer, abandon_offered, resume_offer_among, stranded_cleanup,
+    },
     stamp::RepoKey,
 };
+use crate::desktop::services::requests::LifecycleVerb;
 
 /// S9: a row for each pending operation of each repository whose list is
 /// read, in each list's order.
@@ -53,13 +56,27 @@ fn row(
     let repo = name_of(inputs, root);
     let words = action_words(operation.action, &primary_of(inputs, root));
     let item = pending_item(inputs, root, operation);
-    let title = pending_title(&words, item.as_ref().map(|(_, name)| name.as_str()), &repo);
+    let name = item.as_ref().map(|(_, name)| name.as_str());
+    // A lifecycle row is named by its command (LP3): by the verb's words
+    // where they differ from the action's.
+    let title = LifecycleVerb::of_row(operation)
+        .and_then(|verb| {
+            lifecycle_pending_title(
+                verb,
+                (inputs.sharing)(root).pull_request,
+                stranded_cleanup(operation),
+                name,
+                &repo,
+            )
+        })
+        .unwrap_or_else(|| pending_title(&words, name, &repo));
     let lifecycle = LifecycleRow::of(operation);
-    let still_running = lifecycle.as_ref().is_some_and(|row| {
-        row.item
-            .parse::<ItemId>()
-            .is_ok_and(|item| (inputs.lifecycle_running)(root, &item))
-    });
+    // Whether this process has the row's item's lifecycle queued or running:
+    // a row of a request that runs here is not resumed or abandoned (LP5).
+    let runs_here = LifecycleVerb::of_row(operation)
+        .and_then(|_| operation.item_id.as_deref()?.parse::<ItemId>().ok())
+        .is_some_and(|item| (inputs.lifecycle_running)(root, &item));
+    let still_running = lifecycle.is_some() && runs_here;
 
     // Resume, then Review changes, then Abandon, as offered.
     let mut detail = detail_of(operation);
@@ -72,6 +89,7 @@ fn row(
                 kind: row.kind,
                 item: row.item.clone(),
                 operation: row.operation.clone(),
+                verb: row.verb,
             },
             label,
             !still_running,
@@ -100,7 +118,7 @@ fn row(
                 true,
             ));
         }
-        if abandon_offered(operation) {
+        if abandon_offered(operation) && !runs_here {
             offers.push(Offer::new(
                 ActivityAction::Abandon {
                     root: root.clone(),

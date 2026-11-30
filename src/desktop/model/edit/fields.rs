@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use manyhands::drafts::DraftFields;
 
-use crate::desktop::model::tickets::TicketRow;
+use crate::desktop::model::tickets::{Lifecycle, TicketRow};
 
 pub(crate) const TICKET_NEEDS_TITLE: &str = "A ticket needs a title before it can be saved.";
 pub(crate) const TICKET_NEEDS_TYPE: &str = "A ticket needs a type before it can be saved.";
@@ -139,10 +139,15 @@ pub(crate) struct Suggestions {
 }
 
 impl Suggestions {
-    /// The values on `rows`, the tickets the desktop loaded.
-    pub(crate) fn of_rows<'a>(rows: impl IntoIterator<Item = &'a TicketRow>) -> Self {
+    /// The values on the open tickets among `rows`, those the desktop
+    /// loaded: a closing ticket counts as open, as the library has it
+    /// (R-12), and a closed one does not.
+    pub(crate) fn of_open_rows<'a>(rows: impl IntoIterator<Item = &'a TicketRow>) -> Self {
         let mut suggestions = Self::default();
-        for row in rows {
+        for row in rows
+            .into_iter()
+            .filter(|row| matches!(row.lifecycle, Some(Lifecycle::Open | Lifecycle::Closing)))
+        {
             suggestions.add(Field::Type, row.ticket_type.as_deref());
             suggestions.add(Field::Status, row.status.as_deref());
             suggestions.add(Field::Project, row.project.as_deref());

@@ -1,0 +1,25 @@
+---
+id: 01M8P8EM2EME0GG9Z6R4QJRHNF
+item_id: 01M87685PKX0TF007VW1MB1RGJ
+created_at: 2026-11-30T12:56:42.403231556Z
+created_by: Vince Hodges <vince@imbas.ca>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Checkpoint after Task 12, 2026-11-30 (Tasks 6b to 12: the lifecycle plumbing, the dialog's pull-request paths, Withdraw closure…, the item's link and `merged_at`, and Clean up). Ledger at `34dc6510`; main unchanged at `4d5590d7`. Every task was implemented test-first by Sonnet 5.5 (high) from the ledger's tables (Table K, Table F3, Table F7), each non-exempt row shown red by a stub, then reviewed; every Important finding was fixed and re-reviewed before the task closed.
+
+Task 6b, lifecycle answers and places (`771cc266..46433288`): every lifecycle answer is kept for the dialog, Activity and the lock (LP1), and every place that asked "is this a close or promote" now asks the request's verb (LP2), with a source scan that fails on a new place outside its allow-list. Task 6c (`5748fdae..97a3991b`): Operations rows, resends after a restart and the lock words carry their verb (LP3, LP4, R-42), and a published lifecycle records what it shared (LP9). Each closed after one fix round.
+
+Tasks 7 and 8, the lifecycle dialog (`220b8594..49d46f08`, `7097662..6de8af4`): the pull-request close (existing branch and new branch) and promote have their own plan, steps lit in order, titles, outcomes, the pull-request link box (Open and Copy) and their stops. Ruling 8-1a (a close's history stop with nothing written reads as history guidance, not "nothing was kept") came from checking the library: its context child runs before anything is recorded.
+
+Task 9, Withdraw closure… (`9c5ef0c..9bfe444`): the header offers it for a closing ticket in a pull-request repository; the request, dialog, outcomes and resend run end to end, including LP9 over an SSH-published repository with polling paused and the clock moved by hand. Its review found a production defect in Activity (a resumed pull-request row lost its words once its lifecycle row dropped), fixed by Ruling 9-4: Activity reads a finished run's path from its answer first.
+
+Task 10 (`b4d5c2c..1bf9ed1`): the item header shows an open pull request's link (Open, Copy), and a closed ticket's and a document's facts say when they reached the primary (`merged_at`) where known.
+
+Task 11, Clean up (`f7ba6dbb..dcc815e6`): `context cleanup` as a confirmed request with its dialog (the step, the branch, the remote's tip, what the primary doesn't hold), its outcomes and its stops (decision 9), the resend as a cleanup, and Clean up… in a closed ticket's header under LP6 (no lifecycle row, rows read, no retirement offered or queued). Ruling 11-1, from its review: a stop while deleting the remote branch no longer claims the local copy's removal failed; the Stopped stage says the stop's own cause (network, locked key, rejected push) with its offers.
+
+Task 12, Clean up offers (`b95f8669..2b01e804`): a poll that reports an item `merged` offers Clean up… in Activity, and `unheld` (a ticket) Review and clean up…, each with the sentence naming why; the offer opens the cleanup dialog. It leaves out what LP6 names: a lifecycle row listed, rows unread or a failed read, a retirement offered, queued or running, and a cleanup, retirement, save, checkpoint, comment, move or synchronization since the attempt (a request of this desktop, or a list read with a later `changed_at`). The header and Activity share those conditions in one function. Its review found a test that passed for the wrong reason (an earlier request hid the offer, not the change time); fixed and shown red.
+
+For the owner's eye (to be listed again at review-ready): new words in Tasks 9 and 11 ("Withdrawing the closure…", the cleanup's titles, step, outcome lines and five stop sentences, "Clean up <short>?"), a reopened or resumed cleanup saying "the branch" (a cleanup's answer names only the primary), R-27's `setup_pending` words now also in direct mode, a document's "Reached <primary>" fact during a new edit of a merged document, and one open question for the final review: Activity's Clean up opens without first saving an open tab's unsaved edits, while the header's Clean up… saves them first; the design names neither for the offer.
+
+Tests: each task's new and edited tests by exact name, plus the tables of record (lp1 to lp4, lp9, the scan, E-1's four request tests, Tasks 7 to 11's dialog tables); no fast tier or SSH target yet (Task 15). `view::lifecycle::lock_gates_tests::a_save_banners_resume_waits_while_locked` also fails on the base and is watched at Task 15. Deferred Minors from every task are in the ledger's progress list for the final review. Next: Task 13 (Operations: Resume by verb, Abandon for a cleanup), Task 14 (docs and skills), Task 15 (gates, fast tier, final review).

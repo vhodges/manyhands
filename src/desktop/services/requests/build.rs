@@ -2,16 +2,17 @@
 
 use manyhands::repository::{
     CommentAddInput, CommitIdentity, ConflictResolutionInput, ConflictResolveInput,
-    ContextPrepareInput, ContextReleaseInput, ContextRetireInput, DocumentCreateInput,
-    DocumentDraft, DocumentMoveInput, DocumentPromoteInput, DocumentRepairInput, DocumentSaveInput,
-    FolderCreateInput, HostApproveInput, HostReplaceInput, IndexRebuildInput, IndexRefreshInput,
-    ItemRepublishInput, ItemSyncInput, KeyClearInput, KeyDeleteInput, KeyGenerateInput,
-    KeyImportInput, KeyRemoveInput, KeySelectInput, LocalConflictResolutionInput,
-    LocalContextResolveInput, LocalContextSyncInput, Mutation, OperationAbandonInput,
-    OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput, PollResumeInput,
-    RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput, RepoEnableInput,
-    RepoIdentitySetInput, RepoRemoveInput, RepoSyncInput, TicketCloseInput, TicketCreateInput,
-    TicketDraft, TicketRepairInput, TicketSaveInput,
+    ContextCleanupInput, ContextPrepareInput, ContextReleaseInput, ContextRetireInput,
+    DocumentCreateInput, DocumentDraft, DocumentMoveInput, DocumentPromoteInput,
+    DocumentRepairInput, DocumentSaveInput, FolderCreateInput, HostApproveInput, HostReplaceInput,
+    IndexRebuildInput, IndexRefreshInput, ItemRepublishInput, ItemSyncInput, KeyClearInput,
+    KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput, KeySelectInput,
+    LocalConflictResolutionInput, LocalContextResolveInput, LocalContextSyncInput, Mutation,
+    OperationAbandonInput, OperationResumeInput, PollConfigureInput, PollOnceInput, PollPauseInput,
+    PollResumeInput, RemoteAddInput, RemoteRemoveInput, RemoteSelectInput, RepoCreateInput,
+    RepoEnableInput, RepoIdentitySetInput, RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput,
+    TicketCloseInput, TicketCreateInput, TicketDraft, TicketRepairInput, TicketSaveInput,
+    TicketWithdrawClosureInput,
     keys::{KeyProtection, KeyStore, SecretPassphrase},
 };
 
@@ -68,17 +69,23 @@ impl Intent {
                 primary_branch,
                 identity: id,
                 slug_prefix,
+                publication_remote,
+                integration,
+                forge,
             } => Mutation::RepoEnable(RepoEnableInput {
                 root: root.clone(),
                 primary_branch: primary_branch.clone(),
                 identity: identity(id),
                 slug_prefix: slug_prefix.clone(),
-                publication_remote: None,
-                integration: None,
-                forge: None,
+                publication_remote: publication_remote.clone(),
+                integration: *integration,
+                forge: forge.clone(),
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })
+            }
+            Self::RepoSetupCancel { root } => {
+                Mutation::RepoSetupCancel(RepoSetupCancelInput { root: root.clone() })
             }
             Self::RepoIdentitySet {
                 root,
@@ -368,6 +375,19 @@ impl Intent {
                 root: root.clone(),
                 id: id.clone(),
             }),
+            Self::TicketWithdrawClosure { root, id } => {
+                Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput {
+                    root: root.clone(),
+                    id: id.clone(),
+                })
+            }
+            // The item's kind is the dialog's; the mutation finds its own.
+            Self::ContextCleanup { root, id, .. } => {
+                Mutation::ContextCleanup(ContextCleanupInput {
+                    root: root.clone(),
+                    id: id.clone(),
+                })
+            }
             Self::ConflictResolve {
                 root,
                 operation_id,

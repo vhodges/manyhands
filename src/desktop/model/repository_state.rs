@@ -18,18 +18,18 @@ mod words;
 
 use manyhands::{
     canonical::ItemId,
-    repository::{ConfigurationState, PollingOutcome},
+    repository::{ConfigurationState, PollingOutcome, PullRequestDto},
 };
 use time::OffsetDateTime;
 
 pub(crate) use self::cause::AttentionCause;
 use self::cause::needs_attention;
+#[cfg(test)]
+pub(crate) use self::menu::{CANCEL_SETUP, OPEN_FOLDER, REMOVE_FROM_MANYHANDS};
 pub(crate) use self::menu::{
     CHECK_NOW, MenuChoice, MenuItem, RETRY_NOW, SET_UP_SHARING, SETTINGS, check_all_applies,
     menu_items, more_items,
 };
-#[cfg(test)]
-pub(crate) use self::menu::{OPEN_FOLDER, REMOVE_FROM_MANYHANDS};
 pub(crate) use self::words::*;
 use super::{
     list_view::RETRY,
@@ -40,7 +40,10 @@ use super::{
         status::{self, Shape, Unplaced, ago},
     },
 };
-use crate::desktop::services::scheduler::{Holding, SharedCopy};
+use crate::desktop::services::{
+    scheduler::{Holding, SharedCopy},
+    setup_poll::CheckoutProblem,
+};
 
 /// What a repository's state is made from: what the Workspace has for it.
 pub(crate) struct RepoFacts<'a> {
@@ -106,6 +109,9 @@ pub(crate) enum StateKind {
     Checking,
     Locked,
     NeedsAttention,
+    /// The root checkout is not on the primary, or the primary has changes
+    /// (Wave 06 Cycle 06, Part D).
+    OffPrimary,
     CantReach,
     ToShare(usize),
     Paused,
@@ -216,6 +222,14 @@ pub(crate) fn action_label(action: &RowAction) -> &'static str {
 
 /// The one state of a repository: the first row of Part B that holds.
 pub(crate) fn repository_state(facts: &RepoFacts<'_>) -> RepoState {
+    let mut state = first_row(facts);
+    // A setting change keeps the row's state and adds its sentence (R-9).
+    state.sentence.extend(change_sentence(facts));
+    state
+}
+
+/// The first row of Part B that holds, before a setting change's sentence.
+fn first_row(facts: &RepoFacts<'_>) -> RepoState {
     let name = facts.entry.name();
     cant_open(facts, &name)
         .or_else(|| setup_pending(facts))
@@ -223,6 +237,7 @@ pub(crate) fn repository_state(facts: &RepoFacts<'_>) -> RepoState {
         .or_else(|| checking(facts, &name))
         .or_else(|| locked(facts))
         .or_else(|| needs_attention(facts, &name))
+        .or_else(|| off_primary(facts))
         .or_else(|| rest(facts))
         .unwrap_or_else(|| unknown(facts))
 }
@@ -251,16 +266,50 @@ fn cant_open(facts: &RepoFacts<'_>, repo: &str) -> Option<RepoState> {
     ))
 }
 
+/// The sentence a setting change adds to its repository's row: it waits for
+/// its pull request to merge into the primary, or it is not shared yet. A
+/// first-time setup has its own row (`setup_pending`).
+fn change_sentence(facts: &RepoFacts<'_>) -> Option<String> {
+    let summary = &facts.entry.summary;
+    let setup = summary.setup.as_ref()?;
+    if setup.kind == SETUP_FIRST_TIME {
+        return None;
+    }
+    Some(if setup.state == SETUP_PUBLISHED {
+        change_waiting_sentence(primary_words(summary))
+    } else {
+        CHANGE_NOT_SHARED_SENTENCE.to_owned()
+    })
+}
+
+/// The pull request link the row offers: the one the scheduler's last
+/// inspection read for the setup the list shows. A link of another setup (a
+/// cancelled or replaced one) and a setup not on its remote yet offer none
+/// (R-44).
+pub(crate) fn offered_link<'a>(
+    entry: &'a RepositoryEntry,
+    schedule: Option<&'a RepoSchedule>,
+) -> Option<&'a PullRequestDto> {
+    let setup = entry.summary.setup.as_ref()?;
+    if setup.state != SETUP_PUBLISHED {
+        return None;
+    }
+    let (id, link) = schedule?.inspected.as_ref()?.setup.as_ref()?;
+    (*id == setup.id).then_some(link)
+}
+
 /// The row before Needs fixing, for a first-time setup: the repository has no
 /// configuration until the pull request merges, so that is not a fault to
-/// fix. It has no action (Cycle 06 adds Open pull request page). A setup that
-/// changes a configuration the repository has leaves its row as it is.
+/// fix. It has no action: its menu offers the link, Cancel setup… and Check
+/// now (`menu_items`). A setup that changes a configuration the repository
+/// has leaves its row as it is.
 fn setup_pending(facts: &RepoFacts<'_>) -> Option<RepoState> {
     let setup = facts.entry.summary.setup.as_ref()?;
     if setup.kind != SETUP_FIRST_TIME {
         return None;
     }
-    let (label, sentence, tone) = if setup.state == SETUP_PUBLISHED {
+    let published = setup.state == SETUP_PUBLISHED;
+    let (label, sentence, tone) = if published {
         (SETUP_WAITING, SETUP_WAITING_SENTENCE, Tone::Warning)
     } else {
         (
@@ -269,11 +318,17 @@ fn setup_pending(facts: &RepoFacts<'_>) -> Option<RepoState> {
             Tone::Muted,
         )
     };
+    let mut sentence = vec![sentence.to_owned()];
+    // Its activation waits on the checkout as a poll's merge does (R-40);
+    // a setup not on its remote has nothing to activate.
+    if published && checkout_problem(facts).is_some() {
+        sentence.push(off_primary_sentence(primary_words(&facts.entry.summary)));
+    }
     Some(RepoState::labelled(
         StateKind::SetupPending,
         look(label, "git-merge", tone),
         None,
-        vec![sentence.to_owned()],
+        sentence,
     ))
 }
 
@@ -352,6 +407,31 @@ fn last_answer<'a>(facts: &RepoFacts<'a>) -> Option<&'a TransportFailure> {
         Some(Answer::Transport(failure)) => Some(failure),
         _ => None,
     }
+}
+
+/// The checkout problem the scheduler's last read of the repository found.
+fn checkout_problem(facts: &RepoFacts<'_>) -> Option<CheckoutProblem> {
+    facts.schedule?.inspected.as_ref()?.checkout
+}
+
+/// The checkout warning, after the rows that wait on the person and before
+/// the rest: merges into the primary go unnoticed while the root is off it,
+/// which outranks "N to share" and "Up to date" (R-11). It has no action; a
+/// repository the scheduler has not read has no `Inspected` and no warning
+/// (K-5).
+fn off_primary(facts: &RepoFacts<'_>) -> Option<RepoState> {
+    let problem = checkout_problem(facts)?;
+    let primary = primary_words(&facts.entry.summary);
+    let label = match problem {
+        CheckoutProblem::NotOnPrimary => not_on_primary(primary),
+        CheckoutProblem::Dirty => primary_has_changes(primary),
+    };
+    Some(RepoState::labelled(
+        StateKind::OffPrimary,
+        look(&label, "git-branch", Tone::Warning),
+        None,
+        vec![off_primary_sentence(primary)],
+    ))
 }
 
 /// Rows 7 to 12.

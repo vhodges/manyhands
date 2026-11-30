@@ -368,3 +368,6 @@ mod test_support;
 
 #[cfg(test)]
 mod mod_tests;
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+mod lifecycle_places_tests;

@@ -54,9 +54,9 @@ use crate::desktop::{
     services::{
         ReadResult, Services,
         conflicts::LocalObservation,
-        requests::{DesktopRequestId, Intent, Lane, RequestState},
+        requests::{DesktopRequestId, Intent, Lane, LifecycleVerb, RequestState},
     },
-    view::conflict::{Opening, ResolveSheet, SheetSource},
+    view::conflict::{Opening, ResolveSheet, SheetSource, lifecycle_source},
 };
 
 /// Where Repair locally… stands.
@@ -352,19 +352,24 @@ impl LifecycleDialog {
                 .operations()
                 .read(cx)
                 .request(shown)
-                .filter(|request| {
-                    matches!(
-                        request.intent,
-                        Intent::TicketClose { .. } | Intent::DocumentPromote { .. }
-                    )
-                })
+                .filter(|request| request.intent.lifecycle_verb().is_some())
                 .map(|request| request.id),
             _ => None,
         };
-        let source = match self.heading.kind {
-            ItemDtoKind::Ticket => SheetSource::Close(held),
-            ItemDtoKind::Document => SheetSource::Merge(held),
-        };
+        // The dialog's own verb, which `lifecycle_source` words: a
+        // pull-request repository's promote merges nothing, so its child's
+        // conflict reads "approval", not "merge" (K90c), and a withdraw's
+        // reads "withdrawal" (K90d). A dialog of no lifecycle intent reads as
+        // its kind's.
+        let verb = self
+            .intent
+            .lifecycle_verb()
+            .unwrap_or(match self.heading.kind {
+                ItemDtoKind::Ticket => LifecycleVerb::Close,
+                ItemDtoKind::Document => LifecycleVerb::Promote,
+            });
+        let pull_request = self.pull_request(cx) == Some(true);
+        let source = lifecycle_source(verb, pull_request, held);
         self.open_sheet(source, operation_id, None, window, cx);
     }
 
@@ -385,7 +390,7 @@ impl LifecycleDialog {
         // The sheet names the primary branch as this dialog does (R-35).
         let mut heading = self.heading.clone();
         if let Some(plan) = &self.plan {
-            heading.primary = Some(plan.primary_branch.clone());
+            heading.primary = Some(plan.primary_branch().to_owned());
         }
         let opening = Opening {
             source,
