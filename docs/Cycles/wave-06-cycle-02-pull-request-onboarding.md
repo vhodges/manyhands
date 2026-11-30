@@ -149,12 +149,12 @@ Each is the owner's decision or recorded as a ruling, and amended into the RFCs 
 - K-1: A pull-request repository cannot move to another remote through Manyhands (decision 8); the skill gives the route by hand.
 - K-2: A corrupt registry replaced by an empty one loses a pending setup's record; the local setup branch stays. The skill says to delete the branch, and the remote one, by hand and enable again.
 - K-3: `poll once` does not report that a same-remote change completed; `repo inspect` shows `setup` null (design R-16).
-- K-4: Until Cycle 06, the desktop shows a waiting repository without a link action, and Add repository enables in direct mode only.
+- K-4: Until Cycle 06, the desktop shows a waiting repository without a link action, and Add repository enables in direct mode only. Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): delivered. A repository waiting for its setup reads "Waiting for setup to merge" (or "Setup not published yet") on its row with the link actions, "Cancel setup…" and Check now, and Add repository enables in pull-request mode, sending one enable that carries the remote, the mode and the forge; a direct add is unchanged.
 - K-5: A setup refused at its fetch is ended and its request finished: a retry of the same request replays the refusal, and a new request tries afresh (design R-7). After a crash between the ending and the request's settle, the retry answers `cancelled` instead (design L5).
 - K-6: One setup per clone, not per repository: two clones can each open a setup pull request. Whichever merges first completes both clones' setups; the other pull request and its remote branch are left, and the skill says to decline it.
 - K-7: Any move of the primary's configuration completes a pending change (design R-17): another clone's merged change, or an edit made outside Manyhands.
 - K-8: A remote setup branch that survives the merge is left in place; deleting it is Cycle 05's guarded step (RFC decision 22). The skill gives the route by hand meanwhile.
-- K-9: Until Cycle 06, the desktop shows a `setup_pending` refusal through its generic failure message.
+- K-9: Until Cycle 06, the desktop shows a `setup_pending` refusal through its generic failure message. Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): delivered. A lifecycle request refused with `setup_pending` says that a setting change hasn't merged yet and that the verb (closing, approving, withdrawing the closure or cleaning up) waits until a check sees it on the primary; the words show for the direct paths as well.
 - K-10: Until Cycles 03 and 04, pull-request mode is not usable end to end: close and promote still push the primary when no setup is pending.
 - K-11: Every teammate needs a build with Cycle 01 before a pull-request setup merges, because the configuration is version 2 (RFC decision 21).
 - K-12: An unborn HEAD cannot be enabled in pull-request mode (`wrong_branch`, design R-11).
