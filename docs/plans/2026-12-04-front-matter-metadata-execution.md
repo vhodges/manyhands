@@ -89,3 +89,9 @@ Rulings:
 - Task 6: complete (commits 3026f18f..5fbeb39b, review clean, 3 Minor parked).
 
 ### Task 7
+- BASE `1abe7138`. Implementer dispatched.
+- Commit `aaf4c61c` feat: filter lists by metadata. Implementer: `metadata_matches_by_text` and `lists_filter_by_metadata` RED then GREEN; the tests at the two E-2 sites pass; clippy, fmt and the desktop gate clean; no other test edited.
+- Task review (Sonnet): spec ✅, quality approved; 0 Critical, 0 Important, 3 Minor carried to the final review: `lists_filter_by_metadata` never filters out a dependency while keeping its dependent (readiness independence is pinned by structure, not by the test); a `PlanDto` mapping closure written twice in that test; no `[""]` list row in the unit table.
+- Task 7: complete (commits 1abe7138..aaf4c61c, review clean, 3 Minor parked).
+
+### Task 8
