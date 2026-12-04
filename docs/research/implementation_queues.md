@@ -22,6 +22,7 @@ This is a pre-PRD design. Its high-level shape was worked out on 2026-12-04 (see
 ## Not in this wave
 
 - More than one dispatcher working the same queues, or a factory spread over several machines.
+- Pull-request repos. Manyhands has no forge API, so the dispatcher could neither open nor watch a pull request, and the forge merge would be a second approval. The dispatcher refuses to run on a pull-request repo.
 - macOS and Windows. Bubblewrap is Linux-only, and libgit2's socket inheritance on macOS (see Future Ideas) matters once the dispatcher starts child processes while network work runs.
 - A view of the factory in the desktop app, a remote view of the dispatcher, or a web app.
 - Planning fields other than `priority`. An estimate, labels, deferral until a date and a due date wait for the automatic ticket planning design.
@@ -73,6 +74,7 @@ This is the workflow this project will configure. It could ship as an example to
 | `merge_ready` *(proposed, name to be settled)* | the closer, when the final checks pass | the dispatcher's close action |
 
 - A passed review comes back to a person, who reads the reviewer's notes and evidence and sets `merge_approved`. A closer agent then coordinates the final checks, the merge and the ticket's closure.
+- `merge_approved` approves the branch as it stood at the commit that set it. The dispatcher knows a person made that commit, because it arrived from the remote rather than through the dispatcher. After it, the closer may add only a clean merge of main; any other new commit voids the approval. In this wave anyone who can push to the repo can approve.
 - Closure is still `closed_at`, not a status. "Blocked" is still worked out from `deps`, and a blocked ticket is not taken.
 - This replaces today's arrangement, in which the implementer reviews its own work with a reviewer subagent and approval is a person's comment.
 - *(Proposed)* The reviewer leaves its notes and evidence (what it checked, which tests ran and their results) as one ticket comment, which is what the person reads before approving.
@@ -89,7 +91,7 @@ The definitions are configuration files, committed in the repo they belong to:
                                         body: the prompt template
 ```
 
-- CLI verbs (`queue add`, `agent add`, `agent save`) change them. In a direct repo they commit to main. In a pull-request repo they go on a branch of their own for a pull request *(proposed)*. They do not use the setup branch that `remote select` uses, because while a setup is pending, closes and promotes refuse (pull-request mode RFC, decision 19).
+- CLI verbs (`queue add`, `agent add`, `agent save`) change them, committing to main. The factory runs only in direct repos in this wave, hubs included. When pull-request repos come in, definition changes there should go on an ordinary branch for a pull request, not the setup branch that `remote select` uses, because while a setup is pending, closes and promotes refuse (pull-request mode RFC, decision 19).
 - Only what is on main is live. The index picks up changes at every poll, so there is no separate import step, whether a repo was just added or changes were just pulled.
 - The dispatcher runs a definition only at a version approved on this machine, the way a host fingerprint is approved. A pulled change to a prompt, a harness, a command or the workflow pauses the agents it affects and notifies the person until they approve it. Approvals are local and never committed.
 - *(Proposed)* A definition serves the repo it lives in, and may list other repos it also serves, by remote URL, which the dispatcher maps to the clones registered on this machine. That one mechanism covers a single repo and a hub alike. A repo covered by two definitions of the same agent name is a conflict: that agent pauses for that repo and the person is told.
@@ -103,12 +105,12 @@ The definitions are configuration files, committed in the repo they belong to:
 
 The dispatcher is a Rust replacement for the script's driver. It and the worker loops it starts are trusted code that runs outside any sandbox and can use the publishing key; only the agent's harness runs in a sandbox.
 
-- **Publishing** *(proposed)*. The dispatcher keeps its own clone of each repo, outside any sandbox, with the publication remote and the key. Worker clones have no publication remote, so an agent's saves and comments are saved cleanly with publication pending (`no_publication_remote`), instead of leaving a blocked synchronization behind. Before a run the dispatcher polls its own clone and brings the worker's clone up to date from it. After a run it fetches the ticket's branch from the worker's clone into its own, checks it, and publishes from there. Nothing in the sandbox (the worker's data directory, its host pins, its unfinished operations, its remote settings) can change what the dispatcher publishes, or where.
+- **Publishing** *(proposed)*. The dispatcher keeps its own clone of each repo, outside any sandbox, with the publication remote and the key. Worker clones have no publication remote, so an agent's saves and comments are saved cleanly with publication pending (`no_publication_remote`), instead of leaving a blocked synchronization behind. Before a run the dispatcher polls its own clone and brings the worker's clone up to date from it. After a run it fetches the ticket's branch, and the branches of any new tickets the agent created, from the worker's clone into its own, checks them, and publishes from there. An agent may publish only its assigned ticket's branch and new tickets it creates; never other existing tickets, documents or main. New tickets are inert, because `queue` is reserved for people: nothing runs on them until a person puts them in a queue. Nothing in the sandbox (the worker's data directory, its host pins, its unfinished operations, its remote settings) can change what the dispatcher publishes, or where.
 
 - **Starting and stopping.** It starts each worker's loop, watches them, restarts one that dies, and shuts down in order on a stop command.
 - **Before a run.** It brings the worker's clones up to date from its own (the agent cannot poll, since it has no key), finds the worker's next ticket (see "Choosing work"), prepares the ticket's worktree, and runs the harness in the sandbox with the agent's prompt template filled in with the ticket ID.
 - **After a run.** It reads the ticket's status and comments from the worker's clone; there is no "last line" protocol. It checks every new commit on the branch, not only checkpoints, since an implementer's code changes are plain Git commits and an agent can edit files under `.manyhands/` by hand. It refuses to publish any commit that sets a status the agent may not set, or a status or field reserved for a person, and flags the ticket *(proposed)*. Otherwise it publishes them.
-- **Dispatcher actions.** Steps that need the key are dispatcher actions that the workflow attaches to a status an agent sets, never things an agent does itself *(proposed)*. They are a fixed set built into Manyhands (close, notify), not commands a workflow defines, so nothing a pulled workflow change says can run with the key *(proposed)*. The close action runs `ticket close`, which already does the right thing for the repo's mode: in a direct repo it merges and publishes; in a pull-request repo it publishes the branch and records the pull-request link, and the merge happens on the forge.
+- **Dispatcher actions.** Steps that need the key are dispatcher actions that the workflow attaches to a status an agent sets, never things an agent does itself *(proposed)*. They are a fixed set built into Manyhands (close, notify), not commands a workflow defines, so nothing a pulled workflow change says can run with the key *(proposed)*. The close action runs `ticket close`, which in a direct repo merges into main and publishes. Before closing, the dispatcher checks that the approval still holds: no commit since `merge_approved` other than the closer's clean merge of main.
 - **Conflicts** *(proposed)*. When publishing meets a conflict, for example because a person edited the ticket during the run, the dispatcher parks the ticket and notifies the person, as Manyhands leaves conflicts to people. Other tickets carry on.
 - **Safety rails,** all local settings: a run timeout (3 hours by default), a maximum number of runs per ticket (15), "stuck" after two runs that made no commit or ended without a result, rate-limit backoff, a stop command in place of the STOP file, and notifications through a configurable command. Run state (runs, stalls, last result) lives in the dispatcher's local store, not in git. A stuck ticket is shown to the person and cleared with a reset command.
 - **Status.** A simple terminal view shows each worker, the ticket it is working on and runtime statistics, such as how long it has been running.
@@ -174,6 +176,8 @@ The ticket sheet gains `queue`, `priority` and `assignee`, edited like Project a
 - Several dispatchers on several machines. That needs a claim between machines: publish the claim, first push wins, with a lease that expires.
 - macOS: another sandbox, and either the libgit2 fix or the child-process mitigation in Future Ideas.
 - Planning fields beyond priority, with the automatic ticket planning design.
+- Pull-request repos, with the forge merge as the approval: the workflow there skips `merge_approved`, the closer runs its checks, the dispatcher publishes the branch and records the link, and the person opens and merges the pull request. The next poll sees the merge.
+- Signed commits and approver lists, partly in place of pull requests and as part of a broader set of governance features. Until then, anyone who can push can approve.
 
 ## Earlier decisions this touches
 
@@ -182,14 +186,6 @@ The ticket sheet gains `queue`, `priority` and `assignee`, edited like Project a
 - PRD 0.5 (2026-10-05) removed resident CLI operation from the MVP and left "Server-Side Change Watching and Automation" as a possible future PRD. The dispatcher is a resident CLI process, so the PRD for this work brings that into scope, at least for automation on one machine.
 - The canonical schema RFC makes status free text with no controlled vocabulary. This design keeps it so: the workflow's statuses are configuration.
 - Beads has one `assignee` for people and agents alike, and an agent claims a ticket by setting it, with `in_progress`, in one atomic step. This design keeps the person and the worker apart, and the dispatcher plays the part Beads calls the orchestrator, which assigns work, so no atomic claim is needed. ticket-rs has an integer `priority` too, but orders work mainly by importance computed from the dependency graph, which the relationships RFC deferred.
-
-## Open questions
-
-Raised by a fresh read of this document on 2026-12-04, for the owner.
-
-1. What `merge_approved` approves, and who may set it. Status is free text with no commit attached, and Git identities are self-declared.
-2. Whether pull-request repos are in this wave. Manyhands has no forge API, so after the close a person still opens and merges the pull request from a link.
-3. What an agent may publish besides its assigned ticket's branch: new tickets it creates, comments on other items.
 
 ## Decision record
 
@@ -205,7 +201,10 @@ All made by the owner on 2026-12-04.
 8. **An optional `priority` field orders the work, and it is the only planning field in this wave.** The factory needs an order; other planning fields wait for the planning design, which decides how they would be used.
 9. **An `assignee` field names a person,** separate from the queue and from the worker. The factory hands tickets back to people and needs someone to hand them to.
 10. **The desktop shows and edits the three new fields.** The person who sets them should be able to do it where they read the ticket, and without the change the fields would disappear from view.
-11. **The review proposals, approved together:** an environment per worker; agents use the CLI and the dispatcher publishes; structured filters; the script's safety rails as local settings; closing through `ticket close` in both repo modes; a clone per worker per repo with shared package caches; the result read from the ticket; Linux only in this wave.
+11. **The review proposals, approved together:** an environment per worker; agents use the CLI and the dispatcher publishes; structured filters; the script's safety rails as local settings; closing through `ticket close` (in direct repos only, see decision 13); a clone per worker per repo with shared package caches; the result read from the ticket; Linux only in this wave.
+12. **`merge_approved` approves the branch as it stood at the commit that set it, and anyone who can push can approve in this wave.** The closer may add only a clean merge of main; any other new commit voids the approval. Signed commits and approver lists are wanted later, partly in place of pull requests and as part of a broader set of governance features.
+13. **Direct repos only in this wave.** Manyhands has no forge API, so in a pull-request repo the dispatcher could neither open nor watch the pull request, and the forge merge would be a second approval. The owner's pull-request repos keep their tickets elsewhere for now.
+14. **An agent may publish its assigned ticket and new tickets it creates, nothing else.** Discovered work becomes real tickets at once, and they stay inert until a person queues them.
 
 ## Not yet agreed
 
@@ -221,11 +220,10 @@ Suggestions made along the way, marked *(proposed)* above:
 8. Repo-specific instructions stay in each repo's AGENTS.md and skills, and prompt templates do not assume them.
 9. `priority` as a whole number, smaller is more urgent; ties go by creation time.
 10. `assignee` as one `Name <email>` per ticket; handoffs notify the assignee, or the queue's owner.
-11. Publishing from a dispatcher-owned clone of each repo; worker clones have no publication remote, and the dispatcher fetches the ticket's branch from them, checks every new commit and publishes.
+11. Publishing from a dispatcher-owned clone of each repo; worker clones have no publication remote, and the dispatcher fetches the agent's branches from them, checks every new commit and publishes.
 12. Dispatcher actions are a fixed built-in set (close, notify), never commands a workflow defines.
 13. Local approval covers the definitions only; repo content reaches agents as it reaches people, bounded by the sandbox and the guard.
 14. The workflow governing a ticket comes from the same place as the definitions covering its repo; two covering one repo is a conflict.
 15. Which agent a status wakes is said only by agents' filters, not by the workflow.
-16. In a pull-request repo, definition changes go on an ordinary branch for a pull request, not the setup branch.
-17. A conflict at publishing parks the ticket and notifies the person; other tickets carry on.
-18. A worker serving several queues takes work from all of them in one order: in progress, ready, priority, age.
+16. A conflict at publishing parks the ticket and notifies the person; other tickets carry on.
+17. A worker serving several queues takes work from all of them in one order: in progress, ready, priority, age.
