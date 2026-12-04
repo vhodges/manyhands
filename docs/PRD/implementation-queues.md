@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Draft for the owner's review
+**Status:** Approved by the owner, 2026-12-04
 
 **Version:** 0.1
 
@@ -20,6 +20,7 @@ manyhands_kind: document
 
 - First draft, from the agreed design.
 - Owner decisions of 2026-12-04, listed under "Decisions": what keeps an approval, standing consent for the factory, and the dispatcher's own identity and Manyhands data.
+- Approved by the owner, 2026-12-04.
 
 ## Product Purpose
 
