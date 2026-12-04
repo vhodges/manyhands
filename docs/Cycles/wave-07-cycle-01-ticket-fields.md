@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-9h0d1 (`01M91AKV7NSDNE44YMYNP7WHWW`), branch `manyhands/ticket/01M91AKV7NSDNE44YMYNP7WHWW`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 01 design](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-design.md). Plan: [Cycle 01 implementation plan](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-04. Revision 2 had two independent reviews and revision 3 a scoped re-review; revision 4's edits have not been independently reviewed yet. Nothing has been built or run for it.
+Status: **draft**, revision 5, 2026-12-04. Revision 2 had two independent reviews, and revisions 3 and 4 a scoped re-review each; revision 5's edits have not been independently reviewed. Nothing has been built or run for it.
 
 Revision history:
 
@@ -17,6 +17,8 @@ Revision history:
 - Revision 3: two independent reviews of revision 2 (source and feasibility: 0 Blocking, 5 Important, 12 Minor; contract, consistency and completeness: 1 Blocking, 11 Important, 15 Minor), each finding checked against the source or its authority before it was applied; the owner's decisions 6 to 9 on the questions they raised.
 - Revision 3 (`6c70d3ea`, with design `cbd8f222` and plan `90fa0d17`) had a scoped re-review with an adversarial look at replay, re-entry and the read paths (1 Blocking, 2 Important, 14 Minor).
 - Revision 4: its findings, and the owner's decision 10. The blocker was a named test edit aimed at a test that cannot see the change (design E-13), not a mechanism.
+- Revision 4 (`84b2bdf5`, with design `857b11ff` and plan `776df7b7`) had a scoped re-review (0 Blocking, 1 Important, 9 Minor).
+- Revision 5: its findings. The Important one: decision 10's rebuild note also amends the polling-and-index skill, whose rule forbids `index rebuild` as the answer to a stale index. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -106,7 +108,7 @@ An identity is `Name <address>`: a name, one space and an address in angle brack
 
 8. **Nothing else changes.** A repository whose tickets carry none of the five keys answers every command as before, except for the order of `ticket ready`, `ticket blocked` and each batch of `ticket plan` (clause 6), the meaning of a repeated field flag (clause 5), and clause 7's five null fields, three human lines and help text.
 
-9. **Documents.** The canonical content schema, the index RFC, the CLI contract and the ticket relationships RFC say what clauses 1 to 8 say. The `manyhands-tickets` and `manyhands-finding-work` skills, in both `skills/` and `.agents/skills/`, describe the fields, the inputs, the flags and the order, each marked as on a build with ticket fields (Wave 07 Cycle 01), with what an older build answers, and that `index rebuild` restores the fields after an older build has written to the data directory (K-8); the overview's errors reference lists the new usage errors and owned keys. The Wave 07 document's Cycle 01 boxes are ticked through `manyhands-documents` after the close, with the owner's go-ahead.
+9. **Documents.** The canonical content schema, the index RFC, the CLI contract and the ticket relationships RFC say what clauses 1 to 8 say. The `manyhands-tickets` and `manyhands-finding-work` skills, in both `skills/` and `.agents/skills/`, describe the fields, the inputs, the flags and the order, each marked as on a build with ticket fields (Wave 07 Cycle 01), with what an older build answers, and that `index rebuild` restores the fields after an older build has written to the data directory (K-8), with the `manyhands-polling-and-index` skill's rule on `index rebuild` and finding-work's sentence on `index refresh` amended to match; the overview's errors reference lists the new usage errors and owned keys. The Wave 07 document's Cycle 01 boxes are ticked through `manyhands-documents` after the close, with the owner's go-ahead.
 
 ## Acceptance And Exit Evidence
 
@@ -144,14 +146,14 @@ Decisions 1 to 10 are of 2026-12-04. Decisions 1 to 4 answer the questions asked
 - K-2: YAML reads `+1`, `0x1`, `0o1` and `0b1` as the integer 1 and `-0` as 0, so each is a valid priority. Any save of the ticket rewrites the whole front matter, so it then reads `1` or `0`.
 - K-3: Values are compared exactly: `Implementation` and `implementation` are two queues, and a queue with a leading or trailing space is another queue again, since the RFC's form for a queue has no rule about spaces.
 - K-4: An identity is checked for its form only. Nothing checks that its address reaches anyone or that it names a person who has worked on the repository.
-- K-5: An integer from 2^64 up to 2^128, or below -2^63, in any front-matter key makes the YAML unreadable to the parser, so `priority: 18446744073709551616` makes the ticket nonconforming rather than giving `invalid_priority`; from 2^128 the parser reads a float, which is `invalid_priority`. This is today's behaviour for any key.
+- K-5: An integer from 2^64 up to below 2^128, or from -2^127 up to below -2^63, in any front-matter key makes the YAML unreadable to the parser, so `priority: 18446744073709551616` makes the ticket nonconforming rather than giving `invalid_priority`; beyond those bounds the parser reads a float, which is `invalid_priority`. This is today's behaviour for any key.
 - K-6: A request recorded by an unreleased main build between vh-4wqvr and this Cycle, whose `metadata` patch named one of the five keys, is now refused as input before its record is read, so it neither replays nor resumes. No release carried the patch.
 - K-7: The input schemas give `priority` as an integer from 0, and the schema language accepts `1.0` as an integer; the CLI refuses it. The upper bound is the CLI's and the library's check, since the schemas have no `maximum`.
 - K-8: An older build that writes to the same data directory after this one has migrated it (a released desktop beside a CLI built from main) indexes a context it re-reads with null fields and no field problems, and leaves the index current. Lists and `ticket ready` then show those tickets without their fields and ignore their priorities until the ticket changes again or `index rebuild` runs; `show` reads the file and reports the index as behind. The skills say so (decision 10). The same held when `slug` was added.
 
 ## Open Questions
 
-None at this revision. The rulings for the owner's eye are in the design: R-3 (the priority's forms in a file), R-4 (the identity), R-11 (the filter type), R-14 (`--order`'s value name `changed`), R-15 (the item's fields) and R-20 (the order of an item's problems); and the Departures' in-place change to a repeated flag's meaning.
+None at this revision. The rulings for the owner's eye are in the design: R-3 (the priority's forms in a file), R-4 (the identity), R-11 (the filter type), R-14 (`--order`'s value name `changed`), R-15 (the item's fields), R-20 (the order of an item's problems) and R-22 (the SSH targets chosen by path, with compile-only default fields in shared support selecting none); and the Departures' in-place change to a repeated flag's meaning.
 
 ## Review Record
 
@@ -176,3 +178,4 @@ None at this revision. The rulings for the owner's eye are in the design: R-3 (t
 | Review round 1 | The SSH tier by path | settled | `mutation_remote`, `comment_publication`, `cli_remote` (Exclusions) | AGENTS.md table; `src/repository/comment_publication_tests.rs:2127` |
 | Review round 2, scoped re-review with an adversarial angle | Revision 3 of the three documents | review | 1 Blocking (E-13 aimed at a snapshot test that reads none of the stored fields), 2 Important, 14 Minor; each checked against the source; all applied in revision 4 | design Review Record |
 | Review round 2 | An older build writing to a migrated index | decision | A known limit with a rebuild note (decision 10, K-8) | Owner, 2026-12-04; `src/repository.rs:8589` |
+| Review round 3, scoped re-review | Revision 4 of the three documents | review | 0 Blocking, 1 Important (the rebuild note against the polling-and-index skill's rule), 9 Minor; all applied in revision 5, not independently reviewed | design Review Record |
