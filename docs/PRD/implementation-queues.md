@@ -19,6 +19,7 @@ manyhands_kind: document
 ### 0.1 - 2026-12-04
 
 - First draft, from the agreed design.
+- Owner decisions of 2026-12-04, listed under "Decisions": what keeps an approval, standing consent for the factory, and the dispatcher's own identity and Manyhands data.
 
 ## Product Purpose
 
@@ -32,7 +33,7 @@ This PRD extends the [MVP PRD](mvp.md). Its terms (enabled repository, item, tic
 
 When this PRD is approved, the MVP PRD's version 0.9 records these changes. Its other requirements are unchanged.
 
-- **Standing consent for the factory** *(open decision 2)*. `MH-COLLAB-004`, `MH-COLLAB-005` and `MH-COLLAB-006` let Manyhands publish or merge only on a person's direct request or confirmation. For the factory only: starting the dispatcher is the operator's standing consent to publish agents' work that passes the guard (`MH-DISPATCH-003`), and a person's approval that still holds (`MH-WORKFLOW-002`) stands in for the close confirmation (`MH-DISPATCH-004`). Background polling still never publishes, and a person's own close and promote still need their confirmation.
+- **Standing consent for the factory** (decision 2). `MH-COLLAB-004`, `MH-COLLAB-005` and `MH-COLLAB-006` let Manyhands publish or merge only on a person's direct request or confirmation. For the factory only: starting the dispatcher is the operator's standing consent to publish agents' work that passes the guard (`MH-DISPATCH-003`), and a person's approval that still holds (`MH-WORKFLOW-002`) stands in for the close confirmation (`MH-DISPATCH-004`). Background polling still never publishes, and a person's own close and promote still need their confirmation.
 - **Roadmap: priority and assignment.** This PRD delivers "a ticket priority and priority ordering of ready work" and the assignment half of "assigning tickets and claiming a ticket to work on" (Ticket Graph And Workflow Enhancements). Claiming a ticket stays on that roadmap: in the factory the dispatcher hands out work, so no claim is needed.
 - **Roadmap: a resident process.** This PRD brings a resident process into scope for the factory on one machine only. General watching and triggers for servers and CI (Server-Side Change Watching and Automation) stay on the roadmap.
 - **Hubs are not meta-repositories.** A hub repository shares factory definitions only. It is not the meta-repository propagation or multi-repository planning that the MVP PRD excludes and keeps on its roadmap.
@@ -89,7 +90,7 @@ This release adds three optional ticket fields (`queue`, `priority`, `assignee`)
 
 ## Requirement Conventions
 
-The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FACTORY`, `FIELD`, `WORKFLOW`, `AGENT`, `DISPATCH`, `WORKER`, `OPS` and `TRUST`, none of which the MVP PRD uses. The [Implementation Queues RFC](../RFC/implementation-queues.md) and the RFC amendments it calls for own the technical decisions: file formats, how fields are represented, the name of the worker-record field, command names, the dispatcher's store, and how the guard and the approval check are computed. Status and type stay free text, as the canonical schema RFC says: the workflow gives statuses their meaning. Text marked *(open decision N)* follows a proposal in "Risks And Open Decisions" that the owner has not yet decided.
+The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FACTORY`, `FIELD`, `WORKFLOW`, `AGENT`, `DISPATCH`, `WORKER`, `OPS` and `TRUST`, none of which the MVP PRD uses. The [Implementation Queues RFC](../RFC/implementation-queues.md) and the RFC amendments it calls for own the technical decisions: file formats, how fields are represented, the name of the worker-record field, command names, the dispatcher's store, and how the guard and the approval check are computed. Status and type stay free text, as the canonical schema RFC says: the workflow gives statuses their meaning.
 
 ## The Factory
 
@@ -217,7 +218,7 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 
 - The dispatcher closes a ticket only when an approval of its branch still holds. No workflow can configure a close without an approval.
 - An approval covers the ticket's branch as it stood at the commit that recorded the approval.
-- After an approval, these changes keep it *(open decision 1)*: a change to the ticket's fields (its status, queue, priority, assignee or worker record), a comment, and a clean merge of the primary branch into the ticket's branch with no other change. Any other change voids it, including a change to the ticket's title or body and a change to any other file.
+- After an approval, these changes keep it (decision 1): a change to the ticket's fields (its status, queue, priority, assignee or worker record), a comment, and a clean merge of the primary branch into the ticket's branch with no other change. Any other change voids it, including a change to the ticket's title or body and a change to any other file.
 - A voided approval sends the ticket back through review and approval before any close.
 - The approval check runs again immediately before the close.
 - In this release anyone who can push to the repository can approve.
@@ -358,7 +359,8 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 
 - Steps that need the key are dispatcher actions that the workflow attaches to a status an agent sets. They are a fixed set built into Manyhands (close and notify), never commands a workflow defines.
 - The close action uses Manyhands' existing ticket close, so the ticket is closed, merged into the primary branch and published as a person's close would be.
-- The dispatcher's own commits (the close, its merges and the worker record) carry its own commit identity, a name with a no-reply address like a worker's *(open decision 3)*. The history shows that the factory closed the ticket, and the approval's commit shows who approved it.
+- The dispatcher's own commits (the close, its merges and the worker record) carry its own commit identity, a name with a no-reply address like a worker's (decision 3). The history shows that the factory closed the ticket, and the approval's commit shows who approved it.
+- The dispatcher has its own Manyhands data, apart from the operator's, although it runs under the operator's account. Its identity, its copies of the repositories, its key selection and its state never mix with the operator's own use of Manyhands.
 - The close action runs only when the approval holds (`MH-WORKFLOW-002`). When it does not, the ticket is not closed and is handed back to a person with the reason (`MH-DISPATCH-005`).
 - A close that stops for recovery is reported to the operator, and the ticket is not closed again automatically.
 
@@ -474,7 +476,7 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 **Acceptance Criteria:**
 
 - No SSH key, SSH agent, Git or forge credential, or Manyhands key material is reachable inside a worker's sandbox.
-- The dispatcher publishes with the operator's selected key under `MH-CRED-001` and `MH-NFR-003`: a passphrase-protected key is unlocked once when the dispatcher starts, or comes from an SSH agent the operator loaded, and the passphrase is never stored.
+- The dispatcher publishes with the key the operator selects for it, under `MH-CRED-001` and `MH-NFR-003`: a passphrase-protected key is unlocked once when the dispatcher starts, or comes from an SSH agent the operator loaded, and the passphrase is never stored.
 - No credential or secret appears in the factory's logs, notices or status view.
 
 ### MH-TRUST-002: Recoverable, Without Silent Loss
@@ -562,7 +564,7 @@ This journey demonstrates `MH-DISPATCH-006`, `MH-OPS-001`, `MH-OPS-002` and `MH-
 
 The release succeeds when this project's own tickets are worked from a queue to closure by the factory, with the owner's approval before each merge, and `scripts/ticket-loop` is retired. The journeys above are demonstrated with real repositories, real harnesses and at least one hub serving more than one repository. Simulated runs or fabricated evidence do not establish success.
 
-## Risks And Open Decisions
+## Risks And Decisions
 
 ### Risks
 
@@ -574,11 +576,13 @@ The release succeeds when this project's own tickets are worked from a queue to 
 - **Harnesses outside Manyhands' control:** harness commands, output and rate limits change without notice. Accountable role: Technical Lead. Mitigation: the custom command template, and reading results from the ticket rather than from harness output.
 - **Overlap with project-defined fields:** vh-4wqvr adds free-form front-matter fields with filters, and vh-wahys adds declared fields. Accountable role: Technical Lead. Mitigation: the RFC defines how the three official fields relate to them. Neither known deployment uses `queue`, `priority` or `assignee` as a front-matter field today (vh-z9tge), so no migration is expected.
 
-### Open Decisions
+### Decisions
 
-1. **What keeps an approval** (`MH-WORKFLOW-002`). The design says any commit after an approval other than a clean merge of the primary branch voids it, but the closer's own `merge_ready`, its notes, the worker record and a person's comment are all commits, so no close could pass. Proposed: changes to the ticket's fields and comments keep the approval; a change to the ticket's title or body, or to any other file, voids it.
-2. **Standing consent for the factory** (Changes to the MVP PRD). The MVP PRD lets Manyhands publish or merge only on a person's direct request or confirmation. Proposed: starting the dispatcher is the operator's standing consent to publish agents' work that passes the guard, and a held approval stands in for the close confirmation, for the factory only.
-3. **The dispatcher's commit identity** (`MH-DISPATCH-004`). The close records `closed_by` from the identity that makes its commit. Proposed: the dispatcher commits under its own identity, so the history shows the factory closed the ticket, rather than under the operator's, which would read as if the operator had closed it by hand.
+Made by the owner on 2026-12-04, after the first draft.
+
+1. **What keeps an approval** (`MH-WORKFLOW-002`). The design said any commit after an approval other than a clean merge of the primary branch voids it, but the closer's own `merge_ready`, its notes, the worker record and a person's comment are all commits, so no close could pass. Changes to the ticket's fields and comments keep the approval; a change to the ticket's title or body, or to any other file, voids it.
+2. **Standing consent for the factory** (Changes to the MVP PRD). Starting the dispatcher is the operator's standing consent to publish agents' work that passes the guard, and a held approval stands in for the close confirmation, for the factory only.
+3. **The dispatcher's own identity and Manyhands data** (`MH-DISPATCH-004`). The dispatcher commits under its own identity, so the history shows the factory closed a ticket rather than reading as if the operator had closed it by hand. Because it runs under the operator's account, it has its own Manyhands data directory, apart from the operator's.
 
 ## RFC Dependencies
 
@@ -589,7 +593,7 @@ The release succeeds when this project's own tickets are worked from a queue to 
 - **CLI contract RFC:** the new inputs and filters, and the factory's commands.
 - **Desktop information architecture and editor RFC:** the three fields and the worker record in the ticket details, and the list filters.
 - **Application runtime and polling RFC:** the resident dispatcher alongside the desktop and other writers.
-- **Authentication and credential-handling RFC:** the dispatcher's unattended use of the key, and the dispatcher's and workers' identities.
+- **Authentication and credential-handling RFC:** the dispatcher's unattended use of the key, its key selection in its own Manyhands data, and the dispatcher's and workers' identities.
 - **Git workflow and conflict/recovery RFC:** publishing agents' work from the dispatcher's copy, the approval check, and parking a conflict.
 - **Pull-Request Mode RFC:** skipping repositories in pull-request mode now, and the factory's later pull-request mode.
 - **Test and compatibility strategy RFC:** testing the dispatcher, the guard and the approval check without real harnesses, and the Linux-only platform.
