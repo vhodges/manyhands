@@ -10,13 +10,13 @@ manyhands_kind: document
 
 **Goal:** Give a registration a publication setting that is never committed, register a clone with publication off through `repo enable --local-only`, refuse every command that would reach the publication remote or reserve the remote row with `publication_off` before it writes anything, keep comments local with nothing pending, keep the desktop from polling such a registration, add `context materialize`, and show the setting in `repo inspect` and `repo list`.
 
-**Architecture:** A registry column, `repositories.publication`, read by a small module, `publication.rs`, that also holds the publication gate: a total table over `Command`, checked at the mutation boundary beside the setup gate and again at acceptance (Parts A and B). The library's poll, its eligibility, `host observe`, `operation resume` and a comment's publication refuse or stop on their own for the paths the boundary's table cannot see (Parts B and C). `context materialize` is a new intent through `prepare_context` (Part D). Reads gain the field (Part E); the desktop's scheduler reads `NotPolled` (Part F).
+**Architecture:** A registry column, `repositories.publication`, read by a small module, `publication.rs`; a publication gate in `mutation/publication_gate.rs`, a total table over `Command` checked at the mutation boundary beside the setup gate and again at acceptance (Parts A and B). The library's poll, its eligibility, `host observe`, `operation resume` and a comment's publication refuse or stop on their own for the paths the boundary's table cannot see (Parts B and C). `context materialize` is a new intent through `prepare_context` (Part D). Reads gain the field (Part E); the desktop's scheduler reads `NotPolled` (Part F).
 
 **Tech Stack:** Rust, `rusqlite`, `git2`, `clap` (the CLI catalog), no SSH case.
 
-**Spec:** [Cycle 03 design](2026-12-04-wave-07-cycle-03-local-only-registrations-design.md) (revision 1), under the [Cycle document](../Cycles/wave-07-cycle-03-local-only-registrations.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
+**Spec:** [Cycle 03 design](2026-12-04-wave-07-cycle-03-local-only-registrations-design.md) (revision 2), under the [Cycle document](../Cycles/wave-07-cycle-03-local-only-registrations.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 1, not yet independently reviewed.
+Status: **draft**, revision 2: revision 1's two independent reviews applied. Revision 2 has not been reviewed yet.
 
 ## Global Constraints
 
@@ -26,32 +26,33 @@ Status: **draft**, revision 1, not yet independently reviewed.
 
 **Where.** Every task runs in `.manyhands/worktrees/01M91AM0JEM7MB1FCV6CQ8P1WB` on `manyhands/ticket/01M91AM0JEM7MB1FCV6CQ8P1WB`. No lane branches, no extra worktrees, no copies of `target/`.
 
-**Cargo.** Every Rust command is `devenv shell -- cargo …` with `--locked`. One cargo command at a time on this machine (memory pressure ends the whole session; Cycle 01 builds in another session, so check before a full build). Desktop compile checks run with `--features desktop-test-support --tests`, on their own.
+**Cargo.** Every Rust command is `devenv shell -- cargo …` with `--locked`. One cargo command at a time on this machine (memory pressure ends the whole session; Cycle 01 builds in another session, so check before a full build). Desktop tests run under `--bin manyhands` with `--features desktop-test-support`, on their own.
 
 **Registry.** The migration is one-way. Never run this branch's CLI or library against the owner's registry. Any run outside `cargo test` uses an isolated `HOME`, `MANYHANDS_DATA_DIR` and `GIT_CONFIG_GLOBAL` under a temporary root. Ticket operations run only from the up-to-date main checkout, as `devenv shell -- cargo run --locked --bin manyhands-cli -- …`.
 
 **Tests (AGENTS.md Testing Strategy).**
 
-- Between steps, run only the tests the step wrote or changed, each by exact name: `devenv shell -- cargo test --all-features --locked --lib <module path>::<test> -- --exact`, `--bin manyhands-cli <module path>::<test> -- --exact`, or `--test <target> <name> -- --exact`. A test whose golden or fixture the step rewrote counts as changed. Task 0 confirms every module path this plan names, and the ledger records any correction. Never run a whole module or target between steps.
+- Between steps, run only the tests the step wrote or changed, each by exact name: `devenv shell -- cargo test --all-features --locked --lib <module path>::<test> -- --exact`, `--bin manyhands-cli <module path>::<test> -- --exact`, `--bin manyhands <module path>::<test> -- --exact`, or `--test <target> <name> -- --exact`. A test whose golden or fixture the step rewrote counts as changed. Task 0 confirms every module path this plan names, and the ledger records any correction. Never run a whole module or target between steps.
 - Every test command must report more than zero tests run. A run of zero is a failed step.
-- Never run an SSH-harness target between steps. This plan adds no SSH case and edits none.
+- Stop at 15 minutes: a single test command between steps that runs past about 15 minutes is stopped, narrowed, and noted in the ledger.
+- This plan adds no SSH case. It edits two SSH-harness targets for compilation only (E-14's literal in `tests/mutation_remote.rs`, E-17's arm in `tests/remote_polling.rs`); they are never run between steps, and run in Task 11's SSH tier.
 - Each new test sits at the cheapest layer that catches its regression (design Testing): library tests first, then `tests/mutation_contract.rs` for the boundary's goldens, then the `cli` target for the journey.
-- The fast tier and the SSH tier run once, in Task 10; after a fix wave, only the targets whose code or tests changed run again.
-- No real waits: no test sleeps.
+- The fast tier and the SSH tier run once, in Task 11; after a fix wave, only the targets whose code or tests changed run again.
+- No real waits: no test sleeps; clocks are injected.
 
 **Every new check fails first.** Each new test or assertion is run red once, before its code or against a deliberate stub, and the red run is recorded in the ledger with the stub's description. A table test's rows are each shown red, by one run per stub where one stub cannot fail them all. Rows that pin unchanged behaviour (an on registration, an enable without the flag) are exempt and recorded as such.
 
-**Test edits.** The design's named edits E-1 to E-15, and the edits Task 0's sweep finds, under the owner's test-edit approval: each logged in the ledger as E-16 onwards with its reason. An edit that removes, weakens or reverses an assertion's intent stops for the owner. A golden rewrite is logged with its diff's summary, and a rewrite that changes more than the fields of design Parts A, C, E and G stops for the owner.
+**Test edits.** The design's named edits E-1, E-2 and E-4 to E-17 (E-3 is withdrawn), and the edits Task 0's sweep finds, under the owner's test-edit approval: each logged in the ledger as E-18 onwards with its reason. An edit that removes, weakens or reverses an assertion's intent stops for the owner. A golden rewrite is logged with its diff's summary, and a rewrite that changes more than the fields of design Parts C, E and G stops for the owner.
 
 **Intermediate commits.** Every commit compiles and passes the static gates and the registration tests: a function is added in the task that first calls it from production code, an enum value's exhaustive matches get arms in the task that adds it, a schema and its pins land with its first golden, a new code lands with a golden that holds it, and a new verb lands with its taxonomy row, its `autonomy.md` cell in both trees and the help goldens.
 
-**Main.** Merge `origin/main` into the ticket branch in Task 0, before Tasks 3 and 7 and 10, and whenever main moves; Cycle 01 (vh-9h0d1) may land meanwhile, and its merge is resolved by keeping both sides' calls, rows and counts. Never rebase.
+**Main.** Merge `origin/main` into the ticket branch in Task 0, before Tasks 3, 7 and 11, and whenever main moves; Cycle 01 (vh-9h0d1) may land meanwhile, and its merge is resolved by keeping both sides' calls, rows, codes and counts. Never rebase.
 
 **Publish.** After each task's commit, the orchestrator pushes the ticket branch (`git push origin HEAD`) and checks that `HEAD` equals `origin/manyhands/ticket/01M91AM0JEM7MB1FCV6CQ8P1WB`.
 
 **Commits.** Each ends with the trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, or the implementer model's own trailer when another model wrote it.
 
-**Static gates** (Task 10, and before any commit that touches Rust):
+**Static gates** (Task 11, and before any commit that touches Rust):
 
 ```sh
 devenv shell -- cargo check --all-features --locked
@@ -59,15 +60,15 @@ devenv shell -- cargo fmt --check
 devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
 ```
 
-**Ticket checkpoints.** The orchestrator adds a comment to vh-fz92n after Tasks 0, 3, 5, 7 and 9, and at review-ready. Each covers every task since the last: its commits, the tests that ran, the red runs, the edits applied. Comments are added from the main checkout with `manyhands-cli comment add --repo /home/vhodges/work/src/manyhands --id 01M91AM0JEM7MB1FCV6CQ8P1WB --input <file> --non-interactive --json --request-id <ULID>`.
+**Ticket checkpoints.** The orchestrator adds a comment to vh-fz92n after Tasks 0, 3, 5, 8 and 10, and at review-ready. Each covers every task since the last: its commits, the tests that ran, the red runs, the edits applied. Comments are added from the main checkout with `manyhands-cli comment add --repo /home/vhodges/work/src/manyhands --id 01M91AM0JEM7MB1FCV6CQ8P1WB --input <file> --non-interactive --json --request-id <ULID>`.
 
 ## Review Focus
 
-- **No command reaches the remote from an off registration.** A command left in `Carries` that publishes, fetches, observes a host or reserves the remote row is the worst defect here. P2 pins the table, P3 runs every Refused command, and Task 0 reads every `Carries` command's path for a remote call (Task 3 Step 1).
-- **An ordinary registration is untouched.** Every existing test passes unedited except E-1 to E-15; the enable's digest without the flag is byte-stable (Task 2 Step 1, the digest row); `invalid_remote` without the flag is unchanged (the `mutation_confirmation` tests, Task 2 Step 4).
-- **A refused command writes nothing**, including the poll's attempt, the eligibility's clamp, the setup completion and a request record. P3 and P6 compare the tables before and after.
-- **A materialized item is a working item.** After `context materialize`, `ticket show`, `ticket save` and `comment add` work on an item the primary does not hold. P7's first rows and P9 pin it.
-- **The two settings cannot be mixed.** An enable with the other setting writes nothing, in the binding and under the lease. P4's rows pin it.
+- **No command reaches the remote from an off registration.** A command left in `Carries` that publishes, fetches, observes a host or reserves the remote row is the worst defect here. P2 pins the table, P3 runs every Refused command and every remote-adjacent Carries command in an off registration (Task 3), and Task 0 Step 7 reads every Carries command's path.
+- **An ordinary registration is untouched.** Every existing test passes unedited except the named edits; the enable's intent and state digests without the flag are unchanged (Task 2's `the_enable_digests_are_unchanged_without_the_flag`); `invalid_remote` without the flag is unchanged (the `mutation_confirmation` tests, Task 2 Step 5); ordinary previews are unchanged (Task 2 Step 5).
+- **A refused command writes nothing**, including the poll's attempt, the eligibility's clamp, the setup completion and a request record. P3 and P6 compare the tables before and after (Tasks 3 and 4).
+- **A materialized item is a working item, and its request survives loss.** After `context materialize`, `ticket show`, `ticket save` and `comment add` work on an item the primary does not hold; a replay, an interruption and `operation resume` finish it. P7 and P9 pin it (Tasks 7 and 9).
+- **The two settings cannot be mixed.** An enable with the other setting writes nothing, in the binding and in the domain. P4's rows and `enable_recorded_refuses_the_other_setting` pin it (Task 2).
 
 ---
 
@@ -76,16 +77,17 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 | Task | Files | Depends on |
 | --- | --- | --- |
 | 0 | the ledger | — |
-| 1 | `src/repository/publication.rs` (new: `Publication`, `of`), `publication_tests.rs` (new), `src/repository.rs` (the module, `registration_publication`, `reconcile_registration`'s parameter and its callers), `src/repository/discovery.rs` (`migrate_repository_publication`, its call, its test); E-1 | 0 |
-| 2 | `mutation/bind/repo.rs` (`RepoEnableInput.local_only`, `From`, `fields`, `observe_repository`, `state_digest`, `check`, `route_of`, `end_state_holds`, `registers_only`, `preview`), `bind/repo_tests.rs`, `src/repository.rs` (`enable_direct_with`, `enable_with_identity_provider`, `enable_recorded`, `RepositoryErrorKind::PublicationSettingDiffers`), `mutation/outcome.rs` (its mapping), `mutation/dto.rs` (`RepositoryPreviewDto.publication`), `schemas/v1/preview.schema.json`, `src/bin/manyhands-cli/catalog.rs`, `admin.rs`, `desktop/services/requests/build.rs`; E-3, E-4 (the flag), E-6 (the preview's enum), E-14 (`RepoEnableInput`) | 1 |
-| 3 | `src/results.rs`, `src/results_tests.rs`, `mutation/outcome.rs` (`recovery`), `schemas/v1/envelope.schema.json`, `request.schema.json`, `mutation/command.rs` (`PublicationGate`, `publication_gate`, its test), `publication.rs` (`check`, `admit`), `mutation/execute.rs`, `mutation/confirm.rs`, `tests/mutation_contract.rs` (P3), `tests/support/mutation_golden.rs`, the four `mutation_v1/*_publication_off.json` goldens; E-5, E-6 (the code enums), E-12 (the four) | 2 |
-| 4 | `remote/poll.rs` (`RemotePollError::PublicationOff`, `PollIneligibility::PublicationOff`, `poll_publication_remote`, `automatic_poll_eligibility`, `Display`), `remote/history.rs`, `remote/poll_tests.rs`, `mutation/bind/poll.rs` (`stopped`), `mutation/bind/host.rs` (`observe_host`), `mutation/bind/resume.rs` (`prepare`), `desktop/services/mod.rs` (`Backend::publication`), `desktop/services/scheduler/registration.rs`, `desktop/services/poll_convert.rs`, their tests | 3 |
-| 5 | `comment_publication.rs` (`CommentPublicationState::NotRequested`, `synchronize_comment_receipt`, `retry_comment_publication_with`), `comment_publication_tests.rs`, `mutation/bind/comment.rs` (`saved`, the resume mapping, `recorded_effects`), `mutation/dto.rs` (`CommentMutationDto`'s doc), `schemas/v1/comment_mutation.schema.json`; E-6 (the comment's enum), E-15 | 4 |
-| 6 | `read/dto.rs`, `read/admin.rs` (`list_repositories`, `inspect_selected`), `schemas/v1/repository_summary.schema.json`, `repository_inspection.schema.json`, `src/bin/manyhands-cli/human.rs`, `human_tests.rs`, the four read goldens; E-2, E-6 (the two enums), E-14 (the DTO literals) | 5 |
-| 7 | `src/repository.rs` (`ContextIntent::Materialize`, `prepare_context`, `prepare_context_unlocked`, `refuse_closed_ticket`), `remote/poll.rs` and `remote/state.rs` (visibility), `src/repository/context_materialize_tests.rs` (new), `mutation/command.rs` (every table), `mutation/mod.rs`, `mutation/bind/context.rs` (`ContextMaterializeInput`, `ContextMaterializeBinding`), `mutation/dto.rs` (`from_stored`), `bind/mod.rs` (`recorded_effects`), `src/bin/manyhands-cli/catalog.rs`, `catalog_tests.rs`, `dispatch.rs`, `retirement.rs`, `tests/support/conformance.rs`, the conformance row's target, `tests/cli/inventory.rs`, `tests/cli/skills.rs`, `help_root.json`, `help_root_text.txt`, `tests/mutation_contract.rs` (P10), `mutation_v1/context_materialize.json`, `docs/RFC/cli-contract.md` (the taxonomy row only), `skills/manyhands-overview/references/autonomy.md` and `.agents/skills/…` (the cell); E-4 (the verb), E-7 to E-12 | 6 |
-| 8 | `tests/cli/local_only.rs` (new), `tests/cli.rs` (its `mod` list) | 7 |
-| 9 | `docs/RFC/cli-contract.md`, `docs/RFC/git-workflow-and-conflict-recovery.md`, `docs/RFC/mvp-rfc.md`, `docs/RFC/repository-index-persistence-and-refresh.md`, `docs/research/wave-03-api-audit.md`, `skills/`, `.agents/skills/`, `tests/cli/exits.rs`, `collaboration_exits.rs`, `recovery_tables.rs`; E-13 | 8 |
-| 10 | — | 9 |
+| 1 | `src/repository/publication.rs` (new: `Publication`, `of`), `publication_tests.rs` (new), `src/repository.rs` (the module and re-export, `registration_publication`, `reconcile_registration`'s parameter and its callers), `src/repository/discovery.rs` (`migrate_repository_publication`, its call, its test); E-1 | 0 |
+| 2 | `mutation/bind/repo.rs` (`RepoEnableInput.local_only`, `From`, `fields`, `observe_repository`, `state_digest`, `check`, `route_of`, `end_state_holds`, `registers_only`, `preview`), `bind/repo_tests.rs`, `src/repository.rs` (`enable_direct_with`, `enable_with_identity_provider`, `enable_recorded` at both `reconcile_registration` sites, `RepositoryErrorKind::PublicationSettingDiffers`), `mutation/outcome.rs` (its mapping), `mutation/dto.rs` (`RepositoryPreviewDto.publication`), `schemas/v1/preview.schema.json`, `src/bin/manyhands-cli/catalog.rs`, `admin.rs`, `human_admin.rs` (the optional line), `desktop/services/requests/build.rs`; E-4 (the flag), E-6 (the preview's enum), E-14 (`RepoEnableInput`, `RepositoryPreviewDto`) | 1 |
+| 3 | `src/results.rs`, `src/results_tests.rs`, `mutation/outcome.rs` (`recovery`), `schemas/v1/envelope.schema.json`, `request.schema.json`, `mutation/command.rs` (`PublicationGate`, `publication_gate`, its test), `mutation/publication_gate.rs` (new: `check`, `admit`, tests), `mutation/execute.rs`, `mutation/confirm.rs`, `tests/mutation_contract.rs` (P3), `tests/support/mutation_golden.rs`, the four `mutation_v1/*_publication_off.json` goldens; E-5, E-6 (the code enums), E-12 (the four) | 2 |
+| 4 | `remote/poll.rs` (`RemotePollError::PublicationOff`, `PollIneligibility::PublicationOff`, `poll_publication_remote`, `automatic_poll_eligibility_at`, `Display`), `remote/history.rs`, `remote/poll_tests.rs`, `tests/remote_polling.rs` (E-17's arm), `mutation/bind/poll.rs` (`stopped`), `mutation/bind/host.rs` (`observe_host`), `mutation/bind/resume.rs` (`prepare`), `desktop/services/mod.rs` (`Backend::publication`), `desktop/services/scheduler/registration.rs` and its tests, `desktop/services/poll_convert.rs`; E-16, E-17 | 3 |
+| 5 | `comment_publication.rs` (`CommentPublicationState::NotRequested`, `synchronize_comment_receipt`, `retry_comment_publication_with`), `comment_publication_tests.rs`, `mutation/bind/comment.rs` (`saved`, the resume mapping, `recorded_effects`), `mutation/dto.rs` (`CommentMutationDto`'s doc), `schemas/v1/comment_mutation.schema.json`, `tests/mutation_contract.rs` (P3's resume row); E-6 (the comment's enum), E-15 | 4 |
+| 6 | `read/dto.rs`, `read/admin.rs` (`list_repositories`, `inspect_selected`), `schemas/v1/repository_summary.schema.json`, `repository_inspection.schema.json`, `src/bin/manyhands-cli/human.rs` and its tests, `tests/read_repository.rs`, the four read goldens; E-2, E-6 (the two enums), E-14 (the DTO literals) | 5 |
+| 7 | `src/repository.rs` (`ContextIntent::Materialize`, `prepare_context`, `prepare_context_unlocked`, `refuse_closed_ticket`, the retirement hold), `remote/mod.rs`, `remote/poll.rs`, `remote/state.rs` (re-exports and visibility), `src/repository/context_materialize_tests.rs` (new), `mutation/command.rs` (every table), `mutation/mod.rs` (`Mutation::ContextMaterialize`), `mutation/bind/context.rs` (`ContextMaterializeInput`, `ContextMaterializeBinding`), `mutation/dto.rs` (`from_stored`), `bind/mod.rs` (`recorded_effects`), `tests/support/conformance.rs` and the conformance row's target; E-7, E-8 | 6 |
+| 8 | `src/bin/manyhands-cli/catalog.rs` and its tests, `dispatch.rs`, `retirement.rs`, `tests/cli/inventory.rs`, `tests/cli/skills.rs`, `help_root.json`, `help_root_text.txt`, any scoped help golden of E-4, `tests/mutation_contract.rs` (P10), `mutation_v1/context_materialize.json`, `tests/support/mutation_golden.rs`, `docs/RFC/cli-contract.md` (the taxonomy row only), `skills/manyhands-overview/references/autonomy.md` and `.agents/skills/…` (the cell); E-4 (the verb), E-9 to E-12 | 7 |
+| 9 | `tests/cli/local_only.rs` (new), `tests/cli.rs` (its `mod` list) | 8 |
+| 10 | `docs/RFC/cli-contract.md`, `docs/RFC/git-workflow-and-conflict-recovery.md`, `docs/RFC/mvp-rfc.md`, `docs/RFC/repository-index-persistence-and-refresh.md`, `docs/RFC/application-runtime-and-polling.md`, `docs/research/wave-03-api-audit.md`, `skills/`, `.agents/skills/`, `tests/cli/exits.rs`, `collaboration_exits.rs`, `recovery_tables.rs`; E-13 | 9 |
+| 11 | — | 10 |
 
 ## Task 0: Baseline, References, Ledger
 
@@ -93,78 +95,71 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 - [ ] **Step 1:** In the worktree, `git fetch origin`, `git merge origin/main`, `git merge-base --is-ancestor origin/main HEAD`, `git status --short`. Record the base SHA and `HEAD` before and after in the ledger.
 - [ ] **Step 2:** Re-check every name, path and line of design Baseline Facts 1 to 22 and Parts A to G at the new `HEAD`, in a ledger table with its current file and line. A name that changed shape stops for the owner.
-- [ ] **Step 3:** Confirm every module path this plan names (among them `repository::discovery`'s tests, `repository::publication`'s tests, `repository::mutation::command`'s tests, `repository::mutation::bind::repo`'s tests, `repository::comment_publication_tests`, `repository::remote::poll`'s tests, the new `repository::context_materialize_tests`, the desktop's `scheduler` and `poll_convert` tests, the CLI's `human_tests`), and the targets `repository_enablement`, `mutation_contract`, `mutation_confirmation`, `read_contract`, `cli`. Record corrections.
-- [ ] **Step 4: Command sweep (U-3).** For each of the 13 tables of design Baseline Fact 9 and every test that lists commands (E-7), write `ContextPrepare`'s value and one line on whether it fits `ContextMaterialize`. A misfit stops for the owner.
-- [ ] **Step 5: Match sweep (U-2, U-5).** List every exhaustive `match` on `RepositoryErrorKind`, `ContextIntent`, `CommentPublicationState`, `PollIneligibility` and `RemotePollError`, desktop and tests included.
-- [ ] **Step 6: Count sweep (U-6, U-7).** Read `tests/cli/recovery_tables.rs` `FAMILIES` and the audit's C2, C4 and C5 sections; write, for each verb of design Part B item 1 and `host observe`, its family, its audit Cycle and the counts that change when `publication_off` joins it; and `context cleanup`'s availability label, `DESIGN` row and help goldens, to copy for `context materialize`. Log the edits as E-16 onwards.
-- [ ] **Step 7: The `Carries` read.** For each `Carries` command, note in one line whether its path can reach `transport/`, `remote/reservation.rs` or `state::insert_operation*`. Any that can stops for the owner.
+- [ ] **Step 3:** Confirm every module path and test name this plan names, among them: `repository::discovery`'s tests, `repository::publication`'s tests, `repository::mutation::command`'s tests, `repository::mutation::publication_gate`'s tests, `repository::mutation::bind::repo::tests`, `repository::comment_publication_tests`, `repository::remote::poll`'s tests, the new `repository::context_materialize_tests`, the desktop's `scheduler::registration` tests under `--bin manyhands`, the CLI's `human::tests` and `catalog::tests` under `--bin manyhands-cli`; the two code-coverage tests of `tests/mutation_contract.rs` (about 1900, 1914); the four golden tests of E-2 (`read_contract` `repo_list_matches_its_schema_and_golden` and `repo_inspect_matches_its_schema_and_golden`, `cli` `admin::repo_list` and `admin::repo_inspect`); `cli` `repository::enable_an_existing_repository` and the `repo create` prepare tests (about 187, 324); `mutation_contract`'s preview golden tests (about 952, 1053); and the targets `repository_enablement`, `mutation_contract`, `mutation_confirmation`, `read_contract`, `read_repository`, `cli`. Record corrections.
+- [ ] **Step 4: Command sweep (U-3).** For each of the ten `command.rs` tables and the five outside it (design Baseline Fact 9), `HOMES`, and every test that lists commands (E-7), write `ContextPrepare`'s value and one line on whether it fits `ContextMaterialize`. A misfit stops for the owner.
+- [ ] **Step 5: Match sweep (U-2, U-5).** List every exhaustive `match` on `RepositoryErrorKind`, `ContextIntent` (at least `src/repository.rs` about 304, 2989-3020, 3420-3491 and `bind/ticket.rs` about 334-369, 389, 768-788), `CommentPublicationState`, `PollIneligibility` and `RemotePollError`, desktop and tests included.
+- [ ] **Step 6: Count sweep (U-6, U-7, U-10).** Read `tests/cli/recovery_tables.rs` `FAMILIES` and the audit's C2, C4 and C5 sections; confirm the family of each verb of design Part G item 3's four rows, its audit Cycle, and the counts that change when `publication_off` joins it; read `context cleanup`'s availability label, `DESIGN` row and help goldens, to copy for `context materialize`; name the reader of an unfinished context retirement (U-10). Log the edits as E-18 onwards.
+- [ ] **Step 7: The Carries read.** For each Carries command, note in one line whether its path can reach `transport/`, `remote/reservation.rs` or `state::insert_operation*`. Any that can stops for the owner.
 - [ ] **Step 8:** Confirm that no CI test list changes: this Cycle adds no test target (`tests/cli/local_only.rs` is a module of `cli`).
 - [ ] **Step 9:** Commit the ledger. The orchestrator pushes the branch and adds the start checkpoint comment.
 
 ## Task 1: The Setting (Design Part A Items 1 To 3, R-2)
 
-**Files:** `src/repository/publication.rs` (new), `src/repository/publication_tests.rs` (new), `src/repository.rs`, `src/repository/discovery.rs`, `tests/repository_enablement.rs`. Named edit: E-1.
+**Files:** see the File Map. Named edit: E-1.
 
-**Interfaces:** Produces `pub enum Publication { On, Off }` with `pub fn as_str(self) -> &'static str` (`"on"`, `"off"`) and `Serialize` as that string; `pub(crate) fn of(connection: &rusqlite::Connection, root: &str) -> rusqlite::Result<Option<Publication>>`; `RepositoryService::registration_publication(&self, root: &Path) -> Result<Option<Publication>, ReadError>`; `reconcile_registration(…, publication: Publication)` (its `INSERT` only).
+**Interfaces:** Produces `pub enum Publication { On, Off }` with `pub fn as_str(self) -> &'static str` (`"on"`, `"off"`) and `Serialize` as that string, re-exported from `manyhands::repository`; `pub(crate) fn of(connection: &rusqlite::Connection, root: &str) -> rusqlite::Result<Option<Publication>>`; `RepositoryService::registration_publication(&self, root: &Path) -> Result<Option<Publication>, ReadError>`; `reconcile_registration(…, publication: Publication)` (its `INSERT` only).
 
-- [ ] **Step 1: Write the failing tests.** `discovery.rs` `repository_publication_migration_adds_the_column_once`: a registry built with `repositories` lacking the column (copy `registry_without_pull_request_mode`'s approach) and one row gains `publication`, the row reads `'on'`, a second `migrate_registry` leaves the column list unchanged, and `INSERT … publication = 'maybe'` fails the CHECK. `publication_tests.rs` `of_reads_on_off_and_unregistered`: three rows. E-1's column.
+- [ ] **Step 1: Write the failing tests** of design P1: `discovery.rs` `repository_publication_migration_adds_the_column_once` (a registry built with `repositories` lacking the column, on `registry_without_pull_request_mode`'s approach, and one row: the column appears, the row reads `'on'`, a second `migrate_registry` leaves the column list unchanged, `'maybe'` fails the CHECK); `publication_tests.rs` `of_reads_on_off_and_unregistered` and `the_setting_survives_refresh_and_rebuild` (an `off` row written directly; `index refresh` and `index rebuild` keep it; after `repo remove`, `index rebuild` registers the root `on`). E-1's column.
 - [ ] **Step 2: Run** each:
   `devenv shell -- cargo test --all-features --locked --lib repository::discovery::tests::repository_publication_migration_adds_the_column_once -- --exact`
   `devenv shell -- cargo test --all-features --locked --lib repository::publication::tests::of_reads_on_off_and_unregistered -- --exact`
+  `devenv shell -- cargo test --all-features --locked --lib repository::publication::tests::the_setting_survives_refresh_and_rebuild -- --exact`
   `devenv shell -- cargo test --all-features --locked --test repository_enablement registry_creates_repository_and_discovery_metadata_schema -- --exact`
   Expected: FAIL.
 - [ ] **Step 3: Implement** the module, `migrate_repository_publication` called last in `migrate_registry`, `registration_publication`, and `reconcile_registration`'s parameter, every existing caller passing `Publication::On`.
-- [ ] **Step 4: Run** the three again. Expected: PASS.
+- [ ] **Step 4: Run** the four again. Expected: PASS.
 - [ ] **Step 5: Commit** "repository: the registration's publication setting".
 
-## Task 2: `repo enable --local-only` (Design Part A Items 4 To 9, R-3 To R-5)
+## Task 2: `repo enable --local-only` (Design Part A Items 4 To 9, R-3 To R-5, R-23, R-24)
 
-**Files:** see the File Map. Named edits: E-3, E-4 (the flag), E-6 (the preview's enum), E-14 (`RepoEnableInput`).
+**Files:** see the File Map. Named edits: E-4 (the flag), E-6 (the preview's enum), E-14 (`RepoEnableInput`, `RepositoryPreviewDto`).
 
-**Interfaces:** Consumes Task 1's `Publication`, `of`, `reconcile_registration`. Produces `RepoEnableInput.local_only: bool`; `enable_direct_with(…, publication: Publication)`; `RepositoryErrorKind::PublicationSettingDiffers` → `invalid_input`; `RepositoryPreviewDto.publication: Publication`.
+**Interfaces:** Consumes Task 1's `Publication`, `of`, `reconcile_registration`. Produces `RepoEnableInput.local_only: bool`; `enable_direct_with(…, publication: Publication)`; `RepositoryErrorKind::PublicationSettingDiffers` → `invalid_input`; `RepositoryPreviewDto.publication: Option<Publication>` (omitted when `None`).
 
-- [ ] **Step 1: Write the failing test** `bind/repo_tests.rs` `repo_enable_local_only`, a table through `service.execute` with `local_only: true` unless the row says otherwise, each row's expected code and, where it registers, the stored setting:
-  - a clone whose configuration names no remote → `ok`, `off`;
-  - names `origin`, absent → `ok`, `off`;
-  - names `origin` with an `https://` URL → `ok`, `off`;
-  - no configuration → `ok` with the "Initialize Manyhands" commit, `off`;
-  - no configuration, `integration: pull_request` → `invalid_input`, nothing written;
-  - no configuration, a remote and a forge whose default is pull requests → `invalid_input`, nothing written;
-  - a configured pull-request clone → `ok`, `off`;
-  - registered `off`, flag set → `already_applied`; flag unset → `invalid_input`;
-  - registered `on`, flag set → `invalid_input`; flag unset → `already_applied` (unchanged behaviour, exempt from red);
-  - the request digest of an enable without the flag equals the digest computed before this Cycle (record the expected digest from the unchanged code in Step 2's red run, as a literal).
-  And `--prepare` with the flag shows `publication: "off"`.
-- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --lib repository::mutation::bind::repo::tests::repo_enable_local_only -- --exact`. Expected: FAIL (no field), then FAIL on behaviour.
-- [ ] **Step 3: Implement** design Part A items 4 to 9: the field (E-14's literals get `local_only: false`), `fields`, the observation (`registered: Option<Publication>`), `state_digest`, `check`, `route_of`, `end_state_holds`, `registers_only`, the domain's parameter and re-check, the error kind and its mapping, the preview field and schema (E-3, E-6), the catalog option and `admin.rs` (E-4's `--local-only`), `build.rs`.
-- [ ] **Step 4: Run** Step 2's test, then `devenv shell -- cargo test --all-features --locked --test mutation_confirmation a_registration_whose_publication_remote_is_missing_is_refused_at_its_preview -- --exact` and `--test mutation_confirmation a_registered_repository_whose_publication_remote_is_missing_is_refused_at_its_preview -- --exact` (both unchanged), `--test cli repository::enable_an_existing_repository -- --exact` (E-3's golden; Task 0 confirms the path), and `--test cli help::root_help_and_bare_call_match_in_both_modes_without_data -- --exact`, `help::human_help_is_identical_at_small_and_large_columns_and_matches_root_golden -- --exact` and `help::resource_and_command_help_have_scoped_goldens_without_data -- --exact` (E-4). Expected: PASS.
-- [ ] **Step 5: Commit** "repo enable: --local-only registers with publication off".
+- [ ] **Step 1: Record the digest first.** Write `bind/repo_tests.rs` `the_enable_digests_are_unchanged_without_the_flag` on the unchanged code: the intent digest of a `RepoEnableInput` without the new field, built with `RepoBinding::from(input).fields(IntentDigest::builder(DigestSalt::Request(<fixed>), "repo enable", &ScopeKey::from_stored("/fixed"), ""))` (Task 0 confirms these names), equals a literal printed by a first run; and the state digest of an ordinary enable's prepare equals its confirm's. Run it, paste the literal, run it again (PASS, exempt from red: it pins unchanged behaviour), and commit "repo enable: pin the digests before --local-only".
+- [ ] **Step 2: Write the failing tests** of design P4: `repo_enable_local_only` with every row of design Testing's P4, each with its expected code and, where it registers, the stored setting; the `--prepare` row showing `publication: "off"` with the flag and no `publication` without it; and `enable_recorded_refuses_the_other_setting`.
+- [ ] **Step 3: Run** `devenv shell -- cargo test --all-features --locked --lib repository::mutation::bind::repo::tests::repo_enable_local_only -- --exact` and `--lib repository::mutation::bind::repo::tests::enable_recorded_refuses_the_other_setting -- --exact`. Expected: FAIL (no field), then FAIL on behaviour.
+- [ ] **Step 4: Implement** design Part A items 4 to 9: the field (E-14's literals get `local_only: false` and `publication: None`), `fields`, the observation (`registered: Option<Publication>`), `state_digest`, `check` with R-23's order, `route_of`, `end_state_holds`, `registers_only`, the domain's parameter and re-check at both `reconcile_registration` sites, the error kind and its mapping, the preview's optional field, schema (E-6) and human line, the catalog option and `admin.rs` (E-4's `--local-only`), `build.rs`.
+- [ ] **Step 5: Run** Step 3's two and Step 1's test, then by exact name: `--test mutation_confirmation a_registration_whose_publication_remote_is_missing_is_refused_at_its_preview -- --exact` and `--test mutation_confirmation a_registered_repository_whose_publication_remote_is_missing_is_refused_at_its_preview -- --exact` (both unchanged); `--test cli repository::enable_an_existing_repository -- --exact` and the two `repo create` prepare tests Task 0 named (their goldens unchanged); `mutation_contract`'s two preview golden tests Task 0 named (unchanged); the `human_admin_tests` that build a `RepositoryPreviewDto` (unchanged output); and `--test cli help::root_help_and_bare_call_match_in_both_modes_without_data -- --exact`, `help::human_help_is_identical_at_small_and_large_columns_and_matches_root_golden -- --exact` and `help::resource_and_command_help_have_scoped_goldens_without_data -- --exact` (E-4). Expected: PASS.
+- [ ] **Step 6: Commit** "repo enable: --local-only registers with publication off".
 
-## Task 3: The Code And The Gate (Design Part B Items 1 To 4, Part G Items 1 And 3, R-6 To R-8, R-21, R-22)
+## Task 3: The Code And The Gate (Design Part B Items 1 To 4, Part G Items 1 And 3, R-6 To R-8, R-21, R-22, R-26, R-27)
 
 **Files:** see the File Map. Named edits: E-5, E-6 (the code enums), E-12 (the four goldens).
 
-**Interfaces:** Produces `ResultCode::PublicationOff` (`"publication_off"`, blocked); `pub(crate) enum PublicationGate { Refused, Carries }`; `Command::publication_gate(self) -> PublicationGate`; `publication::check(service: &RepositoryService, command: Command, root: &Path) -> Result<(), Answer>`; `publication::admit(tx: &rusqlite::Transaction, command: Command, place: Place<'_>) -> Result<(), ReadError>`.
+**Interfaces:** Produces `ResultCode::PublicationOff` (`"publication_off"`, blocked); `pub(crate) enum PublicationGate { Refused, Carries }`; `Command::publication_gate(self) -> PublicationGate`; `publication_gate::check(service: &RepositoryService, command: Command, root: &Path) -> Result<(), Answer>`; `publication_gate::admit(tx: &rusqlite::Transaction, command: Command, place: Place<'_>) -> Result<(), ReadError>`.
 
-- [ ] **Step 1: Write the failing tests.** `command.rs` `every_command_has_the_publication_gate_of_the_design` (P2): the Refused names of design Part B item 1 and every other name as Carries, each command once, `seen.len() == Command::ALL.len()`. `tests/mutation_contract.rs` `the_publication_gate_refuses_before_any_write` (P3): an off registration (made with Task 2's enable) whose configuration names `origin`, absent; for each Refused command, a `Mutation` with valid IDs, executed and, when `needs_confirmation`, prepared: code `publication_off`, failure class blocked, empty `recovery`, and `request_records`, the remote tables, `operation_records` and the lifecycle tables equal before and after; the same rows in an on registration answer anything but `publication_off`. It writes `mutation_v1/remote_select_publication_off.json`, `item_sync_publication_off.json`, `ticket_close_publication_off.json` and `poll_once_publication_off.json` (Task 0 Step 6 may change which verbs hold them). E-5.
+- [ ] **Step 1: Write the failing tests.** `command.rs` `every_command_has_the_publication_gate_of_the_design` (P2). `publication_gate.rs` `admit_refuses_an_off_registration`. `tests/mutation_contract.rs` `the_publication_gate_refuses_before_any_write` and `the_carries_commands_write_no_remote_state` (P3, both fixtures of design Testing), the first writing the four goldens. E-5.
 - [ ] **Step 2: Run**
   `devenv shell -- cargo test --all-features --locked --lib repository::mutation::command::tests::every_command_has_the_publication_gate_of_the_design -- --exact`
+  `devenv shell -- cargo test --all-features --locked --lib repository::mutation::publication_gate::tests::admit_refuses_an_off_registration -- --exact`
   `devenv shell -- cargo test --all-features --locked --test mutation_contract the_publication_gate_refuses_before_any_write -- --exact`
+  `devenv shell -- cargo test --all-features --locked --test mutation_contract the_carries_commands_write_no_remote_state -- --exact`
   `devenv shell -- cargo test --all-features --locked --lib results::tests::result_codes_match_the_design_table_exactly -- --exact`
-  Expected: FAIL.
-- [ ] **Step 3: Implement** the code (macro, `recovery` arm, both schema enums), the table, `check` and `admit`, and their calls in `first_call`, the prepare path and the two acceptance sites; and, if P3's `conflict resolve` row answers before the gate (design U-9), `check` in `bind/conflict.rs` `settle_target` before it writes. Add the four goldens to `CASES` with `MANYHANDS_UPDATE_GOLDEN=1` on P3 alone.
-- [ ] **Step 4: Run** Step 2's three, then `--lib results::tests::result_code_messages_are_fixed -- --exact`, `--test read_contract published_enumerations_list_exactly_the_registered_values -- --exact`, and `--test mutation_contract` the two code-coverage tests by exact name (Task 0 confirms them). Show P3 red against a stub `check` that returns `Ok(())`, recorded. Expected: PASS.
+  Expected: FAIL (the last of P3's tables, the Carries one, may pass on the unchanged code for most rows; each row that does is recorded as pinning unchanged behaviour).
+- [ ] **Step 3: Implement** the code (macro, `recovery` arm, both schema enums), the table, `check` and `admit` in `mutation/publication_gate.rs`, and their calls in `first_call`, the prepare path and the two acceptance sites. Add the four goldens to `CASES` with `MANYHANDS_UPDATE_GOLDEN=1` on `the_publication_gate_refuses_before_any_write` alone.
+- [ ] **Step 4: Run** Step 2's five, then `--lib results::tests::result_code_messages_are_fixed -- --exact`, `--test read_contract published_enumerations_list_exactly_the_registered_values -- --exact`, the two code-coverage tests of `tests/mutation_contract.rs` by the names Task 0 confirmed, and the `outcome_tests.rs` tests that iterate `ResultCode::ALL` (about 1587, 1675, 2198) by exact name. Show P3's refusal table red against a stub `publication_gate` that answers `Carries` for every command (R-27), recorded. Expected: PASS.
 - [ ] **Step 5: Commit** "mutation: the publication gate and publication_off".
 
-## Task 4: The Paths The Table Cannot See (Design Part B Items 5 To 8, Part F, R-9 To R-12)
+## Task 4: The Poll, The Host And The Resume (Design Part B Items 5 To 8, Part F, R-9 To R-12)
 
-**Files:** see the File Map.
+**Files:** see the File Map. Named edits: E-16, E-17.
 
 **Interfaces:** Consumes Task 1's `registration_publication` and Task 3's code. Produces `RemotePollError::PublicationOff`, `PollIneligibility::PublicationOff`, `Backend::publication(&self, root: &Path) -> Option<Publication>` (default method).
 
-- [ ] **Step 1: Write the failing tests.** `remote/poll_tests.rs` `an_off_registration_is_never_polled` (P6): explicit and automatic `poll_publication_remote` answer `RemotePollError::PublicationOff`, and `automatic_poll_eligibility` answers `NotEligible { reason: PublicationOff, next_eligible_at: None }`, each with `remote_polling_state` and every remote table equal before and after. P3 gains two rows: `operation resume` of a comment made in the off registration, and `host observe` through `observe_host`, each `publication_off`. The desktop's `scheduler/registration.rs` tests gain `an_off_registration_is_not_polled`: a backend whose `publication` answers `Some(Off)` reads `Read::NotPolled` without reading the remotes.
-- [ ] **Step 2: Run** each by exact name (`--lib repository::remote::poll::tests::an_off_registration_is_never_polled`, `--test mutation_contract the_publication_gate_refuses_before_any_write`, and the desktop test with `--features desktop-test-support` on its own). Expected: FAIL.
-- [ ] **Step 3: Implement** design Part B items 5 to 8 and Part F, with every arm Task 0 Step 5 listed.
+- [ ] **Step 1: Write the failing tests.** `remote/poll_tests.rs` `an_off_registration_is_never_polled` (P6, with `automatic_poll_eligibility_at(&service, root, at(1000))`). P3's refusal table gains `host observe` through `observe_host`, answering `publication_off` with the remote tables unchanged. `scheduler/registration.rs` tests: `an_off_registration_is_not_polled`, with its own test backend that overrides `publication`.
+- [ ] **Step 2: Run** `--lib repository::remote::poll::tests::an_off_registration_is_never_polled -- --exact`, `--test mutation_contract the_publication_gate_refuses_before_any_write -- --exact`, and `--bin manyhands --features desktop-test-support <path>::an_off_registration_is_not_polled -- --exact` (path from Task 0). Expected: FAIL.
+- [ ] **Step 3: Implement** design Part B items 5 to 8 (the resume refusal included; its row is Task 5's) and Part F, with every arm Task 0 Step 5 listed and E-16's and E-17's arms.
 - [ ] **Step 4: Run** Step 2's tests. Expected: PASS. Show P6 red against a stub that checks after `poll_probed`, recorded.
 - [ ] **Step 5: Commit** "poll, host observe, resume: refuse an off registration".
 
@@ -174,52 +169,64 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 **Interfaces:** Produces `CommentPublicationState::NotRequested`.
 
-- [ ] **Step 1: Write the failing test** `comment_publication_tests.rs` `a_comment_in_an_off_registration_is_not_requested` (P5): in an off registration whose configuration names an absent `origin`, the boundary's `comment add` answers `ok`, `effects.publication` `not_requested`, `data.publication` `not_requested`, `pending_reason` null; `remote_operation_records` has no row; `list_operations` is empty; the same request again answers the same; a rebuilt answer (`recorded_effects`) says `not_requested`. Task 4's P3 resume row now reaches the library's own `NotRequested` too.
-- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --lib repository::comment_publication_tests::a_comment_in_an_off_registration_is_not_requested -- --exact`. Expected: FAIL.
-- [ ] **Step 3: Implement** design Part C, the schema value and its pin (E-6), and E-15's arms.
-- [ ] **Step 4: Run** Step 2's test and `--test read_contract published_enumerations_list_exactly_the_registered_values -- --exact`. Expected: PASS.
+- [ ] **Step 1: Write the failing tests.** `comment_publication_tests.rs` `a_comment_in_an_off_registration_is_not_requested` (P5). P3's refusal table gains `operation resume` of a comment made in the off fixture, answering `publication_off` with the remote tables unchanged.
+- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --lib repository::comment_publication_tests::a_comment_in_an_off_registration_is_not_requested -- --exact` and `--test mutation_contract the_publication_gate_refuses_before_any_write -- --exact`. Expected: FAIL.
+- [ ] **Step 3: Implement** design Part C, the schema value and its pin (E-6), and E-15's arms. The resume path's mapping of `NotRequested` is defence in depth: Task 4's refusal answers first, so it is not exercised.
+- [ ] **Step 4: Run** Step 2's tests and `--test read_contract published_enumerations_list_exactly_the_registered_values -- --exact`. Expected: PASS.
 - [ ] **Step 5: Commit** "comments: nothing pending with publication off".
 
 ## Task 6: Reads (Design Part E, R-20)
 
 **Files:** see the File Map. Named edits: E-2, E-6 (the two enums), E-14 (the DTO literals).
 
-- [ ] **Step 1: Write the failing tests.** `human_tests.rs` `an_off_registration_says_so`: a list line ending `  publication=off` and an inspection with a `Publication: off` line; an on registration's lines unchanged (exempt). `tests/read_repository.rs` (Task 0 confirms the target) `repo_inspect_and_list_give_the_publication`: on, off, and an unregistered root (`null`).
-- [ ] **Step 2: Run** each by exact name, and the four golden tests of E-2 (`--test read_contract repo_list_matches_its_schema_and_golden`, `repo_inspect_matches_its_schema_and_golden`; `--test cli admin::repo_list`, `admin::repo_inspect`, names confirmed by Task 0). Expected: FAIL.
+- [ ] **Step 1: Write the failing tests.** `human.rs` tests `an_off_registration_says_so`: a list line ending `  publication=off` and an inspection with a `Publication: off` line; an on registration's lines unchanged (exempt). `tests/read_repository.rs` `repo_inspect_and_list_give_the_publication`: on, off, and `null` for an unregistered root.
+- [ ] **Step 2: Run** `--bin manyhands-cli human::tests::an_off_registration_says_so -- --exact`, `--test read_repository repo_inspect_and_list_give_the_publication -- --exact`, and the four golden tests of E-2 by the names Task 0 confirmed. Expected: FAIL.
 - [ ] **Step 3: Implement** design Part E; rewrite the four goldens with `MANYHANDS_UPDATE_GOLDEN=1` on their tests alone and check that each diff is the one field.
 - [ ] **Step 4: Run** Step 2's tests. Expected: PASS.
 - [ ] **Step 5: Commit** "repo inspect, repo list: the publication setting".
 
-## Task 7: `context materialize` (Design Part D, Part G Item 2, R-14 To R-19)
+## Task 7: `context materialize` In The Library (Design Part D Items 2 To 5, R-14, R-16 To R-19, R-25)
 
-**Files:** see the File Map. Named edits: E-4 (the verb), E-7 to E-12.
+**Files:** see the File Map. Named edits: E-7, E-8.
 
-**Interfaces:** Produces `ContextIntent::Materialize`; `ContextMaterializeInput { pub root: PathBuf, pub id: ItemId }`; `Mutation::ContextMaterialize`; `Command::ContextMaterialize`.
+**Interfaces:** Produces `ContextIntent::Materialize`; `ContextMaterializeInput { pub root: PathBuf, pub id: ItemId }`; `Mutation::ContextMaterialize`; `Command::ContextMaterialize` ("context materialize"), `PublicationGate::Carries`.
 
-- [ ] **Step 1: Write the failing tests.** `context_materialize_tests.rs` `materialize_from_a_local_branch` (P7), every row of design Testing's P7 with its expected outcome or code (the existing refusals' codes from U-4, recorded), and for each refusal: no worktree, the branch at its tip, no new row. `tests/mutation_contract.rs` `context_materialize_answers` (P10): `ok` with `created: true`, then `already_applied` with `created: false`, writing `mutation_v1/context_materialize.json`.
-- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --lib repository::context_materialize_tests::materialize_from_a_local_branch -- --exact` and `--test mutation_contract context_materialize_answers -- --exact`. Expected: FAIL.
-- [ ] **Step 3: Implement** the intent in the domain, the visibility widening, the command in every table (Task 0 Step 4's values), the binding, `from_stored` and `recorded_effects`, the CLI entry, dispatch and `retirement.rs` `materialize`, the taxonomy row, the `autonomy.md` cell in both trees, and E-7 to E-12.
-- [ ] **Step 4: Run** Step 2's tests, then by exact name: the `command.rs` tests E-7 touched, the conformance test of E-8's row, `--test cli inventory::` each test E-9 touched, `--bin manyhands-cli catalog_tests::` the `DESIGN` test, `--test cli skills::every_mutation_sits_in_one_autonomy_column`, and the help tests of E-4. Show P7 red against a stub intent that behaves as `Create` (the "no branch", "nonconforming", "unfinished record" and "closed ticket" rows fail), recorded. Expected: PASS.
+- [ ] **Step 1: Write the failing test** `context_materialize_tests.rs` `materialize_from_a_local_branch` (P7), every row of design Testing's P7 through `service.execute`, with its expected outcome or code (the existing refusals' codes from U-4, recorded), and for each refusal: no worktree, the branch at its tip, no new row.
+- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --lib repository::context_materialize_tests::materialize_from_a_local_branch -- --exact`. Expected: FAIL.
+- [ ] **Step 3: Implement** the intent in the domain (the guard, the holds with U-10's reader, the tree check), the re-exports and widened types, `Command::ContextMaterialize` in every table (Task 0 Step 4's values) and in P2's and the setup gate's tests (E-7), `Mutation::ContextMaterialize`, the binding with R-25's kind, `from_stored` and `recorded_effects`, and E-8's `HOMES` and conformance row.
+- [ ] **Step 4: Run** Step 2's test, the two `command.rs` gate tests and every test E-7 touched, and E-8's conformance test, each by exact name. Show P7 red against a stub intent that behaves as `Create` (the "no branch", "nonconforming", "unfinished record", "retirement" and "closed ticket" rows fail), recorded. Expected: PASS.
 - [ ] **Step 5: Commit** "context materialize: a worktree from an existing local branch".
 
-## Task 8: The Journey (Design P9; Acceptance A1)
+## Task 8: `context materialize` On The Command Line (Design Part D Item 1, Part G Item 2)
 
-**Files:** `tests/cli/local_only.rs` (new), the `cli` target's module list.
+**Files:** see the File Map. Named edits: E-4 (the verb), E-9 to E-12.
+
+**Interfaces:** Consumes Task 7's `Mutation::ContextMaterialize`.
+
+- [ ] **Step 1: Write the failing test** `tests/mutation_contract.rs` `context_materialize_answers` (P10), writing `mutation_v1/context_materialize.json`.
+- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --test mutation_contract context_materialize_answers -- --exact`. Expected: FAIL (no golden).
+- [ ] **Step 3: Implement** the catalog entry, dispatch and `retirement.rs` `materialize`; the taxonomy row; the `autonomy.md` cell in both trees; E-9 to E-12; the help goldens (E-4) rewritten on their tests alone; the golden with `MANYHANDS_UPDATE_GOLDEN=1` on P10 alone.
+- [ ] **Step 4: Run** Step 2's test, then by exact name: `--test cli inventory::` each test E-9 touched, `--bin manyhands-cli catalog::tests::` the `DESIGN` test, `--test cli skills::every_mutation_sits_in_one_autonomy_column`, the three help tests of Task 2 Step 5, and the two code-coverage tests of `tests/mutation_contract.rs`. Expected: PASS.
+- [ ] **Step 5: Commit** "cli: context materialize".
+
+## Task 9: The Journey (Design P9; Acceptance A1)
+
+**Files:** `tests/cli/local_only.rs` (new), `tests/cli.rs` (its `mod` list).
 
 - [ ] **Step 1: Write the test** `the_local_only_journey` (P9), every step of design Testing's P9, using `tests/cli/repository.rs`'s `Fixture` pattern and `commit_tracked_configuration` for `publication_remote = "origin"`, and `tests/cli/collaboration.rs`'s `SELECT COUNT(*)` reads of the registry. The ticket branch to materialize is made with `git2` in the clone, from a commit that adds a conforming ticket.
-- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --test cli local_only::the_local_only_journey -- --exact`. Expected: PASS. Show it red once by running it against Task 7's tree with Task 3's `check` stubbed to `Ok(())` (the Refused verbs fail), recorded.
+- [ ] **Step 2: Run** `devenv shell -- cargo test --all-features --locked --test cli local_only::the_local_only_journey -- --exact`. Expected: PASS. Show it red once against a tree with `publication_gate` answering `Carries` for every command (R-27), recorded; restore it before committing.
 - [ ] **Step 3: Commit** "cli: the local-only journey".
 
-## Task 9: The Contracts, RFCs, Audit And Skills (Design D-1 To D-5, Part G Item 3)
+## Task 10: The Contracts, RFCs, Audit And Skills (Design D-1 To D-5, D-7, Part G Item 3)
 
 **Files:** see the File Map. Named edit: E-13.
 
-- [ ] **Step 1:** Write D-1 to D-5. In the CLI contract, the recovery rows follow Task 0 Step 6's family list and name Task 3's goldens; the audit gains `publication_off` in each verb's code set; both skill trees get the same text.
-- [ ] **Step 2: Run** by exact name: `--test cli recovery_tables::` each of its tests, `--test cli exits::` the audit-count tests, `--test cli collaboration_exits::` the C4 and C5 count tests, `--test cli authoring_exits::` its count test if Task 0 found one touched, `--test cli skills::` each of its tests, `--test cli inventory::` the taxonomy test. Expected: FAIL until E-13's counts are applied; then PASS.
+- [ ] **Step 1:** Write D-1 to D-5 and D-7. In the CLI contract, the recovery rows follow Part G item 3 as Task 0 Step 6 confirmed it and name Task 3's goldens; the audit gains `publication_off` in exactly those verbs' code sets; both skill trees get the same text, including that publication off is not a trust boundary.
+- [ ] **Step 2: Run** by exact name: `--test cli recovery_tables::` each of its tests, `--test cli exits::` the audit-count tests, `--test cli collaboration_exits::` the C4 and C5 count tests and `the_c4_table_and_reasons_account_for_every_code_of_the_audit`, `--test cli authoring_exits::` its count test if Task 0 found one touched, `--test cli skills::` each of its tests, `--test cli inventory::` the taxonomy test. Expected: FAIL until E-13's counts are applied; then PASS.
 - [ ] **Step 3:** Diff `skills/` against `.agents/skills/` for the files touched and confirm the new text is the same in both.
 - [ ] **Step 4: Commit** "docs: publication off in the contracts, the audit and the skills".
 
-## Task 10: Gates, Review-Ready, Closure
+## Task 11: Gates, Review-Ready, Closure
 
 - [ ] **Step 1:** Merge `origin/main` if it moved. Then `git merge-tree --write-tree HEAD origin/main`. Expected: no conflicts.
 - [ ] **Step 2:** The static gates. Expected: clean.
@@ -231,38 +238,47 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 ## Plan Self-Review
 
-| Acceptance or ruling | Task |
+| Acceptance, ruling, edit or amendment | Task |
 | --- | --- |
-| A1 | 8 |
-| A2 | 3, 4 |
+| A1 | 9 |
+| A2 | 3, 4, 5 |
 | A3 | 2 |
 | A4 | 1 |
 | A5 | 5 |
 | A6 | 4 |
-| A7 | 7, 8 |
+| A7 | 7, 8, 9 |
 | A8 | 6 |
-| A9 | 3, 7 |
-| A10 | 9 |
-| A11 | 10 |
-| R-1 | 9 |
+| A9 | 3, 8 |
+| A10 | 10 |
+| A11 | 11 |
+| R-1 | 10 |
 | R-2 | 1 |
-| R-3, R-4, R-5 | 2 |
-| R-6, R-7, R-8, R-21, R-22 | 3 |
+| R-3, R-4, R-5, R-23, R-24 | 2 |
+| R-6, R-7, R-8, R-21, R-22, R-26, R-27 | 3 |
 | R-9, R-10, R-11, R-12 | 4 |
 | R-13 | 5 |
 | R-20 | 6 |
-| R-14, R-15, R-16, R-17, R-18, R-19 | 7 |
+| R-14, R-16, R-17, R-18, R-19, R-25 | 7 |
 | E-1 | 1 |
-| E-3, E-14 (`RepoEnableInput`) | 2 |
-| E-4 | 2 (the flag), 7 (the verb) |
+| E-4 | 2 (the flag), 8 (the verb) |
+| E-14 (`RepoEnableInput`, `RepositoryPreviewDto`) | 2 |
 | E-5 | 3 |
 | E-6 | 2, 3, 5, 6 |
-| E-2, E-14 (the DTOs) | 6 |
-| E-7 to E-11 | 7 |
-| E-12 | 3, 7 |
-| E-13 | 9 |
+| E-16, E-17 | 4 |
 | E-15 | 5 |
-| U-1 | 2 |
-| U-2, U-3, U-5, U-6, U-7 | 0 |
-| U-4, U-8 | 7 |
-| U-9 | 3 |
+| E-2, E-14 (the read DTOs) | 6 |
+| E-7, E-8 | 7 |
+| E-9, E-10, E-11 | 8 |
+| E-12 | 3, 8 |
+| E-13 | 10 |
+| D-1 to D-5, D-7 | 10 (D-1's taxonomy row in 8) |
+| D-6 | 11 |
+| U-2, U-3, U-5, U-6, U-7, U-10 | 0 |
+| U-4 | 7 |
+| Review Focus 1 | 0, 3 |
+| Review Focus 2 | 2 |
+| Review Focus 3 | 3, 4 |
+| Review Focus 4 | 7, 9 |
+| Review Focus 5 | 2 |
+
+Checked: every design Part and Testing item has a task; every new test is named with its exact-name command; the interfaces of Tasks 1, 2, 3, 4, 5 and 7 are the names later tasks use (`Publication`, `registration_publication`, `publication_gate::check`/`admit`, `ResultCode::PublicationOff`, `Mutation::ContextMaterialize`); no commit lands a code without its golden or a verb without its taxonomy row, cell and help goldens; the SSH targets edited for compilation run only at Task 11.
