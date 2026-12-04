@@ -14,7 +14,7 @@ manyhands_kind: document
 
 **Tech Stack:** Rust, serde_yaml 0.9.34, serde_json, clap 4.6.7, git2, the CLI's own input parser (`src/bin/manyhands-cli/input.rs`).
 
-**Status:** **draft**, review rounds 1 and 2 applied (round 2's edits not independently reviewed), not yet approved. Implementation starts only after the owner approves this plan and separately authorizes implementation.
+**Status:** **approved** by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed), with every owner question answered as recommended ("All approved. implementation is approved, subagent driven"). Implementation is authorized; execution is subagent-driven.
 
 **Spec:** `docs/plans/2026-12-04-front-matter-metadata-design.md`, managed document `01M90FST78CE4J2MCZDAH36FC2`, approved 2026-12-04 at `fd9dfb5e` (decisions 1–13, rulings R-1–R-20, "Required outcomes", named edits E-1–E-7). Read it in its worktree, `/home/vhodges/work/src/manyhands/.manyhands/worktrees/01M90FST78CE4J2MCZDAH36FC2`, since it is not on main until promoted. This plan is managed document `01M90N5HABGPG2FMXQ5XA9T1Z9`, worktree `/home/vhodges/work/src/manyhands/.manyhands/worktrees/01M90N5HABGPG2FMXQ5XA9T1Z9`. Ticket vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`) and its planning comments `01M90EKTH7NW4XFM4JBK88VBHD` and `01M90J4HQGRSC0ACGQYQ4RFHFX`.
 
@@ -24,7 +24,7 @@ manyhands_kind: document
 - **P-2. `--metadata key=` (an empty value) matches a key whose value is the empty string;** presence is `--metadata key` with no `=`. The design splits at the first `=`; this states the empty case.
 - **P-3. Human `show` prints the metadata lines in the byte order of their keys,** sorting them itself rather than trusting the DTO map's order, which depends on `serde_json`'s `preserve_order` (design fact 26).
 
-## Owner questions (answered with the plan's approval)
+## Owner questions (answered 2026-12-04: all as recommended)
 
 1. **Approve the named edits E-1–E-7 at the sites listed in "Named edit sites"** (recommended: yes).
 2. **Other test edits:** an edit to a pre-existing test that keeps every assertion's intent is applied and logged as E-n in the ledger, while one that removes, weakens or reverses an assertion still stops for the owner; tests the plan does not list are fine (recommended: yes, as on vh-c97se).
