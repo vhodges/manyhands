@@ -1,8 +1,10 @@
 //! `document create`, `document save` and `document move`.
 
 use manyhands::{
+    canonical::metadata::{MetadataChange, MetadataPatch},
     repository::{
-        DocumentMoveInput, DocumentSaveInput, FailurePoint, Mutation, MutationDataDto, RequestState,
+        DocumentCreateInput, DocumentMoveInput, DocumentSaveInput, FailurePoint, Mutation,
+        MutationDataDto, RequestState,
     },
     results::{
         CheckpointEffect, DiscoveryEffect, Effects, Envelope, FailureClass, Outcome, ResultCode,
@@ -840,4 +842,338 @@ fn a_lost_result_of_a_move_of_a_file_that_was_never_committed_is_answered_with_i
         world.record(REQUEST_1).map(|record| record.state),
         Some(RequestState::Finished)
     );
+}
+
+/// A patch that sets each of `entries` to a JSON value.
+fn patch(entries: &[(&str, serde_json::Value)]) -> MetadataPatch {
+    MetadataPatch {
+        entries: entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), MetadataChange::Set(value.clone())))
+            .collect(),
+    }
+}
+
+/// A save of `DOCUMENT` that carries `metadata`.
+fn save_with(world: &World, token: &str, metadata: MetadataPatch) -> Mutation {
+    Mutation::DocumentSave(DocumentSaveInput {
+        metadata,
+        ..world.document_save_input(DOCUMENT, token)
+    })
+}
+
+/// A create of `DOCUMENT_NEW` that carries `metadata`.
+fn create_with(world: &World, metadata: MetadataPatch) -> Mutation {
+    Mutation::DocumentCreate(DocumentCreateInput {
+        root: world.root.clone(),
+        id: items::item_id(DOCUMENT_NEW),
+        path: DOCUMENT_NEW_PATH.into(),
+        draft: World::document_draft(),
+        metadata,
+    })
+}
+
+fn status_and_wave() -> MetadataPatch {
+    patch(&[
+        ("status", serde_json::json!("draft")),
+        ("wave", serde_json::json!(3)),
+    ])
+}
+
+#[test]
+fn a_finished_document_metadata_request_replays_its_stored_answer() {
+    let world = World::new();
+    let token = world.token(DOCUMENT);
+
+    for create in [true, false] {
+        let (id, path, request_id) = if create {
+            (DOCUMENT_NEW, DOCUMENT_NEW_PATH, REQUEST_1)
+        } else {
+            (DOCUMENT, DOCUMENT_PATH, REQUEST_2)
+        };
+        let request = |world: &World, token: &str| {
+            if create {
+                create_with(world, status_and_wave())
+            } else {
+                save_with(world, token, status_and_wave())
+            }
+        };
+        let first = world.execute(request_id, request(&world, &token));
+        assert_eq!(
+            (first.outcome, first.code),
+            (Outcome::Success, ResultCode::Ok),
+            "{id}"
+        );
+        let source = world.context_source(id, path).expect("the file");
+        assert!(
+            source.contains("status: draft\nwave: 3\n"),
+            "{id}: {source}"
+        );
+        assert_eq!(world.branch_commits(id), 1, "{id}");
+        let tip = world.branch_tip(id);
+        let record = world.record(request_id);
+
+        // The tokens are stale by now, and the stored answer is returned.
+        let replay = world.execute(request_id, request(&world, &token));
+        assert_eq!(replay, first, "{id}");
+        assert_eq!(world.branch_tip(id), tip, "{id}");
+        assert_eq!(world.branch_commits(id), 1, "{id}");
+        assert_eq!(world.context_source(id, path), Some(source), "{id}");
+        assert_eq!(world.record(request_id), record, "{id}");
+    }
+}
+
+#[test]
+fn the_same_document_request_with_another_metadata_patch_is_a_mismatch() {
+    let world = World::new();
+    let token = world.token(DOCUMENT);
+    let first = world.execute(
+        REQUEST_1,
+        save_with(&world, &token, patch(&[("wave", serde_json::json!(3))])),
+    );
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(DOCUMENT);
+    let source = world.context_source(DOCUMENT, DOCUMENT_PATH);
+    let record = world.record(REQUEST_1);
+
+    let changed = world.execute(
+        REQUEST_1,
+        save_with(&world, &token, patch(&[("wave", serde_json::json!(4))])),
+    );
+    assert_eq!(
+        (changed.outcome, changed.code),
+        (Outcome::Error, ResultCode::RequestMismatch)
+    );
+    assert_eq!(changed.effects, Effects::not_requested());
+    assert_eq!(changed.operation_id, None);
+    // A patch against none is another request too.
+    let none = world.execute(REQUEST_1, world.document_save(DOCUMENT, &token));
+    assert_eq!(none.code, ResultCode::RequestMismatch);
+    assert_eq!(world.branch_tip(DOCUMENT), tip);
+    assert_eq!(world.context_source(DOCUMENT, DOCUMENT_PATH), source);
+    assert_eq!(world.record(REQUEST_1), record);
+}
+
+#[test]
+fn a_document_metadata_patch_that_changes_nothing_on_a_canonical_file_is_already_applied() {
+    let world = World::new();
+    let token = world.token(DOCUMENT);
+    let patch = || patch(&[("wave", serde_json::json!(3))]);
+    let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(DOCUMENT);
+    let source = world.context_source(DOCUMENT, DOCUMENT_PATH);
+
+    // Another request, from the token of the file as it is now, with the
+    // same draft and the same patch: nothing to write.
+    let again = world.execute(
+        REQUEST_2,
+        save_with(&world, &world.token(DOCUMENT), patch()),
+    );
+    assert_eq!(
+        (again.outcome, again.code),
+        (Outcome::Noop, ResultCode::AlreadyApplied)
+    );
+    assert_eq!(again.effects.write, WriteEffect::Unchanged);
+    assert_eq!(world.branch_tip(DOCUMENT), tip);
+    assert_eq!(world.branch_commits(DOCUMENT), 1);
+    assert_eq!(world.context_source(DOCUMENT, DOCUMENT_PATH), source);
+}
+
+#[test]
+fn a_document_metadata_patch_that_changes_nothing_on_a_non_canonical_file_rewrites_it() {
+    let world = World::new();
+    // The file holds the key and the draft, with its keys in an order the
+    // serializer does not write.
+    world.commit_on_primary(
+        DOCUMENT_PATH,
+        &format!(
+            "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: {DOCUMENT}\ntitle: {TITLE}\nwave: 3\n---\n{BODY}"
+        ),
+    );
+    items::refresh_completely(&world.service, &world.root);
+    let token = world.token(DOCUMENT);
+
+    let envelope = world.execute(
+        REQUEST_1,
+        save_with(&world, &token, patch(&[("wave", serde_json::json!(3))])),
+    );
+    assert_committed(&world, DOCUMENT, &envelope, "the save");
+    assert_eq!(world.branch_commits(DOCUMENT), 1);
+    let canonical = format!(
+        "---\nwave: 3\nid: {DOCUMENT}\ntitle: {TITLE}\nmanyhands_managed: true\nmanyhands_kind: document\n---\n{BODY}"
+    );
+    assert_eq!(
+        world.context_source(DOCUMENT, DOCUMENT_PATH),
+        Some(canonical.clone())
+    );
+    let tip = world.branch_tip(DOCUMENT).unwrap();
+    let repository = git2::Repository::open(&world.root).unwrap();
+    assert_eq!(
+        crate::support::commit_tree_path(&repository, tip, DOCUMENT_PATH),
+        Some(canonical.into_bytes())
+    );
+}
+
+#[test]
+fn a_document_metadata_save_with_a_stale_token_is_already_applied_when_the_committed_file_holds_it()
+{
+    let world = World::new();
+    let token = world.token(DOCUMENT);
+    let patch = || patch(&[("wave", serde_json::json!(3))]);
+    let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(DOCUMENT);
+
+    // A different request with the token of the file before the first
+    // one's write: the file is already as it intends, and committed.
+    let stale = world.execute(REQUEST_2, save_with(&world, &token, patch()));
+    assert_eq!(
+        (stale.outcome, stale.code),
+        (Outcome::Noop, ResultCode::AlreadyApplied)
+    );
+    assert_eq!(stale.effects.write, WriteEffect::Unchanged);
+    assert_eq!(world.branch_tip(DOCUMENT), tip);
+    assert_eq!(world.branch_commits(DOCUMENT), 1);
+}
+
+#[test]
+fn a_document_metadata_save_with_a_stale_token_after_another_writer_changed_the_key_is_an_external_change()
+ {
+    let world = World::new();
+    let token = world.token(DOCUMENT);
+    let patch = || patch(&[("wave", serde_json::json!(3))]);
+    let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
+    assert_eq!(first.outcome, Outcome::Success);
+    // Another writer commits another value of the key.
+    let source = world.context_source(DOCUMENT, DOCUMENT_PATH).unwrap();
+    assert!(source.contains("wave: 3\n"), "{source}");
+    let theirs = source.replace("wave: 3\n", "wave: 9\n");
+    let tip = world.commit_in_context(DOCUMENT, DOCUMENT_PATH, &theirs);
+
+    let stale = world.execute(REQUEST_2, save_with(&world, &token, patch()));
+    assert_eq!(
+        (stale.outcome, stale.code),
+        (Outcome::Blocked, ResultCode::ExternalChange)
+    );
+    assert_eq!(stale.effects, Effects::not_requested());
+    assert_eq!(world.branch_tip(DOCUMENT), Some(tip));
+    assert_eq!(world.context_source(DOCUMENT, DOCUMENT_PATH), Some(theirs));
+    assert!(world.record(REQUEST_2).is_none());
+}
+
+/// A world whose service fails once after the first owned write.
+fn failing_after_the_write() -> World {
+    World::with_service(|data| {
+        FailOnce::at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence).open_service(data)
+    })
+}
+
+#[test]
+fn a_retry_completes_a_document_metadata_create_that_stopped_after_its_write() {
+    let mut world = failing_after_the_write();
+    let create = |world: &World| create_with(world, status_and_wave());
+    let first = world.execute(REQUEST_1, create(&world));
+    assert_eq!(first.outcome, Outcome::Partial);
+    assert_eq!(first.effects.checkpoint, CheckpointEffect::Pending);
+    assert_eq!(world.branch_commits(DOCUMENT_NEW), 0);
+    let written = world
+        .context_source(DOCUMENT_NEW, DOCUMENT_NEW_PATH)
+        .expect("the file");
+    assert!(written.contains("status: draft\nwave: 3\n"), "{written}");
+
+    // Re-entry runs neither `prepare` nor `validate`: the patch the binding
+    // holds reaches the domain call all the same.
+    world.reopen();
+    let retry = world.execute(REQUEST_1, create(&world));
+    assert_committed(&world, DOCUMENT_NEW, &retry, "the retry");
+    assert_eq!(retry.operation_id, first.operation_id);
+    assert_eq!(world.branch_commits(DOCUMENT_NEW), 1);
+    assert_eq!(
+        world.context_source(DOCUMENT_NEW, DOCUMENT_NEW_PATH),
+        Some(written)
+    );
+}
+
+#[test]
+fn a_retry_completes_a_document_metadata_save_that_stopped_after_its_write() {
+    let mut world = failing_after_the_write();
+    let token = world.token(DOCUMENT);
+    let save = |world: &World| save_with(world, &token, status_and_wave());
+    let first = world.execute(REQUEST_1, save(&world));
+    assert_eq!(first.outcome, Outcome::Partial);
+    assert_eq!(first.effects.checkpoint, CheckpointEffect::Pending);
+    assert_eq!(world.branch_commits(DOCUMENT), 0);
+    let written = world.context_source(DOCUMENT, DOCUMENT_PATH).unwrap();
+    assert!(written.contains("status: draft\nwave: 3\n"), "{written}");
+
+    world.reopen();
+    let retry = world.execute(REQUEST_1, save(&world));
+    assert_committed(&world, DOCUMENT, &retry, "the retry");
+    assert_eq!(retry.operation_id, first.operation_id);
+    assert_eq!(world.branch_commits(DOCUMENT), 1);
+    assert_eq!(world.context_source(DOCUMENT, DOCUMENT_PATH), Some(written));
+}
+
+#[test]
+fn a_document_move_keeps_every_extra_key_in_place() {
+    let world = World::new();
+    world.commit_on_primary(
+        DOCUMENT_PATH,
+        &items::document_source(DOCUMENT, "Guide", "zeta: 1\nalpha: two\n"),
+    );
+    items::refresh_completely(&world.service, &world.root);
+
+    let envelope = world.execute(REQUEST_1, move_now(&world));
+    assert_committed(&world, DOCUMENT, &envelope, "the move");
+    assert_eq!(
+        world.context_source(DOCUMENT, DOCUMENT_MOVED_PATH),
+        Some(format!(
+            "---\nzeta: 1\nalpha: two\nid: {DOCUMENT}\ntitle: Guide\nmanyhands_managed: true\nmanyhands_kind: document\n---\n# Guide\n"
+        ))
+    );
+}
+
+#[test]
+fn a_refused_document_metadata_patch_writes_nothing() {
+    let world = World::new();
+    let token = world.token(DOCUMENT);
+    let mut too_deep = serde_json::json!("leaf");
+    for _ in 0..65 {
+        too_deep = serde_json::Value::Array(vec![too_deep]);
+    }
+    let cases: [(&str, &str, Mutation); 3] = [
+        (
+            "an owned key",
+            DOCUMENT,
+            save_with(&world, &token, patch(&[("title", serde_json::json!("x"))])),
+        ),
+        (
+            "a remove in a create",
+            DOCUMENT_NEW,
+            create_with(
+                &world,
+                MetadataPatch {
+                    entries: vec![("wave".to_owned(), MetadataChange::Remove)],
+                },
+            ),
+        ),
+        (
+            "a value 65 deep",
+            DOCUMENT,
+            save_with(&world, &token, patch(&[("deep", too_deep)])),
+        ),
+    ];
+    for (what, id, mutation) in cases {
+        let refused = world.execute(REQUEST_1, mutation);
+        assert_eq!(
+            (refused.outcome, refused.code),
+            (Outcome::Error, ResultCode::InvalidInput),
+            "{what}"
+        );
+        assert_eq!(refused.effects, Effects::not_requested(), "{what}");
+        assert_eq!(refused.operation_id, None, "{what}");
+        world.assert_nothing_exists(REQUEST_1, id);
+        assert_eq!(world.request_rows(), 0, "{what}");
+    }
 }

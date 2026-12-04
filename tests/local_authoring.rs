@@ -4,7 +4,6 @@ use git2::{Config, Repository, Signature, Time, WorktreeAddOptions};
 use manyhands::canonical::metadata::{MetadataChange, MetadataPatch};
 #[cfg(unix)]
 use manyhands::repository::OwnedPathBoundary;
-use manyhands::repository::TicketWriteOptions;
 use manyhands::repository::{
     AbandonOperationOutcome, AbandonOperationRequest, AbandonableOperation, AuthoringKind,
     AuthoringTarget, CommentIndexingState, CommentPublicationState, CommentSubmissionOutcome,
@@ -13,6 +12,7 @@ use manyhands::repository::{
     LocalCheckpoint, RepositoryErrorKind, RepositoryOperation, RepositoryService,
     SaveDocumentRequest, SaveOutcome, SaveTicketRequest, SubmitCommentRequest, TicketDraft,
 };
+use manyhands::repository::{DocumentWriteOptions, TicketWriteOptions};
 use manyhands::repository::{OperationNextAction, PendingStanding};
 
 mod support;
@@ -4146,6 +4146,98 @@ fn a_metadata_value_64_deep_reads_back() {
         ),
         "{:?}",
         shown.problems
+    );
+}
+
+#[test]
+fn document_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = support::document_source().replacen(
+        "---\n",
+        "---\ndate: 2026-01-01\nauthor: ada\nstatus: draft\n",
+        1,
+    );
+    source.push_str("Exact body\n");
+    commit_source(&fixture, "docs/edit.md", &source);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Edit,
+                    Some("docs/edit.md"),
+                    "docs/edit.md",
+                    "Fixture document",
+                    "Exact body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("published")),
+                            ("author".to_owned(), MetadataChange::Remove),
+                            metadata_set("topic", serde_json::json!("api")),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\ndate: 2026-01-01\nstatus: published\ntopic: api\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: Fixture document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nExact body\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/edit.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/edit.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn document_create_writes_its_metadata() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Create,
+                    None,
+                    "docs/new.md",
+                    "New document",
+                    "Body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("draft")),
+                            metadata_set("tags", serde_json::json!(["a", "b"])),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nstatus: draft\ntags:\n- a\n- b\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: New document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nBody\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/new.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/new.md"),
+        Some(expected.as_bytes().to_vec())
     );
 }
 

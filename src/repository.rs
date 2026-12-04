@@ -2853,7 +2853,7 @@ impl RepositoryService {
         &self,
         request: SaveDocumentRequest,
         effective_config: Option<&Config>,
-        _options: DocumentWriteOptions,
+        options: DocumentWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveDocument;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -2986,12 +2986,16 @@ impl RepositoryService {
                         "new documents cannot have a source path",
                     ));
                 }
-                (ContextIntent::Create, None) => canonical::Document {
-                    id: context.item_id.clone(),
-                    title: request.draft.title,
-                    body: request.draft.body,
-                    unknown: serde_yaml::Mapping::new(),
-                },
+                (ContextIntent::Create, None) => {
+                    let mut unknown = serde_yaml::Mapping::new();
+                    options.metadata.apply(&mut unknown);
+                    canonical::Document {
+                        id: context.item_id.clone(),
+                        title: request.draft.title,
+                        body: request.draft.body,
+                        unknown,
+                    }
+                }
                 (ContextIntent::Edit, None) => {
                     return Err(authoring_error(
                         operation,
@@ -3050,6 +3054,7 @@ impl RepositoryService {
                     }
                     document.title = request.draft.title;
                     document.body = request.draft.body;
+                    options.metadata.apply(&mut document.unknown);
                     document
                 }
             };
