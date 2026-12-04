@@ -114,6 +114,7 @@ fn theirs(shell: &Shell, root: &Path, id: &str, title: &str, body: &str) {
                 deps: RelationshipWrite::Unchanged,
                 parent: RelationshipWrite::Unchanged,
                 observation: item.observation.clone().unwrap(),
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

@@ -10,6 +10,8 @@ use std::{
 use serde_yaml::{Mapping, Value};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+pub mod metadata;
+
 pub const CONFIG_PATH: &str = ".manyhands/config.toml";
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]

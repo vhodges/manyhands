@@ -325,7 +325,7 @@ impl UnknownMetadata {
 /// JSON text reads back only to its parser's own limit, which the two
 /// objects the column wraps the values in count against. This is well under
 /// both, so whatever is stored reads back.
-pub(super) const MAX_UNKNOWN_METADATA_DEPTH: usize = 64;
+pub(super) const MAX_UNKNOWN_METADATA_DEPTH: usize = canonical::metadata::MAX_METADATA_DEPTH;
 
 /// `value` as JSON, or `null` with `not_representable` set where it has no
 /// JSON form. `depth` is how deep `value` is nested if it is a sequence or

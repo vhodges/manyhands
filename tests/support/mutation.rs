@@ -375,6 +375,7 @@ impl World {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation: observation.to_owned(),
+            metadata: Default::default(),
         }
     }
 
@@ -392,6 +393,7 @@ impl World {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
         }
     }
 
@@ -762,6 +764,7 @@ impl World {
             id: items::item_id(id),
             path: PathBuf::from(path),
             draft: Self::document_draft(),
+            metadata: Default::default(),
         })
     }
 
@@ -771,6 +774,7 @@ impl World {
             id: items::item_id(id),
             draft: Self::document_draft(),
             observation: Some(observation.to_owned()),
+            metadata: Default::default(),
         }
     }
 

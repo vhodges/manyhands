@@ -1343,6 +1343,7 @@ fn a_save_and_a_refresh_succeed_on_a_repository_whose_preview_is_outstanding() {
             deps: Vec::new(),
             parent: None,
             initials: Some("ab".to_owned()),
+            metadata: Default::default(),
         }),
     );
     assert_eq!(saved.outcome, Outcome::Success, "{}", saved.message);

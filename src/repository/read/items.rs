@@ -86,6 +86,49 @@ pub struct TicketFilter {
     pub closure: ClosureFilter,
     pub slug: Option<String>,
     pub readiness: Option<ReadinessFilter>,
+    /// Every one must hold of the ticket's unknown metadata.
+    pub metadata: Vec<MetadataMatch>,
+}
+
+/// One condition on an item's unknown (project-defined) front-matter keys:
+/// the key is there, and, with a `value`, holds that text.
+///
+/// The text matches a string equal to it; a number whose JSON text
+/// (`serde_json`'s `to_string`) equals it; a boolean whose `true` or `false`
+/// equals it; or a list with an element that matches by those rules. A
+/// `null`, a map and a nested list never match a value. Matching is exact and
+/// case-sensitive. With no `value` the key need only be present, whatever it
+/// holds, `null` included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetadataMatch {
+    pub key: String,
+    pub value: Option<String>,
+}
+
+/// Whether `values` satisfies every one of `matches`; an empty `matches`
+/// holds of anything.
+pub(super) fn metadata_holds(
+    values: &serde_json::Map<String, serde_json::Value>,
+    matches: &[MetadataMatch],
+) -> bool {
+    fn scalar_is(value: &serde_json::Value, text: &str) -> bool {
+        match value {
+            serde_json::Value::String(string) => string == text,
+            serde_json::Value::Number(number) => number.to_string() == text,
+            serde_json::Value::Bool(boolean) => (if *boolean { "true" } else { "false" }) == text,
+            _ => false,
+        }
+    }
+    matches.iter().all(|wanted| {
+        values.get(&wanted.key).is_some_and(|value| {
+            wanted.value.as_ref().is_none_or(|text| match value {
+                serde_json::Value::Array(elements) => {
+                    elements.iter().any(|element| scalar_is(element, text))
+                }
+                scalar => scalar_is(scalar, text),
+            })
+        })
+    })
 }
 
 impl TicketFilter {
@@ -104,6 +147,7 @@ impl TicketFilter {
                 .is_none_or(|wanted| stored.as_ref() == Some(wanted))
         };
         equals(&self.status, &item.status)
+            && metadata_holds(&item.unknown.values, &self.metadata)
             && equals(&self.ticket_type, &item.ticket_type)
             && equals(&self.project, &item.project)
             && match self.closure {
@@ -2474,7 +2518,18 @@ impl RepositoryService {
     /// The list is what the index holds; `index` says how far behind the
     /// repository that is. No file is opened.
     pub fn list_documents(&self, repo: &ResolvedRepository) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Document, None)
+        self.list_items(repo, ItemDtoKind::Document, None, &[])
+    }
+
+    /// The managed documents whose unknown metadata satisfies every one of
+    /// `metadata`, ordered as `list_documents` orders them, with the same
+    /// nonconforming entries, which no filter removes.
+    pub fn list_documents_matching(
+        &self,
+        repo: &ResolvedRepository,
+        metadata: &[MetadataMatch],
+    ) -> Result<ItemListDto, ReadError> {
+        self.list_items(repo, ItemDtoKind::Document, None, metadata)
     }
 
     /// Every directory under `docs/` in the primary worktree, ordered by
@@ -2512,7 +2567,7 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         filter: &TicketFilter,
     ) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Ticket, Some(filter))
+        self.list_items(repo, ItemDtoKind::Ticket, Some(filter), &[])
     }
 
     fn list_items(
@@ -2520,6 +2575,7 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         kind: ItemDtoKind,
         filter: Option<&TicketFilter>,
+        metadata: &[MetadataMatch],
     ) -> Result<ItemListDto, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
@@ -2537,6 +2593,9 @@ impl RepositoryService {
                 .into_iter()
                 .filter(|item| item.kind == kind)
                 .filter(|item| filter.is_none_or(|filter| related.matches(filter, item)))
+                .filter(|item| {
+                    kind != ItemDtoKind::Document || metadata_holds(&item.unknown.values, metadata)
+                })
                 .collect();
             let mut nonconforming = nonconforming_entries(kind, &stored, &problems, &index);
             let items = match kind {

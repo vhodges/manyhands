@@ -33,6 +33,12 @@
             "value": "text"
           },
           {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
+          },
+          {
             "name": "--closure",
             "required": false,
             "summary": "Filter by closure state (default: all).",
