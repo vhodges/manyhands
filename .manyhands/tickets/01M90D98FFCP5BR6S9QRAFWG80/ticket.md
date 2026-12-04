@@ -3,13 +3,13 @@ slug: vh-4wqvr
 id: 01M90D98FFCP5BR6S9QRAFWG80
 title: Ticket and document create and save take project-defined front-matter fields
 type: gap
-status: in_progress
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
 manyhands_kind: ticket
 ---
-Different projects need different front matter on their items: a project might track `wave` and `cycle`, a priority, a component, an estimate or a reviewer. Today `ticket create`, `ticket save`, `document create` and `document save` accept only the keys Manyhands defines, so the only way to set a project's own key is to edit the file by hand outside Manyhands and save over it. 39 tickets in this repository already carry `wave` and 25 carry `cycle` that way, and reads already report them as `unknown_metadata`.
+Different projects need different front matter on their items: a project might track `wave` and `cycle`, a component, a customer or a reviewer. Today `ticket create`, `ticket save`, `document create` and `document save` accept only the keys Manyhands defines, so the only way to set a project's own key is to edit the file by hand outside Manyhands and save over it. 39 tickets in this repository already carry `wave` and 25 carry `cycle` that way, and reads already report them as `unknown_metadata`.
 
 ## Goal
 
