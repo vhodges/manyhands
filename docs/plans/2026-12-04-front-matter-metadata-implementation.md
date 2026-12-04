@@ -14,7 +14,7 @@ manyhands_kind: document
 
 **Tech Stack:** Rust, serde_yaml 0.9.34, serde_json, clap 4.6.7, git2, the CLI's own input parser (`src/bin/manyhands-cli/input.rs`).
 
-**Status:** **approved** by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed), with every owner question answered as recommended ("All approved. implementation is approved, subagent driven"). Implementation is authorized; execution is subagent-driven.
+**Status:** **implemented**, 2026-12-04 (vh-4wqvr's review approved by the owner). Approved by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed), with every owner question answered as recommended ("All approved. implementation is approved, subagent driven"). Implementation is authorized; execution is subagent-driven. Two test descriptions use `component` where they said `priority`, at the owner's note during implementation that `priority` is becoming a standard ticket field.
 
 **Spec:** `docs/plans/2026-12-04-front-matter-metadata-design.md`, managed document `01M90FST78CE4J2MCZDAH36FC2`, approved 2026-12-04 at `fd9dfb5e` (decisions 1–13, rulings R-1–R-20, "Required outcomes", named edits E-1–E-7). Read it in its worktree, `/home/vhodges/work/src/manyhands/.manyhands/worktrees/01M90FST78CE4J2MCZDAH36FC2`, since it is not on main until promoted. This plan is managed document `01M90N5HABGPG2FMXQ5XA9T1Z9`, worktree `/home/vhodges/work/src/manyhands/.manyhands/worktrees/01M90N5HABGPG2FMXQ5XA9T1Z9`. Ticket vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`) and its planning comments `01M90EKTH7NW4XFM4JBK88VBHD` and `01M90J4HQGRSC0ACGQYQ4RFHFX`.
 
