@@ -82,3 +82,10 @@ Rulings:
 - Task 5: complete (commits 877fcb94..4c56daaa, review clean, 3 Minor parked).
 
 ### Task 6
+- Ticket checkpoint comment `01M90WFV3D7VHS019SQKE72XP2` (Tasks 1–5), published at `3026f18f`.
+- BASE `3026f18f`. Implementer dispatched.
+- Commit `5fbeb39b` feat(cli): metadata input on create, save and comment add. Implementer: 4 new tests and E-1/E-6 RED then GREEN; the 7 Step-4 tests pass; clippy clean. Controller ran the `cli` modules that read the changed examples (a named doubt): `ticket_authoring::` 33 passed, `documents::` 28, `discussion::` 16, `repair::` 16.
+- Task review (Sonnet): spec ✅, quality approved; 0 Critical, 0 Important, 3 Minor carried to the final review: the five-verb object test has no positive control per verb; a null member on a create is refused with its key only at the unit level; two `impl InputError` blocks in `input.rs`.
+- Task 6: complete (commits 3026f18f..5fbeb39b, review clean, 3 Minor parked).
+
+### Task 7
