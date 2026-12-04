@@ -12,7 +12,7 @@ Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **draft**, review round
 
 Projects keep their own front matter on items: this repository's tickets carry `wave` and `cycle`, its documents carry `date`, `author`, `status` and `tags`, and other projects want a priority, a component or an estimate. Manyhands already keeps such keys through every save, and reads already report them as `unknown_metadata`, but nothing can write them: `ticket create`, `ticket save`, `document create`, `document save` and `comment add` accept only the keys Manyhands defines. Today the only way in is to edit the file by hand outside Manyhands and save over it. This change lets those five writes set, change and remove a project's own keys, lets lists filter by them, and prints them in human `show` output.
 
-## Decisions (owner, 2026-12-04, in the planning chat; 1–7 recorded in ticket comment `01M90EKTH7NW4XFM4JBK88VBHD`; 8–12 to be recorded in the next planning comment, not yet written)
+## Decisions (owner, 2026-12-04, in the planning chat; 1–7 recorded in ticket comment `01M90EKTH7NW4XFM4JBK88VBHD`; 8–12 in ticket comment `01M90J4HQGRSC0ACGQYQ4RFHFX`)
 
 1. **Free-form keys now.** Any key Manyhands does not own may be written, within decision 11. Declaring a repository's fields in `.manyhands/config.toml` is vh-wahys (`01M90DJNSAKDKAE9PQZT1Q04NX`), which builds on this ticket; the two are not mutually exclusive.
 2. **Values are JSON values**, as reads report them: string, number, boolean, list or map, written as the matching YAML. Null removes a key.
@@ -312,7 +312,7 @@ The static gates across the tree; the fast tier; and, once at review-ready, the 
 | Round 1 contract 1 | Key rules contradicted decision 1 | Decision | Decision 11 | — |
 | Round 1 contract 2 | R-1 contradicted vh-j39te's drafts scope | Settled | R-1 reworded | vh-j39te ticket |
 | Round 1 contract 3 | `cli_remote` missing from verification | Settled | Added | AGENTS.md SSH table |
-| Round 1 contract 4 | Decisions 8 and 9 not in a ticket comment | Settled | To be recorded in the next planning comment, with 10–12 (pending) | — |
+| Round 1 contract 4 | Decisions 8 and 9 not in a ticket comment | Settled | Recorded with 10–12 in ticket comment `01M90J4HQGRSC0ACGQYQ4RFHFX` | — |
 | Round 1 contract 5 | R-10 wrong for `manyhands_*` keys | Ruling | R-10 narrowed | Fact 2 |
 | Round 1 contract 7 | Closed tickets not addressed | Settled | Non-goals, C, Known limits | Fact 23 |
 | Round 1 contract 8, source 6 | CLI contract amendments incomplete | Settled | Listed in full | Document amendments |
@@ -327,6 +327,6 @@ The static gates across the tree; the fast tier; and, once at review-ready, the 
 | Round 2, 2 | `CommentAddBinding` literal and 9 `submit_comment_with` call sites missed; count 63, not 61 | Settled | E-7; `submit_comment_with` keeps its signature (C, Comments); counts corrected | Fact 24 |
 | Round 2, 3, 4, 5 | Outcome rows over-stated or missing; `published` not reachable without SSH | Settled | "Required outcomes" rewritten | — |
 | Round 2, 6 | Three binding types, not five; the comment binding has no `validate`; moves | Settled | C, Bindings | — |
-| Round 2, 7 | Decisions 8–12 not yet in a comment; source 7 had no row | Settled | Header says pending; row added | — |
+| Round 2, 7 | Decisions 8–12 not yet in a comment; source 7 had no row | Settled | Recorded in ticket comment `01M90J4HQGRSC0ACGQYQ4RFHFX`; row added | — |
 | Round 2, 8 | Ready, blocked and plan rows are in the relationships RFC's CLI table | Settled | Document amendments | Relationships RFC `:271`, `:275` |
 | Round 2, 9 | `render::field` escapes Cc only | Settled | E, Human show | `render.rs:245-254` |
