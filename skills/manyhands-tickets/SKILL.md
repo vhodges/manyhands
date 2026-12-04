@@ -92,7 +92,7 @@ manyhands-cli --json --non-interactive ticket save --repo <repo-root> --id <ITEM
 
 ## Project-defined keys: `metadata`
 
-A project can keep its own front-matter keys on a ticket (`wave`, `cycle`, `priority`, `estimate`: whatever it uses). Ask the person which keys the project uses, and look at `ticket show` of a similar ticket. Reads report these keys as `unknown_metadata`. A build that can write them takes an optional `metadata` object in `ticket create` and `ticket save`. This is on a build with front-matter metadata (vh-4wqvr). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member, as it does for any field it does not know, and writes nothing: on 0.2.2 leave `metadata` out and tell the person if the keys are needed.
+A project can keep its own front-matter keys on a ticket (`wave`, `cycle`, `component`, `customer`: whatever it uses). Ask the person which keys the project uses, and look at `ticket show` of a similar ticket. Reads report these keys as `unknown_metadata`. A build that can write them takes an optional `metadata` object in `ticket create` and `ticket save`. This is on a build with front-matter metadata (vh-4wqvr). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member, as it does for any field it does not know, and writes nothing: on 0.2.2 leave `metadata` out and tell the person if the keys are needed.
 
 ```json schema=ticket_create
 {
@@ -112,7 +112,7 @@ A project can keep its own front-matter keys on a ticket (`wave`, `cycle`, `prio
   "observation": "<OBSERVATION>",
   "metadata": {
     "wave": "07",
-    "estimate": 3,
+    "cycle": 4,
     "needs_review": null
   }
 }

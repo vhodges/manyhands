@@ -127,8 +127,8 @@ fn a_retry_completes_a_metadata_save_that_stopped_after_its_write() {
         entries: vec![
             ("wave".to_owned(), MetadataChange::Set(serde_json::json!(3))),
             (
-                "priority".to_owned(),
-                MetadataChange::Set(serde_json::json!("high")),
+                "component".to_owned(),
+                MetadataChange::Set(serde_json::json!("parser")),
             ),
         ],
     };
@@ -145,7 +145,7 @@ fn a_retry_completes_a_metadata_save_that_stopped_after_its_write() {
     assert!(
         world
             .worktree_source(TICKET_A)
-            .contains("wave: 3\npriority: high\n")
+            .contains("wave: 3\ncomponent: parser\n")
     );
 
     // Re-entry runs neither `prepare` nor `validate`: the patch the binding
@@ -156,7 +156,7 @@ fn a_retry_completes_a_metadata_save_that_stopped_after_its_write() {
     assert_eq!(retry.operation_id, first.operation_id);
     let committed = world.worktree_source(TICKET_A);
     assert!(
-        committed.contains("wave: 3\npriority: high\n"),
+        committed.contains("wave: 3\ncomponent: parser\n"),
         "{committed}"
     );
     assert_eq!(world.branch_commits(TICKET_A), 1);

@@ -382,7 +382,7 @@ fn apply_keeps_places_and_appends_new_keys() {
     let patch = patch(vec![
         set("wave", json!("03")),
         remove("x"),
-        set("priority", json!("high")),
+        set("component", json!("parser")),
         set("nested", json!({"a": 2, "b": 1})),
     ]);
     assert_eq!(
@@ -398,7 +398,7 @@ fn apply_keeps_places_and_appends_new_keys() {
             "wave",
             "cycle",
             "nested",
-            "priority",
+            "component",
             "id",
             "title",
             "type",

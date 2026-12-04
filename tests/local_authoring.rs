@@ -4081,7 +4081,7 @@ fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
                         entries: vec![
                             metadata_set("wave", serde_json::json!(2)),
                             ("x".to_owned(), MetadataChange::Remove),
-                            metadata_set("priority", serde_json::json!("high")),
+                            metadata_set("component", serde_json::json!("parser")),
                         ],
                     },
                     ..Default::default()
@@ -4090,7 +4090,7 @@ fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
             .unwrap(),
     );
 
-    let expected = "---\nwave: 2\ncycle: c3\npriority: high\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+    let expected = "---\nwave: 2\ncycle: c3\ncomponent: parser\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
     assert_eq!(fs::read_to_string(ticket_path(&context)).unwrap(), expected);
     let repository = Repository::open(&context.worktree).unwrap();
     assert_eq!(

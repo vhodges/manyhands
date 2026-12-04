@@ -625,10 +625,10 @@ fn create_with(world: &World, metadata: MetadataPatch) -> Mutation {
     })
 }
 
-fn wave_and_priority() -> MetadataPatch {
+fn wave_and_component() -> MetadataPatch {
     patch(&[
         ("wave", serde_json::json!(3)),
-        ("priority", serde_json::json!("high")),
+        ("component", serde_json::json!("parser")),
     ])
 }
 
@@ -645,9 +645,9 @@ fn a_finished_metadata_request_replays_its_stored_answer() {
         };
         let request = |world: &World, token: &str| {
             if create {
-                create_with(world, wave_and_priority())
+                create_with(world, wave_and_component())
             } else {
-                save_with(world, token, wave_and_priority())
+                save_with(world, token, wave_and_component())
             }
         };
         let first = world.execute(request_id, request(&world, &token));
@@ -658,7 +658,7 @@ fn a_finished_metadata_request_replays_its_stored_answer() {
         );
         let source = world.worktree_source(id);
         assert!(
-            source.contains("wave: 3\npriority: high\n"),
+            source.contains("wave: 3\ncomponent: parser\n"),
             "{id}: {source}"
         );
         assert_eq!(world.branch_commits(id), 1, "{id}");
