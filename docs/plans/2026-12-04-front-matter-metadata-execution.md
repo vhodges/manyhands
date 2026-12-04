@@ -55,3 +55,11 @@ Rulings:
 - Task 1: complete (commits 21032dbe..06dc4dff, review clean).
 
 ### Task 2
+- BASE `a4ee227f`. Implementer dispatched.
+- Ruling: the desktop gate is `cargo check --features desktop --locked` and `cargo clippy --features desktop --locked -- -D warnings`, without `--all-targets` — the plan's `--all-targets` form cannot build the desktop test targets, which need `desktop-test-support` (Cargo.toml:12; 41/47 errors, all missing `gpui_kit::TestAppContext`), and `--all-features --all-targets` already builds and lints them (as the vh-f3wts plan ran it) — cost if wrong: none; desktop test code is still checked by the all-features gate.
+- Commits `542fa83f` test: pin request digests without metadata (the characterization test alone; passes on unchanged code) and `74d258dd` refactor: carry an empty metadata patch through the writes (E-3 and E-7 at exactly the listed sites, no extra site). Tests (implementer): `--lib repository::mutation::digest_compat_tests::requests_without_metadata_digest_as_before` 1 passed before and after; check, fmt and clippy (`--all-targets --all-features`) clean; desktop check and clippy clean as ruled above. The six digest literals in `542fa83f` and `74d258dd` are identical (controller check).
+- The implementer added `|| !metadata.is_empty()` to `publish_comment_with_config`'s choice of `checkpoint_comment_locally_with` (only that function takes the patch); behaviour is unchanged for an empty patch. One shared helper, `bind::metadata_field`, adds the digest field.
+- Task review (Sonnet): spec ✅, quality approved; 0 Critical, 0 Important, 1 Minor carried to the final review: the characterization test pins comment add only with `parent_id`/`created_by` absent and tickets only with `Set` relationships; a later task that edits `fields` should extend it.
+- Task 2: complete (commits a4ee227f..74d258dd, review clean).
+
+### Task 3
