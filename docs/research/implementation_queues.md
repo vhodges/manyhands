@@ -116,7 +116,7 @@ Decisions made while working this out, each with its reason. Anything marked *Pr
 
 1. **One machine runs the factory** (2026-12-04). A single dispatcher on one machine runs every agent loop for the repos it serves. Agent and queue definitions are committed and shared, but running them is not: which agents run on a machine is a local setting that is never committed, so a collaborator who pulls the definitions runs nothing until they choose to. Because one dispatcher hands out all the work, two of its agents never take the same ticket, and no lock between machines is needed. Several dispatchers working the same queues is out of scope for now. *Proposal:* the dispatcher still records on the ticket which agent has it and since when, and publishes that, so collaborators (and a later web view) can see who is working on what. It is information, not a lock.
 2. **A ticket joins a queue through a `queue` field, one queue at most** (2026-12-04). A person puts a ticket in a queue by saving its `queue` field and takes it out by clearing the field; "add ticket to queue" is that save. A queue is not a query: it is a name plus the repos that use it, so `queue add` takes no `--query`. Agents select work by queue and status, for example `queue = core` and `status = review_ready`. Reason: assignment is a deliberate act, so nothing runs on a ticket until a person has put it in a queue, and an unrelated edit can never move a ticket into automated work. It also keeps merging same-named queues across repos simple. Consequence: `queue` becomes an official, optional ticket field. That means an amendment to the canonical schema RFC, a field in the `ticket create` and `ticket save` input, a column in the index, and a `ticket list --queue` filter.
-3. **The ticket workflow** (2026-12-04). The loop understands these statuses:
+3. **This project's ticket workflow** (2026-12-04). It is configuration, not built into Manyhands (decision 4); this is the workflow this project will configure:
 
 | Status | Who sets it | What it wakes |
 | --- | --- | --- |
@@ -132,9 +132,17 @@ A passed review comes back to a person, who reads the reviewer's notes and evide
 
 *Proposal:* the reviewer leaves its notes and evidence (what it checked, which tests ran and their results) as one ticket comment, which is what the person reads before approving.
 
-*Proposal:* agents cannot approve their own work. The dispatcher publishes every agent's commits, and before it does, it refuses any commit that sets `merge_approved` or changes `queue`, and flags the ticket for a person. Only a person's changes reach the remote without passing through the dispatcher. This depends on agents holding no publishing key (open question 2).
+*Proposal:* agents cannot approve their own work. The dispatcher publishes every agent's commits, and before it does, it refuses any commit that sets a status or field the configuration reserves for a person (here `merge_approved` and `queue`), and flags the ticket for a person. Only a person's changes reach the remote without passing through the dispatcher. This depends on agents holding no publishing key (open question 2).
 
 *Proposal:* the closer merges the latest main into the ticket branch and runs the final checks. If they pass, the ticket is closed; in a direct repository `ticket close` merges into main and publishes. If a check fails or a conflict needs resolving, the closer leaves a note and sets `changes_requested`. The approval is then void, because the code will change after the person approved it, so the ticket goes through review and the person's approval again. A clean merge of main with passing checks needs no fresh approval.
+
+4. **Agents, duties and the workflow are configuration, and the whole feature is optional** (2026-12-04). Others should be able to use the factory with their own agents and their own workflow. Manyhands builds in the machinery (queues, the dispatcher, agent loops, sandboxes, the guard and publishing) but no particular workflow: the statuses, which agent each one wakes, each agent's duties, prompt, harness and model, and which statuses and fields only a person may set all come from the definitions. Decision 3 is this project's configuration, and could ship as an example to copy. A repository with no definitions works exactly as it does today.
+
+*Proposal:* an agent definition holds its name, its ticket filter (queue and statuses), its prompt template, its harness and model, and the statuses it may set; the dispatcher refuses to publish an agent's commit that sets any other status, which generalises the guard in decision 3. A workflow definition names the statuses and fields reserved for a person.
+
+*Proposal:* steps that need the publishing key, such as publishing and `ticket close`, are dispatcher actions that the configuration attaches to a status an agent sets (for example "when the closer sets `merge_ready`, close the ticket"), never things an agent does itself.
+
+*Proposal:* the harness is configurable: the three the script supports (claude, codex, opencode) built in, plus a custom command template for any other. Machine-specific settings (sandbox hidden and writable paths, harness logins, which agents run here) are local and never committed. Prompt templates live in the definitions and must not assume this repository's own skills.
 
 ## Open questions
 
@@ -146,7 +154,7 @@ Raised in review on 2026-12-04, roughly in order of how much the answer changes 
 4. The query language: today's ticket filters are exact matches on status, type, project, slug, readiness and closure. Agents need at least `queue`, probably "any of" for status, and possibly conditions that are not fields, such as "a person has commented since the agent last did".
 5. Priority within a queue: the script works from an ordered list and finishes work in progress before starting more.
 6. Loop safety: a run timeout, a maximum number of runs per ticket, stall and stuck detection, rate-limit backoff, a stop switch and notifications, as the script has; and where that run state lives (locally, not in git).
-7. Where the definitions live (paths), whether they go through the item lifecycle, how a pull-request repository (which cannot commit to main) changes them, and how a pulled change to a prompt or harness command is approved before it runs.
+7. Where the definitions live (paths) and their format, whether they go through the item lifecycle, how a pull-request repository (which cannot commit to main) changes them, and how a pulled change to a prompt or harness command is approved before it runs. With decision 4 the definitions carry the whole workflow, so this matters more.
 8. Pull-request repositories: `ticket close` there publishes the branch and gives a pull-request link instead of merging, so the closer's job differs by repository mode. This repository is direct.
 9. How agents write: the script's loop mode bans CLI writes because the sandbox has no key and no registration. Registering each agent's clone in its own data directory would let agents use `ticket save` and `comment add`, with publication pending until the dispatcher publishes from outside the sandbox.
 10. The cost of a clone per agent: a cold Rust build and a `target/` directory each, unless caches are shared.
