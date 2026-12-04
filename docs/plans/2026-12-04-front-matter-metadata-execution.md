@@ -63,3 +63,9 @@ Rulings:
 - Task 2: complete (commits a4ee227f..74d258dd, review clean).
 
 ### Task 3
+- BASE `ef746b02`. Implementer dispatched.
+- Commit `d882f50d` feat: ticket create and save take metadata. Implementer: 11 new tests (8 failed first, 3 regression guards passed first); characterization test, clippy, fmt green; no pre-existing test edited. It used `git stash` for its before-implementation runs; the stash list is empty afterwards (controller check), and later dispatches forbid it.
+- Task review (Opus, for the replay and `holds` semantics): spec ✅, quality approved; 0 Critical, 0 Important, 3 Minor carried to the final review: the `holds` doc comment (`bind/ticket.rs:316-320`) does not mention the patch; the create-retry test passes the same slug, so adoption is not observable (as in the existing test it mirrors); the re-entry test reads the patch from the worktree rather than from the commit.
+- Task 3: complete (commits ef746b02..d882f50d, review clean).
+
+### Task 4
