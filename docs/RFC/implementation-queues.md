@@ -8,7 +8,7 @@ manyhands_kind: document
 
 ## Status and intent
 
-Status: draft for the owner's review, 2026-12-04. The owner answered its three open questions the same day (decisions 19 to 21). Ticket: vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`). It implements the [Implementation Queues PRD](../PRD/implementation-queues.md), approved 2026-12-04, which rests on the agreed [design](../research/implementation_queues.md). The design's decisions 1 to 15 and the PRD's decisions 1 to 5 bind this RFC and are not repeated here. Decisions 1 to 18 below are this RFC's own proposals; decisions 19 to 21 are the owner's answers to the draft's open questions.
+Status: approved by the owner, 2026-12-04, with the owner's answers to its three open questions (decisions 19 to 21). Ticket: vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`). It implements the [Implementation Queues PRD](../PRD/implementation-queues.md), approved 2026-12-04, which rests on the agreed [design](../research/implementation_queues.md). The design's decisions 1 to 15 and the PRD's decisions 1 to 5 bind this RFC and are not repeated here. Decisions 1 to 18 below are this RFC's own, approved by the owner; decisions 19 to 21 are the owner's answers to the draft's open questions.
 
 This RFC adds three ticket fields and a worker record, factory definitions in the repository, a resident dispatcher with its own Manyhands data, workers whose clones are rebuilt in a sandbox for every run, the guard and the approval check, and the commands to run them. A repository without definitions is unchanged.
 
@@ -58,7 +58,7 @@ The PRD's non-goals, and also:
 
 ## Decisions
 
-Proposed by this RFC, for the owner's approval:
+Proposed by this RFC and approved by the owner on 2026-12-04:
 
 1. **Fields like relationship keys.** `queue`, `priority`, `assignee`, `worker` and `worker_since` stay in the front-matter mapping, as `slug`, `parent` and `deps` do. A bad value is a problem on a ticket that stays readable, never a nonconforming file.
 2. **The worker record is two keys,** `worker` (the worker's identity) and `worker_since` (a UTC time like `closed_at`). Only the dispatcher writes them.
