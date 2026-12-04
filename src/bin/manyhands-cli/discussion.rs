@@ -11,7 +11,10 @@
 
 use clap::ArgMatches;
 use manyhands::{
-    canonical::ItemId,
+    canonical::{
+        ItemId,
+        metadata::{MetadataKind, MetadataPatch, MetadataVerb},
+    },
     repository::{CommentAddInput, Mutation, RepositoryService},
 };
 
@@ -31,13 +34,16 @@ struct Fields {
     body: String,
     parent_id: Option<ItemId>,
     created_by: Option<String>,
+    metadata: MetadataPatch,
 }
 
-/// Reads the four fields. `parent_id` is a root comment when it is absent
-/// or null. `created_by` is absent for the Git identity's text, and the
-/// library holds the rule for what it may say (R-7).
+/// Reads the four fields and the optional `metadata` patch, which the
+/// library's check has already passed for a comment add. `parent_id` is a
+/// root comment when it is absent or null. `created_by` is absent for the
+/// Git identity's text, and the library holds the rule for what it may say
+/// (R-7).
 fn fields(object: &InputObject) -> Result<Fields, InputError> {
-    object.only(&["comment_id", "body", "parent_id", "created_by"])?;
+    object.only(&["comment_id", "body", "parent_id", "created_by", "metadata"])?;
     Ok(Fields {
         comment_id: authoring::ulid(object.string("comment_id")?, "comment_id")?,
         body: object.string("body")?,
@@ -46,6 +52,7 @@ fn fields(object: &InputObject) -> Result<Fields, InputError> {
             Tristate::Value(text) => Some(authoring::ulid(text, "parent_id")?),
         },
         created_by: object.optional_string("created_by")?,
+        metadata: object.metadata(MetadataKind::Comment, MetadataVerb::Create)?,
     })
 }
 
@@ -85,7 +92,7 @@ pub fn comment_add(
             parent_id: fields.parent_id.clone(),
             body: fields.body.clone(),
             created_by: fields.created_by.clone(),
-            metadata: Default::default(),
+            metadata: fields.metadata.clone(),
         })
     })
 }
