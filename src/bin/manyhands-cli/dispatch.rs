@@ -68,6 +68,7 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
         } else {
             None
         },
+        metadata: Vec::new(),
     }
 }
 

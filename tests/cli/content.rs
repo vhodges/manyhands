@@ -447,6 +447,7 @@ fn every_ticket_filter_matches_the_same_f1_filter() {
                 slug: Some(items::SHARED_SLUG.into()),
                 closure: ClosureFilter::Open,
                 readiness: Some(ReadinessFilter::Blocked),
+                metadata: Vec::new(),
             },
         ),
         (
