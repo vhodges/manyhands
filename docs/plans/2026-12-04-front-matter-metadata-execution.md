@@ -1,0 +1,47 @@
+# Execution ledger: project-defined front-matter fields (vh-4wqvr)
+
+Ticket `01M90D98FFCP5BR6S9QRAFWG80` (vh-4wqvr). Plan: managed document `01M90N5HABGPG2FMXQ5XA9T1Z9`, `docs/plans/2026-12-04-front-matter-metadata-implementation.md`, approved 2026-12-04 at `c4294c88` (all owner questions as recommended; implementation authorized; subagent-driven). Design: managed document `01M90FST78CE4J2MCZDAH36FC2`, approved at `fd9dfb5e`.
+
+Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonnet 5.5, high effort); task reviewers chosen by risk; the final whole-branch review on the most capable model. Only the orchestrator writes this ledger, saves status, comments and publishes.
+
+## Task 0: preflight
+
+- 2026-12-04. Fetched; `origin/main` = `54e47e5c19476797f41afacca47d02638088d09c` (0.2.2). Ticket HEAD before and after `git merge origin/main`: `91b8bf6414579955ba7298d1a2a90ad95c75422c` (already up to date; `merge-base --is-ancestor` passed). Never rebased.
+- Citations: main has not moved since the design and plan reviews read it at `54e47e5c` (rounds 1–2 of each verified every cited line, and the plan's round-2 reviewer checked every "Named edit sites" literal with a brace-balancing script). No drift.
+- Sweep (plan Task 0 Step 2):
+  - `unknown.is_empty()`: `src/repository.rs:3848` and `src/repository/comment_publication.rs:933` (both changed by Task 5, as planned); `src/repository/mutation/bind/document.rs:327` (Task 4); `src/repository/remote/state.rs:2898` and `state_tests.rs:5078` (remote configuration, unrelated); `tests/comment_publication.rs:673`, `tests/local_authoring.rs:3953`, `:4606`, `:8228`, `tests/canonical_foundation.rs:2119`, `:2128`, `tests/repository_enablement.rs:3794`: each asserts an empty `unknown` after a write that sends no metadata, which stays true. No break.
+  - `"Unknown input field`: `discussion_tests.rs:93` (`extra`), `conflict_tests.rs:133`, `:139`, `tests/cli/polling.rs:355`: none names `metadata`. No break.
+  - `CommentAddBinding {`: only E-7 (`comment_tests.rs:117`).
+  - `submit_comment_with(`: 9 test call sites, unchanged because its signature stays (plan Task 2).
+  - `prove_comment_receipt(`: 4 callers, all in `src/` (Task 5).
+  - `additionalProperties`: `tests/read_contract.rs` (output schemas, unchanged), `tests/cli/input_schemas.rs` (E-1), `tests/support/schema.rs` (no change).
+  - `cli_input_v1` users that read the five examples Task 6 changes: `tests/cli/ticket_authoring.rs:175` (`create_input`, used to create and then compare items before and after: unaffected by an added key), `:985` (`ticket_save` example run verbatim), `tests/cli/authoring_exits.rs:525`, `:549`, `:664` (run as inputs), `tests/cli/inventory.rs:546` and `authoring_exits.rs:890` (validated against schemas). No assertion on an example's exact fields except E-6.
+  - RFC counts: `cli-contract.md:425`, `:454`, `:516` (Task 9).
+  - Shared test support: E-3 edits `tests/support/mutation.rs`, compiled into every target that uses `support`, SSH targets included. The edits add only an empty patch to constructors, which `cargo check --all-targets` proves; no SSH target beyond `mutation_remote`, `comment_publication` and `cli_remote` is selected for them (plan Global Constraints).
+
+## Pre-flight scan
+
+| Tasks | Shared file or interface | Found |
+| --- | --- | --- |
+| 1 → 2–8 | `canonical::metadata` (`MetadataPatch`, `check`, `apply`, `digest_text`, `is_owned_key`, `is_never_unknown`) | Produced in 1, consumed with the same names in 2 (`is_empty`, `digest_text`), 3–5 (`check`, `apply`), 6 (`check`), 8 (`is_never_unknown`). Consistent. |
+| 2 → 3, 4, 5 | binding `metadata` fields; digest field only when not empty | 3, 4, 5 mark their mismatch tests as regression guards because Task 2 already adds the digest field. Consistent. |
+| 2 → 4 | `DocumentWriteOptions`, `save_document_with`, `_options` in `save_document_with_effective_config` | 4 renames `_options` and applies it. Consistent. |
+| 2 → 5 | `submit_comment_with_metadata`, `_metadata` parameters | 5 renames `_metadata` and changes `prove_comment_receipt`'s signature (four callers, all in `src/`). Consistent. |
+| 2 → 6 | CLI constructors pass an empty patch | 6 replaces them with the parsed input. Consistent. |
+| 3 | `apply_ticket_write_options` applies the patch; `write_options()` helper in `holds` and `call_domain` | Self-consistent: the helper keeps `self.options` free of the patch, so `prepare` and re-entry agree. |
+| 3, 4 ↔ `tests/mutation_replay/cache_loss.rs`, `bindings.rs`, `documents.rs` | new tests in existing modules | Distinct names; no collision (checked by the plan's round-2 reviewer). |
+| 5 | creates `tests/mutation_replay/comments.rs` | Must be declared in `tests/mutation_replay.rs` as the other modules are. Consistent. |
+| 6 → 9 | schemas gain `metadata`; skills' `json schema=` examples validated against them | 9 runs after 6. Consistent. |
+| 7 → 8 | `MetadataMatch`, `TicketFilter.metadata`, `list_documents_matching`; `dispatch.rs:53` | 7 sets `metadata: Vec::new()` at `dispatch.rs:53` so the binary builds; 8 fills it. Consistent. |
+| 6, 8 ↔ E-4, E-5, E-6 | help goldens, catalog test, renamed discussion test | 6 renames E-6 and runs it under the new name; 8 regenerates E-4 with `MANYHANDS_UPDATE_GOLDEN=1`. Consistent. |
+| 9 Step 3b | the design document | Orchestrator work (P-1–P-3), not an implementer's. |
+| 1 (own text) | `values_read_back_as_written` includes `"\u{0}"` and `-0.0` | The design's round-1 reviewer read `serde_yaml` and found both round-trip; if one does not, the design's R-7 refusal is the authority and the row moves to the refusal test. |
+| 1 (own text) | `apply_keeps_places_and_appends_new_keys` | Expected order `wave, cycle, nested (b, a), priority, id, title, type, status, manyhands_managed, manyhands_kind` agrees with `serialize_item` and R-19. |
+| 6 (own text) | the CLI test on a lifecycle-closed ticket | Fixtures hold a closed ticket (`tests/fixtures/cli_v1/ticket_save_ticket_closed.json` exists). Consistent. |
+
+Rulings:
+
+- Ruling: Task 0 is done by the orchestrator, with no implementer — it is ledger, status and comment work, which the plan's Roles reserve to the orchestrator — cost if wrong: none.
+- Ruling: this file is the durable ledger; the SDD workspace's `progress.md` holds only its identity line and task completion lines — one record, committed and published with the branch — cost if wrong: none.
+
+## Tasks
