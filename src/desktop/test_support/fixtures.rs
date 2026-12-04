@@ -337,6 +337,7 @@ impl Fixture {
                 deps: deps.iter().map(|dep| (*dep).to_owned()).collect(),
                 parent: parent.map(str::to_owned),
                 initials: None,
+                metadata: Default::default(),
             }),
         );
         assert_eq!(created.code, ResultCode::Ok, "{}", created.message);
@@ -390,6 +391,7 @@ impl Fixture {
                     title: title.to_owned(),
                     body: format!("# {title}\n"),
                 },
+                metadata: Default::default(),
             }),
         );
         assert_eq!(created.code, ResultCode::Ok, "{}", created.message);
@@ -497,6 +499,7 @@ impl Fixture {
                 deps: RelationshipWrite::Unchanged,
                 parent: RelationshipWrite::Unchanged,
                 observation: shown.observation.unwrap(),
+                metadata: Default::default(),
             }),
         );
         assert_eq!(saved.code, ResultCode::Ok, "{}", saved.message);
@@ -843,6 +846,7 @@ impl Fixture {
                     deps: RelationshipWrite::Unchanged,
                     parent: RelationshipWrite::Unchanged,
                     observation: shown.observation.unwrap(),
+                    metadata: Default::default(),
                 }),
             },
             &mut SessionCredentials::new(NoPassphrase),

@@ -23,7 +23,7 @@ use git2::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use time::OffsetDateTime;
 
-use crate::canonical;
+use crate::canonical::{self, metadata::MetadataPatch};
 
 mod activity;
 mod basis;
@@ -239,6 +239,7 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 /// the form the file holds them: `deps` sorted by ID text with each ID
 /// once, `parent` one string, and neither key for a clear or an empty list.
 /// A key that is replaced keeps its place and a new one follows the others.
+/// The metadata patch is applied last of all.
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
@@ -257,11 +258,17 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
             unknown.insert("parent".into(), parent.to_string().into());
         }
     }
-    let dependencies = match options.deps {
-        RelationshipWrite::Unchanged => return,
-        RelationshipWrite::Clear => Vec::new(),
-        RelationshipWrite::Set(dependencies) => dependencies,
-    };
+    match options.deps {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => write_dependencies(unknown, Vec::new()),
+        RelationshipWrite::Set(dependencies) => write_dependencies(unknown, dependencies),
+    }
+    options.metadata.apply(unknown);
+}
+
+/// Writes `deps` sorted by ID text with each ID once, or no key for an
+/// empty list.
+fn write_dependencies(unknown: &mut serde_yaml::Mapping, dependencies: Vec<canonical::ItemId>) {
     let mut dependencies: Vec<String> = dependencies.iter().map(ToString::to_string).collect();
     dependencies.sort();
     dependencies.dedup();
@@ -878,6 +885,22 @@ pub struct TicketWriteOptions {
     /// did. Otherwise what the retry would write differs from the file by
     /// its `slug`, and the retry is refused as an external change.
     pub slug: Option<String>,
+    /// The project-defined front-matter keys to set or remove, applied after
+    /// the relationship options. An empty patch leaves them alone. The patch
+    /// is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `slug`, or
+    /// a value nested too deeply.
+    pub metadata: MetadataPatch,
+}
+
+/// What a document write adds to the file beside its title and body. The
+/// default changes nothing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DocumentWriteOptions {
+    /// The project-defined front-matter keys to set or remove. An empty
+    /// patch leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 impl TicketWriteOptions {
@@ -2805,7 +2828,20 @@ impl RepositoryService {
         &self,
         request: SaveDocumentRequest,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, None)
+        self.save_document_with(request, DocumentWriteOptions::default())
+    }
+
+    /// `save_document` with what the caller adds to the document's file.
+    /// The metadata patch is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `title`,
+    /// or a value nested too deeply.
+    pub fn save_document_with(
+        &self,
+        request: SaveDocumentRequest,
+        options: DocumentWriteOptions,
+    ) -> Result<SaveOutcome, RepositoryError> {
+        self.save_document_with_effective_config(request, None, options)
     }
 
     #[doc(hidden)]
@@ -2814,13 +2850,18 @@ impl RepositoryService {
         request: SaveDocumentRequest,
         effective_config: &Config,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, Some(effective_config))
+        self.save_document_with_effective_config(
+            request,
+            Some(effective_config),
+            DocumentWriteOptions::default(),
+        )
     }
 
     fn save_document_with_effective_config(
         &self,
         request: SaveDocumentRequest,
         effective_config: Option<&Config>,
+        options: DocumentWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveDocument;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -2953,12 +2994,16 @@ impl RepositoryService {
                         "new documents cannot have a source path",
                     ));
                 }
-                (ContextIntent::Create, None) => canonical::Document {
-                    id: context.item_id.clone(),
-                    title: request.draft.title,
-                    body: request.draft.body,
-                    unknown: serde_yaml::Mapping::new(),
-                },
+                (ContextIntent::Create, None) => {
+                    let mut unknown = serde_yaml::Mapping::new();
+                    options.metadata.apply(&mut unknown);
+                    canonical::Document {
+                        id: context.item_id.clone(),
+                        title: request.draft.title,
+                        body: request.draft.body,
+                        unknown,
+                    }
+                }
                 (ContextIntent::Edit, None) => {
                     return Err(authoring_error(
                         operation,
@@ -3017,6 +3062,7 @@ impl RepositoryService {
                     }
                     document.title = request.draft.title;
                     document.body = request.draft.body;
+                    options.metadata.apply(&mut document.unknown);
                     document
                 }
             };
@@ -3594,7 +3640,14 @@ impl RepositoryService {
         request: SubmitCommentRequest,
         effective_config: Option<&Config>,
     ) -> Result<LocalCommentCheckpointOutcome, RepositoryError> {
-        self.checkpoint_comment_locally_with(request, effective_config, None, false, &mut false)
+        self.checkpoint_comment_locally_with(
+            request,
+            &MetadataPatch::default(),
+            effective_config,
+            None,
+            false,
+            &mut false,
+        )
     }
 
     /// `checkpoint_comment_locally`, which calls this with no author and
@@ -3626,6 +3679,7 @@ impl RepositoryService {
     pub(crate) fn checkpoint_comment_locally_with(
         &self,
         request: SubmitCommentRequest,
+        metadata: &MetadataPatch,
         effective_config: Option<&Config>,
         author: Option<comment_publication::CommentAuthor>,
         release_unwritten: bool,
@@ -3830,6 +3884,9 @@ impl RepositoryService {
             {
                 return Err(comment_publication::recovery_error());
             }
+            // The keys a new comment holds besides its own, which a file a
+            // retry finds must hold exactly.
+            let intended_unknown = comment_publication::intended_unknown(metadata);
             let mut comment = if exists {
                 let canonical::CanonicalItem::Comment(comment) =
                     read_owned_item(&context.worktree, &path, operation, &context.root)?
@@ -3845,7 +3902,7 @@ impl RepositoryService {
                     || comment.item_id != context.item_id
                     || comment.parent_id != request.parent_id
                     || comment.body != request.body
-                    || !comment.unknown.is_empty()
+                    || comment.unknown != intended_unknown
                 {
                     return Err(authoring_error(
                         operation,
@@ -3873,7 +3930,7 @@ impl RepositoryService {
                     },
                     created_by: None,
                     body: request.body.clone(),
-                    unknown: serde_yaml::Mapping::new(),
+                    unknown: intended_unknown.clone(),
                 }
             };
             let creation_time = comment.created_at.unix_timestamp_nanos().to_string();
@@ -4039,8 +4096,11 @@ impl RepositoryService {
                     .clone()
                     .ok_or_else(comment_publication::recovery_error)?;
                 binding.checkpoint_oid = Some(oid);
-                let (receipt, time) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.body))?;
+                let (receipt, time) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.body, &intended_unknown)),
+                )?;
                 self.store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)?;
                 binding.created_at = Some(time);
                 binding.receipt_recorded = true;

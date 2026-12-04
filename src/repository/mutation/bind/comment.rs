@@ -46,7 +46,10 @@ use std::path::{Path, PathBuf};
 use rusqlite::OptionalExtension;
 
 use crate::{
-    canonical::{self, ItemId},
+    canonical::{
+        self, ItemId,
+        metadata::{MetadataKind, MetadataPatch, MetadataVerb},
+    },
     results::{
         CheckpointEffect, DiscoveryEffect, Effects, FailureClass, PublicationEffect, ResultCode,
         Scope, WriteEffect,
@@ -73,7 +76,7 @@ use super::{
         progress::Subject,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, Standing, item_scope, prepared, resolve_root, sync,
+    Prepared, Ran, Standing, item_scope, metadata_field, prepared, resolve_root, sync,
 };
 
 /// The input of `comment add`: a new comment of the item `id`, of kind
@@ -89,6 +92,9 @@ pub struct CommentAddInput {
     pub parent_id: Option<ItemId>,
     pub body: String,
     pub created_by: Option<String>,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 pub(crate) struct CommentAddBinding {
@@ -99,6 +105,9 @@ pub(crate) struct CommentAddBinding {
     parent_id: Option<ItemId>,
     body: String,
     created_by: Option<String>,
+    /// The patch the request carries, taken from the input and never
+    /// recomputed.
+    metadata: MetadataPatch,
 }
 
 impl From<CommentAddInput> for CommentAddBinding {
@@ -113,6 +122,7 @@ impl From<CommentAddInput> for CommentAddBinding {
             parent_id,
             body,
             created_by,
+            metadata,
         } = input;
         Self {
             root,
@@ -122,6 +132,7 @@ impl From<CommentAddInput> for CommentAddBinding {
             parent_id,
             body,
             created_by,
+            metadata,
         }
     }
 }
@@ -489,6 +500,36 @@ impl CommentAddBinding {
             .map_err(|_| Answer::stopped(ResultCode::InvalidInput))
     }
 
+    /// The patch is checked before anything is written: a key the project
+    /// may not define, a remove (an add creates the file, so there is
+    /// nothing to remove from) or a value too deep to read back is the
+    /// caller's input error, and so is a comment that cannot be written
+    /// with it. A request with no patch is not probed, so it is answered as
+    /// it was before keys were carried.
+    fn check_metadata(&self) -> Result<(), Answer> {
+        if self.metadata.is_empty() {
+            return Ok(());
+        }
+        self.metadata
+            .check(MetadataKind::Comment, MetadataVerb::Create)
+            .map_err(|_| Answer::stopped(ResultCode::InvalidInput))?;
+        let mut unknown = serde_yaml::Mapping::new();
+        self.metadata.apply(&mut unknown);
+        let probe = canonical::Comment {
+            id: self.comment_id.clone(),
+            item_id: self.id.clone(),
+            parent_id: self.parent_id.clone(),
+            // Any fixed time: the probe is only serialized.
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            created_by: self.created_by.clone(),
+            body: self.body.clone(),
+            unknown,
+        };
+        canonical::serialize_item(&canonical::CanonicalItem::Comment(probe))
+            .map(|_| ())
+            .map_err(|_| Answer::stopped(ResultCode::InvalidInput))
+    }
+
     /// The one domain call, under the recorded operation ID and
     /// expectation, and what it came to. `restart` is set by a call that
     /// enters the request again.
@@ -527,8 +568,13 @@ impl CommentAddBinding {
             confirmed_identity: None,
         };
         let mut child = None;
-        let submitted =
-            service.submit_comment_with(request, author, restart, true, &mut |request| {
+        let submitted = service.submit_comment_with_metadata(
+            request,
+            &self.metadata,
+            author,
+            restart,
+            true,
+            &mut |request| {
                 // Its position is the comment's, on the item's branch,
                 // which is the branch the synchronization publishes.
                 let synchronization = accepted.taking_up(request.operation_id);
@@ -545,7 +591,8 @@ impl CommentAddBinding {
                     succeeded: matches!(result, Some(Ok(_))),
                 });
                 result
-            });
+            },
+        );
         match submitted {
             Ok(CommentSubmissionOutcome::Saved {
                 receipt,
@@ -790,10 +837,11 @@ impl Binding for CommentAddBinding {
             parent_id,
             body,
             created_by,
+            metadata,
         } = self;
         let comment_id = comment_id.to_string();
         let parent_id = parent_id.as_ref().map(ToString::to_string);
-        builder
+        let builder = builder
             .field("comment_id", FieldValue::Text(&comment_id))
             .field(
                 "parent_id",
@@ -809,20 +857,22 @@ impl Binding for CommentAddBinding {
                     Some(author) => FieldValue::Text(author),
                     None => FieldValue::Absent,
                 },
-            )
+            );
+        metadata_field(builder, metadata)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {
         item_scope(&self.kind, &self.id.to_string(), repository, position)
     }
 
-    /// The author is read, and the repository resolved. Everything else
+    /// The author is read, the patch checked, and the repository resolved. Everything else
     /// is the domain's to check, under its lease: the item's context, a
     /// conflict pending in it, an unfinished local synchronization, a
     /// lifecycle-closed ticket, the parent, and the comment's ID. A fresh
     /// request expects the comment's path to be missing (fact 19).
     fn prepare(&mut self, call: &CallContext<'_>) -> Result<Prepared, Answer> {
         self.author()?;
+        self.check_metadata()?;
         let repository = resolve_root(call.service, &self.root)?;
         prepared(
             repository.root(),

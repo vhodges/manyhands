@@ -853,3 +853,111 @@ fn relationship_keys_are_removed_without_reordering_the_keys_that_stay() {
         r#"{"a":"a","b":"b","c":"c","d":"d","e":"e"}"#
     );
 }
+
+#[test]
+fn metadata_matches_by_text() {
+    let values = |json: serde_json::Value| match json {
+        serde_json::Value::Object(values) => values,
+        other => panic!("not an object: {other}"),
+    };
+    let wants = |key: &str, value: Option<&str>| MetadataMatch {
+        key: key.to_owned(),
+        value: value.map(str::to_owned),
+    };
+    let stored = values(serde_json::json!({
+        "state": "open",
+        "padded": "06",
+        "count": 6,
+        "ratio": 3.5,
+        "negative": -2,
+        "flag": true,
+        "off": false,
+        "tags": ["a", 7, false, null, ["nested"], {"k": "v"}],
+        "nested": [["deep"]],
+        "map": {"k": "v"},
+        "none": null,
+        "empty": "",
+    }));
+
+    // (what the filter asks for, whether it holds)
+    let cases: Vec<(Vec<MetadataMatch>, bool)> = vec![
+        // No match asks for nothing.
+        (vec![], true),
+        // A string, exactly and case-sensitively (R-11).
+        (vec![wants("state", Some("open"))], true),
+        (vec![wants("state", Some("closed"))], false),
+        (vec![wants("state", Some("Open"))], false),
+        (vec![wants("state", Some("ope"))], false),
+        // A number matches by serde_json's text, a string by its own.
+        (vec![wants("count", Some("6"))], true),
+        (vec![wants("count", Some("06"))], false),
+        (vec![wants("padded", Some("06"))], true),
+        (vec![wants("padded", Some("6"))], false),
+        (vec![wants("ratio", Some("3.5"))], true),
+        (vec![wants("negative", Some("-2"))], true),
+        // A boolean matches its spelling.
+        (vec![wants("flag", Some("true"))], true),
+        (vec![wants("flag", Some("false"))], false),
+        (vec![wants("off", Some("false"))], true),
+        (vec![wants("flag", Some("True"))], false),
+        // A list matches by any element that is a string, number or boolean.
+        (vec![wants("tags", Some("a"))], true),
+        (vec![wants("tags", Some("7"))], true),
+        (vec![wants("tags", Some("false"))], true),
+        (vec![wants("tags", Some("b"))], false),
+        // A null, a nested list and a map inside a list never match a value.
+        (vec![wants("tags", Some("null"))], false),
+        (vec![wants("tags", Some("nested"))], false),
+        (vec![wants("tags", Some("v"))], false),
+        // A nested list and a map never match a value, whatever is in them.
+        (vec![wants("nested", Some("deep"))], false),
+        (vec![wants("map", Some("v"))], false),
+        (vec![wants("map", Some("{\"k\":\"v\"}"))], false),
+        // A null matches presence only.
+        (vec![wants("none", Some("null"))], false),
+        (vec![wants("none", Some(""))], false),
+        (vec![wants("none", None)], true),
+        // Presence holds for any value at all.
+        (vec![wants("state", None)], true),
+        (vec![wants("map", None)], true),
+        (vec![wants("nested", None)], true),
+        (vec![wants("tags", None)], true),
+        // The empty text matches the empty string (P-2), and presence too.
+        (vec![wants("empty", Some(""))], true),
+        (vec![wants("empty", None)], true),
+        (vec![wants("state", Some(""))], false),
+        // A missing key matches nothing.
+        (vec![wants("missing", None)], false),
+        (vec![wants("missing", Some("open"))], false),
+        (vec![wants("missing", Some(""))], false),
+        // Every match must hold.
+        (
+            vec![wants("state", Some("open")), wants("count", Some("6"))],
+            true,
+        ),
+        (
+            vec![wants("state", Some("open")), wants("count", Some("7"))],
+            false,
+        ),
+        (
+            vec![wants("state", Some("open")), wants("missing", None)],
+            false,
+        ),
+        (
+            vec![wants("state", None), wants("state", Some("open"))],
+            true,
+        ),
+    ];
+
+    for (matches, expected) in &cases {
+        assert_eq!(
+            metadata_holds(&stored, matches),
+            *expected,
+            "matches {matches:?}"
+        );
+    }
+    // Nothing is stored and nothing is asked: it holds; asked, it does not.
+    let nothing = serde_json::Map::new();
+    assert!(metadata_holds(&nothing, &[]));
+    assert!(!metadata_holds(&nothing, &[wants("state", None)]));
+}

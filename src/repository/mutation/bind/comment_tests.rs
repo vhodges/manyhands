@@ -122,6 +122,7 @@ fn a_comment_whose_publication_meets_another_s_unanswered_push_names_it() {
         parent_id: None,
         body: "A comment.\n".to_owned(),
         created_by: None,
+        metadata: Default::default(),
     };
     let accepted = Accepted {
         request_id: RequestId::new(),

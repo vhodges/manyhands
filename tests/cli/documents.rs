@@ -1371,3 +1371,52 @@ fn document_inputs_are_closed_typed_and_private_and_bad_ids_keep_request_id() {
         assert!(!value.to_string().contains("SECRET-VALUE"));
     }
 }
+
+#[test]
+fn document_metadata_round_trips_through_create_save_and_show() {
+    let f = DocumentFixture::new();
+    let mut create: Value = serde_json::from_slice(include_bytes!(
+        "../fixtures/cli_input_v1/document_create.json"
+    ))
+    .unwrap();
+    create["metadata"] = json!({"status": "draft", "tags": ["a", "b"], "n": 3});
+    f.call("create", None, REQUEST_1, &create, 0, "ok");
+    let before = f.show(DOCUMENT_NEW);
+    assert_eq!(
+        before["unknown_metadata"],
+        json!({"n": 3, "status": "draft", "tags": ["a", "b"]})
+    );
+
+    // Save one key set, one replaced and one removed, with no draft field.
+    f.save(
+        REQUEST_2,
+        &json!({"observation": before["observation"], "metadata": {"n": null, "status": "final", "owner": "vh"}}),
+        0,
+        "ok",
+    );
+    let after = f.show(DOCUMENT_NEW);
+    assert_eq!(
+        after["unknown_metadata"],
+        json!({"owner": "vh", "status": "final", "tags": ["a", "b"]})
+    );
+    equal_values(&before, &after, &["unknown_metadata"]);
+
+    // A refused key is escaped in the human message, and nothing is written.
+    let snapshot = f.snapshot();
+    let input = json!({"observation": after["observation"], "metadata": {"k\u{9b}z": 1}});
+    for (verb, id) in [("save", Some(DOCUMENT_NEW)), ("create", None)] {
+        let input = if verb == "create" {
+            let mut input = create.clone();
+            input["metadata"] = json!({"k\u{9b}z": 1});
+            input
+        } else {
+            input.clone()
+        };
+        let human = human_call(&f, verb, id, REQUEST_3, &input);
+        assert_eq!(human.status, 2, "{verb}");
+        let detail = String::from_utf8(human.stderr).unwrap();
+        assert!(detail.contains("metadata.k\\u{9b}z"), "{detail}");
+        assert!(!detail.contains('\u{9b}'), "{detail}");
+        assert_eq!(f.snapshot(), snapshot);
+    }
+}

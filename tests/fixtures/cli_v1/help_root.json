@@ -127,6 +127,12 @@
             "required": true,
             "summary": "Repository path, relative to the invocation directory.",
             "value": "path"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -208,6 +214,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           },
           {
             "name": "--closure",
@@ -298,6 +310,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -331,6 +349,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -433,6 +457,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",

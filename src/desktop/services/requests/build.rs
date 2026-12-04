@@ -209,6 +209,7 @@ impl Intent {
                     body: body.clone(),
                 },
                 observation: observation.clone(),
+                metadata: Default::default(),
             }),
             Self::TicketSave {
                 root,
@@ -236,6 +237,7 @@ impl Intent {
                 deps: deps.clone(),
                 parent: parent.clone(),
                 observation: observation.clone(),
+                metadata: Default::default(),
             }),
             Self::ContextPrepare {
                 root,
@@ -274,6 +276,7 @@ impl Intent {
                     title: title.clone(),
                     body: body.clone(),
                 },
+                metadata: Default::default(),
             }),
             Self::TicketCreate {
                 root,
@@ -300,6 +303,7 @@ impl Intent {
                 deps: deps.clone(),
                 parent: parent.clone(),
                 initials: None,
+                metadata: Default::default(),
             }),
             Self::DocumentMove {
                 root,
@@ -355,6 +359,7 @@ impl Intent {
                 parent_id: parent_id.clone(),
                 body: body.0.clone(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             Self::ItemSync { root, kind, id } => Mutation::ItemSync(ItemSyncInput {
                 root: root.clone(),
