@@ -67,6 +67,7 @@ fn requests_without_metadata_digest_as_before() {
         deps: vec![DEPENDENCY.to_owned()],
         parent: Some(PARENT.to_owned()),
         initials: Some("tt".to_owned()),
+        metadata: Default::default(),
     });
     let ticket_save = TicketBinding::from(TicketSaveInput {
         root: root.clone(),
@@ -75,18 +76,21 @@ fn requests_without_metadata_digest_as_before() {
         deps: RelationshipWrite::Set(vec![DEPENDENCY.to_owned()]),
         parent: RelationshipWrite::Set(PARENT.to_owned()),
         observation: "observation-token".to_owned(),
+        metadata: Default::default(),
     });
     let document_create = DocumentBinding::from(DocumentCreateInput {
         root: root.clone(),
         id: item(DOCUMENT),
         path: PathBuf::from("docs/a.md"),
         draft: document_draft(),
+        metadata: Default::default(),
     });
     let document_save = DocumentBinding::from(DocumentSaveInput {
         root: root.clone(),
         id: item(DOCUMENT),
         draft: document_draft(),
         observation: Some("observation-token".to_owned()),
+        metadata: Default::default(),
     });
     let document_move = DocumentBinding::from(DocumentMoveInput {
         root: root.clone(),
@@ -103,6 +107,7 @@ fn requests_without_metadata_digest_as_before() {
         parent_id: None,
         body: "A comment.\n".to_owned(),
         created_by: None,
+        metadata: Default::default(),
     });
 
     let digests = [

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical::{self, ItemId},
+    canonical::{self, ItemId, metadata::MetadataPatch},
     results::{Effects, ResultCode, Scope},
 };
 
@@ -35,7 +35,7 @@ use super::{
         records::RequestRecord,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, resolve_root, save,
+    Prepared, Ran, metadata_field, resolve_root, save,
 };
 
 /// Where documents are, below a context's root.
@@ -51,6 +51,9 @@ pub struct DocumentCreateInput {
     /// forward slashes: a Markdown file below `docs/`.
     pub path: PathBuf,
     pub draft: DocumentDraft,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 /// The input of `document save`: the document's title and body, where it
@@ -63,6 +66,9 @@ pub struct DocumentSaveInput {
     /// The token `show_item` gave for the document as the caller saw it.
     /// A save without one is `invalid_input`.
     pub observation: Option<String>,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 /// The input of `document move`: the document as it is, at another path.
@@ -101,6 +107,9 @@ pub(crate) struct DocumentBinding {
     destination: Option<PathBuf>,
     /// The caller's token of a move's destination.
     destination_observation: Option<String>,
+    /// The patch the request carries, taken from the input and never
+    /// recomputed. A move carries none.
+    metadata: MetadataPatch,
     /// What `prepare` and `resume` work out. Where the document's file is,
     /// for a save and a move.
     source: Option<String>,
@@ -118,6 +127,7 @@ impl From<DocumentCreateInput> for DocumentBinding {
             id,
             path,
             draft,
+            metadata,
         } = input;
         Self {
             verb: Verb::Create,
@@ -127,6 +137,7 @@ impl From<DocumentCreateInput> for DocumentBinding {
             observation: None,
             destination: Some(path),
             destination_observation: None,
+            metadata,
             source: None,
             kept: None,
         }
@@ -141,6 +152,7 @@ impl From<DocumentSaveInput> for DocumentBinding {
             id,
             draft,
             observation,
+            metadata,
         } = input;
         Self {
             verb: Verb::Save,
@@ -150,6 +162,7 @@ impl From<DocumentSaveInput> for DocumentBinding {
             observation,
             destination: None,
             destination_observation: None,
+            metadata,
             source: None,
             kept: None,
         }
@@ -174,6 +187,7 @@ impl From<DocumentMoveInput> for DocumentBinding {
             observation,
             destination: Some(destination_path),
             destination_observation: Some(destination_observation),
+            metadata: MetadataPatch::default(),
             source: None,
             kept: None,
         }
@@ -863,6 +877,7 @@ impl Binding for DocumentBinding {
             observation,
             destination,
             destination_observation,
+            metadata,
             // Worked out by `prepare` from the input and the repository:
             // no part of what the caller asked for.
             source: _,
@@ -879,12 +894,13 @@ impl Binding for DocumentBinding {
         let destination = destination
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned());
-        builder
+        let builder = builder
             .field("title", title)
             .field("body", body)
             .field("observation", supplied(observation))
             .field("path", supplied(&destination))
-            .field("destination_observation", supplied(destination_observation))
+            .field("destination_observation", supplied(destination_observation));
+        metadata_field(builder, metadata)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {

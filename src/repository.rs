@@ -23,7 +23,7 @@ use git2::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use time::OffsetDateTime;
 
-use crate::canonical;
+use crate::canonical::{self, metadata::MetadataPatch};
 
 mod activity;
 mod basis;
@@ -878,6 +878,18 @@ pub struct TicketWriteOptions {
     /// did. Otherwise what the retry would write differs from the file by
     /// its `slug`, and the retry is refused as an external change.
     pub slug: Option<String>,
+    /// The project-defined front-matter keys to set or remove, applied after
+    /// the relationship options. An empty patch leaves them alone.
+    pub metadata: MetadataPatch,
+}
+
+/// What a document write adds to the file beside its title and body. The
+/// default changes nothing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DocumentWriteOptions {
+    /// The project-defined front-matter keys to set or remove. An empty
+    /// patch leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 impl TicketWriteOptions {
@@ -2805,7 +2817,16 @@ impl RepositoryService {
         &self,
         request: SaveDocumentRequest,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, None)
+        self.save_document_with(request, DocumentWriteOptions::default())
+    }
+
+    /// `save_document` with what the caller adds to the document's file.
+    pub fn save_document_with(
+        &self,
+        request: SaveDocumentRequest,
+        options: DocumentWriteOptions,
+    ) -> Result<SaveOutcome, RepositoryError> {
+        self.save_document_with_effective_config(request, None, options)
     }
 
     #[doc(hidden)]
@@ -2814,13 +2835,18 @@ impl RepositoryService {
         request: SaveDocumentRequest,
         effective_config: &Config,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, Some(effective_config))
+        self.save_document_with_effective_config(
+            request,
+            Some(effective_config),
+            DocumentWriteOptions::default(),
+        )
     }
 
     fn save_document_with_effective_config(
         &self,
         request: SaveDocumentRequest,
         effective_config: Option<&Config>,
+        _options: DocumentWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveDocument;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -3594,7 +3620,14 @@ impl RepositoryService {
         request: SubmitCommentRequest,
         effective_config: Option<&Config>,
     ) -> Result<LocalCommentCheckpointOutcome, RepositoryError> {
-        self.checkpoint_comment_locally_with(request, effective_config, None, false, &mut false)
+        self.checkpoint_comment_locally_with(
+            request,
+            &MetadataPatch::default(),
+            effective_config,
+            None,
+            false,
+            &mut false,
+        )
     }
 
     /// `checkpoint_comment_locally`, which calls this with no author and
@@ -3626,6 +3659,7 @@ impl RepositoryService {
     pub(crate) fn checkpoint_comment_locally_with(
         &self,
         request: SubmitCommentRequest,
+        _metadata: &MetadataPatch,
         effective_config: Option<&Config>,
         author: Option<comment_publication::CommentAuthor>,
         release_unwritten: bool,

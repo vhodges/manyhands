@@ -2138,6 +2138,7 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
         }),
     );
     assert_eq!(created.code, crate::results::ResultCode::Ok, "{created:?}");
@@ -2156,6 +2157,7 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             parent_id: None,
             body: "An attributed comment.\n".into(),
             created_by: None,
+            metadata: Default::default(),
         }),
     );
     let Some(MutationDataDto::Comment(data)) = added.data.as_ref() else {

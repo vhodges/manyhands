@@ -230,6 +230,7 @@ pub fn document_create(
                 id: id.clone(),
                 path: path.clone(),
                 draft: draft.clone(),
+                metadata: Default::default(),
             })
         },
         &mut std::thread::sleep,
@@ -327,6 +328,7 @@ pub fn document_save(
                 id: id.clone(),
                 observation: Some(observation.clone()),
                 draft: draft.clone(),
+                metadata: Default::default(),
             })
         },
         &mut std::thread::sleep,
@@ -435,6 +437,7 @@ pub fn ticket_create(
                 deps: deps.clone(),
                 parent: parent.clone(),
                 initials: initials.clone(),
+                metadata: Default::default(),
             })
         },
         &mut std::thread::sleep,
@@ -525,6 +528,7 @@ pub fn ticket_save(
                 draft: draft.clone(),
                 deps: deps.clone(),
                 parent: parent.clone(),
+                metadata: Default::default(),
             })
         },
         &mut std::thread::sleep,

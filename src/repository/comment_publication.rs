@@ -300,8 +300,30 @@ impl RepositoryService {
         release_unwritten: bool,
         synchronize: &mut Synchronizer<'_>,
     ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
+        self.submit_comment_with_metadata(
+            request,
+            &MetadataPatch::default(),
+            author,
+            restart,
+            release_unwritten,
+            synchronize,
+        )
+    }
+
+    /// `submit_comment_with` that also writes `metadata`, the project-defined
+    /// front-matter keys of the new comment.
+    pub(crate) fn submit_comment_with_metadata(
+        &self,
+        request: PublishCommentRequest,
+        metadata: &MetadataPatch,
+        author: Option<CommentAuthor>,
+        restart: bool,
+        release_unwritten: bool,
+        synchronize: &mut Synchronizer<'_>,
+    ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
         self.publish_comment_with_config(
             request,
+            metadata,
             None,
             author,
             restart,
@@ -319,6 +341,7 @@ impl RepositoryService {
     ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
         self.publish_comment_with_config(
             request,
+            &MetadataPatch::default(),
             Some(effective_config),
             None,
             false,
@@ -327,9 +350,11 @@ impl RepositoryService {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn publish_comment_with_config(
         &self,
         request: PublishCommentRequest,
+        metadata: &MetadataPatch,
         config: Option<&Config>,
         author: Option<CommentAuthor>,
         restart: bool,
@@ -371,9 +396,10 @@ impl RepositoryService {
             // The public path goes on through the function it always
             // called (fact 73); only the binding asks for its semantics,
             // or gives an author.
-            let local = if release_unwritten || author.is_some() {
+            let local = if release_unwritten || author.is_some() || !metadata.is_empty() {
                 self.checkpoint_comment_locally_with(
                     request.comment.clone(),
+                    metadata,
                     config,
                     author,
                     release_unwritten,

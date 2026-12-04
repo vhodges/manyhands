@@ -1388,6 +1388,7 @@ fn retitled_by_another(shell: &Shell, root: &Path, id: &str, title: &str) {
                     body: shown.body.clone().unwrap_or_default(),
                 },
                 observation: shown.observation.clone(),
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

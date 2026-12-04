@@ -624,6 +624,7 @@ fn a_create_s_own_file_in_a_context_the_index_has_not_seen_is_not_an_occupied_pa
                     title: "Another title".to_owned(),
                     body: BODY.to_owned(),
                 },
+                metadata: Default::default(),
             }),
         );
         assert_eq!(other.code, ResultCode::OccupiedPath, "{what}");

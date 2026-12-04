@@ -83,6 +83,7 @@ const CASES: [Case; 6] = [
                     id: items::item_id(DOCUMENT_NEW),
                     path: path.into(),
                     draft,
+                    metadata: Default::default(),
                 })
             };
             match input {

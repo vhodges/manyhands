@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::OptionalExtension;
 
 use crate::{
-    canonical::{self, ItemId},
+    canonical::{self, ItemId, metadata::MetadataPatch},
     results::{
         CheckpointEffect, DiscoveryEffect, Effects, FailureClass, PublicationEffect, ResultCode,
         Scope, WriteEffect,
@@ -73,7 +73,7 @@ use super::{
         progress::Subject,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, Standing, item_scope, prepared, resolve_root, sync,
+    Prepared, Ran, Standing, item_scope, metadata_field, prepared, resolve_root, sync,
 };
 
 /// The input of `comment add`: a new comment of the item `id`, of kind
@@ -89,6 +89,9 @@ pub struct CommentAddInput {
     pub parent_id: Option<ItemId>,
     pub body: String,
     pub created_by: Option<String>,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 pub(crate) struct CommentAddBinding {
@@ -99,6 +102,9 @@ pub(crate) struct CommentAddBinding {
     parent_id: Option<ItemId>,
     body: String,
     created_by: Option<String>,
+    /// The patch the request carries, taken from the input and never
+    /// recomputed.
+    metadata: MetadataPatch,
 }
 
 impl From<CommentAddInput> for CommentAddBinding {
@@ -113,6 +119,7 @@ impl From<CommentAddInput> for CommentAddBinding {
             parent_id,
             body,
             created_by,
+            metadata,
         } = input;
         Self {
             root,
@@ -122,6 +129,7 @@ impl From<CommentAddInput> for CommentAddBinding {
             parent_id,
             body,
             created_by,
+            metadata,
         }
     }
 }
@@ -527,8 +535,13 @@ impl CommentAddBinding {
             confirmed_identity: None,
         };
         let mut child = None;
-        let submitted =
-            service.submit_comment_with(request, author, restart, true, &mut |request| {
+        let submitted = service.submit_comment_with_metadata(
+            request,
+            &self.metadata,
+            author,
+            restart,
+            true,
+            &mut |request| {
                 // Its position is the comment's, on the item's branch,
                 // which is the branch the synchronization publishes.
                 let synchronization = accepted.taking_up(request.operation_id);
@@ -545,7 +558,8 @@ impl CommentAddBinding {
                     succeeded: matches!(result, Some(Ok(_))),
                 });
                 result
-            });
+            },
+        );
         match submitted {
             Ok(CommentSubmissionOutcome::Saved {
                 receipt,
@@ -790,10 +804,11 @@ impl Binding for CommentAddBinding {
             parent_id,
             body,
             created_by,
+            metadata,
         } = self;
         let comment_id = comment_id.to_string();
         let parent_id = parent_id.as_ref().map(ToString::to_string);
-        builder
+        let builder = builder
             .field("comment_id", FieldValue::Text(&comment_id))
             .field(
                 "parent_id",
@@ -809,7 +824,8 @@ impl Binding for CommentAddBinding {
                     Some(author) => FieldValue::Text(author),
                     None => FieldValue::Absent,
                 },
-            )
+            );
+        metadata_field(builder, metadata)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {

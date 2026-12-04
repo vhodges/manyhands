@@ -1040,6 +1040,7 @@ async fn already_applied_reads_saved_and_retires(cx: &mut TestAppContext) {
                 deps: RelationshipWrite::Unchanged,
                 parent: RelationshipWrite::Unchanged,
                 observation: item.observation.clone().unwrap(),
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

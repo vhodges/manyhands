@@ -972,6 +972,7 @@ fn save_at(root: &std::path::Path, token: &str) -> Mutation {
         deps: manyhands::repository::RelationshipWrite::Unchanged,
         parent: manyhands::repository::RelationshipWrite::Unchanged,
         observation: token.to_owned(),
+        metadata: Default::default(),
     })
 }
 

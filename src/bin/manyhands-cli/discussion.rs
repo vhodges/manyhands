@@ -85,6 +85,7 @@ pub fn comment_add(
             parent_id: fields.parent_id.clone(),
             body: fields.body.clone(),
             created_by: fields.created_by.clone(),
+            metadata: Default::default(),
         })
     })
 }

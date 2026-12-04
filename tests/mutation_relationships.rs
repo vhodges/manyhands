@@ -214,6 +214,7 @@ fn a_create_writes_the_set_relationships_in_the_canonical_form() {
             deps: ids(&[RELATED_C, RELATED_A, RELATED_C, RELATED_B, RELATED_A]),
             parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
             slug: Some(SLUG.to_owned()),
+            metadata: Default::default(),
         },
     ));
 
@@ -246,6 +247,7 @@ fn a_create_without_options_writes_no_relationship_and_no_short_code() {
             deps: ids(&[]),
             parent: RelationshipWrite::Clear,
             slug: None,
+            metadata: Default::default(),
         },
     ));
 
@@ -272,6 +274,7 @@ fn an_empty_list_and_a_clear_both_remove_the_key() {
             deps: RelationshipWrite::Clear,
             parent: RelationshipWrite::Clear,
             slug: None,
+            metadata: Default::default(),
         },
     ));
 
@@ -295,6 +298,7 @@ fn an_edit_sets_and_replaces_relationships_where_the_keys_are() {
             deps: ids(&[RELATED_C, RELATED_B]),
             parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
             slug: None,
+            metadata: Default::default(),
         },
     ));
 
@@ -399,6 +403,7 @@ fn other_unknown_keys_keep_their_values_and_order_and_new_keys_follow_them() {
             deps: ids(&[RELATED_A]),
             parent: RelationshipWrite::Set(items::item_id(RELATED_B)),
             slug: Some(SLUG.to_owned()),
+            metadata: Default::default(),
         },
     ));
     let after = ticket(&fixture.root, TICKET_B);
@@ -464,6 +469,7 @@ fn an_interrupted_create_with_relationships_completes_once_as_first_written() {
         deps: ids(&[RELATED_C, RELATED_A, RELATED_C, RELATED_B]),
         parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
         slug: Some(SLUG.to_owned()),
+        metadata: Default::default(),
     };
     let failing = support::FailOnce::at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence)
         .open_service(enabled.data_directory.path());

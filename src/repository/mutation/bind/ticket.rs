@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical::{self, ItemId},
+    canonical::{self, ItemId, metadata::MetadataPatch},
     results::{Effects, ResultCode, Scope},
 };
 
@@ -35,7 +35,7 @@ use super::{
         records::RequestRecord,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, Standing, resolve_root, save,
+    Prepared, Ran, Standing, metadata_field, resolve_root, save,
 };
 
 /// The input of `ticket create`. The caller supplies the ticket's ID: the
@@ -51,6 +51,9 @@ pub struct TicketCreateInput {
     /// Initials for this ticket's short code, for this one call. They are
     /// not stored.
     pub initials: Option<String>,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 /// The input of `ticket save`.
@@ -64,6 +67,9 @@ pub struct TicketSaveInput {
     pub parent: RelationshipWrite<String>,
     /// The token `show_item` gave for the ticket as the caller saw it.
     pub observation: String,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 pub(crate) struct TicketBinding {
@@ -76,6 +82,9 @@ pub(crate) struct TicketBinding {
     parent: RelationshipWrite<String>,
     initials: Option<String>,
     observation: Option<String>,
+    /// The patch the request carries, taken from the input and never
+    /// recomputed: re-entry runs neither `prepare` nor `validate`.
+    metadata: MetadataPatch,
     /// What `prepare` works out: the relationship and short
     /// code options of the domain call, and the targets nothing holds.
     options: TicketWriteOptions,
@@ -100,6 +109,7 @@ impl From<TicketCreateInput> for TicketBinding {
             deps,
             parent,
             initials,
+            metadata,
         } = input;
         Self {
             command: Command::TicketCreate,
@@ -114,6 +124,7 @@ impl From<TicketCreateInput> for TicketBinding {
             },
             initials,
             observation: None,
+            metadata,
             options: TicketWriteOptions::default(),
             unresolved: Vec::new(),
             rejected: None,
@@ -132,6 +143,7 @@ impl From<TicketSaveInput> for TicketBinding {
             deps,
             parent,
             observation,
+            metadata,
         } = input;
         Self {
             command: Command::TicketSave,
@@ -143,6 +155,7 @@ impl From<TicketSaveInput> for TicketBinding {
             parent,
             initials: None,
             observation: Some(observation),
+            metadata,
             options: TicketWriteOptions::default(),
             unresolved: Vec::new(),
             rejected: None,
@@ -837,6 +850,7 @@ impl Binding for TicketBinding {
             parent,
             initials,
             observation,
+            metadata,
             // Worked out by `prepare` or on re-entry from the input and
             // the repository: no part of what the caller asked for.
             options: _,
@@ -848,7 +862,7 @@ impl Binding for TicketBinding {
             RelationshipWrite::Set(deps) => deps.iter().map(String::as_str).collect(),
             RelationshipWrite::Unchanged | RelationshipWrite::Clear => Vec::new(),
         };
-        builder
+        let builder = builder
             .field("title", FieldValue::Text(title))
             .field("type", FieldValue::Text(ticket_type))
             .field("status", FieldValue::Text(status))
@@ -872,7 +886,8 @@ impl Binding for TicketBinding {
                 },
             )
             .field("initials", supplied(initials))
-            .field("observation", supplied(observation))
+            .field("observation", supplied(observation));
+        metadata_field(builder, metadata)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {
