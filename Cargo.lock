@@ -4673,7 +4673,7 @@ dependencies = [
 
 [[package]]
 name = "manyhands"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "blake3",
  "clap",
@@ -4682,13 +4682,17 @@ dependencies = [
  "futures",
  "git2",
  "gpui-kit",
+ "image",
  "libc",
+ "libgit2-sys",
  "libssh2-sys",
+ "percent-encoding",
  "rusqlite",
  "russh",
  "serde",
  "serde_json",
  "serde_yaml",
+ "signature 2.2.0",
  "ssh-key 0.6.7",
  "tempfile",
  "time",
@@ -4698,6 +4702,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zorite-editor",
+ "zorite-markdown",
 ]
 
 [[package]]

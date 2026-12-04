@@ -13,6 +13,8 @@
             "closure": {
               "closed_at": null,
               "closed_by": null,
+              "merged_at": null,
+              "publication": null,
               "state": "open"
             },
             "context": {
@@ -33,11 +35,13 @@
               "state": "current"
             },
             "kind": "ticket",
+            "merged_at": null,
             "observation": null,
             "parent": null,
             "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR1/ticket.md",
             "problems": [],
             "project": null,
+            "pull_request": null,
             "readiness": {
               "reasons": [],
               "state": "ready"
@@ -62,6 +66,8 @@
             "closure": {
               "closed_at": null,
               "closed_by": null,
+              "merged_at": null,
+              "publication": null,
               "state": "open"
             },
             "context": {
@@ -82,6 +88,7 @@
               "state": "current"
             },
             "kind": "ticket",
+            "merged_at": null,
             "observation": null,
             "parent": {
               "id": "01ARZ3NDEKTSV4RRFFQ69G5FR1",
@@ -90,6 +97,7 @@
             "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR2/ticket.md",
             "problems": [],
             "project": null,
+            "pull_request": null,
             "readiness": {
               "reasons": [
                 {
@@ -136,6 +144,8 @@
           "closure": {
             "closed_at": null,
             "closed_by": null,
+            "merged_at": null,
+            "publication": null,
             "state": "open"
           },
           "context": {
@@ -160,11 +170,13 @@
             "state": "current"
           },
           "kind": "ticket",
+          "merged_at": null,
           "observation": null,
           "parent": null,
           "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR3/ticket.md",
           "problems": [],
           "project": null,
+          "pull_request": null,
           "readiness": {
             "reasons": [
               {
@@ -211,6 +223,8 @@
           "closure": {
             "closed_at": null,
             "closed_by": null,
+            "merged_at": null,
+            "publication": null,
             "state": "open"
           },
           "context": {
@@ -231,6 +245,7 @@
             "state": "current"
           },
           "kind": "ticket",
+          "merged_at": null,
           "observation": null,
           "parent": {
             "id": "01ARZ3NDEKTSV4RRFFQ69G5FR5",
@@ -252,6 +267,7 @@
             }
           ],
           "project": null,
+          "pull_request": null,
           "readiness": {
             "reasons": [
               {
@@ -299,6 +315,8 @@
           "closure": {
             "closed_at": null,
             "closed_by": null,
+            "merged_at": null,
+            "publication": null,
             "state": "open"
           },
           "context": {
@@ -319,6 +337,7 @@
             "state": "current"
           },
           "kind": "ticket",
+          "merged_at": null,
           "observation": null,
           "parent": {
             "id": "01ARZ3NDEKTSV4RRFFQ69G5FR4",
@@ -340,6 +359,7 @@
             }
           ],
           "project": null,
+          "pull_request": null,
           "readiness": {
             "reasons": [
               {
@@ -386,6 +406,8 @@
           "closure": {
             "closed_at": null,
             "closed_by": null,
+            "merged_at": null,
+            "publication": null,
             "state": "open"
           },
           "context": {
@@ -406,6 +428,7 @@
             "state": "current"
           },
           "kind": "ticket",
+          "merged_at": null,
           "observation": null,
           "parent": {
             "id": "01ARZ3NDEKTSV4RRFFQ69G5FR1",
@@ -414,6 +437,7 @@
           "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR6/ticket.md",
           "problems": [],
           "project": null,
+          "pull_request": null,
           "readiness": {
             "reasons": [
               {

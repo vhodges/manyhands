@@ -37,21 +37,24 @@ defines the equivalent automation surface.
 
 ## Navigation and item identity
 
-One application window contains a repository selector, a navigation pane with
-Documents and Tickets, an open-item tab strip, and the selected item's content
-and discussion. Settings exposes repositories, remotes, Git identity, shared
-SSH keys and host trust. A persistent operation area shows background work and
-recovery; failures MUST NOT exist only in transient notifications.
+Amended 2026-11-07 by [Wave 04](../Waves/wave-04-workspace-design.md), on
+the owner's approval of that Wave; it replaces the fixed layout first
+approved here. One application window contains a title bar naming the
+selected repository; left, right and bottom docks around a center item area
+with the open-item tab strip and the selected item's content and discussion;
+and a footer. Repositories, Tickets, Documents and Activity are dockable,
+resizable panels. The user shows, hides and moves them between docks from the
+footer, which also toggles each side dock and carries Needs attention and
+Settings. The layout is kept in app-local data, never in a repository, and a
+missing or unreadable layout restores the default. Settings opens as a sheet
+and exposes repositories, remotes, Git identity, shared SSH keys and host
+trust. Activity, with the footer's Needs attention popover over the same
+records, is the persistent operation area for background work and recovery;
+failures MUST NOT exist only in transient notifications. Labels use the
+plain-language vocabulary of `docs/design/06-language-and-states.md`, with
+Git detail in tooltips, dialogs and sheets.
 
-Documents retain their folder hierarchy. Tickets use a list with title, type,
-status and latest content/metadata change time. Both lists include visible
-nonconforming and inaccessible entries with a reason and recovery action.
-An empty result, a scan still running, and a failed/stale scan are distinct.
-No boards, project rollups or configurable docking system are required.
-Short codes, ready and blocked filters and a ticket's dependencies, parent and
-children are shown as the
-[ticket relationships and short codes RFC](ticket-relationships-and-short-codes.md#desktop)
-defines; tabs and every mutation still key on the canonical ULID.
+Documents retain their folder hierarchy. Tickets use a list with title, type, status and latest content/metadata change time. Both lists include visible nonconforming and inaccessible entries with a reason and recovery action. An empty result, a scan still running, and a failed scan or a stale index are distinct. Amended 2026-11-21 by ticket vh-f3wts (`01M7RDVNZDCCVSMWHDY9503852`): a list reads stale while the index owes some context an indexing (for example after a write whose index step is pending, or a refresh that found a context changing as it read it) or is marked behind as a whole. A save indexes the saved item alone; it no longer refreshes the index of every other item. A change made outside Manyhands is not known to the index until the next refresh, poll or desktop start, as the [index RFC](repository-index-persistence-and-refresh.md#per-context-indexing-amended-2026-11-21) says. No boards or project rollups are required. Short codes, ready and blocked filters and a ticket's dependencies, parent and children are shown as the [ticket relationships and short codes RFC](ticket-relationships-and-short-codes.md#desktop) defines; tabs and every mutation still key on the canonical ULID.
 
 Ticket lists default to lifecycle-open tickets, with visible Closed/All filters.
 Closure is determined by lifecycle metadata, independently of free-form status.
@@ -95,7 +98,8 @@ but untouched blocks, unsupported syntax and unknown metadata values are preserv
 
 Examples of syntax outside that vocabulary include embedded HTML, custom
 directives and extensions the renderer does not understand. They appear as
-labeled source blocks with a source-edit action. If a construct cannot be
+labeled source blocks with a source-edit action (amended for the pinned
+editor by D3, below). If a construct cannot be
 isolated safely, the affected region remains source-editable and read-only in
 rich text. No operation silently drops or simplifies it. Switching modes,
 opening a document and a no-change save write nothing and create no commit.
@@ -120,12 +124,58 @@ above for the desktop editor only:
   applied. Undo returns to the normalized baseline, not the original bytes.
 - The acceptance covers layout-only rewrites that keep the Markdown's meaning.
   A normalization that drops, truncates or simplifies content is still
-  prohibited, and unsupported syntax still appears as labeled source.
+  prohibited, and unsupported syntax still appears as labeled source (both
+  points amended by D3, below).
 - Metadata does not pass through the editor. Unknown front-matter values keep
   the protection of the canonical RFC.
 - The set of normalizations is recorded for the pinned release. Changing the
   pin requires recording its normalizations again and reviewing any new one
   before adoption.
+
+### D3 amendments (approved 2026-10-26)
+
+The product owner approved these with the Wave 03 D3 Cycle on 2026-10-26.
+The [D3 design](../plans/2026-10-24-wave-03-desktop-03-rich-text-and-source-authoring-design.md)
+records the detail and the evidence, and its decision numbers are the
+[Cycle's](../Cycles/wave-03-desktop-03-rich-text-and-source-authoring.md#product-owner-decisions-2026-10-24).
+
+- **The recorded load normalization** (decision 1). For `zorite-editor`
+  0.10.0 the recorded set is wider than the 2026-10-07 amendment named:
+  - the host first converts every CRLF, then every lone CR, to LF (N-1);
+  - the editor then splits `$$…$$` pairs mixed into a line of words onto
+    their own lines, pairs fences attached to words, and trims the
+    whitespace around them (N-2, N-2b, N-3);
+  - these rewrites apply inside inline code, `~~~` fences, indented code
+    and HTML blocks too. Only backtick fences are exempt (N-4).
+
+  The owner accepted the whole set ("I am okay if the document is mutated
+  by the editor"), so its acceptance no longer depends on a rewrite being
+  layout-only. Everything else in the 2026-10-07 amendment stands: it is
+  not an edit, it is written only with a real edit, and a new pin records
+  its set again.
+- **Unsupported syntax** (decision 8). In the pinned editor, syntax outside
+  the minimum vocabulary is shown literally and edited in place. There is no
+  labeled source block and no source-edit action. A source-first editor has
+  no parse step that can fail, so the failed-parse rule below does not
+  arise. Nothing is dropped or simplified.
+- **Local resources and links** (decisions 9 and 10).
+  - Images: PNG, JPEG, GIF (first frame), WebP and BMP files inside the
+    repository, never inside `.git` or `.manyhands`, never reached through
+    `..`, a symbolic link leaving the repository, a backslash, a drive letter
+    or a network path; size-capped and decoded within fixed limits. Remote
+    images and SVG are never loaded; they show as their source.
+  - Links: a relative link resolves in the linking item's own work context,
+    then on the primary branch, then to the nearest managed document with
+    the same file name; `[[Title]]` matches a document title, nearest first.
+    Only `http`, `https` and `mailto` links leave the app, on a click.
+- **Reload** (D3 ruling R-19). A clean editor that reloads keeps its cursor,
+  clamped. The editor exposes no selection to restore.
+- **Keyboard** (D3 ruling R-59). In the editor, Escape first closes the
+  editor's own menu after a pointer press, and otherwise moves focus out of
+  the editor to the item header. In the read-only view, Tab and Shift-Tab
+  move focus on. Amended 2026-11-02 by D4: this Escape rule applies to the
+  item body editor; in a comment composer Escape cancels the composer
+  (`docs/design/item_view/04-comments.md`).
 
 The CLI and the headless library do not load bodies through the editor; the
 canonical RFC's preservation contract applies to them unchanged.
@@ -136,7 +186,8 @@ remain protected by the canonical RFC.
 
 Both modes share one draft, selection mapping where possible, validation state
 and undo history. Switching modes is not a save. A failed parse keeps the draft
-in source mode with precise diagnostics. Toolbar actions and paste must remain
+in source mode with precise diagnostics (this does not arise in the pinned
+editor; see the D3 amendments above). Toolbar actions and paste must remain
 usable by keyboard. Rich paste converts only supported structure; plain-text
 paste is always available. Spellchecking, collaborative cursors, embedded
 webviews and arbitrary HTML execution are outside this RFC's scope.
@@ -146,15 +197,12 @@ Relative document links resolve within the repository's permitted document
 tree; external links require deliberate opening. Traversal, symlink escape,
 executable URL schemes and private-key locations are not preview resources.
 Images outside supported local resources remain visible source placeholders.
+The D3 amendments above define the supported local resources and link
+resolution.
 
 ## Drafts, saves and external changes
 
-Each draft records its base path/content observation, base context and source,
-current body/metadata and a local draft ID. Invalid edits remain in the draft;
-they are never written to canonical files just to make Git report a dirty tree.
-Save validates, checkpoints through the domain service and refreshes discovery.
-Save does not publish. The UI distinguishes unsaved, saved locally, checkpoint
-failed, discovery refresh pending and publication pending.
+Each draft records its base path/content observation, base context and source, current body/metadata and a local draft ID. Invalid edits remain in the draft; they are never written to canonical files just to make Git report a dirty tree. Save validates, checkpoints through the domain service and indexes the saved item (amended 2026-11-21 by ticket vh-f3wts, `01M7RDVNZDCCVSMWHDY9503852`: a save indexes the saved item's context and no other, where it refreshed the whole repository's discovery before; see the [index RFC](repository-index-persistence-and-refresh.md#per-context-indexing-amended-2026-11-21)). Save does not publish. The UI distinguishes unsaved, saved locally, checkpoint failed, discovery refresh pending (the saved item's indexing is pending) and publication pending.
 
 Crash recovery uses an owner-protected, application-local draft store
 separate from SQLite, operation journals and canonical content. It writes
@@ -178,7 +226,8 @@ existing expected-observation boundary. An external edit or poll can change a
 clean worktree while a draft is unsaved in memory. Therefore disabling only the
 desktop's poller is insufficient. Keep the draft and its base, show the new
 canonical version, and offer a three-way review. A clean open editor may reload
-after preserving selection; a dirty editor MUST NOT be replaced automatically.
+after preserving selection (the cursor, as amended by D3 above); a dirty
+editor MUST NOT be replaced automatically.
 Switching repository/tab or refreshing discovery does not bypass this rule.
 
 Folder creation is an explicit local filesystem operation. Empty Git folders
@@ -203,6 +252,14 @@ The composer allocates one comment ID per submission and retains it through
 retry. After a checkpoint succeeds and publication fails, it shows the saved
 comment once with Retry publication; it does not resubmit a new comment.
 
+Amended 2026-11-02 by D4 (decisions 7 and 14). The desktop uses the item
+view design's words: a reply composer offers **Reply and sync** or **Save
+reply locally**; Sync item is **Share**, Sync primary is **Share main**, and
+Retry publication is **Retry sharing**. The publication-pending marker
+("not shared yet") is session-only until a library read reports
+unpublished work; after a restart a pending publication shows as an
+operation with Resume.
+
 | Action | Required presentation |
 | --- | --- |
 | Save | Local checkpoint and discovery outcome; no implicit publication. |
@@ -220,9 +277,17 @@ and requires a new effect summary; retry of unchanged unfinished work can reuse
 the durable consent boundary. The UI never reports cleanup success solely
 because primary integration succeeded.
 
+Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): the desktop's lifecycle actions in a repository in pull-request mode (its `configuration.integration` is `pull_request`, see the [Pull-Request Mode RFC](pull-request-mode.md)) are as follows, and a direct repository keeps the words above, with the primary's configured name in place of "main". The repository action reads "Update <primary>" in a pull-request repository, where it only brings the primary in from the remote, and "Share <primary>" in a direct one. <primary> is the configured name, and "the primary branch" when none is known. A document's action reads "Approve…" in place of "Approve and merge document": it shares the document's branch and gives the pull request link, and it merges nothing. "Close ticket…" keeps its words and records the closure on the ticket's branch and shares that branch. A ticket whose closure only its branch holds reads Closing and counts as open. In a pull-request repository its header offers "Withdraw closure…" in place of "Close ticket…", and in a direct one it keeps "Close ticket…", which finishes the closure. "Clean up…" ends a context whose work reached the primary and deletes its remote branch. Activity offers it for a context a poll reports `merged`, and "Review and clean up…" for one it reports `unheld`. A closed ticket's header offers it while its context remains and no lifecycle record of the ticket is unfinished. A document's header never does, because its `merged_at` is also set while a new edit of it is in progress. Close, approve, withdraw and clean up each run in the lifecycle dialog with their own steps and outcomes. The result of a close or an approve, and the item's Pull request control (shown while the item's read gives a link), offer the link actions: "Open pull request page" and "Copy link" when the link has a URL, and otherwise the sentence "Open a pull request from <source> into <target>" and "Copy branch name".
+
+Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): the rule above that promotion and closure confirmation MUST enumerate the entire branch's effects does not hold for the desktop's pull-request paths, and this is a recorded departure (design ruling R-35). A pull-request close, approve or withdraw integrates nothing into the primary, so its confirmation lists its steps, the branch, the remote and the tip that is shared, and the forge's pull request shows the changes. Where the primary does not hold what the branch holds (a close through a new branch, and a cleanup), the confirmation also lists those paths and changes, and names the old copy or the remote branch, at its tip, that goes. A new path, target or remote observation still invalidates the confirmation and requires a new one. The direct paths still enumerate the whole branch's effects.
+
 Conflicts have base/local/remote views and an editable result, with a path list
-and explicit Mark resolved action. Accepting one side is deliberate per file;
-there is no automatic winner. Canonical resolutions must validate and retain
+and explicit Save resolution action. Accepting one side is deliberate per file;
+there is no automatic winner. Amended 2026-11-04 by D5 (decision 4): the
+action is named Save resolution, as in the
+[resolve conflict sheet](../design/05-sheets-and-dialogs.md#resolve-conflict-sheet-2g--920-px).
+The sheet's choices are made per part, and each is a deliberate choice for
+its file: no part's side is chosen automatically. Canonical resolutions must validate and retain
 expected observations before the domain service checkpoints them. Markdown
 markers alone are not the definition of an unresolved Git conflict. A stale
 resolution stays recoverable and requires a refreshed comparison.
@@ -253,6 +318,8 @@ Unknown hosts show authority/fingerprint; replacement also shows the old pin.
 Cancellation leaves local work usable and exposes Unlock/Retry without repeated
 background modal prompts.
 
+Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): Add repository asks how changes reach the primary. For a folder with no configuration and a chosen remote, the sheet shows "How changes reach <primary>" with **By pull request** and **Directly**, preset by the library's default for the remote. "Keep on this computer" is direct and shows no choice. When the library does not recognise the remote's forge, the sheet also shows the forge's Kind (Bitbucket Cloud, Bitbucket Data Center, GitHub, GitLab or none) and an optional Web address, and it sends a forge only with "By pull request". The `pull_request_url` template and changing an enabled repository's mode or forge stay with the CLI. In pull-request mode the sheet sends one enable that carries the remote, the mode and the forge, and a direct add sends the two requests it always did. A folder with a valid configuration shows its mode as configured (and a pull-request folder's remote, which the share is then fixed to), offers no choice of them and sends today's requests. An enable the library refuses with `remote_primary_missing`, `primary_has_local_commits` or `remote_already_set_up` says why in the sheet, which stays open, and in Activity's row, and adds nothing. The sheet closes on the enable's answer, so the setup's link is offered from the repository's row, which reads "Waiting for setup to merge" (design ruling R-33).
+
 ## Architecture, accessibility and feasibility
 
 Background polling and its index refresh run in one application-owned worker
@@ -269,7 +336,8 @@ newer draft or the currently selected item's state.
 
 Every core action has a labeled focusable control. Tab order, visible focus,
 focus return after dialogs, Escape cancellation and keyboard activation are
-required. Editor mode switching, formatting, conflict resolution, polling and
+required; Escape inside the editor follows the D3 amendments above. Editor
+mode switching, formatting, conflict resolution, polling and
 key management must all work without a pointer. Color alone cannot signal
 unsaved work or failure. Native accessibility semantics and IME behavior require
 evidence on supported platforms; keyboard support is the PRD minimum, not proof

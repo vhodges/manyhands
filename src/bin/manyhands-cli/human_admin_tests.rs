@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::test_support::{no_raw_control, stderr, stdout};
 use manyhands::results::{Effects, Outcome, ResultCode, Scope, WriteEffect};
 use std::collections::HashSet;
 
@@ -131,7 +132,7 @@ fn every_details_shape_renders_its_fields() {
         initials: None,
         initials_source: InitialsSource::None,
     };
-    let cases = vec![
+    let mut cases = vec![
         PreviewDetailsDto::Repository(RepositoryPreviewDto {
             root: "root\n".into(),
             primary_branch: "branch".into(),
@@ -165,6 +166,7 @@ fn every_details_shape_renders_its_fields() {
             public_key_path: Some("public-path".into()),
         }),
         PreviewDetailsDto::OperationAbandon(OperationAbandonPreviewDto {
+            retirement: None,
             root: "root".into(),
             operation_id: "operation".into(),
             action: None,
@@ -178,6 +180,7 @@ fn every_details_shape_renders_its_fields() {
             request_id: Some("request".into()),
             files_changed: false,
             git_state_changed: false,
+            evidence: None,
         }),
         PreviewDetailsDto::Identity(IdentityPreviewDto {
             root: "root".into(),
@@ -211,10 +214,50 @@ fn every_details_shape_renders_its_fields() {
             primary_changed: false,
         }),
     ];
+    let mut retirement = match &cases[4] {
+        PreviewDetailsDto::OperationAbandon(details) => details.clone(),
+        _ => unreachable!(),
+    };
+    retirement.retirement = Some(manyhands::repository::RetirementAbandonMetadata {
+        request_id: Some("retained-request\n".into()),
+        phase: "branch_deleting".into(),
+        owner_epoch: 7,
+        index_owner_epoch: 3,
+        worktree_removal: manyhands::repository::RetirementRemoval::Observed,
+        branch_removal: manyhands::repository::RetirementRemoval::Possible,
+        worktree_retained: false,
+        branch_retained: true,
+        index_pending: true,
+    });
+    cases.push(PreviewDetailsDto::OperationAbandon(retirement));
+    // The abandon of a synchronization: the remote journal's evidence of
+    // the push it left, which the person decides the hand-over with. Every
+    // field of it is shown.
+    let mut synchronization = match &cases[4] {
+        PreviewDetailsDto::OperationAbandon(details) => details.clone(),
+        _ => unreachable!(),
+    };
+    synchronization.evidence = Some(manyhands::repository::OperationAbandonEvidenceDto {
+        remote_ref_present: Some(true),
+        local_oid: Some("local-oid".into()),
+        remote_oid: Some("remote-oid".into()),
+        push_oid: Some("push-oid".into()),
+        push_returned: true,
+    });
+    cases.push(PreviewDetailsDto::OperationAbandon(synchronization));
     fn leaves(v: &serde_json::Value, out: &str) {
         match v {
             serde_json::Value::Object(m) => {
                 for (key, value) in m {
+                    // E-10 adds nullable JSON metadata, not a new human line on
+                    // every pre-existing ordinary abandon preview: a retirement's,
+                    // and a synchronization's push evidence, which an operation of
+                    // the local journal has no part in. The abandon of a
+                    // synchronization, which has evidence, shows all of it.
+                    if matches!(key.as_str(), "retirement" | "evidence") && value.is_null() {
+                        assert!(!out.to_lowercase().contains(key.as_str()), "{out}");
+                        continue;
+                    }
                     assert!(
                         out.to_lowercase().contains(&key.replace('_', " ")),
                         "missing field {key}: {out}"
@@ -245,6 +288,57 @@ fn every_details_shape_renders_its_fields() {
         assert!(out.contains(effect_phrase(PreviewEffect::IdentityWritten)));
         assert!(!out.contains("Apply with"));
     }
+}
+/// A pull-request close's preview prints its fields, the closure with its
+/// `closed_by`, and for a new branch each path the old context holds that the
+/// primary does not on a line of its own, as `not on <primary>: <change>
+/// <path>`, through the field escaping.
+#[test]
+fn a_pull_request_closure_preview_prints_its_unheld_paths() {
+    let details = PullRequestClosurePreviewDto {
+        r#type: PullRequestClosurePreviewType::PullRequestClosurePreview,
+        root: "root".into(),
+        action: PullRequestClosureAction::NewBranch,
+        item_id: "item".into(),
+        slug: Some("mh-1".into()),
+        branch: "manyhands/ticket/item".into(),
+        primary_branch: "main".into(),
+        remote: Some("origin".into()),
+        context_oid: Some("old-tip".into()),
+        tracking_primary_oid: Some("primary-tip".into()),
+        closure: LifecyclePlannedClosureDto {
+            recording: LifecycleRecording::Record,
+            closed_by: "A <a@example.invalid>".into(),
+        },
+        retired_context: Some("old-tip".into()),
+        unheld: vec![
+            LifecyclePathChangeDto {
+                path: "docs/notes.md".into(),
+                change: LifecyclePathChangeKind::Added,
+            },
+            LifecyclePathChangeDto {
+                path: "odd\u{1b}[31m\n.md".into(),
+                change: LifecyclePathChangeKind::Deleted,
+            },
+        ],
+        pull_request: None,
+    };
+    let out = preview(&sample(PreviewDetailsDto::PullRequestClosure(Box::new(
+        details,
+    ))));
+    for line in [
+        "Action: new_branch\n",
+        "Closure closed by: A <a@example.invalid>\n",
+        "Closure recording: record\n",
+        "Retired context: old-tip\n",
+        "not on main: added docs/notes.md\n",
+        "not on main: deleted odd\\u{1b}[31m\\n.md\n",
+    ] {
+        assert!(out.contains(line), "{line:?} in {out}");
+    }
+    // No unheld path is listed twice, or left as a field of its own.
+    assert!(!out.contains("Unheld"), "{out}");
+    no_raw_control(&out);
 }
 #[test]
 fn a_failure_adds_request_operation_effects_and_data_lines() {
@@ -284,6 +378,127 @@ fn a_failure_adds_request_operation_effects_and_data_lines() {
     }
 }
 #[test]
+fn a_setup_answer_says_how_far_the_setup_has_come_and_where_its_pull_request_opens() {
+    let setup = |state: &str, url: Option<&str>| {
+        Envelope::mutation(
+            "repo enable",
+            Scope::default(),
+            Outcome::Partial,
+            ResultCode::NoSelectedKey,
+        )
+        .with_data(MutationDataDto::Setup(Box::new(
+            manyhands::repository::SetupMutationDto::from_stored_for_testing(&serde_json::json!({
+                "type": "setup", "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "kind": "enable",
+                "state": state, "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+                "branch": "manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV", "remote": "origin",
+                "integration": "pull_request",
+                "pull_request": {"source": "manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                    "target": "main", "forge": null, "url": url},
+            }))
+            .unwrap(),
+        )))
+    };
+    let recorded = failure_extra(&setup("recorded", None), false);
+    assert!(
+        recorded.contains("Setup: recorded, not published yet\n"),
+        "{recorded}"
+    );
+    assert!(
+        recorded.contains(
+            "open a pull request from manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV into main"
+        ),
+        "{recorded}"
+    );
+    let published = mutation_success(&setup(
+        "published",
+        Some("https://forge.example.invalid/pr"),
+    ))
+    .stdout;
+    assert!(
+        published.contains(
+            "Setup: waiting for manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV to merge into main\n"
+        ),
+        "{published}"
+    );
+    assert!(
+        published.contains("pull request: https://forge.example.invalid/pr"),
+        "{published}"
+    );
+}
+#[test]
+fn a_setup_cancel_says_what_it_left_and_hints_a_poll_only_for_a_merged_setup() {
+    let cancelled = |remote: &str, local: &str| {
+        Envelope::mutation(
+            "repo setup-cancel",
+            Scope::default(),
+            Outcome::Success,
+            ResultCode::Ok,
+        )
+        .with_data(MutationDataDto::SetupCancel(Box::new(
+            manyhands::repository::SetupCancelDto::from_stored_for_testing(&serde_json::json!({
+                "type": "setup_cancel", "setup_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "kind": "change", "remote_branch": remote, "local_branch": local,
+                "unregistered": false,
+            }))
+            .unwrap(),
+        )))
+    };
+    // Each branch that was left is said, and both are, when both were.
+    let both = mutation_success(&cancelled("kept", "kept")).stdout;
+    assert!(
+        both.contains("on the remote is at another commit"),
+        "{both}"
+    );
+    assert!(both.contains("The local setup branch was left"), "{both}");
+    let remote = mutation_success(&cancelled("kept", "deleted")).stdout;
+    assert!(
+        remote.contains("on the remote is at another commit"),
+        "{remote}"
+    );
+    assert!(!remote.contains("local setup branch"), "{remote}");
+    let local = mutation_success(&cancelled("deleted", "kept")).stdout;
+    assert!(local.contains("The local setup branch was left"), "{local}");
+    assert!(!local.contains("on the remote"), "{local}");
+    assert!(
+        !mutation_success(&cancelled("deleted", "deleted"))
+            .stdout
+            .contains("left")
+    );
+
+    // The poll hint is for a setup that has merged, which names its setup in
+    // the refusal's data, and for no other `recovery_required`.
+    let refusal = || {
+        Envelope::mutation(
+            "repo setup-cancel",
+            Scope::default(),
+            Outcome::Blocked,
+            ResultCode::RecoveryRequired,
+        )
+    };
+    let merged = failure_extra(
+        &refusal().with_data(MutationDataDto::Setup(Box::new(
+            manyhands::repository::SetupMutationDto::from_stored_for_testing(&serde_json::json!({
+                "type": "setup", "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "kind": "enable",
+                "state": "published", "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+                "branch": "manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV", "remote": "origin",
+                "integration": "pull_request",
+                "pull_request": {"source": "manyhands/setup/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                    "target": "main", "forge": null, "url": null},
+            }))
+            .unwrap(),
+        ))),
+        false,
+    );
+    assert!(merged.contains("manyhands-cli poll once"), "{merged}");
+    assert!(!merged.contains("waiting for"), "{merged}");
+    let other = failure_extra(&refusal(), false);
+    assert!(!other.contains("poll once"), "{other}");
+    // Another command's recovery_required never gets it.
+    let mut elsewhere = refusal();
+    elsewhere.command = "repo remove".into();
+    assert!(!failure_extra(&elsewhere, false).contains("poll once"));
+}
+#[test]
 fn the_wrong_passphrase_hint_appears_only_after_supplied_and_transport_unavailable() {
     for code in [
         ResultCode::TransportUnavailable,
@@ -314,4 +529,71 @@ fn a_noop_says_already_applied() {
             .stdout
             .starts_with("Already applied; nothing changed.\n")
     );
+}
+
+fn republish_noop(scope: Scope) -> Envelope<PrepareDataDto> {
+    Envelope::mutation(
+        "item republish",
+        scope,
+        Outcome::Noop,
+        ResultCode::AlreadyApplied,
+    )
+}
+
+/// Controller ruling 2 of Task 10: the library offers no recovery action
+/// that names a sync, so the human output says to run `item sync` first.
+#[test]
+fn the_no_op_republish_preview_says_to_run_item_sync_first() {
+    let envelope = republish_noop(Scope {
+        repository: Some("/work/repo".into()),
+        item_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".into()),
+        ..Scope::default()
+    });
+    let output = crate::render::prepare_output(false, &envelope);
+    assert_eq!(output.status, 0);
+    assert_eq!(
+        stdout(&output),
+        "Already applied; nothing changed.\n\
+         next: manyhands-cli item sync --repo '/work/repo' --id 01ARZ3NDEKTSV4RRFFQ69G5FAW\n"
+    );
+    assert_eq!(
+        stderr(&output),
+        "note: no deletion of this item's published branch is recorded, so there is nothing to republish; run item sync first (add --request-id unless you run it at a terminal), which looks at the remote, then run the republish again.\n"
+    );
+}
+
+#[test]
+fn the_no_op_republish_preview_without_a_repository_still_says_to_run_item_sync() {
+    let output = crate::render::prepare_output(false, &republish_noop(Scope::default()));
+    assert_eq!(stdout(&output), "Already applied; nothing changed.\n");
+    assert!(
+        stderr(&output).contains("run item sync first"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn the_no_op_republish_preview_escapes_its_root_and_prints_no_raw_control() {
+    let envelope = republish_noop(Scope {
+        repository: Some("/work/it's\n\u{1b}[31m".into()),
+        item_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".into()),
+        ..Scope::default()
+    });
+    let output = crate::render::prepare_output(false, &envelope);
+    no_raw_control(stdout(&output));
+    no_raw_control(stderr(&output));
+    assert!(stdout(&output).contains("--repo '/work/it'\\''s\\n\\u{1b}[31m'"));
+}
+
+#[test]
+fn another_command_s_no_op_preview_and_json_are_c2_s() {
+    let mut other = republish_noop(Scope::default());
+    other.command = "repo identity-set".into();
+    let output = crate::render::prepare_output(false, &other);
+    assert_eq!(stdout(&output), "Already applied; nothing changed.\n");
+    assert!(output.stderr.is_empty());
+    let json = crate::render::prepare_output(true, &republish_noop(Scope::default()));
+    assert!(json.stderr.is_empty());
+    assert!(!stdout(&json).contains("item sync"));
 }

@@ -17,16 +17,34 @@
 //! preview under the same desktop request and request ID. Any other
 //! answer closes the dialog: the operation area holds it. Text is the
 //! envelope's message, the code and fixed strings.
+//!
+//! A repair's preview shows its Root, Path and ID, and, when the file
+//! holds no valid ID and the source's is assigned, "A new ID will be
+//! assigned". A repair carries the token of the read its text came from,
+//! so a fresh preview of one refused `external_change` would be refused
+//! the same way: that answer offers no Prepare again, and closes the
+//! dialog (Task 25 fix 1, M5). The dialog tells an opener that follows it
+//! (`confirm_followed`, `prepare_again_followed`) what Confirm sent, and
+//! what a prepare that gave no preview answered (`Followed`).
+//!
+//! The dialog is drawn on the common frame (Wave 04 Cycle 05a design A1,
+//! A3): the command's label in the header, in the Kit's title slot; the
+//! command again (`confirm-command`), the preview or the answer in the
+//! body; and the footer, drawn by this view as its last child, with Cancel
+//! or Close first and the action last (R-1). Enter, Escape, the focus on
+//! open and where focus goes back are as before.
+
+use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
-    TestSupportExt, Window,
+    AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Task, TestSupportExt, Window,
     component::{
         ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
         dialog::Confirm,
-        h_flex, v_flex,
+        v_flex,
     },
     div,
 };
@@ -44,6 +62,10 @@ use crate::desktop::{
         KEY_STORE_UNAVAILABLE, Services,
         requests::{DesktopRequestId, Intent, Lane, NotBuilt, RequestState},
     },
+    view::{
+        frame::{self, Footer, Header},
+        quit::unkept_tabs,
+    },
 };
 
 pub(crate) const CONFIRM: &str = "Confirm";
@@ -56,12 +78,71 @@ pub(crate) const SUBMITTED: &str = "Submitted";
 pub(crate) const NOT_QUEUED: &str = "The request cannot be submitted again now: it is still queued or running, or Manyhands is quitting.";
 pub(crate) const SECRET_REQUIRED: &str = "The passphrase is needed again.";
 pub(crate) const REQUESTED_KEY: &str = "Requested key";
-pub(crate) const PINNED_KEY: &str = "Pinned key";
+pub(crate) const PINNED_KEY: &str = "Trusted key";
 /// A repository removal's preview, which says it changes no file and
 /// nothing Git holds, says so in words too (design, Repositories).
 pub(crate) const FILES_REMAIN: &str = "Local files remain: only the registration is removed. Nothing in the folder or in Git is changed.";
 /// A removal keeps the drafts of the repository's items (design, Tabs).
 pub(crate) const DRAFTS_REMAIN: &str = "Drafts of this repository's items stay in Drafts.";
+/// A repair's preview that adopts the file: its ID is the source's
+/// (design, Part E: Repair).
+pub(crate) const NEW_ID: &str = "A new ID will be assigned";
+
+/// The header's title, the command's label.
+const TITLE_ID: &str = "confirm-title";
+
+/// The dialog's header: the command's label, its title before the frame
+/// (design A3). It gains no text, tile or description.
+fn header(title: &'static str) -> Header {
+    Header {
+        icon: None,
+        title: title.into(),
+        description: None,
+        ids: (TITLE_ID, None),
+    }
+}
+
+/// What the dialog tells an opener that follows it (`confirm_followed`,
+/// `prepare_again_followed`).
+pub(crate) enum Followed {
+    /// Confirm sent the request, or queued it again after Prepare again,
+    /// with the details of the preview confirmed: its answers are the
+    /// opener's to follow. `attempt` is the attempt it queued: 1, or the one
+    /// Prepare again's confirmation queued (Wave 04 Cycle 05a R-28).
+    Confirmed {
+        request: DesktopRequestId,
+        attempt: u32,
+        details: Box<PreviewDetailsDto>,
+    },
+    /// The prepare gave no preview, and was answered this code.
+    Answered(ResultCode),
+}
+
+impl EventEmitter<Followed> for ConfirmDialog {}
+
+/// Whether `intent`, answered `code` at execute, is one whose fresh
+/// preview would be refused the same way: a repair carries the token of
+/// the read its text came from, so after `external_change` no new preview
+/// of it can stand (Task 25 fix 1, M5).
+fn refused_again(intent: &Intent, code: ResultCode) -> bool {
+    code == ResultCode::ExternalChange
+        && matches!(
+            intent,
+            Intent::DocumentRepair { .. } | Intent::TicketRepair { .. }
+        )
+}
+
+/// A removal closes the repository's tabs, `count` of which hold unsaved
+/// text that no draft holds (Part C fix 1, I1): `None` when none do. The
+/// words name no item and no text.
+pub(crate) fn removing_closes(count: usize) -> Option<String> {
+    let them = match count {
+        0 => return None,
+        1 => "it",
+        _ => "them",
+    };
+    Some(format!("{}. Removing closes {them}.", unkept_tabs(count)))
+}
 
 /// The answers that mean the preview no longer stands: the dialog offers
 /// Prepare again.
@@ -90,6 +171,16 @@ pub(crate) fn offers_prepare_again(code: ResultCode, recovery: &[RecoveryAction]
     }
 }
 
+/// Where focus goes as the dialog closes, chosen at that moment from what
+/// holds then: an opener whose control may wait meanwhile names another
+/// (Task 27 fix 1, B5).
+pub(crate) type Origin = Rc<dyn Fn(&App) -> FocusHandle>;
+
+/// `origin`, whatever holds as the dialog closes.
+fn fixed(origin: FocusHandle) -> Origin {
+    Rc::new(move |_| origin.clone())
+}
+
 /// Opens the confirmation dialog for `intent`: prepares it, shows the
 /// preview and, on Confirm, submits it once as a user job. Closing it
 /// focuses `origin`.
@@ -100,7 +191,20 @@ pub(crate) fn confirm(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open(intent, None, origin, services, window, cx);
+    open(intent, None, fixed(origin), services, window, cx);
+}
+
+/// Opens the confirmation dialog for `intent`, as `confirm` does, and
+/// gives it, for its opener to follow (`Followed`); `None` when nothing
+/// opened. Closing it focuses what `origin` chooses then.
+pub(crate) fn confirm_followed(
+    intent: Intent,
+    origin: Origin,
+    services: &Services,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<ConfirmDialog>> {
+    open(intent, None, origin, services, window, cx)
 }
 
 /// Opens the dialog for the request `id` again, whose answer asked for a
@@ -112,30 +216,40 @@ pub(crate) fn prepare_again(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(intent) = services
+    prepare_again_followed(id, fixed(origin), services, window, cx);
+}
+
+/// Opens the dialog for the request `id` again, as `prepare_again` does,
+/// and gives it, for its opener to follow (`Followed`); `None` when
+/// nothing opened. Closing it focuses what `origin` chooses then.
+pub(crate) fn prepare_again_followed(
+    id: DesktopRequestId,
+    origin: Origin,
+    services: &Services,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<ConfirmDialog>> {
+    let intent = services
         .operations()
         .read(cx)
         .request(id)
-        .map(|request| request.intent.clone())
-    else {
-        return;
-    };
-    open(intent, Some(id), origin, services, window, cx);
+        .map(|request| request.intent.clone())?;
+    open(intent, Some(id), origin, services, window, cx)
 }
 
 fn open(
     intent: Intent,
     request: Option<DesktopRequestId>,
-    origin: FocusHandle,
+    origin: Origin,
     services: &Services,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Option<Entity<ConfirmDialog>> {
     // Quitting waits for drafts or a job with Quit now in view: nothing
     // opens in front of it, and once the worker quits no request could be
     // sent.
     if services.worker().quitting() || services.operations().read(cx).saving_drafts() {
-        return;
+        return None;
     }
     let title = intent.label();
     let dialog = cx.new(|cx| {
@@ -148,10 +262,11 @@ fn open(
             cx,
         )
     });
-    window.open_dialog(cx, move |base, _, _| {
+    let opened = dialog.clone();
+    window.open_dialog(cx, move |base, _, cx| {
         let confirming = dialog.clone();
         let origin = origin.clone();
-        base.title(title)
+        frame::dialog(base, header(title), cx)
             .close_button(false)
             .overlay_closable(false)
             .child(dialog.clone())
@@ -163,8 +278,30 @@ fn open(
             })
             // Escape: close with nothing submitted.
             .on_cancel(|_, _, _| true)
-            .on_close(move |_, window, cx| window.focus(&origin, cx))
+            .on_close(move |_, window, cx| window.focus(&origin(cx), cx))
     });
+    #[cfg(all(test, feature = "desktop-test-support"))]
+    cx.set_global(OpenedConfirm(opened.downgrade()));
+    Some(opened)
+}
+
+/// The confirmation last opened, for a test to read what it holds.
+#[cfg(all(test, feature = "desktop-test-support"))]
+pub(crate) struct OpenedConfirm(pub(crate) gpui_kit::WeakEntity<ConfirmDialog>);
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+impl gpui_kit::Global for OpenedConfirm {}
+
+#[cfg(all(test, feature = "desktop-test-support"))]
+impl ConfirmDialog {
+    /// What a prepare that gave no preview answered, as the dialog holds
+    /// it: its code and message.
+    pub(crate) fn answered(&self) -> Option<(ResultCode, &str)> {
+        match &self.phase {
+            Phase::Answered { code, message, .. } => Some((*code, message)),
+            _ => None,
+        }
+    }
 }
 
 /// Where the dialog stands.
@@ -193,7 +330,7 @@ enum Phase {
 pub(crate) struct ConfirmDialog {
     intent: Intent,
     services: Services,
-    origin: FocusHandle,
+    origin: Origin,
     /// The desktop request this dialog submitted, or prepares again.
     request: Option<DesktopRequestId>,
     /// The attempt of `request` this dialog submitted: an answer to an
@@ -210,7 +347,7 @@ impl ConfirmDialog {
     fn new(
         intent: Intent,
         request: Option<DesktopRequestId>,
-        origin: FocusHandle,
+        origin: Origin,
         services: Services,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -301,6 +438,7 @@ impl ConfirmDialog {
                     message,
                     replacement,
                 };
+                cx.emit(Followed::Answered(code));
                 // What the row offered may be gone: the views that show
                 // the repository read it again. A busy answer says nothing
                 // changed: Retry prepares again.
@@ -355,6 +493,22 @@ impl ConfirmDialog {
                 }
             },
         }
+        if let (Some(request), Some((preview, _))) = (self.request, &self.preview) {
+            let details = Box::new(preview.details.clone());
+            cx.emit(Followed::Confirmed {
+                request,
+                attempt: self.attempt,
+                details,
+            });
+        }
+        // Part C fix 2, N1: once it lands, a removal closes only the tabs
+        // whose unkept text the line counted as it was confirmed.
+        if let Some(root) = self.removal_root() {
+            let root = root.to_owned();
+            self.services
+                .edit_tabs()
+                .update(cx, |tabs, cx| tabs.confirmed(&root, cx));
+        }
         self.phase = Phase::Submitted;
         cx.notify();
     }
@@ -381,7 +535,8 @@ impl ConfirmDialog {
     }
 
     /// The request this dialog submitted was answered: a stale preview
-    /// shows Prepare again; anything else closes the dialog.
+    /// shows Prepare again, unless a new one would be refused the same way
+    /// (`refused_again`); anything else closes the dialog.
     fn operations_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Submitted) {
             return;
@@ -401,7 +556,7 @@ impl ConfirmDialog {
         match &request.state {
             RequestState::Queued | RequestState::Running { .. } => {}
             RequestState::Finished(_, code, _, recovery, message)
-                if offers_prepare_again(*code, recovery) =>
+                if offers_prepare_again(*code, recovery) && !refused_again(&self.intent, *code) =>
             {
                 self.phase = Phase::Stale {
                     code: *code,
@@ -415,7 +570,8 @@ impl ConfirmDialog {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
-        window.focus(&self.origin, cx);
+        let origin = (self.origin)(cx);
+        window.focus(&origin, cx);
     }
 }
 
@@ -454,7 +610,7 @@ pub(crate) fn local_time(at: &str) -> String {
 
 /// This system's offset from UTC at `timestamp`.
 #[cfg(unix)]
-fn local_offset(timestamp: i64) -> Option<UtcOffset> {
+pub(in crate::desktop::view) fn local_offset(timestamp: i64) -> Option<UtcOffset> {
     #[allow(clippy::useless_conversion)] // `time_t` is narrower on some targets.
     let time: libc::time_t = timestamp.try_into().ok()?;
     let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
@@ -472,7 +628,7 @@ fn local_offset(timestamp: i64) -> Option<UtcOffset> {
 
 /// Shown in UTC, and said so, where no local offset is read.
 #[cfg(not(unix))]
-fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
+pub(in crate::desktop::view) fn local_offset(_timestamp: i64) -> Option<UtcOffset> {
     None
 }
 
@@ -490,6 +646,35 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
         }
     };
     match details {
+        PreviewDetailsDto::SetupCancel(cancel) => {
+            put("Root", Some(cancel.root.clone()));
+            put("Setup", Some(cancel.setup_id.clone()));
+            put("Branch", Some(cancel.branch.clone()));
+            put("Remote", Some(cancel.remote.clone()));
+        }
+        PreviewDetailsDto::Setup(setup) => {
+            put("Root", Some(setup.root.clone()));
+            put("Primary branch", Some(setup.primary_branch.clone()));
+            put("Name", Some(setup.identity.name.clone()));
+            put("Email", Some(setup.identity.email.clone()));
+            put(
+                "Identity from",
+                Some(setup.identity.source.as_str().to_owned()),
+            );
+            put(
+                "Written to the repository",
+                Some(flag(setup.identity.written_locally)),
+            );
+            put("Short code prefix", setup.slug_prefix.clone());
+            put("Mode", Some(setup.integration.clone()));
+            put("Remote", Some(setup.remote_name.clone()));
+            put("Remote location", setup.remote_location.clone());
+            if let Some(forge) = &setup.forge {
+                put("Forge", forge.kind.clone());
+                put("Forge web address", forge.web_url.clone());
+                put("Pull request address", forge.pull_request_url.clone());
+            }
+        }
         PreviewDetailsDto::Repository(repository) => {
             put("Root", Some(repository.root.clone()));
             put("Primary branch", Some(repository.primary_branch.clone()));
@@ -542,6 +727,33 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
             put("Committed", Some(flag(operation.committed)));
             put("Files changed", Some(flag(operation.files_changed)));
             put("Git changed", Some(flag(operation.git_state_changed)));
+            // What a synchronization's row last saw, for the person to
+            // decide with.
+            if let Some(evidence) = &operation.evidence {
+                put("Remote branch seen", evidence.remote_ref_present.map(flag));
+                put("Remote branch at", evidence.remote_oid.clone());
+                put("Local branch at", evidence.local_oid.clone());
+                put("Push of", evidence.push_oid.clone());
+                put("Push returned", Some(flag(evidence.push_returned)));
+            }
+            if let Some(retirement) = &operation.retirement {
+                put("Request retained", retirement.request_id.clone());
+                put("Retirement phase", Some(retirement.phase.clone()));
+                put(
+                    "Worktree removal",
+                    Some(retirement.worktree_removal.as_str().into()),
+                );
+                put(
+                    "Branch removal",
+                    Some(retirement.branch_removal.as_str().into()),
+                );
+                put(
+                    "Worktree retained",
+                    Some(flag(retirement.worktree_retained)),
+                );
+                put("Branch retained", Some(flag(retirement.branch_retained)));
+                put("Discovery pending", Some(flag(retirement.index_pending)));
+            }
         }
         PreviewDetailsDto::Identity(identity) => {
             put("Root", Some(identity.root.clone()));
@@ -570,6 +782,46 @@ pub(crate) fn detail_fields(details: &PreviewDetailsDto) -> Vec<(&'static str, S
             put("Root", Some(repair.root.clone()));
             put("Path", Some(repair.path.clone()));
             put("ID", Some(repair.id.clone()));
+        }
+        PreviewDetailsDto::Republish(republish) => {
+            put("Branch", Some(republish.branch.clone()));
+            put("Last published", republish.last_published_oid.clone());
+            put("Local commit", Some(republish.local_oid.clone()));
+        }
+        // No desktop path asks the boundary for this preview yet (the
+        // repair sheet is a follow-on ticket).
+        PreviewDetailsDto::ResolveCacheLoss(resolve) => {
+            put("Root", Some(resolve.root.clone()));
+        }
+        PreviewDetailsDto::ResolveHistory(resolve) => {
+            put("Branch", Some(resolve.branch.clone()));
+            put("Local commit", resolve.local_oid.clone());
+        }
+        // No desktop path asks the boundary for this preview yet (D5, D6).
+        PreviewDetailsDto::Lifecycle(lifecycle) => {
+            put("Branch", Some(lifecycle.branch.clone()));
+            put("Primary", Some(lifecycle.primary_branch.clone()));
+            put("Remote", lifecycle.remote.clone());
+        }
+        // Nor for this one: the desktop has no pull-request close yet (R-22).
+        PreviewDetailsDto::PullRequestClosure(closure) => {
+            put("Branch", Some(closure.branch.clone()));
+            put("Primary", Some(closure.primary_branch.clone()));
+            put("Remote", closure.remote.clone());
+        }
+        // Nor for this one: it keeps the generic fields until Cycle 06 designs
+        // the desktop's pull-request promote (R-14).
+        PreviewDetailsDto::PullRequestPromotion(promotion) => {
+            put("Branch", Some(promotion.branch.clone()));
+            put("Primary", Some(promotion.primary_branch.clone()));
+            put("Remote", promotion.remote.clone());
+        }
+        // Nor for this one: the desktop has no cleanup of a merged item's
+        // context yet (R-14).
+        PreviewDetailsDto::ContextCleanup(cleanup) => {
+            put("Branch", Some(cleanup.branch.clone()));
+            put("Primary", Some(cleanup.primary_branch.clone()));
+            put("Remote", cleanup.remote.clone());
         }
     }
     fields
@@ -624,7 +876,27 @@ impl ConfirmDialog {
         .into_any_element()
     }
 
-    fn preview_body(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    /// A repository removal's tabs whose edit session holds unsaved text
+    /// that no draft holds, read as the dialog is drawn (Part C fix 1, I1):
+    /// the confirmation says they close.
+    fn unkept_tabs(&self, cx: &mut Context<Self>) -> usize {
+        let Some(root) = self.removal_root() else {
+            return 0;
+        };
+        self.services
+            .edit_tabs()
+            .update(cx, |tabs, cx| tabs.unkept(root, cx).len())
+    }
+
+    /// The repository a removal's confirmation removes.
+    fn removal_root(&self) -> Option<&str> {
+        let Intent::RepoRemove { root } = &self.intent else {
+            return None;
+        };
+        root.to_str()
+    }
+
+    fn preview_body(&self, unkept: usize, cx: &App) -> Option<impl IntoElement + use<>> {
         let (preview, _) = self.preview.as_ref()?;
         let muted = cx.theme().muted_foreground;
         let note = match &preview.details {
@@ -635,8 +907,16 @@ impl ConfirmDialog {
             }
             _ => None,
         };
-        let drafts = matches!(preview.details, PreviewDetailsDto::RepositoryRemoval(_))
-            .then(|| text("confirm-drafts-note", DRAFTS_REMAIN).text_sm());
+        // A repair that assigns the source's ID says so (design, Part E).
+        let adoption =
+            matches!(&preview.details, PreviewDetailsDto::Repair(repair) if repair.adoption)
+                .then(|| text("confirm-adoption", NEW_ID).text_sm());
+        let removal = matches!(preview.details, PreviewDetailsDto::RepositoryRemoval(_));
+        let drafts = removal.then(|| text("confirm-drafts-note", DRAFTS_REMAIN).text_sm());
+        let unkept = removal
+            .then(|| removing_closes(unkept))
+            .flatten()
+            .map(|words| text("confirm-unkept-note", words).text_sm());
         Some(
             v_flex()
                 .gap_1()
@@ -657,8 +937,10 @@ impl ConfirmDialog {
                         .enumerate()
                         .map(|(ix, (name, value))| named(("confirm-detail", ix), name, &value)),
                 )
+                .children(adoption)
                 .children(note)
                 .children(drafts)
+                .children(unkept)
                 .child(
                     text(
                         "confirm-expires",
@@ -689,7 +971,7 @@ impl Render for ConfirmDialog {
             let origin = self.origin.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                window.focus(&origin, cx);
+                window.focus(&origin(cx), cx);
             }
         };
         let confirm = {
@@ -708,51 +990,48 @@ impl Render for ConfirmDialog {
             let _ = entity.update(cx, |dialog, cx| dialog.retry(cx));
         };
         let mut body = v_flex()
-            .id("confirm-dialog")
-            .test_support()
             .gap_2()
             .child(text("confirm-command", self.intent.label()).text_sm());
-        let mut buttons = h_flex().gap_2();
+        // Cancel, or Close, first and the action last (design A3, R-1).
+        let mut buttons = Vec::new();
         match &self.phase {
             Phase::Preparing => {
                 body = body.child(text("confirm-state", PREPARING).text_sm());
-                buttons = buttons
-                    .child(Self::button(
-                        "confirm-ok",
-                        CONFIRM,
-                        true,
-                        true,
-                        |_, _, _| {},
-                    ))
-                    .child(Self::button("confirm-cancel", CANCEL, false, false, cancel));
+                buttons.push(Self::button("confirm-cancel", CANCEL, false, false, cancel));
+                buttons.push(Self::button(
+                    "confirm-ok",
+                    CONFIRM,
+                    true,
+                    true,
+                    |_, _, _| {},
+                ));
             }
             Phase::Ready | Phase::Submitted => {
                 let submitted = matches!(self.phase, Phase::Submitted);
-                body = body.children(self.preview_body(cx));
+                let unkept = self.unkept_tabs(cx);
+                body = body.children(self.preview_body(unkept, cx));
                 if submitted {
                     body = body.child(text("confirm-state", SUBMITTED).text_sm());
                 }
-                buttons = buttons
-                    .child(Self::button(
-                        "confirm-ok",
-                        CONFIRM,
-                        true,
-                        submitted,
-                        confirm,
-                    ))
-                    .child(Self::button("confirm-cancel", CANCEL, false, false, cancel));
+                buttons.push(Self::button("confirm-cancel", CANCEL, false, false, cancel));
+                buttons.push(Self::button(
+                    "confirm-ok",
+                    CONFIRM,
+                    true,
+                    submitted,
+                    confirm,
+                ));
             }
             Phase::Stale { code, message } => {
                 body = body.child(Self::answer(*code, message, cx));
-                buttons = buttons
-                    .child(Self::button(
-                        "confirm-prepare-again",
-                        PREPARE_AGAIN,
-                        true,
-                        false,
-                        again,
-                    ))
-                    .child(Self::button("confirm-cancel", CANCEL, false, false, cancel));
+                buttons.push(Self::button("confirm-cancel", CANCEL, false, false, cancel));
+                buttons.push(Self::button(
+                    "confirm-prepare-again",
+                    PREPARE_AGAIN,
+                    true,
+                    false,
+                    again,
+                ));
             }
             Phase::Answered {
                 code,
@@ -781,21 +1060,30 @@ impl Render for ConfirmDialog {
                             ),
                         ));
                 }
+                buttons.push(Self::button("confirm-cancel", CLOSE, false, false, cancel));
                 // Still busy after every retry: Retry prepares again.
                 if *code == ResultCode::Busy {
-                    buttons =
-                        buttons.child(Self::button("confirm-retry", RETRY, true, false, retry));
+                    buttons.push(Self::button("confirm-retry", RETRY, true, false, retry));
                 }
-                buttons =
-                    buttons.child(Self::button("confirm-cancel", CLOSE, false, false, cancel));
             }
             Phase::Message(why) => {
                 body = body.child(text("confirm-message", *why).text_sm());
-                buttons =
-                    buttons.child(Self::button("confirm-cancel", CLOSE, false, false, cancel));
+                buttons.push(Self::button("confirm-cancel", CLOSE, false, false, cancel));
             }
         }
-        body.child(buttons)
+        // The footer is the last child of the body element, which privacy
+        // sweeps and focus reads find the buttons inside (R-19).
+        v_flex()
+            .id("confirm-dialog")
+            .test_support()
+            .child(frame::body(body))
+            .child(frame::footer(
+                Footer {
+                    hint: None,
+                    buttons,
+                },
+                cx,
+            ))
     }
 }
 
