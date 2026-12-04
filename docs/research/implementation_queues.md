@@ -152,14 +152,17 @@ A passed review comes back to a person, who reads the reviewer's notes and evide
 
 *Proposal:* one mechanism covers a single repo and a hub alike. A definition serves the repo it lives in, and may list other repos it also serves, by remote URL, which the dispatcher maps to the clones registered on this machine. A repo covered by two definitions of the same agent name is a conflict: that agent pauses for that repo and the person is told. Repo-specific instructions stay in each repo's own agent instructions (its AGENTS.md and skills), which the harness reads in that repo's clone, so a hub's prompts can stay generic. Local approval (decision 6) covers a hub's changes like any other.
 
+8. **A free worker takes tickets by an optional `priority` field, then oldest first** (2026-12-04). A worker first finishes the ticket it has in progress, and takes only tickets whose dependencies are closed. Among the rest, within a queue and across the repos it serves, tickets with a priority come before tickets without one, the most urgent first, and ties go oldest first. `priority` is a new official, optional ticket field, shipped in this wave; automatic ticket planning needs priority anyway. Who may set it is configuration (decision 4), since a planning agent may need to. *Proposal:* a whole number where a smaller number is more urgent (`0` first, as in P0 and P1); "oldest" means the ticket's creation time, which its ID records.
+9. **Tickets can be assigned to a person** (2026-12-04). This is separate from a queue: `assignee` names the person whose move it is (next actions, handoffs), and ships in this wave. The three new ticket fields, `queue`, `priority` and `assignee`, make one amendment to the canonical schema RFC, each with its input field, index column and filter. *Proposal:* one assignee per ticket, written as an identity (`Name <email>`, as `created_by` and `closed_by` are). When the factory hands a ticket back to a person (`waiting`, `review_passed`, or stuck), it notifies the assignee, or the queue's owner named in the workflow when nobody is assigned. In this project's workflow `assignee` is reserved for people. The dispatcher's record of which worker holds a ticket (decision 1) stays a separate field, so "which agent is working on it" and "whose move is it next" never overwrite each other.
+
 ## Open questions
 
 Raised in review on 2026-12-04.
 
 ### Still open
 
-1. Priority: which ticket a free worker takes first, within a queue and across the repos it serves. The script works from an ordered list and finishes work in progress before starting more.
-2. Desktop: `queue` is now an official ticket field that people set by hand, and `merge_approved` is a status only a person sets. Does the desktop need to show and edit them, even if it shows nothing else of the factory?
+1. Desktop: `queue`, `priority` and `assignee` are official ticket fields that people set by hand, and `merge_approved` is a status only a person sets. Does the desktop show and edit them in this wave, even if it shows nothing else of the factory?
+2. Planning fields: automatic ticket planning may need more than one priority-like field, for example an estimate or a severity. Which, if any, belong in this wave?
 
 ### Proposed, awaiting review
 
