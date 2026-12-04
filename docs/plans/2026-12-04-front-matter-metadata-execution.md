@@ -75,3 +75,10 @@ Rulings:
 - Task 4: complete (commits a90e5896..debf3697, review clean, 2 Minor parked).
 
 ### Task 5
+- BASE `877fcb94`. Implementer dispatched (with the Step 1 design checkpoint).
+- Commit `4c56daaa` feat: comment add takes metadata. Design checkpoint (Step 1): yes — a comment add stopped at `BeforeCheckpointCommit` stays a pending journal row with its binding kept, and a retry (reenter → rerun → submit(restart=true)) commits one checkpoint (the retry test confirms: same operation ID, one checkpoint). Implementer: 8 new tests (2 lib, 6 `mutation_replay comments::`; the mismatch test a regression guard); characterization test, check, clippy, fmt green; no pre-existing test edited. A retry that finds an edited key answers outcome `partial`, code `occupied_path` (the first attempt's file stays written, checkpoint pending); sent to review as a named risk.
+- Task review (Opus): spec ✅, quality approved; 0 Critical, 0 Important, 3 Minor carried to the final review: `check_metadata` rebuilds the patch-applied mapping inline (`bind/comment.rs:516-517`) instead of reusing `comment_publication::intended_unknown`; the retry test asserts only `outcome != Success` for the stop; a test picks its expectation by string comparison.
+- Ruling: the design's last comment row ("a retry that finds a file, or a checkpoint, with other extra keys → `occupied_path`") holds for a file before its checkpoint (end to end, tested) and for the receipt proof with a request (tested at the proof level); a retry that finds an already committed checkpoint with other keys and no recorded receipt answers `recovery_required` end to end, exactly as a retry that finds a different body does today (`comment_publication.rs:375-393` swallows the proof's refusal; the local writer refuses with `recovery_error` at `repository.rs:3762-3770`/`:3802`) — recovery is unchanged in kind, as the design requires, and changing it would change recovery semantics — cost if wrong: that one race reads `recovery_required` rather than `occupied_path`; Task 9's design update corrects the row's wording.
+- Task 5: complete (commits 877fcb94..4c56daaa, review clean, 3 Minor parked).
+
+### Task 6
