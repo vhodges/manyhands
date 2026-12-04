@@ -3,7 +3,7 @@ slug: vh-bwrpp
 id: 01M90DGN5GWQ2Q4WH0PQQAT96V
 title: Browse… buttons for the key file fields in Import a key
 type: gap
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
