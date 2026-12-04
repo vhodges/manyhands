@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Approved by the owner, 2026-12-04. Version 0.2 records the owner's answers to the RFC's open questions, awaiting the owner's approval.
+**Status:** Approved by the owner, 2026-12-04, version 0.2 included.
 
 **Version:** 0.2
 
@@ -19,6 +19,7 @@ manyhands_kind: document
 ### 0.2 - 2026-12-04
 
 - Owner decisions of 2026-12-04 on the [RFC](../RFC/implementation-queues.md)'s open questions, listed under "Decisions": workers share only the Nix store (`MH-WORKER-001`), and ready work is ordered by priority, then oldest first, in every repository (`MH-FACTORY-001`, `MH-FIELD-002`).
+- Approved by the owner, 2026-12-04.
 
 ### 0.1 - 2026-12-04
 
