@@ -27,8 +27,8 @@ The design replaces `scripts/ticket-loop` with an optional, configurable factory
 
 ## Checklist
 
-- [ ] PRD drafted, reviewed by a fresh reader, approved by the owner and promoted
-- [ ] MVP PRD 0.9 changelog entry
+- [x] PRD drafted, reviewed by a fresh reader, approved by the owner and promoted (`01M90ZWFGE80BXA859MT2YYMAG`, main `7c016c73`, 2026-12-04)
+- [x] MVP PRD 0.9 changelog entry (main `1b026249`, 2026-12-04)
 - [ ] RFC drafted, checked against the code, reviewed, approved by the owner and promoted
 - [ ] Wave document and Cycle tickets filed from the approved RFC
 - [ ] Reviewed and closed
