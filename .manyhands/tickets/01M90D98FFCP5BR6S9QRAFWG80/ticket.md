@@ -13,22 +13,18 @@ Different projects need different front matter on their items: a project might t
 
 ## Goal
 
-Ticket and document create and save, in the library and the CLI, take extra front-matter fields: set one, change one, remove one, while every other key keeps its value and its place in the file.
+Ticket and document create and save, and comment add, in the library and the CLI, take free-form extra front-matter fields: set one, change one, remove one, while every other key keeps its value and its place in the file. Lists filter by them and human `show` output prints them.
 
-## Scope
+## Scope (owner decisions, 2026-12-04)
 
-- **Library.** The ticket and document create and save requests carry extra front-matter fields, with patch semantics on save (a field left out stays as it is; a way to remove one). Keys Manyhands defines are refused as extra fields.
-- **CLI.** The four input schemas and their CLI input structs accept the same fields; `ticket show` and `document show` report them.
-- **Skills.** The tickets and documents skills document the new fields.
+- **Free-form.** Any key Manyhands does not own may be set. Declaring a repository's fields in `.manyhands/config.toml` is vh-wahys (`01M90DJNSAKDKAE9PQZT1Q04NX`), which builds on this ticket.
+- **Values.** Any JSON value (string, number, boolean, list, map), written as the matching YAML, so what a read reports in `unknown_metadata` can be sent back unchanged.
+- **Input.** An optional `metadata` object on `ticket create`, `ticket save`, `document create`, `document save` and `comment add`, merged key by key: a key sent is set, null removes it on save, a key left out stays as it is. Create and add refuse null.
+- **Refused keys.** The keys Manyhands owns for that kind of item, and any key starting with `manyhands_`, answer `invalid_input`.
+- **Reads.** Human `ticket show` and `document show` print the extra fields. `ticket list`, `ready`, `blocked`, `plan` and `document list` take a repeatable `--metadata key=value` filter (or `--metadata key` for presence), every filter must match: a string matches equal text, a number or boolean its JSON spelling, a list any of its elements.
+- **Skills and RFCs.** The tickets, documents, comments and finding-work skills, the CLI conventions reference and the affected RFCs describe the new input and filter.
 
 ## Out of scope
 
-- The desktop's details sheet editing and the drafts store: they stay in vh-j39te (`01M5X0YK5JQSMEZH59K38X8458`), which would then depend on this ticket.
+- The desktop's details sheet editing and the drafts store stay in vh-j39te (`01M5X0YK5JQSMEZH59K38X8458`), which depends on this ticket.
 - Identity, short codes, closure fields and relationship keys stay lifecycle-owned.
-
-## To decide in planning
-
-- Free-form extra keys, or keys a repository declares in its configuration (names, value types, allowed values, defaults).
-- Which YAML value types an extra field may hold: strings only, or numbers, booleans, lists and maps too.
-- Whether list reads filter by an extra field (as `ticket list --project` does today).
-- Comments: whether they get the same, or stay out.
