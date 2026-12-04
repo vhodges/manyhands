@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Design: Project-Defined Front-Matter Fields
 
-Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **approved** by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed). Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
+Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **approved** by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed). Amended 2026-12-04 during implementation by the plan's approved planning amendments P-1–P-3 (B rule 4a; E) and by an execution ruling on the comment retry rows of "Required outcomes" (execution ledger, Task 5). Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
 
 ## Intent
 
@@ -113,6 +113,7 @@ A library type holds an ordered list of entries, each a key and a change: set to
 2. its key is owned for the kind (table A);
 3. its key was already named by an earlier entry;
 4. it removes a key in a create or an add;
+4a. it sets a key to a top-level JSON `null` (refusal `NullSet`; a caller that means to remove sends a remove; a `null` nested inside a list or map is a value) — planning amendment P-1, approved 2026-12-04;
 5. its value nests a list or map deeper than 64, counting the value itself as 1, as the read side counts (fact 16);
 6. the one-entry mapping `{key: value}`, written as YAML and parsed again, is not equal to itself (R-7).
 
@@ -155,9 +156,9 @@ A library type holds an ordered list of entries, each a key and a change: set to
 
 ### E. Reads
 
-**Human show.** `ticket show` and `document show` print one line per key of `unknown_metadata`, in its key order, after the `Team:` line: `Metadata: <key> = <value>`, where the key and the compact JSON of the value both go through `render::field`, so no control character (Unicode category Cc) reaches the terminal, as for every other field (fact 20, R-15). The JSON read output does not change.
+**Human show.** `ticket show` and `document show` print one line per key of `unknown_metadata`, in the byte order of the keys (the show sorts them itself rather than trusting the map's order, which depends on `serde_json`'s `preserve_order`: planning amendment P-3), after the `Team:` line: `Metadata: <key> = <value>`, where the key and the compact JSON of the value both go through `render::field`, so no control character (Unicode category Cc) reaches the terminal, as for every other field (fact 20, R-15). The JSON read output does not change.
 
-**Filter.** A `--metadata <key[=value]>` option joins `ticket list`, `ticket ready`, `ticket blocked`, `ticket plan` (the catalog's `TICKET_LIST` and `FILTER` sets) and `document list`. It is the one repeatable option: `verb_command` gives it `ArgAction::Append` by name (fact 18), and its summary says "repeatable; all must match". The text splits at its first `=`: a key alone asks for presence.
+**Filter.** A `--metadata <key[=value]>` option joins `ticket list`, `ticket ready`, `ticket blocked`, `ticket plan` (the catalog's `TICKET_LIST` and `FILTER` sets) and `document list`. It is the one repeatable option: `verb_command` gives it `ArgAction::Append` by name (fact 18), and its summary says "repeatable; all must match". The text splits at its first `=`: a key alone asks for presence, and `key=` (an empty value) matches a key whose value is the empty string (planning amendment P-2).
 
 - `parse::validate` refuses, as a usage error, an empty key, and a key that can never be in the listed kind's `unknown_metadata`: the keys table A names explicitly for that kind, which the parser or the read takes out (facts 2, 16). Other `manyhands_*` keys are allowed in a filter, since a hand-written file can hold them (R-10).
 - The library gains a match type (key, optional text). `TicketFilter` gains a list of them, empty by default; `RepositoryService` gains a document list that takes them, and `list_documents` stays as it is.
@@ -191,7 +192,8 @@ For each of the five writes where the row applies, built test-first:
 | A lifecycle-closed ticket (ticket save, comment add) | `ticket_closed` | Nothing |
 | A request recorded by 0.2.2, without metadata, retried by this build | As before the upgrade | As before |
 | A comment with metadata in a repository with no publication remote | `ok`, publication pending | The comment, checkpointed once, its receipt proved |
-| A comment retry that finds a file, or a checkpoint, with other extra keys | `occupied_path` | Nothing |
+| A comment retry that finds its file, before its checkpoint, with other extra keys | `occupied_path` | Nothing |
+| A comment retry that finds an already committed checkpoint with other extra keys and no recorded receipt | `recovery_required`, as for a different body | Nothing |
 
 A comment with metadata reaches `published` only over SSH. That is not built test-first here: the proof it depends on is covered by unit tests (Tests, 1), and the existing `comment_publication` target runs at review-ready.
 
@@ -331,3 +333,5 @@ The static gates across the tree; the fast tier; and, once at review-ready, the 
 | Round 2, 7 | Decisions 8–12 not yet in a comment; source 7 had no row | Settled | Recorded in ticket comment `01M90J4HQGRSC0ACGQYQ4RFHFX`; row added | — |
 | Round 2, 8 | Ready, blocked and plan rows are in the relationships RFC's CLI table | Settled | Document amendments | Relationships RFC `:271`, `:275` |
 | Round 2, 9 | `render::field` escapes Cc only | Settled | E, Human show | `render.rs:245-254` |
+| Implementation plan, planning amendments | P-1 a top-level `null` set refused; P-2 `key=` matches the empty string; P-3 human show sorts keys itself | Decision | Approved by the owner with the plan, 2026-12-04; applied in B and E | Plan `c4294c88` |
+| Execution, Task 5 review | A retry that finds an already committed checkpoint with other extra keys answers `recovery_required` end to end, as a different body does today | Ruling | "Required outcomes" split into two rows; recovery unchanged in kind | Execution ledger, Task 5 |
