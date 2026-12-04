@@ -5,6 +5,7 @@
 //! after a rejection.
 
 use manyhands::{
+    canonical::metadata::{MetadataChange, MetadataPatch},
     repository::{
         DocumentCreateInput, DocumentDraft, DocumentSaveInput, FailurePoint, Mutation,
         RequestState, TicketCreateInput, TicketSaveInput, TicketSlugAssignInput,
@@ -595,5 +596,227 @@ fn the_rows_of_the_conformance_table_are_this_table_s_cases() {
             "{}",
             case.command
         );
+    }
+}
+
+/// A patch that sets each of `entries` to a JSON value.
+fn patch(entries: &[(&str, serde_json::Value)]) -> MetadataPatch {
+    MetadataPatch {
+        entries: entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), MetadataChange::Set(value.clone())))
+            .collect(),
+    }
+}
+
+/// A save of `TICKET_A` that carries `metadata`.
+fn save_with(world: &World, token: &str, metadata: MetadataPatch) -> Mutation {
+    Mutation::TicketSave(TicketSaveInput {
+        metadata,
+        ..world.save_input(TICKET_A, token)
+    })
+}
+
+/// A create of `TICKET_NEW` that carries `metadata`.
+fn create_with(world: &World, metadata: MetadataPatch) -> Mutation {
+    Mutation::TicketCreate(TicketCreateInput {
+        metadata,
+        ..world.create_input(TICKET_NEW)
+    })
+}
+
+fn wave_and_priority() -> MetadataPatch {
+    patch(&[
+        ("wave", serde_json::json!(3)),
+        ("priority", serde_json::json!("high")),
+    ])
+}
+
+#[test]
+fn a_finished_metadata_request_replays_its_stored_answer() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+
+    for create in [true, false] {
+        let (id, request_id) = if create {
+            (TICKET_NEW, REQUEST_1)
+        } else {
+            (TICKET_A, REQUEST_2)
+        };
+        let request = |world: &World, token: &str| {
+            if create {
+                create_with(world, wave_and_priority())
+            } else {
+                save_with(world, token, wave_and_priority())
+            }
+        };
+        let first = world.execute(request_id, request(&world, &token));
+        assert_eq!(
+            (first.outcome, first.code),
+            (Outcome::Success, ResultCode::Ok),
+            "{id}"
+        );
+        let source = world.worktree_source(id);
+        assert!(
+            source.contains("wave: 3\npriority: high\n"),
+            "{id}: {source}"
+        );
+        assert_eq!(world.branch_commits(id), 1, "{id}");
+        let tip = world.branch_tip(id);
+        let record = world.record(request_id);
+
+        // The tokens are stale by now, and the stored answer is returned.
+        let replay = world.execute(request_id, request(&world, &token));
+        assert_eq!(replay, first, "{id}");
+        assert_eq!(world.branch_tip(id), tip, "{id}");
+        assert_eq!(world.branch_commits(id), 1, "{id}");
+        assert_eq!(world.worktree_source(id), source, "{id}");
+        assert_eq!(world.record(request_id), record, "{id}");
+    }
+}
+
+#[test]
+fn the_same_request_with_another_metadata_patch_is_a_mismatch() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+    let first = world.execute(
+        REQUEST_1,
+        save_with(&world, &token, patch(&[("wave", serde_json::json!(3))])),
+    );
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(TICKET_A);
+    let source = world.worktree_source(TICKET_A);
+    let record = world.record(REQUEST_1);
+
+    let changed = world.execute(
+        REQUEST_1,
+        save_with(&world, &token, patch(&[("wave", serde_json::json!(4))])),
+    );
+    assert_eq!(
+        (changed.outcome, changed.code),
+        (Outcome::Error, ResultCode::RequestMismatch)
+    );
+    assert_eq!(changed.effects, Effects::not_requested());
+    assert_eq!(changed.operation_id, None);
+    // A patch against none is another request too.
+    let none = world.execute(REQUEST_1, world.save(TICKET_A, &token));
+    assert_eq!(none.code, ResultCode::RequestMismatch);
+    assert_eq!(world.branch_tip(TICKET_A), tip);
+    assert_eq!(world.worktree_source(TICKET_A), source);
+    assert_eq!(world.record(REQUEST_1), record);
+}
+
+#[test]
+fn a_metadata_patch_that_changes_nothing_is_already_applied() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+    let patch = || patch(&[("wave", serde_json::json!(3))]);
+    let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(TICKET_A);
+    let source = world.worktree_source(TICKET_A);
+
+    // Another request, from the token of the file as it is now, with the
+    // same draft and the same patch: nothing to write.
+    let again = world.execute(
+        REQUEST_2,
+        save_with(&world, &world.token(TICKET_A), patch()),
+    );
+    assert_eq!(
+        (again.outcome, again.code),
+        (Outcome::Noop, ResultCode::AlreadyApplied)
+    );
+    assert_eq!(again.effects.write, WriteEffect::Unchanged);
+    assert_eq!(world.branch_tip(TICKET_A), tip);
+    assert_eq!(world.branch_commits(TICKET_A), 1);
+    assert_eq!(world.worktree_source(TICKET_A), source);
+}
+
+#[test]
+fn a_metadata_save_with_a_stale_token_is_already_applied_when_the_committed_file_holds_it() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+    let patch = || patch(&[("wave", serde_json::json!(3))]);
+    let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(TICKET_A);
+
+    // A different request with the token of the file before the first
+    // one's write: the file is already as it intends, and committed.
+    let stale = world.execute(REQUEST_2, save_with(&world, &token, patch()));
+    assert_eq!(
+        (stale.outcome, stale.code),
+        (Outcome::Noop, ResultCode::AlreadyApplied)
+    );
+    assert_eq!(stale.effects.write, WriteEffect::Unchanged);
+    assert_eq!(world.branch_tip(TICKET_A), tip);
+    assert_eq!(world.branch_commits(TICKET_A), 1);
+}
+
+#[test]
+fn a_metadata_save_with_a_stale_token_after_another_writer_changed_the_key_is_an_external_change() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+    let patch = || patch(&[("wave", serde_json::json!(3))]);
+    let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
+    assert_eq!(first.outcome, Outcome::Success);
+    // Another writer commits another value of the key.
+    let source = world.worktree_source(TICKET_A);
+    assert!(source.contains("wave: 3\n"), "{source}");
+    let theirs = source.replace("wave: 3\n", "wave: 9\n");
+    let tip = world.commit_in_context(TICKET_A, &items::ticket_path(TICKET_A), &theirs);
+
+    let stale = world.execute(REQUEST_2, save_with(&world, &token, patch()));
+    assert_eq!(
+        (stale.outcome, stale.code),
+        (Outcome::Blocked, ResultCode::ExternalChange)
+    );
+    assert_eq!(stale.effects, Effects::not_requested());
+    assert_eq!(world.branch_tip(TICKET_A), Some(tip));
+    assert_eq!(world.worktree_source(TICKET_A), theirs);
+    assert!(world.record(REQUEST_2).is_none());
+}
+
+#[test]
+fn a_refused_ticket_metadata_patch_writes_nothing() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+    let mut too_deep = serde_json::json!("leaf");
+    for _ in 0..65 {
+        too_deep = serde_json::Value::Array(vec![too_deep]);
+    }
+    let cases: [(&str, &str, Mutation); 3] = [
+        (
+            "an owned key",
+            TICKET_A,
+            save_with(&world, &token, patch(&[("title", serde_json::json!("x"))])),
+        ),
+        (
+            "a remove in a create",
+            TICKET_NEW,
+            create_with(
+                &world,
+                MetadataPatch {
+                    entries: vec![("wave".to_owned(), MetadataChange::Remove)],
+                },
+            ),
+        ),
+        (
+            "a value 65 deep",
+            TICKET_A,
+            save_with(&world, &token, patch(&[("deep", too_deep)])),
+        ),
+    ];
+    for (what, id, mutation) in cases {
+        let refused = world.execute(REQUEST_1, mutation);
+        assert_eq!(
+            (refused.outcome, refused.code),
+            (Outcome::Error, ResultCode::InvalidInput),
+            "{what}"
+        );
+        assert_eq!(refused.effects, Effects::not_requested(), "{what}");
+        assert_eq!(refused.operation_id, None, "{what}");
+        world.assert_nothing_exists(REQUEST_1, id);
+        assert_eq!(world.request_rows(), 0, "{what}");
     }
 }

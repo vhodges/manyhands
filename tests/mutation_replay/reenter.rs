@@ -3,7 +3,10 @@
 //! not recorded.
 
 use manyhands::{
-    canonical::short_code,
+    canonical::{
+        metadata::{MetadataChange, MetadataPatch},
+        short_code,
+    },
     repository::{
         FailurePoint, Mutation, MutationDataDto, RelationshipWrite, RequestState,
         TicketCreateInput, TicketSaveInput, request_store::JournalRow,
@@ -113,6 +116,49 @@ fn a_retry_finishes_a_request_that_stopped_after_its_write() {
     // And the finished request is then answered from its record.
     let replay = world.execute(REQUEST_1, world.save(TICKET_A, &token));
     assert_eq!(replay.effects, retry.effects);
+    assert_eq!(world.branch_commits(TICKET_A), 1);
+}
+
+#[test]
+fn a_retry_completes_a_metadata_save_that_stopped_after_its_write() {
+    let mut world = failing_at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence);
+    let token = world.token(TICKET_A);
+    let metadata = || MetadataPatch {
+        entries: vec![
+            ("wave".to_owned(), MetadataChange::Set(serde_json::json!(3))),
+            (
+                "priority".to_owned(),
+                MetadataChange::Set(serde_json::json!("high")),
+            ),
+        ],
+    };
+    let save = |world: &World| {
+        Mutation::TicketSave(TicketSaveInput {
+            metadata: metadata(),
+            ..world.save_input(TICKET_A, &token)
+        })
+    };
+    let first = world.execute(REQUEST_1, save(&world));
+    assert_eq!(first.outcome, Outcome::Partial);
+    assert_eq!(first.effects.checkpoint, CheckpointEffect::Pending);
+    assert_eq!(world.branch_commits(TICKET_A), 0);
+    assert!(
+        world
+            .worktree_source(TICKET_A)
+            .contains("wave: 3\npriority: high\n")
+    );
+
+    // Re-entry runs neither `prepare` nor `validate`: the patch the binding
+    // holds reaches the domain call all the same.
+    world.reopen();
+    let retry = world.execute(REQUEST_1, save(&world));
+    assert_finished_with_its_commit(&world, REQUEST_1, &retry, 1, "the retry");
+    assert_eq!(retry.operation_id, first.operation_id);
+    let committed = world.worktree_source(TICKET_A);
+    assert!(
+        committed.contains("wave: 3\npriority: high\n"),
+        "{committed}"
+    );
     assert_eq!(world.branch_commits(TICKET_A), 1);
 }
 

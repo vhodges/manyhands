@@ -11,7 +11,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical::{self, ItemId, metadata::MetadataPatch},
+    canonical::{
+        self, ItemId,
+        metadata::{MetadataKind, MetadataPatch, MetadataVerb},
+    },
     results::{Effects, ResultCode, Scope},
 };
 
@@ -288,6 +291,16 @@ impl TicketBinding {
         self.id.to_string()
     }
 
+    /// The options of the domain call: what `prepare` or re-entry worked
+    /// out, and the request's patch. `options` itself never holds the
+    /// patch, so nothing `prepare` does can lose or change it.
+    fn write_options(&self) -> TicketWriteOptions {
+        TicketWriteOptions {
+            metadata: self.metadata.clone(),
+            ..self.options.clone()
+        }
+    }
+
     fn data(&self, slug: Option<String>, rejected: Vec<String>) -> MutationDataDto {
         MutationDataDto::Ticket(TicketMutationDto {
             id: self.id_text(),
@@ -326,7 +339,7 @@ impl TicketBinding {
                 ticket.project = project;
                 ticket.team = team;
                 ticket.body = body;
-                apply_ticket_write_options(&mut ticket.unknown, self.options.clone());
+                apply_ticket_write_options(&mut ticket.unknown, self.write_options());
                 ticket
             }
             ContextIntent::Create => {
@@ -337,7 +350,7 @@ impl TicketBinding {
                     }
                     Some(_) | None => return false,
                 }
-                apply_ticket_write_options(&mut unknown, self.options.clone());
+                apply_ticket_write_options(&mut unknown, self.write_options());
                 canonical::Ticket {
                     id: self.id.clone(),
                     title,
@@ -372,6 +385,15 @@ impl TicketBinding {
             team,
             body,
         } = self.draft.clone();
+        let verb = match self.intent {
+            ContextIntent::Create => MetadataVerb::Create,
+            ContextIntent::Edit | ContextIntent::Repair => MetadataVerb::Save,
+        };
+        self.metadata
+            .check(MetadataKind::Ticket, verb)
+            .map_err(|_| Answer::stopped(ResultCode::InvalidInput))?;
+        let mut unknown = serde_yaml::Mapping::new();
+        self.metadata.apply(&mut unknown);
         let probe = canonical::Ticket {
             id: self.id.clone(),
             title,
@@ -382,7 +404,7 @@ impl TicketBinding {
             closed_at: None,
             closed_by: None,
             body,
-            unknown: serde_yaml::Mapping::new(),
+            unknown,
         };
         canonical::serialize_item(&canonical::CanonicalItem::Ticket(probe))
             .map(|_| ())
@@ -717,7 +739,7 @@ impl save::Save for TicketBinding {
                     draft: self.draft.clone(),
                     expected_path: accepted.expectation(),
                 },
-                self.options.clone(),
+                self.write_options(),
             )
             .map(SaveReport::of)
     }

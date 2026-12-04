@@ -1,8 +1,10 @@
 use std::fs;
 
 use git2::{Config, Repository, Signature, Time, WorktreeAddOptions};
+use manyhands::canonical::metadata::{MetadataChange, MetadataPatch};
 #[cfg(unix)]
 use manyhands::repository::OwnedPathBoundary;
+use manyhands::repository::TicketWriteOptions;
 use manyhands::repository::{
     AbandonOperationOutcome, AbandonOperationRequest, AbandonableOperation, AuthoringKind,
     AuthoringTarget, CommentIndexingState, CommentPublicationState, CommentSubmissionOutcome,
@@ -4032,6 +4034,118 @@ fn ticket_edit_preserves_unknown_closure_and_exact_body() {
             .join(".manyhands/worktrees")
             .join(support::ticket_id().to_string())
             .exists()
+    );
+}
+
+/// A metadata change that sets `key` to `value`.
+fn metadata_set(key: &str, value: serde_json::Value) -> (String, MetadataChange) {
+    (key.to_owned(), MetadataChange::Set(value))
+}
+
+/// The ticket fixture with `extra` front matter lines before its known keys.
+fn ticket_with_front_matter(extra: &str) -> String {
+    support::ticket_source().replacen("---\n", &format!("---\n{extra}"), 1)
+}
+
+#[test]
+fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = ticket_with_front_matter("wave: 1\nx: gone\ncycle: c3\n");
+    source.push_str("Exact body\n");
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &source,
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                {
+                    let mut request = ticket_request(
+                        &fixture.root,
+                        ContextIntent::Edit,
+                        "Fixture ticket",
+                        "Exact body\n",
+                    );
+                    request.draft.ticket_type = "task".to_owned();
+                    request.draft.project = None;
+                    request.draft.team = None;
+                    request
+                },
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("wave", serde_json::json!(2)),
+                            ("x".to_owned(), MetadataChange::Remove),
+                            metadata_set("priority", serde_json::json!("high")),
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nwave: 2\ncycle: c3\npriority: high\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+    assert_eq!(fs::read_to_string(ticket_path(&context)).unwrap(), expected);
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, ticket_relative_path()),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn a_metadata_value_64_deep_reads_back() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    // A list nested 64 deep, counting the value itself as 1.
+    let mut deep = serde_json::json!("leaf");
+    for _ in 0..64 {
+        deep = serde_json::Value::Array(vec![deep]);
+    }
+
+    let mut request = ticket_request(&fixture.root, ContextIntent::Edit, "Fixture ticket", "");
+    request.draft.ticket_type = "task".to_owned();
+    request.draft.project = None;
+    request.draft.team = None;
+    saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                request,
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![metadata_set("deep", deep.clone())],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    let shown = enabled
+        .service
+        .show_item(&repo, &support::ticket_id())
+        .unwrap();
+    assert_eq!(shown.unknown_metadata.get("deep"), Some(&deep));
+    assert!(
+        shown.problems.iter().all(
+            |problem| problem.code != manyhands::results::ProblemCode::MetadataNotRepresentable
+        ),
+        "{:?}",
+        shown.problems
     );
 }
 

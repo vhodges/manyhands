@@ -239,6 +239,7 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 /// the form the file holds them: `deps` sorted by ID text with each ID
 /// once, `parent` one string, and neither key for a clear or an empty list.
 /// A key that is replaced keeps its place and a new one follows the others.
+/// The metadata patch is applied last of all.
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
@@ -257,11 +258,17 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
             unknown.insert("parent".into(), parent.to_string().into());
         }
     }
-    let dependencies = match options.deps {
-        RelationshipWrite::Unchanged => return,
-        RelationshipWrite::Clear => Vec::new(),
-        RelationshipWrite::Set(dependencies) => dependencies,
-    };
+    match options.deps {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => write_dependencies(unknown, Vec::new()),
+        RelationshipWrite::Set(dependencies) => write_dependencies(unknown, dependencies),
+    }
+    options.metadata.apply(unknown);
+}
+
+/// Writes `deps` sorted by ID text with each ID once, or no key for an
+/// empty list.
+fn write_dependencies(unknown: &mut serde_yaml::Mapping, dependencies: Vec<canonical::ItemId>) {
     let mut dependencies: Vec<String> = dependencies.iter().map(ToString::to_string).collect();
     dependencies.sort();
     dependencies.dedup();
