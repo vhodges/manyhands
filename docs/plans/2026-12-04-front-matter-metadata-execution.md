@@ -69,3 +69,9 @@ Rulings:
 - Task 3: complete (commits ef746b02..d882f50d, review clean).
 
 ### Task 4
+- BASE `a90e5896`. Implementer dispatched.
+- Commit `debf3697` feat: document create and save take metadata. Implementer: 13 new tests (8 failed first, 5 regression guards passed first); `mutation_replay documents::` 26/26; characterization test, clippy, fmt green; no pre-existing test edited. It wrote the domain change before the tests and showed RED by reverting `src/repository.rs` with `git checkout` and restoring it (no stash); the worktree is clean apart from this ledger (controller check).
+- Task review (Opus): spec ✅, quality approved; 0 Critical, 0 Important, 2 Minor carried to the final review: (1) `documents::a_document_metadata_save_with_a_stale_token_is_already_applied_when_the_committed_file_holds_it` uses a fixture document with no extra keys, so it cannot tell the save rule ("applying the patch changes nothing") from the create rule; commit an unnamed key first so it pins the save rule — worth fixing in the final fix wave; (2) a dead `Verb::Move` arm in the document binding's `validate` (`bind/document.rs:391-394`).
+- Task 4: complete (commits a90e5896..debf3697, review clean, 2 Minor parked).
+
+### Task 5
