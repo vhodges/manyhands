@@ -102,3 +102,10 @@ Rulings:
 - Task 8: complete (commits 017d4ae4..9e12a196, review clean, 2 Minor parked).
 
 ### Task 9
+- Ticket checkpoint comment `01M90XQGD8Z86T43PFET84XR75` (Tasks 6–8), published at `4c513c3d`.
+- BASE `4c513c3d`. Implementer dispatched (Step 3b already done).
+- Commit `9f16c9a4` docs: front-matter metadata in the RFCs and skills (3 RFCs; six skill files in each of `skills/` and `.agents/skills/`). Implementer: `cli skills::` 8 passed, `cli recovery_tables::` 5, `inventory::the_catalog_and_the_rfc_taxonomies_name_the_same_verbs` 1. The design's cli-contract line numbers had drifted; sites were found by text. `tests/cli/skills.rs` reads only `skills/`.
+- Task review (Sonnet): spec ✅, quality approved; 0 Critical, 0 Important, 4 Minor carried to the final review: an awkward phrase in `cli-conventions.md:13` ("the tasks' skills give the rules"); a run-on `ticket show` sentence in the tickets skill; the filter's refused-key list repeated in three places (a maintenance risk); and an older, unrelated inaccuracy in `cli-contract.md` (`Merged at:` placement, from vh-ssepw), not part of this diff.
+- Task 9: complete (commits 4c513c3d..9f16c9a4, review clean, 4 Minor parked).
+
+### Task 10
