@@ -8,7 +8,7 @@ manyhands_kind: document
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Ticket: vh-bwrpp (`01M90DGN5GWQ2Q4WH0PQQAT96V`). Status: **draft**, for the owner's approval, 2026-12-04.
+Ticket: vh-bwrpp (`01M90DGN5GWQ2Q4WH0PQQAT96V`). Status: **approved** by the owner, 2026-12-04, with the plan's addition to the design and edit E-1. Execution: native (inline), one whole-branch review at the end.
 
 **Goal:** Give the Import a key form's Private key file and Public key file fields a Browse… button each, and fill the public field from the chosen private key's `.pub`.
 
@@ -39,7 +39,7 @@ Ticket: vh-bwrpp (`01M90DGN5GWQ2Q4WH0PQQAT96V`). Status: **draft**, for the owne
 
 ## Plan Addition To The Design
 
-The design says a public path "already typed or chosen is never replaced". It does not say what happens to a path the page filled itself when the person then chooses a different private key. This plan treats the page's own fill as replaceable: a new private choice sets the public field to the new key's `.pub`, or empties it when there is none, so the form never holds a mismatched pair. A path the person typed or chose stays. This needs the owner's OK with the plan.
+The design says a public path "already typed or chosen is never replaced". It does not say what happens to a path the page filled itself when the person then chooses a different private key. This plan treats the page's own fill as replaceable: a new private choice sets the public field to the new key's `.pub`, or empties it when there is none, so the form never holds a mismatched pair. A path the person typed or chose stays. The owner approved it with the plan, 2026-12-04.
 
 ## Review Focus
 
