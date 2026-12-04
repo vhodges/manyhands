@@ -109,3 +109,6 @@ Rulings:
 - Task 9: complete (commits 4c513c3d..9f16c9a4, review clean, 4 Minor parked).
 
 ### Task 10
+- Step 1: main moved again (`4a26537e`: the research document `01M7ZBC57ZWK73V9Q9RQTNS76E` promoted, `docs/research/implementation_queues.md` only); merged into the ticket branch as `c952c607`, never rebased.
+- Ruling: the final whole-branch review and its single fix wave run before the static gates, the fast tier and the SSH targets, so those run once on the final tree — the plan's Task 10 order would rerun every target a fix touched — cost if wrong: none; the same gates run on the same final tree.
+- Final whole-branch review (Opus) dispatched on `4a26537e..c952c607`.
