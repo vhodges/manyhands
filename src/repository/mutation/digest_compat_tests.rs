@@ -1,0 +1,146 @@
+//! Replay across the upgrade: a request without metadata digests exactly
+//! as it did before the patch existed (design C, Digests; R-2). A request
+//! recorded by an earlier release and retried after the upgrade would
+//! otherwise answer `request_mismatch` instead of replaying.
+
+use std::path::PathBuf;
+
+use super::{
+    Binding, CommentAddBinding, CommentAddInput, DocumentBinding, DocumentCreateInput,
+    DocumentMoveInput, DocumentSaveInput, TicketBinding, TicketCreateInput, TicketSaveInput,
+    identity::{DigestSalt, IntentDigest, ScopeKey},
+};
+use crate::{
+    canonical::ItemId,
+    repository::{AuthoringKind, DocumentDraft, RelationshipWrite, RequestId, TicketDraft},
+};
+
+const REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FX1";
+const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+const DEPENDENCY: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
+const PARENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA3";
+const DOCUMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FD1";
+const COMMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC1";
+
+fn item(id: &str) -> ItemId {
+    id.parse().unwrap()
+}
+
+fn digest_of(binding: &dyn Binding) -> String {
+    let scope = ScopeKey::from_stored("/fixed/root");
+    binding
+        .fields(IntentDigest::builder(
+            DigestSalt::Request(RequestId::parse(REQUEST).unwrap()),
+            binding.command().name(),
+            &scope,
+            &binding.target(),
+        ))
+        .finish()
+        .to_string()
+}
+
+fn ticket_draft() -> TicketDraft {
+    TicketDraft {
+        title: "A ticket".to_owned(),
+        ticket_type: "task".to_owned(),
+        status: "open".to_owned(),
+        project: Some("project".to_owned()),
+        team: None,
+        body: "Body.\n".to_owned(),
+    }
+}
+
+fn document_draft() -> DocumentDraft {
+    DocumentDraft {
+        title: "A document".to_owned(),
+        body: "Body.\n".to_owned(),
+    }
+}
+
+#[test]
+fn requests_without_metadata_digest_as_before() {
+    let root = PathBuf::from("/fixed/root");
+    let ticket_create = TicketBinding::from(TicketCreateInput {
+        root: root.clone(),
+        id: item(TICKET),
+        draft: ticket_draft(),
+        deps: vec![DEPENDENCY.to_owned()],
+        parent: Some(PARENT.to_owned()),
+        initials: Some("tt".to_owned()),
+    });
+    let ticket_save = TicketBinding::from(TicketSaveInput {
+        root: root.clone(),
+        id: item(TICKET),
+        draft: ticket_draft(),
+        deps: RelationshipWrite::Set(vec![DEPENDENCY.to_owned()]),
+        parent: RelationshipWrite::Set(PARENT.to_owned()),
+        observation: "observation-token".to_owned(),
+    });
+    let document_create = DocumentBinding::from(DocumentCreateInput {
+        root: root.clone(),
+        id: item(DOCUMENT),
+        path: PathBuf::from("docs/a.md"),
+        draft: document_draft(),
+    });
+    let document_save = DocumentBinding::from(DocumentSaveInput {
+        root: root.clone(),
+        id: item(DOCUMENT),
+        draft: document_draft(),
+        observation: Some("observation-token".to_owned()),
+    });
+    let document_move = DocumentBinding::from(DocumentMoveInput {
+        root: root.clone(),
+        id: item(DOCUMENT),
+        observation: Some("observation-token".to_owned()),
+        destination_path: PathBuf::from("docs/b.md"),
+        destination_observation: "destination-token".to_owned(),
+    });
+    let comment_add = CommentAddBinding::from(CommentAddInput {
+        root,
+        kind: AuthoringKind::Ticket,
+        id: item(TICKET),
+        comment_id: item(COMMENT),
+        parent_id: None,
+        body: "A comment.\n".to_owned(),
+        created_by: None,
+    });
+
+    let digests = [
+        ("ticket create", digest_of(&ticket_create)),
+        ("ticket save", digest_of(&ticket_save)),
+        ("document create", digest_of(&document_create)),
+        ("document save", digest_of(&document_save)),
+        ("document move", digest_of(&document_move)),
+        ("comment add", digest_of(&comment_add)),
+    ];
+    let expected = [
+        (
+            "ticket create",
+            "74e28be58f73c20cba0fc2ff21e8d429b17690907b0bef0da3e2f9560260feff",
+        ),
+        (
+            "ticket save",
+            "78781e770394a88e63454b5f36906064584cd59e6c5c4e440b2a7e52f02980c0",
+        ),
+        (
+            "document create",
+            "5bf963e3ef356eecee27dfe3d58ee9dccda7c45d492f6cc0d9dc95d905916c52",
+        ),
+        (
+            "document save",
+            "6e5293f43e135ad7718890b9bda520e55ebf0e71ef16028e864e73cec8eb5e4e",
+        ),
+        (
+            "document move",
+            "d24ddda04b7433eb8cca2656bbe518a16d5f3928f9f0afcc515f10d9ad247766",
+        ),
+        (
+            "comment add",
+            "4dc4f815b0241c0df122fcc773cfb79393eed91ad167a720ec2ba7cb582c9260",
+        ),
+    ];
+    for ((name, actual), (expected_name, expected)) in digests.iter().zip(expected) {
+        assert_eq!(*name, expected_name);
+        assert_eq!(actual, expected, "{name}");
+    }
+}
