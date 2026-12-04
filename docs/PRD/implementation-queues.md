@@ -6,15 +6,20 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Approved by the owner, 2026-12-04
+**Status:** Approved by the owner, 2026-12-04, version 0.2 included.
 
-**Version:** 0.1
+**Version:** 0.2
 
 **Owner:** The product owner maintains this document. Requirement IDs are stable once published; changes to intent or acceptance criteria require an updated version and changelog entry.
 
 **Sources:** the [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04 (its decision record, decisions 1 to 15, is the authority for this PRD), and the design ticket vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`), which records the owner's later decisions on how this PRD and its RFC are organised.
 
 ## Changelog
+
+### 0.2 - 2026-12-04
+
+- Owner decisions of 2026-12-04 on the [RFC](../RFC/implementation-queues.md)'s open questions, listed under "Decisions": workers share only the Nix store (`MH-WORKER-001`), and ready work is ordered by priority, then oldest first, in every repository (`MH-FACTORY-001`, `MH-FIELD-002`).
+- Approved by the owner, 2026-12-04.
 
 ### 0.1 - 2026-12-04
 
@@ -103,7 +108,7 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 
 **Acceptance Criteria:**
 
-- A repository with no factory definitions behaves as it does without this release. No existing command needs a new argument or answers differently, apart from accepting, showing, filtering and ordering by the new optional fields.
+- A repository with no factory definitions behaves as it does without this release. No existing command needs a new argument or answers differently, apart from accepting, showing, filtering and ordering by the new optional fields, and the order of ready work (`MH-FIELD-002`), which becomes oldest first even where no ticket has a priority.
 - An adopter can define their own agents, duties, statuses and queues without changing Manyhands. Manyhands has no built-in workflow and no status with built-in meaning.
 - This project's workflow (`MH-WORKFLOW-003`) is expressed entirely as configuration, and the documentation offers it as an example to copy.
 
@@ -148,7 +153,7 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 - A ticket may have a priority: a whole number, where a smaller number is more urgent and `0` is the most urgent.
 - A ticket without a priority is valid and comes after every ticket that has one.
 - Lists of tickets can be filtered and ordered by priority.
-- Ready work, and the tickets within each batch of the plan of open work, are ordered by priority, then oldest first by creation time.
+- Ready work, and the tickets within each batch of the plan of open work, are ordered by priority, then oldest first by creation time, in every repository, including one where no ticket has a priority.
 - Priority is the only planning field in this release.
 
 ### MH-FIELD-003: Name the Person Whose Move It Is
@@ -405,7 +410,7 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 - The home directory is read-only inside the sandbox, and these are hidden: the operator's SSH keys and SSH agent, Git and forge credentials, cloud and container credentials, the password store and keyrings, browser profiles, the desktop session bus, the operator's checkout and the operator's harness logins. The harness's own model login, which belongs to the factory and not to the operator, is the only credential there.
 - The harness's skills, plugins and settings are copied fresh into the sandbox before each run, so one run cannot leave hooks for the next.
 - A worker's commit identity is its own name with a no-reply address, so people and tools can tell agents' changes and comments from people's.
-- The factory's package caches are its own, apart from the operator's, and shared between workers. Build output is not shared.
+- The factory's package caches are its own, apart from the operator's. Workers share only a package store that no run can change (the Nix store); each worker has its own writable package caches and its own build output, so one run cannot plant code that another worker runs.
 - Several workers, of one agent or of several, run at once: a build or a Manyhands write in one worker never waits for another worker's.
 
 ### MH-WORKER-002: Choose a Harness
@@ -573,7 +578,7 @@ The release succeeds when this project's own tickets are worked from a queue to 
 - **Self-declared Git identities:** a commit's author is whatever the committer says, so neither approvals nor fields reserved for a person can be tied to a particular person. Accountable role: Security Lead. Mitigation: in this release only a change from the remote counts as a person's, and anyone who can push can approve; signed commits and approver lists are roadmap work.
 - **Instructions that reach agents through repository content:** ticket text, comments and repository files are input to agents, and a collaborator can change them without approval. Accountable role: Security Lead. Mitigation: the sandbox holds no publishing credential, and the guard bounds what an agent's work can change.
 - **A resident process:** MVP PRD 0.5 removed resident CLI operation from the MVP. This PRD brings one into scope for the factory. Accountable role: Technical Lead. Mitigation: the RFC defines the dispatcher's interaction with the desktop's polling and with other writers in the same repositories.
-- **Cost of isolation:** a copy of each repository per worker costs a cold build and a build directory each. Accountable role: Technical Lead. Mitigation: shared package caches; measure before optimising further.
+- **Cost of isolation:** a copy of each repository per worker costs a cold build and a build directory each. Accountable role: Technical Lead. Mitigation: each worker keeps its package caches and build output between its runs, and workers share the Nix store; measure before optimising further.
 - **Harnesses outside Manyhands' control:** harness commands, output and rate limits change without notice. Accountable role: Technical Lead. Mitigation: the custom command template, and reading results from the ticket rather than from harness output.
 - **Overlap with project-defined fields:** vh-4wqvr adds free-form front-matter fields with filters, and vh-wahys adds declared fields. Accountable role: Technical Lead. Mitigation: the RFC defines how the three official fields relate to them. Neither known deployment uses `queue`, `priority` or `assignee` as a front-matter field today (vh-z9tge), so no migration is expected.
 
@@ -584,6 +589,11 @@ Made by the owner on 2026-12-04, after the first draft.
 1. **What keeps an approval** (`MH-WORKFLOW-002`). The design said any commit after an approval other than a clean merge of the primary branch voids it, but the closer's own `merge_ready`, its notes, the worker record and a person's comment are all commits, so no close could pass. Changes to the ticket's fields and comments keep the approval; a change to the ticket's title or body, or to any other file, voids it.
 2. **Standing consent for the factory** (Changes to the MVP PRD). Starting the dispatcher is the operator's standing consent to publish agents' work that passes the guard, and a held approval stands in for the close confirmation, for the factory only.
 3. **The dispatcher's own identity and Manyhands data** (`MH-DISPATCH-004`). The dispatcher commits under its own identity, so the history shows the factory closed a ticket rather than reading as if the operator had closed it by hand. Because it runs under the operator's account, it has its own Manyhands data directory, apart from the operator's.
+
+Made by the owner on 2026-12-04, answering the RFC's open questions (version 0.2):
+
+4. **Workers share only the Nix store** (`MH-WORKER-001`). A writable cache shared between workers would let one run plant code, such as a Cargo configuration or a patched package source, that every other worker then runs, on other repositories. Only the Nix store, which its daemon keeps immutable, is shared; each worker has its own language package caches.
+5. **One ready order everywhere** (`MH-FACTORY-001`, `MH-FIELD-002`). Ready work is ordered by priority, then oldest first, for people and the factory alike. In a repository without priorities the ready list, which lists newest activity first today, lists oldest first.
 
 ## RFC Dependencies
 
