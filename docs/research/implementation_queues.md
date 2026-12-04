@@ -84,8 +84,11 @@ Each agent loop gets it's own:
 - Clone(s)
 - Manyhands data directory (eg dispatcher sets XDG_CONFIG_HOME for each agent loop)
 - Isolated/sandboxed execution environment.
+- identity eg when setting up the environment, it should set an identity up for each one based on the name of the agent.  They can all share a single github key.
 
 ## The dispatcher
+
+The dispatcher is responsibe for running the set agent loops, it monitors them, restarts them if needed and orchestrates orderly shutdown, etc.
 
 ## The agent loop
 
