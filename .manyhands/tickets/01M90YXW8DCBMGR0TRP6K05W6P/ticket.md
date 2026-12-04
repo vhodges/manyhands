@@ -3,7 +3,7 @@ slug: vh-z9tge
 id: 01M90YXW8DCBMGR0TRP6K05W6P
 title: 'Implementation queues: PRD and RFC for the agent factory'
 type: exploration
-status: in_progress
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
@@ -31,4 +31,4 @@ The design replaces `scripts/ticket-loop` with an optional, configurable factory
 - [x] MVP PRD 0.9 changelog entry (main `1b026249`, 2026-12-04)
 - [x] RFC drafted, checked against the code, reviewed, approved by the owner and promoted (`01M9151B5T59VSZP472PDP9VRH`, main `032c2ffc`, 2026-12-04; the owner's answers to its open questions also made PRD 0.2, main `2bb450ec`)
 - [x] Wave document and Cycle tickets filed from the approved RFC (Wave 07, document `01M91C19HE0264MV1QH1CP7ZJ7`, unpromoted; Cycles vh-9h0d1, vh-s86v0, vh-fz92n, vh-r0fxr, vh-j4qek, vh-eqzn3, vh-pwd36, vh-pv168, 2026-12-04)
-- [ ] Reviewed and closed
+- [x] Reviewed and closed (approved by the owner, 2026-12-04)
