@@ -116,21 +116,39 @@ Decisions made while working this out, each with its reason. Anything marked *Pr
 
 1. **One machine runs the factory** (2026-12-04). A single dispatcher on one machine runs every agent loop for the repos it serves. Agent and queue definitions are committed and shared, but running them is not: which agents run on a machine is a local setting that is never committed, so a collaborator who pulls the definitions runs nothing until they choose to. Because one dispatcher hands out all the work, two of its agents never take the same ticket, and no lock between machines is needed. Several dispatchers working the same queues is out of scope for now. *Proposal:* the dispatcher still records on the ticket which agent has it and since when, and publishes that, so collaborators (and a later web view) can see who is working on what. It is information, not a lock.
 2. **A ticket joins a queue through a `queue` field, one queue at most** (2026-12-04). A person puts a ticket in a queue by saving its `queue` field and takes it out by clearing the field; "add ticket to queue" is that save. A queue is not a query: it is a name plus the repos that use it, so `queue add` takes no `--query`. Agents select work by queue and status, for example `queue = core` and `status = review_ready`. Reason: assignment is a deliberate act, so nothing runs on a ticket until a person has put it in a queue, and an unrelated edit can never move a ticket into automated work. It also keeps merging same-named queues across repos simple. Consequence: `queue` becomes an official, optional ticket field. That means an amendment to the canonical schema RFC, a field in the `ticket create` and `ticket save` input, a column in the index, and a `ticket list --queue` filter.
+3. **The ticket workflow** (2026-12-04). The loop understands these statuses:
+
+| Status | Who sets it | What it wakes |
+| --- | --- | --- |
+| `open` (with a queue) | a person | an implementer |
+| `implementing` | the implementer | the same implementer, to resume |
+| `waiting` | the implementer, when it needs a person | the implementer, once a person comments |
+| `review_ready` | the implementer | a reviewer |
+| `changes_requested` | the reviewer | the implementer |
+| `review_passed` | the reviewer | nobody: a person's turn |
+| `merge_approved` | a person only | a closer |
+
+A passed review comes back to a person, who reads the reviewer's notes and evidence and sets `merge_approved`. A closer agent then coordinates the final checks, the merge and the ticket's closure. Closure is still `closed_at`, not a status, and "blocked" is still worked out from `deps`, not stored. This replaces today's arrangement, in which the implementer reviews its own work with a reviewer subagent and approval is a person's comment.
+
+*Proposal:* the reviewer leaves its notes and evidence (what it checked, which tests ran and their results) as one ticket comment, which is what the person reads before approving.
+
+*Proposal:* agents cannot approve their own work. The dispatcher publishes every agent's commits, and before it does, it refuses any commit that sets `merge_approved` or changes `queue`, and flags the ticket for a person. Only a person's changes reach the remote without passing through the dispatcher. This depends on agents holding no publishing key (open question 2).
+
+*Proposal:* the closer merges the latest main into the ticket branch and runs the final checks. If they pass, the ticket is closed; in a direct repository `ticket close` merges into main and publishes. If a check fails or a conflict needs resolving, the closer leaves a note and sets `changes_requested`. The approval is then void, because the code will change after the person approved it, so the ticket goes through review and the person's approval again. A clean merge of main with passing checks needs no fresh approval.
 
 ## Open questions
 
 Raised in review on 2026-12-04, roughly in order of how much the answer changes the design.
 
-1. The ticket workflow state machine: which statuses the loop understands, which kind of agent each one wakes, what a reviewer agent leaves behind, and who may set each status and the `queue` field. Status is free text by RFC, and Manyhands cannot tell an agent's save from a person's (only comments carry `created_by`), so anything only a person should set, such as `merge_approved`, needs another guard.
-2. Execution environment: one per queue (`queue bootstrap`) or one per agent loop ("The Execution Environment")? *Proposal:* one per agent loop. A queue is not an isolation boundary, and a clone per agent keeps one agent's sandbox from touching another agent's work. The `queue bootstrap` comment would change to match.
-3. Credentials: the current script gives agents no GitHub credential and pushes from outside the sandbox. "They can all share a single github key" would reverse that.
-4. Desktop: `queue` is now an official ticket field that people set by hand, so the desktop probably needs to show and edit it, even if it shows nothing else of the factory.
-5. The query language: today's ticket filters are exact matches on status, type, project, slug, readiness and closure. Agents need at least `queue`, probably "any of" for status, and possibly conditions that are not fields, such as "a person has commented since the agent last did".
-6. Priority within a queue: the script works from an ordered list and finishes work in progress before starting more.
-7. Loop safety: a run timeout, a maximum number of runs per ticket, stall and stuck detection, rate-limit backoff, a stop switch and notifications, as the script has; and where that run state lives (locally, not in git).
-8. Where the definitions live (paths), whether they go through the item lifecycle, how a pull-request repository (which cannot commit to main) changes them, and how a pulled change to a prompt or harness command is approved before it runs.
-9. Pull-request repositories: `ticket close` there publishes the branch and gives a pull-request link instead of merging, so "`merge_approved`, then close" means different things by repository mode.
-10. How agents write: the script's loop mode bans CLI writes because the sandbox has no key and no registration. Registering each agent's clone in its own data directory would let agents use `ticket save` and `comment add`, with publication pending until the dispatcher publishes from outside the sandbox.
-11. The cost of a clone per agent: a cold Rust build and a `target/` directory each, unless caches are shared.
-12. How the loop learns a run's result: the script parses the run's last line. Reading the ticket's status after the run is more reliable.
-13. macOS: bubblewrap is Linux-only, and libgit2's socket inheritance on macOS (see Future Ideas) matters once the dispatcher starts child processes while network work runs.
+1. Execution environment: one per queue (`queue bootstrap`) or one per agent loop ("The Execution Environment")? *Proposal:* one per agent loop. A queue is not an isolation boundary, and a clone per agent keeps one agent's sandbox from touching another agent's work. The `queue bootstrap` comment would change to match.
+2. Credentials: the current script gives agents no GitHub credential, and the driver pushes and opens PRs from outside the sandbox. "They can all share a single github key" could mean agents hold the key, which would also defeat the approval guard in decision 3, or that the dispatcher holds one key and publishes for all of them.
+3. Desktop: `queue` is now an official ticket field that people set by hand, so the desktop probably needs to show and edit it, even if it shows nothing else of the factory. The same goes for setting `merge_approved`.
+4. The query language: today's ticket filters are exact matches on status, type, project, slug, readiness and closure. Agents need at least `queue`, probably "any of" for status, and possibly conditions that are not fields, such as "a person has commented since the agent last did".
+5. Priority within a queue: the script works from an ordered list and finishes work in progress before starting more.
+6. Loop safety: a run timeout, a maximum number of runs per ticket, stall and stuck detection, rate-limit backoff, a stop switch and notifications, as the script has; and where that run state lives (locally, not in git).
+7. Where the definitions live (paths), whether they go through the item lifecycle, how a pull-request repository (which cannot commit to main) changes them, and how a pulled change to a prompt or harness command is approved before it runs.
+8. Pull-request repositories: `ticket close` there publishes the branch and gives a pull-request link instead of merging, so the closer's job differs by repository mode. This repository is direct.
+9. How agents write: the script's loop mode bans CLI writes because the sandbox has no key and no registration. Registering each agent's clone in its own data directory would let agents use `ticket save` and `comment add`, with publication pending until the dispatcher publishes from outside the sandbox.
+10. The cost of a clone per agent: a cold Rust build and a `target/` directory each, unless caches are shared.
+11. How the loop learns a run's result: the script parses the run's last line. Reading the ticket's status after the run is more reliable.
+12. macOS: bubblewrap is Linux-only, and libgit2's socket inheritance on macOS (see Future Ideas) matters once the dispatcher starts child processes while network work runs.
