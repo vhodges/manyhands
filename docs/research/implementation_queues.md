@@ -16,7 +16,7 @@ There is an existing script (@docs/scripts/ticket_loop) that does this in a rudi
 - Multiple agents
 - Queues are named
 - Agents are named
-- Agents have a ticket query/filter
+- Agents have a ticket query/filter (for finding tickets to work on)
 - Multiple implementers and other kinds of agents (reviewers, etc) 
 - queues and agents decoupled from queues mostly.
 - Tickets are assigned to a queue (a new field on a ticket)
@@ -62,6 +62,13 @@ We'll probably need to 'auto import' agent and queue settings when:
 
 In other words, add creates the settings files that get checked in (and adds them to the db) but you wouldn't use add to add them to the db (maybe an import command, but I have a strong preference to do it during a poll-once)
 
+Other Commands/verbs to consider adding:
+
+- View queues by name with a list of tickets and status for each
+- Add ticket to queue
+- List agents and what they are working on
+- The dispatcher should have a simple stastus TUI that shows each agent and the ticket they are workking on, ideally with some runtime stats (how long it's been running, etc)
+
 ## Agents
 
 Agents are 1 to many to repos
@@ -75,7 +82,8 @@ Queues are 1 to many to repos
 Each agent loop gets it's own:
 
 - Clone(s)
-- Manyhands data directory (eg dispatcher sets XDG_CONFIG_HOME for each agent loop) 
+- Manyhands data directory (eg dispatcher sets XDG_CONFIG_HOME for each agent loop)
+- Isolated/sandboxed execution environment.
 
 ## The dispatcher
 
@@ -88,3 +96,13 @@ It should do the equivalent to a poll once at the top of each loop to pull in ne
 It should find an ticket to work on using the filter/query configured for the agent and the ticket workflow state machine.
 
 It should shell out to dispatch the agent with the configured prompt template with ticket id.
+
+Which harness and which model to use should be configurable per agent.
+
+## Desktop App
+
+No changes (but a remote view of the dispatcher might be a future consideration)
+
+## Web App
+
+Also for later but a web server showing the status (replicating the TUI) of the dispatcher (this is probably preferable to anything we might do in the desktop app).
