@@ -230,6 +230,11 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
                 ("--project", Some("text"), false),
             ]);
         }
+        if (resource, verb) == ("document", "list")
+            || (resource == "ticket" && matches!(verb, "list" | "ready" | "blocked" | "plan"))
+        {
+            expected.push(("--metadata", Some("key[=value]"), false));
+        }
         if (resource, verb) == ("ticket", "list") {
             expected.extend([
                 ("--closure", Some("open|closed|closing|all"), false),

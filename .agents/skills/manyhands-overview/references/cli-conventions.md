@@ -10,7 +10,7 @@ Every command shown here was run against a scratch repository. Placeholders are 
 
 ## JSON input: one object in a file
 
-A verb that takes input reads exactly one JSON object from `--input <file>`. Write the object to a file with your file tool, then pass the path. Selectors (`--repo`, `--id`) stay flags; everything else, including any body text, goes inside the object. Unknown fields are rejected, so an invented field fails rather than being ignored.
+A verb that takes input reads exactly one JSON object from `--input <file>`. Write the object to a file with your file tool, then pass the path. Selectors (`--repo`, `--id`) stay flags; everything else, including any body text, goes inside the object. Unknown fields are rejected, so an invented field fails rather than being ignored. One member is open: on a build with front-matter metadata (vh-4wqvr), `ticket create`, `ticket save`, `document create`, `document save` and `comment add` take an optional `metadata` object whose keys are the project's own, checked by rule rather than against a list (the tasks' skills give the rules). A build without it (0.2.2) rejects `metadata` like any invented field, with `invalid_input`.
 
 ```json schema=ticket_create
 {

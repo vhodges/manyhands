@@ -48,6 +48,8 @@ pub(crate) use bind::Accepted;
 pub(crate) mod command;
 mod confirm;
 mod context;
+#[cfg(test)]
+mod digest_compat_tests;
 mod dto;
 mod evidence;
 mod execute;

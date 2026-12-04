@@ -3,7 +3,8 @@
 //! the file system.
 
 use manyhands::{
-    repository::{FailurePoint, Mutation, MutationDataDto},
+    canonical::metadata::{MetadataChange, MetadataPatch},
+    repository::{DocumentCreateInput, FailurePoint, Mutation, MutationDataDto, TicketCreateInput},
     results::{
         CheckpointEffect, Effects, Envelope, FailureClass, Outcome, ResultCode, WriteEffect,
     },
@@ -13,8 +14,8 @@ use crate::support::{
     FailOnce,
     items::{self, TICKET_A},
     mutation::{
-        BODY, KeyWorld, PASSPHRASE, REQUEST_1, REQUEST_2, TICKET_NEW, TITLE, World, key_data,
-        recovery_actions, ticket_data,
+        BODY, DOCUMENT_NEW, DOCUMENT_NEW_PATH, KeyWorld, PASSPHRASE, REQUEST_1, REQUEST_2,
+        TICKET_NEW, TITLE, World, key_data, recovery_actions, ticket_data,
     },
 };
 
@@ -107,6 +108,113 @@ fn a_completed_create_retried_after_the_cache_is_lost_is_already_applied() {
     assert_eq!(other.effects, Effects::not_requested());
     assert_eq!(world.branch_commits(TICKET_NEW), 1);
     assert_eq!(world.worktree_source(TICKET_NEW), source);
+    assert!(world.record(REQUEST_2).is_none());
+    assert_eq!(world.pending_journal_rows(), 0);
+}
+
+#[test]
+fn a_ticket_create_with_metadata_retried_after_the_cache_is_lost() {
+    let patch = |value: i64| MetadataPatch {
+        entries: vec![(
+            "wave".to_owned(),
+            MetadataChange::Set(serde_json::json!(value)),
+        )],
+    };
+    let create = |world: &World, value: i64| {
+        Mutation::TicketCreate(TicketCreateInput {
+            metadata: patch(value),
+            ..world.create_input(TICKET_NEW)
+        })
+    };
+    let mut world = World::new();
+    let first = world.execute(REQUEST_1, create(&world, 3));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(TICKET_NEW);
+    let source = world.worktree_source(TICKET_NEW);
+    assert!(source.contains("wave: 3\n"), "{source}");
+
+    world.lose_cache();
+    world.rebuild();
+    // The same patch: the file is what the request intends.
+    let retry = world.execute(REQUEST_1, create(&world, 3));
+    assert_already_applied(&retry);
+    assert_eq!(world.branch_tip(TICKET_NEW), tip);
+    assert_eq!(world.branch_commits(TICKET_NEW), 1);
+    assert_eq!(world.worktree_source(TICKET_NEW), source);
+    assert_eq!(world.pending_journal_rows(), 0);
+
+    // Another patch under another request ID: the item is occupied.
+    let other = world.execute(REQUEST_2, create(&world, 4));
+    assert_eq!(
+        (other.outcome, other.code, other.failure_class()),
+        (
+            Outcome::Error,
+            ResultCode::OccupiedPath,
+            Some(FailureClass::Input)
+        )
+    );
+    assert_eq!(other.effects, Effects::not_requested());
+    assert_eq!(world.branch_commits(TICKET_NEW), 1);
+    assert_eq!(world.worktree_source(TICKET_NEW), source);
+    assert!(world.record(REQUEST_2).is_none());
+    assert_eq!(world.pending_journal_rows(), 0);
+}
+
+#[test]
+fn a_document_create_with_metadata_retried_after_the_cache_is_lost() {
+    let patch = |value: i64| MetadataPatch {
+        entries: vec![(
+            "wave".to_owned(),
+            MetadataChange::Set(serde_json::json!(value)),
+        )],
+    };
+    let create = |world: &World, value: i64| {
+        Mutation::DocumentCreate(DocumentCreateInput {
+            root: world.root.clone(),
+            id: items::item_id(DOCUMENT_NEW),
+            path: DOCUMENT_NEW_PATH.into(),
+            draft: World::document_draft(),
+            metadata: patch(value),
+        })
+    };
+    let mut world = World::new();
+    let first = world.execute(REQUEST_1, create(&world, 3));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(DOCUMENT_NEW);
+    let source = world
+        .context_source(DOCUMENT_NEW, DOCUMENT_NEW_PATH)
+        .expect("the file");
+    assert!(source.contains("wave: 3\n"), "{source}");
+
+    world.lose_cache();
+    world.rebuild();
+    // The same patch: the file is what the request intends.
+    let retry = world.execute(REQUEST_1, create(&world, 3));
+    assert_already_applied(&retry);
+    assert_eq!(world.branch_tip(DOCUMENT_NEW), tip);
+    assert_eq!(world.branch_commits(DOCUMENT_NEW), 1);
+    assert_eq!(
+        world.context_source(DOCUMENT_NEW, DOCUMENT_NEW_PATH),
+        Some(source.clone())
+    );
+    assert_eq!(world.pending_journal_rows(), 0);
+
+    // Another patch under another request ID: the path is occupied.
+    let other = world.execute(REQUEST_2, create(&world, 4));
+    assert_eq!(
+        (other.outcome, other.code, other.failure_class()),
+        (
+            Outcome::Error,
+            ResultCode::OccupiedPath,
+            Some(FailureClass::Input)
+        )
+    );
+    assert_eq!(other.effects, Effects::not_requested());
+    assert_eq!(world.branch_commits(DOCUMENT_NEW), 1);
+    assert_eq!(
+        world.context_source(DOCUMENT_NEW, DOCUMENT_NEW_PATH),
+        Some(source)
+    );
     assert!(world.record(REQUEST_2).is_none());
     assert_eq!(world.pending_journal_rows(), 0);
 }

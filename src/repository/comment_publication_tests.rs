@@ -2138,6 +2138,7 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
         }),
     );
     assert_eq!(created.code, crate::results::ResultCode::Ok, "{created:?}");
@@ -2156,6 +2157,7 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             parent_id: None,
             body: "An attributed comment.\n".into(),
             created_by: None,
+            metadata: Default::default(),
         }),
     );
     let Some(MutationDataDto::Comment(data)) = added.data.as_ref() else {
@@ -2684,4 +2686,206 @@ fn a_reused_comment_binding_corrupted_after_open_is_refused() {
             ("hand-off", refused, refused),
         ]
     );
+}
+
+/// A forged checkpoint of `binding`'s comment: a commit with the given
+/// parent and message, adding one file at `path` that holds a comment whose
+/// keys besides its own are `unknown`. Only objects are written, no ref.
+fn forged_checkpoint(
+    f: &Fixture,
+    binding: &recovery::CommentBinding,
+    body: &str,
+    unknown: serde_yaml::Mapping,
+    parent: git2::Oid,
+    message: &str,
+    path: &Path,
+) -> git2::Oid {
+    let repository = Repository::open(&f.context.worktree).unwrap();
+    let source =
+        canonical::serialize_item(&canonical::CanonicalItem::Comment(canonical::Comment {
+            id: binding.comment_id.clone(),
+            item_id: binding.item_id.clone(),
+            parent_id: binding.parent_id.clone(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            created_by: Some("Fixture <fixture@example.invalid>".into()),
+            body: body.to_owned(),
+            unknown,
+        }))
+        .unwrap();
+    let parent = repository.find_commit(parent).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    index.read_tree(&parent.tree().unwrap()).unwrap();
+    let blob = repository.blob(source.as_bytes()).unwrap();
+    index
+        .add(&git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: blob,
+            flags: 0,
+            flags_extended: 0,
+            path: path.to_str().unwrap().as_bytes().to_vec(),
+        })
+        .unwrap();
+    let tree = repository
+        .find_tree(index.write_tree_to(&repository).unwrap())
+        .unwrap();
+    let signature = repository.signature().unwrap();
+    repository
+        .commit(None, &signature, &signature, message, &tree, &[&parent])
+        .unwrap()
+}
+
+fn reviewed(value: bool) -> serde_yaml::Mapping {
+    let mut unknown = serde_yaml::Mapping::new();
+    unknown.insert("reviewed".into(), value.into());
+    unknown
+}
+
+/// A comment submitted with no remote: its binding, and the root the
+/// registry knows it under.
+fn submitted(f: &Fixture) -> (recovery::CommentBinding, PathBuf, PublishCommentRequest) {
+    let request = f.request();
+    let (receipt, _, _) = saved(
+        f.service
+            .submit_comment(request.clone(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    let root = f.root.path().canonicalize().unwrap();
+    let mut binding = f
+        .service
+        .read_comment_binding(&root, receipt.operation_id)
+        .unwrap()
+        .unwrap();
+    // The forged commits carry their own creation time.
+    binding.created_at = None;
+    binding.receipt_recorded = false;
+    (binding, root, request)
+}
+
+#[test]
+fn checkpoint_comment_accepts_extra_keys_and_still_pins_the_commit() {
+    let f = Fixture::new();
+    let (binding, _, request) = submitted(&f);
+    let repository = Repository::open(&f.context.worktree).unwrap();
+    let path = PathBuf::from(format!(
+        ".manyhands/comments/{}/{}.md",
+        binding.item_id, binding.comment_id
+    ));
+    let message = format!("Checkpoint comment {}", binding.comment_id);
+    let body = request.comment.body.as_str();
+    let pre = binding.pre_checkpoint_oid;
+    let elsewhere = PathBuf::from(format!(
+        ".manyhands/comments/{}/{}.md",
+        binding.item_id,
+        canonical::ItemId::generate()
+    ));
+    let cases: [(&str, git2::Oid, bool); 5] = [
+        (
+            "extra keys",
+            forged_checkpoint(&f, &binding, body, reviewed(true), pre, &message, &path),
+            true,
+        ),
+        (
+            "no extra keys",
+            forged_checkpoint(
+                &f,
+                &binding,
+                body,
+                serde_yaml::Mapping::new(),
+                pre,
+                &message,
+                &path,
+            ),
+            true,
+        ),
+        (
+            "a wrong message",
+            forged_checkpoint(&f, &binding, body, reviewed(true), pre, "Checkpoint", &path),
+            false,
+        ),
+        (
+            "a wrong parent",
+            {
+                // The real checkpoint is a commit that is not the one the
+                // binding recorded as the parent.
+                let real = repository.head().unwrap().target().unwrap();
+                forged_checkpoint(&f, &binding, body, reviewed(true), real, &message, &path)
+            },
+            false,
+        ),
+        (
+            "a file at another path",
+            forged_checkpoint(
+                &f,
+                &binding,
+                body,
+                reviewed(true),
+                pre,
+                &message,
+                &elsewhere,
+            ),
+            false,
+        ),
+    ];
+    for (what, oid, accepted) in cases {
+        let proved = comment_publication::checkpoint_comment(&repository, oid, &binding, &path);
+        assert_eq!(proved.is_ok(), accepted, "{what}: {proved:?}");
+        if accepted {
+            let expected = if what == "extra keys" {
+                reviewed(true)
+            } else {
+                serde_yaml::Mapping::new()
+            };
+            assert_eq!(proved.unwrap().unknown, expected, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_receipt_with_a_request_compares_the_extra_keys() {
+    let f = Fixture::new();
+    let (binding, root, request) = submitted(&f);
+    let path = PathBuf::from(format!(
+        ".manyhands/comments/{}/{}.md",
+        binding.item_id, binding.comment_id
+    ));
+    let message = format!("Checkpoint comment {}", binding.comment_id);
+    let body = request.comment.body.as_str();
+    let intended = reviewed(true);
+    for (what, held, with_request, proved) in [
+        ("the patch's value, with a request", true, true, true),
+        ("another value, with a request", false, true, false),
+        ("the patch's value, with none", true, false, true),
+        ("another value, with none", false, false, true),
+    ] {
+        let oid = forged_checkpoint(
+            &f,
+            &binding,
+            body,
+            reviewed(held),
+            binding.pre_checkpoint_oid,
+            &message,
+            &path,
+        );
+        let mut binding = binding.clone();
+        binding.checkpoint_oid = Some(oid);
+        let result = f.service.prove_comment_receipt(
+            &root,
+            &binding,
+            with_request.then_some((body, &intended)),
+        );
+        match (proved, result) {
+            (true, Ok((receipt, _))) => assert_eq!(receipt.checkpoint_oid, oid, "{what}"),
+            (false, Err(error)) => {
+                assert_eq!(error.kind, RepositoryErrorKind::OccupiedItemPath, "{what}")
+            }
+            (proved, result) => panic!("{what}: expected proved {proved}, got {result:?}"),
+        }
+    }
 }

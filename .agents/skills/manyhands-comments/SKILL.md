@@ -31,7 +31,7 @@ Mint a new `comment_id` for every comment with `manyhands-cli id new`, and a dif
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `comment add` | `comment_id` (a ULID from `id new`), `body` (string, may be empty) | `parent_id` (the ID of a comment on the same item, or null for a root comment; leaving it out is the same as null); `created_by` (string, `Name <email>`) |
+| `comment add` | `comment_id` (a ULID from `id new`), `body` (string, may be empty) | `parent_id` (the ID of a comment on the same item, or null for a root comment; leaving it out is the same as null); `created_by` (string, `Name <email>`); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=comment_add
 {
@@ -67,6 +67,28 @@ Run it with the same command line as above. A `parent_id` that is not a comment 
 
 Leave `created_by` out and the comment is by the repository's commit identity, which is the person. Set it only when the person wants the comment attributed to someone else or to you, and ask for the name and email: do not invent an address. The value must be `Name <email>`: a name, one space, then an email with an `@` in angle brackets, with no leading or trailing white space and no `<` or `>` inside either part, at most 256 bytes. A bare value such as `agent`, an empty email, or any other shape answers `invalid_input` (exit 2); rerun without `--json` to see it is the input, then fix the value.
 
+### Project-defined keys: `metadata`
+
+A comment can carry front-matter keys the project defines (a `reviewed` flag, a `severity`). This is on a build with front-matter metadata (vh-4wqvr): `comment add` takes an optional `metadata` object. A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member and writes nothing: on 0.2.2 leave it out.
+
+```json schema=comment_add
+{
+  "comment_id": "<COMMENT_ID>",
+  "body": "Reviewed: one line per paragraph.",
+  "metadata": {
+    "reviewed": true,
+    "severity": "minor"
+  }
+}
+```
+
+Send it with the `comment add` command above.
+
+- Each member sets a key on the new comment. An add removes nothing, so `null` is `invalid_input`; so is `"metadata": null` or anything but an object. `{}` is the same as leaving it out. A comment is never edited afterwards: a later change to a key is a new reply or a hand edit.
+- Manyhands' own keys are refused: `id`, `item_id`, `parent_id`, `created_at`, `created_by`, `author`, and any key that starts with `manyhands_`. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` with nothing written. The JSON answer does not say which key: rerun without `--json` to read it.
+- The keys travel with the request, as the body does: to retry, send the same input under the same `--request-id`. The comment is published and resumed like any other.
+- `comment list --json` shows them as each entry's `unknown_metadata`. The human `comment list` prints no bodies and no metadata.
+
 ## What the answer tells you
 
 Read `outcome`, `code` and `effects` first. `data` holds `comment_id`, `parent_id`, `created_by`, `publication` and `pending_reason`.
@@ -84,7 +106,7 @@ Read `outcome`, `code` and `effects` first. `data` holds `comment_id`, `parent_i
 | `error`, `busy`, exit 5, `data.blocker` with `live` true | Nothing was written. A peer is working on this item (or on the whole repository), and the CLI waited for it and gave up (a ticket save or create that sets `deps` or `parent` does not wait). | Send the same request again after a pause, with the same comment file and `--request-id` (verified: nothing was written by the busy answer, and the retry wrote the comment once the peer's operation ended). Do not resume or abandon the peer's operation. A `busy` with no `data.blocker` is the repository's file lease: send it again. |
 | `blocked`, `ticket_closed`, exit 3 | The ticket is closed. A closed ticket takes no new comment. | Tell the person. Its existing comments still read. |
 | `item_not_found` (2) | The item ID is wrong, or the `parent_id` is not a comment on this item. | `ticket list`, `document list`, `comment list`. |
-| `invalid_input` (2) | A missing or unknown field, a `comment_id` that is not a ULID, or a `created_by` that is not `Name <email>`. | Rerun without `--json` to read the field. |
+| `invalid_input` (2) | A missing or unknown field, a `comment_id` that is not a ULID, a `created_by` that is not `Name <email>`, or, on a build with front-matter metadata (vh-4wqvr), a refused `metadata`. | Rerun without `--json` to read the field. |
 | `occupied_path` (2) | The `comment_id` is the same as the item's ID. | Mint a new `comment_id`. |
 | `internal_error` (1) | Seen when a `comment_id` that was already saved is sent again under a new `--request-id`. The contract says `occupied_path` for a reused comment ID, so this is probably a product bug. | Stop. Tell the person, with the request ID from the answer. Run `comment list`: the comment is probably there. Never "retry" with another request ID. To repeat a request you do not know finished, send the same `--request-id` and the same input; the stored answer comes back and nothing is written twice. A new comment gets a new `comment_id`. |
 

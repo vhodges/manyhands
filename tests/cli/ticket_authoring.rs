@@ -1202,3 +1202,155 @@ fn ticket_optional_nonnullable_fields_and_id_errors_keep_values_private() {
     );
     assert_eq!(f.snapshot(), before);
 }
+
+#[test]
+fn metadata_sets_and_removes_keys_and_refusals_name_the_key_in_human_output_only() {
+    let f = Tickets::new();
+    let mut create = simple_create(NEW);
+    create["body"] = json!("Body stays.\n");
+    create["metadata"] = json!({"wave": "06", "cycle": "C6", "tags": ["a", "b"]});
+    f.call("create", None, REQUEST_1, &create, 0, "ok");
+    let before = f.show(NEW);
+    assert_eq!(
+        before["unknown_metadata"],
+        json!({"cycle": "C6", "tags": ["a", "b"], "wave": "06"})
+    );
+
+    // A save of only the token and `metadata`: one key goes, one changes.
+    let input =
+        json!({"observation": before["observation"], "metadata": {"cycle": null, "wave": "07"}});
+    f.save(REQUEST_2, &input, 0, "ok");
+    let after = f.show(NEW);
+    assert_eq!(
+        after["unknown_metadata"],
+        json!({"tags": ["a", "b"], "wave": "07"})
+    );
+    assert_eq!(after["title"], before["title"]);
+    assert_eq!(after["body"], before["body"]);
+    equal_values(&before, &after, &["unknown_metadata"]);
+
+    // A refused key is named in human output only, and nothing is written.
+    let snapshot = f.snapshot();
+    let refused =
+        json!({"observation": after["observation"], "metadata": {"wave": "08", "status": "x"}});
+    let value = f.save(REQUEST_3, &refused, 2, "invalid_input");
+    assert!(value["data"].is_null());
+    assert!(!value.to_string().contains("metadata.status"), "{value}");
+    let human = f.human("save", Some(NEW), REQUEST_3, &refused);
+    assert_eq!(human.status, 2);
+    assert!(human.stdout.is_empty());
+    let detail = String::from_utf8(human.stderr).unwrap();
+    assert!(detail.contains("metadata.status"), "{detail}");
+    assert_eq!(f.snapshot(), snapshot);
+    f.no_record(REQUEST_3);
+
+    // The check runs before the fill read: no such ticket, still the input.
+    let value = f.call("save", Some(OTHER), REQUEST_3, &refused, 2, "invalid_input");
+    assert!(value["data"].is_null());
+    assert_eq!(f.snapshot(), snapshot);
+    f.no_record(REQUEST_3);
+
+    // The whole field is an object or absent.
+    for bad in [Value::Null, json!([1])] {
+        let input = json!({"observation": after["observation"], "metadata": bad});
+        f.save(REQUEST_3, &input, 2, "invalid_input");
+        assert_eq!(f.snapshot(), snapshot);
+        f.no_record(REQUEST_3);
+    }
+    assert_eq!(f.show(NEW)["unknown_metadata"], after["unknown_metadata"]);
+}
+
+#[test]
+fn metadata_must_be_an_object_on_every_verb() {
+    let f = Tickets::new();
+    f.create();
+    let token = f.token(NEW);
+    let comment = "01ARZ3NDEKTSV4RRFFQ69G5FM0";
+    let snapshot = f.snapshot();
+    // Each verb with a valid input and the arguments that carry its item.
+    let verbs: [(&str, &str, Option<&str>, Value); 5] = [
+        ("ticket", "create", None, simple_create(OTHER)),
+        ("ticket", "save", Some(NEW), json!({"observation": token})),
+        (
+            "document",
+            "create",
+            None,
+            json!({"item_id": "01ARZ3NDEKTSV4RRFFQ69G5FDN", "path": "docs/new.md", "title": "T", "body": "B\n"}),
+        ),
+        (
+            "document",
+            "save",
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FDN"),
+            json!({"observation": "v1:caller-observation"}),
+        ),
+        (
+            "comment",
+            "add",
+            Some(NEW),
+            json!({"comment_id": comment, "body": "Body.\n"}),
+        ),
+    ];
+    for (resource, verb, id, valid) in &verbs {
+        for bad in [Value::Null, json!([1])] {
+            let mut input = valid.clone();
+            input["metadata"] = bad;
+            let mut extra = vec!["--request-id", REQUEST_3, "--input", "-"];
+            if let Some(id) = id {
+                extra.extend(["--id", id]);
+            }
+            let value = f.0.checked(
+                resource,
+                verb,
+                &extra,
+                &serde_json::to_vec(&input).unwrap(),
+                2,
+                "invalid_input",
+            );
+            assert!(value["data"].is_null(), "{resource} {verb}");
+            assert_eq!(f.snapshot(), snapshot, "{resource} {verb}");
+            f.no_record(REQUEST_3);
+        }
+    }
+
+    // A comment's own keys are refused, and named in human output.
+    let input = json!({"comment_id": comment, "body": "Body.\n", "metadata": {"author": "x"}});
+    let human = mutation::run(
+        &f.0.args(
+            "comment",
+            "add",
+            &["--id", NEW, "--request-id", REQUEST_3, "--input", "-"],
+        ),
+        &f.0.env,
+        &serde_json::to_vec(&input).unwrap(),
+    );
+    assert_eq!(human.status, 2);
+    let detail = String::from_utf8(human.stderr).unwrap();
+    assert!(detail.contains("metadata.author"), "{detail}");
+    assert_eq!(f.snapshot(), snapshot);
+    f.no_record(REQUEST_3);
+
+    // A lifecycle-closed ticket refuses a save and an add that carry only
+    // metadata.
+    let closed = items::RELATED_A;
+    let snapshot = f.snapshot();
+    f.call(
+        "save",
+        Some(closed),
+        REQUEST_2,
+        &json!({"observation": f.token(closed), "metadata": {"wave": "06"}}),
+        3,
+        "ticket_closed",
+    );
+    f.0.checked(
+        "comment",
+        "add",
+        &["--id", closed, "--request-id", REQUEST_3, "--input", "-"],
+        &serde_json::to_vec(
+            &json!({"comment_id": comment, "body": "Late.\n", "metadata": {"reviewed": true}}),
+        )
+        .unwrap(),
+        3,
+        "ticket_closed",
+    );
+    assert_eq!(f.snapshot(), snapshot);
+}

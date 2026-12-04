@@ -63,7 +63,9 @@ pub use dto::{
     RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
     UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
 };
-pub use items::{ClosureFilter, ProposedRelationships, ReadinessFilter, TicketFilter};
+pub use items::{
+    ClosureFilter, MetadataMatch, ProposedRelationships, ReadinessFilter, TicketFilter,
+};
 pub(crate) use items::{
     invalid_context_problem_path, is_in_item_directories, is_plain_relative, observe_in_context,
     presents_context, presents_item_contexts,
