@@ -8,13 +8,15 @@ manyhands_kind: document
 
 Ticket: vh-9h0d1 (`01M91AKV7NSDNE44YMYNP7WHWW`), branch `manyhands/ticket/01M91AKV7NSDNE44YMYNP7WHWW`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 01 design](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-design.md). Plan: [Cycle 01 implementation plan](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-implementation.md).
 
-Status: **draft**, revision 3, 2026-12-04. Revision 2 had two independent reviews; revision 3's edits have not been independently reviewed yet. Nothing has been built or run for it.
+Status: **draft**, revision 4, 2026-12-04. Revision 2 had two independent reviews and revision 3 a scoped re-review; revision 4's edits have not been independently reviewed yet. Nothing has been built or run for it.
 
 Revision history:
 
 - Revision 1 (`f5bde8bf`): first draft, after the owner's decisions 1 to 4 on the outline presented in chat, written before the design and the plan at the owner's request.
 - Revision 2 (`0b460bb2`, with design `cfe8db8a` and plan `40266e5a`): links the design and the plan, which were written next ("proceed", 2026-12-04).
 - Revision 3: two independent reviews of revision 2 (source and feasibility: 0 Blocking, 5 Important, 12 Minor; contract, consistency and completeness: 1 Blocking, 11 Important, 15 Minor), each finding checked against the source or its authority before it was applied; the owner's decisions 6 to 9 on the questions they raised.
+- Revision 3 (`6c70d3ea`, with design `cbd8f222` and plan `90fa0d17`) had a scoped re-review with an adversarial look at replay, re-entry and the read paths (1 Blocking, 2 Important, 14 Minor).
+- Revision 4: its findings, and the owner's decision 10. The blocker was a named test edit aimed at a test that cannot see the change (design E-13), not a mechanism.
 
 ## Purpose And Authority
 
@@ -92,7 +94,7 @@ An identity is `Name <address>`: a name, one space and an address in angle brack
 
 2. **Owned keys.** For a ticket, the five keys are Manyhands' own. A `metadata` patch on `ticket create` or `ticket save` that names one is refused with `invalid_input` and writes nothing; `--metadata` naming one is a `usage_error`; none appears in a ticket's `unknown_metadata`. For a document and a comment they stay project-defined keys.
 
-3. **Writing.** `ticket create` takes optional `queue` (a string), `priority` (an integer) and `assignee` (a string). `ticket save` takes each as a value or `null`: a key left out is unchanged, `null` removes it, and a value sets it. A value outside clause 1's forms, `null` on create, a `priority` that is not a JSON integer, and `worker` or `worker_since` as an input are each `invalid_input`, and nothing is written. A key that is set again keeps its place in the file; a new one is placed as a new `deps` or `parent` is placed today, before any key the same request's `metadata` adds. A save that leaves a key out keeps its value, valid or not: nothing is corrected or reported as fixed (`MH-FIELD-005`). As for every ticket save, a save with a stale observation answers `external_change` unless the file already holds what it asks, and a save that changes nothing, such as one setting a field to the value it has, answers `already_applied`. The input schema allows a `priority` of `1.0`, which the CLI refuses (K-7). Each of the three joins the request's digest only when the request carries it, so a request recorded before this Cycle replays its stored answer; the same request ID with another value answers `request_mismatch`.
+3. **Writing.** `ticket create` takes optional `queue` (a string), `priority` (an integer) and `assignee` (a string). `ticket save` takes each as a value or `null`: a key left out is unchanged, `null` removes it, and a value sets it. A value outside clause 1's forms, `null` on create, a `priority` that is not a JSON integer, and `worker` or `worker_since` as an input are each `invalid_input`, and nothing is written. A key that is set again keeps its place in the file; a new one is placed as a new `deps` or `parent` is placed today, before any key the same request's `metadata` adds. A save that leaves a key out keeps its value, valid or not: nothing is corrected or reported as fixed (`MH-FIELD-005`). As for every ticket save, a save with a stale observation answers `external_change` unless the committed file already holds what it asks, and a save that changes nothing, such as one setting a field to the value it has, answers `already_applied`. The input schema allows a `priority` of `1.0`, which the CLI refuses (K-7). Each of the three joins the request's digest only when the request carries it, so a request recorded before this Cycle replays its stored answer; the same request ID with another value answers `request_mismatch`.
 
 4. **Index.** The index holds the five values as clause 1 reads them, and the four problems. The first command of a build with this Cycle on an existing index adds them and marks the index for refresh, so lists show the fields of tickets indexed before. `ticket show` reads the fields from the ticket's file.
 
@@ -104,7 +106,7 @@ An identity is `Name <address>`: a name, one space and an address in angle brack
 
 8. **Nothing else changes.** A repository whose tickets carry none of the five keys answers every command as before, except for the order of `ticket ready`, `ticket blocked` and each batch of `ticket plan` (clause 6), the meaning of a repeated field flag (clause 5), and clause 7's five null fields, three human lines and help text.
 
-9. **Documents.** The canonical content schema, the index RFC, the CLI contract and the ticket relationships RFC say what clauses 1 to 8 say. The `manyhands-tickets` and `manyhands-finding-work` skills, in both `skills/` and `.agents/skills/`, describe the fields, the inputs, the flags and the order, each marked as on a build with ticket fields (Wave 07 Cycle 01), with what an older build answers; the overview's errors reference lists the new usage errors and owned keys. The Wave 07 document's Cycle 01 boxes are ticked through `manyhands-documents` after the close, with the owner's go-ahead.
+9. **Documents.** The canonical content schema, the index RFC, the CLI contract and the ticket relationships RFC say what clauses 1 to 8 say. The `manyhands-tickets` and `manyhands-finding-work` skills, in both `skills/` and `.agents/skills/`, describe the fields, the inputs, the flags and the order, each marked as on a build with ticket fields (Wave 07 Cycle 01), with what an older build answers, and that `index rebuild` restores the fields after an older build has written to the data directory (K-8); the overview's errors reference lists the new usage errors and owned keys. The Wave 07 document's Cycle 01 boxes are ticked through `manyhands-documents` after the close, with the owner's go-ahead.
 
 ## Acceptance And Exit Evidence
 
@@ -113,7 +115,7 @@ An identity is `Name <address>`: a name, one space and an address in angle brack
 | A1 | 1 | One table-driven library test of the reader: a row per form in clause 1's table, valid and not, for each key, including 0 and 2147483647, `+1` and `0x1`, a quoted priority, `01`, a float, a negative and a too-large priority, an empty queue and a list as a queue, an identity without `@`, with two and with surrounding whitespace, `worker` without `worker_since`, the reverse and `worker` with `worker_since: null`, a `worker_since` that is not UTC, and `null` | planned |
 | A2 | 1, 4 | A ticket with a bad value in each key, listed and shown: conforming, its ID, title and other fields intact, the field null, its problem in `problems` of list and show in the same order, also beside a computed relationship problem, as a relationship problem is (`index status` reads the file-level problems only, so it lists neither); a document with the five keys keeps them as project-defined metadata | planned |
 | A3 | 2 | The `metadata` patch refuses each of the five keys for a ticket and accepts each for a document and a comment (the existing tables); `--metadata` naming each is a `usage_error` for tickets (the existing CLI row); a ticket's `unknown_metadata` holds none of them | planned |
-| A4 | 3 | CLI contract rows: create with the three; save setting, clearing and leaving each of the three; each refused input; a stale observation and a save that changes nothing; a bad value kept by a save that leaves it out, with its problem listed. A library test of a set key keeping its place and a new one placed; library rows for the binding's own refusals; a create that stopped after its write completing on retry with its fields | planned |
+| A4 | 3 | CLI contract rows: create with the three; save setting, clearing and leaving each of the three; each refused input; a stale observation and a save that changes nothing; a bad value kept by a save that leaves it out, with its problem listed. A library test of a set key keeping its place and a new one placed; library rows for the binding's own refusals; a create retried after its result was lost completing with its fields | planned |
 | A5 | 3 | The pinned digests of requests without the new fields are unchanged; a request that carries a field replays its stored answer, and the same request ID with another value is `request_mismatch` | planned |
 | A6 | 4 | The existing migration tests, which read the column list, add the five columns once and mark the index for refresh; an index from before the five, refreshed, lists the fields (an extended `tests/read_items.rs` test) | planned |
 | A7 | 5 | One library table of the filter: "any of" within a flag, every flag across, exact comparison, absence, empty lists; CLI rows for the repeated flags on each of the four commands, `--no-queue` (also selecting a ticket whose queue is invalid) and `--no-assignee`, the two conflicts and each refused `--priority` form | planned |
@@ -123,7 +125,7 @@ An identity is `Name <address>`: a name, one space and an address in angle brack
 
 ## Product-Owner Decisions
 
-Decisions 1 to 9 are of 2026-12-04. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting; decisions 6 to 9 answer the questions the reviews of revision 2 raised.
+Decisions 1 to 10 are of 2026-12-04. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting; decisions 6 to 9 answer the questions the reviews of revision 2 raised, and decision 10 the re-review's.
 
 1. **Blocked work is in the same order as ready work.** `ticket ready` and `ticket blocked`, one library query, both list tickets by priority and then ID. Chosen over keeping blocked newest first, which would sort the two halves of one query differently.
 2. **The worker record has one problem code and is valid only as a pair.** `invalid_worker` reports a bad `worker`, a bad `worker_since`, or one without the other, and both then read as absent, as `closed_at` and `closed_by` must come together. Chosen over a fifth code, `invalid_worker_since`, which would let half a record read as present.
@@ -134,6 +136,7 @@ Decisions 1 to 9 are of 2026-12-04. Decisions 1 to 4 answer the questions asked 
 7. **`--priority` takes one to ten ASCII digits, at most 2147483647.** `+1`, `0x1`, `1.0` and an eleven-digit `00000000001` are each a `usage_error`. Chosen over whatever Rust's `u32` parsing accepts, whose forms are Rust's rather than the contract's.
 8. **An empty list in the filter type is no condition, for every field.** Cycle 04 refuses an empty list in a definition. `--queue ""` is a list holding the empty string: accepted, and matching no ticket, as `--status ""` does today. Chosen over an empty list matching nothing, which would need an "any" state on every field.
 9. **Human `show` prints the three fields for tickets only.** A document never has them. Chosen over printing `Queue: -`, `Priority: -` and `Assignee: -` on every document, as the other ticket fields are.
+10. **An older build writing to a migrated index is a known limit** (K-8), with a note in the skills to run `index rebuild` after it. Chosen over a marker column that a refresh would use to re-observe contexts an older build wrote, which adds a migration column, refresh logic and tests for a window that ends once a release carries both front ends.
 
 ## Known Limits
 
@@ -141,9 +144,10 @@ Decisions 1 to 9 are of 2026-12-04. Decisions 1 to 4 answer the questions asked 
 - K-2: YAML reads `+1`, `0x1`, `0o1` and `0b1` as the integer 1 and `-0` as 0, so each is a valid priority. Any save of the ticket rewrites the whole front matter, so it then reads `1` or `0`.
 - K-3: Values are compared exactly: `Implementation` and `implementation` are two queues, and a queue with a leading or trailing space is another queue again, since the RFC's form for a queue has no rule about spaces.
 - K-4: An identity is checked for its form only. Nothing checks that its address reaches anyone or that it names a person who has worked on the repository.
-- K-5: An integer of 2^64 or more, or below -2^63, in any front-matter key makes the YAML unreadable to the parser, so `priority: 18446744073709551616` makes the ticket nonconforming rather than giving `invalid_priority`. This is today's behaviour for any key.
+- K-5: An integer from 2^64 up to 2^128, or below -2^63, in any front-matter key makes the YAML unreadable to the parser, so `priority: 18446744073709551616` makes the ticket nonconforming rather than giving `invalid_priority`; from 2^128 the parser reads a float, which is `invalid_priority`. This is today's behaviour for any key.
 - K-6: A request recorded by an unreleased main build between vh-4wqvr and this Cycle, whose `metadata` patch named one of the five keys, is now refused as input before its record is read, so it neither replays nor resumes. No release carried the patch.
 - K-7: The input schemas give `priority` as an integer from 0, and the schema language accepts `1.0` as an integer; the CLI refuses it. The upper bound is the CLI's and the library's check, since the schemas have no `maximum`.
+- K-8: An older build that writes to the same data directory after this one has migrated it (a released desktop beside a CLI built from main) indexes a context it re-reads with null fields and no field problems, and leaves the index current. Lists and `ticket ready` then show those tickets without their fields and ignore their priorities until the ticket changes again or `index rebuild` runs; `show` reads the file and reports the index as behind. The skills say so (decision 10). The same held when `slug` was added.
 
 ## Open Questions
 
@@ -161,7 +165,7 @@ None at this revision. The rulings for the owner's eye are in the design: R-3 (t
 | Planning | A repeated flag keeps its last value today rather than being refused | settled | Field flags repeat as "any of"; `--slug` and `--closure` keep one value (clause 5) | `src/bin/manyhands-cli/parse.rs:59`, `:98-103`; `parse_tests.rs:330` |
 | Planning | Existing fixtures and goldens use `priority: 2` as a project-defined key | ruling | It becomes the field; the plan names each test edit | `tests/support/items.rs:287`; vh-4wqvr's execution ledger, Task 10 |
 | Planning | Cycle 03 runs in parallel in another session | settled | No code on its branch at `cb3721d7`; whichever lands second merges main | `ef83bebd` |
-| Planning | The change reaches `src/repository/mutation/` | settled | `mutation_remote` joins the local gate, once at review-ready | AGENTS.md, local test gate table |
+| Planning | The change reaches `src/repository/mutation/` | settled | `mutation_remote` joins the local gate, once at review-ready; superseded by the round 1 row on the SSH tier | AGENTS.md, local test gate table |
 | Review round 1, source and feasibility | Revision 2 of the three documents | review | 0 Blocking, 5 Important, 12 Minor; each checked against the source; all applied in revision 3 (design R-21 to R-24, E-11 to E-13) except the closure-test `ItemDto` sites, which are function return types, not literals | design Review Record |
 | Review round 1, contract and consistency | Revision 2 of the three documents | review | 1 Blocking (A6 named a helper, not a test), 11 Important, 15 Minor; all applied in revision 3, four as owner questions | design Review Record |
 | Review round 1 | The order of `ticket list --ready` without `--order` | decision | The list order (decision 6) | Owner, 2026-12-04; RFC "Ticket fields", Order |
@@ -170,3 +174,5 @@ None at this revision. The rulings for the owner's eye are in the design: R-3 (t
 | Review round 1 | Human `document show` and the three fields | decision | Tickets only (decision 9) | Owner, 2026-12-04 |
 | Review round 1 | A repeated flag's meaning against the CLI contract's compatibility rule | ruling | In place, as the RFC says; recorded as a departure | `docs/RFC/cli-contract.md:1139-1140` |
 | Review round 1 | The SSH tier by path | settled | `mutation_remote`, `comment_publication`, `cli_remote` (Exclusions) | AGENTS.md table; `src/repository/comment_publication_tests.rs:2127` |
+| Review round 2, scoped re-review with an adversarial angle | Revision 3 of the three documents | review | 1 Blocking (E-13 aimed at a snapshot test that reads none of the stored fields), 2 Important, 14 Minor; each checked against the source; all applied in revision 4 | design Review Record |
+| Review round 2 | An older build writing to a migrated index | decision | A known limit with a rebuild note (decision 10, K-8) | Owner, 2026-12-04; `src/repository.rs:8589` |
