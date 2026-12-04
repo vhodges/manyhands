@@ -22,7 +22,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 - [x] MVP PRD 0.9 changelog entry (main `1b026249`)
 - [x] RFC approved and promoted (main `032c2ffc`), with the owner's answers to its three open questions (decisions 19 to 21)
 - [x] Wave document and Cycle tickets filed
-- [ ] Reviewed and closed
+- [x] Reviewed and closed (merged 2026-12-04 at `b16f8e87`)
 
 ## Implementation Cycles
 
