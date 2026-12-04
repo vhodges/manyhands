@@ -49,3 +49,9 @@ Rulings:
 - Status saved `in_progress` (request in the session's ID file); start comment `01M90RVNHPGMGWGDDGMQKZQ8YN`.
 
 ### Task 1
+- BASE `21032dbe`. Implementer dispatched (cycle-implementer, Sonnet 5.5 high).
+- Commit `06dc4dff` feat: canonical metadata patch and owned keys. Tests (implementer): `--lib canonical::metadata::tests` 5 passed (RED was a compile failure), each also by exact name (1 each); clippy all-targets all-features and fmt clean.
+- Task review (Sonnet): spec ✅, quality approved; 0 Critical, 0 Important, 4 Minor carried to the final review: no `DoesNotReadBack` row (hard to produce from JSON); a repeated sort-by-key step (`metadata.rs:298`, `:330`); silent fallbacks `unwrap_or(0.0)`/`unwrap_or_default()` for unreachable non-finite cases (`:289-292`, `:311`); a redundant `super::` path in a test (`metadata_tests.rs:770`).
+- Task 1: complete (commits 21032dbe..06dc4dff, review clean).
+
+### Task 2
