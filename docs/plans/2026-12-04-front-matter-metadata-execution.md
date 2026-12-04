@@ -95,3 +95,10 @@ Rulings:
 - Task 7: complete (commits 1abe7138..aaf4c61c, review clean, 3 Minor parked).
 
 ### Task 8
+- BASE `017d4ae4`. Implementer dispatched.
+- (Task 9 Step 3b, done early by the orchestrator while Task 8 ran.) The design document is amended for P-1–P-3 (B rule 4a; E, human show and filter) and for the Task 5 ruling (the comment retry outcome row split in two), with two Review record rows; saved and published at `4cbce63e`.
+- Commit `9e12a196` feat(cli): --metadata filter and metadata lines in show. Implementer: 4 new or extended tests RED then GREEN; the Step-4 help, inventory, skills and catalog tests pass; E-4 goldens regenerated with `MANYHANDS_UPDATE_GOLDEN=1`, 60 insertions, 0 deletions, only `--metadata`; fmt, check, clippy clean.
+- Task review (Sonnet): spec ✅, quality approved; 0 Critical, 0 Important, 2 Minor carried to the final review: no test pins the usage-error message text; a key containing ` = ` makes a `Metadata:` line ambiguous to read (the format is fixed by R-15). The filter accepting a key with control characters was judged acceptable (decision 11 governs writes; R-10 the filter's refusals).
+- Task 8: complete (commits 017d4ae4..9e12a196, review clean, 2 Minor parked).
+
+### Task 9
