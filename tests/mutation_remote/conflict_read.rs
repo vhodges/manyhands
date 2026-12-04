@@ -1241,6 +1241,7 @@ fn c4_conflict_read_comment_operation() -> Result<(), FixtureError> {
             parent_id: None,
             body: "A comment on a conflicted item.\n".into(),
             created_by: None,
+            metadata: Default::default(),
         }),
     );
     assert_eq!(stopped.code, ResultCode::RecoveryRequired);

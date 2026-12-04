@@ -11,17 +11,20 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical::{self, ItemId},
+    canonical::{
+        self, ItemId,
+        metadata::{MetadataKind, MetadataPatch, MetadataVerb},
+    },
     results::{Effects, ResultCode, Scope},
 };
 
 use super::{
     super::{
         super::{
-            AuthoringKind, AuthoringTarget, ContextIntent, DocumentDraft, ExpectedPathObservation,
-            ItemDto, ItemDtoKind, RepositoryError, RepositoryErrorKind, RepositoryOperation,
-            RepositoryService, ResolvedRepository, SaveDocumentRequest, collect_canonical_sources,
-            owned_file_bytes,
+            AuthoringKind, AuthoringTarget, ContextIntent, DocumentDraft, DocumentWriteOptions,
+            ExpectedPathObservation, ItemDto, ItemDtoKind, RepositoryError, RepositoryErrorKind,
+            RepositoryOperation, RepositoryService, ResolvedRepository, SaveDocumentRequest,
+            collect_canonical_sources, owned_file_bytes,
             read::{is_plain_relative, observe_in_context},
             recovery::JournalRow,
         },
@@ -35,7 +38,7 @@ use super::{
         records::RequestRecord,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, resolve_root, save,
+    Prepared, Ran, metadata_field, resolve_root, save,
 };
 
 /// Where documents are, below a context's root.
@@ -51,6 +54,9 @@ pub struct DocumentCreateInput {
     /// forward slashes: a Markdown file below `docs/`.
     pub path: PathBuf,
     pub draft: DocumentDraft,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 /// The input of `document save`: the document's title and body, where it
@@ -63,6 +69,9 @@ pub struct DocumentSaveInput {
     /// The token `show_item` gave for the document as the caller saw it.
     /// A save without one is `invalid_input`.
     pub observation: Option<String>,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 /// The input of `document move`: the document as it is, at another path.
@@ -101,6 +110,9 @@ pub(crate) struct DocumentBinding {
     destination: Option<PathBuf>,
     /// The caller's token of a move's destination.
     destination_observation: Option<String>,
+    /// The patch the request carries, taken from the input and never
+    /// recomputed. A move carries none.
+    metadata: MetadataPatch,
     /// What `prepare` and `resume` work out. Where the document's file is,
     /// for a save and a move.
     source: Option<String>,
@@ -118,6 +130,7 @@ impl From<DocumentCreateInput> for DocumentBinding {
             id,
             path,
             draft,
+            metadata,
         } = input;
         Self {
             verb: Verb::Create,
@@ -127,6 +140,7 @@ impl From<DocumentCreateInput> for DocumentBinding {
             observation: None,
             destination: Some(path),
             destination_observation: None,
+            metadata,
             source: None,
             kept: None,
         }
@@ -141,6 +155,7 @@ impl From<DocumentSaveInput> for DocumentBinding {
             id,
             draft,
             observation,
+            metadata,
         } = input;
         Self {
             verb: Verb::Save,
@@ -150,6 +165,7 @@ impl From<DocumentSaveInput> for DocumentBinding {
             observation,
             destination: None,
             destination_observation: None,
+            metadata,
             source: None,
             kept: None,
         }
@@ -174,6 +190,7 @@ impl From<DocumentMoveInput> for DocumentBinding {
             observation,
             destination: Some(destination_path),
             destination_observation: Some(destination_observation),
+            metadata: MetadataPatch::default(),
             source: None,
             kept: None,
         }
@@ -306,8 +323,11 @@ impl DocumentBinding {
 
     /// Whether `document` is what the request intends its file to hold:
     /// the document of this ID with the title and body the request
-    /// writes. A create writes no other metadata; a save and a move carry
-    /// the file's through, so it is not compared.
+    /// writes, and the project-defined keys the patch leaves it with. A
+    /// create writes no other metadata, so its keys are the patch applied to
+    /// none. A save applies the patch to the file's own keys, so the file is
+    /// as intended exactly when applying it changes nothing; a move carries
+    /// the file's keys through, so they are not compared.
     fn holds(&self, document: &canonical::Document) -> bool {
         let Some(DocumentDraft { title, body }) = self.fields_written() else {
             return false;
@@ -324,8 +344,17 @@ impl DocumentBinding {
             && held_title == title
             && held_body == body
             && match self.verb {
-                Verb::Create => unknown.is_empty(),
-                Verb::Save | Verb::Move => true,
+                Verb::Create => {
+                    let mut intended = serde_yaml::Mapping::new();
+                    self.metadata.apply(&mut intended);
+                    *unknown == intended
+                }
+                Verb::Save => {
+                    let mut applied = unknown.clone();
+                    self.metadata.apply(&mut applied);
+                    applied == *unknown
+                }
+                Verb::Move => true,
             }
     }
 
@@ -359,11 +388,20 @@ impl DocumentBinding {
             // Every field of the draft is named, so that one added to it
             // is validated here or deliberately not.
             let DocumentDraft { title, body } = draft.clone();
+            let verb = match self.verb {
+                Verb::Create => MetadataVerb::Create,
+                Verb::Save | Verb::Move => MetadataVerb::Save,
+            };
+            self.metadata
+                .check(MetadataKind::Document, verb)
+                .map_err(|_| Answer::stopped(ResultCode::InvalidInput))?;
+            let mut unknown = serde_yaml::Mapping::new();
+            self.metadata.apply(&mut unknown);
             let probe = canonical::Document {
                 id: self.id.clone(),
                 title,
                 body,
-                unknown: serde_yaml::Mapping::new(),
+                unknown,
             };
             canonical::serialize_item(&canonical::CanonicalItem::Document(probe))
                 .map_err(|_| Answer::stopped(ResultCode::InvalidInput))?;
@@ -730,20 +768,25 @@ impl save::Save for DocumentBinding {
             }
         };
         service
-            .save_document(SaveDocumentRequest {
-                target: AuthoringTarget {
-                    root: accepted.root(),
-                    kind: AuthoringKind::Document,
-                    item_id: self.id.clone(),
-                    intent,
-                    operation_id: accepted.operation_id,
+            .save_document_with(
+                SaveDocumentRequest {
+                    target: AuthoringTarget {
+                        root: accepted.root(),
+                        kind: AuthoringKind::Document,
+                        item_id: self.id.clone(),
+                        intent,
+                        operation_id: accepted.operation_id,
+                    },
+                    source_path,
+                    destination_path: PathBuf::from(destination),
+                    draft,
+                    expected_source,
+                    expected_destination,
                 },
-                source_path,
-                destination_path: PathBuf::from(destination),
-                draft,
-                expected_source,
-                expected_destination,
-            })
+                DocumentWriteOptions {
+                    metadata: self.metadata.clone(),
+                },
+            )
             .map(SaveReport::of)
     }
 
@@ -863,6 +906,7 @@ impl Binding for DocumentBinding {
             observation,
             destination,
             destination_observation,
+            metadata,
             // Worked out by `prepare` from the input and the repository:
             // no part of what the caller asked for.
             source: _,
@@ -879,12 +923,13 @@ impl Binding for DocumentBinding {
         let destination = destination
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned());
-        builder
+        let builder = builder
             .field("title", title)
             .field("body", body)
             .field("observation", supplied(observation))
             .field("path", supplied(&destination))
-            .field("destination_observation", supplied(destination_observation))
+            .field("destination_observation", supplied(destination_observation));
+        metadata_field(builder, metadata)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {

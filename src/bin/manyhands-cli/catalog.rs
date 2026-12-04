@@ -139,6 +139,12 @@ const PROJECT: OptionSpec = option(
     false,
     "Filter by exact project text.",
 );
+const METADATA: OptionSpec = option(
+    "--metadata",
+    Some("key[=value]"),
+    false,
+    "Filter by an extra front-matter field; repeatable; all must match.",
+);
 const SLUG: OptionSpec = option(
     "--slug",
     Some("code"),
@@ -164,12 +170,13 @@ const SHOW: &[OptionSpec] = &[
         "Context worktree path; requires --path.",
     ),
 ];
-const FILTER: &[OptionSpec] = &[REPO, STATUS, TYPE, PROJECT];
+const FILTER: &[OptionSpec] = &[REPO, STATUS, TYPE, PROJECT, METADATA];
 const TICKET_LIST: &[OptionSpec] = &[
     REPO,
     STATUS,
     TYPE,
     PROJECT,
+    METADATA,
     option(
         "--closure",
         Some("open|closed|closing|all"),
@@ -316,7 +323,13 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Host or bracketed IPv6 address, with optional port (default: 22).",
         )],
     ),
-    available("document", "list", "List documents.", Required, &[REPO]),
+    available(
+        "document",
+        "list",
+        "List documents.",
+        Required,
+        &[REPO, METADATA],
+    ),
     available(
         "document",
         "show",

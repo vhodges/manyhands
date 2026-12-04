@@ -201,3 +201,43 @@ fn ticket_filter_helper_accepts_the_narrower_future_relationship_options() {
         );
     }
 }
+
+#[test]
+fn metadata_options_become_matches() {
+    let invocation = crate::parse::parse(
+        [
+            "manyhands-cli",
+            "ticket",
+            "list",
+            "--repo",
+            "/repository",
+            "--metadata",
+            "wave=06",
+            "--metadata",
+            "reviewed",
+            "--metadata",
+            "a=b=c",
+            "--metadata",
+            "empty=",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+    );
+    let crate::parse::Action::Run { args, .. } = invocation.action else {
+        panic!("expected Run")
+    };
+    let wants = |key: &str, value: Option<&str>| manyhands::repository::MetadataMatch {
+        key: key.into(),
+        value: value.map(Into::into),
+    };
+    assert_eq!(
+        ticket_filter(&args).metadata,
+        [
+            wants("wave", Some("06")),
+            wants("reviewed", None),
+            wants("a", Some("b=c")),
+            wants("empty", Some("")),
+        ]
+    );
+}

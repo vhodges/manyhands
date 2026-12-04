@@ -688,6 +688,7 @@ pub(crate) fn create_ticket(
                     deps: Vec::new(),
                     parent: None,
                     initials: None,
+                    metadata: Default::default(),
                 },
             ),
         },

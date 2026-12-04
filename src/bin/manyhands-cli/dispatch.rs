@@ -8,11 +8,11 @@ use manyhands::canonical::ItemId;
 use manyhands::repository::{
     ClosureFilter, CommentListDto, CycleListDto, DependencyDirection, DependencyTreeDto,
     DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
-    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, OperationDto, OperationId, OperationListDto,
-    PathObservationDto, PlanDto, PollingStatusDto, ProposedRelationships, PublicKeyDto, ReadError,
-    ReadinessFilter, RelationshipCheckDto, RemoteListDto, RepositoryInspectionDto,
-    RepositoryListDto, RepositoryService, ResolvedRepository, SharedKeyId, TicketFilter,
-    transport::SshAuthority,
+    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, MetadataMatch, OperationDto, OperationId,
+    OperationListDto, PathObservationDto, PlanDto, PollingStatusDto, ProposedRelationships,
+    PublicKeyDto, ReadError, ReadinessFilter, RelationshipCheckDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositoryService, ResolvedRepository, SharedKeyId,
+    TicketFilter, transport::SshAuthority,
 };
 use manyhands::results::{Envelope, ResultCode, Scope};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,18 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
         } else {
             None
         },
+        metadata: metadata_matches(args),
     }
+}
+
+fn metadata_matches(args: &ArgMatches) -> Vec<MetadataMatch> {
+    args.try_get_many::<String>("metadata")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+        .map(|text| parse::metadata_match(text))
+        .collect()
 }
 
 fn repository_path(args: &ArgMatches) -> Result<PathBuf, ReadError> {
@@ -294,7 +305,7 @@ fn document_list(
     Ok(Envelope::read_success(
         "document list",
         repo.scope(),
-        service.list_documents(&repo)?,
+        service.list_documents_matching(&repo, &metadata_matches(args))?,
     ))
 }
 

@@ -234,6 +234,8 @@ Ready, blocked and plan accept the ticket list filters (`status`, `type`,
 unless the query defines its own, and by ULID within a batch or tie. Lists are
 complete; silent truncation is forbidden.
 
+Amended 2026-12-04 by vh-4wqvr (front-matter metadata): ready, blocked and plan also accept the repeatable `--metadata key[=value]` filter, which matches a ticket's project-defined front-matter keys as `ticket list` does (see the [CLI contract](cli-contract.md#list-ordering)). Like every filter here, it chooses which tickets are returned and never what a ticket depends on: readiness is still decided against every ticket the index holds.
+
 Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): closed and closing. A ticket reads **closed** when the primary's copy of it holds closure metadata, and **closing** when a copy that is not the primary's holds `closed_at` and `closed_by` and the primary's copy is open or absent. The primary's copy is the row the index stores for a context that is not an active item context, normally the root checkout's working tree. This amends "the index's effective copy" for closure only: the effective copy still decides every other field, but the closure state is derived from both copies, in both modes. So a closure that only a ticket's own context holds, an interrupted direct close's included, reads `closing` where it read `closed`, and an open branch copy beside a closed primary copy reads `closed`, with the primary's `closed_at` and `closed_by`. Readiness treats `closing` as open: a dependent of a closing ticket is blocked, with the reason `closing_dependency` in place of `open_dependency`, until the primary's copy holds the closure, and the dependency lines, the tree's lines and a parent's state report `closing`. The queries leave closing tickets themselves out: Ready, Blocked and the `--ready` and `--blocked` list filters never list one; Plan computes its batches with closing tickets as open tickets and then removes them from its batches and from `unplannable` as a filter removes tickets, so every batch keeps the number it has in the plan of every ticket and a batch left empty is not listed (`plan.schema.json` and the code's documentation of `PlanDto` say so); Critical path gives a closing ticket no length and leaves it out of the chain. A closing ticket's own readiness is computed as an open ticket's, and the made-ready report is unchanged. `ticket list --closure open` includes closing tickets and `--closure closing` selects only them.
 
 A ticket closure result additionally reports the tickets that became ready
@@ -268,11 +270,11 @@ They follow its target, JSON, error and exit rules.
 
 | Commands | Inputs and behavior |
 | --- | --- |
-| `ticket ready`, `ticket blocked` | Optional list filters. Blocked returns each ticket's reasons. |
+| `ticket ready`, `ticket blocked` | Optional list filters, `--metadata key[=value]` (repeatable) among them since 2026-12-04 (vh-4wqvr). Blocked returns each ticket's reasons. |
 | `ticket deps` | `--id` selects the ticket; `--direction down\|up\|both` (default `down`, the tickets it depends on); optional `--depth`. |
 | `ticket children` | `--id` selects the parent. |
 | `ticket cycles` | No input. Zero cycles is success with an empty result. |
-| `ticket plan`, `ticket critical-path` | Optional list filters for plan. |
+| `ticket plan`, `ticket critical-path` | Optional list filters for plan, `--metadata key[=value]` (repeatable) among them since 2026-12-04 (vh-4wqvr). |
 | `ticket find` | `--slug <text>`; returns every match. No match is success with an empty result, not an error. |
 | `ticket check` | Required `--repo`, `--id` and at least one of `--deps <ULID,...>` or `--parent <ULID>`. Read-only complete proposal; rejection is in `data.rejection` with `ok`, exit 0. |
 | `ticket slug-assign` | `--id` and `observation`; adds a generated slug to a ticket that has none. Optional `initials`. |
@@ -303,6 +305,7 @@ Existing verbs change as follows.
   malformed IDs), unlike the check flags' `invalid_id`. `ticket create`
   also accepts optional `initials`. Neither accepts `slug`. See the
   [C3 input schemas and examples](cli-contract.md#c3-authoring-options-and-input-schemas).
+- **Amended 2026-12-04 by vh-4wqvr (front-matter metadata):** the closed `--input` objects of `ticket create` and `ticket save` also accept an optional `metadata` object, the one open object in an input schema, for the ticket's project-defined front-matter keys. `metadata` cannot name `slug`, `parent` or `deps`: they are refused as keys Manyhands owns, and the relationship inputs above stay the only way to set them. See the [CLI contract](cli-contract.md#c2-mutation-options-and-input-schemas).
 - `ticket list` and `ticket show` include `slug`, `parent`, `deps`, readiness
   and any relationship problems. `ticket list` accepts `--slug` as a
   whole-code, case-insensitive filter and `--ready` / `--blocked`.

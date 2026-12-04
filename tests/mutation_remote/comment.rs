@@ -163,6 +163,7 @@ fn comment_on(
         parent_id: parent.map(|parent| parent.parse().unwrap()),
         body: body.to_owned(),
         created_by: created_by.map(str::to_owned),
+        metadata: Default::default(),
     })
 }
 

@@ -7,6 +7,10 @@ use serde::{
     de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 
+use manyhands::canonical::metadata::{
+    MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
+};
+
 use super::render;
 
 pub struct InputObject {
@@ -42,6 +46,12 @@ pub enum InputError {
         field: &'static str,
         allowed: &'static [&'static str],
     },
+    /// A `metadata` member the library's check refuses: the key, never the
+    /// value, and why.
+    Metadata {
+        key: String,
+        reason: &'static str,
+    },
 }
 
 impl InputError {
@@ -71,6 +81,32 @@ impl InputError {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::Metadata { key, reason } => format!(
+                "Input field {} is refused: {reason}.",
+                render::field(&format!("metadata.{key}"))
+            ),
+        }
+    }
+}
+
+impl InputError {
+    /// The refusal of a `metadata` entry. An associated function, not a
+    /// `From` impl, which would leave `?` over a closure's error ambiguous.
+    fn metadata(problem: MetadataProblem) -> Self {
+        let reason = match problem.refusal {
+            MetadataRefusal::InvalidKey => {
+                "a key must not be empty or hold a control character or ="
+            }
+            MetadataRefusal::OwnedKey => "Manyhands owns this key",
+            MetadataRefusal::RepeatedKey => "the key is named twice",
+            MetadataRefusal::RemoveOnCreate => "a create cannot remove a key",
+            MetadataRefusal::NullSet => "a null value removes the key",
+            MetadataRefusal::TooDeep => "the value is nested too deeply",
+            MetadataRefusal::DoesNotReadBack => "the value does not read back as written",
+        };
+        Self::Metadata {
+            key: problem.key,
+            reason,
         }
     }
 }
@@ -217,6 +253,41 @@ impl InputObject {
         }
     }
 
+    /// The optional `metadata` object as a patch, one entry per member in
+    /// key order: a value sets the key and `null` removes it. Absent and `{}`
+    /// are both the empty patch; anything but an object, `null` included,
+    /// is `WrongType`. The library's own check runs here, so that a refused
+    /// key is named in human output before anything is read or written.
+    pub fn metadata(
+        &self,
+        kind: MetadataKind,
+        verb: MetadataVerb,
+    ) -> Result<MetadataPatch, InputError> {
+        let patch = match self.fields.get("metadata") {
+            None => return Ok(MetadataPatch::default()),
+            Some(Json::Object(members)) => MetadataPatch {
+                entries: members
+                    .iter()
+                    .map(|(key, value)| {
+                        let change = match value {
+                            Json::Null => MetadataChange::Remove,
+                            value => MetadataChange::Set(value.to_value()),
+                        };
+                        (key.clone(), change)
+                    })
+                    .collect(),
+            },
+            Some(_) => {
+                return Err(InputError::WrongType {
+                    field: "metadata",
+                    expected: "an object",
+                });
+            }
+        };
+        patch.check(kind, verb).map_err(InputError::metadata)?;
+        Ok(patch)
+    }
+
     /// An optional object that may be null: the outer `None` is a field that
     /// is absent, `Some(None)` is one that is null.
     pub fn nullable_object(
@@ -283,11 +354,29 @@ pub fn schema_name(resource: &str, verb: &str) -> String {
 #[derive(Clone)]
 enum Json {
     Null,
-    Bool(#[allow(dead_code)] bool),
+    Bool(bool),
     Number(serde_json::Number),
     String(String),
     Array(Vec<Json>),
     Object(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn to_value(&self) -> serde_json::Value {
+        match self {
+            Self::Null => serde_json::Value::Null,
+            Self::Bool(value) => serde_json::Value::Bool(*value),
+            Self::Number(value) => serde_json::Value::Number(value.clone()),
+            Self::String(value) => serde_json::Value::String(value.clone()),
+            Self::Array(values) => values.iter().map(Self::to_value).collect(),
+            Self::Object(members) => serde_json::Value::Object(
+                members
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.to_value()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Json {

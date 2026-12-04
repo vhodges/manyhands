@@ -13,19 +13,19 @@ use std::{
 use manyhands::{
     repository::{
         ChangeSource, ClosureFilter, ClosureState, FailurePoint, IndexState, ItemContextKind,
-        ItemDto, ItemDtoKind, ItemListDto, ReadError, ReadinessFilter, ReadinessReasonCode,
-        ReadinessState, RefreshOutcome, RefreshRepositoryRequest, RepositoryErrorKind,
-        RepositoryService, TicketFilter,
+        ItemDto, ItemDtoKind, ItemListDto, MetadataMatch, ReadError, ReadinessFilter,
+        ReadinessReasonCode, ReadinessState, RefreshOutcome, RefreshRepositoryRequest,
+        RepositoryErrorKind, RepositoryService, TicketFilter,
     },
     results::{Envelope, Outcome, ProblemCode, ResultCode},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::items::{
-    CLOSURE, DOCUMENT_A, DOCUMENT_B, DOCUMENT_C, TICKET_A, TICKET_B, TICKET_C, commit,
-    context_worktree, create_document_context, degraded_service, document_source, index, item_id,
-    never_refreshed_repository, rebuild, rebuild_as, refresh, refresh_as, refresh_completely,
-    ticket_path, ticket_source, ticket_source_with, write,
+    CLOSURE, DOCUMENT_A, DOCUMENT_B, DOCUMENT_C, TICKET_A, TICKET_ABSENT, TICKET_B, TICKET_C,
+    commit, context_worktree, create_document_context, degraded_service, document_source, index,
+    item_id, never_refreshed_repository, rebuild, rebuild_as, refresh, refresh_as,
+    refresh_completely, ticket_path, ticket_source, ticket_source_with, write,
 };
 
 #[path = "read_items/local_sync.rs"]
@@ -1346,6 +1346,7 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
             closure: ClosureFilter::Closed,
             slug: text("absent"),
             readiness: Some(ReadinessFilter::Ready),
+            metadata: Vec::new(),
         },
     ] {
         let filtered = service.list_tickets(&repo, &filter).unwrap();
@@ -6664,4 +6665,206 @@ fn a_closed_ticket_s_link_is_no_longer_offered() {
     assert_eq!(open.closure.as_ref().unwrap().state, ClosureState::Open);
     assert_eq!(open.pull_request, Some(given_link(TICKET_B)));
     assert_git_transport_uninitialized();
+}
+
+fn metadata_match(key: &str, value: Option<&str>) -> MetadataMatch {
+    MetadataMatch {
+        key: key.to_owned(),
+        value: value.map(str::to_owned),
+    }
+}
+
+#[test]
+fn lists_filter_by_metadata() {
+    let (fixture, enabled) = enabled();
+    let root = &fixture.root;
+    let service = &enabled.service;
+    // A ready and a blocked ticket in one area, a ready one in another, one
+    // with no metadata, and a file that is no ticket at all.
+    write(
+        root,
+        &ticket_path(TICKET_A),
+        &ticket_source(TICKET_A, "A", "area: core\nlabels: [x, 7]\n"),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_B),
+        &ticket_source(TICKET_B, "B", &format!("area: core\ndeps: [{TICKET_A}]\n")),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_C),
+        &ticket_source(TICKET_C, "C", "area: ui\nlabels: [y]\n"),
+    );
+    let malformed = format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\n{SENTINEL}: 1\n{SENTINEL}: 2\n---\nBroken.\n"
+    );
+    write(root, &ticket_path(TICKET_ABSENT), &malformed);
+    write(
+        root,
+        "docs/a.md",
+        &document_source(DOCUMENT_A, "A", "audience: internal\nreviewed: true\n"),
+    );
+    write(
+        root,
+        "docs/b.md",
+        &document_source(DOCUMENT_B, "B", "audience: public\nreviewed: true\n"),
+    );
+    write(root, "docs/c.md", &document_source(DOCUMENT_C, "C", ""));
+    write(
+        root,
+        MARKER_PATH,
+        "---\nmanyhands_managed: true\n---\nOnly a marker.\n",
+    );
+    refresh_completely(service, root);
+    let repo = service.resolve_repository(root).unwrap();
+    let with = |metadata: Vec<MetadataMatch>, readiness: Option<ReadinessFilter>| TicketFilter {
+        readiness,
+        metadata,
+        ..Default::default()
+    };
+    let area = |value: &str| vec![metadata_match("area", Some(value))];
+    let listed = |list: &ItemListDto| {
+        let mut ids: Vec<Option<String>> = list.items.iter().map(|item| item.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    let some = |ids: &[&str]| -> Vec<Option<String>> {
+        let mut ids: Vec<Option<String>> = ids.iter().map(|id| Some((*id).to_owned())).collect();
+        ids.sort();
+        ids
+    };
+
+    // list_tickets: the matching tickets, and the nonconforming entry whatever
+    // the filter.
+    let tickets = |metadata| service.list_tickets(&repo, &with(metadata, None)).unwrap();
+    assert_eq!(
+        listed(&tickets(area("core"))),
+        with_entry(&some(&[TICKET_A, TICKET_B]))
+    );
+    assert_eq!(listed(&tickets(area("ui"))), with_entry(&some(&[TICKET_C])));
+    assert_eq!(
+        listed(&tickets(vec![metadata_match("area", None)])),
+        with_entry(&some(&[TICKET_A, TICKET_B, TICKET_C]))
+    );
+    // A list element, a number in a list, and two matches that must both hold.
+    assert_eq!(
+        listed(&tickets(vec![metadata_match("labels", Some("7"))])),
+        with_entry(&some(&[TICKET_A]))
+    );
+    assert_eq!(
+        listed(&tickets(vec![
+            metadata_match("area", Some("core")),
+            metadata_match("labels", Some("x")),
+        ])),
+        with_entry(&some(&[TICKET_A]))
+    );
+    assert_eq!(
+        listed(&tickets(vec![
+            metadata_match("area", Some("ui")),
+            metadata_match("labels", Some("x")),
+        ])),
+        with_entry(&[])
+    );
+    // Exact and case-sensitive.
+    assert_eq!(listed(&tickets(area("Core"))), with_entry(&[]));
+    assert_eq!(listed(&tickets(area("missing"))), with_entry(&[]));
+
+    // Ready and blocked.
+    let ready = service
+        .ticket_readiness(&repo, &with(area("core"), Some(ReadinessFilter::Ready)))
+        .unwrap();
+    assert_eq!(ids(&ready), [Some(TICKET_A)]);
+    let blocked = service
+        .ticket_readiness(&repo, &with(area("core"), Some(ReadinessFilter::Blocked)))
+        .unwrap();
+    assert_eq!(ids(&blocked), [Some(TICKET_B)]);
+    let ready_ui = service
+        .ticket_readiness(&repo, &with(area("ui"), Some(ReadinessFilter::Ready)))
+        .unwrap();
+    assert_eq!(ids(&ready_ui), [Some(TICKET_C)]);
+
+    // The plan keeps the batch numbers of the whole plan.
+    let plan = service
+        .ticket_plan(&repo, &with(area("core"), None))
+        .unwrap();
+    let batches: Vec<(u64, Vec<&str>)> = plan
+        .batches
+        .iter()
+        .map(|batch| {
+            (
+                batch.batch,
+                batch
+                    .items
+                    .iter()
+                    .filter_map(|item| item.id.as_deref())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(batches, [(1, vec![TICKET_A]), (2, vec![TICKET_B])]);
+    let plan_ui = service.ticket_plan(&repo, &with(area("ui"), None)).unwrap();
+    let batches: Vec<(u64, Vec<&str>)> = plan_ui
+        .batches
+        .iter()
+        .map(|batch| {
+            (
+                batch.batch,
+                batch
+                    .items
+                    .iter()
+                    .filter_map(|item| item.id.as_deref())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(batches, [(1, vec![TICKET_C])]);
+
+    // Documents: the matching ones, and the nonconforming entries, listed
+    // whatever the filter.
+    let documents = |metadata: Vec<MetadataMatch>| {
+        let list = service.list_documents_matching(&repo, &metadata).unwrap();
+        list.items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        documents(vec![metadata_match("audience", Some("internal"))]),
+        [Some(DOCUMENT_A.to_owned()), None]
+    );
+    assert_eq!(
+        documents(vec![metadata_match("reviewed", Some("true"))]),
+        [
+            Some(DOCUMENT_A.to_owned()),
+            Some(DOCUMENT_B.to_owned()),
+            None
+        ]
+    );
+    assert_eq!(
+        documents(vec![
+            metadata_match("reviewed", None),
+            metadata_match("audience", Some("public")),
+        ]),
+        [Some(DOCUMENT_B.to_owned()), None]
+    );
+    assert_eq!(
+        documents(vec![metadata_match("audience", Some("none"))]),
+        [None]
+    );
+    // list_documents, and no match, are every document.
+    assert_eq!(
+        service.list_documents(&repo).unwrap(),
+        service.list_documents_matching(&repo, &[]).unwrap()
+    );
+    assert_eq!(service.list_documents(&repo).unwrap().items.len(), 4);
+    assert_git_transport_uninitialized();
+}
+
+/// What a list filtered to `ids` is: those, and the nonconforming entry.
+fn with_entry(ids: &[Option<String>]) -> Vec<Option<String>> {
+    let mut all = ids.to_vec();
+    all.push(None);
+    all.sort();
+    all
 }
