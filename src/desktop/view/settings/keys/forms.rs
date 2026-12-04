@@ -9,6 +9,10 @@
 //! Make a new key leaves it shown, and Use a key I already have… is
 //! unavailable, saying why (R-57). Cancel ends the retry; the Generate form
 //! stays shown.
+//!
+//! The Import form's key file fields each have a Browse… (`browse`), with
+//! one note under them and a line saying where keys usually are (ticket
+//! vh-bwrpp).
 
 use gpui_kit::{
     ClickEvent, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
@@ -24,10 +28,10 @@ use super::super::{kit_button::wrapped_kit, wrapped};
 use super::render::{heading, text};
 use super::{
     CONFIRMATION, CONFIRMATION_FIELD, GENERATE, GENERATE_HEADING, GENERATE_NOTE, GENERATE_SUBMIT,
-    IMPORT, IMPORT_HEADING, IMPORT_LABEL_FIELD, IMPORT_NOTE, IMPORT_SUBMIT, KeysPage, LABEL,
-    LABEL_FIELD, MAKE_ID, MAKE_KEY, PASSPHRASE, PASSPHRASE_FIELD, PRIVATE_FIELD, PRIVATE_PATH,
-    PUBLIC_FIELD, PUBLIC_PATH, RETRY, RETRY_CANCEL, RETRY_CANCEL_ID, RETRY_FIRST, USE_EXISTING,
-    USE_EXISTING_ID, retrying_line,
+    IMPORT, IMPORT_HEADING, IMPORT_LABEL_FIELD, IMPORT_NOTE, IMPORT_SUBMIT, KEYS_LOCATION,
+    KeysPage, LABEL, LABEL_FIELD, MAKE_ID, MAKE_KEY, PASSPHRASE, PASSPHRASE_FIELD, PRIVATE_PATH,
+    PUBLIC_PATH, RETRY, RETRY_CANCEL, RETRY_CANCEL_ID, RETRY_FIRST, USE_EXISTING, USE_EXISTING_ID,
+    browse::KeyFile, retrying_line,
 };
 
 /// The form a button shows.
@@ -187,8 +191,15 @@ impl KeysPage {
             .gap_2()
             .child(heading("key-import-heading", IMPORT_HEADING))
             .child(self.field(IMPORT_LABEL_FIELD, LABEL, cx))
-            .child(self.field(PRIVATE_FIELD, PRIVATE_PATH, cx))
-            .child(self.field(PUBLIC_FIELD, PUBLIC_PATH, cx))
+            .child(self.key_file(KeyFile::Private, PRIVATE_PATH, cx))
+            .child(self.key_file(KeyFile::Public, PUBLIC_PATH, cx))
+            .children(self.browse_note(cx))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(text("key-import-location", KEYS_LOCATION)),
+            )
             .child(div().text_xs().text_color(muted).child(IMPORT_NOTE))
             .children(
                 self.import_message
