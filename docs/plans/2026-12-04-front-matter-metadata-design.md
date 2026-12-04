@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Design: Project-Defined Front-Matter Fields
 
-Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **approved** by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed). Amended 2026-12-04 during implementation by the plan's approved planning amendments P-1–P-3 (B rule 4a; E) and by an execution ruling on the comment retry rows of "Required outcomes" (execution ledger, Task 5). Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
+Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **implemented**, 2026-12-04 (vh-4wqvr's review approved by the owner). Approved by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed). Amended 2026-12-04 during implementation by the plan's approved planning amendments P-1–P-3 (B rule 4a; E) and by an execution ruling on the comment retry rows of "Required outcomes" (execution ledger, Task 5), and at the owner's note that `priority` is becoming a standard ticket field, after which the Intent no longer names it (or an estimate) as a project key. Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
 
 ## Intent
 
