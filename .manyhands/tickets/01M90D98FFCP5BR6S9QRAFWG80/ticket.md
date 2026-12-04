@@ -3,7 +3,7 @@ slug: vh-4wqvr
 id: 01M90D98FFCP5BR6S9QRAFWG80
 title: Ticket and document create and save take project-defined front-matter fields
 type: gap
-status: review_ready
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
