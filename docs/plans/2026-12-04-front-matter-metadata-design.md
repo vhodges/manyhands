@@ -6,13 +6,13 @@ manyhands_kind: document
 ---
 # Design: Project-Defined Front-Matter Fields
 
-Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **draft**, review round 1 applied, not yet approved. Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
+Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **draft**, review rounds 1 and 2 applied (round 2's edits not independently reviewed), not yet approved. Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
 
 ## Intent
 
 Projects keep their own front matter on items: this repository's tickets carry `wave` and `cycle`, its documents carry `date`, `author`, `status` and `tags`, and other projects want a priority, a component or an estimate. Manyhands already keeps such keys through every save, and reads already report them as `unknown_metadata`, but nothing can write them: `ticket create`, `ticket save`, `document create`, `document save` and `comment add` accept only the keys Manyhands defines. Today the only way in is to edit the file by hand outside Manyhands and save over it. This change lets those five writes set, change and remove a project's own keys, lets lists filter by them, and prints them in human `show` output.
 
-## Decisions (owner, 2026-12-04, in the planning chat; 1–7 recorded in ticket comment `01M90EKTH7NW4XFM4JBK88VBHD`, 8–12 in the next planning comment)
+## Decisions (owner, 2026-12-04, in the planning chat; 1–7 recorded in ticket comment `01M90EKTH7NW4XFM4JBK88VBHD`; 8–12 to be recorded in the next planning comment, not yet written)
 
 1. **Free-form keys now.** Any key Manyhands does not own may be written, within decision 11. Declaring a repository's fields in `.manyhands/config.toml` is vh-wahys (`01M90DJNSAKDKAE9PQZT1Q04NX`), which builds on this ticket; the two are not mutually exclusive.
 2. **Values are JSON values**, as reads report them: string, number, boolean, list or map, written as the matching YAML. Null removes a key.
@@ -23,7 +23,7 @@ Projects keep their own front matter on items: this repository's tickets carry `
 7. **vh-j39te** (`01M5X0YK5JQSMEZH59K38X8458`) keeps the desktop details sheet and the drafts store, drops the library and CLI parts (moved here) and depends on this ticket.
 8. **Comments stay in scope** after the owner was told they bring in the comment retry path and the `comment_publication` SSH target.
 9. **Design documents:** this design and an implementation plan, as managed documents, with no Cycle document, as vh-f3wts did.
-10. **The comment checkpoint proof drops its empty-unknown check** (review round 1, source finding 1). The proof keeps pinning the checkpoint commit by its exact message, its parent and its one added file, and accepts any extra keys as it already accepts any body.
+10. **The comment checkpoint proof drops its empty-unknown check** (review round 1, source finding 1). The proof keeps pinning the checkpoint commit by its exact message, its parent and its one added file, and treats extra keys as it treats the body: `checkpoint_comment` compares neither, and the receipt proof compares both with the request when it has one (R-20; this sentence was corrected in review round 2, which found that the receipt proof compares the body).
 11. **Key rules beyond the owned keys:** a key that is empty, holds a control character or holds `=` is refused (review round 1, contract finding 1). Every key Manyhands writes can then be named by the filter.
 12. **A refused key is named in human output only;** the JSON answer is `invalid_input` with no detail, as for every input error today. Stated to the owner as the default on 2026-12-04; no objection.
 
@@ -56,7 +56,7 @@ Read on main `54e47e5c`. Line numbers are approximate where marked `~`.
 4. A ticket edit sets the six draft fields on the parsed file and then applies `TicketWriteOptions` to `unknown` with `apply_ticket_write_options` (`src/repository.rs:245`, `~:3416-3443`): a replaced key keeps its place and a new one follows the others. A ticket create starts from an empty mapping plus `slug`, `parent` and `deps` (`~:3369-3412`).
 5. A document create starts from an empty `unknown` (`:2960`); a document edit sets only `title` and `body` on the parsed file (`~:3016-3017`).
 6. A new comment's `unknown` is empty (`:3876`). A comment add that finds its file already there (a retry) refuses it as `OccupiedItemPath` unless the file's `unknown` is empty (`:3843-3853`, the check at `:3848`).
-7. The comment publication proves a checkpoint commit with `checkpoint_comment` (`src/repository/comment_publication.rs:892-938`): the commit's message is `Checkpoint comment <id>`, its parent is the binding's `pre_checkpoint_oid`, it adds exactly one file at the comment's path with mode `100644`, and the parsed comment has the binding's `id`, `item_id` and `parent_id` and an empty `unknown` (`:932`). It does not compare the body. It is called by `prove_comment_receipt` (`:750`), which runs after every new checkpoint, and by `find_comment_checkpoint` (`:851`), where a failing candidate makes the search ambiguous; so every retry and `operation resume` go through it. No test pins the empty-unknown clause.
+7. The comment publication proves a checkpoint commit with `checkpoint_comment` (`src/repository/comment_publication.rs:892-938`): the commit's message is `Checkpoint comment <id>`, its parent is the binding's `pre_checkpoint_oid`, it adds exactly one file at the comment's path with mode `100644`, and the parsed comment has the binding's `id`, `item_id` and `parent_id` and an empty `unknown` (`:932`). It does not compare the body. It is called by `prove_comment_receipt` (`:750`), which runs after every new checkpoint (`src/repository.rs:4043`), and by `find_comment_checkpoint` (`:851`), where a failing candidate makes the search ambiguous; so every retry and `operation resume` go through it. `prove_comment_receipt` takes the request's body when there is a request (`comment_publication.rs:350`, `:413`, `repository.rs:4043`) and refuses a different committed body as `OccupiedItemPath` (`:751-757`); `operation resume` passes none (`:517`). No test pins the empty-unknown clause.
 8. The ticket binding's `holds` (`src/repository/mutation/bind/ticket.rs:296`) rebuilds the intended file as the domain does (the draft's fields, then the relationship options) and compares the whole `canonical::Ticket`, `unknown` included. `validate` (`:351`) serializes a probe whose `unknown` is empty. `fields` (`:803`) names every binding and draft field exhaustively for the digest, and leaves out `options` as "worked out by `prepare` or on re-entry" (`:840-842`); `prepare` sets the relationship options (`:480-481`).
 9. Re-entry of an accepted request does not call `prepare` or `validate`: they run only on a first call (`src/repository/mutation/execute.rs:~285`).
 10. The document binding's `holds` (`bind/document.rs:311`) requires `unknown` to be empty for a create and does not compare it for a save or a move. `validate` (`:341`) probes with an empty `unknown`. The digest is built in `fields` (`:846`).
@@ -73,7 +73,7 @@ Read on main `54e47e5c`. Line numbers are approximate where marked `~`.
 21. Conflict resolution keeps a comment's `created_by` and `author` unknown keys fixed (`src/repository/integration/validate.rs:267-275`).
 22. A resume takes up a comment only once it is checkpointed; a write that stopped before that needs its original request, whose input no record holds (`src/repository/mutation/bind/resume.rs:25-40`, `:205-213`). So `metadata`, like the body, travels in the request.
 23. A lifecycle-closed ticket refuses `ticket save` and `comment add` with `ticket_closed` (`docs/RFC/cli-contract.md`, taxonomy rows `:177`, `:180`); a closing ticket accepts both.
-24. Struct literals that name every field, which a new field breaks, in test code (`tests/`, `*_tests.rs`, `src/desktop/test_support/`, `src/repository/setup/test_world.rs`): `TicketFilter` 2 (`tests/cli/content.rs:443`, `tests/read_items.rs:1342`); `TicketWriteOptions` 6; `TicketCreateInput` 14; `TicketSaveInput` 15; `DocumentCreateInput` 4; `DocumentSaveInput` 9; `CommentAddInput` 13. The drafts would be far more: `TicketDraft` 66 and `DocumentDraft` 60 in all.
+24. Struct literals that name every field, which a new field breaks, in test code (`tests/`, `*_tests.rs`, `src/desktop/test_support/`, `src/repository/setup/test_world.rs`): `TicketFilter` 2 (`tests/cli/content.rs:443`, `tests/read_items.rs:1342`); `TicketWriteOptions` 6; `TicketCreateInput` 14; `TicketSaveInput` 15; `DocumentCreateInput` 4; `DocumentSaveInput` 9; `CommentAddInput` 13; and one `CommentAddBinding` (`src/repository/mutation/bind/comment_tests.rs:117`). The drafts would be far more: `TicketDraft` 66 and `DocumentDraft` 60 in all. `submit_comment_with` is called from 9 test sites (`src/repository/command_index_tests.rs:958` and 8 in `tests/mutation_remote/comment_domain.rs`).
 25. Tests that pin what this change touches: `src/bin/manyhands-cli/catalog_tests.rs:202` (`catalog_publishes_only_the_available_verbs_options_and_requirements`) lists each verb's exact options; `tests/cli/discussion.rs:107-117` asserts the `comment_add` example's exact fields; `tests/cli/skills.rs:335-370` requires the skills' `Minimum CLI version` to be no newer than `CARGO_PKG_VERSION`; `tests/cli/inventory.rs:410-425` reads every backticked word in a taxonomy row's first column as a command.
 26. `serde_json`'s `preserve_order` feature is on in every build with the `desktop` feature, through GPUI's manifest, which includes the CLI binary when it is built so; it is off otherwise.
 27. `.claude/skills` is a symlink to `.agents/skills`, which mirrors `skills/` with some drift; earlier Cycles changed both in the same commits (for example `4147abed`).
@@ -84,7 +84,7 @@ Read on main `54e47e5c`. Line numbers are approximate where marked `~`.
 Where the library carries the patch:
 
 1. **In the drafts** (`TicketDraft`, `DocumentDraft`). Natural for vh-j39te's sheet, but the drafts have 126 full literals (fact 24), they are fields the digest names, and they are whole values while metadata is a patch.
-2. **Beside the drafts, as relationship writes are** (picked). The mutation inputs gain one field each, and each binding keeps it as a field of its own; the domain receives it through `TicketWriteOptions` (tickets), a new `DocumentWriteOptions` (documents) and a crate-internal parameter (comments). About 61 test-code literals change, all by adding the empty value (E-2, E-3).
+2. **Beside the drafts, as relationship writes are** (picked). The mutation inputs gain one field each, and each binding keeps it as a field of its own; the domain receives it through `TicketWriteOptions` (tickets), a new `DocumentWriteOptions` (documents) and a crate-internal parameter (comments). 64 test-code literals change, all by adding the empty value (E-2, E-3, E-7).
 3. **New mutation variants for metadata writes.** No literal changes, but two requests for one save, and a save and a metadata change could not be one checkpoint.
 
 ## Design
@@ -126,7 +126,7 @@ A library type holds an ordered list of entries, each a key and a change: set to
 
 ### C. Writes
 
-**Bindings.** Each of the five bindings keeps the patch as a field of its own, taken from the input in its `From<…Input>`, named in `fields` for the digest, and never recomputed: re-entry runs neither `prepare` nor `validate` (fact 9), so the patch must not live in anything `prepare` works out, such as the ticket binding's `options` (fact 8). `validate` runs the check of B and serializes a probe whose `unknown` is the patch applied to an empty mapping.
+**Bindings.** The three binding types (ticket, document, comment) each keep the patch as a field of their own, taken from the input in `From<…Input>`, named in `fields` for the digest, and never recomputed: re-entry runs neither `prepare` nor `validate` (fact 9), so the patch must not live in anything `prepare` works out, such as the ticket binding's `options` (fact 8). The ticket and document bindings' `validate` runs the check of B and serializes a probe whose `unknown` is the patch applied to an empty mapping; the comment binding has no `validate`, so it runs the check in `prepare`, beside its author check (`bind/comment.rs:824-833`), and its probe needs a `created_at`. A `document move` builds the document binding with an empty patch.
 
 **Tickets.** `TicketWriteOptions` gains the patch, empty by default. The binding copies its patch into the options it passes to the domain, after `prepare` or re-entry has set the relationship options. The domain applies the patch after the relationship options in both create and edit (fact 4), so in a new ticket the metadata keys follow `slug`, `parent` and `deps`. `holds` applies the same patch after the same options, as the domain does; since `Mapping` equality ignores order (fact 13) and the patch cannot name a relationship key, the comparison does not depend on that order. A lifecycle-closed ticket still refuses the save (fact 23).
 
@@ -136,9 +136,9 @@ A library type holds an ordered list of entries, each a key and a change: set to
 - a save holds when applying the patch to the file's `unknown` changes nothing (with an empty patch: always, as today);
 - a move does not compare it, as today.
 
-**Comments.** `CommentAddInput` gains the patch, checked by the binding before the write. It reaches the comment write through the crate-internal path (`submit_comment_with`, `publish_comment_with_config`, `checkpoint_comment_locally_with`) as a parameter; the public `SubmitCommentRequest` and `PublishCommentRequest` do not change, and the public `submit_comment` writes none (R-1). A new comment's `unknown` is the patch applied to an empty mapping. A retry that finds the file compares its `unknown` with that, exactly, instead of requiring it empty (fact 6). `checkpoint_comment` drops its `unknown.is_empty()` clause (decision 10, fact 7), so the receipt proof, the checkpoint search, retries and `operation resume` accept a comment with extra keys; its other checks stay. A lifecycle-closed ticket still refuses the add (fact 23).
+**Comments.** `CommentAddInput` gains the patch, checked by the binding before the write. It reaches the comment write as a parameter of the crate-internal path (`publish_comment_with_config`, `checkpoint_comment_locally_with`); the binding calls a new crate-internal variant of `submit_comment_with` that takes it, and `submit_comment_with` keeps its signature and passes an empty patch, so its 9 test call sites do not change (fact 24). The public `SubmitCommentRequest` and `PublishCommentRequest` do not change, and the public `submit_comment` writes none (R-1). A new comment's `unknown` is the patch applied to an empty mapping. A retry that finds the file before its checkpoint compares its `unknown` with that, exactly, instead of requiring it empty (fact 6). `checkpoint_comment` drops its `unknown.is_empty()` clause (decision 10, fact 7), so the checkpoint search and `operation resume` accept a comment with extra keys; its other checks stay. `prove_comment_receipt` takes the intended `unknown` beside the body whenever it has a request, and refuses a committed comment whose `unknown` differs, as it refuses a different body (`OccupiedItemPath`); `operation resume`, which has no request, passes neither (R-20). A lifecycle-closed ticket still refuses the add (fact 23).
 
-**Digests.** Each of the five bindings adds a `metadata` field to its digest, after its existing fields, only when the patch is not empty (R-2). Its value is `FieldValue::Text` of one canonical JSON text of the patch: an array of `[key, value]` pairs in entry order, a remove as `null`, map keys inside values in key order at every depth, no white space (R-3). A request without metadata digests exactly as in 0.2.2.
+**Digests.** The digest of each of the five commands gains a `metadata` field, after its existing fields, only when the patch is not empty (R-2). Its value is `FieldValue::Text` of one canonical JSON text of the patch: an array of `[key, value]` pairs in entry order, a remove as `null`, map keys inside values in key order at every depth, no white space (R-3). A request without metadata digests exactly as in 0.2.2.
 
 **Answers.** A refused patch answers `invalid_input` with no data, as a bad draft does, and writes nothing. A patch that changes nothing, sent with a save that changes nothing else, answers `already_applied`, as any no-op save does.
 
@@ -154,7 +154,7 @@ A library type holds an ordered list of entries, each a key and a change: set to
 
 ### E. Reads
 
-**Human show.** `ticket show` and `document show` print one line per key of `unknown_metadata`, in its key order, after the `Team:` line: `Metadata: <key> = <value>`, where the key and the compact JSON of the value both go through `render::field`, so no control character of any kind reaches the terminal (fact 20, R-15). The JSON read output does not change.
+**Human show.** `ticket show` and `document show` print one line per key of `unknown_metadata`, in its key order, after the `Team:` line: `Metadata: <key> = <value>`, where the key and the compact JSON of the value both go through `render::field`, so no control character (Unicode category Cc) reaches the terminal, as for every other field (fact 20, R-15). The JSON read output does not change.
 
 **Filter.** A `--metadata <key[=value]>` option joins `ticket list`, `ticket ready`, `ticket blocked`, `ticket plan` (the catalog's `TICKET_LIST` and `FILTER` sets) and `document list`. It is the one repeatable option: `verb_command` gives it `ArgAction::Append` by name (fact 18), and its summary says "repeatable; all must match". The text splits at its first `=`: a key alone asks for presence.
 
@@ -171,23 +171,28 @@ The desktop compiles with the new fields and sends empty patches. Its conflict-m
 
 ## Required outcomes
 
-For each of the five writes, built test-first:
+For each of the five writes where the row applies, built test-first:
 
 | Case | Answer | Written |
 | --- | --- | --- |
-| A patch sets, changes and removes keys | `ok` | One checkpoint: the patch applied, every other key and the body as they were, in place |
+| A save's patch sets, changes and removes keys; a create's or an add's patch sets keys | `ok` | One checkpoint: the patch applied, every other key and the body as they were, in place |
 | The same request again, after it finished | The stored answer | Nothing |
 | The same request again, after a crash between the write and the checkpoint | `ok` | The checkpoint, once |
-| The same request ID with a different patch | `request_mismatch` | Nothing |
-| A patch that changes nothing, with nothing else changed (save) | `already_applied` | Nothing |
-| A stale token, and the file already as the patch intends (save) | `already_applied` | Nothing |
+| A ticket create with `deps`, `parent` and a patch, crashed after its write and retried | `ok` | The checkpoint, once: the slug adopted, then the relationship options, then the patch, as the first attempt applied them |
+| The same request ID with a different patch, after the first was accepted | `request_mismatch` | Nothing |
+| A save whose patch changes nothing, with nothing else changed, of a ticket, or of a document whose file is already in canonical form | `already_applied` | Nothing |
+| A stale token, and the file already as the patch intends and committed at the branch tip (save) | `already_applied` | Nothing |
 | A stale token, and another writer changed a key the patch names (save) | `external_change` | Nothing |
+| A create whose item already exists with no record of the request: the same patch / another patch | `already_applied` / `occupied_path` | Nothing |
+| A `document move` of a document with extra keys | `ok` | The document at its new path, every key in place |
 | A refused key, a remove in a create or add, too deep a value | `invalid_input`, the key named in human stderr only | Nothing |
 | `"metadata": null`, or a non-object | `invalid_input` | Nothing |
 | A lifecycle-closed ticket (ticket save, comment add) | `ticket_closed` | Nothing |
 | A request recorded by 0.2.2, without metadata, retried by this build | As before the upgrade | As before |
-| A comment with metadata, through publication; and resumed after a crash after its checkpoint | `ok`, `published` | The comment once, published |
-| A comment retry that finds a file with other extra keys | `occupied_path` | Nothing |
+| A comment with metadata in a repository with no publication remote | `ok`, publication pending | The comment, checkpointed once, its receipt proved |
+| A comment retry that finds a file, or a checkpoint, with other extra keys | `occupied_path` | Nothing |
+
+A comment with metadata reaches `published` only over SSH. That is not built test-first here: the proof it depends on is covered by unit tests (Tests, 1), and the existing `comment_publication` target runs at review-ready.
 
 ## Rulings
 
@@ -210,6 +215,7 @@ Each ruling is a choice inside the owner's decisions, with its cost if wrong. (R
 - **R-17. The documented examples carry `metadata`.** The CLI contract's C3 and C4 evidence runs them through the binary, so the new input has a documented example (E-6). Cost if wrong: one more key in five fixtures.
 - **R-18. Skills.** The new text says what it needs, in the skills' existing manner: "on a build with front-matter metadata (vh-4wqvr)", and what 0.2.2 answers instead (`invalid_input` for `metadata`, `usage_error` for `--metadata`). The `Minimum CLI version` line is raised at release, not here (fact 25). `skills/` and `.agents/skills/` get the same text (fact 27).
 - **R-19. Setting an equal value leaves the stored one,** so a hand-ordered nested map is not reordered by a write that repeats it. Cost if wrong: only order.
+- **R-20. The comment receipt proof compares the patch as it compares the body.** With a request (a first call or a retry), a committed comment whose `unknown` differs from the patch applied to an empty mapping is `OccupiedItemPath`, as a different body is; `operation resume` has no request and compares neither. Cost if wrong: without it, a hand edit of a key between a comment's write and its checkpoint would be published as `ok`.
 
 ## Tests
 
@@ -222,8 +228,8 @@ The cheapest layer that catches each regression (AGENTS.md, Testing Strategy):
    - apply: set an absent key (after the unknown keys, before `id` once serialized), set a different value (in place), set an equal value with nested keys in another order (left as stored), remove (later keys keep their order), remove an absent key;
    - the filter rule: one table over string, number, boolean, list, nested list, map, `null`, presence of a `null` value, and two matches;
    - the digest: a request with no metadata digests exactly as before, pinned by hex values computed on the base commit for one input of each of the five commands; `{}` digests as absent; two patches whose nested maps differ only in order digest the same;
-   - the comment proof: `checkpoint_comment` accepts a comment with extra keys and still refuses a wrong message, parent or path (`src/repository/comment_publication_tests.rs`).
-2. **Non-SSH integration** (`tests/local_authoring`, `tests/mutation_replay`, `tests/mutation_relationships`, `tests/cli`), extending existing modules: the rows of "Required outcomes" for tickets and documents, and for comments as far as a local or `file://` remote reaches; and for the CLI:
+   - the comment proof: `checkpoint_comment` accepts a comment with extra keys and still refuses a wrong message, parent or path; `prove_comment_receipt` with a request refuses a checkpoint whose extra keys differ from the patch and accepts one that matches, and without a request accepts either (`src/repository/comment_publication_tests.rs`).
+2. **Non-SSH integration** (`tests/local_authoring`, `tests/mutation_replay`, `tests/mutation_relationships`, `tests/cli`), extending existing modules: the rows of "Required outcomes" for tickets and documents, and for comments in a repository with no publication remote; and for the CLI:
    - each verb's `metadata` input; `{}`; `"metadata": null` and a non-object;
    - a refused key named and escaped in human stderr and unnamed in JSON;
    - a refused patch sent to the binding directly (`invalid_input`, nothing written), which the CLI's own check otherwise hides;
@@ -240,6 +246,7 @@ The cheapest layer that catches each regression (AGENTS.md, Testing Strategy):
 - **E-4.** Help goldens `tests/fixtures/cli_v1/help_root.json`, `help_resource_ticket.json` and `help_ticket_list.json` gain the `--metadata` option where the verbs declare it. Nothing else changes.
 - **E-5.** `src/bin/manyhands-cli/catalog_tests.rs` `catalog_publishes_only_the_available_verbs_options_and_requirements` expects `--metadata` on `document list` and the four ticket list verbs. Nothing else changes.
 - **E-6.** `tests/cli/discussion.rs` `the_input_schema_has_two_required_fields_and_two_optional_and_is_closed` expects the example's fields with `metadata` added; the test's name and its closed-schema assertions follow the schema's new optional, open member. Nothing else changes.
+- **E-7.** `src/repository/mutation/bind/comment_tests.rs:117`, a full `CommentAddBinding` literal, adds the empty patch. Nothing else changes.
 
 The plan's Task 0 re-checks this list against the merged base and names any other test whose assertion breaks.
 
@@ -251,11 +258,11 @@ The plan's Task 0 re-checks this list against the merged base and names any othe
   - the rule that "`null` clears only a documented nullable field" (`:70`): a `null` inside `metadata` removes a key;
   - the C3 rows for `document create`, `document save`, `ticket create` and `ticket save`, and the C4 row for `comment add` (`:461`);
   - "Save patch and replay limits" (`:817`): `metadata` is a patch the library applies, never filled from a read;
-  - the command taxonomy rows (`:166-180`) of the five writes, of `document list` and of the ticket list verbs, with `--metadata` in the second column (fact 25);
+  - the command taxonomy rows (`:166-180`) of the five writes, of `document list` and of `ticket list`, with `--metadata` in the second column (fact 25);
   - "List ordering" (`:331`) for `--metadata`;
   - "JSON v1 and human output" for the `Metadata:` lines;
   - the C3 and C4 evidence sections, whose examples now carry `metadata` (R-17).
-- **Ticket relationships RFC**: "Queries" (`:232`): ready, blocked and plan also take `--metadata`; and the "closed `--input` objects" sentence (`:298`).
+- **Ticket relationships RFC**: "Queries" (`:232`) and the CLI table's rows for `ticket ready`, `ticket blocked` and `ticket plan` (`:271`, `:275`; `tests/cli/inventory.rs` reads this table too): ready, blocked and plan also take `--metadata`; and the "closed `--input` objects" sentence (`:298`).
 - **Skills**, in `skills/` and `.agents/skills/` (R-18): `manyhands-tickets` and `manyhands-documents` (create and save tables, an example, and "send only the keys you change"), `manyhands-comments` (add table), `manyhands-finding-work` (the list filters, "`document list` has no filters", the `show` output), `manyhands-overview/references/cli-conventions.md` ("Unknown fields are rejected") and `manyhands-overview/references/errors-and-exit-codes.md` (the `invalid_input` and `usage_error` rows).
 
 ## Verification
@@ -267,7 +274,7 @@ The static gates across the tree; the fast tier; and, once at review-ready, the 
 - **Replay across the upgrade** (R-2): the pinned digest test guards it.
 - **The patch lost on re-entry**: guarded by keeping it as a binding field (C, Bindings) and by the crash row of "Required outcomes".
 - **Build-dependent map order**: `preserve_order` differs between builds (fact 26); sorting at conversion and in the digest text removes the difference, and tests must not depend on `serde_json` map order (R-3, R-5).
-- **Literal churn**: about 61 test-code literals change mechanically (E-2, E-3), which is noisy to review; the plan keeps them in one commit of their own.
+- **Literal churn**: 64 test-code literals change mechanically (E-2, E-3, E-7), which is noisy to review; the plan keeps them in one commit of their own.
 - **The comment proof**: dropping one clause widens what the receipt proof and the checkpoint search accept (decision 10); the commit's message, parent and single added path still pin it, and the `comment_publication` target runs at review-ready.
 
 ## Known limits
@@ -305,7 +312,7 @@ The static gates across the tree; the fast tier; and, once at review-ready, the 
 | Round 1 contract 1 | Key rules contradicted decision 1 | Decision | Decision 11 | — |
 | Round 1 contract 2 | R-1 contradicted vh-j39te's drafts scope | Settled | R-1 reworded | vh-j39te ticket |
 | Round 1 contract 3 | `cli_remote` missing from verification | Settled | Added | AGENTS.md SSH table |
-| Round 1 contract 4 | Decisions 8 and 9 not in a ticket comment | Settled | Recorded in the next planning comment, with 10–12 | — |
+| Round 1 contract 4 | Decisions 8 and 9 not in a ticket comment | Settled | To be recorded in the next planning comment, with 10–12 (pending) | — |
 | Round 1 contract 5 | R-10 wrong for `manyhands_*` keys | Ruling | R-10 narrowed | Fact 2 |
 | Round 1 contract 7 | Closed tickets not addressed | Settled | Non-goals, C, Known limits | Fact 23 |
 | Round 1 contract 8, source 6 | CLI contract amendments incomplete | Settled | Listed in full | Document amendments |
@@ -314,3 +321,12 @@ The static gates across the tree; the fast tier; and, once at review-ready, the 
 | Round 1 contract 13, source 8, 10 | Ambiguities: strict create, integers, first failure, check before fill, equal values, probes, presence of `null`, key order, whole-entry round trip | Settled | B, C, D, E, R-19 | — |
 | Round 1 contract 14 | Counts and wording | Settled | Size line, E wording, fact 28 | — |
 | Round 1 source 9 | `preserve_order` is on in every desktop-feature build | Settled | Fact 26 | GPUI manifest |
+| Round 1 source 7 | The comment parameter makes `publish_comment_with_config` trip `clippy::too_many_arguments` | Settled | Left to the builder | — |
+| Review round 2, scoped re-review with adversarial brief (revision `72d42a8e`) | 0 Blocking, 2 Important, 7 Minor | — | All applied; these edits had no independent review | Rows below |
+| Round 2, 1 | The receipt proof compares the body with the request but would not compare the patch | Ruling | R-20; decision 10's wording corrected | Fact 7 |
+| Round 2, 2 | `CommentAddBinding` literal and 9 `submit_comment_with` call sites missed; count 63, not 61 | Settled | E-7; `submit_comment_with` keeps its signature (C, Comments); counts corrected | Fact 24 |
+| Round 2, 3, 4, 5 | Outcome rows over-stated or missing; `published` not reachable without SSH | Settled | "Required outcomes" rewritten | — |
+| Round 2, 6 | Three binding types, not five; the comment binding has no `validate`; moves | Settled | C, Bindings | — |
+| Round 2, 7 | Decisions 8–12 not yet in a comment; source 7 had no row | Settled | Header says pending; row added | — |
+| Round 2, 8 | Ready, blocked and plan rows are in the relationships RFC's CLI table | Settled | Document amendments | Relationships RFC `:271`, `:275` |
+| Round 2, 9 | `render::field` escapes Cc only | Settled | E, Human show | `render.rs:245-254` |
