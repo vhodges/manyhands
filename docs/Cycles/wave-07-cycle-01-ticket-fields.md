@@ -6,13 +6,14 @@ manyhands_kind: document
 ---
 # Wave 07 Cycle 01: Ticket Fields
 
-Ticket: vh-9h0d1 (`01M91AKV7NSDNE44YMYNP7WHWW`), branch `manyhands/ticket/01M91AKV7NSDNE44YMYNP7WHWW`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 01 design](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-design.md) (not yet written). Plan: [Cycle 01 implementation plan](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-implementation.md) (not yet written).
+Ticket: vh-9h0d1 (`01M91AKV7NSDNE44YMYNP7WHWW`), branch `manyhands/ticket/01M91AKV7NSDNE44YMYNP7WHWW`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 01 design](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-design.md). Plan: [Cycle 01 implementation plan](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-implementation.md).
 
-Status: **draft**, revision 1, 2026-12-04. Written first, at the owner's request, before the design and the plan; it has not been independently reviewed. Nothing has been built or run for it.
+Status: **draft**, revision 2, 2026-12-04. Not independently reviewed. Nothing has been built or run for it.
 
 Revision history:
 
-- Revision 1: first draft, after the owner's decisions 1 to 4 on the outline presented in chat.
+- Revision 1 (`f5bde8bf`): first draft, after the owner's decisions 1 to 4 on the outline presented in chat, written before the design and the plan at the owner's request.
+- Revision 2: links the design and the plan, which were written next ("proceed", 2026-12-04).
 
 ## Purpose And Authority
 
@@ -134,7 +135,7 @@ Decisions 1 to 5 are of 2026-12-04. Decisions 1 to 4 answer the questions asked 
 
 ## Open Questions
 
-None at this revision. The design and the plan, still to be written, will name the rulings for the owner's eye.
+None at this revision. The rulings for the owner's eye are in the design: R-3 (the priority's forms), R-4 (the identity), R-11 (the filter type), R-15 (the item's fields) and R-16 (human `show`).
 
 ## Review Record
 
