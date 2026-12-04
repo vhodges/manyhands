@@ -7,14 +7,16 @@
 //! disabled, the fields still usable). A private key chosen by Browse…
 //! fills the public field with its `.pub` when that file exists, unless the
 //! person typed or chose a public key; a public path the page filled itself
-//! follows the next private choice.
+//! follows the next private choice, and empties when the person types the
+//! private path. Each Browse… tells a screen reader which file it chooses.
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{Role, TestAppContext, test::TestWindowExt};
 
 use super::super::{
-    BROWSE_NOT_TEXT, BROWSE_PROMPT, BROWSE_UNAVAILABLE, CHOOSING, browse::public_sibling,
+    BROWSE_NOT_TEXT, BROWSE_PRIVATE, BROWSE_PROMPT, BROWSE_PUBLIC, BROWSE_UNAVAILABLE, CHOOSING,
+    browse::public_sibling,
 };
 use super::{IMPORT_PRIVATE, IMPORT_PUBLIC, USE_EXISTING, keys, page, set, type_into, value};
 use crate::desktop::{test_support::fixtures::Fixture, view::harness::Shell};
@@ -164,7 +166,7 @@ fn choosing_a_private_key_fills_its_public_key_file(cx: &mut TestAppContext) {
     let lone = shell.fixture.home().join("lone");
     shell.click(USE_EXISTING, cx);
 
-    let rows: [FillRow; 5] = [
+    let rows: [FillRow; 6] = [
         (
             "1: a private key with its .pub",
             &|cx| answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx),
@@ -181,6 +183,16 @@ fn choosing_a_private_key_fills_its_public_key_file(cx: &mut TestAppContext) {
             "3: a private key with no .pub, the page's fill empties",
             &|cx| answer(&shell, PRIVATE_BROWSE, Some(lone.clone()), cx),
             &lone,
+            "",
+        ),
+        (
+            "3b: typing the private path empties the page's fill",
+            &|cx| {
+                answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx);
+                set(&shell, IMPORT_PRIVATE, "", cx);
+                type_into(&shell, IMPORT_PRIVATE, "/typed/key", cx);
+            },
+            Path::new("/typed/key"),
             "",
         ),
         (
@@ -207,5 +219,28 @@ fn choosing_a_private_key_fills_its_public_key_file(cx: &mut TestAppContext) {
         act(cx);
         assert_eq!(value(&shell, IMPORT_PRIVATE, cx), text(private), "{row}");
         assert_eq!(value(&shell, IMPORT_PUBLIC, cx), public, "{row}");
+    }
+}
+
+/// Each Browse… is a button whose accessible name says which file it
+/// chooses, so a screen reader tells the two apart.
+#[gpui_kit::test]
+fn each_browse_names_the_file_it_chooses(cx: &mut TestAppContext) {
+    let shell = keys(Fixture::new(), cx);
+    shell.click(USE_EXISTING, cx);
+    for (id, name) in [
+        (PRIVATE_BROWSE, BROWSE_PRIVATE),
+        (PUBLIC_BROWSE, BROWSE_PUBLIC),
+    ] {
+        let found = shell.frame(cx, |window, _| {
+            window
+                .try_find((id, 0usize))
+                .map(|button| (button.role(), button.label().map(str::to_owned)))
+        });
+        assert_eq!(
+            found,
+            Some((Some(Role::Button), Some(name.to_owned()))),
+            "{id}"
+        );
     }
 }

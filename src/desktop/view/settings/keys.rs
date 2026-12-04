@@ -240,10 +240,11 @@ impl KeysPage {
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        submit(this, window, cx)
-                    }
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => submit(this, window, cx),
+                    // Only typing: a value set by the page emits no change.
+                    InputEvent::Change if id == PRIVATE_FIELD => this.private_typed(window, cx),
+                    _ => {}
                 },
             ));
             inputs.insert(id, input);

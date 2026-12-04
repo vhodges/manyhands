@@ -11,8 +11,9 @@
 //! A private key chosen by Browse… fills the public field with its `.pub`,
 //! looked up off the UI thread, when that file exists and the field, when
 //! the look-up answers, is empty or holds what the page filled before. A
-//! path the page filled follows the next private choice, or empties; one
-//! the person typed or chose stays.
+//! path the page filled follows the next private choice, or empties, and
+//! empties when the person types the private path; one the person typed or
+//! chose stays.
 
 use std::path::{Path, PathBuf};
 
@@ -166,6 +167,20 @@ impl KeysPage {
         }));
     }
 
+    /// The person typed in the private key field: a pending look-up is
+    /// dropped, and a public path the page filled, still there, is emptied,
+    /// so the form never pairs it with another private key.
+    pub(super) fn private_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.public_check = None;
+        let Some(filled) = self.public_filled.take() else {
+            return;
+        };
+        if self.text(PUBLIC_FIELD, cx) == filled {
+            self.inputs[PUBLIC_FIELD].update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+        }
+    }
+
     /// The look-up answered `public`. The public field takes it, or is
     /// emptied when there is none, only while it is empty or holds what
     /// the page filled: decided now, not when the key was chosen.
@@ -199,6 +214,7 @@ impl KeysPage {
     ) -> impl IntoElement + use<> {
         let button = Button::new((file.browse(), 0usize))
             .label(BROWSE)
+            .accessibility_label(file.name())
             .disabled(self.browse_disabled())
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| this.browse(file, window, cx)),
