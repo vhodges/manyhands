@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Design: Project-Defined Front-Matter Fields
 
-Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **draft**, review rounds 1 and 2 applied (round 2's edits not independently reviewed), not yet approved. Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
+Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **approved** by the owner, 2026-12-04, after review rounds 1 and 2 (round 2's edits not independently reviewed). Base: main `54e47e5c` (0.2.2). Size: a medium change across the library, the CLI, three RFCs and six skill files; no desktop behaviour changes.
 
 ## Intent
 
@@ -26,6 +26,7 @@ Projects keep their own front matter on items: this repository's tickets carry `
 10. **The comment checkpoint proof drops its empty-unknown check** (review round 1, source finding 1). The proof keeps pinning the checkpoint commit by its exact message, its parent and its one added file, and treats extra keys as it treats the body: `checkpoint_comment` compares neither, and the receipt proof compares both with the request when it has one (R-20; this sentence was corrected in review round 2, which found that the receipt proof compares the body).
 11. **Key rules beyond the owned keys:** a key that is empty, holds a control character or holds `=` is refused (review round 1, contract finding 1). Every key Manyhands writes can then be named by the filter.
 12. **A refused key is named in human output only;** the JSON answer is `invalid_input` with no detail, as for every input error today. Stated to the owner as the default on 2026-12-04; no objection.
+13. **The design is approved** (owner, 2026-12-04, in chat: "Looks good, approved.").
 
 ## Goals
 
