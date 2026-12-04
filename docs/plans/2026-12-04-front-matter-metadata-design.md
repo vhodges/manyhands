@@ -10,7 +10,7 @@ Ticket: vh-4wqvr (`01M90D98FFCP5BR6S9QRAFWG80`). Status: **approved** by the own
 
 ## Intent
 
-Projects keep their own front matter on items: this repository's tickets carry `wave` and `cycle`, its documents carry `date`, `author`, `status` and `tags`, and other projects want a priority, a component or an estimate. Manyhands already keeps such keys through every save, and reads already report them as `unknown_metadata`, but nothing can write them: `ticket create`, `ticket save`, `document create`, `document save` and `comment add` accept only the keys Manyhands defines. Today the only way in is to edit the file by hand outside Manyhands and save over it. This change lets those five writes set, change and remove a project's own keys, lets lists filter by them, and prints them in human `show` output.
+Projects keep their own front matter on items: this repository's tickets carry `wave` and `cycle`, its documents carry `date`, `author`, `status` and `tags`, and other projects want a component, a customer or a review area. Manyhands already keeps such keys through every save, and reads already report them as `unknown_metadata`, but nothing can write them: `ticket create`, `ticket save`, `document create`, `document save` and `comment add` accept only the keys Manyhands defines. Today the only way in is to edit the file by hand outside Manyhands and save over it. This change lets those five writes set, change and remove a project's own keys, lets lists filter by them, and prints them in human `show` output.
 
 ## Decisions (owner, 2026-12-04, in the planning chat; 1–7 recorded in ticket comment `01M90EKTH7NW4XFM4JBK88VBHD`; 8–12 in ticket comment `01M90J4HQGRSC0ACGQYQ4RFHFX`)
 
