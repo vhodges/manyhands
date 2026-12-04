@@ -50,7 +50,7 @@ An item in a list or a show has these fields. A list leaves `body`, `source` and
 | `problems` | Nonconforming-file findings with a `code`, `path` and `guidance`. Empty for a healthy item. |
 | `changed_at`, `change_source` | When it last changed, and `git_commit` or `uncommitted` (an edit not yet committed). |
 | `body`, `source`, `observation` | Show only: the content, the whole file, and the token for a save. |
-| `unknown_metadata` | Front matter Manyhands does not know; kept as is. |
+| `unknown_metadata` | Front matter Manyhands does not know; kept as is. A ticket's `slug`, `parent` and `deps` are not in it. On a build with front-matter metadata (vh-4wqvr) the writes can set these keys, and `--metadata` filters on them (below). |
 
 An item that has its own branch is listed once, as its `active` copy. Use `context.worktree` as `--context` for `path observe`, never as `--repo`.
 
@@ -60,16 +60,16 @@ Open and closed come from `closure.state`, never from the `status` text: a ticke
 
 | Command | What it answers |
 | --- | --- |
-| `ticket list` | Every ticket, open and closed, unless filtered. Filters, all exact matches: `--status`, `--type`, `--project`, `--slug`, `--closure open\|closed\|closing\|all`, and `--ready` or `--blocked` (the two together are `usage_error`). An unknown value matches nothing: `--status nope` is an empty list with exit 0. |
-| `ticket ready` | Open tickets whose every dependency is closed. Takes `--status`, `--type`, `--project`. It never lists a closing ticket itself, so use `ticket list --closure closing` to find one. |
-| `ticket blocked` | Open tickets that are not ready, each with `readiness.reasons`: `{code: open_dependency, ids: [...], complete: true}` per open dependency, and `closing_dependency` (the same shape) for a dependency that is closing: it stays blocked until the main branch holds that closure. A closing ticket itself is not listed. The relationships RFC names more reasons (an unresolved dependency ID, membership of a cycle); they were not provoked here. |
+| `ticket list` | Every ticket, open and closed, unless filtered. Filters, all exact matches: `--status`, `--type`, `--project`, `--slug`, `--closure open\|closed\|closing\|all`, and `--ready` or `--blocked` (the two together are `usage_error`); on a build with front-matter metadata (vh-4wqvr), also `--metadata key[=value]`, below. An unknown value matches nothing: `--status nope` is an empty list with exit 0. |
+| `ticket ready` | Open tickets whose every dependency is closed. Takes `--status`, `--type`, `--project` and, on a build with front-matter metadata (vh-4wqvr), `--metadata`. It never lists a closing ticket itself, so use `ticket list --closure closing` to find one. |
+| `ticket blocked` | Open tickets that are not ready, each with `readiness.reasons`: `{code: open_dependency, ids: [...], complete: true}` per open dependency, and `closing_dependency` (the same shape) for a dependency that is closing: it stays blocked until the main branch holds that closure. A closing ticket itself is not listed. It takes the same filters as `ticket ready`. The relationships RFC names more reasons (an unresolved dependency ID, membership of a cycle); they were not provoked here. |
 | `ticket deps --id <ID>` | The tickets this one depends on (`--direction down`, the default), the tickets that depend on it (`up`) or both; `--depth <n>` limits it. `data.dependencies` and `data.dependents` are flat lists with `id`, `state`, `slug`, `title` and `depth` (1 is a direct dependency). A ticket reached twice is marked `repeated`. |
 | `ticket children --id <ID>` | Direct children (a ticket's `parent` is this ID). Empty when none. |
 | `ticket cycles` | Every dependency or parent cycle, open or closed. Empty `items` when there are none. |
-| `ticket plan` | Open tickets in `data.batches` (`batch` 1, 2, ...): everything in a batch can be worked in parallel (in different worktrees; writers on different items do not block each other on a build with the concurrent-writers change, and an older build wants one write at a time: [CLI conventions](../manyhands-overview/references/cli-conventions.md), "Other writers in the repository"), and its open dependencies are in earlier batches. `data.unplannable` holds tickets behind a cycle or an unresolved dependency. Takes the list filters. A closing ticket counts as open when the batches are numbered and is then left out of them, so a batch keeps the number it has in the plan of every ticket and the numbers listed can skip. |
+| `ticket plan` | Open tickets in `data.batches` (`batch` 1, 2, ...): everything in a batch can be worked in parallel (in different worktrees; writers on different items do not block each other on a build with the concurrent-writers change, and an older build wants one write at a time: [CLI conventions](../manyhands-overview/references/cli-conventions.md), "Other writers in the repository"), and its open dependencies are in earlier batches. `data.unplannable` holds tickets behind a cycle or an unresolved dependency. Takes the list filters, `--metadata` included. A closing ticket counts as open when the batches are numbered and is then left out of them, so a batch keeps the number it has in the plan of every ticket and the numbers listed can skip. |
 | `ticket critical-path` | The longest chain of open, plannable tickets by dependency, in order, as `data.items`. A closing ticket has no length and is not on the chain. |
 | `ticket find --slug <code>` | Tickets whose short code matches, ignoring case. No match is an empty list, not an error. `ticket list --slug` filters the same way. |
-| `ticket show --id <ID>` | One ticket, with `body`, `source` and `observation`, and the only read that fills `closure.publication` and `pull_request`. `--path` with `--context` names it by path instead. Human output adds `Publication: pending` or `Publication: published`, `Merged at: <time>` when it is set, and a pull request line when it has them. |
+| `ticket show --id <ID>` | One ticket, with `body`, `source` and `observation`, and the only read that fills `closure.publication` and `pull_request`. `--path` with `--context` names it by path instead. Human output adds `Publication: pending` or `Publication: published`, `Merged at: <time>` when it is set, and a pull request line when it has them; on a build with front-matter metadata (vh-4wqvr), it also prints one `Metadata: <key> = <json>` line for each key of `unknown_metadata`, after `Team:`. |
 | `ticket check --id <ID> --deps <ULID,...> --parent <ULID>` | A read-only trial of a relationship change before you save it (no input file, no request ID). Give `--deps` once, comma separated, and at least one of `--deps` or `--parent`: it checks exactly what you give, so give the ones you are keeping too. The answer is a success; read `data.rejection`: null means the change would be accepted, otherwise `{code, ids}`, for example `relationship_cycle` listing the tickets on the cycle. |
 
 ```sh
@@ -80,11 +80,26 @@ manyhands-cli --json ticket find --repo <repo-root> --slug <short-code>
 manyhands-cli --json ticket check --repo <repo-root> --id <ITEM_ID> --deps <ULID>,<ULID>
 ```
 
+### Filtering by the project's own front-matter keys
+
+On a build with front-matter metadata (vh-4wqvr), `ticket list`, `ticket ready`, `ticket blocked`, `ticket plan` and `document list` take `--metadata key[=value]`. It is the one flag you may repeat, and every one you give must match. A build without it (0.2.2) answers `usage_error` (exit 2) for `--metadata`: there, read the list and select by `unknown_metadata` yourself.
+
+```sh
+manyhands-cli --json ticket list --repo <repo-root> --closure open --metadata wave=06 --metadata reviewed
+manyhands-cli --json ticket ready --repo <repo-root> --metadata tags=cli
+manyhands-cli --json document list --repo <repo-root> --metadata status=draft
+```
+
+- `--metadata wave` matches an item that has the key `wave`, whatever its value, `null` included. `--metadata wave=06` matches a key whose value is the string `06`, a number or boolean written the same way (`3`, `3.5`, `true`), or a list with an element that matches (`tags=cli`). `--metadata wave=` matches an empty string. A `null`, an object or a list inside a list never matches a value.
+- Text is compared exactly and case-sensitively, like `--status`. The text splits at its first `=`, so a key cannot hold one.
+- An empty key, and a key an item never lists as `unknown_metadata`, are `usage_error` rather than an empty list: `id`, `title` and `manyhands_managed` and `manyhands_kind` for a document, and those with `type`, `status`, `project`, `team`, `closed_at`, `closed_by`, `slug`, `parent` and `deps` for a ticket. An unknown key that is not owned matches nothing: an empty list, exit 0.
+- An entry that is not a conforming item is still listed, whatever the filter, with its `problems`.
+
 Ready and blocked come from the dependencies, not from status words: a ticket is ready when it is open and every dependency is closed, and closing a ticket makes its direct dependents ready. In a pull-request repository a ticket is closing, not closed, from the close until the pull request merges and a `poll once` brings the main branch forward, so its dependents stay blocked with `closing_dependency` until then. (A document has no closing state: in a pull-request repository `document promote` publishes its branch and gives a link, and `document show` gives that link as `pull_request` until the main branch holds the document, [documents](../manyhands-documents/SKILL.md), "Promote in a pull-request repository".) Run `ticket ready` for the live answer. These views read the index, so check that it is current first.
 
 ## Documents and folders
 
-- `document list` has no filters: read all of it and select by `path` or `title` yourself. Look for your path before you create a document ([documents](../manyhands-documents/SKILL.md)): two unpromoted documents may hold the same path, and the list then shows both.
+- `document list` has one filter, `--metadata` (above), on a build with front-matter metadata (vh-4wqvr); on 0.2.2 it has none and `--metadata` is a `usage_error`. Select by `path` or `title` yourself in either case. Look for your path before you create a document ([documents](../manyhands-documents/SKILL.md)): two unpromoted documents may hold the same path, and the list then shows both.
 - An item with `id: null` is a Markdown file under `docs/` that Manyhands does not manage yet; its `problems` say why (`missing_front_matter`, `missing_field`). Repairing it is in [documents](../manyhands-documents/SKILL.md).
 - `document show --id <ID>` reads one document; `document show --path <path>` only finds a document that is on the main branch, unless you add `--context <worktree>`. In a pull-request repository its `pull_request` is the link this clone gave when the document was promoted, while the main branch does not hold the document; the check uses the last fetch, so a merge this clone has not fetched still shows the link.
 - `folder list` returns `{path, empty}` per folder, parents included. It shows folders made with `folder create` and folders that hold documents on the main branch; `empty` says which.

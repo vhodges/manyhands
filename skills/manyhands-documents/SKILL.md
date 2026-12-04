@@ -49,7 +49,7 @@ Mint a new `item_id` for every document with `manyhands-cli id new` and a differ
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `document create` | `item_id` (a ULID from `id new`), `path` (string), `title` (string), `body` (string, may be empty) | none |
+| `document create` | `item_id` (a ULID from `id new`), `path` (string), `title` (string), `body` (string, may be empty) | `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=document_create
 {
@@ -86,7 +86,7 @@ A save names the item with `--id` and sends a patch; the token comes from the sh
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `document save` | `observation` (string) | `title`, `body` (strings; neither accepts null) |
+| `document save` | `observation` (string) | `title`, `body` (strings; neither accepts null); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=document_save
 {
@@ -103,6 +103,42 @@ manyhands-cli --json --non-interactive document save --repo <repo-root> --id <IT
 - A save that changes nothing, such as the observation alone or a body that equals the current one, answers `already_applied` and writes nothing.
 - `--prepare` answers `not_confirmable`: save runs alone.
 - After a save the old token is spent. Read again for the next save.
+
+## Project-defined keys: `metadata`
+
+A project can keep its own front-matter keys on a document (this repository's carry `date`, `author`, `status` and `tags`). Look at `document show` of a similar document and use the keys and value types it uses. Reads report these keys as `unknown_metadata`. A build that can write them takes an optional `metadata` object in `document create` and `document save`. This is on a build with front-matter metadata (vh-4wqvr). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member, as it does for any field it does not know, and writes nothing: on 0.2.2 leave `metadata` out and tell the person if the keys are needed.
+
+```json schema=document_create
+{
+  "item_id": "<ITEM_ID>",
+  "path": "docs/guides/intro.md",
+  "title": "Intro",
+  "body": "First paragraph on one line.",
+  "metadata": {
+    "status": "draft",
+    "tags": ["guide", "intro"]
+  }
+}
+```
+
+```json schema=document_save
+{
+  "observation": "<OBSERVATION>",
+  "metadata": {
+    "status": "final",
+    "tags": null
+  }
+}
+```
+
+The first is sent with the `document create` command above, the second with the `document save` command above.
+
+- A value is any JSON value, written as the matching YAML. In a save, a key you send is set, `null` removes it (`tags` above), and a key you leave out stays as it is, in its place in the file. A create sets keys and removes none: `null` there is `invalid_input`.
+- **Send only the keys you change.** Never send back a whole `unknown_metadata` from a read: a value that a read reports as `null`, including one it could not represent (`metadata_not_representable` in `problems`), would be removed, and a `null` in `metadata` removes the key whatever it held.
+- Manyhands' own keys are refused: `id`, `title` (use the `title` field), and any key that starts with `manyhands_`. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` (exit 2) with nothing written. The JSON answer does not say which key: rerun without `--json` to read it. `"metadata": null`, or anything but an object, is `invalid_input`; `{}` is the same as leaving it out.
+- A save whose only change is `metadata` still needs the `observation`. A save that sets a key to the value it already has, with nothing else changed, answers `already_applied`. The same `--request-id` with a different `metadata` answers `request_mismatch`.
+- `document move` takes no `metadata`: it carries the file's keys to the new path unchanged.
+- Human `document show` prints one `Metadata: <key> = <json>` line for each key. To find documents by these keys, use `--metadata` on `document list` ([finding work](../manyhands-finding-work/SKILL.md)).
 
 ## A stale observation: read again and merge
 

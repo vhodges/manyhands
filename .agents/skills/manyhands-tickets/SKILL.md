@@ -28,7 +28,7 @@ Mint a new `item_id` for every ticket with `manyhands-cli id new` and a differen
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `ticket create` | `item_id` (a ULID from `id new`), `title`, `type`, `status` (strings) | `body`, `project`, `team`, `initials` (strings); `deps` (array of ticket IDs, or null); `parent` (ticket ID, or null) |
+| `ticket create` | `item_id` (a ULID from `id new`), `title`, `type`, `status` (strings) | `body`, `project`, `team`, `initials` (strings); `deps` (array of ticket IDs, or null); `parent` (ticket ID, or null); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=ticket_create
 {
@@ -59,7 +59,7 @@ manyhands-cli --json --non-interactive ticket create --repo <repo-root> --input 
 manyhands-cli --json ticket show --repo <repo-root> --id <ITEM_ID>
 ```
 
-`data.observation` is the token a save needs, `data.status`, `data.deps`, `data.parent` and `data.body` are what is there now, `data.closure` says whether it is open, and `data.context.worktree` is the ticket's worktree. The human output does not print the token, so read with `--json`.
+`data.observation` is the token a save needs, `data.status`, `data.deps`, `data.parent` and `data.body` are what is there now, `data.closure` says whether it is open, and `data.context.worktree` is the ticket's worktree, and `data.unknown_metadata` holds the project's own front-matter keys. The human output does not print the token, so read with `--json`; on a build with front-matter metadata (vh-4wqvr) it prints one `Metadata: <key> = <json>` line for each of those keys.
 
 ## Save: a patch
 
@@ -67,7 +67,7 @@ A save names the ticket with `--id` and sends a patch; the token comes from the 
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `ticket save` | `observation` (string) | `title`, `type`, `status`, `body` (strings; none accepts null); `project`, `team` (string, or null to clear); `deps` (array of ticket IDs; null or `[]` clears); `parent` (ticket ID, or null to clear) |
+| `ticket save` | `observation` (string) | `title`, `type`, `status`, `body` (strings; none accepts null); `project`, `team` (string, or null to clear); `deps` (array of ticket IDs; null or `[]` clears); `parent` (ticket ID, or null to clear); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
 
 ```json schema=ticket_save
 {
@@ -89,6 +89,45 @@ manyhands-cli --json --non-interactive ticket save --repo <repo-root> --id <ITEM
 - A stale token answers `external_change` (exit 3) when the change is new: read again, merge, save with the new token and a new `--request-id`. See [documents](../manyhands-documents/SKILL.md) for the steps. `--prepare` answers `not_confirmable`: save runs alone.
 - A closed ticket cannot be saved: `ticket_closed` (exit 3). Set the status and text you want before you close.
 - A save from a patch is checked like a create: `relationship_cycle` (exit 2, nothing written) or an ID not yet known (accepted, in `data.unresolved`).
+
+## Project-defined keys: `metadata`
+
+A project can keep its own front-matter keys on a ticket (`wave`, `cycle`, `priority`, `estimate`: whatever it uses). Ask the person which keys the project uses, and look at `ticket show` of a similar ticket. Reads report these keys as `unknown_metadata`. A build that can write them takes an optional `metadata` object in `ticket create` and `ticket save`. This is on a build with front-matter metadata (vh-4wqvr). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `metadata` member, as it does for any field it does not know, and writes nothing: on 0.2.2 leave `metadata` out and tell the person if the keys are needed.
+
+```json schema=ticket_create
+{
+  "item_id": "<ITEM_ID>",
+  "title": "Fix the login redirect",
+  "type": "bug",
+  "status": "open",
+  "metadata": {
+    "wave": "06",
+    "tags": ["login", "web"]
+  }
+}
+```
+
+```json schema=ticket_save
+{
+  "observation": "<OBSERVATION>",
+  "metadata": {
+    "wave": "07",
+    "estimate": 3,
+    "needs_review": null
+  }
+}
+```
+
+The first is sent with the `ticket create` command above, the second with the `ticket save` command above.
+
+- A value is any JSON value, written as the matching YAML: `"06"` stays the text `06`, `6` is a number, and a list or an object is kept as it is. Ask for the type the project already uses.
+- In a save, a key you send is set, `null` removes it (`needs_review` above), and a key you leave out stays as it is, in its place in the file. A create sets keys and removes none: `null` there is `invalid_input`.
+- **Send only the keys you change.** Never send back a whole `unknown_metadata` from a read: a value that a read reports as `null`, including one it could not represent (`metadata_not_representable` in `problems`), would be removed, and a `null` in `metadata` removes the key whatever it held.
+- Manyhands' own keys are refused: `id`, `title`, `type`, `status`, `project`, `team`, `closed_at`, `closed_by`, `slug`, `parent`, `deps`, and any key that starts with `manyhands_`. Set those through their own fields. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` (exit 2) with nothing written. The JSON answer does not say which key: rerun without `--json` to read it ("Input field `metadata.<key>` is refused: Manyhands owns this key").
+- `"metadata": null`, or anything but an object, is `invalid_input`. `{}` is the same as leaving `metadata` out.
+- A save whose only change is `metadata` still needs the `observation`, and the CLI still reads the ticket for the fields you left out. A key set to the value it already has changes nothing: with nothing else changed the save answers `already_applied`.
+- The patch is part of the request: the same `--request-id` with a different `metadata` answers `request_mismatch`. A closed ticket still answers `ticket_closed`.
+- To find tickets by these keys, use `--metadata` on the list verbs ([finding work](../manyhands-finding-work/SKILL.md)).
 
 ## Short codes: `ticket slug-assign`
 
