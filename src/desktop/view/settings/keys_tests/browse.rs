@@ -4,13 +4,18 @@
 //! after the form was hidden still fills its field. The note under the two
 //! fields says "Choosing a file…" while the chooser is open, that a choice
 //! is not text, or that the chooser could not be opened (Browse… then
-//! disabled, the fields still usable).
+//! disabled, the fields still usable). A private key chosen by Browse…
+//! fills the public field with its `.pub` when that file exists, unless the
+//! person typed or chose a public key; a public path the page filled itself
+//! follows the next private choice.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::TestAppContext;
 
-use super::super::{BROWSE_NOT_TEXT, BROWSE_PROMPT, BROWSE_UNAVAILABLE, CHOOSING};
+use super::super::{
+    BROWSE_NOT_TEXT, BROWSE_PROMPT, BROWSE_UNAVAILABLE, CHOOSING, browse::public_sibling,
+};
 use super::{IMPORT_PRIVATE, IMPORT_PUBLIC, USE_EXISTING, keys, page, set, type_into, value};
 use crate::desktop::{test_support::fixtures::Fixture, view::harness::Shell};
 
@@ -40,7 +45,7 @@ fn note(shell: &Shell, cx: &mut TestAppContext) -> Option<String> {
     shell.label(BROWSE_NOTE, cx)
 }
 
-fn text(path: &std::path::Path) -> &str {
+fn text(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
@@ -129,4 +134,78 @@ fn browse_says_why_under_the_key_file_fields(cx: &mut TestAppContext) {
     set(&shell, IMPORT_PRIVATE, "", cx);
     type_into(&shell, IMPORT_PRIVATE, "/typed", cx);
     assert_eq!(value(&shell, IMPORT_PRIVATE, cx), "/typed");
+}
+
+/// The public key's path is the private key's with `.pub` appended, as
+/// `ssh-keygen` names the pair: never its extension replaced.
+#[test]
+fn public_sibling_appends_pub() {
+    for (private, public) in [
+        ("/k/id_ed25519", "/k/id_ed25519.pub"),
+        ("/k/key.pem", "/k/key.pem.pub"),
+    ] {
+        assert_eq!(public_sibling(Path::new(private)), Path::new(public));
+    }
+}
+
+/// A row of the `.pub` fill's table: its name, what it does, and the
+/// private and public fields afterwards.
+type FillRow<'a> = (&'a str, &'a dyn Fn(&mut TestAppContext), &'a Path, &'a str);
+
+/// A private key chosen by Browse… fills the public field with its `.pub`
+/// when that file exists. A path the page filled follows the next private
+/// choice, or empties when that key has no `.pub`; a public path the
+/// person typed, or chose with its own Browse…, stays.
+#[gpui_kit::test]
+fn choosing_a_private_key_fills_its_public_key_file(cx: &mut TestAppContext) {
+    let shell = keys(Fixture::new(), cx);
+    let (mine, mine_pub) = shell.fixture.external_key_files("mine");
+    let (other, other_pub) = shell.fixture.external_key_files("other");
+    let lone = shell.fixture.home().join("lone");
+    shell.click(USE_EXISTING, cx);
+
+    let rows: [FillRow; 5] = [
+        (
+            "1: a private key with its .pub",
+            &|cx| answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx),
+            &mine,
+            text(&mine_pub),
+        ),
+        (
+            "2: another private key, the page's fill follows",
+            &|cx| answer(&shell, PRIVATE_BROWSE, Some(other.clone()), cx),
+            &other,
+            text(&other_pub),
+        ),
+        (
+            "3: a private key with no .pub, the page's fill empties",
+            &|cx| answer(&shell, PRIVATE_BROWSE, Some(lone.clone()), cx),
+            &lone,
+            "",
+        ),
+        (
+            "4: a typed public path stays",
+            &|cx| {
+                set(&shell, IMPORT_PUBLIC, "/typed.pub", cx);
+                answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx);
+            },
+            &mine,
+            "/typed.pub",
+        ),
+        (
+            "5: a chosen public path stays",
+            &|cx| {
+                set(&shell, IMPORT_PUBLIC, "", cx);
+                answer(&shell, PUBLIC_BROWSE, Some(other_pub.clone()), cx);
+                answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx);
+            },
+            &mine,
+            text(&other_pub),
+        ),
+    ];
+    for (row, act, private, public) in rows {
+        act(cx);
+        assert_eq!(value(&shell, IMPORT_PRIVATE, cx), text(private), "{row}");
+        assert_eq!(value(&shell, IMPORT_PUBLIC, cx), public, "{row}");
+    }
 }

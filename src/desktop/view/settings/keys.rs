@@ -195,6 +195,12 @@ pub(crate) struct KeysPage {
     browse_unavailable: bool,
     /// The last Browse… chose a path that is not text.
     browse_not_text: bool,
+    /// Whether the chosen private key's `.pub` exists, looked up off the
+    /// UI thread.
+    public_check: Option<Task<()>>,
+    /// The public path the page filled itself, which the next private
+    /// choice may replace.
+    public_filled: Option<String>,
     submitted: Option<DesktopRequestId>,
     retrying: Option<Retrying>,
     /// Ended requests already answered, by attempt.
@@ -293,6 +299,8 @@ impl KeysPage {
             browsing: None,
             browse_unavailable: false,
             browse_not_text: false,
+            public_check: None,
+            public_filled: None,
             submitted: None,
             retrying: None,
             seen,

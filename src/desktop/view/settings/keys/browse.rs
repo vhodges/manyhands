@@ -7,8 +7,14 @@
 //! stay usable; a choice that is not text leaves the field and the note
 //! says so, until the next Browse…. An answer that arrives after the form
 //! was hidden still fills its field, which keeps its text while hidden.
+//!
+//! A private key chosen by Browse… fills the public field with its `.pub`,
+//! looked up off the UI thread, when that file exists and the field, when
+//! the look-up answers, is empty or holds what the page filled before. A
+//! path the page filled follows the next private choice, or empties; one
+//! the person typed or chose stays.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{
     ClickEvent, Context, IntoElement, ParentElement, PathPromptOptions, Styled, Window,
@@ -54,6 +60,14 @@ impl KeyFile {
             Self::Public => BROWSE_PUBLIC,
         }
     }
+}
+
+/// The public key beside `private`: its path with `.pub` appended, as
+/// `ssh-keygen` names the pair, so `key.pem` gives `key.pem.pub`.
+pub(super) fn public_sibling(private: &Path) -> PathBuf {
+    let mut public = private.as_os_str().to_owned();
+    public.push(".pub");
+    PathBuf::from(public)
 }
 
 /// What the platform's chooser answered.
@@ -129,6 +143,51 @@ impl KeysPage {
         };
         let text = text.to_owned();
         self.inputs[file.field()].update(cx, |input, cx| input.set_value(text, window, cx));
+        match file {
+            KeyFile::Private => self.check_public(path, window, cx),
+            // The person's choice, which a private choice never replaces.
+            KeyFile::Public => self.public_filled = None,
+        }
+    }
+
+    /// Looks up, off the UI thread, whether `private`'s `.pub` exists, and
+    /// answers `public_checked`. A newer private choice drops an older
+    /// look-up.
+    fn check_public(&mut self, private: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let public = public_sibling(&private);
+        let found = cx
+            .background_executor()
+            .spawn(async move { public.is_file().then_some(public) });
+        self.public_check = Some(cx.spawn_in(window, async move |this, cx| {
+            let public = found.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.public_checked(public, window, cx)
+            });
+        }));
+    }
+
+    /// The look-up answered `public`. The public field takes it, or is
+    /// emptied when there is none, only while it is empty or holds what
+    /// the page filled: decided now, not when the key was chosen.
+    fn public_checked(
+        &mut self,
+        public: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.public_check = None;
+        let current = self.text(PUBLIC_FIELD, cx);
+        let ours = current.is_empty() || self.public_filled.as_deref() == Some(current.as_str());
+        if !ours {
+            return;
+        }
+        let text = public.and_then(|path| path.to_str().map(str::to_owned));
+        let wanted = text.clone().unwrap_or_default();
+        if current != wanted {
+            self.inputs[PUBLIC_FIELD].update(cx, |input, cx| input.set_value(wanted, window, cx));
+        }
+        self.public_filled = text;
+        cx.notify();
     }
 
     /// `file`'s field with its Browse… beside it.
