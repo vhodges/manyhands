@@ -45,3 +45,7 @@ Rulings:
 - Ruling: this file is the durable ledger; the SDD workspace's `progress.md` holds only its identity line and task completion lines — one record, committed and published with the branch — cost if wrong: none.
 
 ## Tasks
+- Main moved during Task 0: the start comment's `comment add` merged `origin/main` `2b349481` (vh-bwrpp, key-file browse: `src/desktop/view/settings/keys*`, `keyboard_tests/settings.rs`, `copy_tests.rs` and its documents) into the ticket branch as `4cec426f` ("Merge primary into ticket …") and published it. No file of this plan's is touched; no plan change.
+- Status saved `in_progress` (request in the session's ID file); start comment `01M90RVNHPGMGWGDDGMQKZQ8YN`.
+
+### Task 1
