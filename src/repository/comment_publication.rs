@@ -369,11 +369,14 @@ impl RepositoryService {
                 &request.comment.target.root,
                 RepositoryOperation::SubmitComment,
             )?;
+            let intended = intended_unknown(metadata);
             if let Some(binding) = self.read_comment_binding(&root, id)? {
                 binding.matches_request(&request.comment)?;
-                if let Ok((receipt, time)) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.comment.body))
-                {
+                if let Ok((receipt, time)) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.comment.body, &intended)),
+                ) {
                     let persistence_pending = self
                         .store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)
                         .is_err();
@@ -436,7 +439,11 @@ impl RepositoryService {
             }
             let proved = match (recorded, binding.checkpoint_oid) {
                 (Some(time), Some(oid)) => Ok((binding_receipt(&root, &binding, oid), time)),
-                _ => self.prove_comment_receipt(&root, &binding, Some(&request.comment.body)),
+                _ => self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.comment.body, &intended)),
+                ),
             };
             let (receipt, time) = match proved {
                 Ok(value) => value,
@@ -742,7 +749,7 @@ impl RepositoryService {
         &self,
         root: &Path,
         binding: &recovery::CommentBinding,
-        body: Option<&str>,
+        request: Option<(&str, &serde_yaml::Mapping)>,
     ) -> Result<(CommentReceipt, String), RepositoryError> {
         #[cfg(test)]
         RECEIPT_PROOFS.with(|proofs| proofs.set(proofs.get() + 1));
@@ -774,13 +781,25 @@ impl RepositoryService {
             candidate
         };
         let comment = checkpoint_comment(&repository, oid, binding, &path)?;
-        if body.is_some_and(|body| body != comment.body) {
-            return Err(RepositoryError::new(
-                RepositoryOperation::SubmitComment,
-                None,
-                RepositoryErrorKind::OccupiedItemPath,
-                "submitted body differs from the original checkpoint",
-            ));
+        if let Some((body, unknown)) = request {
+            if body != comment.body {
+                return Err(RepositoryError::new(
+                    RepositoryOperation::SubmitComment,
+                    None,
+                    RepositoryErrorKind::OccupiedItemPath,
+                    "submitted body differs from the original checkpoint",
+                ));
+            }
+            // Extra keys are compared as the body is: a checkpoint that
+            // holds others than the request's patch is not this request's.
+            if *unknown != comment.unknown {
+                return Err(RepositoryError::new(
+                    RepositoryOperation::SubmitComment,
+                    None,
+                    RepositoryErrorKind::OccupiedItemPath,
+                    "submitted metadata differs from the original checkpoint",
+                ));
+            }
         }
         let time = comment.created_at.unix_timestamp_nanos().to_string();
         if binding
@@ -857,6 +876,14 @@ impl RepositoryService {
     }
 }
 
+/// The keys a new comment holds besides its own: the patch applied to an
+/// empty mapping.
+pub(super) fn intended_unknown(metadata: &MetadataPatch) -> serde_yaml::Mapping {
+    let mut unknown = serde_yaml::Mapping::new();
+    metadata.apply(&mut unknown);
+    unknown
+}
+
 /// A receiptless retry is rare and must also notice an unreachable original
 /// checkpoint. Reachable-history-only search would authorize a replacement
 /// after an external reset. No object is written and no body digest is retained.
@@ -915,7 +942,7 @@ fn binding_receipt(
     }
 }
 
-fn checkpoint_comment(
+pub(super) fn checkpoint_comment(
     repository: &Repository,
     oid: git2::Oid,
     binding: &recovery::CommentBinding,
@@ -955,8 +982,7 @@ fn checkpoint_comment(
         canonical::CanonicalItem::Comment(comment)
             if comment.id == binding.comment_id
                 && comment.item_id == binding.item_id
-                && comment.parent_id == binding.parent_id
-                && comment.unknown.is_empty() =>
+                && comment.parent_id == binding.parent_id =>
         {
             Ok(comment)
         }

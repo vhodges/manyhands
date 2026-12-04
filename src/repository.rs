@@ -3671,7 +3671,7 @@ impl RepositoryService {
     pub(crate) fn checkpoint_comment_locally_with(
         &self,
         request: SubmitCommentRequest,
-        _metadata: &MetadataPatch,
+        metadata: &MetadataPatch,
         effective_config: Option<&Config>,
         author: Option<comment_publication::CommentAuthor>,
         release_unwritten: bool,
@@ -3876,6 +3876,9 @@ impl RepositoryService {
             {
                 return Err(comment_publication::recovery_error());
             }
+            // The keys a new comment holds besides its own, which a file a
+            // retry finds must hold exactly.
+            let intended_unknown = comment_publication::intended_unknown(metadata);
             let mut comment = if exists {
                 let canonical::CanonicalItem::Comment(comment) =
                     read_owned_item(&context.worktree, &path, operation, &context.root)?
@@ -3891,7 +3894,7 @@ impl RepositoryService {
                     || comment.item_id != context.item_id
                     || comment.parent_id != request.parent_id
                     || comment.body != request.body
-                    || !comment.unknown.is_empty()
+                    || comment.unknown != intended_unknown
                 {
                     return Err(authoring_error(
                         operation,
@@ -3919,7 +3922,7 @@ impl RepositoryService {
                     },
                     created_by: None,
                     body: request.body.clone(),
-                    unknown: serde_yaml::Mapping::new(),
+                    unknown: intended_unknown.clone(),
                 }
             };
             let creation_time = comment.created_at.unix_timestamp_nanos().to_string();
@@ -4085,8 +4088,11 @@ impl RepositoryService {
                     .clone()
                     .ok_or_else(comment_publication::recovery_error)?;
                 binding.checkpoint_oid = Some(oid);
-                let (receipt, time) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.body))?;
+                let (receipt, time) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.body, &intended_unknown)),
+                )?;
                 self.store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)?;
                 binding.created_at = Some(time);
                 binding.receipt_recorded = true;
