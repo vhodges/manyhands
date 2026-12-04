@@ -9,7 +9,7 @@ team: core
 manyhands_managed: true
 manyhands_kind: ticket
 ---
-Turn the approved [Implementation Queues design](../../docs/research/implementation_queues.md) (document `01M7ZBC57ZWK73V9Q9RQTNS76E`, agreed and promoted 2026-12-04) into a PRD and an RFC for the owner's approval, then file the Wave and its Cycles from them.
+Turn the approved [Implementation Queues design](../../../docs/research/implementation_queues.md) (document `01M7ZBC57ZWK73V9Q9RQTNS76E`, agreed and promoted 2026-12-04) into a PRD and an RFC for the owner's approval, then file the Wave and its Cycles from them.
 
 The design replaces `scripts/ticket-loop` with an optional, configurable factory in Manyhands: queues, agents and workers, a dispatcher that holds the publishing key, three new ticket fields (`queue`, `priority`, `assignee`), and a workflow in which a person approves every change before a closer agent merges it. Its decision record (decisions 1 to 15) is the starting point; the PRD and RFC do not reopen it.
 
