@@ -316,9 +316,9 @@ impl TicketBinding {
     /// create a short code must be present.
     ///
     /// The intent is built the way the domain operation builds it: an edit
-    /// is the file with the draft's fields and the relationship options
-    /// applied, so the file is as intended exactly when applying them
-    /// changes nothing.
+    /// is the file with the draft's fields, the relationship options and
+    /// the metadata patch (through `write_options()`) applied, so the file
+    /// is as intended exactly when applying them changes nothing.
     fn holds(&self, file: &canonical::Ticket) -> bool {
         // Every field of the draft is named: one added to it does not
         // compile until the intended file below has it or leaves it out.

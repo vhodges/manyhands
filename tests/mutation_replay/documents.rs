@@ -1019,10 +1019,25 @@ fn a_document_metadata_patch_that_changes_nothing_on_a_non_canonical_file_rewrit
 fn a_document_metadata_save_with_a_stale_token_is_already_applied_when_the_committed_file_holds_it()
 {
     let world = World::new();
+    // The file holds a key that the patch does not name, in the order the
+    // serializer writes. The patch applied to the file's keys changes
+    // nothing once the first save has written it, whereas the patch applied
+    // to an empty mapping, which is how a create reads its intent, would
+    // differ from the file by this key.
+    world.commit_on_primary(
+        DOCUMENT_PATH,
+        &format!(
+            "---\nzeta: kept\nid: {DOCUMENT}\ntitle: {TITLE}\nmanyhands_managed: true\nmanyhands_kind: document\n---\n{BODY}"
+        ),
+    );
+    items::refresh_completely(&world.service, &world.root);
     let token = world.token(DOCUMENT);
     let patch = || patch(&[("wave", serde_json::json!(3))]);
     let first = world.execute(REQUEST_1, save_with(&world, &token, patch()));
     assert_eq!(first.outcome, Outcome::Success);
+    let source = world.context_source(DOCUMENT, DOCUMENT_PATH).unwrap();
+    assert!(source.contains("zeta: kept\n"), "{source}");
+    assert!(source.contains("wave: 3\n"), "{source}");
     let tip = world.branch_tip(DOCUMENT);
 
     // A different request with the token of the file before the first

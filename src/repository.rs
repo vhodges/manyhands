@@ -886,7 +886,11 @@ pub struct TicketWriteOptions {
     /// its `slug`, and the retry is refused as an external change.
     pub slug: Option<String>,
     /// The project-defined front-matter keys to set or remove, applied after
-    /// the relationship options. An empty patch leaves them alone.
+    /// the relationship options. An empty patch leaves them alone. The patch
+    /// is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `slug`, or
+    /// a value nested too deeply.
     pub metadata: MetadataPatch,
 }
 
@@ -2828,6 +2832,10 @@ impl RepositoryService {
     }
 
     /// `save_document` with what the caller adds to the document's file.
+    /// The metadata patch is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `title`,
+    /// or a value nested too deeply.
     pub fn save_document_with(
         &self,
         request: SaveDocumentRequest,
