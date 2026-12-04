@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Design: Browse… For The Key File Fields
 
-Ticket: vh-bwrpp (`01M90DGN5GWQ2Q4WH0PQQAT96V`). Status: **draft**, for the owner's approval, 2026-12-04. Size: a small change, desktop only.
+Ticket: vh-bwrpp (`01M90DGN5GWQ2Q4WH0PQQAT96V`). Status: **approved** by the owner, 2026-12-04. Size: a small change, desktop only.
 
 ## Intent
 
