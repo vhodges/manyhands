@@ -25,6 +25,8 @@ use crate::desktop::{
 mod intents;
 #[path = "activity_tests/logs.rs"]
 mod logs;
+#[path = "activity_tests/pull_request_words.rs"]
+mod pull_request_words;
 #[path = "activity_tests/s1.rs"]
 mod s1;
 #[path = "activity_tests/states.rs"]

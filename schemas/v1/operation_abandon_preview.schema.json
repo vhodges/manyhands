@@ -82,6 +82,7 @@
             "create_and_enable",
             "enable",
             "remove_registration",
+            "cancel_setup",
             "add_remote",
             "remove_remote",
             "set_publication_remote",
@@ -97,6 +98,8 @@
             "context_sync_local",
             "synchronize_context",
             "synchronize_primary",
+            "close",
+            "promote",
             null
           ]
         },

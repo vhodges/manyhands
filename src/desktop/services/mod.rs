@@ -25,6 +25,7 @@ pub(crate) mod requests;
 pub(crate) mod resends;
 pub(crate) mod resolutions;
 pub(crate) mod scheduler;
+pub(crate) mod setup_poll;
 pub(crate) mod submissions;
 pub(crate) mod worker;
 
@@ -45,13 +46,15 @@ use manyhands::{
         AutomaticPollEligibility, ConflictDto, ContextPrepareIntent, Mutation, MutationDataDto,
         OperationId, PollPublicationRemoteRequest, PollingStatusDto, PrepareDataDto, ProgressStage,
         ReadError, RemoteListDto, RemotePollError, RemotePollResult, RemoteSnapshot,
-        RepositoryError, RepositoryService, ResolvedRepository, SharedKeyId,
+        RepositoryError, RepositoryService, ResolvedRepository, SetupPollError, SetupPollReport,
+        SharedKeyId,
         keys::{KeyStore, SessionCredentials},
     },
     results::{Envelope, Outcome, PublicationEffect, RecoveryActionKind, ResultCode},
 };
 
 use crate::desktop::model::{
+    activity::states::{authoring, dto_kind},
     lifecycle_lock::{self as model_lock, LockKey, LockState},
     list_state::ListState,
     operations::Operations,
@@ -154,6 +157,7 @@ pub(crate) enum JobKind {
     RepoCreate,
     RepoEnable,
     RepoRemove,
+    RepoSetupCancel,
     RepoIdentitySet,
     RemoteAdd,
     RemoteRemove,
@@ -194,6 +198,8 @@ pub(crate) enum JobKind {
     ItemRepublish,
     DocumentPromote,
     TicketClose,
+    TicketWithdrawClosure,
+    ContextCleanup,
     ConflictResolve,
     LocalContextSync,
     LocalContextResolve,
@@ -336,6 +342,48 @@ pub(crate) trait Backend: Send + Sync + 'static {
         session: &mut SessionCredentials<DesktopProvider>,
     ) -> Result<RemotePollResult, RemotePollError> {
         self.service().poll_publication_remote(request, session)
+    }
+
+    // A setup published on another remote (Wave 06 Cycle 02, Part J).
+    // `pending_setup` is a local read that contacts nothing: an automatic
+    // poll calls it right after `polling_status`, and the scheduler's
+    // registration reads it, so the consent test's recorder forwards and
+    // logs it (it is in B4's sequence and the reads allowed off the worker).
+    // `poll_setup` is the setup's own poll, made only for a repository with
+    // a setup. The doubles inherit these defaults unless they forward them,
+    // as the recorder does; a repository without a setup answers `None`
+    // here and is read and polled exactly as before.
+
+    /// The setup of the repository at `root` that the desktop polls, and
+    /// the remote it is on. `None` for a repository with no setup, a
+    /// recorded one that is not on its remote yet, a change on the current
+    /// remote, and a read that failed: the scheduler reads and polls it as
+    /// today.
+    fn pending_setup(&self, root: &Path) -> Option<setup_poll::PendingSetup> {
+        let inspection = self.service().inspect_repository(root).ok()?;
+        setup_poll::pending_setup_of(&inspection)
+    }
+
+    /// What the scheduler keeps of one `repo inspect` read of the repository
+    /// at `root`: its pending setup's link (Wave 06 Cycle 06, R-8, R-39). A
+    /// second read beside `pending_setup`, made at each registration read and
+    /// after each automatic poll's answer; a local read that contacts
+    /// nothing. `None` when the read failed: the scheduler keeps what it had.
+    fn inspected(&self, root: &Path) -> Option<setup_poll::Inspected> {
+        let inspection = self.service().inspect_repository(root).ok()?;
+        Some(setup_poll::inspected_of(&inspection))
+    }
+
+    /// The setup poll of the repository at `root`. `automatic` never
+    /// prompts `session`'s provider.
+    #[allow(clippy::result_large_err)] // The library's `SetupPollError`.
+    fn poll_setup(
+        &self,
+        root: &Path,
+        automatic: bool,
+        session: &mut SessionCredentials<DesktopProvider>,
+    ) -> Result<SetupPollReport, SetupPollError> {
+        self.service().poll_setup(root, automatic, session)
     }
 
     /// What the registry stores of the remote after the poll: its
@@ -647,17 +695,13 @@ impl Services {
                         // chips clear (decision 14, K-19).
                         if let WorkerEvent::Finished(id, envelope) = &event
                             && let Some(request) = operations.request(*id)
-                            && let requests::Intent::ItemSync { root, id: item, .. }
-                            | requests::Intent::ItemRepublish { root, id: item, .. }
-                            | requests::Intent::TicketClose { root, id: item }
-                            | requests::Intent::DocumentPromote { root, id: item } =
-                                &request.intent
+                            && let Some((root, item)) = published_item(&request.intent)
                             && matches!(
                                 envelope.effects.publication,
                                 PublicationEffect::Published | PublicationEffect::Current
                             )
                         {
-                            posted.push(PostEvent::ItemShared(root.clone(), item.clone()));
+                            posted.push(PostEvent::ItemShared(root.to_path_buf(), item.clone()));
                         }
                         // A resolution's end, for its kept set (R-12,
                         // R-25): its answer, or that it never reached the
@@ -904,6 +948,25 @@ impl Services {
         operations.locks().state(&key, in_flight, loading)
     }
 
+    /// Who holds the item `id` of the repository at `root`, for the lock's
+    /// words (design Part K, LP4): the verb of the dialog, the worker's
+    /// request or the listed row, the item's mode, and whether a cleanup
+    /// stopped (`LifecycleLocks::held`).
+    pub(crate) fn lock_held(&self, root: &str, id: &str, cx: &App) -> model_lock::Held {
+        let operations = self.operations.read(cx);
+        let key = LockKey::new(root, id);
+        let held = operations.locks().operations(&key);
+        let verb = std::cell::Cell::new(None);
+        self.worker.in_flight(|intent| {
+            let ours = lifecycle_of(intent, &key, &held);
+            if ours && verb.get().is_none() {
+                verb.set(intent.lifecycle_verb());
+            }
+            ours
+        });
+        operations.locks().held(&key, verb.get())
+    }
+
     /// Whether the local copy of the item `id` of `kind` in `root` is being
     /// retired (D6 decision 19, E1): a retirement of it is queued or
     /// running in the worker, of any lane, a mark holds it for the loop or a
@@ -919,6 +982,36 @@ impl Services {
     ) -> bool {
         self.operations.read(cx).is_retiring(root, kind, id)
             || self.worker.retirement_in_flight(root, kind, id)
+    }
+
+    /// Whether Clean up… may be offered for the item `id` of `kind` in `root`
+    /// as far as the lifecycle rows, the worker and the poll's retirement
+    /// offers say (design Part K, LP6): no lifecycle row is listed for it,
+    /// with or without an operation ID, locked or not; its repository's
+    /// rows have been read and the last read did not fail; and no
+    /// retirement of it is offered, queued or running. A prepare would
+    /// refuse the item otherwise (Cycle 05 CC3), or a retirement would
+    /// take its copy.
+    pub(crate) fn cleanup_open(
+        &self,
+        root: &str,
+        kind: manyhands::repository::ItemDtoKind,
+        id: &str,
+        cx: &App,
+    ) -> bool {
+        let offered = self
+            .scheduler
+            .read(cx)
+            .retire_offers(&root.to_owned())
+            .iter()
+            .any(|offer| offer.item.to_string() == id && dto_kind(authoring(offer.kind)) == kind);
+        self.operations.read(cx).cleanup_open(
+            root,
+            kind,
+            id,
+            offered,
+            self.worker.retirement_in_flight(root, kind, id),
+        )
     }
 
     /// Where the item `id` of `kind` in `root` stands under every lock: the
@@ -1081,14 +1174,33 @@ pub(crate) fn lifecycle_of(
 ) -> bool {
     use requests::Intent;
     let same_root = |root: &std::path::Path| root.to_str() == Some(key.root.as_str());
+    if let Some((_, _, id)) = intent.lifecycle_item() {
+        return intent.root().is_some_and(same_root) && id.to_string() == key.id;
+    }
     match intent {
-        Intent::TicketClose { root, id } | Intent::DocumentPromote { root, id } => {
-            same_root(root) && id.to_string() == key.id
-        }
         Intent::OperationResume { root, operation_id } => {
             same_root(root) && operations.contains(&operation_id.to_string())
         }
         _ => false,
+    }
+}
+
+/// The item a finished request of `intent` shares when its publication took
+/// effect: a share, a republish, or a lifecycle that publishes, whose saved
+/// comments' chips then clear (decision 14, K-19).
+pub(crate) fn published_item(
+    intent: &requests::Intent,
+) -> Option<(&std::path::Path, &manyhands::canonical::ItemId)> {
+    use requests::Intent;
+    match intent {
+        Intent::ItemSync { id, .. } | Intent::ItemRepublish { id, .. } => {
+            Some((intent.root()?, id))
+        }
+        _ => {
+            let (verb, _, id) = intent.lifecycle_item()?;
+            // A cleanup publishes nothing (K93).
+            (verb != requests::LifecycleVerb::Cleanup).then_some((intent.root()?, id))
+        }
     }
 }
 

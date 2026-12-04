@@ -39,6 +39,7 @@ mod row;
 pub(crate) use filter_bar::{FILTER_PLACEHOLDER, choice_ids};
 
 pub(crate) const LIFECYCLE_OPEN: &str = "Open";
+pub(crate) const LIFECYCLE_CLOSING: &str = "Closing";
 pub(crate) const LIFECYCLE_CLOSED: &str = "Closed";
 pub(crate) const WHY_BLOCKED: &str = "Why blocked";
 pub(crate) const SELECT_BLOCKED: &str = "Select a ticket to see why it is blocked";
@@ -49,6 +50,7 @@ pub(crate) const WHY_BLOCKED_MAX_HEIGHT: gpui_kit::Pixels = gpui_kit::px(160.);
 pub(crate) fn lifecycle_label(lifecycle: Lifecycle) -> &'static str {
     match lifecycle {
         Lifecycle::Open => LIFECYCLE_OPEN,
+        Lifecycle::Closing => LIFECYCLE_CLOSING,
         Lifecycle::Closed => LIFECYCLE_CLOSED,
     }
 }

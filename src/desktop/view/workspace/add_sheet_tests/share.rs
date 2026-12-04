@@ -57,7 +57,7 @@ pub(super) async fn rows(table: &mut Table, cx: &mut TestAppContext) {
 
 /// A plain repository `name` Git has an identity for, not set up, with the
 /// SSH remote `origin`.
-fn with_origin(shell: &Shell, name: &str) -> PathBuf {
+pub(super) fn with_origin(shell: &Shell, name: &str) -> PathBuf {
     let root = shell.fixture.plain_repository(name, Some(identity()));
     shell.fixture.add_remote(&root, "origin", SSH);
     root
@@ -85,9 +85,10 @@ fn remote(name: &str, location: &str, eligible: bool) -> RemoteDto {
 /// A canned check of `root`: `main` checked out, not registered, Git
 /// having an identity, the SSH remote `origin` and the HTTPS remote
 /// `backup`; set up on `main` sharing through `configured` when given.
-fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
+pub(super) fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
     let set_up = configured.is_some();
     RepositoryInspectionDto {
+        setup: None,
         selected_path: key(root),
         root: key(root),
         registered: false,
@@ -102,6 +103,8 @@ fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
             primary_branch: set_up.then(|| "main".to_owned()),
             publication_remote: configured.map(str::to_owned),
             problems: Vec::new(),
+            integration: set_up.then(|| "direct".to_owned()),
+            forge: None,
         },
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote("origin", SSH, true), remote("backup", HTTPS, false)],
@@ -111,7 +114,7 @@ fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspectionDto {
 
 /// `root`'s text typed in the folder field, and `check` landed for it as
 /// the read lands one. False when the sheet is not made.
-fn land(
+pub(super) fn land(
     shell: &Shell,
     root: &Path,
     check: RepositoryInspectionDto,

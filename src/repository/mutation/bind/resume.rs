@@ -62,7 +62,7 @@ use crate::{
 use super::{
     super::{
         super::{
-            AuthoringKind, Blocker, OperationFamily, OperationId, ReadError,
+            AuthoringKind, Blocker, ClosureAction, OperationFamily, OperationId, ReadError,
             RefreshRepositoryRequest, RepositoryErrorKind, RepositoryOperation, RepositoryService,
             SynchronizationTarget, closure, keys, promotion,
             promotion::lifecycle::{LifecycleRecord, ParentStep},
@@ -79,7 +79,10 @@ use super::{
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
     Prepared, Ran, Standing, comment, conflict,
-    lifecycle::{DocumentPromoteInput, LifecycleBinding, LifecycleVerb, TicketCloseInput},
+    lifecycle::{
+        self, DocumentPromoteInput, LifecycleBinding, LifecycleVerb, TicketCloseInput,
+        TicketWithdrawClosureInput,
+    },
     primary_position, sync,
 };
 
@@ -127,6 +130,10 @@ pub(crate) struct OperationResumeBinding {
     /// This call entered the request again: an earlier call of it
     /// started and its end was not recorded.
     entered_again: bool,
+    /// The item whose branch record this resume continued, once it has, with
+    /// its kind (a ticket's closure or a document's pull-request promotion):
+    /// its answers name that item's branch and worktree (decision 17).
+    branch_item: std::sync::OnceLock<(AuthoringKind, ItemId)>,
 }
 
 impl From<OperationResumeInput> for OperationResumeBinding {
@@ -138,6 +145,7 @@ impl From<OperationResumeInput> for OperationResumeBinding {
             root,
             operation_id,
             entered_again: false,
+            branch_item: std::sync::OnceLock::new(),
         }
     }
 }
@@ -299,22 +307,35 @@ fn found_lifecycle(
     if recovery::has_table(connection, promotion::record::TABLE)?
         && let Some(record) = promotion::record::read_record(connection, repository, operation_id)?
     {
+        // A cleanup of a document is its own verb's, whatever mode it recorded.
+        let command = if record.action == promotion::record::PromotionAction::Cleanup {
+            Command::ContextCleanup
+        } else {
+            Command::DocumentPromote
+        };
         return Ok(Some(lifecycle_standing(
             connection,
             root,
             operation_id,
-            Command::DocumentPromote,
+            command,
             &record,
         )?));
     }
     if recovery::has_table(connection, closure::record::TABLE)?
         && let Some(record) = closure::record::read_record(connection, repository, operation_id)?
     {
+        // A withdraw rebuilds its own input when a resume continues it; a
+        // close and a new branch rebuild a close's.
+        let command = match record.action {
+            ClosureAction::Withdraw => Command::TicketWithdrawClosure,
+            ClosureAction::Cleanup => Command::ContextCleanup,
+            ClosureAction::Close | ClosureAction::NewBranch => Command::TicketClose,
+        };
         return Ok(Some(lifecycle_standing(
             connection,
             root,
             operation_id,
-            Command::TicketClose,
+            command,
             &record,
         )?));
     }
@@ -705,6 +726,19 @@ fn found_local(
     }
     Ok(match row.standing() {
         LocalStanding::Abandoned => Named::Abandoned,
+        // A setup that was recorded is continued by its own request, which
+        // is sent again while it is unfinished (design K6).
+        LocalStanding::Completed if row.step_is(recovery::LocalStep::SetupRecorded) => {
+            left_to_its_request(
+                connection,
+                OperationFamily::Local,
+                root,
+                operation_id,
+                Named::Ended {
+                    synchronization: None,
+                },
+            )?
+        }
         LocalStanding::Completed | LocalStanding::Rejected => Named::Ended {
             synchronization: None,
         },
@@ -847,13 +881,13 @@ pub(crate) fn takes_up(service: &RepositoryService, root: &str, operation_id: Op
 /// guards prove it safe. The parent's own flag would not do: a call that finds
 /// it clears it and goes on. What is answered is still the stop.
 fn continued<V: LifecycleVerb>(
-    mut binding: LifecycleBinding<V>,
+    binding: &mut LifecycleBinding<V>,
     call: &CallContext<'_>,
     operation: &Accepted,
 ) -> Ran {
-    match Confirmed::row(&mut binding, call, operation, &NO_ROW) {
+    match Confirmed::row(binding, call, operation, &NO_ROW) {
         Row::Unfinished => {
-            let first = Binding::rerun(&binding, call, operation, &Entered::Unfinished);
+            let first = Binding::rerun(binding, call, operation, &Entered::Unfinished);
             if !outcome::never_gets_past(first.answer.code)
                 || !matches!(first.standing, Standing::Owed)
                 || !matches!(
@@ -861,14 +895,14 @@ fn continued<V: LifecycleVerb>(
                     Ok(true)
                 )
             {
-                return consent_refusal_named(first, &binding);
+                return consent_refusal_named(first, binding);
             }
-            let second = Binding::rerun(&binding, call, operation, &Entered::Unfinished);
+            let second = Binding::rerun(binding, call, operation, &Entered::Unfinished);
             if second.answer.code == ResultCode::Cancelled {
                 return first;
             }
             let _ = call.service.take_cancellation(operation.request_id);
-            consent_refusal_named(second, &binding)
+            consent_refusal_named(second, binding)
         }
         Row::Answers(ran) => *ran,
         // It was there a moment ago. Nothing is known: the record is left.
@@ -1305,18 +1339,51 @@ impl OperationResumeBinding {
         let root = self.root.clone();
         let operation = accepted.taking_up(self.operation_id);
         let ran = match command {
-            Command::DocumentPromote => continued(
-                LifecycleBinding::from(DocumentPromoteInput { root, id: item_id }),
-                call,
-                &operation,
-            ),
-            Command::TicketClose => continued(
-                LifecycleBinding::from(TicketCloseInput { root, id: item_id }),
-                call,
-                &operation,
-            ),
-            // Unreachable: `lifecycle_standing` names only those two. `Command`
-            // is kept here over a type of its own, for this one arm.
+            Command::DocumentPromote => {
+                let mut binding = LifecycleBinding::from(DocumentPromoteInput {
+                    root,
+                    id: item_id.clone(),
+                });
+                let ran = continued(&mut binding, call, &operation);
+                self.named_branch(binding.names_branch(), AuthoringKind::Document, item_id);
+                ran
+            }
+            Command::TicketClose => {
+                let mut binding = LifecycleBinding::from(TicketCloseInput {
+                    root,
+                    id: item_id.clone(),
+                });
+                let ran = continued(&mut binding, call, &operation);
+                self.named_branch(binding.names_branch(), AuthoringKind::Ticket, item_id);
+                ran
+            }
+            Command::TicketWithdrawClosure => {
+                let mut binding = LifecycleBinding::from(TicketWithdrawClosureInput {
+                    root,
+                    id: item_id.clone(),
+                });
+                let ran = continued(&mut binding, call, &operation);
+                self.named_branch(binding.names_branch(), AuthoringKind::Ticket, item_id);
+                ran
+            }
+            // A cleanup is continued as its own verb, of the kind its record is
+            // in the table of: the operation's ID is in one of the two tables.
+            Command::ContextCleanup => {
+                let is_ticket =
+                    lifecycle::CleanupTicket::parent(call.service, &root, self.operation_id)
+                        .is_ok_and(|parent| parent.is_some());
+                if is_ticket {
+                    let mut binding =
+                        LifecycleBinding::<lifecycle::CleanupTicket>::new(root, item_id);
+                    continued(&mut binding, call, &operation)
+                } else {
+                    let mut binding =
+                        LifecycleBinding::<lifecycle::CleanupDocument>::new(root, item_id);
+                    continued(&mut binding, call, &operation)
+                }
+            }
+            // Unreachable: `lifecycle_standing` names only those four.
+            // `Command` is kept here over a type of its own, for this one arm.
             _ => {
                 return Ran {
                     answer: Answer::stopped(ResultCode::InternalError),
@@ -1325,6 +1392,15 @@ impl OperationResumeBinding {
             }
         };
         self.lifecycle_kept(ran, accepted, command)
+    }
+
+    /// Remembers that the resume continued the branch record of `item_id`, of
+    /// the given kind, so that its answers name that item's branch (decision
+    /// 17).
+    fn named_branch(&self, branch_record: bool, kind: AuthoringKind, item_id: ItemId) {
+        if branch_record {
+            let _ = self.branch_item.set((kind, item_id));
+        }
     }
 
     /// The action that takes the named operation up again.
@@ -1588,14 +1664,29 @@ impl Binding for OperationResumeBinding {
             operation_id: _,
             // What a call found, and no part of the request.
             entered_again: _,
+            branch_item: _,
         } = self;
         builder
     }
 
+    /// The resume's own scope names the repository. One that continued a
+    /// branch record names that item's branch and worktree as well, as the
+    /// record's own request does (decision 17).
     fn scope(&self, repository: Option<String>, _position: Option<&Position>) -> Scope {
-        Scope {
-            repository,
-            ..Scope::default()
+        match self.branch_item.get() {
+            Some((kind, id)) => lifecycle::branch_scope(kind, id, repository, &self.root),
+            None => Scope {
+                repository,
+                ..Scope::default()
+            },
+        }
+    }
+
+    /// A stored answer of a resume that continued a branch record is given
+    /// again with the scope it was first given with.
+    fn settled(&self, service: &RepositoryService, _accepted: &Accepted) {
+        if let Some(named) = lifecycle::branch_record_of(service, &self.root, self.operation_id) {
+            let _ = self.branch_item.set(named);
         }
     }
 

@@ -21,7 +21,11 @@ use crate::desktop::{
         repository_state::RowAction,
         stamp::RepoKey,
     },
-    services::{JobKind, inflight::Report, requests::DesktopRequestId},
+    services::{
+        JobKind,
+        inflight::Report,
+        requests::{DesktopRequestId, LifecycleVerb},
+    },
 };
 
 /// What a row is about; its identity across refreshes.
@@ -44,6 +48,11 @@ pub(crate) enum RowKey {
         target: Target,
     },
     RetireOffer {
+        root: RepoKey,
+        item: ItemId,
+    },
+    /// S7b, a Clean up… offer (Part I item 2).
+    CleanupOffer {
         root: RepoKey,
         item: ItemId,
     },
@@ -271,6 +280,12 @@ pub(crate) enum ActivityAction {
         kind: TargetKind,
         item: ItemId,
     },
+    /// S7b: the lifecycle dialog on a cleanup of the item.
+    Cleanup {
+        root: RepoKey,
+        kind: TargetKind,
+        item: ItemId,
+    },
     Resume {
         root: RepoKey,
         operation: String,
@@ -281,6 +296,7 @@ pub(crate) enum ActivityAction {
         kind: ItemDtoKind,
         item: String,
         operation: String,
+        verb: LifecycleVerb,
     },
     ReviewPending {
         root: RepoKey,

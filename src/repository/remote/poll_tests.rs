@@ -216,11 +216,12 @@ fn retirement_recognition_committed_primary_and_independent_ticket_completion() 
             panic!("recognition must not fast-forward")
         };
         let expected = match case {
-            "closed"
-            | "closed_missing_local_ref"
-            | "closed_symbolic_local_ref"
-            | "dirty"
-            | "unmatched" => PollDisposition::Closed,
+            "closed" | "closed_missing_local_ref" | "closed_symbolic_local_ref" | "dirty" => {
+                PollDisposition::Closed
+            }
+            // Decision 8: a closure the primary holds while the branch holds
+            // work it lacks is `unheld`.
+            "unmatched" => PollDisposition::Unheld,
             "promoted" => PollDisposition::Promoted,
             "unknown" => PollDisposition::HistoryUnknown,
             "unpublished" => PollDisposition::Unpublished,
@@ -1383,6 +1384,158 @@ fn task6_postfetch_advances_primary_and_replays_without_transport() {
             .unwrap(),
     );
     assert_eq!(replayed, r);
+}
+
+/// Two commits on top of the fixture's primary: the first closes a ticket and
+/// the second adds a document and changes the file the fixture always changes.
+fn arriving_commits(local: &LocalFixture) -> (git2::Oid, git2::Oid) {
+    let signature = |seconds| {
+        git2::Signature::new(
+            "Fixture",
+            "fixture@example.invalid",
+            &git2::Time::new(seconds, 0),
+        )
+        .unwrap()
+    };
+    let ticket = format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: {POLL_ID}\ntitle: Done\ntype: task\nstatus: closed\nclosed_at: 2026-01-01T00:00:00Z\nclosed_by: Fixture\n---\n"
+    )
+    .into_bytes();
+    let ticket_path = format!(".manyhands/tickets/{POLL_ID}/ticket.md");
+    let base =
+        |file: &[u8]| {
+            vec![
+            ("file", file.to_vec(), 0o100644),
+            (".gitignore", b".manyhands/worktrees/\nignored\n".to_vec(), 0o100644),
+            (
+                ".manyhands/config.toml",
+                b"format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n"
+                    .to_vec(),
+                0o100644,
+            ),
+        ]
+        };
+    let mut first_entries = base(b"old\n");
+    first_entries.push((ticket_path.as_str(), ticket.clone(), 0o100644));
+    let first_tree = local
+        .repository
+        .find_tree(fixture_tree(&local.repository, &first_entries))
+        .unwrap();
+    let first = local
+        .repository
+        .commit(
+            None,
+            &signature(1000),
+            &signature(1000),
+            "close",
+            &first_tree,
+            &[&local.repository.find_commit(local.old).unwrap()],
+        )
+        .unwrap();
+    let mut second_entries = base(b"new\n");
+    second_entries.push((ticket_path.as_str(), ticket, 0o100644));
+    second_entries.push((
+        "docs/example.md",
+        item_source(AuthoringKind::Document, OTHER_ID),
+        0o100644,
+    ));
+    let second_tree = local
+        .repository
+        .find_tree(fixture_tree(&local.repository, &second_entries))
+        .unwrap();
+    let second = local
+        .repository
+        .commit(
+            None,
+            &signature(2000),
+            &signature(2000),
+            "document",
+            &second_tree,
+            &[&local.repository.find_commit(first).unwrap()],
+        )
+        .unwrap();
+    (first, second)
+}
+
+// The poll's move of the primary records each arrival it brought, at the
+// commit that changed the item, under the poll's own operation; a recording
+// that fails costs the poll nothing.
+#[test]
+fn the_poll_records_its_arrivals() {
+    let rows = |f: &PollFixture| -> Vec<(String, String, String, i64, String)> {
+        f.db()
+            .prepare(
+                "SELECT kind, item_ulid, commit_oid, merged_at, operation_ulid
+                   FROM item_merges ORDER BY kind, item_ulid",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let polled = |f: &PollFixture, second: git2::Oid| {
+        f.local.tracking(&SynchronizationTarget::Primary, second);
+        let (report, pending) = report(f.run(vec![("refs/heads/main".into(), second)]).unwrap());
+        assert!(!pending);
+        report
+    };
+
+    let f = PollFixture::new();
+    let (first, second) = arriving_commits(&f.local);
+    let answered = polled(&f, second);
+    assert_eq!(
+        answered.targets()[0].disposition(),
+        PollDisposition::FastForwarded
+    );
+    assert_eq!(
+        rows(&f),
+        vec![
+            (
+                "document".to_owned(),
+                OTHER_ID.to_owned(),
+                second.to_string(),
+                2000,
+                f.owner.operation_id().to_string()
+            ),
+            (
+                "ticket".to_owned(),
+                POLL_ID.to_owned(),
+                first.to_string(),
+                1000,
+                f.owner.operation_id().to_string()
+            ),
+        ]
+    );
+
+    // The same poll with a recording that fails answers as it did and
+    // records nothing.
+    let failing = PollFixture::new();
+    let (_, failing_second) = arriving_commits(&failing.local);
+    assert_eq!(failing_second, second);
+    crate::repository::item_merges::fail_record_for_test(true);
+    let failed = polled(&failing, failing_second);
+    crate::repository::item_merges::fail_record_for_test(false);
+    assert_eq!(rows(&failing), vec![]);
+    assert_eq!(failed.completion(), answered.completion());
+    assert_eq!(failed.targets().len(), answered.targets().len());
+    for (failed, answered) in failed.targets().iter().zip(answered.targets()) {
+        assert_eq!(failed.disposition(), answered.disposition());
+        assert_eq!(failed.before_oid(), answered.before_oid());
+        assert_eq!(failed.after_oid(), answered.after_oid());
+    }
+    assert_eq!(
+        failing.local.repository.head().unwrap().target(),
+        Some(failing_second)
+    );
 }
 
 #[test]
@@ -3258,8 +3411,578 @@ fn poll_dispositions_have_only_fixed_guidance() {
             PollDisposition::NotReached,
             "This target was not reached; retry the poll when ready.",
         ),
+        (
+            PollDisposition::Merged,
+            "Done on the primary while its remote branch remains: run context cleanup to delete the branch and retire the context.",
+        ),
+        (
+            PollDisposition::Unheld,
+            "Closed on the primary, but its branch holds changes the primary does not: review them with context cleanup --prepare.",
+        ),
     ] {
         assert_eq!(disposition.guidance(), guidance);
+    }
+}
+
+/// A context for `detection_per_context`: the item's branch at `local`, its
+/// worktree registered, the local primary at `primary`.
+struct Detected {
+    target: SynchronizationTarget,
+    path: PathBuf,
+}
+
+/// How the local primary stands against the branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Primary {
+    /// Holds the branch's commits and the item done.
+    Descends,
+    /// Holds the item done and nothing of the branch's code, on a history of
+    /// its own from the same base: a squash.
+    Independent,
+    /// The same, for a root commit that shares no history with the branch.
+    Unrelated,
+    /// Does not hold the item done.
+    NotDone,
+    /// A document held at another path.
+    MovedPath,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Branch {
+    kind: AuthoringKind,
+    primary: Primary,
+    /// The branch's tip is a later commit with code the primary lacks.
+    code: bool,
+    /// The repository is shallow.
+    shallow: bool,
+    /// The branch's local ref is gone.
+    no_local_ref: bool,
+}
+
+impl LocalFixture {
+    /// Builds the context of `branch` and the local primary it is read
+    /// against, as a poll leaves them once the primary has moved. Returns the
+    /// branch's tip.
+    fn detected(&self, branch: Branch) -> (Detected, git2::Oid) {
+        let ticket = branch.kind == AuthoringKind::Ticket;
+        let path = if ticket {
+            format!(".manyhands/tickets/{POLL_ID}/ticket.md")
+        } else {
+            "docs/example.md".to_owned()
+        };
+        let open = item_source(branch.kind, POLL_ID);
+        let done = if ticket {
+            String::from_utf8(open.clone()).unwrap().replace(
+                "status: open\n",
+                "status: open\nclosed_at: 2026-11-04T00:00:00Z\nclosed_by: Peer\n",
+            )
+        } else {
+            String::from_utf8(open.clone()).unwrap()
+        }
+        .into_bytes();
+        let commit = |item: Option<(&str, &[u8])>, code: bool, parents: &[git2::Oid]| {
+            let mut entries = vec![
+                ("file", b"old\n".to_vec(), 0o100644),
+                (
+                    ".gitignore",
+                    b".manyhands/worktrees/\nignored\n".to_vec(),
+                    0o100644,
+                ),
+                (
+                    ".manyhands/config.toml",
+                    b"format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n"
+                        .to_vec(),
+                    0o100644,
+                ),
+            ];
+            if let Some((path, source)) = item {
+                entries.push((path, source.to_vec(), 0o100644));
+            }
+            if code {
+                entries.push(("code", b"later\n".to_vec(), 0o100644));
+            }
+            let tree = self
+                .repository
+                .find_tree(fixture_tree(&self.repository, &entries))
+                .unwrap();
+            let parents: Vec<_> = parents
+                .iter()
+                .map(|p| self.repository.find_commit(*p).unwrap())
+                .collect();
+            let signature = git2::Signature::new(
+                "Peer",
+                "peer@example.com",
+                &git2::Time::new(1000 + parents.len() as i64 + i64::from(code), 0),
+            )
+            .unwrap();
+            self.repository
+                .commit(
+                    None,
+                    &signature,
+                    &signature,
+                    "fixture",
+                    &tree,
+                    &parents.iter().collect::<Vec<_>>(),
+                )
+                .unwrap()
+        };
+        let first = commit(Some((&path, &open)), false, &[self.old]);
+        let local = if branch.code {
+            commit(Some((&path, &open)), true, &[first])
+        } else {
+            first
+        };
+        let held_path = if branch.primary == Primary::MovedPath {
+            "docs/moved.md"
+        } else {
+            &path
+        };
+        let primary = match branch.primary {
+            Primary::Descends => commit(Some((&path, &done)), branch.code, &[local]),
+            Primary::Independent => commit(Some((&path, &done)), false, &[self.old]),
+            Primary::Unrelated => commit(Some((&path, &done)), false, &[]),
+            Primary::NotDone => commit(
+                ticket.then_some((path.as_str(), &open[..])),
+                false,
+                &[first],
+            ),
+            Primary::MovedPath => commit(Some((held_path, &done)), false, &[first]),
+        };
+        let name = format!(
+            "manyhands/{}/{POLL_ID}",
+            if ticket { "ticket" } else { "document" }
+        );
+        let reference = self
+            .repository
+            .branch(&name, &self.repository.find_commit(local).unwrap(), false)
+            .unwrap()
+            .into_reference();
+        let context = self.root.join(".manyhands/worktrees").join(POLL_ID);
+        fs::create_dir_all(context.parent().unwrap()).unwrap();
+        let mut options = git2::WorktreeAddOptions::new();
+        options.reference(Some(&reference));
+        self.repository
+            .worktree(POLL_ID, &context, Some(&options))
+            .unwrap();
+        self.repository
+            .reference("refs/heads/main", primary, true, "fixture primary")
+            .unwrap();
+        self.tracking(&SynchronizationTarget::Primary, primary);
+        if branch.no_local_ref {
+            self.repository
+                .find_reference(&format!("refs/heads/{name}"))
+                .unwrap()
+                .delete()
+                .unwrap();
+        }
+        if branch.shallow {
+            fs::write(self.repository.path().join("shallow"), format!("{first}\n")).unwrap();
+        }
+        (
+            Detected {
+                target: SynchronizationTarget::Context {
+                    kind: branch.kind,
+                    item_id: POLL_ID.parse().unwrap(),
+                },
+                path: context,
+            },
+            local,
+        )
+    }
+}
+
+/// R-12: the poll's document pre-filter reads no whole tree. It diffs the two
+/// `docs` trees and parses only the `.md` files that differ, so a branch that
+/// changed one file among many reads that one (twice at most, once per side),
+/// and one that changed none reads nothing.
+#[test]
+fn the_document_pre_filter_reads_only_the_changed_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let repository = git2::Repository::init(directory.path()).unwrap();
+    let id: crate::canonical::ItemId = POLL_ID.parse().unwrap();
+    let others: Vec<(String, Vec<u8>)> = (0..20)
+        .map(|n| {
+            (
+                format!("docs/folder/other{n}.md"),
+                item_source(
+                    AuthoringKind::Document,
+                    &format!("01ARZ3NDEKTSV4RRFFQ69G5F{n:02}"),
+                ),
+            )
+        })
+        .collect();
+    let target = (
+        "docs/target.md".to_owned(),
+        item_source(AuthoringKind::Document, POLL_ID),
+    );
+    let edited = |source: &[u8]| [source, b"more\n"].concat();
+    let tree = |files: &[(String, Vec<u8>)]| {
+        let entries: Vec<(&str, Vec<u8>, i32)> = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.clone(), 0o100644))
+            .collect();
+        repository
+            .find_tree(fixture_tree(&repository, &entries))
+            .unwrap()
+    };
+    let held = |primary: &[(String, Vec<u8>)], local: &[(String, Vec<u8>)]| {
+        let (primary, local) = (tree(primary), tree(local));
+        let mut reads = 0;
+        let held = document_held(&repository, &primary, &local, &id, &mut || reads += 1);
+        (held, reads)
+    };
+    type Docs = Vec<(String, Vec<u8>)>;
+    let with = |changes: &dyn Fn(&mut Docs)| {
+        let mut files = others.clone();
+        files.push(target.clone());
+        changes(&mut files);
+        files
+    };
+    let primary = with(&|_| {});
+    // Nothing changed: the document is held, with no file read.
+    assert_eq!(held(&primary, &primary), (Some(true), 0), "unchanged");
+    // The document edited on the branch: not held, from that one file.
+    let local = with(&|files| files.last_mut().unwrap().1 = edited(&target.1));
+    assert_eq!(held(&primary, &local), (Some(false), 1), "edited");
+    // Other files changed (one edited, one added): the document is held, and
+    // only those two files are read, the edited one on both sides.
+    let local = with(&|files| {
+        files[0].1 = edited(&files[0].1);
+        files.push((
+            "docs/new.md".to_owned(),
+            item_source(AuthoringKind::Document, "01ARZ3NDEKTSV4RRFFQ69G5F99"),
+        ));
+    });
+    assert_eq!(held(&primary, &local), (Some(true), 3), "others changed");
+    // The document removed from the branch: none, from the file it was in.
+    let local = with(&|files| {
+        files.pop();
+    });
+    assert_eq!(held(&primary, &local), (None, 1), "removed");
+    // The document moved on the branch: held by the primary only at its old
+    // path, so not held, from the new file.
+    let local = with(&|files| files.last_mut().unwrap().0 = "docs/moved.md".to_owned());
+    assert_eq!(held(&primary, &local), (Some(false), 1), "moved");
+    // A primary with no `docs` tree at all: not held.
+    let none = vec![("file".to_owned(), b"x\n".to_vec())];
+    assert_eq!(
+        held(&none, &primary).0,
+        Some(false),
+        "no docs on the primary"
+    );
+    // A branch with no `docs` tree: it holds no document.
+    assert_eq!(held(&primary, &none), (None, 0), "no docs on the branch");
+}
+
+// Part D's table: each poll classifies a context against the local primary,
+// after the primary moved. A ticket's closure needs the content proof as
+// well (decision 8), and only a content mismatch gives `unheld`; a document
+// is never `unheld`. Rows marked "as today" pin behaviour that does not
+// change.
+#[test]
+fn detection_per_context() {
+    use AuthoringKind::{Document, Ticket};
+    use PollDisposition as D;
+    let b = |kind, primary| Branch {
+        kind,
+        primary,
+        code: false,
+        shallow: false,
+        no_local_ref: false,
+    };
+    let code = |kind, primary| Branch {
+        code: true,
+        ..b(kind, primary)
+    };
+    let shallow = |kind, primary| Branch {
+        shallow: true,
+        ..b(kind, primary)
+    };
+    let mut wrong = Vec::new();
+    for (name, branch, deleted, expected) in [
+        // The branch is gone from the remote.
+        (
+            "ticket deleted, proof passes",
+            b(Ticket, Primary::Descends),
+            true,
+            D::Closed,
+        ),
+        (
+            "ticket deleted, squash holds its work",
+            b(Ticket, Primary::Independent),
+            true,
+            D::Closed,
+        ),
+        (
+            "ticket deleted, later code commit",
+            code(Ticket, Primary::Independent),
+            true,
+            D::Unheld,
+        ),
+        (
+            "ticket deleted, branch holds code the primary lacks",
+            code(Ticket, Primary::Unrelated),
+            true,
+            // Unrelated histories cannot be decided: as today.
+            D::Closed,
+        ),
+        (
+            "ticket deleted, shallow",
+            shallow(Ticket, Primary::Independent),
+            true,
+            D::Closed,
+        ),
+        (
+            "ticket deleted, unreadable local branch (as today)",
+            Branch {
+                no_local_ref: true,
+                ..code(Ticket, Primary::Independent)
+            },
+            true,
+            D::Closed,
+        ),
+        (
+            "ticket deleted, not done (as today)",
+            b(Ticket, Primary::NotDone),
+            true,
+            D::RemotelyDeleted,
+        ),
+        (
+            "document deleted, proof passes (as today)",
+            b(Document, Primary::Independent),
+            true,
+            D::Promoted,
+        ),
+        (
+            "document deleted, proof fails (as today)",
+            code(Document, Primary::Independent),
+            true,
+            D::RemotelyDeleted,
+        ),
+        // The branch is present and equal to its tracking ref.
+        (
+            "ticket present, proof passes",
+            b(Ticket, Primary::Descends),
+            false,
+            D::Merged,
+        ),
+        (
+            "ticket present, squash holds its work",
+            b(Ticket, Primary::Independent),
+            false,
+            D::Merged,
+        ),
+        (
+            "ticket present, later code commit",
+            code(Ticket, Primary::Independent),
+            false,
+            D::Unheld,
+        ),
+        (
+            "ticket present, unrelated history",
+            code(Ticket, Primary::Unrelated),
+            false,
+            D::Current,
+        ),
+        (
+            "ticket present, shallow",
+            shallow(Ticket, Primary::Independent),
+            false,
+            D::Current,
+        ),
+        (
+            "ticket present, not done (as today)",
+            b(Ticket, Primary::NotDone),
+            false,
+            D::Current,
+        ),
+        (
+            "document present, proof passes",
+            b(Document, Primary::Descends),
+            false,
+            D::Merged,
+        ),
+        (
+            "document present, squash holds its work",
+            b(Document, Primary::Independent),
+            false,
+            D::Merged,
+        ),
+        (
+            "document present, proof fails: never unheld",
+            code(Document, Primary::Independent),
+            false,
+            D::Current,
+        ),
+        (
+            "document present, moved on the primary",
+            b(Document, Primary::MovedPath),
+            false,
+            D::Current,
+        ),
+        (
+            "document present, not done (as today)",
+            b(Document, Primary::NotDone),
+            false,
+            D::Current,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let (context, local) = f.detected(branch);
+        let tracking = if deleted {
+            PollTrackingState::RemotelyDeleted
+        } else {
+            f.tracking(&context.target, local);
+            PollTrackingState::Present(local)
+        };
+        let before = snapshot(&f.root, &f.repository);
+        let result = classify_local_target(&f.root, "main", &context.target, tracking).unwrap();
+        let LocalPollClassification::Unchanged { disposition, .. } = result else {
+            panic!("{name}: detection must not fast-forward")
+        };
+        if disposition != expected {
+            wrong.push(format!("{name}: {disposition:?}, expected {expected:?}"));
+        }
+        // Detection only reads: nothing of the context or the primary moves.
+        assert_eq!(snapshot(&f.root, &f.repository), before, "{name}");
+        assert!(context.path.is_dir(), "{name}");
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // A present branch that is ahead of or behind its tracking ref is not
+    // read at all (R-13): the poll does not choose between its two tips.
+    let f = LocalFixture::new();
+    let (context, local) = f.detected(b(Ticket, Primary::Descends));
+    let ahead = f.incoming(local, None);
+    f.tracking(&context.target, ahead);
+    assert!(matches!(
+        classify_local_target(
+            &f.root,
+            "main",
+            &context.target,
+            PollTrackingState::Present(ahead)
+        )
+        .unwrap(),
+        LocalPollClassification::FastForward { .. }
+    ));
+    f.tracking(&context.target, f.old);
+    assert_eq!(
+        classify_local_target(
+            &f.root,
+            "main",
+            &context.target,
+            PollTrackingState::Present(f.old)
+        )
+        .unwrap(),
+        LocalPollClassification::Unchanged {
+            disposition: D::LocalAhead,
+            local_oid: Some(local)
+        }
+    );
+
+    detection_waits_while_the_root_is_off_the_primary();
+}
+
+// The same rows through a whole poll: the primary moves first, so the context
+// reads the primary as it now is; while the root is off the primary nothing
+// moves, nothing is recorded and nothing is detected, and once the root is
+// back the next poll does all three.
+fn detection_waits_while_the_root_is_off_the_primary() {
+    let polled = |off_primary: bool| {
+        let f = PollFixture::new();
+        let (context, local) = f.local.detected(Branch {
+            kind: AuthoringKind::Ticket,
+            primary: Primary::Descends,
+            code: false,
+            shallow: false,
+            no_local_ref: false,
+        });
+        // The fixture sets the primary where a poll would leave it; a poll
+        // starts from the old one and fetches the new one.
+        let primary = f.local.repository.refname_to_id("refs/heads/main").unwrap();
+        f.local
+            .repository
+            .reference("refs/heads/main", f.local.old, true, "before the poll")
+            .unwrap();
+        f.local.tracking(&context.target, local);
+        if off_primary {
+            f.local
+                .repository
+                .branch(
+                    "elsewhere",
+                    &f.local.repository.find_commit(f.local.old).unwrap(),
+                    false,
+                )
+                .unwrap();
+            f.local.repository.set_head("refs/heads/elsewhere").unwrap();
+        }
+        let SynchronizationTarget::Context { kind, item_id } = &context.target else {
+            unreachable!()
+        };
+        let advertised = vec![
+            ("refs/heads/main".into(), primary),
+            (
+                f.local.plan.context(*kind, item_id).remote_ref().into(),
+                local,
+            ),
+        ];
+        let (report, _) = report(f.run(advertised).unwrap());
+        let dispositions: Vec<_> = report.targets().iter().map(|t| t.disposition()).collect();
+        (
+            dispositions,
+            crate::repository::item_merges::rows_for_test(&f.db()),
+        )
+    };
+    let (dispositions, recorded) = polled(true);
+    assert_eq!(
+        dispositions,
+        [PollDisposition::Inaccessible, PollDisposition::Current]
+    );
+    assert_eq!(recorded, vec![]);
+    let (dispositions, recorded) = polled(false);
+    assert_eq!(
+        dispositions,
+        [PollDisposition::FastForwarded, PollDisposition::Merged]
+    );
+    assert_eq!(recorded.len(), 1);
+}
+
+// A frozen report written before `merged` and `unheld` decodes as it did, and
+// one that holds them decodes too (R-11: a retiring poll freezes its report).
+#[test]
+fn an_old_frozen_report_still_decodes() {
+    let plan = RemoteRefPlan::from_configuration("origin", "main").unwrap();
+    let image = |first: &str, second: &str| {
+        format!(
+            r#"{{"completed_at":1794966601,"completion":"Completed","local_changes":false,"next_eligible_at":1794966901,"operation_id":"01M7P5H4XNXCFF8EVPM97GW144","outcome":"Completed","targets":[{{"after_oid":"661fba186601e11f7b026f518a2663b74fa78134","before_oid":"661fba186601e11f7b026f518a2663b74fa78134","disposition":"Current","item_id":null,"kind":null,"target":"refs/heads/main","tracking":"refs/remotes/origin/main"}},{{"after_oid":"3ec17b90f79a97c4fa2bb20d4765caccb007a702","before_oid":"3ec17b90f79a97c4fa2bb20d4765caccb007a702","disposition":"{first}","item_id":"01M4B4GSW8J262NA8WPBANSRN1","kind":"Ticket","target":"refs/heads/manyhands/ticket/01M4B4GSW8J262NA8WPBANSRN1","tracking":"refs/remotes/origin/manyhands/ticket/01M4B4GSW8J262NA8WPBANSRN1"}},{{"after_oid":"3ec17b90f79a97c4fa2bb20d4765caccb007a702","before_oid":"3ec17b90f79a97c4fa2bb20d4765caccb007a702","disposition":"{second}","item_id":"01M4B4GSW8J262NA8WPBANSRN2","kind":"Document","target":"refs/heads/manyhands/document/01M4B4GSW8J262NA8WPBANSRN2","tracking":"refs/remotes/origin/manyhands/document/01M4B4GSW8J262NA8WPBANSRN2"}}],"version":1}}"#
+        )
+    };
+    for (first, second, expected) in [
+        (
+            "Closed",
+            "Promoted",
+            [PollDisposition::Closed, PollDisposition::Promoted],
+        ),
+        (
+            "Merged",
+            "Unheld",
+            [PollDisposition::Merged, PollDisposition::Unheld],
+        ),
+    ] {
+        let bytes = image(first, second);
+        let decoded = RemotePollReport::decode_frozen(&bytes, &plan).unwrap();
+        assert_eq!(
+            decoded.targets()[1..]
+                .iter()
+                .map(|t| t.disposition())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            crate::repository::context_retirement::handoff::report_image(&decoded).unwrap(),
+            bytes
+        );
     }
 }
 
@@ -4632,6 +5355,165 @@ fn poll_wrong_or_detached_head_and_primary_not_at_root_are_inaccessible() {
         );
         assert_eq!(snapshot(&f.root, &f.repository), before);
     }
+}
+
+/// Part F, R-16: the root checkout is the poll's own guard for the primary,
+/// so what `root_checkout` says and what the poll's classification of the
+/// primary says are one reading. Each case names both, and the last assert
+/// ties them: a poll moves the primary exactly when the checkout is
+/// `OnCleanPrimary`.
+#[test]
+fn root_checkout_is_the_poll_s_guard() {
+    use RootCheckout::{Conflicted, Dirty, NotOnPrimary, OnCleanPrimary};
+    let mut wrong = Vec::new();
+    for (case, primary, expected, disposition) in [
+        (
+            "on the primary, clean",
+            "main",
+            OnCleanPrimary,
+            PollDisposition::Current,
+        ),
+        (
+            "on another branch",
+            "main",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        (
+            "detached",
+            "main",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        (
+            "primary held by another worktree",
+            "main",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        (
+            "primary does not exist",
+            "trunk",
+            NotOnPrimary,
+            PollDisposition::Inaccessible,
+        ),
+        ("a modified file", "main", Dirty, PollDisposition::Dirty),
+        ("a staged file", "main", Dirty, PollDisposition::Dirty),
+        ("an untracked file", "main", Dirty, PollDisposition::Dirty),
+        (
+            "an untracked directory",
+            "main",
+            Dirty,
+            PollDisposition::Dirty,
+        ),
+        (
+            "a merge in progress",
+            "main",
+            Conflicted,
+            PollDisposition::Conflicted,
+        ),
+        (
+            "a conflicted index",
+            "main",
+            Conflicted,
+            PollDisposition::Conflicted,
+        ),
+        (
+            "an ignored file only",
+            "main",
+            OnCleanPrimary,
+            PollDisposition::Current,
+        ),
+    ] {
+        let f = LocalFixture::new();
+        let r = &f.repository;
+        let elsewhere = || {
+            r.branch("elsewhere", &r.find_commit(f.old).unwrap(), false)
+                .unwrap();
+        };
+        match case {
+            "on another branch" => {
+                elsewhere();
+                r.set_head("refs/heads/elsewhere").unwrap();
+            }
+            "detached" => r.set_head_detached(f.old).unwrap(),
+            "primary held by another worktree" => {
+                elsewhere();
+                r.set_head("refs/heads/elsewhere").unwrap();
+                let reference = r.find_reference("refs/heads/main").unwrap();
+                let path = f.root.join(".manyhands/worktrees/primary");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let mut options = git2::WorktreeAddOptions::new();
+                options.reference(Some(&reference));
+                r.worktree("primary", &path, Some(&options)).unwrap();
+            }
+            "a modified file" | "a staged file" => {
+                fs::write(f.root.join("file"), b"dirty").unwrap();
+                if case == "a staged file" {
+                    let mut i = r.index().unwrap();
+                    i.add_path(Path::new("file")).unwrap();
+                    i.write().unwrap();
+                }
+            }
+            "an untracked file" => fs::write(f.root.join("untracked"), b"untracked").unwrap(),
+            "an untracked directory" => {
+                fs::create_dir(f.root.join("dir")).unwrap();
+                fs::write(f.root.join("dir/untracked"), b"untracked").unwrap();
+            }
+            "a merge in progress" => {
+                fs::write(r.path().join("MERGE_HEAD"), format!("{}\n", f.old)).unwrap()
+            }
+            "a conflicted index" => {
+                let mut i = r.index().unwrap();
+                let mut e = i.get_path(Path::new("file"), 0).unwrap();
+                i.remove_path(Path::new("file")).unwrap();
+                e.flags = (e.flags & !0x3000) | 0x1000;
+                i.add(&e).unwrap();
+                i.write().unwrap();
+            }
+            "an ignored file only" => fs::write(f.root.join("ignored"), b"ignored").unwrap(),
+            _ => {}
+        }
+        let before = snapshot(&f.root, r);
+        let checkout = root_checkout(&f.root, primary);
+        if checkout != expected {
+            wrong.push(format!("{case}: {checkout:?}, expected {expected:?}"));
+        }
+        let polled = classify_local_target(
+            &f.root,
+            primary,
+            &SynchronizationTarget::Primary,
+            PollTrackingState::Present(f.old),
+        )
+        .unwrap();
+        let LocalPollClassification::Unchanged {
+            disposition: seen, ..
+        } = polled
+        else {
+            panic!("{case}: the primary was not left unchanged: {polled:?}")
+        };
+        if seen != disposition {
+            wrong.push(format!(
+                "{case}: the poll read {seen:?}, expected {disposition:?}"
+            ));
+        }
+        // The two readings agree: a poll reads the primary's own guard
+        // (`Current` here) exactly when the checkout is on a clean primary.
+        let guard_passed = !matches!(
+            seen,
+            PollDisposition::Inaccessible | PollDisposition::Dirty | PollDisposition::Conflicted
+        );
+        if guard_passed != (checkout == OnCleanPrimary) {
+            wrong.push(format!("{case}: {checkout:?} disagrees with {seen:?}"));
+        }
+        // Reading the checkout changes nothing.
+        if snapshot(&f.root, r) != before {
+            wrong.push(format!(
+                "{case}: reading the checkout changed the repository"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

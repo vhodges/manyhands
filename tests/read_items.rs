@@ -5289,7 +5289,7 @@ fn the_folder_list_of_a_registration_that_is_gone_or_degraded_fails_as_every_lis
 // ---------------------------------------------------------------------
 
 use manyhands::repository::{DependencyDirection, ProposedRelationships, UnplannableReasonCode};
-use support::items::SHARED_SLUG;
+use support::items::{RELATED_A, SHARED_SLUG};
 use support::presentation::{
     self, BROKEN_ON_PRIMARY, DEPENDENT, EDITED, EDITED_DOCUMENT, NEW_DOCUMENT, NEW_DOCUMENT_PATH,
     NEW_SLUG, NEW_TICKET, NEW_TICKET_TITLE, Needs, OLD_SLUG, PRIMARY_COMMENT, PRIMARY_ONLY,
@@ -5776,5 +5776,892 @@ fn presentation_across_contexts() {
             check: a_comment_only_a_hidden_copy_holds_is_no_relationship_target,
         },
     ]);
+    assert_git_transport_uninitialized();
+}
+
+// ---------------------------------------------------------------------
+// The closing state: a ticket's closure is only the closure of the
+// primary's copy; one only its own worktree holds is `closing`.
+// ---------------------------------------------------------------------
+
+use manyhands::repository::ContextProvisionOutcome;
+
+/// What the primary's copy of the ticket holds.
+#[derive(Clone, Copy)]
+enum Primary {
+    Open,
+    Closed,
+    /// The ticket was created in its own worktree and is on no primary.
+    Absent,
+}
+
+/// What the ticket's own worktree holds.
+#[derive(Clone, Copy)]
+enum Own {
+    None,
+    Open,
+    Closed,
+}
+
+/// The primary's closure, and the one only the worktree holds.
+const PRIMARY_CLOSURE: &str = CLOSURE;
+const OWN_CLOSURE: &str =
+    "closed_at: 2026-10-01T08:00:00Z\nclosed_by: Grace Hopper <grace@example.invalid>\n";
+
+/// `(state, closed_at, closed_by)` of a closure as a read presents it.
+type Shown<'a> = (ClosureState, Option<&'a str>, Option<&'a str>);
+
+const OPEN_SHOWN: Shown = (ClosureState::Open, None, None);
+const PRIMARY_SHOWN: Shown = (
+    ClosureState::Closed,
+    Some("2026-09-30T12:34:56Z"),
+    Some("Ada Lovelace <ada@example.invalid>"),
+);
+const OWN_SHOWN: Shown = (
+    ClosureState::Closing,
+    Some("2026-10-01T08:00:00Z"),
+    Some("Grace Hopper <grace@example.invalid>"),
+);
+
+fn shown(item: &ItemDto) -> Shown<'_> {
+    let closure = item.closure.as_ref().expect("a ticket has a closure");
+    (
+        closure.state,
+        closure.closed_at.as_deref(),
+        closure.closed_by.as_deref(),
+    )
+}
+
+/// Makes the configuration look unchanged to Git, which enabling leaves
+/// looking changed and which a context is not prepared over.
+fn clean_configuration_index(root: &Path) {
+    let repository = git2::Repository::open(root).unwrap();
+    let mut git_index = repository.index().unwrap();
+    git_index.read(true).unwrap();
+    git_index
+        .add_path(Path::new(".manyhands/config.toml"))
+        .unwrap();
+    git_index.write().unwrap();
+}
+
+/// Creates the item worktree of a ticket that is committed on the primary
+/// branch, to edit it.
+fn edit_ticket_context(service: &RepositoryService, root: &Path, id: &str) -> PathBuf {
+    clean_configuration_index(root);
+    let outcome = service
+        .prepare_context(AuthoringTarget {
+            root: root.to_owned(),
+            kind: AuthoringKind::Ticket,
+            item_id: item_id(id),
+            intent: ContextIntent::Edit,
+            operation_id: support::new_operation_id(),
+        })
+        .unwrap();
+    assert!(matches!(outcome, ContextProvisionOutcome::Created(_)));
+    context_worktree(root, id).join(ticket_path(id))
+}
+
+/// A ticket, `TICKET_A`, as the primary and its own worktree hold it, and a
+/// second, `TICKET_B`, committed on the primary with the first as its
+/// parent and its only dependency. Refreshed.
+fn closure_world(
+    primary: Primary,
+    own: Own,
+) -> (support::TestRepository, support::EnabledRepository) {
+    let (fixture, enabled) = enabled();
+    let root = &fixture.root;
+    let service = &enabled.service;
+    write(
+        root,
+        &ticket_path(TICKET_B),
+        &ticket_source(
+            TICKET_B,
+            "Dependent",
+            &format!("parent: {TICKET_A}\ndeps: [{TICKET_A}]\n"),
+        ),
+    );
+    let a = ticket_path(TICKET_A);
+    let open = ticket_source(TICKET_A, "Subject", "");
+    let closed_on_primary = ticket_source(TICKET_A, "Subject", PRIMARY_CLOSURE);
+    let closed_in_own = ticket_source(TICKET_A, "Subject", OWN_CLOSURE);
+    match primary {
+        Primary::Absent => {
+            commit(&fixture, &[&ticket_path(TICKET_B)], 1_000);
+            let file = create_ticket_context(service, root, TICKET_A);
+            match own {
+                Own::Closed => fs::write(&file, &closed_in_own).unwrap(),
+                Own::Open => {}
+                Own::None => panic!("a ticket on no primary has a worktree"),
+            }
+        }
+        Primary::Open | Primary::Closed => {
+            let closed_with_no_worktree = matches!((primary, own), (Primary::Closed, Own::None));
+            write(
+                root,
+                &a,
+                if closed_with_no_worktree {
+                    &closed_on_primary
+                } else {
+                    &open
+                },
+            );
+            commit(&fixture, &[&a, &ticket_path(TICKET_B)], 1_000);
+            if !matches!(own, Own::None) {
+                let file = edit_ticket_context(service, root, TICKET_A);
+                if matches!(own, Own::Closed) {
+                    fs::write(&file, &closed_in_own).unwrap();
+                }
+                // A context cannot be made over a closed ticket, so the
+                // primary's closure is written once it exists.
+                if matches!(primary, Primary::Closed) {
+                    write(root, &a, &closed_on_primary);
+                }
+            }
+        }
+    }
+    refresh_completely(service, root);
+    (fixture, enabled)
+}
+
+#[test]
+fn closure_state_follows_both_copies() {
+    // Each row of Part A's table: what the primary's copy and the ticket's
+    // own worktree hold, what a read of the copy the reads present and of
+    // each copy by path shows, and what the ticket that depends on it, and
+    // has it as its parent, reads it as.
+    struct Row {
+        what: &'static str,
+        primary: Primary,
+        own: Own,
+        /// A list and `show`: the effective copy.
+        presented: Shown<'static>,
+        /// `show --path` of the own worktree's copy, when it has one.
+        own_path: Option<Shown<'static>>,
+        /// `show --path` of the primary's copy, when it has one.
+        primary_path: Option<Shown<'static>>,
+        dependency: DependencyState,
+    }
+    let rows = [
+        Row {
+            what: "no closure in the copy read, the primary's copy closed",
+            primary: Primary::Closed,
+            own: Own::Open,
+            presented: PRIMARY_SHOWN,
+            own_path: Some(PRIMARY_SHOWN),
+            primary_path: Some(PRIMARY_SHOWN),
+            dependency: DependencyState::Closed,
+        },
+        Row {
+            what: "no closure in the copy read, the primary's copy open",
+            primary: Primary::Open,
+            own: Own::Open,
+            presented: OPEN_SHOWN,
+            own_path: Some(OPEN_SHOWN),
+            primary_path: Some(OPEN_SHOWN),
+            dependency: DependencyState::Open,
+        },
+        Row {
+            what: "no closure in the copy read, and only the primary's copy",
+            primary: Primary::Open,
+            own: Own::None,
+            presented: OPEN_SHOWN,
+            own_path: None,
+            primary_path: Some(OPEN_SHOWN),
+            dependency: DependencyState::Open,
+        },
+        Row {
+            what: "no closure in the copy read, and no primary's copy",
+            primary: Primary::Absent,
+            own: Own::Open,
+            presented: OPEN_SHOWN,
+            own_path: Some(OPEN_SHOWN),
+            primary_path: None,
+            dependency: DependencyState::Open,
+        },
+        Row {
+            what: "a closure in the primary's copy, which is the one read",
+            primary: Primary::Closed,
+            own: Own::None,
+            presented: PRIMARY_SHOWN,
+            own_path: None,
+            primary_path: Some(PRIMARY_SHOWN),
+            dependency: DependencyState::Closed,
+        },
+        Row {
+            what: "a closure in a worktree's copy, and in the primary's: the primary's is shown",
+            primary: Primary::Closed,
+            own: Own::Closed,
+            presented: PRIMARY_SHOWN,
+            own_path: Some(PRIMARY_SHOWN),
+            primary_path: Some(PRIMARY_SHOWN),
+            dependency: DependencyState::Closed,
+        },
+        Row {
+            what: "a closure in a worktree's copy, the primary's copy open",
+            primary: Primary::Open,
+            own: Own::Closed,
+            presented: OWN_SHOWN,
+            own_path: Some(OWN_SHOWN),
+            primary_path: Some(OPEN_SHOWN),
+            dependency: DependencyState::Closing,
+        },
+        Row {
+            what: "a closure in a worktree's copy, and no primary's copy",
+            primary: Primary::Absent,
+            own: Own::Closed,
+            presented: OWN_SHOWN,
+            own_path: Some(OWN_SHOWN),
+            primary_path: None,
+            dependency: DependencyState::Closing,
+        },
+    ];
+    for row in rows {
+        let (fixture, enabled) = closure_world(row.primary, row.own);
+        let (service, root) = (&enabled.service, &fixture.root);
+        let repo = service.resolve_repository(root).unwrap();
+        let what = row.what;
+
+        let listed = all_tickets(service, &repo);
+        assert_eq!(
+            shown(ticket(&listed, TICKET_A)),
+            row.presented,
+            "list: {what}"
+        );
+        let item = service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+        assert_eq!(shown(&item), row.presented, "show: {what}");
+        // The states and the fields: set exactly when closed or closing.
+        let closure = item.closure.as_ref().unwrap();
+        assert_eq!(
+            closure.closed_at.is_some(),
+            closure.state != ClosureState::Open,
+            "{what}"
+        );
+
+        let ticket_file = ticket_path(TICKET_A);
+        let path = Path::new(&ticket_file);
+        if let Some(expected) = row.own_path {
+            let own = context_worktree(root, TICKET_A);
+            let read = service.show_path(&repo, Some(&own), path).unwrap();
+            assert_eq!(shown(&read), expected, "show --path, own worktree: {what}");
+        }
+        if let Some(expected) = row.primary_path {
+            let read = service.show_path(&repo, None, path).unwrap();
+            assert_eq!(shown(&read), expected, "show --path, primary: {what}");
+        }
+
+        // The ticket that depends on it and has it as its parent.
+        let wanted = [dependency(TICKET_A, row.dependency)];
+        let dependent = ticket(&listed, TICKET_B);
+        assert_eq!(dependent.deps, wanted, "list deps: {what}");
+        assert_eq!(
+            dependent.parent,
+            Some(wanted[0].clone()),
+            "list parent: {what}"
+        );
+        let dependent = service.show_item(&repo, &item_id(TICKET_B)).unwrap();
+        assert_eq!(dependent.deps, wanted, "show deps: {what}");
+        assert_eq!(
+            dependent.parent,
+            Some(wanted[0].clone()),
+            "show parent: {what}"
+        );
+    }
+    assert_git_transport_uninitialized();
+}
+
+#[test]
+fn closure_filter_closing_and_open() {
+    let (fixture, enabled) = enabled();
+    let (service, root) = (&enabled.service, &fixture.root);
+    // A is open, B closed on the primary, C closing, and D closed in its
+    // own worktree and on the primary too.
+    let paths: Vec<String> = [TICKET_A, TICKET_B, TICKET_C, RELATED_A]
+        .into_iter()
+        .map(ticket_path)
+        .collect();
+    write(root, &paths[0], &ticket_source(TICKET_A, "A", ""));
+    write(root, &paths[1], &ticket_source(TICKET_B, "B", CLOSURE));
+    write(root, &paths[2], &ticket_source(TICKET_C, "C", ""));
+    write(root, &paths[3], &ticket_source(RELATED_A, "D", ""));
+    commit(
+        &fixture,
+        &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        1_000,
+    );
+    let c = edit_ticket_context(service, root, TICKET_C);
+    fs::write(&c, ticket_source(TICKET_C, "C", OWN_CLOSURE)).unwrap();
+    let d = edit_ticket_context(service, root, RELATED_A);
+    fs::write(&d, ticket_source(RELATED_A, "D", OWN_CLOSURE)).unwrap();
+    write(root, &paths[3], &ticket_source(RELATED_A, "D", CLOSURE));
+    refresh_completely(service, root);
+    let repo = service.resolve_repository(root).unwrap();
+
+    let sorted = |closure| {
+        let list = service
+            .list_tickets(
+                &repo,
+                &TicketFilter {
+                    closure,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut ids: Vec<String> = list
+            .items
+            .iter()
+            .filter_map(|item| item.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    // Open matches a closing ticket, which is not closed yet.
+    assert_eq!(
+        sorted(ClosureFilter::Open),
+        [TICKET_A, TICKET_C].map(str::to_owned)
+    );
+    assert_eq!(
+        sorted(ClosureFilter::Closing),
+        [TICKET_C].map(str::to_owned)
+    );
+    assert_eq!(
+        sorted(ClosureFilter::Closed),
+        [TICKET_B, RELATED_A].map(str::to_owned)
+    );
+    let mut all = [TICKET_A, TICKET_B, TICKET_C, RELATED_A].map(str::to_owned);
+    all.sort();
+    assert_eq!(sorted(ClosureFilter::All), all);
+    assert_git_transport_uninitialized();
+}
+
+// ---------------------------------------------------------------------
+// The pull request link and the publication: what a complete read of a
+// ticket adds, and no list does.
+// ---------------------------------------------------------------------
+
+use manyhands::repository::{ClosurePublication, PullRequestDto};
+
+/// The link this clone gave a ticket, as the registry holds it.
+fn given_link(ticket: &str) -> PullRequestDto {
+    PullRequestDto {
+        source: format!("manyhands/ticket/{ticket}"),
+        target: "main".to_owned(),
+        forge: Some("github".to_owned()),
+        url: Some(format!("https://github.com/example/repo/pull/new/{ticket}")),
+    }
+}
+
+/// Gives the item `id` of `kind` the link a build that creates a pull
+/// request gives it, as a row.
+fn give_link(data_directory: &Path, kind: &str, id: &str) {
+    let link = given_link(id);
+    let changed = index(data_directory)
+        .execute(
+            "INSERT INTO pull_request_links
+                 (repository_id, kind, item_ulid, source, target, forge, url, given_at)
+             SELECT id, ?1, ?2, ?3, ?4, ?5, ?6, 1 FROM repositories",
+            rusqlite::params![kind, id, link.source, link.target, link.forge, link.url],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// Stores the repository's mode as a refresh of its configuration does.
+fn store_mode(data_directory: &Path, integration: &str, remote: Option<&str>) {
+    let changed = index(data_directory)
+        .execute(
+            "UPDATE configuration_observations
+                SET integration = ?1, publication_remote = ?2",
+            rusqlite::params![integration, remote],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// The remote tracking ref of a ticket's branch, at a commit whose tree holds
+/// the ticket `source` as its only file, or no such ref.
+fn track_ticket(fixture: &support::TestRepository, id: &str, source: Option<&str>) {
+    let name = format!("refs/remotes/origin/manyhands/ticket/{id}");
+    let repository = &fixture.repository;
+    let Some(source) = source else {
+        if let Ok(mut reference) = repository.find_reference(&name) {
+            reference.delete().unwrap();
+        }
+        return;
+    };
+    // `.manyhands/tickets/<id>/ticket.md`, each directory the one entry.
+    let blob = repository.blob(source.as_bytes()).unwrap();
+    let mut entry = (blob, 0o100644, "ticket.md".to_owned());
+    for directory in [id, "tickets", ".manyhands"] {
+        let mut builder = repository.treebuilder(None).unwrap();
+        builder.insert(&entry.2, entry.0, entry.1).unwrap();
+        entry = (builder.write().unwrap(), 0o040000, directory.to_owned());
+    }
+    let mut builder = repository.treebuilder(None).unwrap();
+    builder.insert(&entry.2, entry.0, entry.1).unwrap();
+    let tree = repository.find_tree(builder.write().unwrap()).unwrap();
+    let signature =
+        git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+    let commit = repository
+        .commit(None, &signature, &signature, "published", &tree, &[])
+        .unwrap();
+    repository
+        .reference(&name, commit, true, "fixture")
+        .unwrap();
+}
+
+fn publication(item: &ItemDto) -> Option<ClosurePublication> {
+    item.closure
+        .as_ref()
+        .expect("a ticket has a closure")
+        .publication
+}
+
+#[test]
+fn ticket_show_gives_the_link_and_the_publication() {
+    let (fixture, enabled) = closure_world(Primary::Open, Own::Closed);
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    let document = "docs/note.md";
+    write(root, document, &document_source(DOCUMENT_A, "Note", ""));
+    commit(&fixture, &[document], 2_000);
+    refresh_completely(service, root);
+    let repo = service.resolve_repository(root).unwrap();
+    let own = context_worktree(root, TICKET_A);
+    let ticket_file = ticket_path(TICKET_A);
+    let ticket_file = Path::new(&ticket_file);
+    // A is closing: closed in its own worktree only. B is open.
+    let a = || service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+    assert_eq!(a().closure.as_ref().unwrap().state, ClosureState::Closing);
+
+    // No link row: null. Direct mode: no publication, tracking ref or not.
+    assert_eq!(a().pull_request, None);
+    track_ticket(
+        &fixture,
+        TICKET_A,
+        Some(&ticket_source(TICKET_A, "Subject", OWN_CLOSURE)),
+    );
+    assert_eq!(publication(&a()), None);
+
+    // A link row: a complete read of the ticket gives it, a list never does,
+    // and nor does a read of a document without an active context.
+    give_link(data, "ticket", TICKET_A);
+    give_link(data, "document", DOCUMENT_A);
+    assert_eq!(a().pull_request, Some(given_link(TICKET_A)));
+    let by_path = service.show_path(&repo, Some(&own), ticket_file).unwrap();
+    assert_eq!(by_path.pull_request, Some(given_link(TICKET_A)));
+    let by_path = service.show_path(&repo, None, ticket_file).unwrap();
+    assert_eq!(by_path.pull_request, Some(given_link(TICKET_A)));
+    let b = service.show_item(&repo, &item_id(TICKET_B)).unwrap();
+    assert_eq!(b.pull_request, None);
+    let note = service.show_item(&repo, &item_id(DOCUMENT_A)).unwrap();
+    assert_eq!(note.pull_request, None);
+    let listed = all_tickets(service, &repo);
+    for item in &listed.items {
+        assert_eq!(item.pull_request, None, "list: {item:?}");
+        assert_eq!(item.closure.as_ref().and_then(|c| c.publication), None);
+    }
+    let documents = service.list_documents(&repo).unwrap();
+    assert!(
+        documents
+            .items
+            .iter()
+            .all(|item| item.pull_request.is_none())
+    );
+
+    // A pull-request repository: a closing ticket is published when the
+    // ticket at its branch's tracking ref holds the same closure, and
+    // pending when it holds another, none, or the ref is absent, or the
+    // repository names no publication remote.
+    let same = ticket_source(TICKET_A, "Subject", OWN_CLOSURE);
+    let other = ticket_source(
+        TICKET_A,
+        "Subject",
+        "closed_at: 2026-10-01T09:00:00Z\nclosed_by: Grace Hopper <grace@example.invalid>\n",
+    );
+    let open = ticket_source(TICKET_A, "Subject", "");
+    store_mode(data, "pull_request", Some("origin"));
+    for (what, tracked, wanted) in [
+        (
+            "the same closure",
+            Some(&same),
+            ClosurePublication::Published,
+        ),
+        ("another closure", Some(&other), ClosurePublication::Pending),
+        ("an open ticket", Some(&open), ClosurePublication::Pending),
+        ("no tracking ref", None, ClosurePublication::Pending),
+    ] {
+        track_ticket(&fixture, TICKET_A, tracked.map(String::as_str));
+        assert_eq!(publication(&a()), Some(wanted), "show: {what}");
+        let by_path = service.show_path(&repo, Some(&own), ticket_file).unwrap();
+        assert_eq!(publication(&by_path), Some(wanted), "show --path: {what}");
+        // The primary's copy is open, and says nothing of publication.
+        let primary = service.show_path(&repo, None, ticket_file).unwrap();
+        assert_eq!(publication(&primary), None, "primary copy: {what}");
+        let listed = all_tickets(service, &repo);
+        assert_eq!(publication(ticket(&listed, TICKET_A)), None, "list: {what}");
+    }
+    track_ticket(&fixture, TICKET_A, Some(&same));
+    store_mode(data, "pull_request", None);
+    assert_eq!(publication(&a()), Some(ClosurePublication::Pending));
+    store_mode(data, "pull_request", Some("origin"));
+    assert_eq!(publication(&a()), Some(ClosurePublication::Published));
+    // An open ticket has none.
+    assert_eq!(
+        publication(&service.show_item(&repo, &item_id(TICKET_B)).unwrap()),
+        None
+    );
+    store_mode(data, "direct", Some("origin"));
+    assert_eq!(publication(&a()), None);
+
+    // A closed ticket has none either.
+    let (fixture, enabled) = closure_world(Primary::Closed, Own::None);
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    store_mode(
+        enabled.data_directory.path(),
+        "pull_request",
+        Some("origin"),
+    );
+    track_ticket(&fixture, TICKET_A, Some(&same));
+    let closed = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_A))
+        .unwrap();
+    assert_eq!(closed.closure.as_ref().unwrap().state, ClosureState::Closed);
+    assert_eq!(publication(&closed), None);
+    assert_git_transport_uninitialized();
+}
+
+/// A document read from its active context with a link row gives the link
+/// while the primary does not hold the document (the cheap check of Part E),
+/// in either mode, and gives none once it does, without a row, without an
+/// active context, or in a list.
+#[test]
+fn document_show_gives_the_link_while_it_is_outstanding() {
+    let (fixture, enabled) = enabled();
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    // DOCUMENT_B is on the primary only; DOCUMENT_A has an active context.
+    let on_primary = "docs/primary.md";
+    write(
+        root,
+        on_primary,
+        &document_source(DOCUMENT_B, "Primary", ""),
+    );
+    commit(&fixture, &[on_primary], 2_000);
+    let own_path = "docs/active.md";
+    create_document_context(service, root, DOCUMENT_A, own_path);
+    refresh_completely(service, root);
+    let repo = service.resolve_repository(root).unwrap();
+    let own = context_worktree(root, DOCUMENT_A);
+    let git = &fixture.repository;
+    let signature =
+        git2::Signature::now("Manyhands Test", "manyhands-test@example.invalid").unwrap();
+    let primary_branch: String = index(data)
+        .query_row(
+            "SELECT primary_branch FROM configuration_observations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let base = git.head().unwrap().peel_to_commit().unwrap();
+    let tip = git
+        .find_reference(&format!("refs/heads/manyhands/document/{DOCUMENT_A}"))
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    assert_ne!(tip.id(), base.id());
+    let tracking_primary = format!("refs/remotes/origin/{primary_branch}");
+    let tracking_context = format!("refs/remotes/origin/manyhands/document/{DOCUMENT_A}");
+    let set = |name: &str, oid: git2::Oid| {
+        git.reference(name, oid, true, "fixture").unwrap();
+    };
+    let a = || service.show_item(&repo, &item_id(DOCUMENT_A)).unwrap();
+    let a_by_path = || {
+        service
+            .show_path(&repo, Some(&own), Path::new(own_path))
+            .unwrap()
+    };
+    // The row `give_link` writes.
+    let link = || Some(given_link(DOCUMENT_A));
+
+    // No row: null, whatever the primary holds.
+    set(&tracking_primary, base.id());
+    assert_eq!(a().pull_request, None);
+    // A row: the link, in a direct repository and in a pull-request one, by
+    // `show` and by `show --path`.
+    give_link(data, "document", DOCUMENT_A);
+    give_link(data, "document", DOCUMENT_B);
+    assert_eq!(a().pull_request, link());
+    assert_eq!(a_by_path().pull_request, link());
+    store_mode(data, "pull_request", Some("origin"));
+    assert_eq!(a().pull_request, link());
+    assert_eq!(a_by_path().pull_request, link());
+    // The tracking primary holds the document: null, by both.
+    set(&tracking_primary, tip.id());
+    assert_eq!(a().pull_request, None);
+    assert_eq!(a_by_path().pull_request, None);
+    // A copy of the branch on the remote that is ahead of the tip is another
+    // clone's work, which the primary does not hold.
+    let tree = tip.tree().unwrap();
+    let ahead = git
+        .commit(None, &signature, &signature, "ahead", &tree, &[&tip])
+        .unwrap();
+    set(&tracking_context, ahead);
+    assert_eq!(a().pull_request, link());
+    set(&tracking_context, tip.id());
+    assert_eq!(a().pull_request, None);
+    // No tracking primary at all: not held.
+    git.find_reference(&tracking_primary)
+        .unwrap()
+        .delete()
+        .unwrap();
+    assert_eq!(a().pull_request, link());
+
+    // A document read with no active context, whatever row it has, and a
+    // list, give none.
+    let primary_copy = service.show_item(&repo, &item_id(DOCUMENT_B)).unwrap();
+    assert_eq!(primary_copy.context.kind, ItemContextKind::Primary);
+    assert_eq!(primary_copy.pull_request, None);
+    let by_path = service
+        .show_path(&repo, None, Path::new(on_primary))
+        .unwrap();
+    assert_eq!(by_path.pull_request, None);
+    let documents = service.list_documents(&repo).unwrap();
+    assert!(
+        documents
+            .items
+            .iter()
+            .all(|item| item.pull_request.is_none())
+    );
+    assert_git_transport_uninitialized();
+}
+
+// ---------------------------------------------------------------------
+// When an item reached the primary, and what a closed ticket's link is.
+// ---------------------------------------------------------------------
+
+/// 2026-09-21T14:13:20Z, and the same time in the second after it.
+const MERGED_SECONDS: i64 = 1_790_000_000;
+const MERGED_AT: &str = "2026-09-21T14:13:20Z";
+
+/// Gives the item `id` of `kind` the row a move of the primary that brought
+/// it records, in the registry's `item_merges`.
+fn give_merge(data_directory: &Path, kind: &str, id: &str, seconds: i64) {
+    let changed = index(data_directory)
+        .execute(
+            "INSERT INTO item_merges
+                 (repository_id, kind, item_ulid, commit_oid, merged_at, operation_ulid)
+             SELECT id, ?1, ?2, ?3, ?4, '01ARZ3NDEKTSV4RRFFQ69G5FA0' FROM repositories",
+            rusqlite::params![
+                kind,
+                id,
+                "0123456789abcdef0123456789abcdef01234567",
+                seconds
+            ],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+fn ticket_merged_at(item: &ItemDto) -> Option<&str> {
+    item.closure
+        .as_ref()
+        .expect("a ticket has a closure")
+        .merged_at
+        .as_deref()
+}
+
+#[test]
+fn ticket_show_gives_merged_at_on_its_closure() {
+    let (fixture, enabled) = closure_world(Primary::Closed, Own::None);
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    let repo = service.resolve_repository(root).unwrap();
+    let ticket_file = ticket_path(TICKET_A);
+    let ticket_file = Path::new(&ticket_file);
+    let a = || service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+    let a_by_path = || service.show_path(&repo, None, ticket_file).unwrap();
+
+    // A closed ticket with no row has no time.
+    assert_eq!(a().closure.as_ref().unwrap().state, ClosureState::Closed);
+    assert_eq!(ticket_merged_at(&a()), None);
+    assert_eq!(ticket_merged_at(&a_by_path()), None);
+
+    // A row: the time is on the closure, in `closed_at`'s format, by `show`
+    // and by `show --path`, and the ticket's own `merged_at` stays null. A
+    // row of the other kind, or of another item, gives nothing.
+    give_merge(data, "document", TICKET_A, MERGED_SECONDS + 1);
+    give_merge(data, "ticket", TICKET_B, MERGED_SECONDS + 2);
+    assert_eq!(ticket_merged_at(&a()), None);
+    give_merge(data, "ticket", TICKET_A, MERGED_SECONDS);
+    assert_eq!(ticket_merged_at(&a()), Some(MERGED_AT));
+    assert_eq!(ticket_merged_at(&a_by_path()), Some(MERGED_AT));
+    assert_eq!(a().merged_at, None);
+    assert_eq!(a_by_path().merged_at, None);
+    let closure = a().closure.unwrap();
+    assert_eq!(closure.closed_at.as_deref(), Some("2026-09-30T12:34:56Z"));
+    assert_eq!(
+        closure.closed_by.as_deref(),
+        Some("Ada Lovelace <ada@example.invalid>")
+    );
+
+    // An open ticket with a row has none, since its closure state is open.
+    let b = service.show_item(&repo, &item_id(TICKET_B)).unwrap();
+    assert_eq!(b.closure.as_ref().unwrap().state, ClosureState::Open);
+    assert_eq!(ticket_merged_at(&b), None);
+
+    // No list gives one.
+    let listed = all_tickets(service, &repo);
+    assert_eq!(ticket_merged_at(ticket(&listed, TICKET_A)), None);
+    for item in &listed.items {
+        assert_eq!(item.merged_at, None, "list: {item:?}");
+        assert_eq!(
+            item.closure.as_ref().and_then(|c| c.merged_at.as_ref()),
+            None
+        );
+    }
+
+    // A closing ticket with a row has none: its closure is not on the
+    // primary.
+    let (fixture, enabled) = closure_world(Primary::Open, Own::Closed);
+    let (service, root) = (&enabled.service, &fixture.root);
+    give_merge(
+        enabled.data_directory.path(),
+        "ticket",
+        TICKET_A,
+        MERGED_SECONDS,
+    );
+    let repo = service.resolve_repository(root).unwrap();
+    let closing = service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+    assert_eq!(
+        closing.closure.as_ref().unwrap().state,
+        ClosureState::Closing
+    );
+    assert_eq!(ticket_merged_at(&closing), None);
+    assert_git_transport_uninitialized();
+}
+
+#[test]
+fn document_show_gives_merged_at() {
+    let (fixture, enabled) = enabled();
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    // DOCUMENT_B is on the primary only, DOCUMENT_C too and with no row;
+    // DOCUMENT_A has an active context.
+    let on_primary = "docs/primary.md";
+    let no_row = "docs/no-row.md";
+    let marker = "docs/marker.md";
+    write(
+        root,
+        on_primary,
+        &document_source(DOCUMENT_B, "Primary", ""),
+    );
+    write(root, no_row, &document_source(DOCUMENT_C, "No row", ""));
+    write(
+        root,
+        marker,
+        "---\nmanyhands_managed: true\n---\nOnly a marker.\n",
+    );
+    commit(&fixture, &[on_primary, no_row, marker], 2_000);
+    let own_path = "docs/active.md";
+    create_document_context(service, root, DOCUMENT_A, own_path);
+    refresh_completely(service, root);
+    let repo = service.resolve_repository(root).unwrap();
+    let own = context_worktree(root, DOCUMENT_A);
+    let shown = |id: &str| service.show_item(&repo, &item_id(id)).unwrap();
+
+    // No row: null for each.
+    for id in [DOCUMENT_A, DOCUMENT_B, DOCUMENT_C] {
+        assert_eq!(shown(id).merged_at, None, "{id}: no row");
+    }
+
+    // A row: the time, whether the read is of the primary's copy or of the
+    // active context, by `show` and by `show --path`. A ticket row of the
+    // same ID gives nothing.
+    give_merge(data, "ticket", DOCUMENT_A, MERGED_SECONDS + 1);
+    assert_eq!(shown(DOCUMENT_A).merged_at, None);
+    give_merge(data, "document", DOCUMENT_A, MERGED_SECONDS);
+    give_merge(data, "document", DOCUMENT_B, MERGED_SECONDS + 60);
+    let a = shown(DOCUMENT_A);
+    assert_eq!(a.context.kind, ItemContextKind::Active);
+    assert_eq!(a.merged_at.as_deref(), Some(MERGED_AT));
+    let a_by_path = service
+        .show_path(&repo, Some(&own), Path::new(own_path))
+        .unwrap();
+    assert_eq!(a_by_path.merged_at.as_deref(), Some(MERGED_AT));
+    let b = shown(DOCUMENT_B);
+    assert_eq!(b.context.kind, ItemContextKind::Primary);
+    assert_eq!(b.merged_at.as_deref(), Some("2026-09-21T14:14:20Z"));
+    let b_by_path = service
+        .show_path(&repo, None, Path::new(on_primary))
+        .unwrap();
+    assert_eq!(b_by_path.merged_at.as_deref(), Some("2026-09-21T14:14:20Z"));
+    assert_eq!(shown(DOCUMENT_C).merged_at, None);
+
+    // A document's closure is null and its time is not on one.
+    assert_eq!(a.closure, None);
+
+    // A nonconforming entry and every list give none.
+    let nonconforming = service.show_path(&repo, None, Path::new(marker)).unwrap();
+    assert_eq!(nonconforming.id, None);
+    assert_eq!(nonconforming.merged_at, None);
+    let documents = service.list_documents(&repo).unwrap();
+    assert!(documents.items.len() >= 4);
+    assert!(documents.items.iter().all(|item| item.merged_at.is_none()));
+    assert_git_transport_uninitialized();
+}
+
+#[test]
+fn a_closed_ticket_s_link_is_no_longer_offered() {
+    // A closing ticket is given its link (as
+    // `ticket_show_gives_the_link_and_the_publication` pins), and a closed one
+    // is not, whether or not the link row remains.
+    let (fixture, enabled) = closure_world(Primary::Closed, Own::None);
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    let repo = service.resolve_repository(root).unwrap();
+    let ticket_file = ticket_path(TICKET_A);
+    let ticket_file = Path::new(&ticket_file);
+    let a = || service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+
+    give_link(data, "ticket", TICKET_A);
+    let rows = |data: &Path| -> i64 {
+        index(data)
+            .query_row("SELECT count(*) FROM pull_request_links", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(rows(data), 1);
+    assert_eq!(a().closure.as_ref().unwrap().state, ClosureState::Closed);
+    assert_eq!(a().pull_request, None);
+    assert_eq!(
+        service
+            .show_path(&repo, None, ticket_file)
+            .unwrap()
+            .pull_request,
+        None
+    );
+    store_mode(data, "pull_request", Some("origin"));
+    assert_eq!(a().pull_request, None);
+    // The row is still there: only the read stopped offering it.
+    assert_eq!(rows(data), 1);
+
+    // Closing and open tickets keep theirs.
+    let (fixture, enabled) = closure_world(Primary::Open, Own::Closed);
+    let (service, root) = (&enabled.service, &fixture.root);
+    let data = enabled.data_directory.path();
+    let repo = service.resolve_repository(root).unwrap();
+    give_link(data, "ticket", TICKET_A);
+    give_link(data, "ticket", TICKET_B);
+    let closing = service.show_item(&repo, &item_id(TICKET_A)).unwrap();
+    assert_eq!(
+        closing.closure.as_ref().unwrap().state,
+        ClosureState::Closing
+    );
+    assert_eq!(closing.pull_request, Some(given_link(TICKET_A)));
+    let open = service.show_item(&repo, &item_id(TICKET_B)).unwrap();
+    assert_eq!(open.closure.as_ref().unwrap().state, ClosureState::Open);
+    assert_eq!(open.pull_request, Some(given_link(TICKET_B)));
     assert_git_transport_uninitialized();
 }

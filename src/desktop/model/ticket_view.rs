@@ -16,10 +16,11 @@ use super::{
 };
 
 pub(crate) const NO_SHORT_CODE: &str = "No short code";
-/// The tooltip's lines: `ID {ULID}`, `Type {type}`, `Closed`.
+/// The tooltip's lines: `ID {ULID}`, `Type {type}`, `Closing` or `Closed`.
 pub(crate) const ID_PREFIX: &str = "ID ";
 pub(crate) const TYPE_PREFIX: &str = "Type ";
 pub(crate) const CLOSED_LINE: &str = "Closed";
+pub(crate) const CLOSING_LINE: &str = "Closing";
 /// A nonconforming entry: `Needs fixing: {guidance} Open it to fix.`
 pub(crate) const NEEDS_FIXING_PREFIX: &str = "Needs fixing: ";
 pub(crate) const OPEN_IT_TO_FIX: &str = " Open it to fix.";
@@ -33,7 +34,7 @@ pub(crate) const NEEDS_FIXING_TYPE: &str = "Needs fixing";
 pub(crate) const CANT_BE_READ_PILL: &str = "can't be read";
 pub(crate) const CANT_BE_READ_TYPE: &str = "Can't be read";
 /// The markers' tooltips, which are also their accessible names. The
-/// Closed marker's is `CLOSED_LINE`.
+/// Closed marker's is `CLOSED_LINE`, the Closing marker's `CLOSING_LINE`.
 pub(crate) const UNSAVED_MARKER: &str = "You have unsaved work on this.";
 pub(crate) const CONFLICT_MARKER: &str =
     "This has a conflict to resolve. Open it to choose what to keep.";
@@ -74,6 +75,7 @@ pub(crate) struct TicketView {
     pub unreadable: usize,
 }
 
+/// Whether the row counts as open: a closing ticket does (R-12).
 fn open(row: &TicketRow) -> bool {
     row.lifecycle != Some(Lifecycle::Closed)
 }
@@ -102,7 +104,9 @@ fn matches(row: &TicketRow, text: &str) -> bool {
 fn listed_under(row: &TicketRow, query: &TicketQuery) -> bool {
     let lifecycle = match query.closure {
         ClosureFilter::All => true,
-        ClosureFilter::Open => open(row),
+        // A closing ticket counts as open, as the library has it (R-12); the
+        // desktop never selects the library's Closing filter.
+        ClosureFilter::Open | ClosureFilter::Closing => open(row),
         ClosureFilter::Closed => !open(row),
     };
     let readiness = query.readiness.is_none_or(|wanted| {
@@ -230,6 +234,7 @@ pub(crate) fn footnote(view: &TicketView, query: &TicketQuery, repo: &str) -> St
         (Some(ReadinessFilter::Blocked), _) => "blocked ",
         (None, ClosureFilter::Open) => "open ",
         (None, ClosureFilter::Closed) => "closed ",
+        (None, ClosureFilter::Closing) => "closing ",
         (None, ClosureFilter::All) => "",
     };
     let n = view.shown;
@@ -304,8 +309,10 @@ pub(crate) fn ticket_tooltip(row: &TicketRow, repo: &str) -> Vec<String> {
     lines.push(row.context.label().to_owned());
     lines.push(row.context.git_line());
     lines.extend(row.reasons.iter().cloned());
-    if row.lifecycle == Some(Lifecycle::Closed) {
-        lines.push(CLOSED_LINE.to_owned());
+    match row.lifecycle {
+        Some(Lifecycle::Closed) => lines.push(CLOSED_LINE.to_owned()),
+        Some(Lifecycle::Closing) => lines.push(CLOSING_LINE.to_owned()),
+        Some(Lifecycle::Open) | None => {}
     }
     lines
 }

@@ -228,7 +228,14 @@ impl ItemPane {
         Some(ShareOutcome {
             request: latest,
             // An item's share: it names no primary branch.
-            words: share_words(&self.services, latest, &result, None, cx)?,
+            words: share_words(
+                &self.services,
+                latest,
+                &result,
+                None,
+                &|intent| self.holder_label(intent),
+                cx,
+            )?,
             // Until a resolution of it applies (D5 B3: the banner clears).
             conflict: matches!(result.outcome, SyncOutcome::Conflict { .. })
                 && self.services.operations().read(cx).review(latest).is_some(),
@@ -237,6 +244,12 @@ impl ItemPane {
                 SyncOutcome::Published | SyncOutcome::Current | SyncOutcome::NothingToShare
             ),
         })
+    }
+
+    /// What the share's outcome calls `intent`, the request that may hold
+    /// the repository: its words in the repository's mode and primary.
+    pub(crate) fn holder_label(&self, intent: &Intent) -> String {
+        intent.label_in(self.primary_branch(), self.pull_request())
     }
 
     /// The item's newest finished share, as a read of the tab begins: a

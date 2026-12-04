@@ -15,6 +15,8 @@
         "closure": {
           "closed_at": "2026-09-30T12:34:56Z",
           "closed_by": "Ada Lovelace <ada@example.invalid>",
+          "merged_at": null,
+          "publication": null,
           "state": "closed"
         },
         "context": {
@@ -30,11 +32,13 @@
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": null,
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC1/ticket.md",
         "problems": [],
         "project": null,
+        "pull_request": null,
         "readiness": {
           "reasons": [],
           "state": "closed"
@@ -54,6 +58,8 @@
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -78,6 +84,7 @@
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": {
           "id": "01ARZ3NDEKTSV4RRFFQ69G5FC1",
@@ -86,6 +93,7 @@
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md",
         "problems": [],
         "project": "manyhands",
+        "pull_request": null,
         "readiness": {
           "reasons": [
             {

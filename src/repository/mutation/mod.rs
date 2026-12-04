@@ -19,6 +19,8 @@
 //! - `replay` answers from a record without running anything;
 //! - `reenter` takes up an accepted record again;
 //! - `settle` finishes, deletes or leaves the record afterwards;
+//! - `setup_gate` refuses, with `setup_pending`, the commands that must wait
+//!   for a repository's pending setup;
 //! - `reply` identifies the request and builds its envelopes;
 //! - `progress` is the sink, the token and the credentials a call is
 //!   given and how they reach a binding, and `cancel_request`;
@@ -43,7 +45,7 @@ use super::{
 mod bind;
 // Private shared-domain authority input, not a new mutation/DTO/CLI binding.
 pub(crate) use bind::Accepted;
-mod command;
+pub(crate) mod command;
 mod confirm;
 mod context;
 mod dto;
@@ -59,6 +61,7 @@ mod reenter;
 mod replay;
 mod reply;
 mod settle;
+mod setup_gate;
 mod way_out;
 
 /// The synchronization a comment's operation publishes it by, for the
@@ -69,10 +72,12 @@ pub(super) use bind::comment::comment_synchronization;
 #[cfg(test)]
 pub(crate) use bind::conflict::attempt_for as conflict_resolve_attempt;
 pub(crate) use bind::poll::category_code;
+pub(in super::super) use bind::poll::merged_of as poll_merged;
 pub(in super::super) use bind::poll::poll_data as poll_report_data;
 use bind::{
     Binding, Confirmed,
     abandon::OperationAbandonBinding,
+    cleanup::ContextCleanupBinding,
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
     context::{ContextPrepareBinding, ContextReleaseBinding},
@@ -94,11 +99,13 @@ use bind::{
     resolve_history::ItemResolveHistoryBinding,
     resume::OperationResumeBinding,
     retire::ContextRetireBinding,
+    setup_cancel::RepoSetupCancelBinding,
     sync::SyncBinding,
     ticket::{SlugAssignBinding, TicketBinding},
 };
 pub use bind::{
     abandon::OperationAbandonInput,
+    cleanup::ContextCleanupInput,
     comment::CommentAddInput,
     conflict::{ConflictResolutionInput, ConflictResolveInput},
     context::{ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput},
@@ -110,7 +117,7 @@ pub use bind::{
         KeyClearInput, KeyDeleteInput, KeyGenerateInput, KeyImportInput, KeyRemoveInput,
         KeySelectInput,
     },
-    lifecycle::{DocumentPromoteInput, TicketCloseInput},
+    lifecycle::{DocumentPromoteInput, TicketCloseInput, TicketWithdrawClosureInput},
     local_sync::{LocalConflictResolutionInput, LocalContextResolveInput, LocalContextSyncInput},
     poll::{PollConfigureInput, PollOnceInput, PollPauseInput, PollResumeInput},
     remote::{RemoteAddInput, RemoteRemoveInput, RemoteSelectInput},
@@ -123,6 +130,7 @@ pub use bind::{
     resolve_history::{ItemResolveHistoryInput, ResolveHistoryChoice},
     resume::OperationResumeInput,
     retire::ContextRetireInput,
+    setup_cancel::RepoSetupCancelInput,
     sync::{ItemSyncInput, RepoSyncInput},
     ticket::{TicketCreateInput, TicketSaveInput, TicketSlugAssignInput},
 };
@@ -131,28 +139,40 @@ pub use confirm::CONFIRMATION_LIFETIME_SECONDS;
 pub use dto::{
     BlockedDto, BlockerDto, CancelDto, CommentMutationDto, CommentMutationType,
     CommentPendingReason, ConflictNextAction, ConflictNextDto, ConflictResolutionMutationDto,
-    ConflictResolutionMutationType, ContextMutationDto, ContextRetirementMutationDto,
-    ContextRetirementMutationType, ContextRetirementState, DocumentMutationDto, HistoryMarkerState,
-    HistoryRelation, HostMutationDto, HostObservationDto, HostPreviewDto, HostReplacementDto,
-    IdentityMutationDto, IdentityPreviewDto, ItemRepublishPreviewDto,
-    ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto, KeyDeletionPreviewDto,
-    KeyDeletionState, KeyGenerationState, KeyMutationDto, LifecycleBlockedDto, LifecycleBlocker,
-    LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
-    LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
-    LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
-    LifecyclePlannedClosureDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
-    LifecyclePreviewDto, LifecyclePublicationPendingReason, LifecyclePublicationState,
-    LifecycleRecording, LocalIdentityDto, MutationDataDto, OperationAbandonEvidenceDto,
-    OperationAbandonPreviewDto, OperationMutationDto, PollMutationCompletion, PollMutationDto,
+    ConflictResolutionMutationType, ContextCleanupConfigurationDto, ContextCleanupMutationDto,
+    ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewDto,
+    ContextCleanupPreviewType, ContextCleanupRemoteBranch, ContextMutationDto,
+    ContextRetirementMutationDto, ContextRetirementMutationType, ContextRetirementState,
+    DocumentMutationDto, HistoryMarkerState, HistoryRelation, HostMutationDto, HostObservationDto,
+    HostPreviewDto, HostReplacementDto, IdentityMutationDto, IdentityPreviewDto,
+    ItemRepublishPreviewDto, ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto,
+    KeyDeletionPreviewDto, KeyDeletionState, KeyGenerationState, KeyMutationDto,
+    LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
+    LifecycleIntegrationKind, LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto,
+    LifecycleMutationType, LifecyclePathChangeDto, LifecyclePathChangeKind,
+    LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto, LifecyclePlannedIntegration,
+    LifecyclePlannedPublication, LifecyclePreviewDto, LifecyclePublicationPendingReason,
+    LifecyclePublicationState, LifecycleRecording, LocalCommitDto, LocalIdentityDto,
+    MutationDataDto, OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
+    PollMadeReadyState, PollMergedDto, PollMutationCompletion, PollMutationDto,
     PollPolicyMutationDto, PollRetirementCompletion, PollRetirementDebt, PollRetirementItemDto,
     PollRetirementItemState, PollRetirementMutationDto, PollRetirementMutationType,
     PollTargetDisposition, PollTargetDto, PrepareDataDto, PreviewDetailsDto, PreviewDto,
     PreviewEffect, PreviewEffectDto, PreviewIdentityDto, PreviewIdentitySource,
-    RemoteHistoryChoicesDto, RemoteHistoryDto, RemoteHistoryEntryDto, RemoteMutationDto,
-    RemoteRemovalPreviewDto, RemoteResolveHistoryPreviewDto, RepairMutationDto, RepairPreviewDto,
-    RepositoryPreviewDto, RepositoryRemovalPreviewDto, RequestDto, RequestOperationDto,
-    RequestResultDto, RequestState, SynchronizationConflictMutationDto,
-    SynchronizationConflictType, SynchronizationMutationDto, TicketMutationDto,
+    PrimaryLocalCommitsDto, PrimaryLocalCommitsType, PullRequestClosureAction,
+    PullRequestClosureDto, PullRequestClosureMutationDto, PullRequestClosureMutationType,
+    PullRequestClosurePreviewDto, PullRequestClosurePreviewType, PullRequestClosurePublication,
+    PullRequestClosureRecording, PullRequestLinkDataDto, PullRequestLinkDataType,
+    PullRequestPromotionMutationDto, PullRequestPromotionMutationType,
+    PullRequestPromotionPreviewDto, PullRequestPromotionPreviewType,
+    PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteHistoryChoicesDto,
+    RemoteHistoryDto, RemoteHistoryEntryDto, RemoteMutationDto, RemoteRemovalPreviewDto,
+    RemoteResolveHistoryPreviewDto, RepairMutationDto, RepairPreviewDto, RepositoryPreviewDto,
+    RepositoryRemovalPreviewDto, RequestDto, RequestOperationDto, RequestResultDto, RequestState,
+    SetupCancelDto, SetupCancelPreviewDto, SetupCancelType, SetupForgeDto, SetupMutationDto,
+    SetupMutationType, SetupPollDto, SetupPollType, SetupPreviewDto,
+    SynchronizationConflictMutationDto, SynchronizationConflictType, SynchronizationMutationDto,
+    TicketMutationDto,
 };
 use identity::ScopeKey;
 pub use identity::{ConfirmationId, ConfirmationIdParseError, RequestId, RequestIdParseError};
@@ -209,6 +229,90 @@ pub(in super::super) fn finish_recorded_retirement(
     Ok(())
 }
 pub(super) use records::migrate as migrate_request_tables;
+/// Finishes the accepted request of a setup that a domain call ends, in the
+/// caller's registry transaction, with `code` and `data` (the setup, or for a
+/// refusal for local commits those commits) and no effect (design K4).
+/// The setup layer never sees an `Answer`: this builds it, as
+/// `finish_recorded_retirement` does for a retirement.
+pub(in super::super) fn finish_setup_request(
+    tx: &rusqlite::Transaction<'_>,
+    repository_id: i64,
+    request_id: RequestId,
+    code: ResultCode,
+    data: Option<MutationDataDto>,
+    now: i64,
+) -> Result<bool, super::ReadError> {
+    records::finish_accepted(
+        tx,
+        repository_id,
+        request_id,
+        &bind::Answer {
+            data,
+            ..bind::Answer::stopped(code)
+        },
+        now,
+    )
+}
+/// Finishes the accepted request of a cancellation, in the caller's registry
+/// transaction, with `ok` and what became of the setup (design Part H).
+pub(in super::super) fn finish_cancel_request(
+    tx: &rusqlite::Transaction<'_>,
+    request_id: RequestId,
+    report: &super::SetupCancelReport,
+    now: i64,
+) -> Result<bool, super::ReadError> {
+    records::finish_own_cancel(
+        tx,
+        request_id,
+        &bind::Answer {
+            data: Some(MutationDataDto::SetupCancel(Box::new(SetupCancelDto::of(
+                report,
+            )))),
+            ..bind::Answer::stopped(ResultCode::Ok)
+        },
+        now,
+    )
+}
+
+/// Finishes the request that holds the operation of an abandoned `context
+/// cleanup`, in the abandon's transaction, with the external change its record
+/// stores, and does not release it (R-36).
+pub(in super::super) fn finish_cleanup_request(
+    tx: &rusqlite::Transaction<'_>,
+    scope_key: &str,
+    operation_id: OperationId,
+    now: i64,
+) -> Result<Option<String>, super::ReadError> {
+    records::finish_cleanup_request(
+        tx,
+        scope_key,
+        operation_id,
+        &bind::Answer::stopped(ResultCode::ExternalChange),
+        now,
+    )
+}
+
+/// Finishes, in a removal's transaction, the requests the removal ends (design
+/// K5): setup requests as `cancelled`, carrying `setup`, and a cancellation's
+/// as `already_applied`.
+pub(in super::super) fn finish_requests_of_removal(
+    tx: &rusqlite::Transaction<'_>,
+    scope_key: &str,
+    setup: Option<MutationDataDto>,
+    now: i64,
+) -> Result<usize, super::ReadError> {
+    records::finish_for_removal(
+        tx,
+        scope_key,
+        &bind::Answer {
+            data: setup,
+            ..bind::Answer::stopped(ResultCode::Cancelled)
+        },
+        &bind::Answer::stopped(ResultCode::AlreadyApplied),
+        now,
+    )
+}
+pub(super) use records::finished_by_removal;
 pub(super) use records::{
     operation_holder, operation_owner, release_operation_holder, release_operation_owner,
 };
@@ -596,6 +700,7 @@ pub enum Mutation {
     RepoEnable(RepoEnableInput),
     RemoteRemove(RemoteRemoveInput),
     RepoRemove(RepoRemoveInput),
+    RepoSetupCancel(RepoSetupCancelInput),
     KeyDelete(KeyDeleteInput),
     OperationAbandon(OperationAbandonInput),
     ItemSync(ItemSyncInput),
@@ -610,8 +715,10 @@ pub enum Mutation {
     ContextPrepare(ContextPrepareInput),
     ContextRelease(ContextReleaseInput),
     ContextRetire(ContextRetireInput),
+    ContextCleanup(ContextCleanupInput),
     DocumentPromote(DocumentPromoteInput),
     TicketClose(TicketCloseInput),
+    TicketWithdrawClosure(TicketWithdrawClosureInput),
     PollConfigure(PollConfigureInput),
     PollPause(PollPauseInput),
     PollResume(PollResumeInput),
@@ -654,6 +761,7 @@ impl Mutation {
             Self::RepoEnable(_) => Command::RepoEnable,
             Self::RemoteRemove(_) => Command::RemoteRemove,
             Self::RepoRemove(_) => Command::RepoRemove,
+            Self::RepoSetupCancel(_) => Command::RepoSetupCancel,
             Self::KeyDelete(_) => Command::KeyDelete,
             Self::OperationAbandon(_) => Command::OperationAbandon,
             Self::ItemSync(_) => Command::ItemSync,
@@ -668,8 +776,10 @@ impl Mutation {
             Self::ContextPrepare(_) => Command::ContextPrepare,
             Self::ContextRelease(_) => Command::ContextRelease,
             Self::ContextRetire(_) => Command::ContextRetire,
+            Self::ContextCleanup(_) => Command::ContextCleanup,
             Self::DocumentPromote(_) => Command::DocumentPromote,
             Self::TicketClose(_) => Command::TicketClose,
+            Self::TicketWithdrawClosure(_) => Command::TicketWithdrawClosure,
             Self::PollConfigure(_) => Command::PollConfigure,
             Self::PollPause(_) => Command::PollPause,
             Self::PollResume(_) => Command::PollResume,
@@ -697,6 +807,9 @@ impl Mutation {
             Self::RepoEnable(input) => Some(Box::new(RepoBinding::from(input.clone()))),
             Self::RemoteRemove(input) => Some(Box::new(RemoteRemoveBinding::from(input.clone()))),
             Self::RepoRemove(input) => Some(Box::new(RepoRemoveBinding::from(input.clone()))),
+            Self::RepoSetupCancel(input) => {
+                Some(Box::new(RepoSetupCancelBinding::from(input.clone())))
+            }
             Self::KeyDelete(input) => Some(Box::new(KeyDeleteBinding::from(input.clone()))),
             Self::OperationAbandon(input) => {
                 Some(Box::new(OperationAbandonBinding::from(input.clone())))
@@ -710,6 +823,12 @@ impl Mutation {
             Self::TicketRepair(input) => Some(Box::new(RepairBinding::from(input.clone()))),
             Self::DocumentPromote(input) => Some(Box::new(LifecycleBinding::from(input.clone()))),
             Self::TicketClose(input) => Some(Box::new(LifecycleBinding::from(input.clone()))),
+            Self::TicketWithdrawClosure(input) => {
+                Some(Box::new(LifecycleBinding::from(input.clone())))
+            }
+            Self::ContextCleanup(input) => {
+                Some(Box::new(ContextCleanupBinding::from(input.clone())))
+            }
             Self::DocumentCreate(_)
             | Self::DocumentSave(_)
             | Self::DocumentMove(_)
@@ -768,6 +887,7 @@ impl Mutation {
             Self::RepoEnable(input) => Box::new(RepoBinding::from(input)),
             Self::RemoteRemove(input) => Box::new(RemoteRemoveBinding::from(input)),
             Self::RepoRemove(input) => Box::new(RepoRemoveBinding::from(input)),
+            Self::RepoSetupCancel(input) => Box::new(RepoSetupCancelBinding::from(input)),
             Self::KeyDelete(input) => Box::new(KeyDeleteBinding::from(input)),
             Self::OperationAbandon(input) => Box::new(OperationAbandonBinding::from(input)),
             Self::ItemSync(input) => Box::new(SyncBinding::from(input)),
@@ -784,6 +904,8 @@ impl Mutation {
             Self::ContextRetire(input) => Box::new(ContextRetireBinding::from(input)),
             Self::DocumentPromote(input) => Box::new(LifecycleBinding::from(input)),
             Self::TicketClose(input) => Box::new(LifecycleBinding::from(input)),
+            Self::TicketWithdrawClosure(input) => Box::new(LifecycleBinding::from(input)),
+            Self::ContextCleanup(input) => Box::new(ContextCleanupBinding::from(input)),
             Self::PollConfigure(input) => Box::new(PollPolicyBinding::from(input)),
             Self::PollPause(input) => Box::new(PollPolicyBinding::from(input)),
             Self::PollResume(input) => Box::new(PollPolicyBinding::from(input)),

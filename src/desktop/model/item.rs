@@ -33,7 +33,37 @@ pub(crate) const UNKNOWN_AUTHOR: &str = "unknown author";
 pub(crate) const EDIT: &str = "Edit";
 pub(crate) const SHARE: &str = "Share";
 pub(crate) const APPROVE_AND_MERGE: &str = "Approve and merge…";
+/// In a pull-request repository nothing is merged, so the document's action
+/// reads Approve… (Part F item 8, R-19; for the owner's eye).
+pub(crate) const APPROVE: &str = "Approve…";
 pub(crate) const CLOSE_TICKET: &str = "Close ticket…";
+/// A closing ticket's action in a pull-request repository, in place of Close
+/// ticket… (Part E item 3, R-13; for the owner's eye).
+pub(crate) const WITHDRAW_CLOSURE: &str = "Withdraw closure…";
+/// A closed ticket's action while its merged context is still on this
+/// computer, in place of Close ticket… (Part I item 3, R-23; for the owner's
+/// eye). A document's header never offers it.
+pub(crate) const CLEAN_UP: &str = "Clean up…";
+/// The header's control for the item's pull request link: its menu holds the
+/// link actions (Part G; for the owner's eye).
+pub(crate) const PULL_REQUEST: &str = "Pull request";
+/// The details' row for when an item reached the primary branch (Part H,
+/// R-21; for the owner's eye).
+pub(crate) const MERGED_AT: &str = "Merged at";
+
+/// What a closed ticket's closure sentence gains once it reached the primary
+/// branch (Part H): "Closed by <by> on <at>" then "; reached <primary> on
+/// <merged_at>." (for the owner's eye).
+pub(crate) fn reached_clause(primary: &str, merged_at: &str) -> String {
+    format!("; reached {primary} on {merged_at}.")
+}
+
+/// A document's fact once its current copy reached the primary branch
+/// (Part H): "Reached <primary>: <merged_at>" (for the owner's eye).
+pub(crate) fn reached_fact(primary: &str, merged_at: &str) -> String {
+    format!("Reached {primary}: {merged_at}")
+}
+
 /// The "Needs fixing" banner's action, and an Inspect tab's: it opens the
 /// repair view (Part E).
 pub(crate) const REPAIR: &str = "Repair…";
