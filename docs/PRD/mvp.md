@@ -1,22 +1,29 @@
 ---
-title: "MVP/Dogfood PRD"
 date: 2026-10-05
 status: approved
-author: "Vince Hodges <vhodges@gmail.com> && Codex"
+author: Vince Hodges <vhodges@gmail.com> && Codex
+id: 01M5MHD4J983933AB0G40DK90W
+title: MVP/Dogfood PRD
 manyhands_managed: true
 manyhands_kind: document
-id: "01M5MHD4J983933AB0G40DK90W"
 ---
 
 # Manyhands Product Requirements Document
 
 **Status:** Approved MVP/Dogfooding release
 
-**Version:** 0.7
+**Version:** 0.9
 
 **Owner:** The product owner maintains this document. Requirement IDs are stable once published; changes to intent or acceptance criteria require an updated version and changelog entry.
 
 ## Changelog
+
+### 0.9 - 2026-12-04
+
+- The [Implementation Queues PRD](implementation-queues.md), approved by the owner on 2026-12-04, adds the optional agent factory (implementation queues). This version records what it changes here.
+- Standing consent for the factory (that PRD's decision 2): starting the factory's dispatcher is the operator's standing consent to publish agents' work that passes its guard, and a person's approval that still holds stands in for the close confirmation. This amends `MH-COLLAB-004`, `MH-COLLAB-005` and `MH-COLLAB-006` for the factory only. Background polling still never publishes, and a person's own close and promote still need their confirmation.
+- Roadmap: that PRD delivers a ticket priority with priority ordering of ready work, and assigning tickets to people. Claiming a ticket stays here. It brings a resident process into scope for the factory on one machine only; general server and CI automation stays here.
+- Hub repositories in that PRD share factory definitions only. They are not the meta-repository propagation or multi-repository planning this PRD excludes.
 
 ### 0.8 - 2026-11-09
 
@@ -420,6 +427,7 @@ This PRD defines product outcomes and user-observable behavior. RFCs own technic
 - Background polling is serialized with manual synchronization, primary-branch synchronization, managed-document promotion, and ticket closure for the same repository. A manual lifecycle operation takes precedence and polling waits or stops at a safe point before that operation changes Git state.
 - Background polling never pushes, commits, merges, rebases, stashes, overwrites, discards, deletes a branch, or deletes a worktree. Other remote Git operations occur only in response to a direct synchronization request, an RFC-defined synchronization-triggering user action, an explicitly confirmed managed-document promotion, an explicitly confirmed ticket-close action, or the fresh read-only observation required by explicit peer-context retirement under `MH-COLLAB-006`.
 - Amended in 0.8 (Wave 03 D6, decision 16): the desktop's background polling may also retire a proven-completed local context per item through an ordinary guarded `context retire`, held back by any edit or draft of the item; it removes no other worktree or branch.
+- Amended in 0.9 ([Implementation Queues PRD](implementation-queues.md), decision 2): for the factory only, starting its dispatcher is the operator's standing consent to publish agents' work that passes its guard, and a person's approval that still holds stands in for the close confirmation. Background polling still never publishes.
 
 ### MH-COLLAB-005: Close Tickets Through a Confirmed Lifecycle
 
@@ -433,6 +441,7 @@ This PRD defines product outcomes and user-observable behavior. RFCs own technic
 - Once confirmed, Manyhands performs a final save and checkpoint when needed, synchronizes when a publication remote is configured, integrates the ticket into the configured primary branch, publishes the integrated result when a publication remote is configured, and removes the ticket's local and remote branch and worktree state. Without a publication remote, Manyhands completes the local integration and cleanup, reports the primary result as publication pending, and later allows primary-branch synchronization after a publication remote is configured.
 - After successful closure, the ticket's closed state is visible in the primary copy.
 - If any close prerequisite fails, Manyhands reports the affected item, repository, and context; preserves sufficient state to retry or recover without data loss; and does not perform premature cleanup.
+- Amended in 0.9 ([Implementation Queues PRD](implementation-queues.md), decision 2): for the factory only, starting its dispatcher is the operator's standing consent to publish agents' work that passes its guard, and a person's approval that still holds stands in for the close confirmation. Background polling still never publishes.
 
 ### MH-COLLAB-006: Preserve Consent and Resilience Throughout Lifecycle Work
 
@@ -467,6 +476,7 @@ This PRD defines product outcomes and user-observable behavior. RFCs own technic
 - A user may cancel long-running lifecycle work only at a safe point; Manyhands reports whether cancellation completed or work must continue to a safe recovery state.
 - Lifecycle failures name the affected item, repository, and context and offer next actions to retry, recover, or inspect the problem.
 - Amended in 0.8 (Wave 03 D6, decision 16): the desktop's background polling may also retire a proven-completed local context per item through an ordinary guarded `context retire`, held back by any edit or draft of the item; it removes no other worktree or branch.
+- Amended in 0.9 ([Implementation Queues PRD](implementation-queues.md), decision 2): for the factory only, starting its dispatcher is the operator's standing consent to publish agents' work that passes its guard, and a person's approval that still holds stands in for the close confirmation. Background polling still never publishes.
 
 ### MH-COLLAB-007: Promote Managed Documents Through a Confirmed Lifecycle
 
@@ -760,8 +770,7 @@ Follow-on work may build on ticket relationships and short codes:
   ranking tickets by how much downstream work they block.
 - Typed non-blocking links between tickets, such as related, discovered-from
   and supersedes.
-- A ticket priority and priority ordering of ready work.
-- Assigning tickets and claiming a ticket to work on.
+- Claiming a ticket to work on. A ticket priority with priority ordering of ready work, and assigning tickets to people, moved to the [Implementation Queues PRD](implementation-queues.md) in 0.9.
 - Full-text search across tickets and documents.
 
 ### Templates and Scaffolding
@@ -775,6 +784,8 @@ environments: watch for repository changes and trigger automations. This is
 an automation use case, not a background service for ordinary user machines
 or a companion required by the desktop application. It is outside the MVP;
 event/trigger semantics and automation execution belong to that future design.
+
+The [Implementation Queues PRD](implementation-queues.md) (0.9) brings a resident process into scope for its factory on one machine only; this entry is otherwise unchanged.
 
 ### Git Forge Key Provisioning
 
