@@ -8,7 +8,7 @@ manyhands_kind: document
 
 These form the foundation for a set of features to implment the autonomous software factory pattern (basically a fancy RalphLoop).
 
-There is an existing script (@docs/scripts/ticket_loop) that does this in a rudimentary way today for Manyhands but I feel it should be a first class feature of the software.
+There is an existing script (`scripts/ticket-loop`) that does this in a rudimentary way today for Manyhands but I feel it should be a first class feature of the software.
 
 ## Basic Traits
 
@@ -82,7 +82,7 @@ Queues are 1 to many to repos
 Each agent loop gets it's own:
 
 - Clone(s)
-- Manyhands data directory (eg dispatcher sets XDG_CONFIG_HOME for each agent loop)
+- Manyhands data directory (the dispatcher sets `MANYHANDS_DATA_DIR` for each agent loop)
 - Isolated/sandboxed execution environment.
 - identity eg when setting up the environment, it should set an identity up for each one based on the name of the agent.  They can all share a single github key.
 
@@ -109,3 +109,28 @@ No changes (but a remote view of the dispatcher might be a future consideration)
 ## Web App
 
 Also for later but a web server showing the status (replicating the TUI) of the dispatcher (this is probably preferable to anything we might do in the desktop app).
+
+## Decisions
+
+Decisions made while working this out, each with its reason. Anything marked *Proposal* is a suggestion that has not been agreed yet.
+
+1. **One machine runs the factory** (2026-12-04). A single dispatcher on one machine runs every agent loop for the repos it serves. Agent and queue definitions are committed and shared, but running them is not: which agents run on a machine is a local setting that is never committed, so a collaborator who pulls the definitions runs nothing until they choose to. Because one dispatcher hands out all the work, two of its agents never take the same ticket, and no lock between machines is needed. Several dispatchers working the same queues is out of scope for now. *Proposal:* the dispatcher still records on the ticket which agent has it and since when, and publishes that, so collaborators (and a later web view) can see who is working on what. It is information, not a lock.
+
+## Open questions
+
+Raised in review on 2026-12-04, roughly in order of how much the answer changes the design.
+
+1. Queue membership: an explicit `queue` field on the ticket, or a saved query (`queue add --query`)? And what does a queue add beyond the agents' own filters?
+2. Execution environment: one per queue (`queue bootstrap`) or one per agent loop ("The Execution Environment")?
+3. Credentials: the current script gives agents no GitHub credential and pushes from outside the sandbox. "They can all share a single github key" would reverse that.
+4. Desktop: a new ticket field that people set by hand probably needs at least display and editing in the desktop, and the CLI's input schemas refuse unknown fields today.
+5. The query language: today's ticket filters are exact matches on status, type, project, slug, readiness and closure. There is no `queue`, no "any of", and no custom keys.
+6. The ticket workflow state machine: which statuses the loop understands, which kind of agent each one wakes, and who may set each. Status is free text by RFC, and Manyhands cannot tell an agent's status save from a person's (only comments carry `created_by`), so a status only a person should set, such as `merge_approved`, needs another guard.
+7. Priority within a queue: the script works from an ordered list and finishes work in progress before starting more.
+8. Loop safety: a run timeout, a maximum number of runs per ticket, stall and stuck detection, rate-limit backoff, a stop switch and notifications, as the script has; and where that run state lives (locally, not in git).
+9. Where the definitions live (paths), whether they go through the item lifecycle, how a pull-request repository (which cannot commit to main) changes them, and how a pulled change to a prompt or harness command is approved before it runs.
+10. Pull-request repositories: `ticket close` there publishes the branch and gives a pull-request link instead of merging, so "`merge_approved`, then close" means different things by repository mode.
+11. How agents write: the script's loop mode bans CLI writes because the sandbox has no key and no registration. Registering each agent's clone in its own data directory would let agents use `ticket save` and `comment add`, with publication pending until the dispatcher publishes from outside the sandbox.
+12. The cost of a clone per agent: a cold Rust build and a `target/` directory each, unless caches are shared.
+13. How the loop learns a run's result: the script parses the run's last line. Reading the ticket's status after the run is more reliable.
+14. macOS: bubblewrap is Linux-only, and libgit2's socket inheritance on macOS (see Future Ideas) matters once the dispatcher starts child processes while network work runs.
