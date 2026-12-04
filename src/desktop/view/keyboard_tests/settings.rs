@@ -220,6 +220,11 @@ async fn sharing_and_keys_by_keyboard(cx: &mut TestAppContext) {
         Region::Content,
         cx,
     );
+    // Browse… after its field opens the chooser; a dismissal leaves it.
+    press_by_keys(&walk, "key-import-public-browse", cx);
+    assert!(cx.did_prompt_for_paths(), "Browse… opened the chooser");
+    cx.simulate_path_prompt_response(|_| None);
+    walk.shell.run(cx);
     submit(&walk, "key-import-submit", cx);
     let ended = walk
         .ended(|intent| matches!(intent, Intent::KeyImport { .. }), cx)
