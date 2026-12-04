@@ -8,7 +8,7 @@ manyhands_kind: document
 
 ## Status and intent
 
-Status: draft for the owner's review, 2026-12-04. Ticket: vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`). It implements the [Implementation Queues PRD](../PRD/implementation-queues.md), approved 2026-12-04, which rests on the agreed [design](../research/implementation_queues.md). The design's decisions 1 to 15 and the PRD's decisions 1 to 3 bind this RFC and are not repeated here. The numbered decisions below are this RFC's own proposals. Text marked *(open question N)* depends on a question for the owner, listed at the end.
+Status: draft for the owner's review, 2026-12-04. The owner answered its three open questions the same day (decisions 19 to 21). Ticket: vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`). It implements the [Implementation Queues PRD](../PRD/implementation-queues.md), approved 2026-12-04, which rests on the agreed [design](../research/implementation_queues.md). The design's decisions 1 to 15 and the PRD's decisions 1 to 5 bind this RFC and are not repeated here. Decisions 1 to 18 below are this RFC's own proposals; decisions 19 to 21 are the owner's answers to the draft's open questions.
 
 This RFC adds three ticket fields and a worker record, factory definitions in the repository, a resident dispatcher with its own Manyhands data, workers whose clones are rebuilt in a sandbox for every run, the guard and the approval check, and the commands to run them. A repository without definitions is unchanged.
 
@@ -79,6 +79,12 @@ Proposed by this RFC, for the owner's approval:
 17. **Documents edited on the ticket's branch are the ticket's work.** PRD `MH-DISPATCH-002`'s "documents" are document items' own branches, which an agent never publishes.
 18. **vh-0ry0a** is superseded for factory agents by the workers' own environments and identities, and is closed when the factory ships.
 
+Made by the owner on 2026-12-04, answering the draft's open questions:
+
+19. **A network namespace of its own.** Each sandbox gets a new network namespace with user-mode networking (pasta): full outbound access, but none of the host's loopback services, abstract sockets (X11, D-Bus) or link-local addresses. Rejected: an allow-list of hosts, since every new tool would need an entry, and the host's network, which lets an agent reach the desktop session and any SSH agent socket.
+20. **Workers share only the Nix store.** The Nix store, which its daemon keeps immutable, is the only package store workers share. Each worker has its own language package caches, kept between its runs as its build output is, so one run cannot plant code that another worker runs. This amends PRD `MH-WORKER-001` (PRD 0.2).
+21. **Ready order: priority, then oldest first, everywhere.** Ready work and the plan's batches sort by priority, then creation order, for people and the factory alike. In a repository without priorities, `ticket ready` changes from newest activity first to oldest first. This amends PRD `MH-FACTORY-001` (PRD 0.2) and the ticket relationships RFC's ordering.
+
 ## Approaches considered
 
 How a worker gets its copy of a repository, and how its work reaches the remote, decides most of the design.
@@ -86,7 +92,7 @@ How a worker gets its copy of a repository, and how its work reaches the remote,
 - **A. A worker clone with the real publication remote and no key.** Rejected: every comment would try to publish and refuse for want of a key, and the agent could use any credential it found.
 - **B. A worker clone without the remote.** Rejected: the committed configuration names the remote, so the clone's endpoints are invalid and a synchronization leaves the remote row reserved (Today, Publication). The design assumed otherwise.
 - **C. A persistent local-only worker clone that the dispatcher updates in place.** Rejected after the security review: the dispatcher would act outside the sandbox on a repository and registry the agent controls (its `.git/config`, worktree paths, alternates, grafts and SQLite file), which can turn the dispatcher's writes into code run as the operator.
-- **D. Workers rebuilt in the sandbox from packs, results checked in the dispatcher's clone (chosen, decisions 5 and 6).** The only things that cross from a worker to the dispatcher are a pack and a list of refs, and everything is judged in a clone the agent never touches. The cost is a fresh checkout per run; build output and package caches persist outside the clone.
+- **D. Workers rebuilt in the sandbox from packs, results checked in the dispatcher's clone (chosen, decisions 5 and 6).** The only things that cross from a worker to the dispatcher are a pack and a list of refs, and everything is judged in a clone the agent never touches. The cost is a fresh checkout per run; a worker's build output and package caches persist outside the clone.
 - **E. Workers writing into the dispatcher's clone through their own worktrees.** Rejected: the sandbox would need write access to the clone the dispatcher publishes from.
 
 ## Ticket fields
@@ -103,7 +109,7 @@ How a worker gets its copy of a repository, and how its work reaches the remote,
 - **Writing.** `ticket create` and `ticket save` take `queue`, `priority` and `assignee`; on save `null` clears one. They join the request digest only when present, as vh-4wqvr does for `metadata`, so earlier requests still replay. `worker` and `worker_since` are not CLI inputs. The writer keeps each key's place in the file, as relationship keys keep theirs.
 - **Index.** Five columns on `discovered_items`, added by the item-read migration, which marks the index for refresh.
 - **Filters.** `ticket list`, `ready`, `blocked` and `plan` gain `--queue`, `--assignee`, `--team` and `--priority`, and every field flag becomes repeatable, meaning "any of". `--no-queue` and `--no-assignee` select tickets without one. vh-4wqvr's `--metadata` covers custom fields. Agents' filters use the same library type.
-- **Order** *(open question 3)*. Ready work and each batch of the plan sort by priority (tickets without one last), then by ULID, which is creation order. `ticket list --order priority` does the same for a list; its default order is unchanged. `critical-path` is unchanged.
+- **Order** (decision 21). Ready work and each batch of the plan sort by priority (tickets without one last), then by ULID, which is creation order, in every repository; this replaces the ticket list ordering that the relationships RFC gives ready work today. `ticket list --order priority` does the same for a list; its default order is unchanged. `critical-path` is unchanged.
 - **Reads.** `ticket show`, human and JSON, gives the five fields; the item schema gains them as optional fields.
 
 ## Definitions
@@ -161,9 +167,8 @@ Work on ticket {ticket} in {worktree}. Follow the working-on-a-ticket skill ...
   clones/<name>/                        the dispatcher's clone of each repository
   exchange/<worker>/in/                 written by the dispatcher, read-only in the sandbox
   exchange/<worker>/out/                written in the sandbox, read by the dispatcher
-  workers/<worker>/                     the worker's data, clone, harness home and build output, rebuilt per run except build output
+  workers/<worker>/                     the worker's data, clone, harness home, build output and package caches, rebuilt per run except build output and caches
   logins/<harness>/                     each harness's credential file
-  caches/                               package caches (open question 2)
   logs/                                 one log per run
 ```
 
@@ -221,9 +226,9 @@ A void or missing approval hands the ticket back with the reason (PRD `MH-DISPAT
 
 ## Workers
 
-- **Environment.** `workers/<worker>/` holds its data directory, its local-only clone of the ticket's repository, its harness home and its build output (`CARGO_TARGET_DIR` and the like). Only build output survives between runs.
-- **Sandbox.** bubblewrap with `--die-with-parent --unshare-pid --unshare-ipc --new-session`, mounting by allow-list: the system directories read-only (`/usr`, `/etc`, `/nix` and the Nix daemon socket, and the extra paths in `factory.toml`), an empty home, a private `/tmp` and runtime directory, the worker's folder, its exchange folders and the caches. Nothing else of the operator's home or the factory directory is mounted, so keys, agents' sockets and other workers are absent rather than hidden. Set: `MANYHANDS_DATA_DIR`, the build output, cache and harness-home variables. Unset: every variable not on an allow-list.
-- **Network** *(open question 1)*. The harness needs its model. Proposed: a new network namespace with user-mode networking (pasta), which gives outbound connections but no access to the host's loopback services, abstract sockets or link-local addresses.
+- **Environment.** `workers/<worker>/` holds its data directory, its local-only clone of the ticket's repository, its harness home, its build output (`CARGO_TARGET_DIR` and the like) and its package caches (`CARGO_HOME`, the npm cache and the like). Only build output and package caches survive between runs (decision 20).
+- **Sandbox.** bubblewrap with `--die-with-parent --unshare-pid --unshare-ipc --new-session`, mounting by allow-list: the system directories read-only (`/usr`, `/etc`, `/nix` and the Nix daemon socket, and the extra paths in `factory.toml`), an empty home, a private `/tmp` and runtime directory, the worker's folder (its caches included) and its exchange folders. The Nix store, read-only, is the only package store workers share. Nothing else of the operator's home or the factory directory is mounted, so keys, agents' sockets and other workers are absent rather than hidden. Set: `MANYHANDS_DATA_DIR`, the build output, cache and harness-home variables. Unset: every variable not on an allow-list.
+- **Network** (decision 19). The harness needs its model. A new network namespace with user-mode networking (pasta) gives outbound connections but no access to the host's loopback services, abstract sockets or link-local addresses. A worker does not start without `pasta`, and `factory check` reports it missing.
 - **Harnesses.** Built-in profiles for Claude Code, Codex and OpenCode give the command (as the script's), the home variables, the credential file, the rate-limit patterns (the script's) and the login command. A custom harness gives the same in `factory.toml` as an argument list with `{prompt}`, `{model}` and `{worktree}`.
 - **The harness home** (decision 15) is created empty for each run and filled from the configured skill, plugin and settings sources with the script's path rewriting. The harness's credential file is bind-mounted from `logins/<harness>/`, shared by every worker of that harness, as one person's concurrent sessions share it. Nothing else a run writes there survives. `factory login --harness` runs the login in the sandbox with an otherwise empty home.
 - **Agents' writes.** The agent uses `manyhands-cli` with `--repo` set to its clone's root; every write is local, and `item sync` and `repo sync` answer `publication_off`.
@@ -238,7 +243,7 @@ A void or missing approval hands the ticket back with the reason (PRD `MH-DISPAT
 | Command | Does |
 | --- | --- |
 | `factory setup [--key <path>]` | creates or updates the factory directory and its clones, at a terminal |
-| `factory check` | the self-check: sandbox (probing from inside that keys, sockets and the home are absent), harnesses, logins, definitions, key |
+| `factory check` | the self-check: sandbox (probing from inside that keys, sockets, the home and the host's loopback services are absent), harnesses, logins, definitions, key |
 | `factory login --harness <name>` | signs a harness in under the factory's own login, in the sandbox |
 | `factory run [--once \| --until-idle \| --dry-run]` | the dispatcher, resident; `--once` runs one ticket, `--dry-run` shows what each worker would take |
 | `factory stop [--now]` | asks the running dispatcher to stop after current runs, or at once |
@@ -290,7 +295,8 @@ The ticket details gain Queue, Priority and Assignee rows, edited like Project a
 
 - **Agents read everything published and can reach the network.** A prompt-injected agent can send the repository's content to anyone, as the script's agents can today. Accepted: the model already sees it.
 - **The guard is the boundary.** A fault in it or in the approval check could publish or merge unapproved work. The tests above, and a refusal by default, are the mitigation.
-- **Rebuilding the clone per run** costs a checkout and a recompile of the repository's own crates; dependencies and build output persist. Measure.
+- **Rebuilding the clone per run** costs a checkout and a recompile of the repository's own crates; dependencies and build output persist. Each worker also fills its own package caches once. Measure.
+- **A worker's own caches and build output persist between its runs,** so a run can plant code that the same worker's later runs execute, on any repository it serves, though never another worker's. Accepted as the price of not starting cold every run. Planning may remove configuration files from the caches (a Cargo `config.toml`, an `.npmrc`) before each run.
 
 ## Left to planning
 
@@ -317,6 +323,4 @@ The PRD's journeys, run on this project with real harnesses, and one hub serving
 
 ## Open questions
 
-1. **Network in the sandbox.** (a) A new network namespace with user-mode networking (pasta): full outbound access, but none of the host's loopback services, abstract sockets (X11, D-Bus) or link-local addresses. Proposed. (b) The same, plus an allow-list of hosts (model endpoints, package registries): stronger, but every new tool needs an entry. (c) The host's network, as the script does: the security review showed an agent can then reach the desktop session and SSH agents outside the hidden list.
-2. **Package caches.** PRD `MH-WORKER-001` says the factory's package caches are shared between workers. A writable shared cache lets one run plant code (a Cargo configuration, a patched crate source) that every other worker then runs, on other repositories. (a) Share only the Nix store, which the daemon keeps immutable, and give each worker its own language caches, amending the PRD's wording. Proposed. (b) Share caches per repository only. (c) Share them as the PRD says and accept the risk.
-3. **Ready order in repositories without priorities.** PRD `MH-FIELD-002` orders ready work by priority, then oldest first, but `MH-FACTORY-001` keeps existing answers unchanged, and today `ticket ready` lists newest activity first. (a) Priority, then oldest first, everywhere: a repository without priorities sees its ready list reversed to oldest first. Proposed, as one order for people and the factory. (b) Priority, then today's order, for `ticket ready`, with the factory alone breaking ties oldest first.
+None. The owner answered the draft's three on 2026-12-04: they are decisions 19 to 21.
