@@ -5,7 +5,7 @@ wave: '07'
 id: 01M91AM0JEM7MB1FCV6CQ8P1WB
 title: 'Wave 07 Cycle 03: Local-only registrations'
 type: cycle
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
