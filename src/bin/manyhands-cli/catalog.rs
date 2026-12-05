@@ -1205,6 +1205,18 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         resource: "context",
+        verb: "materialize",
+        summary: "Create an item's worktree from its existing local branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
         verb: "cleanup",
         summary: "Retire the context of an item whose work reached the primary another way, and delete its remote branch.",
         availability: Availability::Available("C5"),

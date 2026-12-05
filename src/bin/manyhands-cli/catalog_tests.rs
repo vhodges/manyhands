@@ -114,6 +114,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "repo setup-cancel",
             // Wave 06 Cycle 05: the cleanup after a merge.
             "context cleanup",
+            // Wave 07 Cycle 03: the worktree of an existing local branch.
+            "context materialize",
         ],
     ),
 ];
