@@ -58,6 +58,7 @@ pub(super) mod local_control;
 mod observe;
 mod outcome;
 mod progress;
+mod publication_gate;
 mod records;
 mod reenter;
 mod replay;

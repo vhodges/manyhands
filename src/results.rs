@@ -692,6 +692,8 @@ result_codes! {
         "The request was already applied; nothing changed.";
     AlreadyClosing => "already_closing", None,
         "The ticket's branch already holds a closure.";
+    PublicationOff => "publication_off", Some(FailureClass::Blocked),
+        "Publication is off for this registration.";
 }
 
 impl ResultCode {

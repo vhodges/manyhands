@@ -997,6 +997,9 @@ fn recovery(
         // A synchronization with nowhere to publish to: a publication
         // remote is selected first, which is the caller's to do.
         | ResultCode::PublicationRemoteRequired
+        // Publication is off for the registration: nothing a caller does in
+        // it changes that, and the skills say how the setting is changed.
+        | ResultCode::PublicationOff
         // The host presented another key than the one a host approval
         // names, and nothing was pinned. No action answers that: the
         // result's data holds the key the host presented, and whether

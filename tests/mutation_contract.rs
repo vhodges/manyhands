@@ -2,19 +2,28 @@
 //! schema, its data schema and its golden fixture under
 //! `tests/fixtures/mutation_v1`.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use manyhands::{
     repository::{
-        AuthoringKind, CommitIdentity, DocumentSaveInput, FailurePoint, IndexRebuildInput,
-        IndexRefreshInput, ItemResolveHistoryInput, ItemSyncInput, KeyClearInput, KeyDeleteInput,
+        AuthoringKind, CommitIdentity, ConflictResolveInput, ContextCleanupInput,
+        ContextReleaseInput, ContextRetireInput, DocumentPromoteInput, DocumentSaveInput,
+        FailurePoint, HostApproveInput, HostReplaceInput, IndexRebuildInput, IndexRefreshInput,
+        ItemRepublishInput, ItemResolveHistoryInput, ItemSyncInput, KeyClearInput, KeyDeleteInput,
         KeyImportInput, KeyRemoveInput, KeySelectInput, Mutation, MutationDataDto,
-        OperationAbandonInput, OperationId, OperationResumeInput, RelationshipWrite,
-        RemoteAddInput, RemoteRemoveInput, RemoteResolveHistoryInput, RemoteSelectInput,
-        RepoCreateInput, RepoRemoveInput, RepoSyncInput, SharedKeyId, TicketCreateInput,
-        TicketSaveInput, TicketSlugAssignInput, request_store,
+        OperationAbandonInput, OperationId, OperationResumeInput, PollConfigureInput,
+        PollOnceInput, PollPauseInput, PollResumeInput, PrepareDataDto, Publication,
+        RelationshipWrite, RemoteAddInput, RemoteRemoveInput, RemoteResolveHistoryInput,
+        RemoteSelectInput, RepoCreateInput, RepoEnableInput, RepoRemoveInput, RepoSetupCancelInput,
+        RepoSyncInput, RequestState, ResolveHistoryChoice, SharedKeyId, TicketCloseInput,
+        TicketCreateInput, TicketSaveInput, TicketSlugAssignInput, TicketWithdrawClosureInput,
+        request_store, transport::SshAuthority,
     },
-    results::{Envelope, Outcome, ResultCode},
+    results::{Effects, Envelope, Outcome, ResultCode},
 };
 use serde_json::Value;
 
@@ -2096,4 +2105,574 @@ fn assert_data_contract_at(
     envelope: &Envelope<MutationDataDto>,
 ) {
     world.assert_golden_with_data(name, schema, envelope);
+}
+
+// ---------------------------------------------------------------------
+// The publication gate (Wave 07 Cycle 03, design Part B, PG1 to PG5, PG11)
+// ---------------------------------------------------------------------
+
+const REMOVE_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+const ENABLE_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY2";
+
+/// Every command the gate refuses, as the catalog names it (design Part B
+/// item 1).
+const REFUSED: [&str; 15] = [
+    "item sync",
+    "repo sync",
+    "poll once",
+    "poll once --retire-completed",
+    "item republish",
+    "item resolve-history",
+    "conflict resolve",
+    "host approve",
+    "host replace",
+    "context retire",
+    "context cleanup",
+    "ticket close",
+    "ticket withdraw-closure",
+    "document promote",
+    "remote select",
+];
+
+/// The refused commands that take a confirmation, and so have a `prepare`.
+const REFUSED_AND_CONFIRMED: [&str; 8] = [
+    "item republish",
+    "item resolve-history",
+    "host approve",
+    "host replace",
+    "context cleanup",
+    "ticket close",
+    "ticket withdraw-closure",
+    "document promote",
+];
+
+/// The refused command `name`, aimed at `root`.
+fn refused(name: &str, root: &Path) -> Mutation {
+    let root = root.to_owned();
+    let id = support::items::item_id(TICKET_A);
+    let kind = AuthoringKind::Ticket;
+    let authority = || SshAuthority {
+        host: "example.invalid".to_owned(),
+        port: 22,
+    };
+    let fingerprint = || format!("SHA256:{}", "A".repeat(43));
+    match name {
+        "item sync" => Mutation::ItemSync(ItemSyncInput { root, kind, id }),
+        "repo sync" => Mutation::RepoSync(RepoSyncInput { root }),
+        "poll once" => Mutation::PollOnce(PollOnceInput { root }),
+        "poll once --retire-completed" => Mutation::PollOnceRetiring(PollOnceInput { root }),
+        "item republish" => Mutation::ItemRepublish(ItemRepublishInput { root, kind, id }),
+        "item resolve-history" => Mutation::ItemResolveHistory(ItemResolveHistoryInput {
+            root,
+            kind,
+            id,
+            choice: ResolveHistoryChoice::Publish,
+        }),
+        "conflict resolve" => Mutation::ConflictResolve(ConflictResolveInput {
+            root,
+            operation_id: OperationId::parse("01ARZ3NDEKTSV4RRFFQ69G5FZZ").unwrap(),
+            observation: "observation".to_owned(),
+            resolutions: Vec::new(),
+        }),
+        "host approve" => Mutation::HostApprove(HostApproveInput {
+            root,
+            authority: authority(),
+            algorithm: "ssh-ed25519".to_owned(),
+            fingerprint: fingerprint(),
+        }),
+        "host replace" => Mutation::HostReplace(HostReplaceInput {
+            root,
+            authority: authority(),
+            algorithm: "ssh-ed25519".to_owned(),
+            fingerprint: fingerprint(),
+            old_fingerprint: format!("SHA256:{}", "B".repeat(43)),
+        }),
+        "context retire" => Mutation::ContextRetire(ContextRetireInput { root, kind, id }),
+        "context cleanup" => Mutation::ContextCleanup(ContextCleanupInput { root, id }),
+        "ticket close" => Mutation::TicketClose(TicketCloseInput { root, id }),
+        "ticket withdraw-closure" => {
+            Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput { root, id })
+        }
+        "document promote" => Mutation::DocumentPromote(DocumentPromoteInput {
+            root,
+            id: support::items::item_id(DOCUMENT),
+        }),
+        "remote select" => Mutation::RemoteSelect(RemoteSelectInput {
+            root,
+            name: Some("origin".to_owned()),
+            integration: None,
+            forge: None,
+        }),
+        other => panic!("{other}: not a refused command"),
+    }
+}
+
+/// Removes the world's registration and registers its root again with
+/// publication off, as a caller changes the setting (design Part A).
+fn make_off(world: &World) {
+    let remove = || {
+        Mutation::RepoRemove(RepoRemoveInput {
+            root: world.root.clone(),
+        })
+    };
+    let preview = world.service.prepare(&remove());
+    let removed = mutation::execute_confirmed(
+        &world.service,
+        REMOVE_REQUEST,
+        &confirmation_of(&preview),
+        remove(),
+    );
+    assert_eq!(removed.code, ResultCode::Ok, "{removed:?}");
+
+    let enable = || {
+        Mutation::RepoEnable(RepoEnableInput {
+            root: world.root.clone(),
+            primary_branch: "main".to_owned(),
+            identity: None,
+            slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
+            local_only: true,
+        })
+    };
+    let preview = world.service.prepare(&enable());
+    let enabled = mutation::execute_confirmed(
+        &world.service,
+        ENABLE_REQUEST,
+        &confirmation_of(&preview),
+        enable(),
+    );
+    assert_eq!(enabled.code, ResultCode::Ok, "{enabled:?}");
+    assert_eq!(
+        world.service.registration_publication(&world.root).unwrap(),
+        Some(Publication::Off)
+    );
+}
+
+/// The off fixture: a clone whose configuration names `origin`, which it
+/// lacks, enabled with `--local-only`. The on fixture is `World::new()`, a
+/// clone whose configuration names no remote, enabled ordinarily.
+fn off_world() -> World {
+    let world = World::new();
+    world.commit_configuration("publication_remote = \"origin\"\n");
+    make_off(&world);
+    world
+}
+
+fn shown(value: rusqlite::types::ValueRef<'_>) -> String {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Null => "NULL".to_owned(),
+        ValueRef::Integer(value) => value.to_string(),
+        ValueRef::Real(value) => value.to_string(),
+        ValueRef::Text(value) => String::from_utf8_lossy(value).into_owned(),
+        ValueRef::Blob(value) => format!("{value:?}"),
+    }
+}
+
+/// The rows of `sql`, each as the text of its values, in order.
+fn rows_of(db: &rusqlite::Connection, sql: &str) -> Vec<String> {
+    // A table the registry does not have holds no rows.
+    let Ok(mut statement) = db.prepare(sql) else {
+        return Vec::new();
+    };
+    let columns = statement.column_count();
+    let mut rows: Vec<String> = statement
+        .query_map([], |row| {
+            Ok((0..columns)
+                .map(|column| shown(row.get_ref(column).unwrap()))
+                .collect::<Vec<_>>()
+                .join("|"))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn table_rows(data: &Path, table: &str) -> Vec<String> {
+    rows_of(
+        &support::items::index(data),
+        &format!("SELECT * FROM \"{table}\""),
+    )
+}
+
+/// Every row of every table of the registry, by table.
+fn registry_dump(data: &Path) -> BTreeMap<String, Vec<String>> {
+    let db = support::items::index(data);
+    rows_of(
+        &db,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .into_iter()
+    .map(|name| {
+        let rows = rows_of(&db, &format!("SELECT * FROM \"{name}\""));
+        (name, rows)
+    })
+    .collect()
+}
+
+/// `envelope` is the refusal of design PG1 and PG2: `publication_off`,
+/// blocked, nothing suggested, nothing done, no data.
+fn assert_refused<T: std::fmt::Debug>(envelope: &Envelope<T>, what: &str) {
+    assert_eq!(
+        envelope.code,
+        ResultCode::PublicationOff,
+        "{what}: {envelope:?}"
+    );
+    assert_eq!(envelope.outcome, Outcome::Blocked, "{what}");
+    assert_eq!(
+        envelope.message,
+        "Publication is off for this registration."
+    );
+    assert!(
+        envelope.recovery.is_empty(),
+        "{what}: {:?}",
+        envelope.recovery
+    );
+    assert_eq!(envelope.effects, Effects::not_requested(), "{what}");
+    assert!(envelope.data.is_none(), "{what}: {:?}", envelope.data);
+}
+
+/// PG1 and PG2: each refused command, in a registration with publication
+/// off, answers `publication_off` on its first call and on its prepare,
+/// twice, and writes nothing; in a registration with it on the same
+/// commands answer as they did. Writes the four goldens of the recovery
+/// tables' families (design Part G item 3).
+#[test]
+fn the_publication_gate_refuses_before_any_write() {
+    let off = off_world();
+    let golden_of = |name: &str| match name {
+        "remote select" => Some("remote_select_publication_off"),
+        "item sync" => Some("item_sync_publication_off"),
+        "ticket close" => Some("ticket_close_publication_off"),
+        "poll once" => Some("poll_once_publication_off"),
+        _ => None,
+    };
+    let before = registry_dump(off.data.path());
+    for name in REFUSED {
+        let first = off.execute(REQUEST_1, refused(name, &off.root));
+        assert_refused(&first, name);
+        // The same request again meets the gate again: nothing was kept.
+        let second = off.execute(REQUEST_1, refused(name, &off.root));
+        assert_refused(&second, name);
+        assert_eq!(second, first, "{name}");
+        assert_eq!(off.record(REQUEST_1), None, "{name}: a request record");
+        if let Some(golden) = golden_of(name) {
+            off.assert_golden(golden, &first);
+        }
+        if REFUSED_AND_CONFIRMED.contains(&name) {
+            for _ in 0..2 {
+                let prepared = off.service.prepare(&refused(name, &off.root));
+                assert_refused(&prepared, name);
+                assert_eq!(prepared.request_id, None, "{name}");
+            }
+        }
+        // The request records, the remote tables, the journal and the
+        // lifecycle tables are as they were: the whole registry is.
+        assert_eq!(registry_dump(off.data.path()), before, "{name}");
+    }
+
+    // The registry holds the canonical root: a spelling of it that is not
+    // canonical is keyed the same.
+    let dotted = off.root.join(".");
+    for _ in 0..2 {
+        let envelope = off.execute(REQUEST_1, refused("item sync", &dotted));
+        assert_refused(&envelope, "item sync at <root>/.");
+    }
+    assert_eq!(
+        registry_dump(off.data.path()),
+        before,
+        "item sync at <root>/."
+    );
+
+    let on = World::new();
+    for (index, name) in REFUSED.into_iter().enumerate() {
+        // A request of its own: the commands differ, and a record is kept.
+        let request = format!("01ARZ3NDEKTSV4RRFFQ69G5F{:02}", 10 + index);
+        let executed = on.execute(&request, refused(name, &on.root));
+        assert_ne!(executed.code, ResultCode::PublicationOff, "{name}");
+        if REFUSED_AND_CONFIRMED.contains(&name) {
+            let prepared = on.service.prepare(&refused(name, &on.root));
+            assert_ne!(prepared.code, ResultCode::PublicationOff, "{name}");
+        }
+    }
+
+    // PG3: a registration made off between a first call's check and its
+    // acceptance is refused by the acceptance's own read. A `ticket close`
+    // of a saved ticket reaches acceptance with no remote.
+    let racing = World::new();
+    let saved = racing.execute(
+        mutation::REQUEST_3,
+        racing.save(TICKET_A, &racing.token(TICKET_A)),
+    );
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+    let close = || refused("ticket close", &racing.root);
+    let confirmation = confirmation_of(&racing.service.prepare(&close()));
+    let data = racing.data.path().to_owned();
+    let confirmations = table_rows(&data, "confirmation_records");
+    let requests = table_rows(&data, "request_records");
+    racing.service.set_acceptance_hook_for_testing({
+        let data = data.clone();
+        move || {
+            support::items::index(&data)
+                .execute("UPDATE repositories SET publication = 'off'", [])
+                .unwrap();
+        }
+    });
+    let refused_at_acceptance =
+        mutation::execute_confirmed(&racing.service, REQUEST_1, &confirmation, close());
+    assert_refused(&refused_at_acceptance, "ticket close at acceptance");
+    assert_eq!(racing.record(REQUEST_1), None, "a request record");
+    assert_eq!(table_rows(&data, "request_records"), requests);
+    assert_eq!(
+        table_rows(&data, "confirmation_records"),
+        confirmations,
+        "the confirmation is not consumed"
+    );
+    assert!(
+        !racing.primary_source(TICKET_A).contains("closed_at"),
+        "the ticket is still open"
+    );
+}
+
+/// The tables whose rows show that the remote was asked something.
+const NO_CONTACT_TABLES: [&str; 4] = [
+    "remote_observation_batches",
+    "remote_poll_dispositions",
+    "remote_poll_materializations",
+    "remote_context_states",
+];
+
+/// When and how the last poll attempt ended, for each repository that has
+/// had one: what a poll writes and a policy change does not.
+fn polling_attempts(data: &Path) -> Vec<String> {
+    rows_of(
+        &support::items::index(data),
+        "SELECT repository_id, latest_attempt_at, latest_outcome FROM remote_polling_state \
+         WHERE latest_attempt_at IS NOT NULL OR latest_outcome IS NOT NULL",
+    )
+}
+
+/// Runs `mutation`, with the confirmation its `prepare` gives when it has
+/// one.
+fn run(
+    world: &World,
+    request: &str,
+    mutation: Mutation,
+) -> (ResultCode, Envelope<MutationDataDto>) {
+    let prepared = world.service.prepare(&mutation);
+    let executed = match prepared.data.as_ref().and_then(PrepareDataDto::preview) {
+        Some(preview) => {
+            let confirmation = preview.confirmation_id.clone();
+            mutation::execute_confirmed(&world.service, request, &confirmation, mutation)
+        }
+        None => world.execute(request, mutation),
+    };
+    (prepared.code, executed)
+}
+
+/// PG11: the commands that carry run in a registration with publication
+/// off, whatever they answer, and none of them asks the remote anything:
+/// no remote operation, no observation, disposition, materialization or
+/// context state, no attempt or outcome of a poll. Their local
+/// bookkeeping (a poll's policy columns, a history marker) may change.
+#[test]
+fn the_carries_commands_write_no_remote_state() {
+    let world = off_world();
+    let root = || world.root.clone();
+    let carries: Vec<(&str, Mutation)> = vec![
+        (
+            "remote add",
+            remote_add(
+                &world,
+                "upstream",
+                "https://example.invalid/team/project.git",
+            ),
+        ),
+        (
+            "remote remove",
+            Mutation::RemoteRemove(RemoteRemoveInput {
+                root: root(),
+                name: "upstream".to_owned(),
+            }),
+        ),
+        (
+            "remote resolve-history",
+            Mutation::RemoteResolveHistory(RemoteResolveHistoryInput { root: root() }),
+        ),
+        (
+            "repo setup-cancel",
+            Mutation::RepoSetupCancel(RepoSetupCancelInput { root: root() }),
+        ),
+        (
+            "operation abandon",
+            Mutation::OperationAbandon(OperationAbandonInput {
+                root: root(),
+                operation_id: OperationId::parse("01ARZ3NDEKTSV4RRFFQ69G5FZZ").unwrap(),
+            }),
+        ),
+        (
+            "poll configure",
+            Mutation::PollConfigure(PollConfigureInput {
+                root: root(),
+                interval_seconds: 3600,
+            }),
+        ),
+        (
+            "poll pause",
+            Mutation::PollPause(PollPauseInput { root: root() }),
+        ),
+        (
+            "poll resume",
+            Mutation::PollResume(PollResumeInput { root: root() }),
+        ),
+        (
+            "context release",
+            Mutation::ContextRelease(ContextReleaseInput {
+                root: root(),
+                kind: AuthoringKind::Ticket,
+                id: support::items::item_id(TICKET_A),
+            }),
+        ),
+        ("index refresh", index_refresh(&world)),
+        ("index rebuild", index_rebuild(&world)),
+    ];
+    let data = world.data.path();
+    let untouched: Vec<_> = NO_CONTACT_TABLES
+        .iter()
+        .map(|table| (*table, table_rows(data, table)))
+        .collect();
+    let attempts = polling_attempts(data);
+    for (index, (name, mutation)) in carries.into_iter().enumerate() {
+        // Each is a request of its own.
+        let request = format!("01ARZ3NDEKTSV4RRFFQ69G5F{:02}", 10 + index);
+        let (prepared, envelope) = run(&world, &request, mutation);
+        // These three have nothing to resolve, cancel or abandon here: each
+        // stops at its prepare, and the request that follows has no
+        // confirmation to present.
+        let stops_at_prepare = match name {
+            "remote resolve-history" | "repo setup-cancel" => Some(ResultCode::AlreadyApplied),
+            "operation abandon" => Some(ResultCode::OperationNotFound),
+            _ => None,
+        };
+        if let Some(code) = stops_at_prepare {
+            assert_eq!(prepared, code, "{name}");
+            assert_eq!(envelope.code, ResultCode::ConfirmationRequired, "{name}");
+        }
+        assert_ne!(
+            envelope.code,
+            ResultCode::PublicationOff,
+            "{name}: {envelope:?}"
+        );
+        assert_eq!(
+            table_rows(data, "remote_operation_records"),
+            Vec::<String>::new(),
+            "{name}: a remote operation"
+        );
+        for (table, rows) in &untouched {
+            assert_eq!(&table_rows(data, table), rows, "{name}: {table}");
+        }
+        assert_eq!(polling_attempts(data), attempts, "{name}: a poll attempt");
+    }
+}
+
+/// PG5: a request that finished while the registration had publication on,
+/// sent again after the root is registered again with it off, is answered
+/// with what it recorded; the gate is not asked and nothing is written.
+#[test]
+fn a_finished_request_replays_after_the_root_is_made_off() {
+    let world = World::new();
+    let saved = world.execute(
+        mutation::REQUEST_3,
+        world.save(TICKET_A, &world.token(TICKET_A)),
+    );
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+    // A close with no publication remote finishes `ok` with its
+    // publication pending.
+    let close = || refused("ticket close", &world.root);
+    let confirmation = confirmation_of(&world.service.prepare(&close()));
+    let done = mutation::execute_confirmed(&world.service, REQUEST_1, &confirmation, close());
+    assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    assert_eq!(
+        serde_json::to_value(&done.effects).unwrap()["publication"],
+        "pending"
+    );
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Finished
+    );
+
+    make_off(&world);
+    let before = registry_dump(world.data.path());
+    let again = world.execute(REQUEST_1, close());
+    assert_eq!(again, done);
+    assert_eq!(registry_dump(world.data.path()), before);
+}
+
+/// PG4: a request accepted while the registration had publication on and
+/// stopped before its domain call, sent again after the root is registered
+/// again with it off, answers `publication_off` and runs nothing. Nothing
+/// is left to keep: the record is deleted (its operation has no row), and
+/// the request sent once more is met by the first call's gate.
+#[test]
+fn an_old_request_re_entered_after_the_root_is_made_off() {
+    let mut world = World::new();
+    world.commit_configuration("publication_remote = \"origin\"\n");
+    // The item has a context, which an item sync of it needs.
+    let saved = world.execute(
+        mutation::REQUEST_3,
+        world.save(TICKET_A, &world.token(TICKET_A)),
+    );
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+    world.service =
+        FailOnce::at(FailurePoint::BeforeRequestDomainCall).open_service(world.data.path());
+    let sync = || refused("item sync", &world.root);
+
+    let lost = world.execute(REQUEST_1, sync());
+    assert_eq!(lost.code, ResultCode::InternalError, "{lost:?}");
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Accepted
+    );
+
+    make_off(&world);
+    // The record is keyed by the root, which a removal does not touch.
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Accepted
+    );
+    // Deleting the record deletes its operation row with it.
+    let operations_of = |world: &World| {
+        rows_of(
+            &support::items::index(world.data.path()),
+            &format!("SELECT * FROM request_operations WHERE request_ulid = '{REQUEST_1}'"),
+        )
+    };
+    assert_eq!(operations_of(&world).len(), 1, "the request's operation");
+    let before = registry_dump(world.data.path());
+    let mut expected = before.clone();
+    expected.remove("request_records");
+    expected.remove("request_operations");
+
+    let refused_again = world.execute(REQUEST_1, sync());
+    assert_refused(&refused_again, "re-entered");
+    assert_eq!(world.record(REQUEST_1), None, "the record is deleted");
+    assert_eq!(operations_of(&world), Vec::<String>::new(), "its operation");
+    let mut after = registry_dump(world.data.path());
+    after.remove("request_records");
+    after.remove("request_operations");
+    assert_eq!(after, expected, "the remote tables and the journal");
+
+    // Sent once more: the first call's gate, which keeps nothing.
+    let once_more = world.execute(REQUEST_1, sync());
+    assert_refused(&once_more, "first call");
+    assert_eq!(world.record(REQUEST_1), None);
+    assert_eq!(operations_of(&world), Vec::<String>::new(), "its operation");
+    let mut after = registry_dump(world.data.path());
+    after.remove("request_records");
+    after.remove("request_operations");
+    assert_eq!(after, expected);
 }

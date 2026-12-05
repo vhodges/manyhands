@@ -98,6 +98,17 @@ pub(crate) enum SetupGate {
     Refused,
 }
 
+/// What a registration with publication off does to a command (Wave 07
+/// Cycle 03, design Part B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublicationGate {
+    /// The command runs whatever the registration's setting.
+    Carries,
+    /// Refused with `publication_off` before anything is written: the
+    /// command reaches the publication remote or reserves its row.
+    Refused,
+}
+
 impl Command {
     /// The command a record stored the name of. `None` for a name that is
     /// no bound command's: a record this build did not write.
@@ -378,6 +389,63 @@ impl Command {
             | Self::PollResume
             | Self::IndexRefresh
             | Self::IndexRebuild => SetupGate::Carries,
+        }
+    }
+
+    /// What a registration with publication off does to the command: the
+    /// design's table, a total partition. A command added here does not
+    /// compile until it has a place in it.
+    pub(crate) const fn publication_gate(self) -> PublicationGate {
+        match self {
+            Self::ItemSync
+            | Self::RepoSync
+            | Self::PollOnce
+            | Self::ItemRepublish
+            | Self::ItemResolveHistory
+            | Self::ConflictResolve
+            | Self::HostApprove
+            | Self::HostReplace
+            | Self::ContextRetire
+            | Self::ContextCleanup
+            | Self::TicketClose
+            | Self::TicketWithdrawClosure
+            | Self::DocumentPromote
+            | Self::RemoteSelect => PublicationGate::Refused,
+            Self::LocalContextSync
+            | Self::LocalContextResolve
+            | Self::CommentAdd
+            | Self::RemoteResolveHistory
+            | Self::DocumentCreate
+            | Self::DocumentSave
+            | Self::DocumentMove
+            | Self::TicketCreate
+            | Self::TicketSave
+            | Self::TicketSlugAssign
+            | Self::RemoteAdd
+            | Self::IndexRefresh
+            | Self::IndexRebuild
+            | Self::KeyGenerate
+            | Self::KeyImport
+            | Self::KeySelect
+            | Self::KeyClear
+            | Self::KeyRemove
+            | Self::RepoCreate
+            | Self::RepoEnable
+            | Self::RemoteRemove
+            | Self::RepoRemove
+            | Self::RepoSetupCancel
+            | Self::KeyDelete
+            | Self::OperationAbandon
+            | Self::OperationResume
+            | Self::RepoIdentitySet
+            | Self::FolderCreate
+            | Self::DocumentRepair
+            | Self::TicketRepair
+            | Self::ContextPrepare
+            | Self::ContextRelease
+            | Self::PollConfigure
+            | Self::PollPause
+            | Self::PollResume => PublicationGate::Carries,
         }
     }
 
@@ -1280,6 +1348,87 @@ mod tests {
             for name in names {
                 let command = Command::parse(name).unwrap_or_else(|| panic!("{name}"));
                 assert_eq!(command.setup_gate(), gate, "{name}");
+                assert!(!seen.contains(&command), "{name} is in the table twice");
+                seen.push(command);
+            }
+        }
+        // The table names every command, once.
+        assert_eq!(seen.len(), Command::ALL.len());
+        for command in Command::ALL {
+            assert!(seen.contains(&command), "{command:?} is not in the table");
+        }
+    }
+
+    #[test]
+    fn every_command_has_the_publication_gate_of_the_design() {
+        use super::PublicationGate::{Carries, Refused};
+        // Design Part B item 1's table, written out.
+        let table = [
+            (
+                Refused,
+                &[
+                    "item sync",
+                    "repo sync",
+                    "poll once",
+                    "item republish",
+                    "item resolve-history",
+                    "conflict resolve",
+                    "host approve",
+                    "host replace",
+                    "context retire",
+                    "context cleanup",
+                    "ticket close",
+                    "ticket withdraw-closure",
+                    "document promote",
+                    "remote select",
+                ][..],
+            ),
+            (
+                Carries,
+                &[
+                    "operation resume",
+                    "operation abandon",
+                    "comment add",
+                    "repo enable",
+                    "repo create",
+                    "repo remove",
+                    "repo setup-cancel",
+                    "repo identity-set",
+                    "remote add",
+                    "remote remove",
+                    "remote resolve-history",
+                    "poll configure",
+                    "poll pause",
+                    "poll resume",
+                    "index refresh",
+                    "index rebuild",
+                    "key generate",
+                    "key import",
+                    "key select",
+                    "key clear",
+                    "key remove",
+                    "key delete",
+                    "folder create",
+                    "ticket create",
+                    "ticket save",
+                    "ticket slug-assign",
+                    "ticket repair",
+                    "document create",
+                    "document save",
+                    "document move",
+                    "document repair",
+                    "context prepare",
+                    "context release",
+                    "context sync-local",
+                    "context resolve-local",
+                ][..],
+            ),
+        ];
+        let mut seen = Vec::new();
+        for (gate, names) in table {
+            for name in names {
+                let command = Command::parse(name).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(command.publication_gate(), gate, "{name}");
                 assert!(!seen.contains(&command), "{name} is in the table twice");
                 seen.push(command);
             }

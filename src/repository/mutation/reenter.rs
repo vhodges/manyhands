@@ -5,15 +5,17 @@ use crate::results::{Envelope, ResultCode};
 
 use super::{
     super::{
-        RepositoryService,
+        Publication, RepositoryService,
         recovery::{FinalKind, JournalRow},
     },
     bind::{Accepted, Answer, Binding, EndedWithoutCheckpoint, Ran, Standing},
+    command::PublicationGate,
     confirm,
     dto::MutationDataDto,
     progress::Session,
     records::RequestRecord,
     reply::{Reply, RequestIdentity},
+    setup_gate,
 };
 
 /// How a call that re-enters an accepted record takes it, decided from the
@@ -121,6 +123,32 @@ impl RepositoryService {
                 return Some(self.settled(&Reply { binding, identity }, &accepted, ran));
             }
         };
+        // A request accepted while its registration published, sent again
+        // after the root was registered with publication off (decision 10):
+        // nothing runs. With no operation row the record is deleted and the
+        // next send meets the first call's gate; a row an earlier attempt
+        // left keeps it accepted (R-32). A setting that cannot be read
+        // answers as the other reads here do and keeps the record.
+        if binding.command().publication_gate() == PublicationGate::Refused
+            && let Some(root) = setup_gate::root_of(binding.place())
+        {
+            let refused = match self.registration_publication(root) {
+                Ok(Some(Publication::Off)) => Some(Ran {
+                    answer: Answer::stopped(ResultCode::PublicationOff),
+                    standing: Standing::NotRun {
+                        journal: journal.clone(),
+                    },
+                }),
+                Ok(Some(Publication::On) | None) => None,
+                Err(error) => Some(Ran {
+                    answer: Answer::of_read(&error),
+                    standing: Standing::Stopped { journal: None },
+                }),
+            };
+            if let Some(ran) = refused {
+                return Some(self.settled(&Reply { binding, identity }, &accepted, ran));
+            }
+        }
         let moved = match Reentry::of(&journal, binding.ended_without_checkpoint()) {
             // The operation ended before its checkpoint: it stopped or was
             // refused with nothing in flight. Had that answer not been
