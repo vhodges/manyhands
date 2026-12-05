@@ -11,17 +11,18 @@ use std::{
 use manyhands::{
     repository::{
         AuthoringKind, CommentAddInput, CommitIdentity, ConflictResolveInput, ContextCleanupInput,
-        ContextReleaseInput, ContextRetireInput, DocumentPromoteInput, DocumentSaveInput,
-        FailurePoint, HostApproveInput, HostReplaceInput, IndexRebuildInput, IndexRefreshInput,
-        ItemRepublishInput, ItemResolveHistoryInput, ItemSyncInput, KeyClearInput, KeyDeleteInput,
-        KeyImportInput, KeyRemoveInput, KeySelectInput, Mutation, MutationDataDto,
-        OperationAbandonInput, OperationId, OperationResumeInput, PollConfigureInput,
-        PollOnceInput, PollPauseInput, PollResumeInput, PrepareDataDto, Publication,
-        RelationshipWrite, RemoteAddInput, RemoteRemoveInput, RemoteResolveHistoryInput,
-        RemoteSelectInput, RepoCreateInput, RepoEnableInput, RepoRemoveInput, RepoSetupCancelInput,
-        RepoSyncInput, RequestState, ResolveHistoryChoice, SharedKeyId, TicketCloseInput,
-        TicketCreateInput, TicketSaveInput, TicketSlugAssignInput, TicketWithdrawClosureInput,
-        keys::SessionCredentials, request_store, transport::SshAuthority,
+        ContextMaterializeInput, ContextReleaseInput, ContextRetireInput, DocumentPromoteInput,
+        DocumentSaveInput, FailurePoint, HostApproveInput, HostReplaceInput, IndexRebuildInput,
+        IndexRefreshInput, ItemRepublishInput, ItemResolveHistoryInput, ItemSyncInput,
+        KeyClearInput, KeyDeleteInput, KeyImportInput, KeyRemoveInput, KeySelectInput, Mutation,
+        MutationDataDto, OperationAbandonInput, OperationId, OperationResumeInput,
+        PollConfigureInput, PollOnceInput, PollPauseInput, PollResumeInput, PrepareDataDto,
+        Publication, RelationshipWrite, RemoteAddInput, RemoteRemoveInput,
+        RemoteResolveHistoryInput, RemoteSelectInput, RepoCreateInput, RepoEnableInput,
+        RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput, RequestState, ResolveHistoryChoice,
+        SharedKeyId, TicketCloseInput, TicketCreateInput, TicketSaveInput, TicketSlugAssignInput,
+        TicketWithdrawClosureInput, keys::SessionCredentials, request_store,
+        transport::SshAuthority,
     },
     results::{Effects, Envelope, Outcome, PublicationEffect, ResultCode},
 };
@@ -2757,4 +2758,47 @@ fn an_old_request_re_entered_after_the_root_is_made_off() {
     after.remove("request_records");
     after.remove("request_operations");
     assert_eq!(after, expected);
+}
+
+/// `context materialize` in an off registration (design P10): a worktree
+/// made on a branch Git made is `ok` with `created` true, and the same
+/// branch again, another request, is `already_applied` with `created`
+/// false. The first is the golden; both are checked against the context
+/// schema.
+#[test]
+fn context_materialize_answers() {
+    let world = off_world();
+    let tip = world.git_branch(TICKET_A);
+    let materialize = || {
+        Mutation::ContextMaterialize(ContextMaterializeInput {
+            root: world.root.clone(),
+            id: support::items::item_id(TICKET_A),
+        })
+    };
+
+    let made = world.execute(REQUEST_1, materialize());
+    assert_eq!(made.outcome, Outcome::Success, "{made:?}");
+    assert_eq!(made.code, ResultCode::Ok, "{made:?}");
+    assert_eq!(world.branch_tip(TICKET_A), Some(tip));
+    assert!(world.worktree(TICKET_A).exists());
+    let Some(MutationDataDto::Context(data)) = &made.data else {
+        panic!("not a context's data: {made:?}");
+    };
+    assert!(data.created, "{data:?}");
+    assert_data_contract(
+        "context_materialize",
+        "context_mutation.schema.json",
+        &world,
+        &made,
+    );
+
+    let again = world.execute(REQUEST_2, materialize());
+    assert_eq!(again.outcome, Outcome::Noop, "{again:?}");
+    assert_eq!(again.code, ResultCode::AlreadyApplied, "{again:?}");
+    let Some(MutationDataDto::Context(data)) = &again.data else {
+        panic!("not a context's data: {again:?}");
+    };
+    assert!(!data.created, "{data:?}");
+    let value = serde_json::to_value(again.data.as_ref().unwrap()).unwrap();
+    schema::check_published("context_mutation.schema.json", &value).unwrap();
 }

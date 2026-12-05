@@ -3613,7 +3613,9 @@ impl MutationDataDto {
             Command::ContextRetire => {
                 ContextRetirementMutationDto::from_stored(stored).map(Self::ContextRetirement)
             }
-            Command::ContextPrepare => ContextMutationDto::from_stored(stored).map(Self::Context),
+            Command::ContextPrepare | Command::ContextMaterialize => {
+                ContextMutationDto::from_stored(stored).map(Self::Context)
+            }
             // A cleanup's data, finished or stopped.
             Command::ContextCleanup => ContextCleanupMutationDto::from_stored(stored)
                 .map(|data| Self::ContextCleanup(Box::new(data))),

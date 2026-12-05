@@ -1137,7 +1137,7 @@ fn poll_retiring_directory_obstructed(
     Ok(false)
 }
 
-pub(super) fn conforming_context_tree(
+pub(in super::super) fn conforming_context_tree(
     repository: &git2::Repository,
     tree: &git2::Tree<'_>,
     kind: AuthoringKind,

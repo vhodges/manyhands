@@ -21,6 +21,7 @@ use super::{golden, schema};
 pub const CASES: &[&str] = &[
     "context_cleanup_ok",
     "context_cleanup_preview",
+    "context_materialize",
     "context_prepare",
     "context_prepare_discovery_pending",
     "context_release",

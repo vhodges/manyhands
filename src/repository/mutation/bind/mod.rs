@@ -1203,7 +1203,7 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
         Some(Command::FolderCreate) => Recorded::nothing(),
         // A work context is shown by no effect. The row says whether part
         // of it was made with the operation not yet ended.
-        Some(Command::ContextPrepare) => Recorded {
+        Some(Command::ContextPrepare | Command::ContextMaterialize) => Recorded {
             effects: Effects::not_requested(),
             local_change: context::changed_and_unfinished(journal.as_ref()),
         },

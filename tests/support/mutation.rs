@@ -490,6 +490,15 @@ impl World {
         format!("manyhands/document/{id}")
     }
 
+    /// A ticket's editing branch as Git makes it: at primary's head, with
+    /// no worktree.
+    pub fn git_branch(&self, id: &str) -> git2::Oid {
+        let repository = git2::Repository::open(&self.root).unwrap();
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        repository.branch(&Self::branch(id), &head, false).unwrap();
+        head.id()
+    }
+
     pub fn primary_head(&self) -> git2::Oid {
         git2::Repository::open(&self.root)
             .unwrap()

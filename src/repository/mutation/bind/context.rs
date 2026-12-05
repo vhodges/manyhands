@@ -30,6 +30,33 @@
 //! one), so the boundary runs the request as new: the context is found
 //! there, and the answer is `ok` with `created` false.
 //!
+//! # `context materialize`
+//!
+//! The worktree of an item whose branch exists locally and whose worktree
+//! does not (a branch made with Git, or one whose worktree was removed).
+//! It is `context prepare`'s domain operation with the intent
+//! `Materialize`, so its row, lease and hand-off are the same (R-14). The
+//! item need not be on primary; the branch is the item's, and the one
+//! branch that exists, `manyhands/ticket/<ID>` or `manyhands/document/<ID>`,
+//! says its kind (R-25): `settle_target` finds it without refusing, and the
+//! prechecks answer `item_not_found` when there is none and
+//! `recovery_required` when there are both. A request that is entered
+//! again, or whose answer is given again, takes the kind from its record's
+//! position, whose base ref is the branch.
+//!
+//! **What the domain's answer comes to.** A worktree that was made is
+//! `ok` with `created` true. One that was there already is
+//! `already_applied` with `created` false (R-19), where `context prepare`
+//! answers `ok`. A failed hand-off to the index is `discovery_pending`, as
+//! for `context prepare`.
+//!
+//! **Re-entry.** As for `context prepare`, except for a row that completed
+//! and recorded its checkpoint (the hand-off after a worktree it made): the
+//! request is answered from the worktree, `ok` with `created` true when it
+//! is there on the branch and `external_change` when it is not (the
+//! context was released or moved since), where `context prepare` answers
+//! `internal_error` (R-28).
+//!
 //! # `context release`
 //!
 //! The item's context is removed when it holds no work: the domain
@@ -54,7 +81,10 @@
 //! so the boundary runs the request as new: the context is gone, and the
 //! answer is `already_applied`.
 
-use std::path::PathBuf;
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     canonical::ItemId,
@@ -417,6 +447,309 @@ impl Binding for ContextPrepareBinding {
         journal: JournalRow,
     ) -> Result<Entered, Ran> {
         ended(journal)
+    }
+
+    fn as_confirmed(&mut self) -> Option<&mut dyn Confirmed> {
+        None
+    }
+
+    fn rerun(&self, call: &CallContext<'_>, accepted: &Accepted, _entered: &Entered) -> Ran {
+        self.call(call.service, accepted)
+    }
+}
+
+/// The input of `context materialize`: the root of a registered repository
+/// and the item whose branch is made a worktree.
+#[derive(Clone, Debug)]
+pub struct ContextMaterializeInput {
+    pub root: PathBuf,
+    pub id: ItemId,
+}
+
+pub(crate) struct ContextMaterializeBinding {
+    root: PathBuf,
+    id: ItemId,
+    /// The kind of the one branch that exists, once it is known (R-25):
+    /// settled before the request is read, or read back from its record.
+    /// A cell, since `settled` learns it through a shared reference.
+    kind: Cell<Option<AuthoringKind>>,
+}
+
+impl From<ContextMaterializeInput> for ContextMaterializeBinding {
+    fn from(input: ContextMaterializeInput) -> Self {
+        // Every field is named: one added to the input does not compile
+        // until it is taken into the binding or left out here.
+        let ContextMaterializeInput { root, id } = input;
+        Self {
+            root,
+            id,
+            kind: Cell::new(None),
+        }
+    }
+}
+
+/// Whether the worktree is a linked worktree with the branch `branch_ref`
+/// checked out.
+fn worktree_on_branch(worktree: &Path, branch_ref: &str) -> bool {
+    git2::Repository::open(worktree)
+        .ok()
+        .filter(git2::Repository::is_worktree)
+        .and_then(|repository| {
+            repository
+                .head()
+                .ok()
+                .map(|head| head.name() == Some(branch_ref))
+        })
+        .unwrap_or(false)
+}
+
+impl ContextMaterializeBinding {
+    fn id_text(&self) -> String {
+        self.id.to_string()
+    }
+
+    /// The kinds whose branch for the item exists in the repository at
+    /// `root`.
+    fn branch_kinds(&self, root: &Path) -> Result<Vec<AuthoringKind>, git2::Error> {
+        let repository = git2::Repository::open(root)?;
+        let mut kinds = Vec::new();
+        for kind in [AuthoringKind::Ticket, AuthoringKind::Document] {
+            let names = context_names(root, &kind, &self.id_text());
+            match repository.find_reference(&names.branch_ref) {
+                Ok(_) => kinds.push(kind),
+                Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(kinds)
+    }
+
+    /// Takes the kind from the branch a record's position names.
+    fn learn(&self, accepted: &Accepted) {
+        let kind = accepted.position.branch().and_then(|branch| {
+            [AuthoringKind::Ticket, AuthoringKind::Document]
+                .into_iter()
+                .find(|kind| {
+                    branch
+                        == format!(
+                            "manyhands/{}/{}",
+                            authoring_kind_segment(kind),
+                            self.id_text()
+                        )
+                })
+        });
+        if kind.is_some() {
+            self.kind.set(kind);
+        }
+    }
+
+    fn dto(&self, kind: AuthoringKind, context: &ItemContext, created: bool) -> MutationDataDto {
+        let worktree = absolute_path_string(&context.worktree)
+            .unwrap_or_else(|| context.worktree.to_string_lossy().into_owned());
+        MutationDataDto::Context(ContextMutationDto {
+            id: self.id_text(),
+            kind: authoring_kind_segment(&kind).to_owned(),
+            branch: context.branch.clone(),
+            worktree,
+            created,
+        })
+    }
+
+    /// The one domain call, under the recorded operation ID, and what it
+    /// came to.
+    fn call(&self, service: &RepositoryService, accepted: &Accepted) -> Ran {
+        let Some(kind) = self.kind.get() else {
+            return Ran {
+                answer: Answer::stopped(ResultCode::InternalError),
+                standing: left(service, accepted),
+            };
+        };
+        let target = AuthoringTarget {
+            root: accepted.root(),
+            kind,
+            item_id: self.id.clone(),
+            intent: ContextIntent::Materialize,
+            operation_id: accepted.operation_id,
+        };
+        match service.prepare_context(target) {
+            Ok(ContextProvisionOutcome::Created(context)) => Ran {
+                answer: ContextPrepareBinding::ok(self.dto(kind, &context, true)),
+                standing: Standing::Final,
+            },
+            Ok(ContextProvisionOutcome::Reused(context)) => Ran {
+                answer: Answer::stopped(ResultCode::AlreadyApplied)
+                    .with_data(self.dto(kind, &context, false)),
+                standing: Standing::Final,
+            },
+            // The worktree is there and the index has not been told: the
+            // row stays pending, and the hand-off is owed.
+            Ok(ContextProvisionOutcome::IndexPending { context }) => Ran {
+                answer: Answer {
+                    effects: Effects {
+                        discovery: DiscoveryEffect::Pending,
+                        ..Effects::not_requested()
+                    },
+                    ..Answer::stopped(ResultCode::DiscoveryPending)
+                }
+                .with_data(self.dto(kind, &context, true)),
+                standing: Standing::Owed,
+            },
+            // Only the kind of an error is read: its text can hold a
+            // path.
+            Err(error) => {
+                let blocker = error.blocker().cloned();
+                Ran {
+                    answer: refused(error).naming(service, &accepted.root(), blocker.as_ref()),
+                    standing: left(service, accepted),
+                }
+            }
+        }
+    }
+
+    /// The answer to a request whose row completed and recorded its
+    /// checkpoint, from the worktree it made (R-28).
+    fn answered_from_the_worktree(&self, accepted: &Accepted) -> Ran {
+        let Some(kind) = self.kind.get() else {
+            return Ran {
+                answer: Answer::stopped(ResultCode::InternalError),
+                standing: Standing::Stopped { journal: None },
+            };
+        };
+        let names = context_names(&accepted.root(), &kind, &self.id_text());
+        if !worktree_on_branch(&names.worktree, &names.branch_ref) {
+            return Ran {
+                answer: Answer::stopped(ResultCode::ExternalChange),
+                standing: Standing::Final,
+            };
+        }
+        let context = ItemContext {
+            root: accepted.root(),
+            kind,
+            item_id: self.id.clone(),
+            branch: names
+                .branch_ref
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&names.branch_ref)
+                .to_owned(),
+            worktree: names.worktree,
+        };
+        Ran {
+            answer: ContextPrepareBinding::ok(self.dto(kind, &context, true)),
+            standing: Standing::Final,
+        }
+    }
+}
+
+impl Binding for ContextMaterializeBinding {
+    fn command(&self) -> Command {
+        Command::ContextMaterialize
+    }
+
+    /// A completed row without a checkpoint step found the worktree there
+    /// already and did nothing: run as new, the request finds it again and
+    /// is `already_applied` (K-8).
+    fn ended_without_checkpoint(&self) -> EndedWithoutCheckpoint {
+        EndedWithoutCheckpoint::DidNothing
+    }
+
+    fn place(&self) -> Place<'_> {
+        Place::Repository(&self.root)
+    }
+
+    /// Settles the kind of the one branch that exists, refusing nothing:
+    /// a repository that cannot be resolved, a branch that is not there and
+    /// two branches are the prechecks' to answer.
+    fn settle_target(&mut self, service: &RepositoryService) -> Result<(), Answer> {
+        let Ok(repository) = resolve_root(service, &self.root) else {
+            return Ok(());
+        };
+        if let Ok(kinds) = self.branch_kinds(repository.root())
+            && let [kind] = kinds[..]
+        {
+            self.kind.set(Some(kind));
+        }
+        Ok(())
+    }
+
+    fn target(&self) -> String {
+        self.id_text()
+    }
+
+    /// The item is the whole of the request: its kind is what the item's
+    /// branch says.
+    fn fields(&self, builder: IntentDigestBuilder) -> IntentDigestBuilder {
+        let Self {
+            // What the digest is begun with, with the target.
+            root: _,
+            id: _,
+            // Settled from the repository, not given.
+            kind: _,
+        } = self;
+        builder
+    }
+
+    /// The worktree's name does not depend on the kind, and the branch is
+    /// the position's, so a request whose kind is not known yet has the
+    /// scope of either.
+    fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {
+        let kind = self.kind.get().unwrap_or(AuthoringKind::Ticket);
+        item_scope(&kind, &self.id_text(), repository, position)
+    }
+
+    fn settled(&self, _service: &RepositoryService, accepted: &Accepted) {
+        self.learn(accepted);
+    }
+
+    fn prepare(&mut self, call: &CallContext<'_>) -> Result<Prepared, Answer> {
+        let repository = resolve_root(call.service, &self.root)?;
+        let kinds = self
+            .branch_kinds(repository.root())
+            .map_err(|_| Answer::stopped(ResultCode::RepositoryInaccessible))?;
+        let kind = match kinds[..] {
+            [] => return Err(Answer::stopped(ResultCode::ItemNotFound)),
+            [kind] => kind,
+            [_, _, ..] => return Err(Answer::stopped(ResultCode::RecoveryRequired)),
+        };
+        self.kind.set(Some(kind));
+        let names = context_names(repository.root(), &kind, &self.id_text());
+        // The branch is recorded where it is: it is read back from this
+        // position on re-entry.
+        let position = Position::of(repository.root(), &names.branch_ref)
+            .map_err(|_| Answer::stopped(ResultCode::RepositoryInaccessible))?;
+        Ok(Prepared {
+            observation: None,
+            family: Some(OperationFamily::Local),
+            position,
+            expected: None,
+        })
+    }
+
+    fn run(&self, call: &CallContext<'_>, accepted: &Accepted) -> Ran {
+        self.call(call.service, accepted)
+    }
+
+    /// See the module's description for what each row says.
+    fn reenter(
+        &mut self,
+        _call: &CallContext<'_>,
+        accepted: &Accepted,
+        journal: JournalRow,
+    ) -> Result<Entered, Ran> {
+        self.learn(accepted);
+        match journal {
+            JournalRow::Final {
+                kind: FinalKind::Completed,
+                owes_work: false,
+                checkpointed: true,
+            } => Err(self.answered_from_the_worktree(accepted)),
+            JournalRow::Absent
+            | JournalRow::Pending(_)
+            | JournalRow::Final {
+                kind: _,
+                owes_work: _,
+                checkpointed: _,
+            } => ended(journal),
+        }
     }
 
     fn as_confirmed(&mut self) -> Option<&mut dyn Confirmed> {

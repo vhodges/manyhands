@@ -71,6 +71,7 @@ commands! {
     ConflictResolve => "conflict resolve",
     ItemRepublish => "item republish",
     ContextPrepare => "context prepare",
+    ContextMaterialize => "context materialize",
     ContextRelease => "context release",
     ContextRetire => "context retire",
     ContextCleanup => "context cleanup",
@@ -167,6 +168,7 @@ impl Command {
             // One operation of the local journal: the context's branch and
             // worktree, and the hand-off to the index.
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             // One operation of the local journal: the removal of the
             // context's worktree and branch, and the hand-off.
             | Self::ContextRelease
@@ -268,6 +270,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             | Self::PollConfigure
             | Self::PollPause
@@ -326,6 +329,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             | Self::PollConfigure
             | Self::PollPause
@@ -366,6 +370,7 @@ impl Command {
             | Self::LocalContextSync
             | Self::LocalContextResolve
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             | Self::ContextRetire => SetupGate::RefusedBeforeEnable,
             Self::RepoCreate
@@ -442,6 +447,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             | Self::PollConfigure
             | Self::PollPause
@@ -497,6 +503,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             | Self::PollConfigure
             | Self::PollPause
@@ -563,6 +570,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             | Self::PollConfigure
             | Self::PollPause
@@ -641,6 +649,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             | Self::ContextRelease
             // A resolution's result says what its request did, and a
             // replay of it offers nothing (R-35): `conflict show` names
@@ -711,6 +720,7 @@ impl Command {
             | Self::ConflictResolve
             // What a context preparation does first is cut the branch.
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             // What a context release does is remove the worktree and
             // the branch.
             | Self::ContextRelease
@@ -776,6 +786,7 @@ impl Command {
             | Self::DocumentRepair
             | Self::TicketRepair
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             // A release's hand-off is its operation's to owe, as a
             // save's is, and `operation resume` takes it up (R-32).
             | Self::ContextRelease
@@ -858,6 +869,7 @@ impl Command {
             // primary's head, with no content of the caller's in them:
             // there is nothing to show first.
             | Self::ContextPrepare
+            | Self::ContextMaterialize
             // A release removes only a context that holds nothing of
             // anyone's, and refuses any other: nothing is lost to show.
             | Self::ContextRelease
@@ -1312,6 +1324,7 @@ mod tests {
                     "context sync-local",
                     "context resolve-local",
                     "context prepare",
+                    "context materialize",
                     "context release",
                     "context retire",
                 ][..],
@@ -1418,6 +1431,7 @@ mod tests {
                     "document move",
                     "document repair",
                     "context prepare",
+                    "context materialize",
                     "context release",
                     "context sync-local",
                     "context resolve-local",

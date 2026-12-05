@@ -37,6 +37,7 @@ pub use closure::{
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };
 mod comment_publication;
+mod context_materialize;
 mod context_release;
 mod context_retirement;
 pub use context_release::{ContextReleaseOutcome, ReleaseContextRequest};
@@ -53,6 +54,8 @@ mod command_index_tests;
 mod comment_publication_tests;
 #[cfg(test)]
 mod context_index_tests;
+#[cfg(test)]
+mod context_materialize_tests;
 mod discovery;
 #[cfg(test)]
 mod git_fixtures;
@@ -295,6 +298,18 @@ fn repair_intent_error(operation: RepositoryOperation, root: &Path) -> Repositor
     )
 }
 
+/// The error of a save that was given the intent of a materialization: a
+/// worktree is made on an existing branch by `context materialize`, which
+/// writes no item.
+fn materialize_intent_error(operation: RepositoryOperation, root: &Path) -> RepositoryError {
+    RepositoryError::new(
+        operation,
+        Some(root.to_owned()),
+        RepositoryErrorKind::OperationMismatch,
+        "a context is materialized by context materialize, not by a save",
+    )
+}
+
 /// Refuses a save that was given the intent of a repair, before its
 /// operation begins.
 fn refuse_repair_intent(
@@ -305,6 +320,7 @@ fn refuse_repair_intent(
     match intent {
         ContextIntent::Create | ContextIntent::Edit => Ok(()),
         ContextIntent::Repair => Err(repair_intent_error(operation, root)),
+        ContextIntent::Materialize => Err(materialize_intent_error(operation, root)),
     }
 }
 
@@ -318,6 +334,9 @@ fn refuse_repair_intent(
 /// A branch record that holds the ticket (R-17) is asked first, in either
 /// mode, from the registry: `recovery_required` naming the record. A direct
 /// record is no hold, and its closure is the guard's.
+///
+/// A materialization (`ContextIntent::Materialize`) is asked too, for either
+/// kind of item, and has its own checks: see `context_materialize`.
 fn refuse_closed_ticket(
     service: &RepositoryService,
     repository: &Repository,
@@ -326,9 +345,11 @@ fn refuse_closed_ticket(
     target: &AuthoringTarget,
     record: RecoveryRecord,
 ) -> Result<(), RepositoryError> {
+    let materialize = matches!(target.intent, ContextIntent::Materialize);
     if !record.is_new
-        || !matches!(target.kind, AuthoringKind::Ticket)
-        || !matches!(target.intent, ContextIntent::Edit)
+        || (!materialize
+            && (!matches!(target.kind, AuthoringKind::Ticket)
+                || !matches!(target.intent, ContextIntent::Edit)))
     {
         return Ok(());
     }
@@ -336,6 +357,19 @@ fn refuse_closed_ticket(
     else {
         return Ok(());
     };
+    // A materialization has holds and a guard of its own, for either kind
+    // of item, and they come before any check of the context (R-29).
+    if materialize {
+        return context_materialize::refuse_unmaterializable(
+            service,
+            repository,
+            root,
+            operation,
+            target,
+            &configuration.primary_branch,
+            configuration.integration(),
+        );
+    }
     // A branch record that holds the ticket (R-17) refuses before the guard
     // below, which reads only the primary and so finds a closing ticket
     // open. A direct record is no hold here: its closure is the guard's.
@@ -789,6 +823,11 @@ pub enum ContextIntent {
     /// requires, nor be an item's there, as an edit requires: the file
     /// that will hold it is on primary and is not yet an item.
     Repair,
+    /// The context of an item whose branch exists locally and whose
+    /// worktree does not: the worktree is made on the branch as it is
+    /// (`context materialize`). The item need not be on primary, and a
+    /// branch that is not there is not made.
+    Materialize,
 }
 
 #[derive(Clone)]
@@ -2596,7 +2635,10 @@ impl RepositoryService {
             validate_context_worktree(
                 &repository,
                 &context,
-                matches!(target.intent, ContextIntent::Edit),
+                matches!(
+                    target.intent,
+                    ContextIntent::Edit | ContextIntent::Materialize
+                ),
                 operation,
             )?;
             return Ok(ContextProvisionOutcome::Reused(context));
@@ -2608,6 +2650,19 @@ impl RepositoryService {
                 RepositoryErrorKind::MissingAuthoringTarget,
                 "the requested item is not a valid canonical item in the primary repository",
             ));
+        }
+        // A materialization makes its worktree on a branch that is there
+        // and conforms, and makes nothing else: it is checked before the
+        // base of the worktrees is.
+        if matches!(target.intent, ContextIntent::Materialize) {
+            context_materialize::require_conforming_branch(
+                &repository,
+                &root,
+                &branch,
+                context.kind,
+                &context.item_id,
+                operation,
+            )?;
         }
         ensure_authoring_worktree_base(&root, operation)?;
 
@@ -2635,6 +2690,16 @@ impl RepositoryService {
                 branch.into_reference()
             }
             Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                // A materialization never cuts a branch: one that went since
+                // it was checked is as missing as one that never was.
+                if matches!(target.intent, ContextIntent::Materialize) {
+                    return Err(RepositoryError::new(
+                        operation,
+                        Some(root),
+                        RepositoryErrorKind::MissingAuthoringTarget,
+                        "the item has no local branch",
+                    ));
+                }
                 let head = repository
                     .head()
                     .and_then(|head| head.peel_to_commit())
@@ -3021,6 +3086,9 @@ impl RepositoryService {
                 // Refused before the operation began.
                 (ContextIntent::Repair, _) => {
                     return Err(repair_intent_error(operation, &context.root));
+                }
+                (ContextIntent::Materialize, _) => {
+                    return Err(materialize_intent_error(operation, &context.root));
                 }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
@@ -3496,6 +3564,9 @@ impl RepositoryService {
                 // Refused before the operation began.
                 ContextIntent::Repair => {
                     return Err(repair_intent_error(operation, &context.root));
+                }
+                ContextIntent::Materialize => {
+                    return Err(materialize_intent_error(operation, &context.root));
                 }
             };
             let serialized =
