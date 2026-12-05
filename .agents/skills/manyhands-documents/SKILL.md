@@ -182,6 +182,8 @@ manyhands-cli --json --non-interactive document move --repo <repo-root> --id <IT
 
 In a direct repository `document promote` merges the document's branch into the main branch (a merge commit), removes its worktree and deletes its branch. In a pull-request repository (`repo inspect`: `data.configuration.integration` `pull_request`) it does something else: read "Promote in a pull-request repository" below before you run it. It is a confirmed verb that takes no input: only `--id`. Run `--prepare`, show the person the preview in words, wait for their OK, then `--confirm` with a new `--request-id` ([autonomy](../manyhands-overview/references/autonomy.md); the mechanics are in [CLI conventions](../manyhands-overview/references/cli-conventions.md)).
 
+In a registration with publication off (`repo enable --local-only`), `document promote` answers `publication_off` (exit 3) at `--prepare` and on a first call: nothing is prepared, written or recorded, so there is no preview to show. Tell the person ([repositories](../manyhands-repositories/SKILL.md), "Local-only registrations").
+
 ```sh
 manyhands-cli --json --non-interactive document promote --repo <repo-root> --id <ITEM_ID> --prepare
 manyhands-cli --json --non-interactive document promote --repo <repo-root> --id <ITEM_ID> --confirm <CONFIRMATION_ID> --request-id <REQUEST_ID>
@@ -280,4 +282,5 @@ A write in a repository with no commit identity answers `identity_required`: tha
 | `recovery_required` (3) | A prepare is blocked: read `data.blockers`. Nothing changed. |
 | `already_applied` (0) | In a pull-request repository: a repeated promote (the same link), or a document the main branch already holds. "Promote in a pull-request repository". |
 | `remote_branch_deleted` (3) | In a pull-request repository, the promote's remote branch was deleted: `item republish` and a new promote, unless the pull request merged. "Promote in a pull-request repository". |
+| `publication_off` (3) | `document promote` in a registration made with `repo enable --local-only`. It answers at `--prepare` too, before anything is written or recorded, and `recovery` is empty. Tell the person that a promote publishes and so has no way through there. [Repositories](../manyhands-repositories/SKILL.md), "Local-only registrations". |
 | `not_repository_root` (2) | A write had a worktree as `--repo` (reads accept one). Use the main checkout root. |

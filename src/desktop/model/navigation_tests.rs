@@ -31,6 +31,7 @@ fn summary(root: &str, accessibility: Accessibility) -> RepositorySummaryDto {
             refreshed_at: None,
         },
         problem_count: 0,
+        publication: manyhands::repository::Publication::On,
     }
 }
 

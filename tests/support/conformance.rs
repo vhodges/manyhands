@@ -56,7 +56,7 @@ pub enum Home {
 /// Where the row of every bound command is. `run` fails when this is
 /// not exactly the bound commands, so a command that is built and has
 /// no home here fails all four targets.
-pub const HOMES: [(&str, Home); 49] = [
+pub const HOMES: [(&str, Home); 50] = [
     ("context sync-local", Home::Replay),
     ("context resolve-local", Home::Replay),
     ("comment add", Home::Remote),
@@ -93,6 +93,7 @@ pub const HOMES: [(&str, Home); 49] = [
     ("document repair", Home::Bridges),
     ("ticket repair", Home::Bridges),
     ("context prepare", Home::Bridges),
+    ("context materialize", Home::Bridges),
     ("context release", Home::Bridges),
     ("context retire", Home::Bridges),
     ("document promote", Home::Remote),

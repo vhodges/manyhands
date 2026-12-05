@@ -20,7 +20,7 @@ use super::{
     DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
     ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, PathObservationDto, ProblemDto,
     PullRequestDto, ReadError, ReadinessState, RelationshipCheckDto, RelationshipRejectionDto,
-    ResolvedRepository,
+    ResolvedRepository, TicketFieldsDto,
     graph::{MovedContexts, TicketGraph, TicketNode},
     index_state,
     resolve::open_exactly,
@@ -66,13 +66,18 @@ pub enum ReadinessFilter {
     Blocked,
 }
 
-/// Which tickets `list_tickets` returns. `status`, `ticket_type` and
-/// `project` each match the whole stored value, case-sensitively; an unset
-/// filter matches every ticket. `slug` matches a ticket's whole short code
-/// without regard to ASCII case, and never a ticket that has none.
-/// `readiness` keeps the open tickets that are ready, or the ones that are
-/// blocked, and never a closed or a closing ticket. The default matches all
-/// of them.
+/// Which tickets `list_tickets` returns. Each of `status`, `ticket_type`,
+/// `project`, `team` and `priority` is a list of values, and a ticket matches
+/// when its value is any of them; an empty list is no condition, and a
+/// ticket without the field (a document's type, a ticket with no project)
+/// never matches a non-empty list. Values are compared whole and
+/// case-sensitively. `queue` and `assignee` are a `PresenceFilter`, which
+/// can also ask for the tickets that lack the field; a field with a problem
+/// is absent. The conditions are joined by "and". `slug` matches a ticket's
+/// whole short code without regard to ASCII case, and never a ticket that
+/// has none. `readiness` keeps the open tickets that are ready, or the ones
+/// that are blocked, and never a closed or a closing ticket. The default
+/// matches all of them.
 ///
 /// A filter chooses which tickets are returned and never what a ticket
 /// depends on: readiness is decided against every ticket the index holds.
@@ -80,14 +85,54 @@ pub enum ReadinessFilter {
 /// A nonconforming entry has no metadata to match and is never removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TicketFilter {
-    pub status: Option<String>,
-    pub ticket_type: Option<String>,
-    pub project: Option<String>,
+    /// Each list is "any of"; an empty list is no condition.
+    pub status: Vec<String>,
+    pub ticket_type: Vec<String>,
+    pub project: Vec<String>,
+    pub team: Vec<String>,
+    pub queue: PresenceFilter,
+    pub assignee: PresenceFilter,
+    pub priority: Vec<u32>,
     pub closure: ClosureFilter,
     pub slug: Option<String>,
     pub readiness: Option<ReadinessFilter>,
     /// Every one must hold of the ticket's unknown metadata.
     pub metadata: Vec<MetadataMatch>,
+}
+
+/// How `list_tickets_ordered` orders the tickets it returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TicketOrder {
+    /// Content-change time, latest first, and then ID.
+    #[default]
+    Changed,
+    /// Tickets with a priority first, smallest first, and then ID; tickets
+    /// without one follow, by ID.
+    Priority,
+}
+
+/// A condition on a field a ticket may lack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PresenceFilter {
+    #[default]
+    Any,
+    /// The ticket has the field, with one of these values. An empty list is
+    /// no condition, as `Any` is.
+    AnyOf(Vec<String>),
+    /// The ticket lacks the field.
+    Absent,
+}
+
+impl PresenceFilter {
+    fn holds(&self, stored: Option<&String>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::AnyOf(wanted) => {
+                wanted.is_empty() || stored.is_some_and(|stored| wanted.contains(stored))
+            }
+            Self::Absent => stored.is_none(),
+        }
+    }
 }
 
 /// One condition on an item's unknown (project-defined) front-matter keys:
@@ -141,15 +186,24 @@ impl TicketFilter {
         state: ClosureState,
         graph: &TicketGraph,
     ) -> bool {
-        let equals = |wanted: &Option<String>, stored: &Option<String>| {
-            wanted
-                .as_ref()
-                .is_none_or(|wanted| stored.as_ref() == Some(wanted))
+        let any_of = |wanted: &[String], stored: &Option<String>| {
+            wanted.is_empty()
+                || stored
+                    .as_ref()
+                    .is_some_and(|stored| wanted.contains(stored))
         };
-        equals(&self.status, &item.status)
+        any_of(&self.status, &item.status)
             && metadata_holds(&item.unknown.values, &self.metadata)
-            && equals(&self.ticket_type, &item.ticket_type)
-            && equals(&self.project, &item.project)
+            && any_of(&self.ticket_type, &item.ticket_type)
+            && any_of(&self.project, &item.project)
+            && any_of(&self.team, &item.team)
+            && self.queue.holds(item.fields.queue.as_ref())
+            && self.assignee.holds(item.fields.assignee.as_ref())
+            && (self.priority.is_empty()
+                || item
+                    .fields
+                    .priority
+                    .is_some_and(|priority| self.priority.contains(&priority)))
             && match self.closure {
                 ClosureFilter::Open => matches!(state, ClosureState::Open | ClosureState::Closing),
                 ClosureFilter::Closed => state == ClosureState::Closed,
@@ -206,6 +260,14 @@ const RELATIONSHIP_PROBLEMS: [ProblemCode; 5] = [
     ProblemCode::RelationshipSelfReference,
     ProblemCode::DuplicateDependency,
     ProblemCode::InvalidSlug,
+];
+
+/// The problems an ignored field value is stored as, per item.
+const FIELD_PROBLEMS: [ProblemCode; 4] = [
+    ProblemCode::InvalidQueue,
+    ProblemCode::InvalidPriority,
+    ProblemCode::InvalidAssignee,
+    ProblemCode::InvalidWorker,
 ];
 
 /// Where item worktrees are, below the repository root.
@@ -270,10 +332,74 @@ pub(super) struct StoredItem {
     team: Option<String>,
     pub(super) closed_at: Option<i64>,
     closed_by: Option<String>,
+    pub(super) fields: StoredFields,
     unknown: UnknownMetadata,
     pub(super) relationships: Relationships,
     activity_at: i64,
     change_source: ChangeSource,
+}
+
+/// A ticket's five field values as the index stored them: an invalid value
+/// is null, and `worker_since` is a Unix second, as `closed_at` is.
+/// Empty for a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct StoredFields {
+    pub(super) queue: Option<String>,
+    pub(super) priority: Option<u32>,
+    pub(super) assignee: Option<String>,
+    pub(super) worker: Option<String>,
+    pub(super) worker_since: Option<i64>,
+}
+
+impl StoredFields {
+    /// What a refresh stores for `fields`.
+    fn of(fields: &canonical::TicketFields) -> Self {
+        Self {
+            queue: fields.queue.clone(),
+            priority: fields.priority,
+            assignee: fields.assignee.clone(),
+            worker: fields.worker.as_ref().map(|record| record.worker.clone()),
+            worker_since: fields
+                .worker
+                .as_ref()
+                .map(|record| record.since.unix_timestamp()),
+        }
+    }
+
+    /// Whether this is what a refresh could have stored for a ticket: each
+    /// value is one the reader accepts, and the worker record is whole or
+    /// absent. Anything else is a tampered row.
+    fn is_stored_form(&self) -> bool {
+        self.queue.as_deref().is_none_or(canonical::is_valid_queue)
+            && self
+                .priority
+                .is_none_or(|priority| canonical::is_valid_priority(u64::from(priority)))
+            && self
+                .assignee
+                .as_deref()
+                .is_none_or(canonical::is_valid_identity)
+            && match (&self.worker, self.worker_since) {
+                (None, None) => true,
+                (Some(worker), Some(since)) => {
+                    canonical::is_valid_identity(worker) && timestamp(since).is_some()
+                }
+                _ => false,
+            }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn dto(&self) -> TicketFieldsDto {
+        TicketFieldsDto {
+            queue: self.queue.clone(),
+            priority: self.priority,
+            assignee: self.assignee.clone(),
+            worker: self.worker.clone(),
+            worker_since: self.worker_since.and_then(timestamp),
+        }
+    }
 }
 
 /// A ticket's short code, parent and dependencies as its file gives them,
@@ -307,6 +433,21 @@ impl From<&canonical::TicketRelationships> for Relationships {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Relationships {
+    /// Lists the ignored field values after what is listed already, as the
+    /// index stores them, so that a read from a file and one from the index
+    /// give one list.
+    fn with_field_problems(mut self, fields: &canonical::TicketFields) -> Self {
+        self.problems.extend(
+            fields
+                .problems
+                .iter()
+                .map(|problem| (ProblemCode::from(*problem), None)),
+        );
+        self
     }
 }
 
@@ -349,8 +490,10 @@ impl StoredItem {
             team: item.team.clone(),
             closed_at: item.closed_at.map(OffsetDateTime::unix_timestamp),
             closed_by: item.closed_by.clone(),
+            fields: StoredFields::of(&item.fields),
             unknown: item.unknown_metadata.clone(),
-            relationships: Relationships::from(&item.relationships),
+            relationships: Relationships::from(&item.relationships)
+                .with_field_problems(&item.fields),
             activity_at: item.activity_at.unix_timestamp(),
             change_source: stored_change_source(activity_source_name(item.activity_source))?,
         })
@@ -1062,7 +1205,9 @@ pub(super) fn stored_items(
                 items.item_id, items.kind, items.canonical_path, items.title,
                 items.ticket_type, items.status, items.project, items.team,
                 items.closed_at, items.closed_by, items.unknown_metadata,
-                items.activity_at, items.activity_source, items.id, items.slug
+                items.activity_at, items.activity_source, items.id, items.slug,
+                items.queue, items.priority, items.assignee, items.worker,
+                items.worker_since
            FROM discovered_items AS items
            JOIN contexts ON contexts.id = items.context_id
           WHERE contexts.repository_id = ?1
@@ -1088,6 +1233,23 @@ pub(super) fn stored_items(
         {
             return Err(invalid_stored_data());
         }
+        // Likewise the field values: only a ticket has them, and only
+        // what the reader accepts is stored. A negative priority, or one
+        // too large for a `u32`, does not read.
+        let priority: Option<i64> = row.get(20)?;
+        let fields = StoredFields {
+            queue: row.get(19)?,
+            priority: priority
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| invalid_stored_data())?,
+            assignee: row.get(21)?,
+            worker: row.get(22)?,
+            worker_since: row.get(23)?,
+        };
+        if kind != ItemDtoKind::Ticket && !fields.is_empty() || !fields.is_stored_form() {
+            return Err(invalid_stored_data());
+        }
         items.push(StoredItem {
             row_id: row.get(17)?,
             context: StoredContext {
@@ -1106,6 +1268,7 @@ pub(super) fn stored_items(
             team: row.get(11)?,
             closed_at: row.get(12)?,
             closed_by: row.get(13)?,
+            fields,
             // A row stored before the column existed holds nothing in it.
             // The migration that added the column marked the index for a
             // refresh, so the list that carries this says it is behind.
@@ -1115,8 +1278,8 @@ pub(super) fn stored_items(
                     // included, so anything else is an invalid row.
                     let mut unknown =
                         UnknownMetadata::from_stored(&stored).ok_or_else(invalid_stored_data)?;
-                    // An index written before a ticket's relationship keys
-                    // were fields of their own stored them here.
+                    // An index written before a ticket's relationship and
+                    // field keys were fields of their own stored them here.
                     if kind == ItemDtoKind::Ticket {
                         remove_relationship_keys(&mut unknown.values);
                     }
@@ -1138,14 +1301,17 @@ pub(super) fn stored_items(
     Ok(items)
 }
 
-/// Takes a ticket's relationship keys out of metadata the index stored,
-/// leaving every other key where it was.
+/// Takes a ticket's relationship and field keys out of metadata the index
+/// stored, leaving every other key where it was.
 ///
 /// Not `Map::remove`: where `serde_json` keeps insertion order, as it does
 /// in the desktop build, that moves the last key into the removed key's
 /// place, and the keys are published in order.
 fn remove_relationship_keys(values: &mut serde_json::Map<String, serde_json::Value>) {
-    values.retain(|key, _| !canonical::RELATIONSHIP_KEYS.contains(&key.as_str()));
+    values.retain(|key, _| {
+        !canonical::RELATIONSHIP_KEYS.contains(&key.as_str())
+            && !canonical::FIELD_KEYS.contains(&key.as_str())
+    });
 }
 
 /// The item stored in the row `row_id`, among `items` in row order.
@@ -1226,13 +1392,17 @@ fn stored_relationships(
             return Err(invalid_stored_data());
         }
         let code = ProblemCode::from_stored(&code);
-        item.relationships
-            .problems
-            .push(if RELATIONSHIP_PROBLEMS.contains(&code) {
+        // A field problem is about no other item.
+        if FIELD_PROBLEMS.contains(&code) && detail.is_some() {
+            return Err(invalid_stored_data());
+        }
+        item.relationships.problems.push(
+            if RELATIONSHIP_PROBLEMS.contains(&code) || FIELD_PROBLEMS.contains(&code) {
                 (code, detail)
             } else {
                 (ProblemCode::UnknownProblem, None)
-            });
+            },
+        );
     }
     Ok(())
 }
@@ -1501,6 +1671,16 @@ pub(super) fn ticket_list_order(tickets: &mut [&StoredItem]) {
     });
 }
 
+/// Puts tickets in priority order: those with a priority first, smallest
+/// first, and then ID. Ties and tickets without a priority go by ID. The
+/// time of a change plays no part.
+pub(super) fn ticket_priority_order(tickets: &mut [&StoredItem]) {
+    tickets.sort_by(|left, right| {
+        let key = |item: &StoredItem| (item.fields.priority.is_none(), item.fields.priority);
+        (key(left), &left.id).cmp(&(key(right), &right.id))
+    });
+}
+
 /// An item DTO that says where a file is and nothing about what it holds.
 /// This is the whole of a nonconforming entry, and what a conforming item
 /// is filled in from.
@@ -1520,6 +1700,7 @@ fn bare_item(
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
@@ -1834,6 +2015,7 @@ pub(super) fn stored_item_dto(
         status: item.status.clone(),
         project: item.project.clone(),
         team: item.team.clone(),
+        fields: item.fields.dto(),
         closure: is_ticket.then(|| {
             closure(
                 item.closed_at.and_then(timestamp),
@@ -1898,6 +2080,9 @@ fn parsed_item_dto(
         ..bare_item(kind, path, context, Vec::new(), index)
     };
     if let canonical::CanonicalItem::Ticket(ticket) = item {
+        // As the index stores them, so that a list and a complete read
+        // print one value.
+        let fields = StoredFields::of(&canonical::ticket_fields(&ticket)).dto();
         let targets = &related.targets;
         let id = ticket.id.to_string();
         let primary_copy = is_primary_copy(context);
@@ -1911,6 +2096,7 @@ fn parsed_item_dto(
         dto.status = Some(ticket.status);
         dto.project = ticket.project;
         dto.team = ticket.team;
+        dto.fields = fields;
     }
     Some(dto)
 }
@@ -1925,6 +2111,7 @@ fn same_indexed_metadata(file: &ItemDto, stored: &ItemDto) -> bool {
         && file.status == stored.status
         && file.project == stored.project
         && file.team == stored.team
+        && file.fields == stored.fields
         && file.closure == stored.closure
         && file.slug == stored.slug
         && file.parent == stored.parent
@@ -2292,6 +2479,7 @@ impl ReadSource {
                 relationships: match &item {
                     canonical::CanonicalItem::Ticket(ticket) => {
                         Relationships::from(&canonical::ticket_relationships(ticket))
+                            .with_field_problems(&canonical::ticket_fields(ticket))
                     }
                     canonical::CanonicalItem::Document(_)
                     | canonical::CanonicalItem::Comment(_) => Relationships::default(),
@@ -2518,7 +2706,7 @@ impl RepositoryService {
     /// The list is what the index holds; `index` says how far behind the
     /// repository that is. No file is opened.
     pub fn list_documents(&self, repo: &ResolvedRepository) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Document, None, &[])
+        self.list_items(repo, ItemDtoKind::Document, None, &[], TicketOrder::Changed)
     }
 
     /// The managed documents whose unknown metadata satisfies every one of
@@ -2529,7 +2717,13 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         metadata: &[MetadataMatch],
     ) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Document, None, metadata)
+        self.list_items(
+            repo,
+            ItemDtoKind::Document,
+            None,
+            metadata,
+            TicketOrder::Changed,
+        )
     }
 
     /// Every directory under `docs/` in the primary worktree, ordered by
@@ -2567,7 +2761,19 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         filter: &TicketFilter,
     ) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Ticket, Some(filter), &[])
+        self.list_tickets_ordered(repo, filter, TicketOrder::Changed)
+    }
+
+    /// `list_tickets` with the tickets in `order`: by content-change time
+    /// as it does, or by priority and then ID. The nonconforming entries
+    /// follow the tickets, in path order, in both.
+    pub fn list_tickets_ordered(
+        &self,
+        repo: &ResolvedRepository,
+        filter: &TicketFilter,
+        order: TicketOrder,
+    ) -> Result<ItemListDto, ReadError> {
+        self.list_items(repo, ItemDtoKind::Ticket, Some(filter), &[], order)
     }
 
     fn list_items(
@@ -2576,6 +2782,7 @@ impl RepositoryService {
         kind: ItemDtoKind,
         filter: Option<&TicketFilter>,
         metadata: &[MetadataMatch],
+        order: TicketOrder,
     ) -> Result<ItemListDto, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
@@ -2617,7 +2824,10 @@ impl RepositoryService {
                     items
                 }
                 ItemDtoKind::Ticket => {
-                    ticket_list_order(&mut listed);
+                    match order {
+                        TicketOrder::Changed => ticket_list_order(&mut listed),
+                        TicketOrder::Priority => ticket_priority_order(&mut listed),
+                    }
                     nonconforming.sort_by(|left, right| {
                         (&left.path, &left.context.worktree)
                             .cmp(&(&right.path, &right.context.worktree))

@@ -244,6 +244,7 @@ impl Fixture {
             parent: RelationshipWrite::Unchanged,
             observation,
             metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -262,6 +263,7 @@ impl Fixture {
                 parent: None,
                 initials: None,
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
         )
     }

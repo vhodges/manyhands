@@ -4,7 +4,10 @@
 
 use manyhands::{
     canonical::metadata::{MetadataChange, MetadataPatch},
-    repository::{DocumentCreateInput, FailurePoint, Mutation, MutationDataDto, TicketCreateInput},
+    repository::{
+        DocumentCreateInput, FailurePoint, Mutation, MutationDataDto, RelationshipWrite,
+        TicketCreateInput, TicketFieldsWrite,
+    },
     results::{
         CheckpointEffect, Effects, Envelope, FailureClass, Outcome, ResultCode, WriteEffect,
     },
@@ -144,6 +147,59 @@ fn a_ticket_create_with_metadata_retried_after_the_cache_is_lost() {
     assert_eq!(world.pending_journal_rows(), 0);
 
     // Another patch under another request ID: the item is occupied.
+    let other = world.execute(REQUEST_2, create(&world, 4));
+    assert_eq!(
+        (other.outcome, other.code, other.failure_class()),
+        (
+            Outcome::Error,
+            ResultCode::OccupiedPath,
+            Some(FailureClass::Input)
+        )
+    );
+    assert_eq!(other.effects, Effects::not_requested());
+    assert_eq!(world.branch_commits(TICKET_NEW), 1);
+    assert_eq!(world.worktree_source(TICKET_NEW), source);
+    assert!(world.record(REQUEST_2).is_none());
+    assert_eq!(world.pending_journal_rows(), 0);
+}
+
+#[test]
+fn a_ticket_create_with_fields_retried_after_the_cache_is_lost() {
+    let fields = |priority: u32| TicketFieldsWrite {
+        queue: RelationshipWrite::Set("implementation".to_owned()),
+        priority: RelationshipWrite::Set(priority),
+        assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+    };
+    let create = |world: &World, priority: u32| {
+        Mutation::TicketCreate(TicketCreateInput {
+            fields: fields(priority),
+            ..world.create_input(TICKET_NEW)
+        })
+    };
+    let mut world = World::new();
+    let first = world.execute(REQUEST_1, create(&world, 3));
+    assert_eq!(first.outcome, Outcome::Success);
+    let tip = world.branch_tip(TICKET_NEW);
+    let source = world.worktree_source(TICKET_NEW);
+    for line in [
+        "queue: implementation\n",
+        "priority: 3\n",
+        "assignee: Ada Lovelace <ada@example.com>\n",
+    ] {
+        assert!(source.contains(line), "{line}: {source}");
+    }
+
+    world.lose_cache();
+    world.rebuild();
+    // The same fields: the file is what the request intends.
+    let retry = world.execute(REQUEST_1, create(&world, 3));
+    assert_already_applied(&retry);
+    assert_eq!(world.branch_tip(TICKET_NEW), tip);
+    assert_eq!(world.branch_commits(TICKET_NEW), 1);
+    assert_eq!(world.worktree_source(TICKET_NEW), source);
+    assert_eq!(world.pending_journal_rows(), 0);
+
+    // Other fields under another request ID: the item is occupied.
     let other = world.execute(REQUEST_2, create(&world, 4));
     assert_eq!(
         (other.outcome, other.code, other.failure_class()),
