@@ -12,7 +12,9 @@ use super::{
 };
 use crate::{
     canonical::ItemId,
-    repository::{AuthoringKind, DocumentDraft, RelationshipWrite, RequestId, TicketDraft},
+    repository::{
+        AuthoringKind, DocumentDraft, RelationshipWrite, RequestId, TicketDraft, TicketFieldsWrite,
+    },
 };
 
 const REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FX1";
@@ -68,6 +70,7 @@ fn requests_without_metadata_digest_as_before() {
         parent: Some(PARENT.to_owned()),
         initials: Some("tt".to_owned()),
         metadata: Default::default(),
+        fields: Default::default(),
     });
     let ticket_save = TicketBinding::from(TicketSaveInput {
         root: root.clone(),
@@ -77,6 +80,7 @@ fn requests_without_metadata_digest_as_before() {
         parent: RelationshipWrite::Set(PARENT.to_owned()),
         observation: "observation-token".to_owned(),
         metadata: Default::default(),
+        fields: Default::default(),
     });
     let document_create = DocumentBinding::from(DocumentCreateInput {
         root: root.clone(),
@@ -147,5 +151,98 @@ fn requests_without_metadata_digest_as_before() {
     for ((name, actual), (expected_name, expected)) in digests.iter().zip(expected) {
         assert_eq!(*name, expected_name);
         assert_eq!(actual, expected, "{name}");
+    }
+}
+
+fn fields_create(fields: TicketFieldsWrite) -> String {
+    digest_of(&TicketBinding::from(TicketCreateInput {
+        root: PathBuf::from("/fixed/root"),
+        id: item(TICKET),
+        draft: ticket_draft(),
+        deps: vec![DEPENDENCY.to_owned()],
+        parent: Some(PARENT.to_owned()),
+        initials: Some("tt".to_owned()),
+        metadata: Default::default(),
+        fields,
+    }))
+}
+
+fn fields_save(fields: TicketFieldsWrite) -> String {
+    digest_of(&TicketBinding::from(TicketSaveInput {
+        root: PathBuf::from("/fixed/root"),
+        id: item(TICKET),
+        draft: ticket_draft(),
+        deps: RelationshipWrite::Set(vec![DEPENDENCY.to_owned()]),
+        parent: RelationshipWrite::Set(PARENT.to_owned()),
+        observation: "observation-token".to_owned(),
+        metadata: Default::default(),
+        fields,
+    }))
+}
+
+/// The three fields are part of a request's digest only when it carries
+/// them (R-8): none digests as before, and each setting, clearing and value
+/// is its own request.
+#[test]
+fn requests_with_fields_digest_each_only_when_present() {
+    use RelationshipWrite::{Clear, Set};
+    let queue = |write| TicketFieldsWrite {
+        queue: write,
+        ..Default::default()
+    };
+    let priority = |write| TicketFieldsWrite {
+        priority: write,
+        ..Default::default()
+    };
+    let assignee = |write| TicketFieldsWrite {
+        assignee: write,
+        ..Default::default()
+    };
+    // The digests `requests_without_metadata_digest_as_before` pins.
+    assert_eq!(
+        fields_create(TicketFieldsWrite::default()),
+        "74e28be58f73c20cba0fc2ff21e8d429b17690907b0bef0da3e2f9560260feff"
+    );
+    assert_eq!(
+        fields_save(TicketFieldsWrite::default()),
+        "78781e770394a88e63454b5f36906064584cd59e6c5c4e440b2a7e52f02980c0"
+    );
+
+    let identity = "Ada Lovelace <ada@example.com>".to_owned();
+    let mut create = vec![
+        TicketFieldsWrite::default(),
+        queue(Set("implementation".to_owned())),
+        queue(Set("review".to_owned())),
+        priority(Set(1)),
+        priority(Set(2)),
+        assignee(Set(identity.clone())),
+        assignee(Set("Grace Hopper <grace@example.com>".to_owned())),
+        // The same text under another key is another request.
+        queue(Set("1".to_owned())),
+        TicketFieldsWrite {
+            queue: Set("implementation".to_owned()),
+            priority: Set(1),
+            assignee: Set(identity),
+        },
+    ];
+    let digests: Vec<String> = create.drain(..).map(fields_create).collect();
+    let mut save_fields = vec![
+        TicketFieldsWrite::default(),
+        queue(Set("implementation".to_owned())),
+        queue(Clear),
+        priority(Set(1)),
+        priority(Set(2)),
+        priority(Clear),
+        assignee(Set("Ada Lovelace <ada@example.com>".to_owned())),
+        assignee(Clear),
+    ];
+    let saves: Vec<String> = save_fields.drain(..).map(fields_save).collect();
+    for set in [&digests, &saves] {
+        for (index, digest) in set.iter().enumerate() {
+            assert!(
+                !set[..index].contains(digest),
+                "digest {index} repeats an earlier one"
+            );
+        }
     }
 }

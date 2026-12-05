@@ -451,6 +451,7 @@ pub fn ticket_create(
                 parent: parent.clone(),
                 initials: initials.clone(),
                 metadata: metadata.clone(),
+                fields: Default::default(),
             })
         },
         &mut std::thread::sleep,
@@ -544,6 +545,7 @@ pub fn ticket_save(
                 deps: deps.clone(),
                 parent: parent.clone(),
                 metadata: metadata.clone(),
+                fields: Default::default(),
             })
         },
         &mut std::thread::sleep,

@@ -25,7 +25,7 @@ use super::{
             ExpectedPathObservation, FailurePoint, ItemDto, ItemDtoKind, ProposedRelationships,
             ReadError, RelationshipWrite, RepositoryError, RepositoryErrorKind,
             RepositoryOperation, RepositoryService, ResolvedRepository, SaveTicketRequest,
-            TicketDraft, TicketWriteOptions, apply_ticket_write_options,
+            TicketDraft, TicketFieldsWrite, TicketWriteOptions, apply_ticket_write_options,
             bridges::identity::local_initials, owned_file_bytes, recovery::JournalRow,
         },
         command::Command,
@@ -38,7 +38,7 @@ use super::{
         records::RequestRecord,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, Standing, metadata_field, resolve_root, save,
+    Prepared, Ran, Standing, fields_field, metadata_field, resolve_root, save,
 };
 
 /// The input of `ticket create`. The caller supplies the ticket's ID: the
@@ -57,6 +57,9 @@ pub struct TicketCreateInput {
     /// The project-defined front-matter keys to set or remove. An empty patch
     /// leaves them alone.
     pub metadata: MetadataPatch,
+    /// `queue`, `priority` and `assignee`. A create takes no `Clear`: it has
+    /// no key to remove.
+    pub fields: TicketFieldsWrite,
 }
 
 /// The input of `ticket save`.
@@ -73,6 +76,9 @@ pub struct TicketSaveInput {
     /// The project-defined front-matter keys to set or remove. An empty patch
     /// leaves them alone.
     pub metadata: MetadataPatch,
+    /// `queue`, `priority` and `assignee`; the default leaves them as the
+    /// file has them.
+    pub fields: TicketFieldsWrite,
 }
 
 pub(crate) struct TicketBinding {
@@ -88,6 +94,8 @@ pub(crate) struct TicketBinding {
     /// The patch the request carries, taken from the input and never
     /// recomputed: re-entry runs neither `prepare` nor `validate`.
     metadata: MetadataPatch,
+    /// The fields the request carries, kept as the patch is.
+    fields: TicketFieldsWrite,
     /// What `prepare` works out: the relationship and short
     /// code options of the domain call, and the targets nothing holds.
     options: TicketWriteOptions,
@@ -113,6 +121,7 @@ impl From<TicketCreateInput> for TicketBinding {
             parent,
             initials,
             metadata,
+            fields,
         } = input;
         Self {
             command: Command::TicketCreate,
@@ -128,6 +137,7 @@ impl From<TicketCreateInput> for TicketBinding {
             initials,
             observation: None,
             metadata,
+            fields,
             options: TicketWriteOptions::default(),
             unresolved: Vec::new(),
             rejected: None,
@@ -147,6 +157,7 @@ impl From<TicketSaveInput> for TicketBinding {
             parent,
             observation,
             metadata,
+            fields,
         } = input;
         Self {
             command: Command::TicketSave,
@@ -159,6 +170,7 @@ impl From<TicketSaveInput> for TicketBinding {
             initials: None,
             observation: Some(observation),
             metadata,
+            fields,
             options: TicketWriteOptions::default(),
             unresolved: Vec::new(),
             rejected: None,
@@ -297,6 +309,7 @@ impl TicketBinding {
     fn write_options(&self) -> TicketWriteOptions {
         TicketWriteOptions {
             metadata: self.metadata.clone(),
+            fields: self.fields.clone(),
             ..self.options.clone()
         }
     }
@@ -392,6 +405,7 @@ impl TicketBinding {
         self.metadata
             .check(MetadataKind::Ticket, verb)
             .map_err(|_| Answer::stopped(ResultCode::InvalidInput))?;
+        self.check_fields()?;
         let mut unknown = serde_yaml::Mapping::new();
         self.metadata.apply(&mut unknown);
         let probe = canonical::Ticket {
@@ -409,6 +423,31 @@ impl TicketBinding {
         canonical::serialize_item(&canonical::CanonicalItem::Ticket(probe))
             .map(|_| ())
             .map_err(|_| Answer::stopped(ResultCode::InvalidInput))
+    }
+
+    /// Each field the request sets is checked against its form, and a
+    /// create that clears one is refused: there is nothing to clear.
+    fn check_fields(&self) -> Result<(), Answer> {
+        let TicketFieldsWrite {
+            queue,
+            priority,
+            assignee,
+        } = &self.fields;
+        let creates = matches!(self.intent, ContextIntent::Create);
+        let refused = (creates
+            && (matches!(queue, RelationshipWrite::Clear)
+                || matches!(priority, RelationshipWrite::Clear)
+                || matches!(assignee, RelationshipWrite::Clear)))
+            || matches!(queue, RelationshipWrite::Set(queue) if !canonical::is_valid_queue(queue))
+            || matches!(priority, RelationshipWrite::Set(priority)
+                if !canonical::is_valid_priority(u64::from(*priority)))
+            || matches!(assignee, RelationshipWrite::Set(assignee)
+                if !canonical::is_valid_identity(assignee));
+        if refused {
+            Err(Answer::stopped(ResultCode::InvalidInput))
+        } else {
+            Ok(())
+        }
     }
 
     /// Checks the relationships the ticket would have and sets the domain
@@ -873,6 +912,7 @@ impl Binding for TicketBinding {
             initials,
             observation,
             metadata,
+            fields,
             // Worked out by `prepare` or on re-entry from the input and
             // the repository: no part of what the caller asked for.
             options: _,
@@ -909,7 +949,7 @@ impl Binding for TicketBinding {
             )
             .field("initials", supplied(initials))
             .field("observation", supplied(observation));
-        metadata_field(builder, metadata)
+        fields_field(metadata_field(builder, metadata), fields)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {

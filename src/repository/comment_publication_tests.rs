@@ -2139,6 +2139,7 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             parent: None,
             initials: None,
             metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(created.code, crate::results::ResultCode::Ok, "{created:?}");
