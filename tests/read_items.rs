@@ -13,9 +13,10 @@ use std::{
 use manyhands::{
     repository::{
         ChangeSource, ClosureFilter, ClosureState, FailurePoint, IndexState, ItemContextKind,
-        ItemDto, ItemDtoKind, ItemListDto, MetadataMatch, ReadError, ReadinessFilter,
-        ReadinessReasonCode, ReadinessState, RefreshOutcome, RefreshRepositoryRequest,
-        RepositoryErrorKind, RepositoryService, TicketFieldsDto, TicketFilter,
+        ItemDto, ItemDtoKind, ItemListDto, MetadataMatch, PresenceFilter, ReadError,
+        ReadinessFilter, ReadinessReasonCode, ReadinessState, RefreshOutcome,
+        RefreshRepositoryRequest, RepositoryErrorKind, RepositoryService, TicketFieldsDto,
+        TicketFilter,
     },
     results::{Envelope, Outcome, ProblemCode, ResultCode},
 };
@@ -1339,6 +1340,22 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
             ..Default::default()
         },
         TicketFilter {
+            team: texts("absent"),
+            ..Default::default()
+        },
+        TicketFilter {
+            queue: PresenceFilter::AnyOf(texts("absent")),
+            ..Default::default()
+        },
+        TicketFilter {
+            assignee: PresenceFilter::AnyOf(texts("absent")),
+            ..Default::default()
+        },
+        TicketFilter {
+            priority: vec![2147483647],
+            ..Default::default()
+        },
+        TicketFilter {
             closure: ClosureFilter::Closed,
             ..Default::default()
         },
@@ -1346,11 +1363,14 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
             status: texts("absent"),
             ticket_type: texts("absent"),
             project: texts("absent"),
+            team: texts("absent"),
+            queue: PresenceFilter::AnyOf(texts("absent")),
+            assignee: PresenceFilter::AnyOf(texts("absent")),
+            priority: vec![2147483647],
             closure: ClosureFilter::Closed,
             slug: text("absent"),
             readiness: Some(ReadinessFilter::Ready),
             metadata: Vec::new(),
-            ..Default::default()
         },
     ] {
         let filtered = service.list_tickets(&repo, &filter).unwrap();

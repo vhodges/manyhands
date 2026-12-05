@@ -58,6 +58,7 @@ fn each_form_of_each_field() {
         ("queue: \"\"\n".into(), problems(&[InvalidQueue])),
         ("queue: \"a\\tb\"\n".into(), problems(&[InvalidQueue])),
         ("queue: \"a\\nb\"\n".into(), problems(&[InvalidQueue])),
+        ("queue: \"a\\u0007b\"\n".into(), problems(&[InvalidQueue])),
         ("queue: 7\n".into(), problems(&[InvalidQueue])),
         ("queue: true\n".into(), problems(&[InvalidQueue])),
         ("queue: [a, b]\n".into(), problems(&[InvalidQueue])),
@@ -115,6 +116,22 @@ fn each_form_of_each_field() {
             "assignee: Ada Lovelace\n".into(),
             problems(&[InvalidAssignee]),
         ),
+        (
+            "assignee: \"Ada\\u0007 <ada@example.com>\"\n".into(),
+            problems(&[InvalidAssignee]),
+        ),
+        (
+            "assignee: \"Ada <ada\\u0007@example.com>\"\n".into(),
+            problems(&[InvalidAssignee]),
+        ),
+        (
+            "assignee: \"Ada< <ada@example.com>\"\n".into(),
+            problems(&[InvalidAssignee]),
+        ),
+        (
+            "assignee: \"Ada <ada>@example.com>\"\n".into(),
+            problems(&[InvalidAssignee]),
+        ),
         ("assignee: 7\n".into(), problems(&[InvalidAssignee])),
         (
             format!("assignee: \"{long_name}\"\n"),
@@ -123,6 +140,10 @@ fn each_form_of_each_field() {
         // worker and worker_since
         (
             format!("worker: {ADA}\nworker_since: 2026-12-04T10:00:00Z\n"),
+            fields(None, None, None, Some((ADA, "2026-12-04T10:00:00Z")), &[]),
+        ),
+        (
+            format!("worker: {ADA}\nworker_since: 2026-12-04T10:00:00+00:00\n"),
             fields(None, None, None, Some((ADA, "2026-12-04T10:00:00Z")), &[]),
         ),
         (

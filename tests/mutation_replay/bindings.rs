@@ -942,7 +942,7 @@ fn the_binding_refuses_bad_fields_before_reading() {
         assignee: write,
         ..Default::default()
     };
-    let bad: [(&str, TicketFieldsWrite); 7] = [
+    let bad: [(&str, TicketFieldsWrite); 8] = [
         (
             "an empty queue",
             queue(RelationshipWrite::Set(String::new())),
@@ -961,10 +961,13 @@ fn the_binding_refuses_bad_fields_before_reading() {
         ),
         (
             "an assignee with a control character",
-            assignee(RelationshipWrite::Set("Ada <ada@example.com>\n".to_owned())),
+            assignee(RelationshipWrite::Set(
+                "Ada\u{7} <ada@example.com>".to_owned(),
+            )),
         ),
         ("a cleared queue", queue(RelationshipWrite::Clear)),
         ("a cleared priority", priority(RelationshipWrite::Clear)),
+        ("a cleared assignee", assignee(RelationshipWrite::Clear)),
     ];
     for (what, fields) in &bad {
         // A create refuses every one of them, a cleared field among them.
@@ -992,6 +995,15 @@ fn the_binding_refuses_bad_fields_before_reading() {
         world.assert_nothing_exists(REQUEST_1, TICKET_A);
         assert_eq!(world.request_rows(), 0, "{what}");
     }
+    // The ticket has no `priority` line yet: set one, so that the clear
+    // removes a line that was there.
+    let set = world.execute(
+        REQUEST_2,
+        save_with_fields(&world, &token, priority(RelationshipWrite::Set(3))),
+    );
+    assert_eq!((set.outcome, set.code), (Outcome::Success, ResultCode::Ok));
+    assert!(world.worktree_source(TICKET_A).contains("priority: 3\n"));
+    let token = world.token(TICKET_A);
     let cleared = world.execute(
         REQUEST_1,
         save_with_fields(&world, &token, priority(RelationshipWrite::Clear)),

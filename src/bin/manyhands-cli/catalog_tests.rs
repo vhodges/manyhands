@@ -201,6 +201,7 @@ fn catalog_lookup_and_resource_selection_are_exact() {
 
 #[test]
 fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
+    let mut repeatable = BTreeSet::new();
     for name in DESIGN[0].1 {
         let (resource, verb) = name.split_once(' ').unwrap();
         let command = find(resource, verb).expect(name);
@@ -270,7 +271,29 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
             "duplicate option for {name}"
         );
         assert_eq!(actual, expected.into_iter().collect(), "options for {name}");
+        repeatable.extend(
+            command
+                .options
+                .iter()
+                .filter(|option| option.repeatable)
+                .map(|option| option.name),
+        );
     }
+    // Every other option takes one value, `--slug`, `--closure` and `--id`
+    // among them.
+    assert_eq!(
+        repeatable,
+        BTreeSet::from([
+            "--status",
+            "--type",
+            "--project",
+            "--team",
+            "--queue",
+            "--assignee",
+            "--priority",
+            "--metadata",
+        ])
+    );
 }
 
 /// R-8: nothing stays planned, and the test-only spec has what a planned verb

@@ -4103,11 +4103,11 @@ fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
 
 #[test]
 fn ticket_fields_keep_their_place_and_new_ones_follow() {
-    // A save of the fixture ticket, whose file has `wave`, `priority` and
-    // `cycle`, that writes `fields`; the file as it is saved.
-    let save = |fields: TicketFieldsWrite| {
+    // A save of the fixture ticket, whose file has the `extra` front matter
+    // lines, that writes `options`; the file as it is saved.
+    let save_from = |extra: &str, options: TicketWriteOptions| {
         let fixture = support::born_repository();
-        let mut source = ticket_with_front_matter("wave: '07'\npriority: 3\ncycle: '01'\n");
+        let mut source = ticket_with_front_matter(extra);
         source.push_str("Exact body\n");
         commit_source(
             &fixture,
@@ -4132,14 +4132,22 @@ fn ticket_fields_keep_their_place_and_new_ones_follow() {
                         request.draft.team = None;
                         request
                     },
-                    TicketWriteOptions {
-                        fields,
-                        ..Default::default()
-                    },
+                    options,
                 )
                 .unwrap(),
         );
         fs::read_to_string(ticket_path(&context)).unwrap()
+    };
+    // The same, for the file that has `wave`, `priority` and `cycle`, and a
+    // request that writes only `fields`.
+    let save = |fields: TicketFieldsWrite| {
+        save_from(
+            "wave: '07'\npriority: 3\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields,
+                ..Default::default()
+            },
+        )
     };
     let tail = "id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
 
@@ -4170,6 +4178,28 @@ fn ticket_fields_keep_their_place_and_new_ones_follow() {
         }),
         format!(
             "---\nwave: '07'\npriority: 3\ncycle: '01'\nqueue: review\nassignee: Ada Lovelace <ada@example.com>\n{tail}"
+        )
+    );
+    // A file with none of the three, saved setting all three and a new
+    // `metadata` key: the project-defined keys it has, then queue, priority
+    // and assignee, then the metadata key, all before Manyhands' own keys.
+    assert_eq!(
+        save_from(
+            "wave: '07'\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields: TicketFieldsWrite {
+                    queue: RelationshipWrite::Set("review".to_owned()),
+                    priority: RelationshipWrite::Set(2),
+                    assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+                },
+                metadata: MetadataPatch {
+                    entries: vec![metadata_set("component", serde_json::json!("parser"))],
+                },
+                ..Default::default()
+            },
+        ),
+        format!(
+            "---\nwave: '07'\ncycle: '01'\nqueue: review\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\ncomponent: parser\n{tail}"
         )
     );
 }

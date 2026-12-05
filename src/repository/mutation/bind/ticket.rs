@@ -304,8 +304,9 @@ impl TicketBinding {
     }
 
     /// The options of the domain call: what `prepare` or re-entry worked
-    /// out, and the request's patch. `options` itself never holds the
-    /// patch, so nothing `prepare` does can lose or change it.
+    /// out, and the request's metadata patch and fields. `options` itself
+    /// never holds either, so nothing `prepare` does can lose or change
+    /// them.
     fn write_options(&self) -> TicketWriteOptions {
         TicketWriteOptions {
             metadata: self.metadata.clone(),
@@ -329,9 +330,10 @@ impl TicketBinding {
     /// create a short code must be present.
     ///
     /// The intent is built the way the domain operation builds it: an edit
-    /// is the file with the draft's fields, the relationship options and
-    /// the metadata patch (through `write_options()`) applied, so the file
-    /// is as intended exactly when applying them changes nothing.
+    /// is the file with the draft's fields, the relationship options, the
+    /// metadata patch and the queue, priority and assignee (the last two
+    /// through `write_options()`) applied, so the file is as intended
+    /// exactly when applying them changes nothing.
     fn holds(&self, file: &canonical::Ticket) -> bool {
         // Every field of the draft is named: one added to it does not
         // compile until the intended file below has it or leaves it out.

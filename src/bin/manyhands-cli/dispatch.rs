@@ -78,6 +78,9 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
         team: list("team"),
         queue: presence("queue", "no-queue"),
         assignee: presence("assignee", "no-assignee"),
+        // An invalid value cannot reach here: `validate` refuses it for every
+        // verb that builds this filter, so the `filter_map` drops nothing. A
+        // new verb that reuses `ticket_filter` must take that check too.
         priority: list("priority")
             .iter()
             .filter_map(|text| parse::priority_text(text))

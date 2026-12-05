@@ -235,8 +235,24 @@ fn requests_with_fields_digest_each_only_when_present() {
         priority(Clear),
         assignee(Set("Ada Lovelace <ada@example.com>".to_owned())),
         assignee(Clear),
+        TicketFieldsWrite {
+            queue: Clear,
+            priority: Clear,
+            assignee: Clear,
+        },
     ];
     let saves: Vec<String> = save_fields.drain(..).map(fields_save).collect();
+    // A create setting all three, and a save clearing all three, are pinned
+    // as the requests without fields are: a change to how `fields_field`
+    // encodes them, or to where it sits in the digest, shows here.
+    assert_eq!(
+        digests[8],
+        "8e3337635bf1178285c382b08f414f3249e9bb6cabd904703530e10c7d59d342"
+    );
+    assert_eq!(
+        saves[8],
+        "cdc1fde31564b13ee4bf4b211ac2e8384f242a7d2a1d2d795f7ba406c7641b96"
+    );
     for set in [&digests, &saves] {
         for (index, digest) in set.iter().enumerate() {
             assert!(
