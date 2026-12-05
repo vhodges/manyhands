@@ -62,7 +62,7 @@ use super::{
             AuthoringKind, AuthoringTarget, CommentAuthor, CommentIndexingState,
             CommentPublicationPendingReason, CommentPublicationState, CommentReceipt,
             CommentSubmissionError, CommentSubmissionOutcome, ContextIntent,
-            ExpectedPathObservation, OperationId, PublishCommentRequest, ReadError,
+            ExpectedPathObservation, OperationId, Publication, PublishCommentRequest, ReadError,
             RepositoryOperation, RepositoryService, RetryCommentPublicationRequest,
             SubmitCommentRequest, authoring_kind_segment, owned_file_bytes,
             recovery::{self, FinalKind, JournalRow},
@@ -215,6 +215,15 @@ pub(crate) fn recorded_effects(service: &RepositoryService, accepted: &Accepted)
     let bound = service.read_session(RepositoryOperation::Read, |connection| {
         comment_synchronization(connection, &accepted.root(), accepted.operation_id)
     });
+    // A registration with publication off asks nothing of the remote, so its
+    // comment's publication is not requested, whatever the registry binds.
+    if matches!(
+        service.registration_publication(&accepted.root()),
+        Ok(Some(Publication::Off))
+    ) {
+        effects.publication = PublicationEffect::NotRequested;
+        return effects;
+    }
     // A synchronization that is not found is no claim of anything: the
     // publication is pending, which is what "not confirmed" is written as.
     // Effects carry no error, so a registry that cannot say which
@@ -335,6 +344,16 @@ pub(super) fn resumed(
     };
     let pending = PublicationEffect::Pending;
     let (mut answer, standing, published, reason, conflict) = match (child, publication) {
+        // A resume of a comment in a registration with publication off is
+        // refused before it is taken up (the resume's `prepare`); a library
+        // caller that reaches the retry meets the same answer.
+        (_, CommentPublicationState::NotRequested) => (
+            Answer::stopped(ResultCode::PublicationOff),
+            gone(),
+            PublicationEffect::NotRequested,
+            None,
+            None,
+        ),
         // The synchronization published what holds the comment, or found
         // the remote held it: its own answer.
         (
@@ -419,10 +438,12 @@ pub(super) fn resumed(
                 // (`persistence_pending`), or its row is still pending
                 // after the retry's repair. Nothing was published. A
                 // publication is had only from a call, so the two others
-                // are not reached.
+                // are not reached, and nor is a publication that is off,
+                // which the first arm of the match answers.
                 CommentPublicationState::Pending {
                     reason: CommentPublicationPendingReason::LocalRecoveryRequired,
                 }
+                | CommentPublicationState::NotRequested
                 | CommentPublicationState::Published { oid: _ }
                 | CommentPublicationState::AlreadyCurrent { oid: _ } => (
                     ResultCode::RecoveryRequired,
@@ -705,6 +726,12 @@ fn saved(
     // names one: the comment's answer names it too, as `data.blocker`.
     let mut blocker = None;
     let (code, reason, standing) = match publication {
+        // Publication is off: the comment is saved, which is all the
+        // request asked for, and nothing is pending.
+        CommentPublicationState::NotRequested => {
+            effects.publication = PublicationEffect::NotRequested;
+            (ResultCode::Ok, None, Standing::Final)
+        }
         CommentPublicationState::Published { oid: _ } => {
             let (effect, code, standing) = published(PublicationEffect::Published);
             effects.publication = effect;

@@ -9,10 +9,10 @@ use manyhands::repository::{
     ClosureFilter, CommentListDto, CycleListDto, DependencyDirection, DependencyTreeDto,
     DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
     ItemDtoKind, ItemListDto, KeyDto, KeyListDto, MetadataMatch, OperationDto, OperationId,
-    OperationListDto, PathObservationDto, PlanDto, PollingStatusDto, ProposedRelationships,
-    PublicKeyDto, ReadError, ReadinessFilter, RelationshipCheckDto, RemoteListDto,
-    RepositoryInspectionDto, RepositoryListDto, RepositoryService, ResolvedRepository, SharedKeyId,
-    TicketFilter, transport::SshAuthority,
+    OperationListDto, PathObservationDto, PlanDto, PollingStatusDto, PresenceFilter,
+    ProposedRelationships, PublicKeyDto, ReadError, ReadinessFilter, RelationshipCheckDto,
+    RemoteListDto, RepositoryInspectionDto, RepositoryListDto, RepositoryService,
+    ResolvedRepository, SharedKeyId, TicketFilter, TicketOrder, transport::SshAuthority,
 };
 use manyhands::results::{Envelope, ResultCode, Scope};
 use std::path::{Path, PathBuf};
@@ -43,17 +43,48 @@ fn value<'a>(args: &'a ArgMatches, name: &str) -> Result<&'a str, ReadError> {
 // also handles an undeclared option, unlike `get_one`, which would panic.
 fn ticket_filter(args: &ArgMatches) -> TicketFilter {
     let text = |name| args.try_get_one::<String>(name).ok().flatten().cloned();
-    let flag = |name| {
+    let list = |name: &str| -> Vec<String> {
+        args.try_get_many::<String>(name)
+            .ok()
+            .flatten()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    };
+    let flag = |name: &str| {
         args.try_get_one::<bool>(name)
             .ok()
             .flatten()
             .copied()
             .unwrap_or(false)
     };
+    // `--no-queue` asks for the tickets without one; a list asks for the
+    // tickets with one of its values; neither asks nothing.
+    let presence = |values: &str, absent: &str| {
+        let values = list(values);
+        if flag(absent) {
+            PresenceFilter::Absent
+        } else if values.is_empty() {
+            PresenceFilter::Any
+        } else {
+            PresenceFilter::AnyOf(values)
+        }
+    };
     TicketFilter {
-        status: text("status"),
-        ticket_type: text("type"),
-        project: text("project"),
+        status: list("status"),
+        ticket_type: list("type"),
+        project: list("project"),
+        team: list("team"),
+        queue: presence("queue", "no-queue"),
+        assignee: presence("assignee", "no-assignee"),
+        // An invalid value cannot reach here: `validate` refuses it for every
+        // verb that builds this filter, so the `filter_map` drops nothing. A
+        // new verb that reuses `ticket_filter` must take that check too.
+        priority: list("priority")
+            .iter()
+            .filter_map(|text| parse::priority_text(text))
+            .collect(),
         slug: text("slug"),
         closure: match text("closure").as_deref() {
             Some("open") => ClosureFilter::Open,
@@ -69,6 +100,20 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
             None
         },
         metadata: metadata_matches(args),
+    }
+}
+
+// The parser's value list guarantees `changed` and `priority` are the only
+// orders.
+fn ticket_order(args: &ArgMatches) -> TicketOrder {
+    match args
+        .try_get_one::<String>("order")
+        .ok()
+        .flatten()
+        .map(String::as_str)
+    {
+        Some("priority") => TicketOrder::Priority,
+        _ => TicketOrder::Changed,
     }
 }
 
@@ -329,7 +374,7 @@ fn ticket_list(
     Ok(Envelope::read_success(
         "ticket list",
         repo.scope(),
-        service.list_tickets(&repo, &ticket_filter(args))?,
+        service.list_tickets_ordered(&repo, &ticket_filter(args), ticket_order(args))?,
     ))
 }
 
@@ -615,6 +660,9 @@ pub fn dispatch(
         "poll pause" => return crate::polling::pause(service, session, command, args),
         "poll resume" => return crate::polling::resume(service, session, command, args),
         "context retire" => return crate::retirement::retire(service, session, command, args),
+        "context materialize" => {
+            return crate::retirement::materialize(service, session, command, args);
+        }
         "context observe-local" => {
             return crate::local_sync::observe(service, session, command, args);
         }

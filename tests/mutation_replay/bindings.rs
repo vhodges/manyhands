@@ -8,7 +8,8 @@ use manyhands::{
     canonical::metadata::{MetadataChange, MetadataPatch},
     repository::{
         DocumentCreateInput, DocumentDraft, DocumentSaveInput, FailurePoint, Mutation,
-        RequestState, TicketCreateInput, TicketSaveInput, TicketSlugAssignInput,
+        RelationshipWrite, RequestState, TicketCreateInput, TicketFieldsWrite, TicketSaveInput,
+        TicketSlugAssignInput,
     },
     results::{CheckpointEffect, DiscoveryEffect, Effects, Outcome, ResultCode, WriteEffect},
 };
@@ -819,4 +820,197 @@ fn a_refused_ticket_metadata_patch_writes_nothing() {
         world.assert_nothing_exists(REQUEST_1, id);
         assert_eq!(world.request_rows(), 0, "{what}");
     }
+}
+
+/// A queue, a priority 1 and an assignee, the three fields set.
+fn queue_priority_and_assignee() -> TicketFieldsWrite {
+    TicketFieldsWrite {
+        queue: RelationshipWrite::Set("implementation".to_owned()),
+        priority: RelationshipWrite::Set(1),
+        assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+    }
+}
+
+/// A save of `TICKET_A` that carries `fields`.
+fn save_with_fields(world: &World, token: &str, fields: TicketFieldsWrite) -> Mutation {
+    Mutation::TicketSave(TicketSaveInput {
+        fields,
+        ..world.save_input(TICKET_A, token)
+    })
+}
+
+/// A create of `TICKET_NEW` that carries `fields`.
+fn create_with_fields(world: &World, fields: TicketFieldsWrite) -> Mutation {
+    Mutation::TicketCreate(TicketCreateInput {
+        fields,
+        ..world.create_input(TICKET_NEW)
+    })
+}
+
+#[test]
+fn a_finished_fields_request_replays_and_another_value_is_a_mismatch() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+
+    for create in [true, false] {
+        let (id, request_id) = if create {
+            (TICKET_NEW, REQUEST_1)
+        } else {
+            (TICKET_A, REQUEST_2)
+        };
+        let request = |world: &World, token: &str, fields: TicketFieldsWrite| {
+            if create {
+                create_with_fields(world, fields)
+            } else {
+                save_with_fields(world, token, fields)
+            }
+        };
+        let first = world.execute(
+            request_id,
+            request(&world, &token, queue_priority_and_assignee()),
+        );
+        assert_eq!(
+            (first.outcome, first.code),
+            (Outcome::Success, ResultCode::Ok),
+            "{id}"
+        );
+        let source = world.worktree_source(id);
+        for line in [
+            "queue: implementation\n",
+            "priority: 1\n",
+            "assignee: Ada Lovelace <ada@example.com>\n",
+        ] {
+            assert!(source.contains(line), "{id}: {line}: {source}");
+        }
+        assert_eq!(world.branch_commits(id), 1, "{id}");
+        let tip = world.branch_tip(id);
+        let record = world.record(request_id);
+
+        // The tokens are stale by now, and the stored answer is returned.
+        let replay = world.execute(
+            request_id,
+            request(&world, &token, queue_priority_and_assignee()),
+        );
+        assert_eq!(replay, first, "{id}");
+        assert_eq!(world.branch_tip(id), tip, "{id}");
+        assert_eq!(world.branch_commits(id), 1, "{id}");
+        assert_eq!(world.worktree_source(id), source, "{id}");
+        assert_eq!(world.record(request_id), record, "{id}");
+
+        // Another value, another field and none at all are other requests.
+        let another_value = TicketFieldsWrite {
+            priority: RelationshipWrite::Set(2),
+            ..queue_priority_and_assignee()
+        };
+        let another_field = TicketFieldsWrite {
+            assignee: RelationshipWrite::Unchanged,
+            ..queue_priority_and_assignee()
+        };
+        for (what, fields) in [
+            ("another value", another_value),
+            ("another field", another_field),
+            ("none", TicketFieldsWrite::default()),
+        ] {
+            let changed = world.execute(request_id, request(&world, &token, fields));
+            assert_eq!(
+                (changed.outcome, changed.code),
+                (Outcome::Error, ResultCode::RequestMismatch),
+                "{id}: {what}"
+            );
+            assert_eq!(changed.effects, Effects::not_requested(), "{id}: {what}");
+            assert_eq!(changed.operation_id, None, "{id}: {what}");
+            assert_eq!(world.branch_tip(id), tip, "{id}: {what}");
+            assert_eq!(world.worktree_source(id), source, "{id}: {what}");
+            assert_eq!(world.record(request_id), record, "{id}: {what}");
+        }
+    }
+}
+
+#[test]
+fn the_binding_refuses_bad_fields_before_reading() {
+    let world = World::new();
+    let token = world.token(TICKET_A);
+    let queue = |write| TicketFieldsWrite {
+        queue: write,
+        ..Default::default()
+    };
+    let priority = |write| TicketFieldsWrite {
+        priority: write,
+        ..Default::default()
+    };
+    let assignee = |write| TicketFieldsWrite {
+        assignee: write,
+        ..Default::default()
+    };
+    let bad: [(&str, TicketFieldsWrite); 8] = [
+        (
+            "an empty queue",
+            queue(RelationshipWrite::Set(String::new())),
+        ),
+        (
+            "a queue with a control character",
+            queue(RelationshipWrite::Set("a\nb".to_owned())),
+        ),
+        (
+            "a priority past the maximum",
+            priority(RelationshipWrite::Set(i32::MAX as u32 + 1)),
+        ),
+        (
+            "an assignee that is no identity",
+            assignee(RelationshipWrite::Set("ada".to_owned())),
+        ),
+        (
+            "an assignee with a control character",
+            assignee(RelationshipWrite::Set(
+                "Ada\u{7} <ada@example.com>".to_owned(),
+            )),
+        ),
+        ("a cleared queue", queue(RelationshipWrite::Clear)),
+        ("a cleared priority", priority(RelationshipWrite::Clear)),
+        ("a cleared assignee", assignee(RelationshipWrite::Clear)),
+    ];
+    for (what, fields) in &bad {
+        // A create refuses every one of them, a cleared field among them.
+        let refused = world.execute(REQUEST_1, create_with_fields(&world, fields.clone()));
+        assert_eq!(
+            (refused.outcome, refused.code),
+            (Outcome::Error, ResultCode::InvalidInput),
+            "create: {what}"
+        );
+        assert_eq!(refused.effects, Effects::not_requested(), "{what}");
+        assert_eq!(refused.operation_id, None, "{what}");
+        world.assert_nothing_exists(REQUEST_1, TICKET_NEW);
+        assert_eq!(world.request_rows(), 0, "{what}");
+    }
+    // A save refuses the bad values, and takes a clear.
+    for (what, fields) in &bad[..5] {
+        let refused = world.execute(REQUEST_1, save_with_fields(&world, &token, fields.clone()));
+        assert_eq!(
+            (refused.outcome, refused.code),
+            (Outcome::Error, ResultCode::InvalidInput),
+            "save: {what}"
+        );
+        assert_eq!(refused.effects, Effects::not_requested(), "{what}");
+        assert_eq!(refused.operation_id, None, "{what}");
+        world.assert_nothing_exists(REQUEST_1, TICKET_A);
+        assert_eq!(world.request_rows(), 0, "{what}");
+    }
+    // The ticket has no `priority` line yet: set one, so that the clear
+    // removes a line that was there.
+    let set = world.execute(
+        REQUEST_2,
+        save_with_fields(&world, &token, priority(RelationshipWrite::Set(3))),
+    );
+    assert_eq!((set.outcome, set.code), (Outcome::Success, ResultCode::Ok));
+    assert!(world.worktree_source(TICKET_A).contains("priority: 3\n"));
+    let token = world.token(TICKET_A);
+    let cleared = world.execute(
+        REQUEST_1,
+        save_with_fields(&world, &token, priority(RelationshipWrite::Clear)),
+    );
+    assert_eq!(
+        (cleared.outcome, cleared.code),
+        (Outcome::Success, ResultCode::Ok)
+    );
+    assert!(!world.worktree_source(TICKET_A).contains("priority:"));
 }

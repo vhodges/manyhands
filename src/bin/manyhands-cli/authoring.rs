@@ -2,14 +2,14 @@ use std::path::PathBuf;
 
 use clap::ArgMatches;
 use manyhands::canonical::{
-    ItemId,
+    ItemId, is_valid_identity, is_valid_queue,
     metadata::{MetadataKind, MetadataVerb},
 };
 use manyhands::repository::{
     DocumentCreateInput, DocumentDraft, DocumentMoveInput, DocumentRepairInput, DocumentSaveInput,
     FolderCreateInput, IndexRebuildInput, IndexRefreshInput, ItemDtoKind, Mutation,
     RelationshipWrite, RepositoryService, RequestId, TicketCreateInput, TicketDraft,
-    TicketRepairInput, TicketSaveInput, TicketSlugAssignInput,
+    TicketFieldsWrite, TicketRepairInput, TicketSaveInput, TicketSlugAssignInput,
 };
 use manyhands::results::ResultCode;
 
@@ -394,13 +394,13 @@ pub fn ticket_create(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, draft, deps, parent, initials, metadata) = match (|| {
+    let (flags, root, id, draft, deps, parent, initials, metadata, field_writes) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (id, draft, deps, parent, initials, metadata) = (|| {
+        let (id, draft, deps, parent, initials, metadata, field_writes) = (|| {
             object.only(&[
                 "item_id", "title", "type", "status", "body", "project", "team", "deps", "parent",
-                "initials", "metadata",
+                "initials", "metadata", "queue", "priority", "assignee",
             ])?;
             let id = ulid(object.string("item_id")?, "item_id")?;
             let draft = TicketDraft {
@@ -420,6 +420,13 @@ pub fn ticket_create(
                 Tristate::Value(value) => Some(value),
             };
             let metadata = object.metadata(MetadataKind::Ticket, MetadataVerb::Create)?;
+            let field_writes = TicketFieldsWrite {
+                queue: queue_write(object.optional_string("queue")?.map(Tristate::Value))?,
+                priority: object
+                    .optional_priority("priority")?
+                    .map_or(RelationshipWrite::Unchanged, RelationshipWrite::Set),
+                assignee: assignee_write(object.optional_string("assignee")?.map(Tristate::Value))?,
+            };
             Ok((
                 id,
                 draft,
@@ -427,11 +434,22 @@ pub fn ticket_create(
                 parent,
                 object.optional_string("initials")?,
                 metadata,
+                field_writes,
             ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        Ok((flags, root, id, draft, deps, parent, initials, metadata))
+        Ok((
+            flags,
+            root,
+            id,
+            draft,
+            deps,
+            parent,
+            initials,
+            metadata,
+            field_writes,
+        ))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -451,6 +469,7 @@ pub fn ticket_create(
                 parent: parent.clone(),
                 initials: initials.clone(),
                 metadata: metadata.clone(),
+                fields: field_writes.clone(),
             })
         },
         &mut std::thread::sleep,
@@ -463,10 +482,10 @@ pub fn ticket_save(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, observation, draft, deps, parent, metadata) = match (|| {
+    let (flags, root, id, observation, draft, deps, parent, metadata, field_writes) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (observation, fields, deps, parent, metadata) = (|| {
+        let (observation, fields, deps, parent, metadata, field_writes) = (|| {
             object.only(&[
                 "observation",
                 "title",
@@ -478,6 +497,9 @@ pub fn ticket_save(
                 "deps",
                 "parent",
                 "metadata",
+                "queue",
+                "priority",
+                "assignee",
             ])?;
             let observation = object.string("observation")?;
             let fields = TicketFields {
@@ -500,7 +522,12 @@ pub fn ticket_save(
                 Tristate::Value(value) => RelationshipWrite::Set(value),
             };
             let metadata = object.metadata(MetadataKind::Ticket, MetadataVerb::Save)?;
-            Ok((observation, fields, deps, parent, metadata))
+            let field_writes = TicketFieldsWrite {
+                queue: queue_write(Some(object.tristate("queue")?))?,
+                priority: object.tristate_priority("priority")?,
+                assignee: assignee_write(Some(object.tristate("assignee")?))?,
+            };
+            Ok((observation, fields, deps, parent, metadata, field_writes))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
@@ -524,7 +551,17 @@ pub fn ticket_save(
                 .ok()
                 .expect("all six ticket fields are present")
         };
-        Ok((flags, root, id, observation, draft, deps, parent, metadata))
+        Ok((
+            flags,
+            root,
+            id,
+            observation,
+            draft,
+            deps,
+            parent,
+            metadata,
+            field_writes,
+        ))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -544,10 +581,46 @@ pub fn ticket_save(
                 deps: deps.clone(),
                 parent: parent.clone(),
                 metadata: metadata.clone(),
+                fields: field_writes.clone(),
             })
         },
         &mut std::thread::sleep,
     )
+}
+
+/// What a `queue` input does: a value that is not a queue name is refused
+/// here, so human output names the field and its form.
+fn queue_write(value: Option<Tristate>) -> Result<RelationshipWrite<String>, InputError> {
+    field_write(
+        "queue",
+        "text that is not empty and holds no control character",
+        is_valid_queue,
+        value,
+    )
+}
+
+/// What an `assignee` input does, as `queue_write` does for a queue.
+fn assignee_write(value: Option<Tristate>) -> Result<RelationshipWrite<String>, InputError> {
+    field_write(
+        "assignee",
+        "a name and an email address, as `Name <name@example.com>`",
+        is_valid_identity,
+        value,
+    )
+}
+
+fn field_write(
+    field: &'static str,
+    form: &'static str,
+    valid: fn(&str) -> bool,
+    value: Option<Tristate>,
+) -> Result<RelationshipWrite<String>, InputError> {
+    match value {
+        None | Some(Tristate::Missing) => Ok(RelationshipWrite::Unchanged),
+        Some(Tristate::Null) => Ok(RelationshipWrite::Clear),
+        Some(Tristate::Value(value)) if valid(&value) => Ok(RelationshipWrite::Set(value)),
+        Some(Tristate::Value(_)) => Err(InputError::InvalidForm { field, form }),
+    }
 }
 
 pub fn ticket_slug_assign(

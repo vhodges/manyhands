@@ -23,6 +23,7 @@ use super::{
     identity::ConfirmationId,
     outcome,
     progress::{CallSession, ProgressStage, Session, Subject},
+    publication_gate,
     records::{ConfirmationRecord, InsertRequestOutcome, NewRequest},
     reply::{Kept, Reply, RequestIdentity},
     settle::stored_result,
@@ -277,6 +278,14 @@ impl RepositoryService {
         {
             return Some(Reply { binding, identity }.envelope(answer, None, Kept::No));
         }
+        // A registration with publication off refuses what would reach the
+        // remote, as a gate of its own and with the same shape: nothing is
+        // kept.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = publication_gate::check(self, binding.command(), root)
+        {
+            return Some(Reply { binding, identity }.envelope(answer, None, Kept::No));
+        }
         let consent = match self.consent(&Reply { binding, identity }, confirmation) {
             Ok(consent) => consent,
             Err(envelope) => return Some(envelope),
@@ -357,6 +366,7 @@ impl RepositoryService {
         // since the first check still refuses, and nothing is accepted.
         let inserted = self.insert_request_admitted(&request, |tx| {
             setup_gate::admit(tx, binding.command(), binding.place())?;
+            publication_gate::admit(tx, binding.command(), binding.place())?;
             binding.admit(self, tx, &accepted)
         });
         // DROP before the ordinary executor takes its own common Git lease.
@@ -413,6 +423,7 @@ impl RepositoryService {
         );
         let written = self.finish_in_one_transaction(request, |transaction| {
             setup_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
+            publication_gate::admit(transaction, reply.binding.command(), reply.binding.place())?;
             let answer = write.write(transaction, &accepted.scope)?;
             if self.dies_at(FailurePoint::BeforeRequestSettlement, accepted) {
                 return Err(ReadError::new(ResultCode::InternalError));
