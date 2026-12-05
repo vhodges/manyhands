@@ -11,7 +11,10 @@ use super::{
     identity::{DigestSalt, IntentDigest, ScopeKey},
 };
 use crate::{
-    canonical::ItemId,
+    canonical::{
+        ItemId,
+        metadata::{MetadataChange, MetadataPatch},
+    },
     repository::{
         AuthoringKind, DocumentDraft, RelationshipWrite, RequestId, TicketDraft, TicketFieldsWrite,
     },
@@ -167,6 +170,25 @@ fn fields_create(fields: TicketFieldsWrite) -> String {
     }))
 }
 
+/// A create that carries `fields` and a project-defined `wave` key.
+fn fields_and_metadata_create(fields: TicketFieldsWrite) -> String {
+    digest_of(&TicketBinding::from(TicketCreateInput {
+        root: PathBuf::from("/fixed/root"),
+        id: item(TICKET),
+        draft: ticket_draft(),
+        deps: vec![DEPENDENCY.to_owned()],
+        parent: Some(PARENT.to_owned()),
+        initials: Some("tt".to_owned()),
+        metadata: MetadataPatch {
+            entries: vec![(
+                "wave".to_owned(),
+                MetadataChange::Set(serde_json::json!("07")),
+            )],
+        },
+        fields,
+    }))
+}
+
 fn fields_save(fields: TicketFieldsWrite) -> String {
     digest_of(&TicketBinding::from(TicketSaveInput {
         root: PathBuf::from("/fixed/root"),
@@ -252,6 +274,18 @@ fn requests_with_fields_digest_each_only_when_present() {
     assert_eq!(
         saves[8],
         "cdc1fde31564b13ee4bf4b211ac2e8384f242a7d2a1d2d795f7ba406c7641b96"
+    );
+    // A request that carries both the fields and a metadata key. This is
+    // the pin that catches a swap of `fields_field` and `metadata_field`:
+    // the requests above carry no metadata, so the swap changes none of them.
+    let both = TicketFieldsWrite {
+        queue: Set("implementation".to_owned()),
+        priority: Set(1),
+        assignee: Set("Ada Lovelace <ada@example.com>".to_owned()),
+    };
+    assert_eq!(
+        fields_and_metadata_create(both),
+        "9d73b24a7379037fa44a23566018aa290f6e31ecab79999055c6be7d71c69ae1"
     );
     for set in [&digests, &saves] {
         for (index, digest) in set.iter().enumerate() {
