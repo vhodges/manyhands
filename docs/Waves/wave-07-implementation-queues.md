@@ -49,11 +49,11 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 ### Cycle 03, vh-fz92n: Local-only registrations
 
-- [ ] `repo enable --local-only` and the registry's `publication` setting
-- [ ] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
-- [ ] Materializing a ticket's worktree from a branch the clone already has
-- [ ] vh-0tcrp updated with what is left of it
-- [ ] Reviewed and closed
+- [x] `repo enable --local-only` and the registry's `publication` setting
+- [x] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
+- [x] Materializing a ticket's worktree from a branch the clone already has
+- [x] vh-0tcrp updated with what is left of it
+- [x] Reviewed and closed (merged 2026-12-05 at `37b9855e`)
 
 ### Cycle 04, vh-r0fxr: Factory definitions, agent and queue commands, and definition approval
 
