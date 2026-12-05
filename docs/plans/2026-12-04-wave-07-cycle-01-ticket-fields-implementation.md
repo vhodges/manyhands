@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 01 design](2026-12-04-wave-07-cycle-01-ticket-fields-design.md), under the [Cycle document](../Cycles/wave-07-cycle-01-ticket-fields.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 4, 2026-12-04. Revision 1 (`40266e5a`) had two independent reviews, and revisions 2 (`90fa0d17`) and 3 (`776df7b7`) a scoped re-review each (design Review Record); revision 4's edits have not been independently reviewed. Nothing has been built or run.
+Status: **approved**, 2026-12-04 (Cycle document decision 11): revision 4 (`c3dbaf9d`), with the approval's edits in revision 5 (the status). Revision 1 (`40266e5a`) had two independent reviews, and revisions 2 (`90fa0d17`) and 3 (`776df7b7`) a scoped re-review each (design Review Record); revision 4's and revision 5's edits have not been independently reviewed. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for the final review. Implementation: authorized 2026-12-04, in progress; the execution ledger records each task.
 
 ## Global Constraints
 
