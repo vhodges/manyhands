@@ -171,3 +171,39 @@ The lib test also covers: the boundary's `ok` with `not_requested` in effects an
 - Tests red then green by exact name: `--bin manyhands-cli human::tests::an_off_registration_says_so`, `--test read_repository repo_inspect_and_list_give_the_publication` (on, off, `null` for an unregistered root; the off registration made by writing the column, since that fixture has no local-only enable; the `null` row was not shown red on its own), `read_contract published_enumerations_list_exactly_the_registered_values`, and E-2's four golden tests (`read_contract repo_list_matches_its_schema_and_golden`, `repo_inspect_matches_its_schema_and_golden`; `cli admin::repo_list`, `admin::repo_inspect`). Each golden gained exactly `"publication": "on"`, rewritten on its own test. E-14's summary and inspection literals compile (no desktop test run). Static gates clean.
 - Review (Sonnet): spec compliant, approved; no Critical or Important; the four named risks checked (SELECT index 15 with no earlier index shifted; the inspection's separate read cannot show `null` for a registered root in ordinary use; the golden diffs; the desktop shows nothing new). Minor, carried to the final review: the inspection reads the setting in a second read session (it could read it by id inside the existing one); the list parser maps an unknown stored value to `On` while `publication::of` errors (unreachable under the CHECK, but the safer default is not `On`); the read test writes the column directly.
 - Task 6: complete (commits 3b897ee..c3cefdb, review clean).
+
+## Task 7
+
+- Commits `d33d7021..cb00fc55`: `49c849de` "context materialize: a worktree from an existing local branch" (implementer `cycle-implementer`, Sonnet 5.5; DONE_WITH_CONCERNS) and fix round 1 `cb00fc55` "context materialize: run the materialize rows in an off registration". New module `src/repository/context_materialize.rs` (the guard and holds, `require_conforming_branch`) keeps `repository.rs` from growing.
+- Tests green by exact name: `repository::context_materialize_tests::materialize_from_a_local_branch` (every P7 row; all in an off registration except "the ticket row again"), `mutation_contract context_materialize_answers` with `mutation_v1/context_materialize.json` in `CASES`, both `command.rs` gate tests, `HOMES == bound` in all four conformance targets (in `mutation_remote` through `c4_conformance_item_sync`, run by exact name), `every_bound_command_has_a_golden` and the two code-coverage tests. Red: a stub intent behaving as `Create`; the guard disabled; `context prepare`'s `reenter`; the missing golden; missing `HOMES` and gate-table entries. The stated exception holds: `tests/cli/inventory.rs` `every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt` is red until Task 8. Static gates clean.
+- Codes each refusal answers (U-4):
+
+All answered through `service.execute` (command `context materialize`); every refusal left no worktree, every reference where it was, and no unfinished local row (a refused domain call's row is discarded as `completed/rejected`).
+
+| Row | Code | Source |
+| --- | --- | --- |
+| no branch for the ID | `item_not_found` | binding prepare |
+| both kinds' branches | `recovery_required` | binding prepare |
+| nonconforming tree (a `.manyhands/worktrees/…` path) | `recovery_required` | `require_conforming_branch` |
+| tree without the item | `recovery_required` | same |
+| branch checked out in another worktree | `recovery_required` | existing `MismatchedAuthoringContext` |
+| root off its primary | `wrong_branch` | existing `WrongCheckedOutBranch` |
+| configuration file modified | `worktree_not_clean` | existing `DirtyConfigurationPath` |
+| ticket closed on primary | `ticket_closed` | `require_ticket_open` |
+| closed at the branch's tip, direct and pull request | `ticket_closed` | tip read (R-17) |
+| unfinished close record; unfinished promotion record | `recovery_required`, data = blocker naming that record's operation | `hold_refusal` |
+| existing worktree + unfinished close record | `recovery_required` with the blocker (not `already_applied`; worktree left) | R-29 |
+| unfinished context retirement | `recovery_required` | existing hold of its pending `retire_context` row in `begin_lifecycle` (Ruling 0-8; no new reader) |
+| unfinished poll materialization (`intended`, `branch_created`) | `recovery_required` | new |
+| `complete` poll materialization | none (created) | |
+| unrelated modified file in the root | none (created) | |
+Unfinished-record rows were created with `closure::begin_record` / `promotion::begin_record`; the retirement row by inserting a pending `retire_context` row as `retire_context` does (`operation_records`, target `authoring-context-v1/ticket/<ID>/Retire`); the poll rows by inserting a completed poll owner and a materialization row.
+
+- Ruling 7-1: a completed materialize row that made its context records no checkpoint (its first step, `worktree_observed`, is kept; `authoritative_observed` is written with `COALESCE`), so a lost answer runs again as new and answers `already_applied`, created false — as K-8 read in revision 2; R-28's answer from the worktree (`ok` created true, or `external_change`) stays as a safeguard for a checkpointed row and is tested with a row made in the registry. The context is there either way and the code is a success. The design's R-28, P7 and the Cycle document's K-8 are amended at closure — cost if wrong: a caller sees `already_applied` after a lost answer.
+- Ruling 7-2: `operation resume` of a materialize row interrupted at `BeforeIndexTransactionCommit` answers `original_request_required`, as for `context prepare`; the same request finishes it (`ok`). Amended in the design at closure — cost if wrong: none.
+- Ruling 7-3: the widened helpers use `pub(in super::super)`, since `pub(in crate::repository)` does not compile in the source-included `mutation_remote` target — cost if wrong: none.
+- Ruling 7-4: `refuse_repair_intent` refuses `Materialize` (the sweep proposed `Ok`); unreachable in production and stricter — cost if wrong: none.
+- Ruling 7-5: `context prepare` has no live re-entry defect: an ordinary lost answer gives `ok` created false; its `internal_error` arises only for a checkpointed completed row, which an ordinary run does not leave. Not fixed (out of scope) — cost if wrong: none.
+- Review (Opus 5.5): Needs fixes, one Important (plan-mandated: P7's rows ran in an on registration); the six named risks held (`Create`, `Edit` and `Repair` unchanged; holds before `Reused` for both kinds; the kind read back on re-entry and replay with an identical scope; the branch-tip read works in pull-request mode; nothing written before a refusal; the six `ContextIntent` arms sensible). Fix round 1/5: 1 addressed, 0 open — the rows moved to `Fixture::off()`, no expected answer changed; scoped re-review (Sonnet) clean.
+- Deferred minors (for the final review): re-export `materialization_intents`, `MaterializationIntent`, `MaterializationStep` from `remote/mod.rs`; `require_branch_tip_open` duplicates `require_ticket_open`'s loop; `require_conforming_branch` maps a Git read error to `recovery_required`; stale comments in `command.rs` (about 721, 868); `answered_from_the_worktree`'s unknown-kind standing; P7 does not assert `recovery` for `recovery_required` (R-16); R-29 and the poll hold tested for a ticket only, no row isolating a branch record's hold, the closed-on-primary row ambiguous; test nits; the module doc on a checkpointed row; the conformance row's two asks share `TICKET_NEW`.
+- Task 7: complete (commits d33d702..cb00fc5, review clean after 1 fix round).
