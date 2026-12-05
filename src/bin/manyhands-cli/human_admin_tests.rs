@@ -280,8 +280,13 @@ fn every_details_shape_renders_its_fields() {
                     // every pre-existing ordinary abandon preview: a retirement's,
                     // and a synchronization's push evidence, which an operation of
                     // the local journal has no part in. The abandon of a
-                    // synchronization, which has evidence, shows all of it.
-                    if matches!(key.as_str(), "retirement" | "evidence") && value.is_null() {
+                    // synchronization, which has evidence, shows all of it. A
+                    // repository preview's null `publication` is JSON only:
+                    // the human preview prints it only when it is off
+                    // (decision 12).
+                    if matches!(key.as_str(), "retirement" | "evidence" | "publication")
+                        && value.is_null()
+                    {
                         assert!(!out.to_lowercase().contains(key.as_str()), "{out}");
                         continue;
                     }
