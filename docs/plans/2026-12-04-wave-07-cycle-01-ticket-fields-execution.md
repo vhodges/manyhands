@@ -84,6 +84,13 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 - E-9 (`ItemDto`, `StoredItem`): `TicketFieldsDto::default()` at `bare_item` and the desktop's `create.rs` literal, and the test literals Task 0 listed; no assertion changed.
 - E-7: 14 `read_v1` goldens (through their `--test read_contract` tests) and 11 `cli_v1` goldens (through `--test cli` tests) regenerated with `MANYHANDS_UPDATE_GOLDEN=1`, one test each. Counted diff: 53 items each gain the five keys, `priority` null on 50 and 2 on TICKET_A's three, whose `priority` leaves `unknown_metadata`; no reorder, nothing else. Then green: `relationships::ready_matches_f1_golden_and_human`, `relationships::blocked_matches_f1_golden_and_human_reasons`, `relationships::plan_matches_f1_golden_and_human_batches_and_reasons`. `#[serde(flatten)]` gives five top-level keys; the item schema tests pass. Static gates clean.
 - Task review (Sonnet 5.5, on a code-only package with a counted golden summary): spec compliant, Approved; no Critical or Important. Minor, accepted: `remove_relationship_keys` keeps its name; no E-13 row above `u32::MAX`; one invalid-identity worker row; `show` formats through `StoredFields` by design.
+- Checkpoint comment after Task 2b: `b9aea39b`, published.
+
+### Task 3
+
+- Implementer: `cycle-implementer` (Sonnet 5.5, high). BASE `b9aea39b`; commit `e0825822` "feat(cli): show ticket fields".
+- Red, then green, `--bin manyhands-cli … -- --exact`: `human::tests::ticket_show_prints_the_fields_after_team` (all five set, none set, an escaped queue, a document printing none); E-4 `human::tests::content_show_escapes_metadata_but_preserves_requested_body_bytes` (red after the renderer change, green after its anchor moved from `Team:` to `Assignee:`). Both rerun green after `cargo fmt`. Static gates clean.
+- Task review (Sonnet 5.5): spec compliant, Approved; no Critical or Important. Minor, accepted: the escaping row covers `queue` only (the five share `optional`); the two worker half-records the reader cannot produce are untested; E-4's `take(2)` assumes no worker in that test.
 
 ## Gate runs
 
