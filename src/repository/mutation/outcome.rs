@@ -65,6 +65,9 @@ pub(crate) fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         | RepositoryErrorKind::MismatchedAuthoringContext => ResultCode::RecoveryRequired,
         RepositoryErrorKind::ExternalChange => ResultCode::ExternalChange,
         RepositoryErrorKind::InvalidIdentity => ResultCode::InvalidInput,
+        // The registration holds the other setting than the enable asked
+        // for: the request is not one that can be carried out as sent.
+        RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InvalidInput,
         RepositoryErrorKind::MissingAuthoringTarget => ResultCode::ItemNotFound,
         RepositoryErrorKind::OccupiedItemPath => ResultCode::OccupiedPath,
         // What `repair_item` refuses a repair for.

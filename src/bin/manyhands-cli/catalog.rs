@@ -271,6 +271,25 @@ const MUTATION_INPUT: &[OptionSpec] = &[
     CONFIRM,
 ];
 
+/// What `repo enable` takes: the mutation's input options and the one flag
+/// that registers with publication off.
+const REPO_ENABLE: &[OptionSpec] = &[
+    REPO,
+    OptionSpec {
+        required: true,
+        ..INPUT
+    },
+    REQUEST_ID,
+    PREPARE,
+    CONFIRM,
+    option(
+        "--local-only",
+        None,
+        false,
+        "Register with publication off: nothing is published, synchronized or polled.",
+    ),
+];
+
 /// The approved command catalog, ordered by delivering Cycle.
 pub const COMMANDS: &[CommandSpec] = &[
     available(
@@ -456,7 +475,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Enable Manyhands in a repository.",
         availability: Availability::Available("C2"),
         repo: Some(Required),
-        options: MUTATION_INPUT,
+        options: REPO_ENABLE,
         kind: Kind::Mutation {
             confirmed: true,
             input: InputRule::Required,

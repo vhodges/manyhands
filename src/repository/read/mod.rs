@@ -340,6 +340,8 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         | RepositoryErrorKind::ExternalChange
         | RepositoryErrorKind::RollbackIncomplete
         | RepositoryErrorKind::InjectedFailure => ResultCode::InternalError,
+        // Only an enable meets it.
+        RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InternalError,
     }
 }
 

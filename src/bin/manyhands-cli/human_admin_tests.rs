@@ -43,6 +43,7 @@ fn ordering_preview_keeps_effect_sequence_after_sorted_fields() {
             written_locally: true,
         },
         slug_prefix: None,
+        publication: None,
     }));
     dto.effects = vec![
         PreviewEffectDto {
@@ -68,6 +69,31 @@ fn ordering_preview_keeps_effect_sequence_after_sorted_fields() {
             "Confirmation: confirmation\\n (expires expiry\\t)\n"
         )
     );
+}
+
+#[test]
+fn a_preview_names_publication_only_when_it_sets_it() {
+    let repository = |publication| RepositoryPreviewDto {
+        root: "root".into(),
+        primary_branch: "main".into(),
+        identity: PreviewIdentityDto {
+            name: "Person".into(),
+            email: "person@example.invalid".into(),
+            source: PreviewIdentitySource::Supplied,
+            written_locally: false,
+        },
+        slug_prefix: None,
+        publication,
+    };
+
+    let off = fields(&repository(Some(manyhands::repository::Publication::Off)));
+    let ordinary = fields(&repository(None));
+
+    assert!(
+        off.contains("Primary branch: main\nPublication: off\nRoot: root\n"),
+        "{off}"
+    );
+    assert!(!ordinary.contains("Publication"), "{ordinary}");
 }
 
 #[test]
@@ -143,6 +169,7 @@ fn every_details_shape_renders_its_fields() {
                 written_locally: true,
             },
             slug_prefix: Some("prefix".into()),
+            publication: None,
         }),
         PreviewDetailsDto::RemoteRemoval(RemoteRemovalPreviewDto {
             root: "root".into(),

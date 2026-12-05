@@ -737,9 +737,10 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         LifecycleMutationType, LifecyclePathChangeKind, LifecyclePlannedIntegration,
         LifecyclePlannedPublication, LifecyclePublicationPendingReason, LifecyclePublicationState,
         LifecycleRecording, LocalBranch, PollMadeReadyState, PollMutationCompletion,
-        PollTargetDisposition, PullRequestClosureAction, PullRequestClosureMutationType,
-        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
-        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        PollTargetDisposition, Publication, PullRequestClosureAction,
+        PullRequestClosureMutationType, PullRequestClosurePreviewType,
+        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
+        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
@@ -1472,6 +1473,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "details.identity.source",
             PreviewIdentitySource::ALL
                 .map(PreviewIdentitySource::as_str)
+                .to_vec(),
+        ),
+        (
+            "preview.schema.json",
+            "details.publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
                 .to_vec(),
         ),
         (

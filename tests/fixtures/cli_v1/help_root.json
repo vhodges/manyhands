@@ -672,6 +672,12 @@
             "required": false,
             "summary": "Execute with a prepared confirmation ULID.",
             "value": "ULID"
+          },
+          {
+            "name": "--local-only",
+            "required": false,
+            "summary": "Register with publication off: nothing is published, synchronized or polled.",
+            "value": null
           }
         ],
         "repository": "required",

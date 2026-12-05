@@ -80,6 +80,7 @@ impl Intent {
                 publication_remote: publication_remote.clone(),
                 integration: *integration,
                 forge: forge.clone(),
+                local_only: false,
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })

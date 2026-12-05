@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 
 use super::command::Command;
 use crate::{
-    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily},
+    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily, Publication},
     results::{Effects, Outcome, PublicationEffect, ResultCode, Scope, contract_enum},
 };
 
@@ -271,6 +271,11 @@ pub struct RepositoryPreviewDto {
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
+    /// The publication setting the registration will have, present only
+    /// for a request that sets it (`repo enable --local-only`: `off`), so
+    /// that the preview of every other request is what it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Publication>,
 }
 
 /// The forge a setup's configuration names: the `[forge]` table. Every key

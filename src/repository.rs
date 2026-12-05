@@ -1424,6 +1424,10 @@ pub enum RepositoryErrorKind {
     Sqlite,
     Git,
     InjectedFailure,
+    /// An enable asked for a publication setting other than the one the
+    /// registration already holds. Last, so that every cast of the kinds to
+    /// numbers keeps its values.
+    PublicationSettingDiffers,
 }
 
 #[doc(hidden)]
@@ -4332,6 +4336,39 @@ impl RepositoryService {
         Ok(())
     }
 
+    /// Refuses a registration of `root` that holds the other publication
+    /// setting than `requested`, with `PublicationSettingDiffers`. A root that
+    /// is not registered holds none. It reads the registry afresh, and is
+    /// called with the repository's lease held, so that two enables racing
+    /// for one root cannot both go on with a setting neither compared (R-5).
+    pub(crate) fn require_publication_setting(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        requested: Publication,
+    ) -> Result<(), RepositoryError> {
+        let key = registry_root_key(root, operation)?;
+        let _cache_guard = cache_read_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let stored = publication::of(&connection, key)
+            .map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
+        match stored {
+            Some(stored) if stored != requested => Err(RepositoryError::new(
+                operation,
+                Some(root.to_owned()),
+                RepositoryErrorKind::PublicationSettingDiffers,
+                format!(
+                    "the registration has publication {}, and the request asks for {}",
+                    stored.as_str(),
+                    requested.as_str()
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn begin_lifecycle(
         &self,
         repository: &Repository,
@@ -5678,7 +5715,7 @@ impl RepositoryService {
         request: EnableRepositoryRequest,
         slug_prefix: Option<&str>,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
-        self.enable_direct_with(request, slug_prefix, None, None)
+        self.enable_direct_with(request, slug_prefix, None, None, Publication::On)
     }
 
     /// `enable_with_slug_prefix`, writing `remote` and `forge` to the
@@ -5695,6 +5732,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
         self.require_index_available(RepositoryOperation::Enable, Some(&request.root))?;
         self.enable_with_identity_provider(
@@ -5702,6 +5740,7 @@ impl RepositoryService {
             slug_prefix,
             remote,
             forge,
+            publication,
             &mut RepositoryIdentityConfig,
         )
     }
@@ -6644,6 +6683,7 @@ impl RepositoryService {
             None,
             None,
             None,
+            Publication::On,
             &mut SuppliedIdentityConfig { effective_config },
         )
     }
@@ -6654,6 +6694,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
         identity_config: &mut impl IdentityConfigProvider,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
         self.require_index_available(RepositoryOperation::Enable, Some(&request.root))?;
@@ -6692,6 +6733,7 @@ impl RepositoryService {
             slug_prefix,
             remote,
             forge,
+            publication,
             identity_config,
             repository,
             root.clone(),
@@ -6709,6 +6751,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
         identity_config: &mut impl IdentityConfigProvider,
         repository: Repository,
         root: PathBuf,
@@ -6716,6 +6759,10 @@ impl RepositoryService {
         record: RecoveryRecord,
         effects: &CallEffects,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
+        // Under the lease: a registration made by another enable since the
+        // request was checked has the setting it has, and this request goes
+        // no further with the other one (R-5).
+        self.require_publication_setting(&root, RepositoryOperation::Enable, publication)?;
         let requested_config = canonical_configuration_with(
             &request.primary_branch,
             slug_prefix,
@@ -6822,7 +6869,10 @@ impl RepositoryService {
                         "the configured short code prefix differs from the requested prefix",
                     ));
                 }
+                // A registration with publication off is made whatever the
+                // remote is: nothing is published to it (R-4).
                 if let Some(remote) = config.publication_remote
+                    && publication == Publication::On
                     && !publication_remote_eligible(&repository, &root, &remote)?
                 {
                     return Err(RepositoryError::new(
@@ -6882,7 +6932,7 @@ impl RepositoryService {
                     &repository,
                     &root,
                     RepositoryOperation::Enable,
-                    Publication::On,
+                    publication,
                 )?;
                 if record.is_pending || newly_registered {
                     let commit_oid = repository
@@ -7084,7 +7134,7 @@ impl RepositoryService {
             &repository,
             &root,
             RepositoryOperation::Enable,
-            Publication::On,
+            publication,
         ) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
@@ -14338,6 +14388,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Publication::On,
                 &mut provider,
             )
             .unwrap();

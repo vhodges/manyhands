@@ -653,6 +653,7 @@ pub(crate) fn enable_through(service: &RepositoryService, root: &Path) {
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
         })
     };
     let prepared = service.prepare(&input());

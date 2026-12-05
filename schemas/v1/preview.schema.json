@@ -73,6 +73,11 @@
         "slug_prefix": {
           "description": "The short code prefix the configuration will hold. Null when the request supplies none.",
           "type": ["string", "null"]
+        },
+        "publication": {
+          "description": "The publication setting the registration will have. Present only for a request that sets it, which is repo enable --local-only: off.",
+          "type": "string",
+          "enum": ["on", "off"]
         }
       }
     }
