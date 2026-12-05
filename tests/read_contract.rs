@@ -2254,7 +2254,7 @@ fn ticket_relationship_problems_match_their_schema_and_golden() {
         .list_tickets(
             &repo,
             &TicketFilter {
-                ticket_type: Some("chore".to_owned()),
+                ticket_type: vec!["chore".to_owned()],
                 ..Default::default()
             },
         )
@@ -2385,15 +2385,15 @@ fn ticket_blocked_matches_its_schema_and_golden() {
         )
         .unwrap();
 
-    // Latest change first.
+    // Priority, then ID; none has a priority, so ID order.
     assert_eq!(
         listed_ids(&list),
         [
-            items::RELATED_G,
-            items::RELATED_F,
-            items::RELATED_E,
-            items::RELATED_D,
             items::RELATED_C,
+            items::RELATED_D,
+            items::RELATED_E,
+            items::RELATED_F,
+            items::RELATED_G,
         ]
     );
     let envelope = Envelope::read_success("ticket blocked", repo.scope(), list);
@@ -2581,7 +2581,7 @@ fn a_nonconforming_ticket_list_entry_matches_its_schema_and_golden() {
         .list_tickets(
             &repo,
             &TicketFilter {
-                status: Some("no such status".to_owned()),
+                status: vec!["no such status".to_owned()],
                 ..Default::default()
             },
         )

@@ -253,6 +253,7 @@ fn nonconforming_entries_need_a_conformity_code_at_an_item_path_with_no_item() {
         team: None,
         closed_at: None,
         closed_by: None,
+        fields: Default::default(),
         unknown: UnknownMetadata::default(),
         relationships: Relationships::default(),
         activity_at: 0,
@@ -345,12 +346,13 @@ fn ticket_filters_compare_whole_values_and_closure_reads_only_closed_at() {
         team: None,
         closed_at,
         closed_by: None,
+        fields: Default::default(),
         unknown: UnknownMetadata::default(),
         relationships: Relationships::default(),
         activity_at: 0,
         change_source: ChangeSource::GitCommit,
     };
-    let text = |value: &str| Some(value.to_owned());
+    let text = |value: &str| vec![value.to_owned()];
     let closure = |closure| TicketFilter {
         closure,
         ..Default::default()
@@ -403,6 +405,221 @@ fn ticket_filters_compare_whole_values_and_closure_reads_only_closed_at() {
     }
 }
 
+#[test]
+fn field_filters_match_any_of_within_and_all_across() {
+    let fields = |queue: Option<&str>, priority, assignee: Option<&str>| StoredFields {
+        queue: queue.map(str::to_owned),
+        priority,
+        assignee: assignee.map(str::to_owned),
+        ..Default::default()
+    };
+    let ticket = |team: Option<&str>, fields| StoredItem {
+        ticket_type: Some("task".to_owned()),
+        status: Some("open".to_owned()),
+        project: Some("alpha".to_owned()),
+        team: team.map(str::to_owned),
+        fields,
+        ..stored("01ARZ3NDEKTSV4RRFFQ69G5FAV", ItemDtoKind::Ticket, None)
+    };
+    let strings = |values: &[&str]| values.iter().map(|text| (*text).to_owned()).collect();
+    // Index 0 has every field, 1 has other values, 2 has none of the three.
+    let rows = [
+        ticket(Some("core"), fields(Some("fast"), Some(1), Some("ada"))),
+        ticket(Some("web"), fields(Some("slow"), Some(7), Some("bob"))),
+        ticket(None, fields(None, None, None)),
+    ];
+    let document = StoredItem {
+        ticket_type: None,
+        ..stored("01ARZ3NDEKTSV4RRFFQ69G5FAW", ItemDtoKind::Document, None)
+    };
+    let selected = |filter: &TicketFilter| -> Vec<usize> {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| filter.matches(row, ClosureState::Open, &no_graph()))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let anyof = |values: &[&str]| PresenceFilter::AnyOf(strings(values));
+    let cases: Vec<(&str, TicketFilter, Vec<usize>)> = vec![
+        ("no condition", TicketFilter::default(), vec![0, 1, 2]),
+        (
+            "one team",
+            TicketFilter {
+                team: strings(&["core"]),
+                ..Default::default()
+            },
+            vec![0],
+        ),
+        (
+            "two teams are any of",
+            TicketFilter {
+                team: strings(&["core", "web"]),
+                ..Default::default()
+            },
+            vec![0, 1],
+        ),
+        (
+            "a team is case-sensitive",
+            TicketFilter {
+                team: strings(&["Core"]),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            "two statuses are any of",
+            TicketFilter {
+                status: strings(&["closed", "open"]),
+                ..Default::default()
+            },
+            vec![0, 1, 2],
+        ),
+        (
+            "one queue",
+            TicketFilter {
+                queue: anyof(&["slow"]),
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            "two queues are any of",
+            TicketFilter {
+                queue: anyof(&["slow", "fast"]),
+                ..Default::default()
+            },
+            vec![0, 1],
+        ),
+        (
+            "a queue is case-sensitive",
+            TicketFilter {
+                queue: anyof(&["FAST"]),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            "an empty queue never names a ticket",
+            TicketFilter {
+                queue: anyof(&[""]),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            "no queue",
+            TicketFilter {
+                queue: PresenceFilter::Absent,
+                ..Default::default()
+            },
+            vec![2],
+        ),
+        (
+            "an assignee",
+            TicketFilter {
+                assignee: anyof(&["bob", "cy"]),
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            "no assignee",
+            TicketFilter {
+                assignee: PresenceFilter::Absent,
+                ..Default::default()
+            },
+            vec![2],
+        ),
+        (
+            "one priority",
+            TicketFilter {
+                priority: vec![7],
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            "two priorities are any of",
+            TicketFilter {
+                priority: vec![1, 7, 9],
+                ..Default::default()
+            },
+            vec![0, 1],
+        ),
+        (
+            "an empty list is no condition",
+            TicketFilter {
+                team: Vec::new(),
+                priority: Vec::new(),
+                queue: PresenceFilter::AnyOf(Vec::new()),
+                assignee: PresenceFilter::AnyOf(Vec::new()),
+                ..Default::default()
+            },
+            vec![0, 1, 2],
+        ),
+        (
+            "two flags are both required",
+            TicketFilter {
+                team: strings(&["core", "web"]),
+                queue: anyof(&["slow"]),
+                ..Default::default()
+            },
+            vec![1],
+        ),
+        (
+            "two flags that no ticket meets together",
+            TicketFilter {
+                team: strings(&["core"]),
+                queue: anyof(&["slow"]),
+                ..Default::default()
+            },
+            vec![],
+        ),
+        (
+            "a present field and an absent one",
+            TicketFilter {
+                queue: PresenceFilter::Absent,
+                assignee: anyof(&["ada"]),
+                ..Default::default()
+            },
+            vec![],
+        ),
+    ];
+    for (name, filter, expected) in cases {
+        assert_eq!(selected(&filter), expected, "{name}");
+    }
+    // A document has no type, project, team or fields: a non-empty list
+    // names none of it, and an empty one, or an absent field, takes it.
+    let on_document =
+        |filter: TicketFilter| filter.matches(&document, ClosureState::Open, &no_graph());
+    for filter in [
+        TicketFilter {
+            ticket_type: strings(&["task"]),
+            ..Default::default()
+        },
+        TicketFilter {
+            ticket_type: strings(&[""]),
+            ..Default::default()
+        },
+        TicketFilter {
+            priority: vec![0],
+            ..Default::default()
+        },
+        TicketFilter {
+            queue: anyof(&["fast"]),
+            ..Default::default()
+        },
+    ] {
+        assert!(!on_document(filter.clone()), "{filter:?}");
+    }
+    assert!(on_document(TicketFilter::default()));
+    assert!(on_document(TicketFilter {
+        queue: PresenceFilter::Absent,
+        assignee: PresenceFilter::Absent,
+        ..Default::default()
+    }));
+}
+
 const SELF: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA0";
 const OPEN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 const CLOSED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
@@ -423,6 +640,7 @@ fn stored(id: &str, kind: ItemDtoKind, closed_at: Option<i64>) -> StoredItem {
         team: None,
         closed_at,
         closed_by: None,
+        fields: Default::default(),
         unknown: UnknownMetadata::default(),
         relationships: Relationships::default(),
         activity_at: 0,
@@ -609,6 +827,25 @@ fn each_relationship_problem_is_stored_under_its_registry_string() {
         registered
     });
     assert_eq!(codes, RELATIONSHIP_PROBLEMS);
+}
+
+#[test]
+fn each_field_problem_is_stored_under_its_registry_string() {
+    let codes = canonical::FieldProblemCode::ALL.map(|code| {
+        let registered = ProblemCode::from(code);
+        assert_eq!(
+            registered.stored(),
+            Some(crate::repository::field_problem_code_name(code)),
+            "{code:?}"
+        );
+        // A stored field problem reads back as itself.
+        assert_eq!(
+            ProblemCode::from_stored(registered.stored().unwrap()),
+            registered
+        );
+        registered
+    });
+    assert_eq!(codes, FIELD_PROBLEMS);
 }
 
 fn related_to(id: &str, parent: Option<&str>, deps: &[&str], closed_at: Option<i64>) -> StoredItem {
@@ -960,4 +1197,42 @@ fn metadata_matches_by_text() {
     let nothing = serde_json::Map::new();
     assert!(metadata_holds(&nothing, &[]));
     assert!(!metadata_holds(&nothing, &[wants("state", None)]));
+}
+
+#[test]
+fn ticket_priority_order_puts_priorities_first_then_ids() {
+    // Each row is (ID, priority, activity time); the expected order is by
+    // priority, smallest first, then ID, with no priority last by ID.
+    let rows = [
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA9", None, 10),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA3", Some(5), 99),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA1", None, 50),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA7", Some(0), 1),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA2", Some(5), 2),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA5", Some(u32::MAX), 70),
+    ]
+    .map(|(id, priority, activity_at)| StoredItem {
+        fields: StoredFields {
+            priority,
+            ..Default::default()
+        },
+        activity_at,
+        ..stored(id, ItemDtoKind::Ticket, None)
+    });
+    let mut listed: Vec<&StoredItem> = rows.iter().collect();
+
+    ticket_priority_order(&mut listed);
+
+    let ids: Vec<&str> = listed.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "01ARZ3NDEKTSV4RRFFQ69G5FA7",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA3",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA5",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA9",
+        ]
+    );
 }

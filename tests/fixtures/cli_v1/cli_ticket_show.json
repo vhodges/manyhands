@@ -2,6 +2,7 @@
   "code": "ok",
   "command": "ticket show",
   "data": {
+    "assignee": null,
     "body": "Body of Closed ticket.\n",
     "change_source": "git_commit",
     "changed_at": "2023-11-14T22:16:40Z",
@@ -29,9 +30,11 @@
     "observation": "v1:a21d2c7633dd80c71a3ee16d1bd1c2873bef6fa59b52c21954c2f5caf2e59fe8",
     "parent": null,
     "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC1/ticket.md",
+    "priority": null,
     "problems": [],
     "project": null,
     "pull_request": null,
+    "queue": null,
     "readiness": {
       "reasons": [],
       "state": "closed"
@@ -42,7 +45,9 @@
     "team": null,
     "title": "Closed ticket",
     "type": "bug",
-    "unknown_metadata": {}
+    "unknown_metadata": {},
+    "worker": null,
+    "worker_since": null
   },
   "effects": {
     "checkpoint": "not_requested",
