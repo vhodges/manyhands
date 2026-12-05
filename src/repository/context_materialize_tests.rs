@@ -395,6 +395,7 @@ impl Fixture {
             parent: RelationshipWrite::Unchanged,
             observation,
             metadata: Default::default(),
+            fields: Default::default(),
         }))
     }
 
