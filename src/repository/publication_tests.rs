@@ -131,3 +131,67 @@ fn the_setting_survives_refresh_and_rebuild() {
         .unwrap();
     assert_eq!(f.stored(), Some(Publication::On));
 }
+
+// R-5, R-6: an enable's registration write compares the setting in its own
+// transaction, so a registry that could not be read before the commit still
+// cannot be changed to the other setting. Other operations carry the setting
+// `On` and never compare: an off root's `remote add` keeps working.
+#[test]
+fn the_registration_compares_the_setting_in_its_transaction() {
+    let f = Fixture::new();
+    f.set("off");
+    let repository = git2::Repository::open(&f.root).unwrap();
+    let row = |f: &Fixture| {
+        f.db()
+            .query_row(
+                "SELECT id, enabled_at, accessibility, config_blob_oid, refresh_required, publication
+                 FROM repositories WHERE root_path = ?1",
+                [f.key()],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let before = row(&f);
+
+    let error = f
+        .service
+        .reconcile_registration(
+            &repository,
+            &f.root,
+            RepositoryOperation::Enable,
+            Publication::On,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, RepositoryErrorKind::PublicationSettingDiffers);
+    assert_eq!(row(&f), before);
+
+    f.service
+        .reconcile_registration(
+            &repository,
+            &f.root,
+            RepositoryOperation::SetPublicationRemote,
+            Publication::On,
+        )
+        .unwrap();
+    assert_eq!(f.stored(), Some(Publication::Off));
+
+    // The same setting passes.
+    f.service
+        .reconcile_registration(
+            &repository,
+            &f.root,
+            RepositoryOperation::Enable,
+            Publication::Off,
+        )
+        .unwrap();
+    assert_eq!(f.stored(), Some(Publication::Off));
+}

@@ -4384,7 +4384,7 @@ impl RepositoryService {
         {
             hook();
         }
-        reconcile_registration(self, repository, root, publication)?;
+        reconcile_registration(self, repository, root, operation, publication)?;
         if operation == RepositoryOperation::SetPublicationRemote {
             let plan = match read_configuration(root)? {
                 ConfigurationInspection::Valid(config) => config
@@ -4426,15 +4426,8 @@ impl RepositoryService {
         let stored = publication::of(&connection, key)
             .map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
         match stored {
-            Some(stored) if stored != requested => Err(RepositoryError::new(
-                operation,
-                Some(root.to_owned()),
-                RepositoryErrorKind::PublicationSettingDiffers,
-                format!(
-                    "the registration has publication {}, and the request asks for {}",
-                    stored.as_str(),
-                    requested.as_str()
-                ),
+            Some(stored) if stored != requested => Err(publication_setting_differs(
+                operation, root, stored, requested,
             )),
             _ => Ok(()),
         }
@@ -6833,7 +6826,14 @@ impl RepositoryService {
         // Under the lease: a registration made by another enable since the
         // request was checked has the setting it has, and this request goes
         // no further with the other one (R-5).
-        self.require_publication_setting(&root, RepositoryOperation::Enable, publication)?;
+        match self.require_publication_setting(&root, RepositoryOperation::Enable, publication) {
+            Err(error) if error.kind == RepositoryErrorKind::PublicationSettingDiffers => {
+                return Err(error);
+            }
+            // A registry that cannot be read here does not stop the commit:
+            // the registration's write transaction compares again (R-5, R-6).
+            _ => {}
+        }
         let requested_config = canonical_configuration_with(
             &request.primary_branch,
             slug_prefix,
@@ -14008,10 +14008,31 @@ fn registry_refresh_pending(
     }
 }
 
+/// The refusal of a request for the other publication setting than the
+/// registration holds.
+fn publication_setting_differs(
+    operation: RepositoryOperation,
+    root: &Path,
+    stored: Publication,
+    requested: Publication,
+) -> RepositoryError {
+    RepositoryError::new(
+        operation,
+        Some(root.to_owned()),
+        RepositoryErrorKind::PublicationSettingDiffers,
+        format!(
+            "the registration has publication {}, and the request asks for {}",
+            stored.as_str(),
+            requested.as_str()
+        ),
+    )
+}
+
 fn reconcile_registration(
     service: &RepositoryService,
     repository: &Repository,
     root: &Path,
+    operation: RepositoryOperation,
     publication: Publication,
 ) -> Result<(), RepositoryError> {
     let config_blob_oid = committed_configuration_blob_oid(repository, root)?;
@@ -14061,6 +14082,23 @@ fn reconcile_registration(
             .map_err(|error| {
                 RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
             })?;
+        // An enable compares the setting in this transaction, which the check
+        // before its commit may not have been able to read (R-5, R-6). Other
+        // operations carry `On` and leave the setting as it is. The refusal
+        // drops the transaction uncommitted.
+        if operation == RepositoryOperation::Enable {
+            let stored = publication::of(&transaction, root_path).map_err(|error| {
+                RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
+            })?;
+            if let Some(stored) = stored.filter(|stored| *stored != publication) {
+                return Err(publication_setting_differs(
+                    RepositoryOperation::Enable,
+                    root,
+                    stored,
+                    publication,
+                ));
+            }
+        }
         transaction
             .execute(
                 "UPDATE repositories
