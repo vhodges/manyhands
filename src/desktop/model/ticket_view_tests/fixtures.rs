@@ -5,7 +5,7 @@ use manyhands::{
     repository::{
         ClosureDto, ClosureFilter, ClosureState, IndexState, IndexStateDto, ItemContextDto,
         ItemContextKind, ItemDto, ItemDtoKind, ProblemDto, ReadinessDto, ReadinessFilter,
-        ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
+        ReadinessReasonCode, ReadinessReasonDto, ReadinessState, TicketFieldsDto,
     },
     results::ProblemCode,
 };
@@ -61,6 +61,7 @@ pub(super) fn item(spec: &Spec) -> ItemDto {
         status: Some(spec.status.to_owned()),
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: Some(ClosureDto {
             state: if spec.closed {
                 ClosureState::Closed

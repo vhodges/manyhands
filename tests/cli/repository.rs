@@ -354,6 +354,27 @@ fn enable_an_existing_repository() {
     golden("repo_enable", &f.execute("enable", &preview));
     assert_onboarded(&f);
 }
+/// The flag reaches the request: its preview says the registration will have
+/// publication off, and an ordinary preview says nothing of it (R-24).
+#[test]
+fn enable_local_only_previews_publication_off() {
+    let f = Fixture::new("enable");
+    let local = checked(
+        &f.args("enable", &["--json", "--prepare", "--local-only"]),
+        &f.env,
+        &[],
+        0,
+        "ok",
+        Some("preview.schema.json"),
+    );
+    assert_eq!(local["data"]["details"]["publication"], "off");
+    let ordinary = f.prepare("enable");
+    // Decision 12: the key is always there, null unless the flag sets it.
+    assert_eq!(
+        ordinary["data"]["details"].get("publication"),
+        Some(&serde_json::Value::Null)
+    );
+}
 #[test]
 fn enable_an_enabled_but_unregistered_repository_registers_it() {
     let mut f = Fixture::new("enable");

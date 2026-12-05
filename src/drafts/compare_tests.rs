@@ -8,6 +8,7 @@ use crate::canonical::ItemId;
 use crate::repository::{
     ClosureDto, ClosureState, CommentDto, CommentListDto, DependencyDto, DependencyState,
     IndexState, IndexStateDto, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind,
+    TicketFieldsDto,
 };
 use crate::results::ResultCode;
 use time::OffsetDateTime;
@@ -106,6 +107,7 @@ fn item(title: &str, observation: &str, branch: &str) -> ItemDto {
         status: Some("open".to_owned()),
         project: None,
         team: Some("core".to_owned()),
+        fields: TicketFieldsDto::default(),
         closure: Some(ClosureDto {
             state: ClosureState::Open,
             closed_at: None,

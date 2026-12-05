@@ -79,6 +79,8 @@ no CLI verb). `poll pause` sets the flag and `poll configure` the interval,
 each in its request's own transaction, so neither overwrites another field;
 last commit wins (decision 15).
 
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): a registration with publication off (`repo enable --local-only`) is never scheduled: the worker reads it as not polled, before it reads the remotes, so it has no initial poll and no interval poll. A poll begun on a read made before the registration was made off ends quietly as an ineligible poll, not as a failure, and the next read gives not polled. Its explicit `poll once` answers `publication_off` (blocked, exit 3), and every poll entry, the library's included, refuses before it writes anything, so the polling state's attempt, outcome and next-eligible time are not changed. `poll status`, `poll configure`, `poll pause` and `poll resume` still read and write the stored policy, which no poll uses. See the [CLI contract's publication gate](cli-contract.md#publication-gate).
+
 Use the last attempt's completion time to compute the next attempt. Success
 uses the configured interval and clears failure backoff; a retryable transport
 failure uses the backoff delay. Busy/yielded/cancelled work does not count as a
