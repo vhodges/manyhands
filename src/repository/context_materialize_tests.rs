@@ -96,7 +96,9 @@ type ContextState = (bool, Option<Oid>, bool);
 
 /// An enabled repository whose primary, `main`, holds two open tickets, a
 /// ticket closed on the primary and a document, with no context and
-/// nothing branched. Its publication is on, as it is registered.
+/// nothing branched, as `on` registers it: with publication on. `off` is the
+/// same registration with publication off, which the rows run in unless one
+/// says otherwise.
 struct Fixture {
     root: tempfile::TempDir,
     data: tempfile::TempDir,
@@ -104,7 +106,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn on() -> Self {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let data = tempfile::tempdir().unwrap();
         let repository = Repository::init(root.path()).unwrap();
@@ -151,9 +153,9 @@ impl Fixture {
         fixture
     }
 
-    /// `new`, registered with publication off.
+    /// `on`, registered with publication off.
     fn off() -> Self {
-        let fixture = Self::new();
+        let fixture = Self::on();
         let changed = fixture
             .db()
             .execute("UPDATE repositories SET publication = 'off'", [])
@@ -169,9 +171,9 @@ impl Fixture {
         fixture
     }
 
-    /// `new` with a pull-request configuration committed on primary.
+    /// `off` with a pull-request configuration committed on primary.
     fn pull_request() -> Self {
-        let fixture = Self::new();
+        let fixture = Self::off();
         write(
             fixture.root.path(),
             canonical::CONFIG_PATH,
@@ -652,13 +654,13 @@ fn created_rows() {
     assert_created(&f, &materialized, AuthoringKind::Document, DOCUMENT, tip);
 
     // The ticket row again, in an on registration.
-    let f = Fixture::new();
+    let f = Fixture::on();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let materialized = f.materialize(TICKET);
     assert_created(&f, &materialized, AuthoringKind::Ticket, TICKET, tip);
 
     // A ticket that no primary holds: the item need not be on primary.
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_with(
         AuthoringKind::Ticket,
         NEW,
@@ -670,7 +672,7 @@ fn created_rows() {
     assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
 
     // An unrelated modified file in the root does not refuse it.
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     write(f.root.path(), &ticket_path(OTHER), "changed by hand\n");
     let materialized = f.materialize(TICKET);
@@ -678,7 +680,7 @@ fn created_rows() {
 
     // A `complete` poll materialization of the item holds nothing
     // (vh-hrbr4).
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.poll_materialization(TICKET, "complete");
     let materialized = f.materialize(TICKET);
@@ -689,17 +691,17 @@ fn created_rows() {
 /// answers (U-4 for the checks `prepare_context` already made).
 fn refused_rows() {
     // No branch: `item_not_found`, from the binding.
-    let f = Fixture::new();
+    let f = Fixture::off();
     assert_refused(&f, TICKET, ResultCode::ItemNotFound, "no branch");
 
     // Both kinds' branches for the ID: `recovery_required`.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.branch_at_primary(AuthoringKind::Document, TICKET);
     assert_refused(&f, TICKET, ResultCode::RecoveryRequired, "both kinds");
 
     // A nonconforming tree: a worktree path in it.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_with(
         AuthoringKind::Ticket,
         TICKET,
@@ -708,13 +710,13 @@ fn refused_rows() {
     assert_refused(&f, TICKET, ResultCode::RecoveryRequired, "nonconforming");
 
     // A tree without the item.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, NEW);
     assert_refused(&f, NEW, ResultCode::RecoveryRequired, "no item in the tree");
 
     // The branch is checked out in another worktree
     // (`MismatchedAuthoringContext`).
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let elsewhere = tempfile::tempdir().unwrap();
     let repository = f.repository();
@@ -733,7 +735,7 @@ fn refused_rows() {
     assert_refused(&f, TICKET, ResultCode::RecoveryRequired, "checked out");
 
     // The root is off its primary (`WrongCheckedOutBranch`).
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let repository = f.repository();
     let head = repository.find_commit(f.primary()).unwrap();
@@ -742,7 +744,7 @@ fn refused_rows() {
     assert_refused(&f, TICKET, ResultCode::WrongBranch, "off its primary");
 
     // The configuration file is modified (`DirtyConfigurationPath`).
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let configuration = fs::read_to_string(f.root.path().join(canonical::CONFIG_PATH)).unwrap();
     write(
@@ -753,14 +755,14 @@ fn refused_rows() {
     assert_refused(&f, TICKET, ResultCode::WorktreeNotClean, "configuration");
 
     // A ticket closed on the primary.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, CLOSED);
     assert_refused(&f, CLOSED, ResultCode::TicketClosed, "closed on primary");
 
     // A ticket closed at its branch's tip, in a direct repository and in
     // a pull-request one (R-17).
     for (f, case) in [
-        (Fixture::new(), "closed at the tip, direct"),
+        (Fixture::off(), "closed at the tip, direct"),
         (Fixture::pull_request(), "closed at the tip, pull request"),
     ] {
         f.branch_with(
@@ -777,7 +779,7 @@ fn refused_rows() {
 /// answer while one holds (R-29).
 fn held_rows() {
     // An unfinished close record.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let holder = f.hold_by_closure(TICKET);
     let refused = assert_refused(&f, TICKET, ResultCode::RecoveryRequired, "close record");
@@ -785,7 +787,7 @@ fn held_rows() {
     assert_eq!(blocker_of(&refused), (holder, Some(TICKET.to_owned())));
 
     // An unfinished promotion of the document.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Document, DOCUMENT);
     let holder = f.hold_by_promotion(DOCUMENT);
     let refused = assert_refused(&f, DOCUMENT, ResultCode::RecoveryRequired, "promotion");
@@ -793,7 +795,7 @@ fn held_rows() {
 
     // The worktree is there, and a close record holds the item: the hold
     // is answered, not `already_applied`.
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let made = f.materialize(TICKET);
     assert_created(&f, &made, AuthoringKind::Ticket, TICKET, tip);
@@ -813,14 +815,14 @@ fn held_rows() {
     // An unfinished context retirement is held by its pending
     // `retire_context` row, which `begin_lifecycle` refuses: no check of
     // the materialization's is reached.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.hold_by_retirement(TICKET);
     assert_refused(&f, TICKET, ResultCode::RecoveryRequired, "retirement");
 
     // An unfinished poll materialization, at either step.
     for step in ["intended", "branch_created"] {
-        let f = Fixture::new();
+        let f = Fixture::off();
         f.branch_at_primary(AuthoringKind::Ticket, TICKET);
         f.poll_materialization(TICKET, step);
         assert_refused(&f, TICKET, ResultCode::RecoveryRequired, step);
@@ -841,7 +843,7 @@ fn replayed_rows() {
 
     // An interruption before the worktree is made leaves the branch as
     // Git made it; the same request makes the worktree.
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.fail_at(FailurePoint::BeforeWorktreeCreation);
     let request = RequestId::new();
@@ -856,7 +858,7 @@ fn replayed_rows() {
 
     // An interruption in the index transaction: the worktree is there and
     // the hand-off is owed. The same request finishes it.
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.fail_at(FailurePoint::BeforeIndexTransactionCommit);
     let request = RequestId::new();
@@ -873,7 +875,7 @@ fn replayed_rows() {
     // The same interruption, then `operation resume` of the row it left:
     // the resume answers what it answers for `context prepare`, and the
     // request then gives its answer.
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.fail_at(FailurePoint::BeforeIndexTransactionCommit);
     let request = RequestId::new();
@@ -902,7 +904,7 @@ fn replayed_rows() {
     // same request again, after a `resume` of the row, and after an
     // `index refresh`.
     for case in ["again", "resume", "refresh"] {
-        let f = Fixture::new();
+        let f = Fixture::off();
         let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
         let request = lose_the_answer(&f, request_for_loss());
         let (operation, state, step) = f.prepare_row();
@@ -947,7 +949,7 @@ fn replayed_rows() {
     // continued): the same request again, after a `resume` of it, and after
     // an `index refresh`.
     for case in ["again", "resume", "refresh"] {
-        let f = Fixture::new();
+        let f = Fixture::off();
         let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
         let request = lose_the_answer(&f, request_for_loss());
         let (operation, _, _) = f.prepare_row();
@@ -972,7 +974,7 @@ fn replayed_rows() {
 
     // The same request after such a row's worktree was released (the
     // context was moved since): `external_change`, and nothing made.
-    let f = Fixture::new();
+    let f = Fixture::off();
     f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     let request = lose_the_answer(&f, request_for_loss());
     checkpoint(&f);
@@ -996,7 +998,7 @@ fn replayed_rows() {
     // request does, and a new request finds the worktree and is
     // `already_applied`; the index is told only by an `index refresh`
     // (K-11).
-    let f = Fixture::new();
+    let f = Fixture::off();
     let tip = f.branch_at_primary(AuthoringKind::Ticket, TICKET);
     f.fail_at(FailurePoint::BeforeIndexTransactionCommit);
     let request = RequestId::new();
