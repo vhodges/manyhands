@@ -1554,16 +1554,14 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .map(CommentMutationType::as_str)
                 .to_vec(),
         ),
-        // A comment's publication is always asked for: never
-        // `not_requested`.
+        // A comment's publication is as its effects say, and
+        // `not_requested` when the registration's publication is off.
         (
             comment,
             "publication",
             PublicationEffect::ALL
-                .into_iter()
-                .filter(|effect| *effect != PublicationEffect::NotRequested)
                 .map(PublicationEffect::as_str)
-                .collect(),
+                .to_vec(),
         ),
         (
             comment,

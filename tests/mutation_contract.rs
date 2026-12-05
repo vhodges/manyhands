@@ -10,7 +10,7 @@ use std::{
 
 use manyhands::{
     repository::{
-        AuthoringKind, CommitIdentity, ConflictResolveInput, ContextCleanupInput,
+        AuthoringKind, CommentAddInput, CommitIdentity, ConflictResolveInput, ContextCleanupInput,
         ContextReleaseInput, ContextRetireInput, DocumentPromoteInput, DocumentSaveInput,
         FailurePoint, HostApproveInput, HostReplaceInput, IndexRebuildInput, IndexRefreshInput,
         ItemRepublishInput, ItemResolveHistoryInput, ItemSyncInput, KeyClearInput, KeyDeleteInput,
@@ -23,7 +23,7 @@ use manyhands::{
         TicketCreateInput, TicketSaveInput, TicketSlugAssignInput, TicketWithdrawClosureInput,
         keys::SessionCredentials, request_store, transport::SshAuthority,
     },
-    results::{Effects, Envelope, Outcome, ResultCode},
+    results::{Effects, Envelope, Outcome, PublicationEffect, ResultCode},
 };
 use serde_json::Value;
 
@@ -2413,6 +2413,64 @@ fn the_publication_gate_refuses_before_any_write() {
     let on = World::new();
     let observed = on.service.observe_host(&on.root, None, &mut credentials);
     assert_ne!(observed.code, ResultCode::PublicationOff, "host observe");
+
+    // PG6: `operation resume` carries at the gate and refuses after naming
+    // its target. A comment made in the off fixture is saved with nothing
+    // pending (`not_requested`), and a resume of it is `publication_off`,
+    // with the registry as it was, twice, and a request record kept for
+    // neither. The same comment in the on fixture is resumed as before.
+    let comment_of = |world: &World| {
+        Mutation::CommentAdd(CommentAddInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: support::items::item_id(TICKET_A),
+            comment_id: support::items::item_id("01ARZ3NDEKTSV4RRFFQ69G5FCC"),
+            parent_id: None,
+            body: "A local comment.\n".to_owned(),
+            created_by: None,
+            metadata: Default::default(),
+        })
+    };
+    let resume_of = |world: &World, operation_id: &str| {
+        Mutation::OperationResume(OperationResumeInput {
+            root: world.root.clone(),
+            operation_id: OperationId::parse(operation_id).unwrap(),
+        })
+    };
+    let commented = off.execute(mutation::REQUEST_3, comment_of(&off));
+    assert_eq!(commented.code, ResultCode::Ok, "{commented:?}");
+    assert_eq!(
+        commented.effects.publication,
+        PublicationEffect::NotRequested
+    );
+    let comment_operation = commented
+        .operation_id
+        .clone()
+        .expect("the comment's operation");
+    let before = registry_dump(off.data.path());
+    for _ in 0..2 {
+        let resumed = off.execute(REQUEST_1, resume_of(&off, &comment_operation));
+        assert_refused(&resumed, "operation resume of a comment");
+        assert_eq!(
+            off.record(REQUEST_1),
+            None,
+            "operation resume: a request record"
+        );
+    }
+    assert_eq!(registry_dump(off.data.path()), before, "operation resume");
+    let on_commented = on.execute(mutation::REQUEST_3, comment_of(&on));
+    assert_eq!(on_commented.code, ResultCode::Ok, "{on_commented:?}");
+    let on_operation = on_commented
+        .operation_id
+        .clone()
+        .expect("the comment's operation");
+    let on_resumed = on.execute(REQUEST_1, resume_of(&on, &on_operation));
+    assert_ne!(
+        on_resumed.code,
+        ResultCode::PublicationOff,
+        "operation resume"
+    );
+
     for (index, name) in REFUSED.into_iter().enumerate() {
         // A request of its own: the commands differ, and a record is kept.
         let request = format!("01ARZ3NDEKTSV4RRFFQ69G5F{:02}", 10 + index);

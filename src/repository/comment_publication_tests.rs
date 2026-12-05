@@ -2889,3 +2889,206 @@ fn a_receipt_with_a_request_compares_the_extra_keys() {
         }
     }
 }
+
+/// Design Part C and PG6, PG10: in a registration with publication off a
+/// comment is saved and nothing is pending. `synchronize_comment_receipt`
+/// answers `NotRequested` from the child's authority alone, before its
+/// containment check and before the configuration is read, so a comment whose
+/// context moved still does; the boundary answers `ok` with `not_requested`
+/// and no pending reason, writes no remote row and lists nothing once its
+/// hand-off is done, replays to the same answer, and shows `not_requested` in
+/// its recorded effects; and a resume of it is refused with `publication_off`
+/// (Part B item 5), writing nothing.
+#[test]
+fn a_comment_in_an_off_registration_is_not_requested() {
+    use crate::results::{PublicationEffect, ResultCode};
+    let remote_rows = |f: &Fixture| -> i64 {
+        f.db()
+            .query_row("SELECT COUNT(*) FROM remote_operation_records", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let make_off = |f: &Fixture| {
+        f.db()
+            .execute("UPDATE repositories SET publication = 'off'", [])
+            .unwrap();
+    };
+    let retry = |f: &Fixture, operation_id: OperationId| {
+        saved(
+            f.service
+                .retry_comment_publication(
+                    RetryCommentPublicationRequest {
+                        root: f.root.path().into(),
+                        operation_id,
+                        approval: None,
+                        confirmed_identity: None,
+                        restart: false,
+                    },
+                    &mut SessionCredentials::new(NoPrompt),
+                )
+                .unwrap(),
+        )
+        .1
+    };
+
+    // The library: the state, and the retry's.
+    let f = Fixture::new();
+    make_off(&f);
+    let (receipt, publication, indexing) = saved(
+        f.service
+            .submit_comment(f.request(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    assert!(
+        matches!(publication, CommentPublicationState::NotRequested),
+        "{publication:?}"
+    );
+    assert!(!indexing.local_pending && !indexing.remote_pending);
+    assert!(matches!(
+        retry(&f, receipt.operation_id),
+        CommentPublicationState::NotRequested
+    ));
+    assert_eq!(remote_rows(&f), 0);
+    // The binding stays: it is the comment's local replay record.
+    let bindings: i64 = f
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM comment_publication_bindings",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bindings, 1);
+
+    // The boundary.
+    let root: PathBuf = f.root.path().into();
+    let run = |request_id: RequestId, mutation: Mutation| {
+        f.service.execute(
+            MutationCall {
+                request_id,
+                confirmation: None,
+                mutation,
+            },
+            &mut SessionCredentials::new(NoPrompt),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        )
+    };
+    let request = RequestId::new();
+    // The same request is the same comment: its ID is fixed once.
+    let comment_id = canonical::ItemId::generate();
+    let again = || {
+        Mutation::CommentAdd(CommentAddInput {
+            root: root.clone(),
+            kind: AuthoringKind::Document,
+            id: f.item.clone(),
+            comment_id: comment_id.clone(),
+            parent_id: None,
+            body: "A local comment.\n".into(),
+            created_by: None,
+            metadata: Default::default(),
+        })
+    };
+    let added = run(request, again());
+    assert_eq!(added.code, ResultCode::Ok, "{added:?}");
+    assert_eq!(added.effects.publication, PublicationEffect::NotRequested);
+    assert_eq!(
+        added.effects.checkpoint,
+        crate::results::CheckpointEffect::Committed
+    );
+    let Some(MutationDataDto::Comment(data)) = added.data.as_ref() else {
+        panic!("a comment's data: {added:?}");
+    };
+    assert_eq!(data.publication, PublicationEffect::NotRequested);
+    assert_eq!(data.pending_reason, None);
+    assert_eq!(remote_rows(&f), 0);
+    // The comment's own index hand-off is done, so nothing is listed.
+    let repository = f.service.resolve_repository(f.root.path()).unwrap();
+    assert!(
+        f.service
+            .list_operations(&repository)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    // The same request again is the same answer.
+    assert_eq!(run(request, again()), added);
+
+    // What an unsettled request shows of it.
+    let operation = OperationId::parse(added.operation_id.as_deref().unwrap()).unwrap();
+    let accepted = mutation::Accepted {
+        request_id: RequestId::new(),
+        attempt: 1,
+        scope: mutation::request_store::ScopeKey::for_repository(f.root.path()).unwrap(),
+        family: Some(OperationFamily::Local),
+        operation_id: operation,
+        position: mutation::Position {
+            base_ref: None,
+            base_oid: None,
+        },
+        expected: None,
+    };
+    let shown = mutation::comment_recorded_effects(&f.service, &accepted);
+    assert_eq!(
+        shown.checkpoint,
+        crate::results::CheckpointEffect::Committed
+    );
+    assert_eq!(shown.publication, PublicationEffect::NotRequested);
+
+    // PG6: a resume of it is refused, and writes nothing.
+    let requests = |f: &Fixture| -> i64 {
+        f.db()
+            .query_row("SELECT COUNT(*) FROM request_records", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = requests(&f);
+    let resumed = run(
+        RequestId::new(),
+        Mutation::OperationResume(OperationResumeInput {
+            root: root.clone(),
+            operation_id: operation,
+        }),
+    );
+    assert_eq!(resumed.code, ResultCode::PublicationOff, "{resumed:?}");
+    assert!(resumed.data.is_none(), "{resumed:?}");
+    assert_eq!(resumed.effects, crate::results::Effects::not_requested());
+    assert_eq!(requests(&f), before);
+    assert_eq!(remote_rows(&f), 0);
+
+    // PG10: a comment whose context moved before its publication step is
+    // still not requested: the containment check is not reached. In a
+    // registration with publication on it is the same move that is refused.
+    let f = Fixture::new();
+    let (moved, _, _) = saved(
+        f.service
+            .submit_comment(f.request(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    let repository = Repository::open(&f.context.worktree).unwrap();
+    let parent = repository
+        .find_commit(moved.checkpoint_oid)
+        .unwrap()
+        .parent_id(0)
+        .unwrap();
+    repository
+        .find_reference(&format!("refs/heads/{}", moved.context_branch))
+        .unwrap()
+        .set_target(parent, "move the context")
+        .unwrap();
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    assert!(matches!(
+        retry(&f, moved.operation_id),
+        CommentPublicationState::Pending {
+            reason: CommentPublicationPendingReason::Synchronization(_)
+        }
+    ));
+    make_off(&f);
+    assert!(matches!(
+        retry(&f, moved.operation_id),
+        CommentPublicationState::NotRequested
+    ));
+    assert_eq!(remote_rows(&f), 0);
+}

@@ -49,6 +49,10 @@ pub(crate) use bind::Accepted;
 // from outside this module (the poll's refusal of an off registration).
 #[cfg(test)]
 pub(crate) use evidence::Position;
+// A comment's recorded effects, which a library test of the comment reads
+// from outside this module.
+#[cfg(test)]
+pub(crate) use bind::comment::recorded_effects as comment_recorded_effects;
 pub(crate) mod command;
 mod confirm;
 mod context;

@@ -2258,7 +2258,8 @@ pub struct CommentMutationDto {
     /// The synchronization that publishes the comment: the ID it is
     /// inspected, resolved and resumed by.
     pub synchronization_id: String,
-    /// As the result's effects say, and never `not_requested`.
+    /// As the result's effects say: `not_requested` when the registration's
+    /// publication is off.
     pub publication: PublicationEffect,
     /// Set exactly when the publication is pending.
     pub pending_reason: Option<CommentPendingReason>,
