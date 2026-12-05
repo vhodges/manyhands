@@ -61,7 +61,7 @@ pub use dto::{
     PullRequestDto, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
     RelationshipCheckDto, RelationshipRejectionDto, RemoteDto, RemoteListDto,
     RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
-    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
+    TicketFieldsDto, UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
 };
 pub use items::{
     ClosureFilter, MetadataMatch, ProposedRelationships, ReadinessFilter, TicketFilter,

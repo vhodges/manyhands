@@ -15,7 +15,7 @@ use manyhands::{
         ChangeSource, ClosureFilter, ClosureState, FailurePoint, IndexState, ItemContextKind,
         ItemDto, ItemDtoKind, ItemListDto, MetadataMatch, ReadError, ReadinessFilter,
         ReadinessReasonCode, ReadinessState, RefreshOutcome, RefreshRepositoryRequest,
-        RepositoryErrorKind, RepositoryService, TicketFilter,
+        RepositoryErrorKind, RepositoryService, TicketFieldsDto, TicketFilter,
     },
     results::{Envelope, Outcome, ProblemCode, ResultCode},
 };
@@ -968,8 +968,9 @@ fn lists_carry_closed_by_and_unknown_metadata_and_open_no_item_file() {
     );
     assert_eq!(
         Value::Object(ticket.unknown_metadata.clone()),
-        json!({"labels": ["one", "two"], "priority": 2})
+        json!({"labels": ["one", "two"]})
     );
+    assert_eq!(ticket.fields.priority, Some(2));
     assert_eq!(ids(closed), [Some(TICKET_A)]);
 
     // With nothing left to read, the lists are what they were.
@@ -3709,13 +3710,40 @@ fn a_dependency_on_a_document_is_left_out_and_reported_when_read() {
     assert_git_transport_uninitialized();
 }
 
+/// A ticket's front matter with a valid value of each field.
+const GOOD_FIELDS: &str = "queue: backend\npriority: 3\n\
+    assignee: Ada Lovelace <ada@example.invalid>\n\
+    worker: Grace Hopper <grace@example.invalid>\n\
+    worker_since: 2026-10-01T08:09:10Z\n";
+
+fn good_fields() -> TicketFieldsDto {
+    TicketFieldsDto {
+        queue: Some("backend".to_owned()),
+        priority: Some(3),
+        assignee: Some("Ada Lovelace <ada@example.invalid>".to_owned()),
+        worker: Some("Grace Hopper <grace@example.invalid>".to_owned()),
+        worker_since: Some("2026-10-01T08:09:10Z".to_owned()),
+    }
+}
+
 #[test]
 fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
     let (fixture, enabled) = enabled();
     let root = &fixture.root;
-    write(root, "docs/a.md", &document_source(DOCUMENT_A, "D", ""));
+    // The document holds the five keys, which mean nothing on a document.
+    write(
+        root,
+        "docs/a.md",
+        &document_source(
+            DOCUMENT_A,
+            "D",
+            "queue: backend\npriority: 3\nassignee: nobody\nworker: nobody\n\
+             worker_since: soon\n",
+        ),
+    );
     // A has one bad value of each of the four kinds; C has a bad priority
-    // and a dependency on a document, which only a read can tell.
+    // and a dependency on a document, which only a read can tell; B has a
+    // good value of each.
     write(
         root,
         &ticket_path(TICKET_A),
@@ -3735,6 +3763,11 @@ fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
             &format!("priority: \"1\"\ndeps: [{DOCUMENT_A}]\n"),
         ),
     );
+    write(
+        root,
+        &ticket_path(TICKET_B),
+        &ticket_source(TICKET_B, "B", GOOD_FIELDS),
+    );
     refresh_completely(&enabled.service, root);
     let repo = enabled.service.resolve_repository(root).unwrap();
 
@@ -3742,6 +3775,10 @@ fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
     let shown_a = enabled
         .service
         .show_item(&repo, &item_id(TICKET_A))
+        .unwrap();
+    let shown_b = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_B))
         .unwrap();
     let shown_c = enabled
         .service
@@ -3759,6 +3796,8 @@ fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
         assert_eq!(item.id.as_deref(), Some(TICKET_A));
         assert_eq!(item.title.as_deref(), Some("A"));
         assert_eq!(item.unknown_metadata.get("other"), Some(&json!("kept")));
+        // An invalid value is null, from the index row as from the file.
+        assert_eq!(item.fields, TicketFieldsDto::default());
         assert_eq!(codes(item), field_problems);
         assert!(
             item.problems
@@ -3777,8 +3816,34 @@ fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
             ]
         );
     }
+    // B's values read as written, `worker_since` as `closed_at` is, from
+    // the index row and from the file, with nothing wrong with them.
+    for item in [ticket(&listed, TICKET_B), &shown_b] {
+        assert_eq!(item.fields, good_fields());
+        assert_eq!(codes(item), []);
+    }
+    // None of the five keys is unknown metadata, whatever its value was.
+    for item in listed.items.iter().chain([&shown_a, &shown_b, &shown_c]) {
+        for key in ["queue", "priority", "assignee", "worker", "worker_since"] {
+            assert!(!item.unknown_metadata.contains_key(key), "{key}");
+        }
+    }
+    // A document keeps them as unknown metadata, with no field and no
+    // problem.
+    let documents = enabled.service.list_documents(&repo).unwrap();
+    let document = &documents.items[0];
+    let shown_document = enabled
+        .service
+        .show_item(&repo, &item_id(DOCUMENT_A))
+        .unwrap();
+    for item in [document, &shown_document] {
+        assert_eq!(item.fields, TicketFieldsDto::default());
+        assert_eq!(codes(item), []);
+        assert_eq!(item.unknown_metadata.len(), 5);
+    }
     // A complete read does not take the index for behind because of them.
     assert_eq!(shown_a.index.state, IndexState::Current);
+    assert_eq!(shown_b.index.state, IndexState::Current);
     assert_eq!(shown_c.index.state, IndexState::Current);
     assert_git_transport_uninitialized();
 }
@@ -3839,6 +3904,8 @@ fn removing_a_dependency_and_refreshing_removes_its_edge() {
     assert_git_transport_uninitialized();
 }
 
+const FIELD_COLUMNS: [&str; 5] = ["queue", "priority", "assignee", "worker", "worker_since"];
+
 const RELATIONSHIP_OBJECTS: [(&str, &str); 4] = [
     ("index", "item_problems_item_id_idx"),
     ("index", "discovered_items_slug"),
@@ -3887,17 +3954,39 @@ fn an_index_from_before_relationships_gains_them_is_marked_and_reads_as_stale() 
                 .enable(support::enable_request(&fixture.root))
                 .unwrap();
             write_related_items(&fixture.root);
+        }
+        // B, in the first repository only, holds a value of each field.
+        write(
+            &first.root,
+            &ticket_path(TICKET_B),
+            &ticket_source(TICKET_B, "B", &format!("{CLOSURE}{GOOD_FIELDS}")),
+        );
+        for fixture in [&first, &second] {
             refresh_completely(&service, &fixture.root);
         }
     }
     assert_eq!(refresh_required(data.path()), [false, false]);
     let refreshed_before = refreshed_at(data.path());
     remove_relationship_schema(data.path());
+    // A build from before the fields has none of their columns either.
+    let connection = index(data.path());
+    for column in FIELD_COLUMNS {
+        connection
+            .execute_batch(&format!(
+                "ALTER TABLE discovered_items DROP COLUMN {column}"
+            ))
+            .unwrap();
+        assert!(!columns(&connection, "discovered_items").contains(&column.to_owned()));
+    }
+    drop(connection);
 
     let service = RepositoryService::open_at(data.path()).unwrap();
 
     let connection = index(data.path());
     assert!(columns(&connection, "discovered_items").contains(&"slug".to_owned()));
+    for column in FIELD_COLUMNS {
+        assert!(columns(&connection, "discovered_items").contains(&column.to_owned()));
+    }
     let objects = schema_objects(&connection);
     for (kind, name) in RELATIONSHIP_OBJECTS {
         assert!(
@@ -3926,12 +4015,17 @@ fn an_index_from_before_relationships_gains_them_is_marked_and_reads_as_stale() 
             (&item.slug, &item.parent, item.deps.len()),
             (&None, &None, 0)
         );
+        // Nor does it hold a field value, whatever the file says.
+        assert_eq!(item.fields, TicketFieldsDto::default());
     }
     // A complete read uses the file, so it has what the index lacks.
     let shown = service.show_item(&repo, &item_id(TICKET_A)).unwrap();
     assert_eq!(shown.index.state, IndexState::Stale);
     assert_eq!(shown.slug.as_deref(), Some(SLUG));
     assert_eq!(shown.deps.len(), 3);
+    let shown_b = service.show_item(&repo, &item_id(TICKET_B)).unwrap();
+    assert_eq!(shown_b.index.state, IndexState::Stale);
+    assert_eq!(shown_b.fields, good_fields());
 
     // Migrating again changes nothing: the schema is the same, and a
     // registration refreshed since is not marked a second time.
@@ -3950,6 +4044,12 @@ fn an_index_from_before_relationships_gains_them_is_marked_and_reads_as_stale() 
     assert_eq!(tickets.index.state, IndexState::Current);
     assert_eq!(ticket(&tickets, TICKET_A).slug.as_deref(), Some(SLUG));
     assert_eq!(ticket(&tickets, TICKET_A).deps.len(), 3);
+    // And B has the values its file holds.
+    assert_eq!(ticket(&tickets, TICKET_B).fields, good_fields());
+    assert_eq!(
+        ticket(&tickets, TICKET_A).fields,
+        TicketFieldsDto::default()
+    );
     assert_git_transport_uninitialized();
 }
 
@@ -4300,6 +4400,37 @@ fn a_stored_relationship_row_that_discovery_could_not_have_written_fails_the_rea
         format!(
             "INSERT INTO item_problems (item_id, code) VALUES ({}, 'invalid-slug')",
             item(DOCUMENT_A)
+        ),
+        // A field value no file could give: a priority above the largest
+        // or below zero, a queue, an assignee and a worker that fail their
+        // form, a worker without its time and the time without a worker, a
+        // time that cannot be printed, and any of them on a document.
+        format!("UPDATE discovered_items SET priority = 2147483648 WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET priority = -1 WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET queue = '' WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET queue = 'a\nb' WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET assignee = 'nobody' WHERE item_id = '{TICKET_B}'"),
+        format!(
+            "UPDATE discovered_items SET worker = 'nobody', worker_since = 0 \
+             WHERE item_id = '{TICKET_B}'"
+        ),
+        format!(
+            "UPDATE discovered_items SET worker = 'Ada Lovelace <ada@example.invalid>' \
+             WHERE item_id = '{TICKET_B}'"
+        ),
+        format!("UPDATE discovered_items SET worker_since = 0 WHERE item_id = '{TICKET_B}'"),
+        format!(
+            "UPDATE discovered_items SET worker = 'Ada Lovelace <ada@example.invalid>', \
+             worker_since = 9000000000000000 WHERE item_id = '{TICKET_B}'"
+        ),
+        format!("UPDATE discovered_items SET queue = 'backend' WHERE item_id = '{DOCUMENT_A}'"),
+        format!("UPDATE discovered_items SET priority = 1 WHERE item_id = '{DOCUMENT_A}'"),
+        // A field problem about another item, and a well-formed ID is no
+        // excuse.
+        format!(
+            "INSERT INTO item_problems (item_id, code, detail) \
+             VALUES ({}, 'invalid-queue', '{TICKET_C}')",
+            item(TICKET_B)
         ),
     ] {
         let (listed, shown) = read(&change);

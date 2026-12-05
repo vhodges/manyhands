@@ -282,11 +282,14 @@ impl UnknownMetadata {
         }
     }
 
-    /// A ticket's, without the relationship keys: those are read as fields
-    /// of their own and are not unknown to Manyhands.
+    /// A ticket's, without the relationship and field keys: those are read
+    /// as fields of their own and are not unknown to Manyhands.
     pub(super) fn from_ticket(ticket: &canonical::Ticket) -> Self {
         let mut unknown = ticket.unknown.clone();
-        for key in canonical::RELATIONSHIP_KEYS {
+        for key in canonical::RELATIONSHIP_KEYS
+            .into_iter()
+            .chain(canonical::FIELD_KEYS)
+        {
             unknown.shift_remove(key);
         }
         Self::from_yaml(&unknown)

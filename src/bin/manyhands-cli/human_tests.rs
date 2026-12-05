@@ -50,6 +50,7 @@ fn content_item() -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,

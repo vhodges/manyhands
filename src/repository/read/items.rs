@@ -20,7 +20,7 @@ use super::{
     DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
     ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, PathObservationDto, ProblemDto,
     PullRequestDto, ReadError, ReadinessState, RelationshipCheckDto, RelationshipRejectionDto,
-    ResolvedRepository,
+    ResolvedRepository, TicketFieldsDto,
     graph::{MovedContexts, TicketGraph, TicketNode},
     index_state,
     resolve::open_exactly,
@@ -278,10 +278,74 @@ pub(super) struct StoredItem {
     team: Option<String>,
     pub(super) closed_at: Option<i64>,
     closed_by: Option<String>,
+    pub(super) fields: StoredFields,
     unknown: UnknownMetadata,
     pub(super) relationships: Relationships,
     activity_at: i64,
     change_source: ChangeSource,
+}
+
+/// A ticket's five field values as the index stored them: an invalid value
+/// is null, and `worker_since` is a Unix second, as `closed_at` is.
+/// Empty for a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct StoredFields {
+    pub(super) queue: Option<String>,
+    pub(super) priority: Option<u32>,
+    pub(super) assignee: Option<String>,
+    pub(super) worker: Option<String>,
+    pub(super) worker_since: Option<i64>,
+}
+
+impl StoredFields {
+    /// What a refresh stores for `fields`.
+    fn of(fields: &canonical::TicketFields) -> Self {
+        Self {
+            queue: fields.queue.clone(),
+            priority: fields.priority,
+            assignee: fields.assignee.clone(),
+            worker: fields.worker.as_ref().map(|record| record.worker.clone()),
+            worker_since: fields
+                .worker
+                .as_ref()
+                .map(|record| record.since.unix_timestamp()),
+        }
+    }
+
+    /// Whether this is what a refresh could have stored for a ticket: each
+    /// value is one the reader accepts, and the worker record is whole or
+    /// absent. Anything else is a tampered row.
+    fn is_stored_form(&self) -> bool {
+        self.queue.as_deref().is_none_or(canonical::is_valid_queue)
+            && self
+                .priority
+                .is_none_or(|priority| canonical::is_valid_priority(u64::from(priority)))
+            && self
+                .assignee
+                .as_deref()
+                .is_none_or(canonical::is_valid_identity)
+            && match (&self.worker, self.worker_since) {
+                (None, None) => true,
+                (Some(worker), Some(since)) => {
+                    canonical::is_valid_identity(worker) && timestamp(since).is_some()
+                }
+                _ => false,
+            }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn dto(&self) -> TicketFieldsDto {
+        TicketFieldsDto {
+            queue: self.queue.clone(),
+            priority: self.priority,
+            assignee: self.assignee.clone(),
+            worker: self.worker.clone(),
+            worker_since: self.worker_since.and_then(timestamp),
+        }
+    }
 }
 
 /// A ticket's short code, parent and dependencies as its file gives them,
@@ -372,6 +436,7 @@ impl StoredItem {
             team: item.team.clone(),
             closed_at: item.closed_at.map(OffsetDateTime::unix_timestamp),
             closed_by: item.closed_by.clone(),
+            fields: StoredFields::of(&item.fields),
             unknown: item.unknown_metadata.clone(),
             relationships: Relationships::from(&item.relationships)
                 .with_field_problems(&item.fields),
@@ -1086,7 +1151,9 @@ pub(super) fn stored_items(
                 items.item_id, items.kind, items.canonical_path, items.title,
                 items.ticket_type, items.status, items.project, items.team,
                 items.closed_at, items.closed_by, items.unknown_metadata,
-                items.activity_at, items.activity_source, items.id, items.slug
+                items.activity_at, items.activity_source, items.id, items.slug,
+                items.queue, items.priority, items.assignee, items.worker,
+                items.worker_since
            FROM discovered_items AS items
            JOIN contexts ON contexts.id = items.context_id
           WHERE contexts.repository_id = ?1
@@ -1112,6 +1179,23 @@ pub(super) fn stored_items(
         {
             return Err(invalid_stored_data());
         }
+        // Likewise the field values: only a ticket has them, and only
+        // what the reader accepts is stored. A negative priority, or one
+        // too large for a `u32`, does not read.
+        let priority: Option<i64> = row.get(20)?;
+        let fields = StoredFields {
+            queue: row.get(19)?,
+            priority: priority
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| invalid_stored_data())?,
+            assignee: row.get(21)?,
+            worker: row.get(22)?,
+            worker_since: row.get(23)?,
+        };
+        if kind != ItemDtoKind::Ticket && !fields.is_empty() || !fields.is_stored_form() {
+            return Err(invalid_stored_data());
+        }
         items.push(StoredItem {
             row_id: row.get(17)?,
             context: StoredContext {
@@ -1130,6 +1214,7 @@ pub(super) fn stored_items(
             team: row.get(11)?,
             closed_at: row.get(12)?,
             closed_by: row.get(13)?,
+            fields,
             // A row stored before the column existed holds nothing in it.
             // The migration that added the column marked the index for a
             // refresh, so the list that carries this says it is behind.
@@ -1139,8 +1224,8 @@ pub(super) fn stored_items(
                     // included, so anything else is an invalid row.
                     let mut unknown =
                         UnknownMetadata::from_stored(&stored).ok_or_else(invalid_stored_data)?;
-                    // An index written before a ticket's relationship keys
-                    // were fields of their own stored them here.
+                    // An index written before a ticket's relationship and
+                    // field keys were fields of their own stored them here.
                     if kind == ItemDtoKind::Ticket {
                         remove_relationship_keys(&mut unknown.values);
                     }
@@ -1162,14 +1247,17 @@ pub(super) fn stored_items(
     Ok(items)
 }
 
-/// Takes a ticket's relationship keys out of metadata the index stored,
-/// leaving every other key where it was.
+/// Takes a ticket's relationship and field keys out of metadata the index
+/// stored, leaving every other key where it was.
 ///
 /// Not `Map::remove`: where `serde_json` keeps insertion order, as it does
 /// in the desktop build, that moves the last key into the removed key's
 /// place, and the keys are published in order.
 fn remove_relationship_keys(values: &mut serde_json::Map<String, serde_json::Value>) {
-    values.retain(|key, _| !canonical::RELATIONSHIP_KEYS.contains(&key.as_str()));
+    values.retain(|key, _| {
+        !canonical::RELATIONSHIP_KEYS.contains(&key.as_str())
+            && !canonical::FIELD_KEYS.contains(&key.as_str())
+    });
 }
 
 /// The item stored in the row `row_id`, among `items` in row order.
@@ -1250,6 +1338,10 @@ fn stored_relationships(
             return Err(invalid_stored_data());
         }
         let code = ProblemCode::from_stored(&code);
+        // A field problem is about no other item.
+        if FIELD_PROBLEMS.contains(&code) && detail.is_some() {
+            return Err(invalid_stored_data());
+        }
         item.relationships.problems.push(
             if RELATIONSHIP_PROBLEMS.contains(&code) || FIELD_PROBLEMS.contains(&code) {
                 (code, detail)
@@ -1544,6 +1636,7 @@ fn bare_item(
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
@@ -1858,6 +1951,7 @@ pub(super) fn stored_item_dto(
         status: item.status.clone(),
         project: item.project.clone(),
         team: item.team.clone(),
+        fields: item.fields.dto(),
         closure: is_ticket.then(|| {
             closure(
                 item.closed_at.and_then(timestamp),
@@ -1922,6 +2016,9 @@ fn parsed_item_dto(
         ..bare_item(kind, path, context, Vec::new(), index)
     };
     if let canonical::CanonicalItem::Ticket(ticket) = item {
+        // As the index stores them, so that a list and a complete read
+        // print one value.
+        let fields = StoredFields::of(&canonical::ticket_fields(&ticket)).dto();
         let targets = &related.targets;
         let id = ticket.id.to_string();
         let primary_copy = is_primary_copy(context);
@@ -1935,6 +2032,7 @@ fn parsed_item_dto(
         dto.status = Some(ticket.status);
         dto.project = ticket.project;
         dto.team = ticket.team;
+        dto.fields = fields;
     }
     Some(dto)
 }
@@ -1949,6 +2047,7 @@ fn same_indexed_metadata(file: &ItemDto, stored: &ItemDto) -> bool {
         && file.status == stored.status
         && file.project == stored.project
         && file.team == stored.team
+        && file.fields == stored.fields
         && file.closure == stored.closure
         && file.slug == stored.slug
         && file.parent == stored.parent
