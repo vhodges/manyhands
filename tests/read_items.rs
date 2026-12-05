@@ -3710,6 +3710,80 @@ fn a_dependency_on_a_document_is_left_out_and_reported_when_read() {
 }
 
 #[test]
+fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
+    let (fixture, enabled) = enabled();
+    let root = &fixture.root;
+    write(root, "docs/a.md", &document_source(DOCUMENT_A, "D", ""));
+    // A has one bad value of each of the four kinds; C has a bad priority
+    // and a dependency on a document, which only a read can tell.
+    write(
+        root,
+        &ticket_path(TICKET_A),
+        &ticket_source(
+            TICKET_A,
+            "A",
+            "queue: \"\"\npriority: \"1\"\nassignee: nobody\n\
+             worker: Ada Lovelace <ada@example.invalid>\nother: kept\n",
+        ),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_C),
+        &ticket_source(
+            TICKET_C,
+            "C",
+            &format!("priority: \"1\"\ndeps: [{DOCUMENT_A}]\n"),
+        ),
+    );
+    refresh_completely(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let listed = all_tickets(&enabled.service, &repo);
+    let shown_a = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_A))
+        .unwrap();
+    let shown_c = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_C))
+        .unwrap();
+
+    let field_problems = [
+        ProblemCode::InvalidQueue,
+        ProblemCode::InvalidPriority,
+        ProblemCode::InvalidAssignee,
+        ProblemCode::InvalidWorker,
+    ];
+    for item in [ticket(&listed, TICKET_A), &shown_a] {
+        // The ticket is still read, whole.
+        assert_eq!(item.id.as_deref(), Some(TICKET_A));
+        assert_eq!(item.title.as_deref(), Some("A"));
+        assert_eq!(item.unknown_metadata.get("other"), Some(&json!("kept")));
+        assert_eq!(codes(item), field_problems);
+        assert!(
+            item.problems
+                .iter()
+                .all(|problem| problem.target_id.is_none())
+        );
+    }
+    // The order is the stored problems, the field problems, then the ones
+    // the read computes, in a list and in a complete read alike.
+    for item in [ticket(&listed, TICKET_C), &shown_c] {
+        assert_eq!(
+            codes(item),
+            [
+                ProblemCode::InvalidPriority,
+                ProblemCode::RelationshipNotATicket
+            ]
+        );
+    }
+    // A complete read does not take the index for behind because of them.
+    assert_eq!(shown_a.index.state, IndexState::Current);
+    assert_eq!(shown_c.index.state, IndexState::Current);
+    assert_git_transport_uninitialized();
+}
+
+#[test]
 fn removing_a_dependency_and_refreshing_removes_its_edge() {
     let (fixture, enabled) = enabled();
     let root = &fixture.root;

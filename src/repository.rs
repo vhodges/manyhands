@@ -8586,11 +8586,12 @@ fn persist_context(
     let context_id = transaction.last_insert_rowid();
     for item in &observed.items {
         transaction.execute(
-            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug],
+            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug, queue, priority, assignee, worker, worker_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug, item.fields.queue, item.fields.priority, item.fields.assignee, item.fields.worker.as_ref().map(|record| &record.worker), item.fields.worker.as_ref().map(|record| record.since.unix_timestamp())],
         ).map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
         let item_row = transaction.last_insert_rowid();
         persist_relationships(transaction, item_row, &item.relationships, root)?;
+        persist_field_problems(transaction, item_row, &item.fields, root)?;
         persist_comments(transaction, item_row, &item.comments, None, root)?;
     }
     // Nothing is deleted here: the folders of the context's earlier
@@ -8697,6 +8698,28 @@ fn persist_relationships(
     Ok(())
 }
 
+/// Stores a ticket's ignored field values under the item row just inserted
+/// for it, after its relationship problems, with no detail.
+fn persist_field_problems(
+    transaction: &rusqlite::Transaction<'_>,
+    item_row: i64,
+    fields: &canonical::TicketFields,
+    root: &Path,
+) -> Result<(), RepositoryError> {
+    for problem in &fields.problems {
+        transaction
+            .execute(
+                "INSERT INTO item_problems (item_id, code, detail) VALUES (?1, ?2, NULL)",
+                params![item_row, field_problem_code_name(*problem)],
+            )
+            .map_err(|error| {
+                RepositoryError::sqlite(error)
+                    .for_operation(RepositoryOperation::RefreshRepository, root)
+            })?;
+    }
+    Ok(())
+}
+
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8746,6 +8769,16 @@ fn relationship_problem_code_name(code: canonical::RelationshipProblemCode) -> &
         canonical::RelationshipProblemCode::SelfReference => "relationship-self-reference",
         canonical::RelationshipProblemCode::DuplicateDependency => "duplicate-dependency",
         canonical::RelationshipProblemCode::InvalidSlug => "invalid-slug",
+    }
+}
+
+/// The code string the index stores for an ignored field value.
+fn field_problem_code_name(code: canonical::FieldProblemCode) -> &'static str {
+    match code {
+        canonical::FieldProblemCode::InvalidQueue => "invalid-queue",
+        canonical::FieldProblemCode::InvalidPriority => "invalid-priority",
+        canonical::FieldProblemCode::InvalidAssignee => "invalid-assignee",
+        canonical::FieldProblemCode::InvalidWorker => "invalid-worker",
     }
 }
 

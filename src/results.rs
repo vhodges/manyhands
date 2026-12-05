@@ -838,6 +838,14 @@ problem_codes! {
         "List each dependency once.";
     InvalidSlug => "invalid_slug", Some("invalid-slug"),
         "Correct the short code, or remove it.";
+    InvalidQueue => "invalid_queue", Some("invalid-queue"),
+        "Write the queue as one name without control characters, or remove it.";
+    InvalidPriority => "invalid_priority", Some("invalid-priority"),
+        "Write the priority as a whole number from 0 to 2147483647, without quotes, or remove it.";
+    InvalidAssignee => "invalid_assignee", Some("invalid-assignee"),
+        "Write the assignee as Name <address>, or remove it.";
+    InvalidWorker => "invalid_worker", Some("invalid-worker"),
+        "Give the worker record both worker, as Name <address>, and worker_since, as a UTC time, or remove both.";
     MetadataNotRepresentable => "metadata_not_representable", None,
         "Rewrite the metadata so that it can be represented as JSON.";
     RelationshipNotATicket => "relationship_not_a_ticket", None,

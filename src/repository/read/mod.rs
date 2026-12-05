@@ -438,6 +438,17 @@ impl From<canonical::RelationshipProblemCode> for ProblemCode {
     }
 }
 
+impl From<canonical::FieldProblemCode> for ProblemCode {
+    fn from(code: canonical::FieldProblemCode) -> Self {
+        match code {
+            canonical::FieldProblemCode::InvalidQueue => Self::InvalidQueue,
+            canonical::FieldProblemCode::InvalidPriority => Self::InvalidPriority,
+            canonical::FieldProblemCode::InvalidAssignee => Self::InvalidAssignee,
+            canonical::FieldProblemCode::InvalidWorker => Self::InvalidWorker,
+        }
+    }
+}
+
 impl RepositoryService {
     /// Runs `read` against the index without being able to change it.
     ///

@@ -611,6 +611,25 @@ fn each_relationship_problem_is_stored_under_its_registry_string() {
     assert_eq!(codes, RELATIONSHIP_PROBLEMS);
 }
 
+#[test]
+fn each_field_problem_is_stored_under_its_registry_string() {
+    let codes = canonical::FieldProblemCode::ALL.map(|code| {
+        let registered = ProblemCode::from(code);
+        assert_eq!(
+            registered.stored(),
+            Some(crate::repository::field_problem_code_name(code)),
+            "{code:?}"
+        );
+        // A stored field problem reads back as itself.
+        assert_eq!(
+            ProblemCode::from_stored(registered.stored().unwrap()),
+            registered
+        );
+        registered
+    });
+    assert_eq!(codes, FIELD_PROBLEMS);
+}
+
 fn related_to(id: &str, parent: Option<&str>, deps: &[&str], closed_at: Option<i64>) -> StoredItem {
     StoredItem {
         relationships: Relationships {

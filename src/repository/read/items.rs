@@ -208,6 +208,14 @@ const RELATIONSHIP_PROBLEMS: [ProblemCode; 5] = [
     ProblemCode::InvalidSlug,
 ];
 
+/// The problems an ignored field value is stored as, per item.
+const FIELD_PROBLEMS: [ProblemCode; 4] = [
+    ProblemCode::InvalidQueue,
+    ProblemCode::InvalidPriority,
+    ProblemCode::InvalidAssignee,
+    ProblemCode::InvalidWorker,
+];
+
 /// Where item worktrees are, below the repository root.
 const WORKTREES_DIRECTORY: &str = ".manyhands/worktrees";
 /// Where each item's comments are, below a context's worktree.
@@ -310,6 +318,21 @@ impl From<&canonical::TicketRelationships> for Relationships {
     }
 }
 
+impl Relationships {
+    /// Lists the ignored field values after what is listed already, as the
+    /// index stores them, so that a read from a file and one from the index
+    /// give one list.
+    fn with_field_problems(mut self, fields: &canonical::TicketFields) -> Self {
+        self.problems.extend(
+            fields
+                .problems
+                .iter()
+                .map(|problem| (ProblemCode::from(*problem), None)),
+        );
+        self
+    }
+}
+
 impl StoredItem {
     /// The ticket's state as a read presents it, this row being the copy
     /// read. `primary` is the closure of the ticket's primary copy.
@@ -350,7 +373,8 @@ impl StoredItem {
             closed_at: item.closed_at.map(OffsetDateTime::unix_timestamp),
             closed_by: item.closed_by.clone(),
             unknown: item.unknown_metadata.clone(),
-            relationships: Relationships::from(&item.relationships),
+            relationships: Relationships::from(&item.relationships)
+                .with_field_problems(&item.fields),
             activity_at: item.activity_at.unix_timestamp(),
             change_source: stored_change_source(activity_source_name(item.activity_source))?,
         })
@@ -1226,13 +1250,13 @@ fn stored_relationships(
             return Err(invalid_stored_data());
         }
         let code = ProblemCode::from_stored(&code);
-        item.relationships
-            .problems
-            .push(if RELATIONSHIP_PROBLEMS.contains(&code) {
+        item.relationships.problems.push(
+            if RELATIONSHIP_PROBLEMS.contains(&code) || FIELD_PROBLEMS.contains(&code) {
                 (code, detail)
             } else {
                 (ProblemCode::UnknownProblem, None)
-            });
+            },
+        );
     }
     Ok(())
 }
@@ -2292,6 +2316,7 @@ impl ReadSource {
                 relationships: match &item {
                     canonical::CanonicalItem::Ticket(ticket) => {
                         Relationships::from(&canonical::ticket_relationships(ticket))
+                            .with_field_problems(&canonical::ticket_fields(ticket))
                     }
                     canonical::CanonicalItem::Document(_)
                     | canonical::CanonicalItem::Comment(_) => Relationships::default(),
