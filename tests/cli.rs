@@ -65,6 +65,8 @@ mod inventory;
 mod keys;
 #[path = "cli/lifecycle.rs"]
 mod lifecycle;
+#[path = "cli/local_only.rs"]
+mod local_only;
 #[path = "cli/local_sync.rs"]
 mod local_sync;
 #[path = "cli/mutation.rs"]

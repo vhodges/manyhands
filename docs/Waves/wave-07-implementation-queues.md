@@ -30,14 +30,14 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 ### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
 
-- [ ] The five keys read like the relationship keys, with a per-item problem for a bad value
-- [ ] The five keys owned: the `metadata` patch and `--metadata` filter refuse them
-- [ ] `ticket create` and `ticket save` set and clear `queue`, `priority` and `assignee`
-- [ ] Index columns and problem codes
-- [ ] Filters on `list`, `ready`, `blocked` and `plan`, repeatable as "any of"
-- [ ] Ready order: priority, then oldest first, everywhere (decision 21)
-- [ ] `ticket show` and the item schema; the schema, index, CLI contract and relationships RFC amendments; the tickets and finding-work skills
-- [ ] Reviewed and closed
+- [x] The five keys read like the relationship keys, with a per-item problem for a bad value
+- [x] The five keys owned: the `metadata` patch and `--metadata` filter refuse them
+- [x] `ticket create` and `ticket save` set and clear `queue`, `priority` and `assignee`
+- [x] Index columns and problem codes
+- [x] Filters on `list`, `ready`, `blocked` and `plan`, repeatable as "any of"
+- [x] Ready order: priority, then oldest first, everywhere (decision 21)
+- [x] `ticket show` and the item schema; the schema, index, CLI contract and relationships RFC amendments; the tickets and finding-work skills
+- [x] Reviewed and closed (merged 2026-12-05 at `831efe63`)
 
 ### Cycle 02, vh-s86v0: Desktop: edit and filter queue, priority and assignee
 
@@ -49,11 +49,11 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 ### Cycle 03, vh-fz92n: Local-only registrations
 
-- [ ] `repo enable --local-only` and the registry's `publication` setting
-- [ ] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
-- [ ] Materializing a ticket's worktree from a branch the clone already has
-- [ ] vh-0tcrp updated with what is left of it
-- [ ] Reviewed and closed
+- [x] `repo enable --local-only` and the registry's `publication` setting
+- [x] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
+- [x] Materializing a ticket's worktree from a branch the clone already has
+- [x] vh-0tcrp updated with what is left of it
+- [x] Reviewed and closed (merged 2026-12-05 at `37b9855e`)
 
 ### Cycle 04, vh-r0fxr: Factory definitions, agent and queue commands, and definition approval
 

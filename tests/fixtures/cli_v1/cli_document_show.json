@@ -2,6 +2,7 @@
   "code": "ok",
   "command": "document show",
   "data": {
+    "assignee": null,
     "body": "# Guide\n",
     "change_source": "git_commit",
     "changed_at": "2023-11-14T22:13:20Z",
@@ -23,9 +24,11 @@
     "observation": "v1:b97979596442d7b114749e98e56274fe7c014d36b8c77878a216289a631a36f0",
     "parent": null,
     "path": "docs/guide.md",
+    "priority": null,
     "problems": [],
     "project": null,
     "pull_request": null,
+    "queue": null,
     "readiness": null,
     "slug": null,
     "source": "---\nmanyhands_managed: true\nmanyhands_kind: document\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD0\ntitle: Guide\naudience: everyone\n---\n# Guide\n",
@@ -35,7 +38,9 @@
     "type": null,
     "unknown_metadata": {
       "audience": "everyone"
-    }
+    },
+    "worker": null,
+    "worker_since": null
   },
   "effects": {
     "checkpoint": "not_requested",

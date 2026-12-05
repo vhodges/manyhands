@@ -9,6 +9,7 @@
     },
     "items": [
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:13:20Z",
@@ -30,9 +31,11 @@
         "observation": null,
         "parent": null,
         "path": "docs/guide.md",
+        "priority": null,
         "problems": [],
         "project": null,
         "pull_request": null,
+        "queue": null,
         "readiness": null,
         "slug": null,
         "source": null,
@@ -42,9 +45,12 @@
         "type": null,
         "unknown_metadata": {
           "audience": "everyone"
-        }
+        },
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:13:20Z",
@@ -66,9 +72,11 @@
         "observation": null,
         "parent": null,
         "path": "docs/notes/plan.md",
+        "priority": null,
         "problems": [],
         "project": null,
         "pull_request": null,
+        "queue": null,
         "readiness": null,
         "slug": null,
         "source": null,
@@ -76,7 +84,9 @@
         "team": null,
         "title": "Plan",
         "type": null,
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       }
     ]
   },
