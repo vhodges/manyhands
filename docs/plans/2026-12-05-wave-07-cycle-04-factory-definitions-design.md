@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Cycle document: [Wave 07 Cycle 04](../Cycles/wave-07-cycle-04-factory-definitions.md). Plan: [implementation plan](2026-12-05-wave-07-cycle-04-factory-definitions-implementation.md). Ticket: vh-r0fxr (`01M91AM397WJBTKNPQ4TMS3ZZ5`).
 
-Status: **draft**, revision 1, not yet independently reviewed.
+Status: **draft**, revision 2, not yet independently reviewed. Revision 2 applies the two reviews of revision 1 and the owner's decisions 8 to 11 (Cycle document, Review Record).
 
 ## Intent And Approval Boundary
 
@@ -27,84 +27,106 @@ F-1. Discovery and validation ignore definition files. `classify_canonical_path`
 
 F-2. Front matter is split by `split_front_matter` (`src/canonical.rs:1105`, private): `---` then a newline at byte zero, up to a line that is `---`, with CRLF accepted. `front_matter` (`:600`, `pub(crate)`) parses it as a YAML mapping. `serde_yaml` 0.9 rejects duplicate keys.
 
-F-3. Cycle 01's filter (`src/repository/read/items.rs`, re-exported from `manyhands::repository`): `pub struct TicketFilter` (`:87`, derives `Default`) with `status`, `ticket_type`, `project`, `team` (`Vec<String>`), `queue` and `assignee` (`PresenceFilter`), `priority` (`Vec<u32>`), `closure`, `slug`, `readiness: Option<ReadinessFilter>` and `metadata: Vec<MetadataMatch>`; `pub enum PresenceFilter { Any, AnyOf(Vec<String>), Absent }` (`:116`); `pub enum ReadinessFilter { Ready, Blocked }` (`:64`); `pub struct MetadataMatch { pub key: String, pub value: Option<String> }` (`:148`). An empty list is no condition (Cycle 01 decision 8). `TicketFilter::matches` is `pub(super)`.
+F-3. Cycle 01's filter (`src/repository/read/items.rs`, re-exported from `manyhands::repository`): `pub struct TicketFilter` (`:87`, derives `Default`) with `status`, `ticket_type`, `project`, `team` (`Vec<String>`), `queue` and `assignee` (`PresenceFilter`), `priority` (`Vec<u32>`), `closure`, `slug`, `readiness: Option<ReadinessFilter>` and `metadata: Vec<MetadataMatch>`; `pub enum PresenceFilter { Any, AnyOf(Vec<String>), Absent }` (`:116`); `pub enum ReadinessFilter { Ready, Blocked }` (`:64`); `pub struct MetadataMatch { pub key: String, pub value: Option<String> }` (`:148`). An empty list is no condition (Cycle 01 decision 8). `TicketFilter::matches` is `pub(super)`. `ClosureFilter::Open` matches open and closing tickets (`:208`).
 
 F-4. Cycle 01's rules (`src/canonical/fields.rs`, public through `manyhands::canonical`): `PRIORITY_MAX` (`:9`), `is_valid_queue` (`:112`), `is_valid_priority` (`:117`), `is_valid_identity` (`:125`). `is_owned_key(MetadataKind, &str)` (`src/canonical/metadata.rs:105`) names the keys Manyhands owns.
 
 F-5. `manyhands::forge::parse` (`src/forge.rs:28`) reads `ssh://[user@]host[:port]/path` and `[user@]host:path`, drops the user, lowercases the host, trims slashes and one `.git`, and returns `None` for any other form. It keeps a port when one is given, so `ssh://h:22/x` and `h:x` differ. It is documented for links, not identity. No function compares two remote URLs today.
 
-F-6. `remote select` is the model for a command that commits to the primary. `set_publication_remote_recorded` (`src/repository.rs:6185`) checks the configuration, the checked-out branch (`checked_out_branch`, `:12386`, `wrong_branch`) and that `.manyhands/config.toml` matches HEAD and the Git index (`ensure_configuration_path_clean`, `:13400`, hard-wired to that path); resolves the identity from the repository's own Git configuration only (`resolve_identity(&local_config, &local_config, …)`, `:13259`); writes the file with `replace_bytes_atomically` (`:12877`), advances the journal (`LocalStep::PublicationConfigurationWritten`), builds the tree from HEAD with the one blob replaced (`configuration_tree`, `:13514`), commits, restores the old bytes if the commit fails, advances the journal (`PublicationCommitted`), updates the Git index entry (`publish_configuration_index`, `:11186`) and hands off the index refresh (`handoff_post_authoritative`). It is not confirmed (`catalog.rs:620-632`: `confirmed: false`, input required).
+F-6. `remote select` is the model for a command that commits to the primary. `set_publication_remote_recorded` (`src/repository.rs:6185`) checks the configuration, the checked-out branch (`checked_out_branch`, `:12386`, `wrong_branch`) and that `.manyhands/config.toml` is clean by `ensure_configuration_path_clean` (`:13400`). That check is not a strict three-way comparison: it requires a regular, non-executable working-tree file equal to HEAD's, and accepts an index entry equal to any first-parent ancestor's canonical configuration (`:13416-13438`, `:13470-13505`), as a table test pins (`:14880-14947`); it has three callers (`:2621`, `:6216`, `src/repository/setup/change.rs:268`). The identity comes from `resolve_identity(&local_config, &local_config, …)` (`:6325`, `:13259`) where `local_config` is `repository.config()`, libgit2's merged configuration, read level by level (local, global, XDG, system; `:13271-13296`), as ticket saves read it (`:3049-3054`). It writes the file with `replace_bytes_atomically` (`:12877`, a temporary file in the parent directory), advances the journal (`LocalStep::PublicationConfigurationWritten`), builds the tree with `configuration_tree` (`:13514`), commits, restores the old bytes if the commit fails, advances the journal (`PublicationCommitted`), updates the index entry with `publish_configuration_index` (`:11186`) and hands off the index refresh (`handoff_post_authoritative`). `configuration_tree` and `publish_configuration_index` are hard-wired to `CONFIG_PATH`. It is not confirmed (`catalog.rs:620-632`).
 
-F-7. The mutation boundary's commands are declared by `commands!` (`src/repository/mutation/command.rs:10`). Every `const fn` over `Command` is a total match: `has_operation` (`:128`), `setup_gate` (`:345`), `publication_gate` (`:403`), `needs_confirmation` (`:806`) and the others between. Their unit tests pin each command's row: `the_published_names_are_the_ones_records_hold` (`:913`), `the_stopping_commands_and_their_stages_and_confirmation` (`:963`), `every_command_has_the_setup_gate_of_the_design` (`:1291`), `every_command_has_the_publication_gate_of_the_design` (`:1378`).
+F-7. The mutation boundary's commands are declared by `commands!` (`src/repository/mutation/command.rs:10`). Every `const fn` over `Command` is a total match: `has_operation` (`:128`), `setup_gate` (`:345`), `publication_gate` (`:403`), `needs_confirmation` (`:806`) and the others between. Their unit tests pin each command's row: `the_published_names_are_the_ones_records_hold` (`:913`), `the_stopping_commands_and_their_stages_and_confirmation` (`:963`), `every_command_has_the_setup_gate_of_the_design` (`:1291`), `every_command_has_the_publication_gate_of_the_design` (`:1378`). The boundary itself applies the setup and publication gates before `prepare` (`src/repository/mutation/execute.rs:277`, `:285`). `Mutation` has one variant for each bound command (`src/repository/mutation/mod.rs:686-688`); `DocumentCreate`, `DocumentSave` and `DocumentMove` share `DocumentBinding`.
 
-F-8. The CLI catalog (`src/bin/manyhands-cli/catalog.rs`): `pub enum Kind` (`:16`), `pub struct CommandSpec` (`:43`), and `const fn available` (`:293`), which tags a read `C1`. Several tests count `C1`, `C2` and `C3` verbs exactly; no test counts `C5` (`context materialize` is `C5`). `request cancel` (`:793`) is the one verb that writes outside the mutation boundary: `Kind::Read`, `--repo` refused.
+F-8. The CLI catalog (`src/bin/manyhands-cli/catalog.rs`): `pub enum Kind` (`:16`), `pub struct CommandSpec` (`:43`), and `const fn available` (`:293`), which tags a read `C1`. Several tests count `C1`, `C2` and `C3` verbs exactly; no test counts `C5` (`context materialize` is `C5`). Two generic checks cover `C1` reads only: `tests/cli/boundaries.rs:175` (a read changes nothing) and `src/bin/manyhands-cli/dispatch_tests.rs:55-60` (each read reaches its arm). `request cancel` (`:793`) is the one verb that writes outside the mutation boundary: `Kind::Read`, `--repo` refused; `tests/cli/skills.rs` `AUTONOMY` (`:410`) pins it beside every verb with `--prepare`. The CLI contract says "Every C5 verb requires `--repo`" (`docs/RFC/cli-contract.md:138`).
 
-F-9. No verb refuses because a repository is in pull-request mode; the mode is read with `RepositoryConfig::integration()` (`src/canonical.rs:155`). No result code says so.
+F-9. No verb refuses because a repository is in pull-request mode; the mode is read with `RepositoryConfig::integration()` (`src/canonical.rs:155`). No result code says so, and no `RepositoryErrorKind` maps to `path_not_found` or to such a refusal (`src/repository/mutation/outcome.rs:41`, a total match).
 
-F-10. Result codes are declared by `result_codes!` (`src/results.rs:507`); `publication_off` is the latest (Wave 07 Cycle 03), whose commit `83f365cd` and docs commit `0631cd02` show every place a new code touches.
+F-10. Result codes are declared by `result_codes!` (`src/results.rs:507`); `publication_off` is the latest (Wave 07 Cycle 03), whose commit `83f365cd` and docs commit `0631cd02` show every place a new code touches. `tests/cli/exits.rs:633` and `tests/cli/collaboration_exits.rs:21`, `:1023` build their code unions from `docs/research/wave-03-api-audit.md` by `include_str!`, and `tests/cli/recovery_tables.rs:539` asserts that the audit's "C5 bindings and result-set key" table has 11 verbs.
 
-F-11. `toml = "0.8"` resolves to 0.8.23, which depends on `toml_edit` 0.22.27 (`Cargo.lock`). `blake3 = "1"` is a dependency. `git2 = "=0.20.4"` offers `Patch::from_buffers` and `Patch::to_buf`, used nowhere yet. There is no `sha2`, `similar` or `toml_edit` direct dependency.
+F-11. `toml = "0.8"` resolves to 0.8.23, which depends on `toml_edit` 0.22.27 (`Cargo.lock`); `toml::de::Error` gives a message and a span, no field path. `toml_edit` keeps a same-line trailing comment in a value's decor. `blake3 = "1"` is a dependency. `git2 = "=0.20.4"` offers `Patch::from_buffers`, `Patch::to_buf` and `DiffOptions::context_lines`, used nowhere yet; from an empty old buffer it prints `--- a/<path>` with an `index e69de29..` line, not `/dev/null`. There is no `sha2`, `similar` or `toml_edit` direct dependency.
 
-F-12. The CLI reads `MANYHANDS_DATA_DIR` through `startup::data_directory` (`src/bin/manyhands-cli/startup.rs:26`); the library's default is `default_data_directory` (`src/repository.rs:9740`, `directories::ProjectDirs::from("com", "manyhands", "Manyhands")`). The registry file is `manyhands.sqlite3` (`:164`). Nothing reads `MANYHANDS_FACTORY_DIR`. The CLI tests' `cli_environment` (`tests/support/cli.rs:88`) removes `MANYHANDS_DATA_DIR` and sets a temporary one; it does not touch `MANYHANDS_FACTORY_DIR`.
+F-12. The CLI reads `MANYHANDS_DATA_DIR` through `startup::data_directory` (`src/bin/manyhands-cli/startup.rs:26`), which gives `None` when the variable is absent; the library's default is `default_data_directory` (`src/repository.rs:9740`). `RepositoryService::open_at` (`:1699`) creates the directory and opens and migrates the registry `manyhands.sqlite3` (`:164`). Nothing reads `MANYHANDS_FACTORY_DIR`. The CLI tests' `cli_environment` (`tests/support/cli.rs:88`) removes `MANYHANDS_DATA_DIR` and sets a temporary one, and redirects `HOME`, `XDG_DATA_HOME`, `LOCALAPPDATA` and `GIT_CONFIG_GLOBAL` (`:104-126`); on Windows `directories` reads the known-folder API, not `LOCALAPPDATA`.
 
-F-13. `RepositoryService::list_repositories` (`src/repository/read/admin.rs:310`) gives every registration of the data directory in use, by root, with its configuration and its `publication`. `resolve_repository` (`src/repository/read/resolve.rs:237`) resolves a path. `registration_publication` (`src/repository/publication.rs:70`) reads the setting. `RemoteRefPlan::from_configuration` (`src/repository/remote/refs.rs:37`) and its `tracking_ref` (`:23`) name `refs/remotes/<remote>/<primary>`.
+F-13. `RepositoryService::list_repositories` (`src/repository/read/admin.rs:310`) gives every registration of the data directory in use, by root, with its configuration and its `publication`. `resolve_repository` (`src/repository/read/resolve.rs:237`) resolves a path. `registration_publication` (`src/repository/publication.rs:70`) reads the setting. `RemoteRefPlan::from_configuration` (`src/repository/remote/refs.rs:37`) and its `tracking_ref` (`:23`) name `refs/remotes/<remote>/<primary>`. A library test registers a repository as `src/repository/closure/test_support.rs:123-209` does: `open_at`, `enable`, `add_remote` of `ssh://fixture@127.0.0.1:1/repository`, `set_publication_remote`, and a hand-written tracking ref, with no connection.
 
 F-14. `list_tickets_ordered(repo, &TicketFilter, TicketOrder)` (`src/repository/read/items.rs:2770`) lists one repository's tickets; `ticket_priority_order` (`:1677`, `pub(super)`) is the ready order: tickets without a priority last, then by priority, then by ID.
 
-F-15. Hand-kept counts the new verbs move: `tests/cli/inventory.rs` asserts 48 mutating verbs (`:466`), 85 catalogued (`:484`) and 24 input-taking (`:571`), and holds the `DATA` table (`:109`); `tests/support/conformance.rs:59` `HOMES` has 50 entries; `tests/mutation_contract.rs:1615` `DATA_ROOTS` has 81; `src/results_tests.rs:34` `DESIGN_CODES` has 76. `tests/support/cli.rs` lists the read goldens (`CLI_CASES`, `:217`; `CLI_TEXT_CASES`, `:440`) and `tests/support/mutation_golden.rs:21` the mutation goldens. `tests/read_contract.rs:729` `contract_enumerations` pins every enumeration in `schemas/v1`. `tests/cli/skills.rs:410` `AUTONOMY` lists every verb with `--prepare`.
+F-15. Hand-kept counts and lists the new verbs move: `tests/cli/inventory.rs` asserts 48 mutating verbs (`:466`), 85 catalogued (`:484`) and 24 input-taking (`:571`), and holds the `DATA` table (`:109`) and `NO_INPUT` (`:35`); `tests/support/conformance.rs:59` `HOMES` has 50 entries; `tests/mutation_contract.rs:1615` `DATA_ROOTS` has 81, read roots included, and every schema must be reachable from one and every root carried by a golden (`:1761`, `:1805`); `src/results_tests.rs:34` `DESIGN_CODES` has 76. `tests/support/cli.rs` lists the read goldens (`CLI_CASES`, `:217`; `CLI_TEXT_CASES`, `:440`) and `tests/support/mutation_golden.rs:21` the mutation goldens; every bound command needs a golden (`tests/mutation_contract.rs` `every_bound_command_has_a_golden`). `tests/read_contract.rs:729` `contract_enumerations` pins every enumeration in `schemas/v1`. Open objects are allowed only where `OPEN_OBJECTS` lists them: five `metadata` members of input schemas (`tests/cli/input_schemas.rs:436`) and five output objects (`tests/read_contract.rs:479`).
+
+F-16. A journalled local operation is a `RepositoryOperation` with its `LocalStep`s. Its name is published: `action_name` and `operation_from_name` (`src/repository/recovery.rs:3781`, `:3822`), `local_action` (`src/repository/read/status.rs:238`) mapping to `OperationAction` (`src/repository/read/dto.rs:935`), which appears in `schemas/v1/operation.schema.json`, `blocker.schema.json`, `operation_mutation.schema.json` and `operation_abandon_preview.schema.json`; `tests/read_contract.rs:690` pins `LOCAL_ACTIONS` (17) and the desktop's `ACTION_WORDS` (`src/desktop/model/activity/copy/states.rs:333`, 24 entries) words each action. `LocalStep::is_checkpoint` (`recovery.rs:1938`) is a total match, and a test pins the step names (`recovery.rs:4210`). `writes` (`src/repository/bridges/abandon.rs:242`) says what each operation may leave behind, by a total match.
 
 ## Part A: Definitions
 
 A new library module, `src/factory/` (`pub mod factory` in `src/lib.rs`), with no GPUI dependency (R-1).
 
-**Reading at a tip.** `read_definition_set(repository: &git2::Repository, tip: git2::Oid) -> Result<Option<DefinitionSet>, git2::Error>` walks `.manyhands/factory/` in the tip's tree. It returns `None` when the tree has no `.manyhands/factory` entry. Each entry is read only when it is a blob of mode `100644` at most 256 KiB that is valid UTF-8 (R-2); otherwise the file is listed with one problem (`not_regular`, `too_large` or `not_utf8`) and no parsed content. Entries other than `workflow.toml` and `agents/<name>.md` (a nested directory under `agents/`, a non-`.md` file, a file beside them) are listed with `unexpected_path`, which invalidates nothing (R-3). Every file read carries its path, its bytes and its digest (Part C).
+**Reading at a tip.** `read_definition_set(repository: &git2::Repository, tip: git2::Oid) -> Result<Option<DefinitionSet>, git2::Error>` walks `.manyhands/factory/` in the tip's tree. It returns `None` when the tree has no `.manyhands/factory` entry. Each entry is read only when it is a blob of mode `100644` at most 256 KiB that is valid UTF-8 (R-2); otherwise the file is listed with one problem (`not_regular`, `too_large` or `not_utf8`) and no parsed content. Entries other than `workflow.toml` and `agents/<name>.md` (a nested directory under `agents/`, a non-`.md` file, a file beside them) are listed with `unexpected_path` (R-3). Every file read carries its path, its bytes and its digest (Part C).
 
-**The workflow.** Parsed with `toml` into a structure with `#[serde(deny_unknown_fields)]` at every level, so an unknown key is a problem (decision 4); a TOML syntax error is `malformed_toml`. Then validated:
+**Parsing by hand** (R-33). A workflow is parsed into a `toml::Table` and an agent's front matter into a `serde_yaml::Mapping`, then checked key by key, so that every fault is a problem with its dotted location (`take[1].status`, `queue[0].owner`, `actions.review_ready`), not only the first; serde's derived `deny_unknown_fields` would stop at the first and name no location (F-11). A TOML syntax error is one `malformed_toml` problem with no location.
+
+**The workflow:**
 
 | Key | Rule | Problem |
 | --- | --- | --- |
-| `statuses` | required; non-empty list; each non-empty, no control characters; distinct | `missing_key`, `empty_list`, `invalid_value`, `duplicate_value` |
-| `approval` | required; in `statuses` | `missing_key`, `unknown_status` |
-| `reserved_statuses` | optional; non-empty list; each in `statuses` | `empty_list`, `unknown_status` |
+| (any other key, at any level) | not allowed | `unknown_key` |
+| `statuses` | required; non-empty list; each non-empty text without control characters; distinct | `missing_key`, `empty_list`, `invalid_value`, `duplicate_value` |
+| `approval` | required; in `statuses` | `missing_key`, `invalid_value`, `unknown_status` |
+| `reserved_statuses` | optional; non-empty list; each in `statuses` | `empty_list`, `invalid_value`, `unknown_status` |
 | `reserved_fields` | optional; non-empty list; each a front-matter key (non-empty, no control character, no `=`) | `empty_list`, `invalid_value` |
 | `serves` | optional; non-empty list; each a URL K-7 accepts; distinct after normalisation | `empty_list`, `invalid_url`, `duplicate_value` |
-| `[[queue]]` `name` | required; `is_valid_queue`; distinct | `missing_key`, `invalid_queue`, `duplicate_value` |
-| `[[queue]]` `owner` | required; `is_valid_identity` | `missing_key`, `invalid_identity` |
-| `[actions]` | each key in `statuses`; each value `close` or `notify`; `close` not on a reserved status | `unknown_status`, `invalid_value`, `close_on_reserved` |
+| `queue` | optional; a list of tables (`[[queue]]`) | `invalid_value` |
+| `queue[i].name` | required; `is_valid_queue`; distinct | `missing_key`, `invalid_queue`, `duplicate_value` |
+| `queue[i].owner` | required; `is_valid_identity` | `missing_key`, `invalid_identity` |
+| `actions` | optional table; each key in `statuses`; each value `close` or `notify`; `close` at most once and not on a reserved status | `unknown_status`, `invalid_value`, `duplicate_close`, `close_on_reserved` |
 
 `reserved_statuses` naming the approval status, and `reserved_fields` naming a field that is always reserved, are allowed and change nothing (R-6).
 
-**Agents.** The name is the file stem and must match `^[a-z][a-z0-9-]{0,63}$` (`invalid_agent_name`, R-4). The front matter is split by the same rule as F-2 (a copy of the splitter, R-1, since `split_front_matter` is private to `canonical` and returns item problems); no front matter is `missing_front_matter`, unparsable YAML is `malformed_front_matter`, a blank body is `blank_prompt`. Parsed with `deny_unknown_fields`:
+**Agents.** The name is the file stem and must match `^[a-z][a-z0-9-]{0,63}$` (`invalid_agent_name`, R-4). The front matter is split by the same rule as F-2 (a copy of the splitter, R-1); no front matter is `missing_front_matter`, YAML that does not parse to a mapping is `malformed_front_matter`, a blank body is `blank_prompt`.
 
 | Key | Rule | Problem |
 | --- | --- | --- |
+| (any other key) | not allowed, `manyhands_managed` included | `unknown_key` |
 | `harness` | required; `^[a-z][a-z0-9-]{0,63}$` | `missing_key`, `invalid_value` |
 | `model` | optional; non-empty text, no control characters | `invalid_value` |
-| `may_set` | optional; non-empty list; each in the workflow's `statuses` and not reserved | `empty_list`, `unknown_status`, `reserved_status` |
+| `may_set` | optional; non-empty list; each in the workflow's `statuses` and not reserved | `empty_list`, `invalid_value`, `unknown_status`, `reserved_status` |
 | `take` | required; non-empty list of non-empty mappings | `missing_key`, `empty_list`, `invalid_value` |
 
-**`take` conditions** (K-4, R-7, R-8, R-9):
+**`take` conditions** (K-4, R-7 to R-9):
 
 | Condition | Value | Problem | Into `TakeAlternative` |
 | --- | --- | --- | --- |
-| `queue` | non-empty list; `is_valid_queue` each | `empty_list`, `invalid_queue` | `filter.queue = PresenceFilter::AnyOf` |
-| `status` | non-empty list; each in `statuses` | `empty_list`, `unknown_status` | `filter.status` |
+| (any other condition) | not allowed | `unknown_key` | |
+| `queue` | non-empty list; `is_valid_queue` each | `empty_list`, `invalid_value`, `invalid_queue` | `filter.queue = PresenceFilter::AnyOf` |
+| `status` | non-empty list; each in `statuses` | `empty_list`, `invalid_value`, `unknown_status` | `filter.status` |
 | `type`, `project`, `team` | non-empty list of non-empty text | `empty_list`, `invalid_value` | `filter.ticket_type`, `project`, `team` |
-| `assignee` | non-empty list; `is_valid_identity` each | `empty_list`, `invalid_identity` | `filter.assignee = AnyOf` |
+| `assignee` | non-empty list; `is_valid_identity` each | `empty_list`, `invalid_value`, `invalid_identity` | `filter.assignee = AnyOf` |
 | `no_assignee` | `true` only; not with `assignee` | `invalid_value`, `conflicting_conditions` | `filter.assignee = Absent` |
-| `priority` | non-empty list of integers 0 to `PRIORITY_MAX` | `empty_list`, `invalid_priority` | `filter.priority` |
+| `priority` | non-empty list of integers 0 to `PRIORITY_MAX` | `empty_list`, `invalid_value`, `invalid_priority` | `filter.priority` |
 | `readiness` | `ready` only | `invalid_value` | `filter.readiness = Some(Ready)` |
-| `metadata` | non-empty mapping; each key not owned (`is_owned_key(Ticket, key)`), each value text | `empty_list`, `owned_key`, `invalid_value` | `filter.metadata`, values `Some` |
+| `metadata` | non-empty mapping; each key not owned (`is_owned_key(Ticket, key)`); each value a string, integer or boolean | `empty_list`, `owned_key`, `invalid_value` | `filter.metadata`, each value `Some(text)` |
 | `person_commented_since` | `true` only | `invalid_value` | `person_commented_since = true` |
-| `changed_since` | an agent name of the same set | `unknown_agent` | `changed_since = Some(name)` |
+| `changed_since` | an agent name of the same set | `invalid_value`, `unknown_agent` | `changed_since = Some(name)` |
 
-Every alternative's filter has `readiness: Some(Ready)` whether or not it says so, and `closure` set to open tickets, since the dispatcher never takes a blocked, closed or closing ticket; a filter cannot say "in some queue", so that rule stays Cycle 06's.
+A list condition given a scalar is `invalid_value` (R-7). Every alternative's filter has `readiness: Some(Ready)` whether or not it says so, and `closure: ClosureFilter::Open`, which includes closing tickets (F-3); the rules that the dispatcher never takes a ticket in no queue, closed or closing stay Cycle 06's (K-4).
 
 **Cross-references.** An agent's checks against the workflow (`unknown_status`, `reserved_status`, `unknown_agent`) run only when the set's workflow parses; when it does not, the agent is listed as not checked, and the set is invalid anyway (Part B).
 
 **Prompts** (K-5, R-10). `PromptTemplate::parse(&str) -> Result<PromptTemplate, Vec<DefinitionProblem>>` reads `{name}` for the seven names, `{{` and `}}` as literal braces; any other `{` or `}` is `invalid_placeholder`, with the offending text in the problem's `key`. `PromptTemplate::render(&self, values: &PromptValues) -> String` substitutes the values as they are given.
 
-**Problems.** `pub struct DefinitionProblem { pub path: String, pub code: DefinitionProblemCode, pub key: Option<String> }`. `key` is the dotted location in the file (`take[1].status`, `queue[0].owner`, `actions.review_ready`), or null. `DefinitionProblemCode` is a closed enum with the codes in the tables above plus `unexpected_path`, `workflow_missing` (agents and no workflow, Part B), `governance_conflict` and `unmatched_url` (Part B). Every code except `unexpected_path` and `unmatched_url` makes its file invalid (R-5).
+**Problems** (R-5). `pub struct DefinitionProblem { pub path: String, pub code: DefinitionProblemCode, pub key: Option<String> }`, where `path` is the definition file's path and `key` the dotted location or null. The closed enumeration, published and pinned:
+
+| Code | Where | Invalidates its file |
+| --- | --- | --- |
+| `not_regular`, `too_large`, `not_utf8` | any definition file | yes |
+| `unexpected_path` | another path under `.manyhands/factory/` | no |
+| `malformed_toml` | the workflow | yes |
+| `missing_front_matter`, `malformed_front_matter`, `blank_prompt`, `invalid_agent_name` | an agent | yes |
+| `unknown_key`, `missing_key`, `empty_list`, `invalid_value`, `duplicate_value` | the workflow or an agent | yes |
+| `unknown_status`, `invalid_queue`, `invalid_identity`, `invalid_priority`, `invalid_url`, `close_on_reserved`, `duplicate_close` | the workflow or an agent | yes |
+| `reserved_status`, `owned_key`, `conflicting_conditions`, `unknown_agent`, `invalid_placeholder` | an agent | yes |
+| `workflow_missing` | the agents' directory (`path` `.manyhands/factory/agents`), when there is no workflow | the set |
+| `unmatched_url` | the workflow, at `serves[i]` | no |
+
+Governance is not a problem: a conflict, an unreadable registration and incomplete governance are reported as governance (Part B).
 
 ## Part B: Sets, URLs And Governance
 
@@ -114,15 +136,23 @@ Every alternative's filter has `readiness: Some(Ready)` whether or not it says s
 
 **Sets.** `DefinitionSet` holds the parsed workflow (or its problems), the agents (each parsed or with problems), the files and the set-level problems. A set with agent files and no `workflow.toml` has `workflow_missing` and is invalid. A set is valid when its workflow is valid; each agent is valid on its own (an invalid agent does not stop the others).
 
-**Governance** (K-6). `pub fn governance(sets: &[RegisteredSet]) -> Vec<RepositoryGovernance>` takes, for every registration of one data directory, its root, its URL and its set (or none), and gives each registration one of: `none`; `governed` by one set (its own, or a hub named by the hub's root and URL); `conflict`, naming every set that covers it. A set covers its own registration by root (R-16), and every other registration whose URL is in its parsed `serves`, also when the set is otherwise invalid (R-15). A `serves` URL that matches no registration is an `unmatched_url` problem on the set; two registrations with one URL are both covered by a hub that serves it. Reading a registration's set can fail (a root that is gone, a Git error): that registration's governance is `unreadable` with the failure's code, and it covers nothing (R-31).
+**Governance** (K-6). `pub fn governance(sets: &[RegisteredSet]) -> Governance` takes, for every registration of one data directory, a `RegisteredSet { root, url, pull_request: bool, set: Result<Option<DefinitionSet>, ResultCode> }`, and gives `Governance { repositories: Vec<RepositoryGovernance>, unreadable: Vec<PathBuf>, problems: Vec<DefinitionProblem> }`:
 
-**Reading every registration.** `RepositoryService::definition_sets(&self, tip: DefinitionTip) -> Result<Vec<RegisteredSet>, ReadError>` lists the registrations (`list_repositories`, F-13), opens each root with `git2`, reads its URL and its set at the tip: `DefinitionTip::Local` reads `refs/heads/<primary>`, `DefinitionTip::Published` reads the tracking ref (F-13). A registration with no such ref has no set and reads as `unpublished` for `Published`.
+1. **Sources.** Each readable registration with a set is a source. Registrations with one URL whose sets' files have the same paths and digests are one source, named by the first root in byte order with every root listed (decision 11); with one URL and different files, they stay separate sources.
+2. **Coverage.** A source covers its own registrations by root (R-16), and, unless its registration is in pull-request mode, every other registration whose URL is in its parsed `serves`, also when the source is otherwise invalid (R-15).
+3. **State.** Each registration is `none` (no source covers it), `governed` (one source), `conflict` (two or more, all named) or `unreadable` (its set could not be read, `code` given; it covers nothing).
+4. **Completeness** (decision 9). When any registration is `unreadable`, every other registration's `complete` is false and `unreadable` lists the roots; Cycle 06 pauses agents for a registration that is not complete.
+5. **Unmatched.** A `serves` URL that matches no registration is an `unmatched_url` problem on that workflow.
+
+`RepositoryGovernance { root: PathBuf, state: GovernanceState, sources: Vec<PathBuf>, code: Option<ResultCode>, complete: bool }`.
+
+**Reading every registration.** `RepositoryService::definition_sets(&self, tip: DefinitionTip) -> Result<Vec<RegisteredSet>, ReadError>` lists the registrations (`list_repositories`, F-13), opens each root with `git2`, and reads its URL, its mode and its set at the tip: `DefinitionTip::Local` reads `refs/heads/<primary>`, `DefinitionTip::Published` the tracking ref (F-13). A registration with no such ref has no set under `Published`. A root that is gone or a Git error gives `Err(code)` for that registration only.
 
 ## Part C: The Store And Approval
 
-**The factory directory** (K-13, R-11). `pub fn default_factory_directory() -> Option<PathBuf>` is `directories::BaseDirs::new()?.data_local_dir().join("manyhands-factory")` (`~/.local/share/manyhands-factory` on Linux). The CLI resolves `MANYHANDS_FACTORY_DIR` as `startup::data_directory` resolves `MANYHANDS_DATA_DIR` (empty is `invalid_path`, relative is joined to the working directory) and passes the result to the service with `RepositoryService::with_factory_directory(self, Option<PathBuf>) -> Self` (R-11). The library never reads the variable and never creates the directory.
+**The factory directory** (K-13, R-11). `pub fn default_factory_directory() -> Option<PathBuf>` is `directories::BaseDirs::new()?.data_local_dir().join("manyhands-factory")` (`~/.local/share/manyhands-factory` on Linux). The CLI resolves `MANYHANDS_FACTORY_DIR` with `startup::factory_directory(var, cwd)`, shaped as `data_directory` (F-12): `None` when the variable is absent, `invalid_path` when empty, relative joined to the working directory; it then uses `default_factory_directory()` for `None` and passes the result to the service with `RepositoryService::with_factory_directory(self, Option<PathBuf>) -> Self`. The library never reads the variable and never creates the directory.
 
-**The store** (R-12). `pub struct FactoryStore` opens `<dir>/store.sqlite3` with `rusqlite`, `busy_timeout` and `journal_mode=WAL` as `open_registry` does, and migrates as the registry does (check, then `TransactionBehavior::Immediate`, check again, create):
+**The store** (R-12, R-35). `pub struct FactoryStore` over `<dir>/store.sqlite3`, with `busy_timeout` and `journal_mode=WAL` as `open_registry` does, migrated as the registry is (check, then `TransactionBehavior::Immediate`, check again, create):
 
 ```sql
 CREATE TABLE store_migrations (name TEXT PRIMARY KEY);
@@ -138,91 +168,102 @@ CREATE TABLE definition_approvals (
 INSERT INTO store_migrations (name) VALUES ('definition_approvals');
 ```
 
-`FactoryStore::open_existing(dir) -> Result<Option<FactoryStore>, FactoryStoreError>` gives `None` when the directory is absent; `FactoryStore::open_or_create(dir)` creates the file (mode 0600 on Unix, set before the first write) when the directory exists and fails when it does not. Cycle 06 adds its tables as further named migrations.
+`FactoryStore::open_existing(dir) -> Result<Option<FactoryStore>, FactoryStoreError>` gives `None` when the directory or its `store.sqlite3` is absent, and creates nothing. `FactoryStore::open_or_create(dir)` creates the file when the directory exists, first with `std::fs::OpenOptions` and mode 0600 on Unix, so that SQLite opens a file that already has it (its `-wal` and `-shm` files copy the mode), and fails when the directory does not exist. Cycle 06 adds its tables as further named migrations.
 
 **Digests** (R-13). `pub struct DefinitionDigest([u8; 32])`, the BLAKE3 hash of the file's bytes, shown as 64 lowercase hexadecimal characters, so `b3sum` gives the same text.
 
-**Approval** (decision 1, R-14). `FactoryStore::approved(&self, source: &RepositoryUrl, path: &str) -> Result<Option<Approval>, _>` and `FactoryStore::approve(&self, source, path, digest, content, by: ApprovedBy, at: OffsetDateTime) -> Result<(), _>`, which replaces the row: one version per file. `pub fn waiting(store: Option<&FactoryStore>, source: &RepositoryUrl, files: &[DefinitionFile]) -> Result<Vec<WaitingFile>, _>` gives each file present whose digest differs from its approval or has none; an absent store means every file waits. A `WaitingFile` holds the source, path, digest, the approved digest (or none), and the unified diff.
+**Approval** (decision 1, R-14). `FactoryStore::approved(&self, source: &RepositoryUrl, path: &str) -> Result<Option<Approval>, _>` and `FactoryStore::approve(&self, source, path, digest, content, by: ApprovedBy, at: OffsetDateTime) -> Result<(), _>`, which replaces the row: one version per file. `pub fn waiting(store: Option<&FactoryStore>, source: &RepositoryUrl, files: &[DefinitionFile]) -> Result<Vec<WaitingFile>, _>` gives each file present whose digest differs from its approval or has none; no store means every present file waits. A `WaitingFile` holds the source, path, digest, the approved digest (or none) and the unified diff.
 
-**The diff** (R-30). `git2::Patch::from_buffers` from the approved content (or empty) at `a/<path>` to the tip's content at `b/<path>`, three lines of context, as text from `Patch::to_buf`.
+**The diff** (R-30). `pub fn unified_diff(path: &str, old: &[u8], new: &[u8]) -> String`: `git2::Patch::from_buffers` from the approved content (or empty) at `a/<path>` to the tip's content at `b/<path>`, three lines of context, as text from `Patch::to_buf` (F-11 for the header from empty).
 
 ## Part D: The Writes
 
-**Commands** (R-18). Four new commands in `commands!` (F-7): `AgentAdd => "agent add"`, `AgentSave => "agent save"`, `QueueAdd => "queue add"`, `QueueSave => "queue save"`. In every total table they take `remote select`'s row except: `setup_gate` `Refused`; `publication_gate` `Carries`; `needs_confirmation` false. They share one binding, `DefinitionWriteBinding` in `src/repository/mutation/bind/definition.rs`, over `pub struct DefinitionWriteInput { pub repo: PathBuf, pub write: DefinitionWrite }`, where `pub enum DefinitionWrite { AgentAdd(AgentFields), AgentSave { name, observation, patch: AgentPatch }, QueueAdd { name, owner }, QueueSave { name, owner } }`. The binding's `fields` feed the request digest with every input field (R-18).
+**Commands** (R-18). Four new commands in `commands!` (F-7): `AgentAdd => "agent add"`, `AgentSave => "agent save"`, `QueueAdd => "queue add"`, `QueueSave => "queue save"`. In every total table they take `remote select`'s row except `publication_gate`, which is `Carries` (`remote select`'s is `Refused`). Four `Mutation` variants, `AgentAdd(AgentAddInput)`, `AgentSave(AgentSaveInput)`, `QueueAdd(QueueAddInput)`, `QueueSave(QueueSaveInput)`, share one binding, `DefinitionWriteBinding` in `src/repository/mutation/bind/definition.rs`, as the document commands share `DocumentBinding` (F-7). The binding's `fields` feed the request digest with every input member.
 
-**Before acceptance** (the binding's `prepare`; a refusal keeps no request record): the setup gate (`setup_pending`); the root resolved; the committed configuration at HEAD read, and `pull_request_mode` when it is in pull-request mode (R-19); the input checked for form (`invalid_input`).
+**Before acceptance** (a refusal keeps no request record): the boundary's setup gate (`setup_pending`, F-7); then the binding's `prepare`: the root resolved; the input checked for form (`invalid_input`); the committed configuration at HEAD read without the lease, answering `pull_request_mode` when it is in pull-request mode (R-19). An invalid or unreadable configuration is not answered here: it passes to the domain step, which answers `invalid_configuration`.
 
-**The domain step**, `RepositoryService::write_definition_recorded`, in the order of K-8's table, under the repository lease and a local journal like F-6's:
+**The domain step** (R-34). `RepositoryService::write_definition_recorded`, under the repository lease and a new journalled operation, `RepositoryOperation::WriteDefinition`, published as the action `write_definition`, with steps `LocalStep::DefinitionWritten` and `LocalStep::DefinitionCommitted` (F-16). The CLI and the tests reach it through an outer entry, `RepositoryService::write_definition(&self, request: DefinitionWriteRequest) -> Result<DefinitionWriteOutcome, RepositoryError>`, which begins the lifecycle as `set_publication_remote` does. In order:
 
-1. The configuration valid (`invalid_configuration`), not in pull-request mode (`pull_request_mode`, R-19), the primary checked out (`wrong_branch`).
-2. The one path clean: its HEAD blob, its Git index entry and its working-tree file agree (`worktree_not_clean`). This is F-6's check made to take a path, `ensure_path_clean(repository, root, path, operation)`; `ensure_configuration_path_clean` becomes a call of it (R-20).
-3. The base: the path's bytes at HEAD, or none. `agent save` compares the input's `observation` with the base's digest (`external_change`) and needs a base (`path_not_found`); `agent add` of a present file answers `already_applied` when the new bytes equal it and `occupied_path` otherwise; `queue add` and `queue save` need `workflow.toml` (`path_not_found`), `queue add` of a present queue answers `already_applied` with the same owner and `occupied_path` with another; `queue save` of an absent queue is `path_not_found`.
-4. The new bytes, by a pure function `apply_definition_write(base: Option<&[u8]>, write: &DefinitionWrite) -> Result<Vec<u8>, DefinitionWriteRefusal>`: an agent file in canonical form (R-24); a queue edit through `toml_edit` 0.22 that changes one `[[queue]]` table or appends one (R-24). Bytes equal to the base answer `already_applied`.
-5. The new file checked (Part A) against the set at HEAD with the new file in place; any problem of the new file itself is `invalid_input`, and problems elsewhere in the set do not refuse.
-6. The identity, resolved as ticket saves resolve it, over the effective configuration (`identity_required`, R-21).
-7. Write the file (`replace_bytes_atomically`), journal step written; build the tree from HEAD with the one blob, commit with message `Add agent <name>`, `Change agent <name>`, `Add queue <name>` or `Change queue <name>` (R-22); on a failed commit restore the old bytes; journal step committed; update the Git index entry for the path alone (R-20); hand off the index refresh as F-6 does.
-8. Approval by write (Part C, K-10, R-25): when the service has a factory directory, the registration a URL, and the base's digest is absent or equals the approved digest, `FactoryStore::open_or_create` and `approve(…, ApprovedBy::Write, now)`. `data.approval` says which of K-10's four it was.
+1. The configuration valid (`invalid_configuration`), not in pull-request mode (`pull_request_mode`: the mode changed since acceptance), the primary checked out (`wrong_branch`).
+2. The one path clean, by a new strict check, `ensure_path_clean(repository, root, path, operation)`: HEAD's blob, the Git index entry and the working-tree file are all absent, or all equal with mode `100644` (`worktree_not_clean`). `ensure_configuration_path_clean` is unchanged (R-20).
+3. The base: the path's bytes at HEAD, or none. `agent save` needs a base (`path_not_found`) whose digest equals the input's `observation` (`external_change`); `agent add` of a present file answers `already_applied` when the new bytes equal it and `occupied_path` otherwise; `queue add` and `queue save` need `workflow.toml` (`path_not_found`); `queue add` of a present queue answers `already_applied` with the same owner and `occupied_path` with another; `queue save` of an absent queue is `path_not_found`. An agent base whose front matter does not parse, and a workflow base that does not parse or writes its queues other than as `[[queue]]` tables, are `invalid_input` (R-36).
+4. The new bytes, by a pure function `apply_definition_write(base: Option<&[u8]>, write: &DefinitionWrite) -> Result<WriteResult, DefinitionWriteRefusal>`, `WriteResult { Unchanged, Bytes(Vec<u8>) }`: an agent file in canonical form (R-24); a queue edit through `toml_edit` 0.22 that changes the `owner` of one `[[queue]]` table, keeping its trailing comment, or appends a table after the last one (R-24). `Unchanged` answers `already_applied`.
+5. The new file checked (Part A) against the set at HEAD with the new file in place. A problem of the new file whose code and location the base file did not have is `invalid_input` (R-36); cross-reference problems are judged against HEAD's workflow when it parses and skipped otherwise; problems elsewhere in the set do not refuse.
+6. The identity, from `repository.config()` read level by level, as `remote select` and ticket saves read it (`identity_required`, R-21).
+7. Write the file, creating `.manyhands/factory/` and `agents/` when absent; journal step `DefinitionWritten`; build the tree from HEAD with the one blob, by a new `one_path_tree(repository, path, blob)`; commit with message `Add agent <name>`, `Change agent <name>`, `Add queue <name>` or `Change queue <name>` (R-22); on a failed commit restore the old bytes, or remove the new file and the directories this step created; journal step `DefinitionCommitted`; update the Git index entry for that path alone, by a new `publish_path_index(repository, root, path)`, leaving every other entry as it was (R-20); hand off the index refresh as F-6 does.
+8. Approval by write (K-10, R-25): when the service has a factory directory and the registration a URL, and the base was absent or present with an approval whose digest equals the base's, `FactoryStore::open_or_create` and `approve(…, ApprovedBy::Write, now)`. `data.approval` says which of K-10's answers it was.
 
-**Design checkpoint** (plan Task 5). Steps 2, 7 and the journal's resume are new code shaped on F-6; Task 5 is test-first, and its tests are shown to the controller before Task 6 builds on it: the clean-path check, the one-path commit leaving other staged and unstaged changes alone, the restore on a failed commit, a resume after each journal step, and replay.
+**Re-entry and recovery** (K-8, R-25, R-37). The same request after an interruption re-enters as `remote select`'s does: after `DefinitionWritten` it compares the file with the bytes it meant to write and commits, or answers `external_change` if the file changed; after `DefinitionCommitted` it finishes the index steps. Its approval is then read from the store: `recorded` when the store holds the written digest for that file, `unrecorded` otherwise; it never records an approval on re-entry. `operation resume` does the same. `operation abandon` ends the operation and reports the definition file as possibly left changed in the root, with a new `Writes` class or `Writes::Configuration`'s, as Task 6's checkpoint decides from `bridges/abandon.rs`'s report text. While the operation is stopped, the other writes and `remote select` answer `recovery_required` naming it.
 
-**The data** (`schemas/v1/definition_write.schema.json`): `{ type: "definition_write", path, name, change: "added" | "changed", digest, approval: "recorded" | "waiting" | "unrecorded" | "not_applicable" }`; `commit_oid` is in the envelope's effects as other local writes give it. `already_applied` gives the same data with `change` null.
+**Refusal kinds.** The domain answers its refusals through `RepositoryErrorKind` variants; `PullRequestMode` and `PathNotFound` are new, mapped in `repository_error_code` (F-9) to the new code and to `path_not_found`.
 
-**Inputs** (`schemas/input/v1/`): `agent_add.schema.json` (`name`, `harness`, `take`, `body` required; `model`, `may_set` optional), `agent_save.schema.json` (`name`, `observation` required; `harness`, `model`, `may_set`, `take`, `body` optional; `model` and `may_set` take `null`), `queue_add.schema.json` and `queue_save.schema.json` (`name`, `owner`). `take` is an array of open objects in the schema, since the checker supports no `oneOf`, and is checked by the library (R-7).
+**Design checkpoint** (plan Task 6). The domain step and its recovery are new code shaped on F-6; Task 6 is test-first, and its tests are reviewed on the most capable model before Task 7 puts the step behind the mutation boundary and the CLI.
+
+**The data** (`schemas/v1/definition_write.schema.json`): `{ type: "definition_write", path, name, change, digest, approval }`, `change` `added` or `changed` (null for `already_applied`), `approval` as K-10 (null for `already_applied`); `commit_oid` is in the envelope's effects as other local writes give it.
+
+**Inputs** (`schemas/input/v1/`, R-32): `agent_add.schema.json` (`name`, `harness`, `take`, `body` required; `model`, `may_set` optional), `agent_save.schema.json` (`name`, `observation` required; `harness`, `model`, `may_set`, `take`, `body` optional; `model` and `may_set` take `null`), `queue_add.schema.json` and `queue_save.schema.json` (`name`, `owner`). `take` is an array of closed objects whose properties are the conditions of Part A, none required; `metadata` within one is an array of closed `{key, value}` objects, `value` a string, integer or boolean. No schema gains an open object.
 
 ## Part E: The Reads
 
-**`agent list --repo`** (K-11). `RepositoryService::agent_list(&self, repo: &ResolvedRepository) -> Result<AgentListDto, ReadError>`: the set at the root's local primary tip, each file with `path`, `digest`, `published` (Part E, below) and `problems`; the workflow's `statuses`, `approval`, `reserved_statuses`, `reserved_fields`, `serves` (normalised), `queues` and `actions` when it parses; each agent's `name`, `harness`, `model`, `valid`; `governance` of the root in the data directory in use (Part B, `Local`), and `covers`: the registrations the set governs or contests. No set at the tip gives an empty list and `governance` as computed.
+None of the reads checks the checkout, the working tree or the mode (decision 10).
 
-**`agent show --repo --name`**: one agent's `name`, `harness`, `model`, `may_set`, `take` (as written, normalised to lists), `body`, `digest`, `observation` (the digest's text, R-23), `published` and `problems`. An absent agent is `path_not_found`.
+**`agent list --repo`** (K-11). `RepositoryService::agent_list(&self, repo: &ResolvedRepository) -> Result<AgentListDto, ReadError>`: the set at the root's local primary ref, each file with `path`, `digest`, `published` and `problems`; the workflow's `statuses`, `approval`, `reserved_statuses`, `reserved_fields`, `serves` (normalised), `queues` and `actions` when it parses (null otherwise); each agent's `name`, `harness`, `model` and `valid`; the root's `governance` in the data directory in use (Part B, `Local`), with `complete` and `unreadable`; and `covers`: the registrations the set governs or contests. No set at the tip gives no workflow, no agents, and `governance` as computed.
 
-**`agent check --repo`**: `{ valid, problems }` for the set and the root's governance (a conflict is a `governance_conflict` problem naming the other sets' roots); always `ok`.
+**`agent show --repo --name`**: one agent's `name`, `harness`, `model`, `may_set`, `take` (each alternative's conditions as closed objects, `metadata` as `{key, value}` pairs, R-32), `body`, `digest`, `observation` (the digest's text, R-23), `published` and `problems`. An absent agent is `path_not_found`.
 
-**`published`** (decision 3, K-11): true when the file's blob ID at the local tip equals its blob ID at the published primary, false when it differs or is absent there, null when the registration has publication off, no publication remote, or no tracking ref.
+**`agent check --repo`**: `{ valid, problems, governance }` for the set and the root; always `ok`.
 
-**`queue list`** (K-12, R-28, R-29). `RepositoryService::queue_list(&self) -> Result<QueueListDto, ReadError>`: over `list_repositories`, for each registration its governing workflow (`Local` tip) and its tickets that are not closed (`list_tickets_ordered` with the closure filter for open tickets); each queue name appears once, with per repository `root`, `declared` (whether its governing workflow names the queue), `owner` (or null) and `open` (the count). A registration that fails to read is listed under `unreadable` with its code.
+**`published`** (decision 3, K-11): `published_blob(repository, config, publication, path) -> Option<bool>`: `Some(true)` when the file's blob ID at the local tip equals its blob ID at the published primary, `Some(false)` when it differs or is absent there, `None` when the registration has publication off, no publication remote, or no tracking ref.
 
-**`queue show --name`**: `RepositoryService::queue_show(&self, name: &str) -> Result<QueueShowDto, ReadError>`: the open tickets in the queue from every registration, merged in ready order (F-14's order, compared across repositories: no priority last, then priority, then ID), each with `root`, `id`, `slug`, `title`, `status`, `readiness`, `priority`, `assignee`, `worker` and `closing`; and per repository the owner. A name that fails `is_valid_queue` is `invalid_input`.
+**Escaping** (K-11, K-14). The human renderers print an agent's body, every definition value and `factory approve`'s diffs through the escaping every other printed field uses (CLI contract, "JSON v1 and human output"; Task 0 names the function), so no control character reaches the terminal.
 
-**The desktop's read** (scope item 7, R-17). `RepositoryService::declared_queue_names(&self, repo: &ResolvedRepository) -> Result<Vec<String>, ReadError>`: the queue names of the workflow or workflows covering the root (`Local` tip), sorted and without duplicates, empty when there are none. It does no I/O beyond Git reads and the registry, so the desktop can call it off the UI thread. Cycle 02's draft plan (managed design `01M94603H1QT04Y4W3KBEKBPCZ`, Part D item 5) rebuilds the ticket details' `Suggestions` every frame in `ItemPane::take_loaded_tickets` (`src/desktop/view/item/sheet/fields.rs`), so the names must already be loaded: the wiring is a background read of `declared_queue_names` whose result the workspace keeps beside its loaded `Tickets`, and a call of `suggestions.add(Field::Queue, Some(name))` per name in that method. If Cycle 02 merged before Task 8 starts, Task 8 does that wiring; otherwise Cycle 02 does (its ticket's rule).
+**`queue list`** (K-12, R-28, R-29). `RepositoryService::queue_list(&self) -> Result<QueueListDto, ReadError>`: over `list_repositories`, for each registration its governance (`Local`) and its tickets that are not closed (`list_tickets_ordered` with `ClosureFilter::Open`); each queue name appears once, with per repository `root`, `owners` (from each covering workflow that declares the queue: one when governed, several in a conflict, none when undeclared), `declared` (`owners` not empty) and `open` (the count). A registration that fails to read is listed under `unreadable` with its code.
+
+**`queue show --name`**: `RepositoryService::queue_show(&self, name: &str) -> Result<QueueShowDto, ReadError>`: the open tickets in the queue from every registration, merged in ready order (F-14's order compared across repositories: no priority last, then priority, then ID), each with `root`, `id`, `slug`, `title`, `status`, `readiness`, `priority`, `assignee`, `worker` and `closing`; per repository its `owners`. A name that fails `is_valid_queue` is `invalid_input`.
+
+**The desktop's read** (scope item 7, R-17). `RepositoryService::declared_queue_names(&self, repo: &ResolvedRepository) -> Result<Vec<String>, ReadError>`: the queue names of the workflows covering the root (`Local` tip), sorted and without duplicates, empty when there are none. It does no I/O beyond Git reads and the registry, so the desktop can call it off the UI thread. Cycle 02's draft plan (managed design `01M94603H1QT04Y4W3KBEKBPCZ`, Part D item 5) rebuilds the ticket details' `Suggestions` every frame in `ItemPane::take_loaded_tickets` (`src/desktop/view/item/sheet/fields.rs`), so the names must already be loaded: the wiring is a background read of `declared_queue_names` whose result the workspace keeps beside its loaded `Tickets`, and a call of `suggestions.add(Field::Queue, Some(name))` per name in that method. The rule both Cycles state (Cycle document, scope item 7): whichever runs `ticket close` second does the wiring, each checking `origin/main` immediately before its own close; a Cycle that finds the other merged does the wiring first, as a reviewed task the owner re-approves. Task 9 does it early if Cycle 02 has already merged then.
 
 ## Part F: `factory approve`
 
-`factory approve [--digest <d>]` (K-14, R-26) takes no `--repo`. The CLI opens a second service over `<factory directory>/data` (the factory's own data directory, whatever `MANYHANDS_DATA_DIR` says) and the store with `open_existing`.
+`factory approve [--digest <d>]` (K-14, decision 8, R-26) takes no `--repo`. The CLI resolves the factory directory (Part C). When `<factory directory>/data/manyhands.sqlite3` exists, it opens a second service over `<factory directory>/data`, the factory's own data directory, whatever `MANYHANDS_DATA_DIR` says; otherwise there are no registrations, and it opens nothing, since `open_at` would create the directory and the registry (F-12).
 
-- **Listing**: when `<factory directory>/data` holds no registry file there are no registrations, and the CLI creates none; otherwise `definition_sets(Published)` over the factory's data directory; for each registration with a URL and a set, `waiting` over the set's files; one entry per waiting `(source, path)` with `source`, `path`, `digest`, `approved_digest`, `diff` and `roots` (the registrations whose sets hold it); registrations without a published primary or a URL listed under `unread` with the reason. No factory directory: `factory_directory` `{ path, exists: false }` and an empty list. Answers `ok`.
-- **Approving** `--digest <d>`: the same listing, then `approve(…, ApprovedBy::Approve, now)` for every entry whose digest is `d`, and the list of approved entries. No entry with `d`, but a file at a tip whose approved digest is already `d`: `already_applied`. Neither: `invalid_input`. No factory directory: `path_not_found`.
+- **Listing**: `definition_sets(Published)` over the factory's data directory; for each registration with a URL and a set, `waiting` over the set's files with `FactoryStore::open_existing`; one entry per waiting `(source, path)` with `source`, `path`, `digest`, `approved_digest`, `diff` and `roots` (the registrations whose sets hold it); registrations without a published primary or a URL listed under `unread` with the reason; `factory_directory` `{ path, exists }`. Answers `ok` and creates nothing.
+- **Approving** `--digest <d>`: no factory directory: `path_not_found`. Otherwise the same listing, then `FactoryStore::open_or_create` and `approve(…, ApprovedBy::Approve, now)` for every entry whose digest is `d`, and the list of approved entries. No entry with `d`, but a file at a tip whose approved digest is already `d`: `already_applied`. Neither: `invalid_input`.
 
-It is catalogued as `Kind::Read`, as `request cancel` is (F-8), keeps no request record, and is not a command of the mutation boundary (R-26).
+It is catalogued as `Kind::Read`, as `request cancel` is (F-8), keeps no request record, and is not a command of the mutation boundary (R-26). Its answers are built by a read envelope that can carry `already_applied` (a constructor added beside `Envelope::read_success`, `src/results.rs`). `tests/cli/skills.rs` `AUTONOMY` gains it as a second exception beside `request cancel`, pinning its cell in the autonomy reference (E-15).
 
 ## Part G: The Library Surface For Cycles 05 And 06
 
-Public from `manyhands::factory`: `Workflow` (with `is_reserved_status`, `is_reserved_field`, `action_for(status) -> Option<Action>`), `QueueDefinition`, `Action`, `AgentDefinition`, `TakeAlternative { filter: TicketFilter, person_commented_since: bool, changed_since: Option<String> }`, `PromptTemplate`, `PromptValues`, `DefinitionSet`, `DefinitionFile`, `DefinitionProblem`, `DefinitionProblemCode`, `DefinitionDigest`, `RepositoryUrl`, `RegisteredSet`, `RepositoryGovernance`, `governance`, `read_definition_set`, `FactoryStore`, `Approval`, `ApprovedBy`, `WaitingFile`, `waiting`, `default_factory_directory`. From `RepositoryService`: `definition_sets(DefinitionTip)`, `with_factory_directory`. Cycle 06 evaluates `TakeAlternative` (it needs `TicketFilter::matches`, or a public wrapper it adds) and the two factory conditions; Cycle 05 reads `Workflow`.
+Public from `manyhands::factory`: `Workflow` (with `is_reserved_status`, `is_reserved_field`, `action_for(status) -> Option<Action>`, `close_status() -> Option<&str>`), `QueueDefinition`, `Action`, `AgentDefinition`, `TakeAlternative { filter: TicketFilter, person_commented_since: bool, changed_since: Option<String> }`, `PromptTemplate`, `PromptValues`, `DefinitionSet`, `AgentEntry`, `DefinitionFile`, `DefinitionProblem`, `DefinitionProblemCode`, `DefinitionDigest`, `RepositoryUrl`, `RegisteredSet`, `Governance`, `RepositoryGovernance`, `GovernanceState`, `governance`, `read_definition_set`, `FactoryStore`, `Approval`, `ApprovedBy`, `WaitingFile`, `waiting`, `unified_diff`, `default_factory_directory`. From `RepositoryService`: `definition_sets(DefinitionTip)`, `with_factory_directory`. Cycle 06 evaluates `TakeAlternative` (it needs `TicketFilter::matches`, or a public wrapper it adds) and the two factory conditions, and pauses agents for a registration that is in conflict, unreadable, not complete, invalid or waiting; Cycle 05 reads `Workflow`.
 
 ## Part H: Registrations And Shapes
 
 **Catalog** (R-27). Ten `CommandSpec` literals, `Availability::Available("C5")`: `agent add`, `agent save`, `queue add`, `queue save` (`Kind::Mutation { confirmed: false, input: Required }`, options `MUTATION_INPUT`); `agent list`, `agent check` (`Kind::Read`, `--repo`); `agent show` (`Kind::Read`, `--repo`, `--name` required); `queue list` (`Kind::Read`, `--repo` refused); `queue show` (`Kind::Read`, `--repo` refused, `--name` required); `factory approve` (`Kind::Read`, `--repo` refused, `--digest` optional). New `OptionSpec`s `NAME` and `DIGEST`.
 
-**CLI module.** `src/bin/manyhands-cli/factory.rs` (a `#[path]` line in `src/bin/manyhands-cli.rs`) with the ten handlers; `dispatch.rs` arms; human renderers in `human.rs` for the reads (the agent list as a table, `factory approve` printing each diff) and the generic mutation renderer for the writes.
+**CLI module.** `src/bin/manyhands-cli/factory.rs` (a `#[path]` line in `src/bin/manyhands-cli.rs`) with the ten handlers; `dispatch.rs` arms; human renderers for the reads (the agent list as a table, `factory approve` printing each diff), escaped; the generic mutation renderer for the writes.
 
-**Result code.** `PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked), "This repository works by pull requests; the command needs a direct repository."`, appended after `publication_off` in every ordered list, as F-10's commits did; an explicit arm in `outcome.rs`'s recovery match (no recovery action).
+**Result code.** `PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked), "This repository works by pull requests; the command needs a direct repository."`, appended after `publication_off` in every ordered list, as F-10's commits did; an explicit arm in `outcome.rs`'s recovery match (no recovery action). The audit's "C5 bindings and result-set key" table gains the four writes, each with its result set, so the code enters the exit tables' unions by the rule `publication_off` followed (R-38).
 
-**Schemas** (`schemas/v1/`): `agent_list`, `agent_show`, `agent_check`, `queue_list`, `queue_show`, `factory_approve` (one schema, with `type` `factory_approval_list` or `factory_approval`), `definition_write`, and a shared `definition_problem`. All closed, every property required (the rule `every_published_object_is_closed_and_requires_all_its_properties` enforces), nullable members typed with `null`. New enumerations: `DefinitionProblemCode`, governance `state` (`none`, `governed`, `conflict`, `unreadable`), `approval` (K-10), `change`, `action` (`close`, `notify`), each pinned in `contract_enumerations`.
+**Operation.** `write_definition` joins `OperationAction` and the four schemas that list it (F-16), and the desktop's `ACTION_WORDS` gains its words (E-23).
 
-**Goldens.** `tests/fixtures/cli_v1/`: `agent_list.json`, `agent_show.json`, `agent_check.json`, `queue_list.json`, `queue_show.json`, `factory_approve_list.json`, `factory_approve.json`, and `agent_list_text.txt`, `factory_approve_list_text.txt`. `tests/fixtures/mutation_v1/`: `agent_add.json`, `agent_save.json`, `queue_add.json`, `queue_save.json`, `agent_add_pull_request_mode.json`.
+**Schemas** (`schemas/v1/`): `agent_list`, `agent_show`, `agent_check`, `queue_list`, `queue_show`, `factory_approve` (one schema, with `type` `factory_approval_list` or `factory_approval`), `definition_write`, and a shared `definition_problem` and `governance`. All closed, every property required, nullable members typed with `null`; `take`'s `metadata` as `{key, value}` pairs keeps them closed (R-32). New enumerations: `DefinitionProblemCode`, `GovernanceState` (`none`, `governed`, `conflict`, `unreadable`), the approval answer (K-10), `change`, `action` (`close`, `notify`), each pinned in `contract_enumerations`. Each read schema is a root in `DATA_ROOTS` (F-15).
+
+**Goldens.** `tests/fixtures/cli_v1/`: `agent_list.json`, `agent_show.json`, `agent_check.json`, `queue_list.json`, `queue_show.json`, `factory_approve_list.json`, `factory_approve.json`, and `agent_list_text.txt`, `factory_approve_list_text.txt`. `tests/fixtures/mutation_v1/`: `agent_add.json`, `agent_save.json`, `queue_add.json`, `queue_save.json` (every bound command needs a golden, F-15) and `agent_add_pull_request_mode.json` (the new code's).
 
 ## Testing
 
 Each test is at the cheapest layer that catches its regression (AGENTS.md); no SSH case, since nothing here touches a transport.
 
-- **Library unit tests** (`src/factory/*_tests.rs`), table-driven: workflow rules (A1), agents, `take` and prompts (A2), URLs and governance (A3, registrations in a temporary data directory with local `git2` repositories), the store and waiting (A4, a temporary factory directory, an injected `OffsetDateTime`), `apply_definition_write` (pure, one table), approval by write (A6).
-- **The write path** (`src/repository/definition_write_tests.rs`, library): Task 5's design-checkpoint tests.
-- **CLI, `cli` target**: a new module `tests/cli/factory.rs` (`#[path]` line in `tests/cli.rs`): the writes (A5), the reads (A7), `factory approve` (A8). A published primary is made by writing `refs/remotes/origin/<primary>` in the fixture, with no fetch. `cli_environment` gains `MANYHANDS_FACTORY_DIR` handling (E-16).
-- **Shared conformance** (`tests/support/conformance.rs`, `tests/mutation_replay/conformance.rs`): a row per new command for replay, `request_mismatch`, refusal without a record and `not_confirmable` (E-11).
+- **Library unit tests** (`src/factory/*_tests.rs`), table-driven: workflow rules and several faults in one file (A1), agents, `take` and prompts (A2), URLs and governance over hand-built `RegisteredSet`s (A3), the store and waiting (A4, a temporary factory directory, an injected `OffsetDateTime`), `apply_definition_write` (pure, one table).
+- **Library tests with registrations** (`src/repository/read/factory.rs` tests): `definition_sets` over repositories registered as F-13's pattern does, a registration's URL among them (A3).
+- **The write step** (`src/repository/definition_write_tests.rs`, library): Task 6's design-checkpoint tests (A5, A6). The identity row runs in the `cli` target, where `cli_environment` isolates `HOME` and `GIT_CONFIG_GLOBAL` (F-12, R-21).
+- **CLI, `cli` target**: a new module `tests/cli/factory.rs` (`#[path]` line in `tests/cli.rs`): the writes (A5, A6), the reads (A7), `factory approve` (A8), and a check that the six reads change nothing, standing in for the `C1`-only checks of F-8 (R-27). A published primary is made by writing `refs/remotes/origin/<primary>` in the fixture, with no fetch.
+- **Shared conformance** (`tests/support/conformance.rs`, `tests/mutation_replay/conformance.rs`): a row per new command for replay, `request_mismatch`, refusal without a record and `not_confirmable` (E-11). `setup_pending` is proved at this layer and by `command.rs`'s gate tables, not through the binary.
 - **Contract tests**: the named edits below.
 
 ## Named Edits To Pre-Existing Tests
 
-Each is an addition for the new verbs, code or shapes; none weakens an assertion. Line numbers are at `ced86d39`.
+Each is an addition for the new verbs, code, operation or shapes; none weakens an assertion. Line numbers are at `ced86d39`. The task that makes each is in the plan.
 
 - E-1. `src/bin/manyhands-cli/catalog_tests.rs` `DESIGN` (`:3`): the ten verbs under `C5`.
 - E-2. `catalog_tests.rs` `catalog_repository_rules_and_planned_metadata_match_the_design` (`:148`): `queue list`, `queue show` and `factory approve` refuse `--repo`.
@@ -232,24 +273,31 @@ Each is an addition for the new verbs, code or shapes; none weakens an assertion
 - E-6. `inventory.rs` `DATA` (`:109`): ten entries.
 - E-7. `tests/fixtures/cli_v1/help_root.json` and `help_root_text.txt`: regenerated (`MANYHANDS_UPDATE_GOLDEN=1`).
 - E-8. `tests/support/cli.rs` `CLI_CASES` (`:217`) and `CLI_TEXT_CASES` (`:440`), `tests/support/mutation_golden.rs` `CASES` (`:21`): the new goldens.
-- E-9. `tests/read_contract.rs` `contract_enumerations` (`:729`): the new enumerations, and the `code` enumeration gains `pull_request_mode`.
-- E-10. `tests/mutation_contract.rs` `DATA_ROOTS` (`:1615`): 81 to 82 (`definition_write`).
+- E-9. `tests/read_contract.rs` `contract_enumerations` (`:729`): the new enumerations; the `code` enumeration gains `pull_request_mode`; the operation action enumeration gains `write_definition`.
+- E-10. `tests/mutation_contract.rs` `DATA_ROOTS` (`:1615`): 81 to 88, by task: `definition_write` (82), `agent_list`, `agent_show`, `agent_check` (85), `queue_list`, `queue_show` (87), `factory_approve` (88).
 - E-11. `tests/support/conformance.rs` `HOMES` (`:59`): 50 to 54, homed in the replay target; rows in `tests/mutation_replay/conformance.rs`.
 - E-12. `src/repository/mutation/command.rs` tests (`:913`, `:963`, `:1291`, `:1378`): a row per new command.
 - E-13. `src/results_tests.rs` `DESIGN_CODES` (`:34`): 76 to 77, and the message list.
-- E-14. The exit and audit tables Cycle 03's `0631cd02` touched for `publication_off` (`tests/cli/exits.rs`, `tests/cli/collaboration_exits.rs`): `pull_request_mode`'s row and counts, by the same rule.
-- E-15. `tests/cli/skills.rs` `AUTONOMY` (`:410`): the four writes.
-- E-16. `tests/support/cli.rs` `cli_environment` (`:88`), in Task 6: removes `MANYHANDS_FACTORY_DIR`, and sets it to the environment's own temporary directory when a test asks (a new `CliEnv` member).
-- E-17. Any other test that enumerates commands, codes or schemas and fails at Task 0's sweep or at the gate: logged in the ledger as E-17 onward with its reason.
+- E-14. The exit and audit tables Cycle 03's `0631cd02` touched for `publication_off` (`tests/cli/exits.rs`, `tests/cli/collaboration_exits.rs`) and `tests/cli/recovery_tables.rs:539` (the audit's C5 bindings, 11 to 15): `pull_request_mode`'s rows and counts, in the same commit as the audit's lines (D-5), by the rule F-10 names.
+- E-15. `tests/cli/skills.rs` `AUTONOMY` (`:410`): the four writes, and `factory approve` as a second exception beside `request cancel` (decision 8).
+- E-16. `tests/support/cli.rs` `cli_environment` (`:88`): removes `MANYHANDS_FACTORY_DIR`, then sets it to an absent path under the environment's temporary directory by default (so no run reaches a real factory directory, Windows included, F-12), and to a test's own directory when it asks (a new `CliEnv` member).
+- E-17. Any other test that enumerates commands, codes, operations, steps or schemas and fails at Task 0's sweep or later: logged in the ledger as E-26 onward with its reason.
 - E-18. If Cycle 02 merged first: its queue-suggestion test gains the definitions' source.
+- E-19. `src/repository/recovery.rs`: the step-name pin (`:4210`) gains the two new steps.
+- E-20. `tests/read_contract.rs` `LOCAL_ACTIONS` (`:690`): 17 to 18, `write_definition`.
+- E-21. `src/repository/mutation/outcome_tests.rs` (`:107`, `:191`): the two new `RepositoryErrorKind` variants' codes.
+- E-22. `src/repository/mutation/command.rs`'s other tables that the compiler or Task 0 finds for the new commands (as E-12).
+- E-23. `src/desktop/model/activity/copy/states.rs` `ACTION_WORDS` (`:333`, 24 to 25) and its wording test: `write_definition`'s words. Cycle 02's area: told to that session before it is made.
+- E-24. `tests/mutation_contract.rs` `every_result_code_has_a_mutation_golden_or_a_reason_none_has_it` (`:1910`): run once `agent_add_pull_request_mode.json` lands; no exemption is added.
+- E-25. Any test that pins `OperationAction`'s values in `src/repository/read/` or the four operation schemas: the new value.
 
 ## Document Amendments
 
-- D-1. **CLI contract**: taxonomy rows for the ten verbs and the new counts (95 verbs, 52 mutating, 28 input-taking); the four writes' inputs and data; the reads' data; `pull_request_mode` after `publication_off` in every ordered code list; `--repo` refused for `queue list`, `queue show` and `factory approve`; the setup gate (`Refused`) and publication gate (`Carries`) rows; `MANYHANDS_FACTORY_DIR`.
+- D-1. **CLI contract**: taxonomy rows for the ten verbs and the new counts (95 verbs, 52 mutating, 28 input-taking); "Every C5 verb requires `--repo`" (line 138) and the recovery tables' rule for C5 verbs amended for the three that refuse it; the four writes' inputs (with `take` as closed objects, R-32), data and answers (K-8's table), and their recovery; the reads' data and the departure of decision 10; `factory approve` (decision 8); `pull_request_mode` after `publication_off` in every ordered code list; `write_definition` in the operation actions; `--repo` refused for `queue list`, `queue show` and `factory approve`; the setup gate (`Refused`) and publication gate (`Carries`) rows; `MANYHANDS_FACTORY_DIR`.
 - D-2. **Canonical content schema**: `.manyhands/factory/` holds tracked definition files that are not items, not indexed and not validated as items; an agent file must not carry `manyhands_managed`.
-- D-3. **Implementation Queues RFC**: a dated amendment to "Definitions" recording decisions 1 to 3 and 5, and the `readiness` rule.
-- D-4. **Implementation Queues PRD**: an amendment note on `MH-AGENT-001` and `MH-AGENT-003`: `serves` is per set (RFC decision 9).
-- D-5. **API audit** (`docs/research/wave-03-api-audit.md`): the new code's rows and counts, as `0631cd02` did.
+- D-3. **Implementation Queues RFC**: a dated amendment to "Definitions" recording decisions 1 to 5 and 8 to 11, the `readiness` rule and `close` on one status.
+- D-4. **Implementation Queues PRD**: an amendment note on `MH-AGENT-001` and `MH-AGENT-003` (`serves` is per set, RFC decision 9) and on `MH-AGENT-002`'s second bullet (decision 2).
+- D-5. **API audit** (`docs/research/wave-03-api-audit.md`): the four writes in the "C5 bindings and result-set key" table and the new code's rows and counts, as `0631cd02` did, landed with E-14.
 - D-6. **Skills**, both trees (`skills/` and `.agents/skills/`): the autonomy reference puts the four writes under "show the person first", `factory approve --digest` under "hand to the person", and the reads under "run alone".
 
 ## Rulings
@@ -258,10 +306,10 @@ Each is an addition for the new verbs, code or shapes; none weakens an assertion
 - R-2. Only mode `100644`, at most 256 KiB, UTF-8. Cost: an executable definition file is refused until its mode is fixed.
 - R-3. `unexpected_path` is reported and invalidates nothing. Cost: a misplaced agent file (`agents/x/y.md`) is reported, not run.
 - R-4. Agent and harness names `^[a-z][a-z0-9-]{0,63}$`. Cost: a name with capitals or underscores is invalid.
-- R-5. One closed problem enum, file-scoped; `unexpected_path` and `unmatched_url` do not invalidate. Cost: a new problem is a new enum value (non-breaking under the contract's rule).
+- R-5. One closed problem enumeration, Part A's table; governance is reported apart. Cost: a new problem is a new value (non-breaking under the contract's rule).
 - R-6. Reserving an always-reserved status or field is allowed. Cost: none beyond a redundant line.
-- R-7. List conditions take lists only, no scalar shorthand; `take` is checked by the library, not the input schema. Cost: `status: open` is invalid; it must be `status: [open]`.
-- R-8. `metadata` conditions are text equality (`MetadataMatch` with `Some`); there is no "key present" form. Cost: matching on a key's presence needs a later addition.
+- R-7. List conditions take lists only; a scalar is `invalid_value`. Cost: `status: open` is invalid; it must be `status: [open]`.
+- R-8. `metadata` conditions are equality on a string, integer or boolean, compared as text, as Cycle 01's `--metadata key=value`; there is no "key present" form. Cost: matching on a key's presence needs a later addition.
 - R-9. `readiness` takes `ready` only. Cost: none, since the dispatcher never takes a blocked ticket.
 - R-10. Placeholders: the seven names, `{{` and `}}`; anything else is a problem. Cost: a prompt with literal braces must double them.
 - R-11. The factory directory: `MANYHANDS_FACTORY_DIR`, else `BaseDirs::data_local_dir()/manyhands-factory`; the library takes it from the service. Cost: on macOS and Windows the default sits under the platform's local data directory, which the RFC did not name.
@@ -269,22 +317,29 @@ Each is an addition for the new verbs, code or shapes; none weakens an assertion
 - R-13. BLAKE3 of the bytes, no domain prefix. Cost: a format change later invalidates every approval.
 - R-14. Approval keyed by the normalised URL text and the path. Cost: changing a repository's remote URL makes every file wait again.
 - R-15. A set whose workflow parses covers by `serves` even when invalid. Cost: a broken hub pauses its repositories until fixed, by intent.
-- R-16. Own coverage by registration, not by URL. Cost: none found; two clones of one URL do not contest each other.
-- R-17. `declared_queue_names`, wired by whichever of Cycles 02 and 04 lands second. Cost: one small extra task if Cycle 02 lands first.
-- R-18. Four commands, one binding, run alone, setup gate `Refused`, publication gate `Carries`. Cost: none known.
-- R-19. `pull_request_mode` checked before acceptance from HEAD's configuration, and again under the lease. Cost: none known.
-- R-20. One path clean, one path committed, one Git index entry updated; `ensure_configuration_path_clean` becomes a call of the path version. Cost: a staged change to the same path refuses the write (`worktree_not_clean`).
-- R-21. The identity as ticket saves resolve it (effective configuration), not `remote select`'s local configuration only. Cost: a commit made with a global identity, as saves already are.
+- R-16. Own coverage by registration, not by URL. Cost: none found; two clones of one served repository do not contest each other.
+- R-17. `declared_queue_names`, wired by whichever of Cycles 02 and 04 runs `ticket close` second, each checking `origin/main` immediately before its close (the rule Cycle 02's revision 3 states too). Cost: one small task, its review and the owner's re-approval, if Cycle 02 closes first.
+- R-18. Four commands, four `Mutation` variants, one binding; unconfirmed; setup gate `Refused` and publication gate `Carries`. Cost: none known.
+- R-19. `pull_request_mode` checked before acceptance from HEAD's configuration, and again under the lease; an invalid configuration passes to the domain step. Cost: none known.
+- R-20. A new strict one-path check, a one-path tree and a one-path index update; `ensure_configuration_path_clean`, `configuration_tree` and `publish_configuration_index` and their three callers are unchanged, so `remote select` and setup changes behave as before. Cost: a staged change to the definition file itself refuses the write (`worktree_not_clean`), where `remote select` would accept an ancestor's staged configuration.
+- R-21. The identity from the merged Git configuration, as `remote select` and ticket saves read it (F-6). The no-identity case is tested through the binary, whose environment isolates the global configuration. Cost: none known.
 - R-22. Commit messages `Add agent <name>`, `Change agent <name>`, `Add queue <name>`, `Change queue <name>`. Cost: none.
 - R-23. `agent show`'s `observation` is the file's digest text. Cost: a save after a change and a change back is accepted, since the content is what was read.
-- R-24. Agent files written whole in the order `harness`, `model`, `may_set`, `take`, then the body; `workflow.toml` edited with `toml_edit` 0.22 (already in the lock, now a direct dependency). Cost: front-matter comments lost on `agent save` (Known Limits).
-- R-25. Approval by write attempted once, after the commit; a re-entered request answers `unrecorded`. Cost: after a crash in that window the operator approves with `factory approve`.
-- R-26. `factory approve` outside the mutation boundary, like `request cancel`. Cost: no replay record; approving twice is `already_applied`.
-- R-27. Every new verb tagged `C5`, built as a `CommandSpec` literal. Cost: the tag no longer names a Cycle; no test counts `C5`.
+- R-24. Agent files written whole in the order `harness`, `model`, `may_set`, `take`, then the body; `workflow.toml` edited with `toml_edit` 0.22 (already in the lock, now a direct dependency), keeping a changed value's trailing comment and appending a table after the last `[[queue]]`. Cost: front-matter comments lost on `agent save` (Known Limits).
+- R-25. Approval by write is recorded once, in the first run, after the commit; a re-entered request only reads the store. Cost: after a crash before the store write, the operator approves with `factory approve`.
+- R-26. `factory approve` outside the mutation boundary, like `request cancel`, pinned in `AUTONOMY` (decision 8). Cost: no replay record; approving twice is `already_applied`.
+- R-27. Every new verb tagged `C5`, built as a `CommandSpec` literal. Cost: the tag no longer names a Cycle; the `C1`-only generic checks of F-8 skip the new reads, so `tests/cli/factory.rs` checks that they change nothing.
 - R-28. The queue reads list an unreadable registration with its code and carry on. Cost: none known.
 - R-29. Open means not closed; closing tickets are listed and marked. Cost: none known.
 - R-30. Unified diff with three lines of context through `git2::Patch`. Cost: none known.
-- R-31. A registration whose set cannot be read is `unreadable` and covers nothing. Cost: a hub that cannot be read stops governing until it can.
+- R-31. A registration whose set cannot be read is `unreadable` and covers nothing it can be sure of; decision 9 marks the rest incomplete. Cost: decision 9's.
+- R-32. In JSON, `take` alternatives are closed objects and `metadata` conditions `{key, value}` pairs, in the inputs and in `agent show`; the agent file keeps YAML's mapping. Cost: JSON and YAML spell `metadata` differently.
+- R-33. Definitions parsed into `toml::Table` and `serde_yaml::Mapping` and checked by hand, every problem with its location. Cost: more checking code than derived structures.
+- R-34. One new journalled operation, `write_definition`, with two steps, through an outer entry like `set_publication_remote`'s. Cost: a published action value and the pins of F-16.
+- R-35. The store file pre-created with mode 0600 before SQLite opens it. Cost: none known.
+- R-36. A write refuses an unparsable base with `invalid_input`, and refuses only problems it introduces. Cost: a broken agent file is fixed by hand before `agent save` can change it.
+- R-37. Recovery as `remote select`'s: resume finishes, abandon reports the file; a stopped write holds the repository's other writes. Cost: none known.
+- R-38. The audit's C5 bindings table gains the four writes. Cost: the recovery tables' C5 rule covers them, which D-1 states.
 
 ## Known Limits
 
@@ -292,13 +347,14 @@ The Cycle document's Known Limits.
 
 ## Unverified
 
-- Whether a commit touching only `.manyhands/factory/` needs the index refresh hand-off F-6 makes. Task 5 keeps it and its test shows whether the index reads current after the write.
-- Whether `src/desktop/` has total matches over `Command` that the four new commands reach; the compiler finds them at Task 6.
-- The exact rows Cycle 03 added to `tests/cli/exits.rs` and `collaboration_exits.rs` for `publication_off`; Task 5 reads them and follows the same rule (E-14).
+- Whether a commit touching only `.manyhands/factory/` needs the index refresh hand-off F-6 makes. Task 6 keeps it and its test shows whether the index reads current after the write.
+- Whether `src/desktop/` has total matches over `Command` that the four new commands reach, beyond `ACTION_WORDS`; the compiler finds them at Task 7.
+- The escaping function's name (Task 0).
+- Which `Writes` class abandon reports for the new operation (Task 6's checkpoint).
 
 ## Design Checkpoint Obligations
 
-Task 5 (the write path) is test-first and stops for a design checkpoint: its tests and the domain step's shape are reviewed on the most capable model before Task 6 puts it behind the mutation boundary and the CLI.
+Task 6 (the write step) is test-first and stops for a design checkpoint: its tests and the domain step's shape, journal, re-entry and abandon are reviewed on the most capable model before Task 7 puts it behind the mutation boundary and the CLI.
 
 ## Alternatives Rejected
 
@@ -309,14 +365,18 @@ Task 5 (the write path) is test-first and stops for a design checkpoint: its tes
 - **Ignoring unknown keys**: decision 4.
 - **`invalid_configuration` for the pull-request refusal**: decision 5.
 - **Workflow verbs**: decision 6.
+- **A confirmed `factory approve`**: decision 8.
+- **Falling back to own sets when a hub cannot be read**: decision 9.
+- **Making `ensure_configuration_path_clean` the general check**: it is deliberately lenient for configuration changes (F-6).
+- **Open `take` objects in the input schema**: the contract allows only `metadata` members to be open (F-15).
 - **Approvals in the Manyhands registry**: the RFC keeps the store out of every data directory.
 - **The Git blob ID as the digest**: SHA-1, not what `b3sum` or any other Manyhands digest uses.
 
 ## Risks
 
-- **Hand-kept counts and tables.** Cycles 01 and 03 found several only at the gate. Task 0 sweeps for every test that enumerates verbs, codes, schemas and goldens, and the plan names each (E-1 to E-16).
-- **Cycle 02 running beside it.** The two share no files except possibly the skills; whichever merges second reruns the targets both changed.
-- **The trust rules of approval.** A fault could approve content nobody reviewed. Decisions 1 and 2 are each a library test row, and the final review is asked to attack them.
+- **Hand-kept counts and tables.** Cycles 01 and 03 found several only at the gate. Task 0 sweeps for every test that enumerates verbs, codes, operations, steps, schemas and goldens, and the plan names each (E-1 to E-25).
+- **Cycle 02 running beside it.** The shared file is `ACTION_WORDS` (E-23); whichever merges second reruns the targets both changed.
+- **The trust rules of approval.** A fault could approve content nobody reviewed. Decisions 1, 2 and 8 are each a test row, and the final review is asked to attack them.
 - **`serde_yaml` is deprecated upstream.** It is the only YAML parser in the tree; this Cycle adds no other.
 
 ## Review Record
@@ -325,8 +385,23 @@ Task 5 (the write path) is test-first and stops for a design checkpoint: its tes
 | --- | --- | --- | --- | --- |
 | Planning research | `split_front_matter` is private and returns item problems | ruling | R-1 | F-2 |
 | Planning research | `forge::parse` keeps port 22 | ruling | `RepositoryUrl` drops it | F-5 |
-| Planning research | `ensure_configuration_path_clean` is hard-wired to one path | ruling | R-20 | F-6 |
 | Planning research | `available()` tags reads `C1`, which counted tests pin | ruling | R-27 | F-8 |
 | Planning research | No mode refusal exists | decision | Cycle decision 5 | F-9 |
 | Planning research | `MANYHANDS_FACTORY_DIR` unread; tests do not isolate it | ruling | R-11, E-16 | F-12 |
 | Planning research | `toml` drops comments on rewrite | ruling | R-24 | F-11 |
+| Review of revision 1, source | The configuration clean check is lenient and has three callers | settled | R-20 rewritten; new one-path helpers | F-6 |
+| Review of revision 1, source | Identity already comes from the merged configuration | settled | R-21 corrected; the identity row moved to the `cli` target | F-6, F-12 |
+| Review of revision 1, both | A new operation is a published enumeration value with pinned lists | ruling | R-34, E-9, E-19 to E-25, D-1 | F-16 |
+| Review of revision 1, both | `invalid_input` for the produced file is answered after acceptance | settled | K-8's table gives each row's record | Part D |
+| Review of revision 1, both | TOML and YAML errors stop at the first and name no location | ruling | R-33 | F-11 |
+| Review of revision 1, both | Open `take` objects | ruling | R-32 | F-15 |
+| Review of revision 1, both | `DATA_ROOTS` holds read roots; the audit drives the exit unions | settled | E-10 by task; E-14 with D-5 | F-10, F-15 |
+| Review of revision 1, both | Dead code between tasks; Tasks 5 and 6 too large | settled | Plan: items land with their first caller; the write split into Tasks 5, 6 and 7 | Plan |
+| Review of revision 1, contract | The reads' checks against the RFC | decision | Cycle decision 10 | RFC "Definitions" |
+| Review of revision 1, contract | `factory approve` trust; an unreadable hub; two clones of a hub | decision | Cycle decisions 8, 9, 11 | Cycle Review Record |
+| Review of revision 1, contract | `close` on several statuses | settled | One, from the RFC's approval check step 5 | RFC "The approval check" |
+| Review of revision 1, contract | A hub in pull-request mode | settled | Covers none (K-6) | RFC "The dispatcher" |
+| Review of revision 1, contract | Closing tickets in the filter | settled | `ClosureFilter::Open` includes them; Cycle 06's rule | F-3 |
+| Review of revision 1, contract | Escaping the diff and the prompt | settled | Part E, "Escaping" | CLI contract, human output |
+| Review of revision 1, contract | Writes over an invalid base | ruling | R-36 | Part D step 5 |
+| Review of revision 1, source | `open_at` creates a registry; the store's file mode | ruling | Part F; R-35 | F-12 |
