@@ -17,7 +17,7 @@ use manyhands::{
     },
     repository::{
         ClosureDto, ClosureState, IndexState, IndexStateDto, ItemContextDto, ItemContextKind,
-        ItemDto, ItemDtoKind,
+        ItemDto, ItemDtoKind, TicketFieldsDto,
     },
     results::ResultCode,
 };
@@ -136,6 +136,7 @@ pub(crate) fn shown_new_item(
         status,
         project,
         team,
+        fields: TicketFieldsDto::default(),
         closure: (kind == ItemDtoKind::Ticket).then_some(ClosureDto {
             state: ClosureState::Open,
             closed_at: None,

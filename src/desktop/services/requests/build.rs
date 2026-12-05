@@ -238,6 +238,7 @@ impl Intent {
                 parent: parent.clone(),
                 observation: observation.clone(),
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
             Self::ContextPrepare {
                 root,
@@ -304,6 +305,7 @@ impl Intent {
                 parent: parent.clone(),
                 initials: None,
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
             Self::DocumentMove {
                 root,

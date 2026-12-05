@@ -77,7 +77,10 @@ pub struct MetadataProblem {
 /// relationship keys, for every kind.
 const COMMON_KEYS: [&str; 3] = ["id", "manyhands_managed", "manyhands_kind"];
 const DOCUMENT_KEYS: [&str; 1] = ["title"];
-const TICKET_KEYS: [&str; 10] = [
+/// A ticket's own keys. `slug`, `parent` and `deps` are read from the
+/// mapping as relationships, and `queue`, `priority`, `assignee`, `worker`
+/// and `worker_since` as fields; the rest the parser takes out.
+const TICKET_KEYS: [&str; 15] = [
     "title",
     "type",
     "status",
@@ -88,6 +91,11 @@ const TICKET_KEYS: [&str; 10] = [
     "slug",
     "parent",
     "deps",
+    "queue",
+    "priority",
+    "assignee",
+    "worker",
+    "worker_since",
 ];
 const COMMENT_KEYS: [&str; 4] = ["item_id", "parent_id", "created_at", "created_by"];
 
@@ -102,7 +110,7 @@ pub fn is_owned_key(kind: MetadataKind, key: &str) -> bool {
 
 /// A key named in the owned-key table, without the prefix rule: the keys an
 /// item's `unknown_metadata` never holds (`slug`, `parent` and `deps` are
-/// read as relationships).
+/// read as relationships, the five field keys as fields).
 pub fn is_never_unknown(kind: MetadataKind, key: &str) -> bool {
     let named: &[&str] = match kind {
         MetadataKind::Document => &DOCUMENT_KEYS,

@@ -193,9 +193,9 @@ fn ticket_filter_helper_accepts_the_narrower_future_relationship_options() {
         assert_eq!(
             ticket_filter(&args),
             manyhands::repository::TicketFilter {
-                status: Some("open".into()),
-                ticket_type: Some("task".into()),
-                project: Some("manyhands".into()),
+                status: vec!["open".into()],
+                ticket_type: vec!["task".into()],
+                project: vec!["manyhands".into()],
                 ..Default::default()
             }
         );

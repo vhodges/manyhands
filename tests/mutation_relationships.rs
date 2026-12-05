@@ -219,6 +219,7 @@ fn a_create_writes_the_set_relationships_in_the_canonical_form() {
             parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
             slug: Some(SLUG.to_owned()),
             metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -252,6 +253,7 @@ fn a_create_without_options_writes_no_relationship_and_no_short_code() {
             parent: RelationshipWrite::Clear,
             slug: None,
             metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -279,6 +281,7 @@ fn an_empty_list_and_a_clear_both_remove_the_key() {
             parent: RelationshipWrite::Clear,
             slug: None,
             metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -303,6 +306,7 @@ fn an_edit_sets_and_replaces_relationships_where_the_keys_are() {
             parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
             slug: None,
             metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
 
@@ -408,6 +412,7 @@ fn other_unknown_keys_keep_their_values_and_order_and_new_keys_follow_them() {
             parent: RelationshipWrite::Set(items::item_id(RELATED_B)),
             slug: Some(SLUG.to_owned()),
             metadata: Default::default(),
+            fields: Default::default(),
         },
     ));
     let after = ticket(&fixture.root, TICKET_B);
@@ -474,6 +479,7 @@ fn an_interrupted_create_with_relationships_completes_once_as_first_written() {
         parent: RelationshipWrite::Set(items::item_id(RELATED_D)),
         slug: Some(SLUG.to_owned()),
         metadata: Default::default(),
+        fields: Default::default(),
     };
     let failing = support::FailOnce::at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence)
         .open_service(enabled.data_directory.path());
@@ -542,6 +548,7 @@ fn a_create_with_deps_parent_and_metadata_retried_after_its_write_writes_once() 
                 ),
             ],
         },
+        fields: Default::default(),
     };
     let failing = support::FailOnce::at(FailurePoint::AfterOwnedWriteBeforeLifecyclePersistence)
         .open_service(enabled.data_directory.path());

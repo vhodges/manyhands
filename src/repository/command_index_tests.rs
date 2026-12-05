@@ -323,6 +323,7 @@ impl Fixture {
             parent: RelationshipWrite::Unchanged,
             observation: self.token(id),
             metadata: Default::default(),
+            fields: Default::default(),
         }))
     }
 
@@ -421,6 +422,7 @@ fn ticket_create(f: &Fixture) -> Watched {
             parent: None,
             initials: None,
             metadata: Default::default(),
+            fields: Default::default(),
         }));
         assert_eq!(created.code, ResultCode::Ok, "{created:?}");
     })
