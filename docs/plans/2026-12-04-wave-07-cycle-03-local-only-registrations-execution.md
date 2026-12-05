@@ -225,3 +225,18 @@ Unfinished-record rows were created with `closure::begin_record` / `promotion::b
 - The fixture's enable input names only `primary_branch` (the stock input's slug prefix would make the configured clone answer `invalid_input`).
 - Review (Sonnet): spec compliant, approved; no Critical or Important; the four named risks checked. Minor, carried to the final review: `remote_rows` turns a missing table into an empty result (all six exist today); the call table's third field is used as "takes `--prepare`" though documented otherwise; the "unchanged" snapshots are mostly empty tables; the red run proves the first row only.
 - Task 9: complete (commits 92cc220..afaa47e, review clean).
+
+## Task 10
+
+- Commits `54a87f65..d89d00eb`: `0631cd02` "docs: publication off in the contracts, the audit and the skills" and fix round 1 `d89d00eb` "docs: a branch record's hold answers recovery_required". Implementer `cycle-implementer` (Sonnet 5.5).
+- D-1 (CLI contract: the enable, list and inspect rows, `--local-only`'s options row, the "Publication gate" subsection after "Pending setup gate", the dated `publication_off` paragraph, the four recovery rows, the no-effect finality row, the exit table's no-remote rows qualified, `comment add`'s `not_requested`, `context materialize`'s description), D-2 (Git workflow RFC "Publication off" and a sentence under "Promotion, Closure, and Cleanup"; the MVP RFC's pointer), D-3 (index RFC), D-4 (the audit: `publication_off` as an explicit term in the nine verbs' code sets, no new group), D-5 (seven skills, identical new text in `skills/` and `.agents/skills/`; three files keep their earlier differences), D-7 (runtime RFC). No historical document touched.
+- E-13 counts as Task 0 predicted: C2 union 54 → 55 (57 → 58) with `AUDIT_F2` and one `REASONS` entry; C4 50 → 51 (52 → 53) and C5 48 → 49 (51 → 52), each with a `ROWS` entry pointing at `the_local_only_journey`; C5 cells promote 43, close 45, withdraw 44, poll once 31. `recovery_tables.rs` accepted the four rows with `FAMILIES` untouched.
+- Tests: red (the C2, C4 and C5 count tests before the test files were edited), then green by exact name: 18 `--test cli` tests (exits, collaboration_exits, five recovery_tables, the C3 count, the inventory taxonomy) and 8 `skills::` tests. Fix round: the inventory taxonomy test and the five recovery_tables tests. Static gates clean.
+- The contract documents the actual codes of `context materialize`'s root checks (`wrong_branch`, `worktree_not_clean`) from Task 7's report.
+- Review (Sonnet): Needs fixes, one Important (the contract said a branch record's hold answers `ticket_closed`; it answers `recovery_required`). Fix round 1/5: 1 addressed, 0 open; scoped re-review (Sonnet) clean. Deferred minors (for the final review): the audit's C2 paragraph says "with its row" where `exits.rs` has a `REASONS` entry; no dated sentence for the C5 union counts; the promote row's note still says "its count of 42"; "hold refusal of a branch record's hold" reads clumsily.
+- Task 10: complete (commits 54a87f6..d89d00e, review clean after 1 fix round).
+
+## Task 11
+
+- Merge: `origin/main` still `cb3721d7`; `git merge-tree --write-tree HEAD origin/main` clean before the gates.
+- SSH targets selected from `git diff --name-only origin/main...HEAD` against AGENTS.md's table: `src/repository/remote/` (`ssh_transport`, `remote_observation`, `remote_synchronization`, `remote_merge_recovery`, `remote_polling`, `cli_remote`), `src/repository/mutation/` (`mutation_remote`), `src/repository/comment_publication*` (`comment_publication`); `src/repository/setup/`'s changes are covered by `mutation_remote`, which holds the setup cases; `tests/remote_polling.rs` and `tests/mutation_remote.rs` are in the set.
