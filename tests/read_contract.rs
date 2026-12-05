@@ -1228,6 +1228,20 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             Accessibility::ALL.map(Accessibility::as_str).to_vec(),
         ),
         (
+            "repository_summary.schema.json",
+            "publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
             "repository_configuration.schema.json",
             "state",
             ConfigurationState::ALL

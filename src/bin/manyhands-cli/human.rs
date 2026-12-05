@@ -4,8 +4,8 @@ use manyhands::repository::{
     CommentListDto, CycleListDto, DependencyTreeDto, DependencyTreeNodeDto, DocumentFolderListDto,
     HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto, ItemDtoKind, ItemListDto,
     KeyDto, KeyListDto, NewIdDto, OperationDto, OperationListDto, PlanDto, PollingStatusDto,
-    ProblemDto, PublicKeyDto, RemoteDto, RemoteListDto, RepositoryInspectionDto, RepositoryListDto,
-    RepositorySetupDto,
+    ProblemDto, PublicKeyDto, Publication, RemoteDto, RemoteListDto, RepositoryInspectionDto,
+    RepositoryListDto, RepositorySetupDto,
 };
 
 fn text(stdout: String) -> Human {
@@ -50,6 +50,10 @@ pub fn repository_list(data: &RepositoryListDto) -> Human {
             output
                 .stdout
                 .push_str(&format!("  setup={}", field(&setup.state)));
+        }
+        // Only a registration that does not publish says so.
+        if item.publication == Publication::Off {
+            output.stdout.push_str("  publication=off");
         }
         output.stdout.push('\n');
         index_note(&mut output, item.index.state.as_str());
@@ -121,6 +125,10 @@ pub fn repository_inspection(data: &RepositoryInspectionDto) -> Human {
         if let Some(name) = forge.kind.as_ref().or(forge.pull_request_url.as_ref()) {
             output.stdout.push_str(&format!("Forge: {}\n", field(name)));
         }
+    }
+    // Only a registration that does not publish says so.
+    if data.publication == Some(Publication::Off) {
+        output.stdout.push_str("Publication: off\n");
     }
     if let Some(setup) = &data.setup {
         output.stdout.push_str(&setup_lines(setup));

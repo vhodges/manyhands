@@ -6,6 +6,7 @@
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
+use crate::repository::Publication;
 use crate::results::{OperationFailureCode, ProblemCode, ResultCode, contract_enum};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -127,6 +128,9 @@ pub struct RepositorySummaryDto {
     pub setup: Option<RepositorySetupDto>,
     pub index: IndexStateDto,
     pub problem_count: u64,
+    /// Whether the registration may publish to its remote: `off` for one
+    /// enabled `--local-only`.
+    pub publication: Publication,
 }
 
 /// A setup put on a branch for a pull request, until it is merged: what it
@@ -260,6 +264,9 @@ pub struct RepositoryInspectionDto {
     pub identity_state: IdentityAvailability,
     pub remotes: Vec<RemoteDto>,
     pub operations: Vec<OperationDto>,
+    /// The registration's publication setting, or null for a root that is
+    /// not registered.
+    pub publication: Option<Publication>,
 }
 
 contract_enum!(
