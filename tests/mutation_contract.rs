@@ -21,7 +21,7 @@ use manyhands::{
         RemoteSelectInput, RepoCreateInput, RepoEnableInput, RepoRemoveInput, RepoSetupCancelInput,
         RepoSyncInput, RequestState, ResolveHistoryChoice, SharedKeyId, TicketCloseInput,
         TicketCreateInput, TicketSaveInput, TicketSlugAssignInput, TicketWithdrawClosureInput,
-        request_store, transport::SshAuthority,
+        keys::SessionCredentials, request_store, transport::SshAuthority,
     },
     results::{Effects, Envelope, Outcome, ResultCode},
 };
@@ -2388,7 +2388,31 @@ fn the_publication_gate_refuses_before_any_write() {
         "item sync at <root>/."
     );
 
+    // PG7: `host observe` is a read, not a command, and refuses in its own
+    // read: before the configuration is read (the off fixture's names an
+    // `origin` it lacks) and before any host is contacted. This target never
+    // starts the transport, so a connection would not answer this code.
+    let mut credentials = SessionCredentials::new(support::mutation::NoPassphrase);
+    for authority in [
+        None,
+        Some(SshAuthority {
+            host: "example.invalid".to_owned(),
+            port: 22,
+        }),
+    ] {
+        for _ in 0..2 {
+            let observed =
+                off.service
+                    .observe_host(&off.root, authority.as_ref(), &mut credentials);
+            assert_refused(&observed, "host observe");
+            assert_eq!(observed.request_id, None, "host observe");
+        }
+    }
+    assert_eq!(registry_dump(off.data.path()), before, "host observe");
+
     let on = World::new();
+    let observed = on.service.observe_host(&on.root, None, &mut credentials);
+    assert_ne!(observed.code, ResultCode::PublicationOff, "host observe");
     for (index, name) in REFUSED.into_iter().enumerate() {
         // A request of its own: the commands differ, and a record is kept.
         let request = format!("01ARZ3NDEKTSV4RRFFQ69G5F{:02}", 10 + index);

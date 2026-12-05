@@ -327,6 +327,15 @@ pub(crate) trait Backend: Send + Sync + 'static {
         self.service().list_remotes_redacted(repo)
     }
 
+    /// The registration's publication setting (Wave 07 Cycle 03, design
+    /// Part F): the scheduler reads `NotPolled` for a root with publication
+    /// off, before it reads the remotes (R-12). `None` for an unregistered
+    /// root and a read that failed, which the scheduler reads as before. A
+    /// local read that contacts nothing.
+    fn publication(&self, root: &Path) -> Option<manyhands::repository::Publication> {
+        self.service().registration_publication(root).ok().flatten()
+    }
+
     /// Whether the policy lets an automatic poll go ahead. Contacts
     /// nothing.
     fn poll_eligibility(&self, root: &Path) -> Result<AutomaticPollEligibility, RepositoryError> {

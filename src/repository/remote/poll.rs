@@ -1234,6 +1234,9 @@ pub enum PollIneligibility {
     Paused,
     RecoverySuspended,
     NotDue,
+    /// The registration has publication off (Wave 07 Cycle 03): nothing
+    /// polls it, so no deadline is given.
+    PublicationOff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1311,6 +1314,18 @@ fn automatic_poll_eligibility_at(
     root: &Path,
     now: OffsetDateTime,
 ) -> Result<AutomaticPollEligibility, RepositoryError> {
+    // Before the transaction, so that not even the `NotDue` clamp is written
+    // for a registration with publication off (R-11). A registry that cannot
+    // be read here is left to the transaction's own read.
+    if matches!(
+        service.registration_publication(root),
+        Ok(Some(crate::repository::Publication::Off))
+    ) {
+        return Ok(AutomaticPollEligibility::NotEligible {
+            reason: PollIneligibility::PublicationOff,
+            next_eligible_at: None,
+        });
+    }
     state::with_transaction(service, root, |tx, id| {
         let (policy, _, next) = state::select_polling_status(tx, id)
             .map_err(|_| state::recovery_required())?
@@ -1656,6 +1671,9 @@ pub enum RemotePollError {
     PollYielding,
     Interrupted,
     ConflictPending,
+    /// The registration has publication off: nothing is polled, written or
+    /// contacted (Wave 07 Cycle 03, design Part B item 7).
+    PublicationOff,
 }
 impl std::fmt::Debug for RemotePollError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1671,6 +1689,7 @@ impl std::fmt::Display for RemotePollError {
             Self::PollYielding => "remote poll yielding",
             Self::Interrupted => "remote poll interrupted",
             Self::ConflictPending => "remote poll conflict pending",
+            Self::PublicationOff => "publication is off for this registration",
         })
     }
 }
@@ -1738,6 +1757,17 @@ impl RepositoryService {
         original: Option<&crate::repository::mutation::Accepted>,
         live: &mut Option<crate::repository::context_retirement::handoff::Live>,
     ) -> Result<RemotePollResult, RemotePollError> {
+        // First, before anything is read for the poll or written, the setup
+        // completion below included: a registration with publication off is
+        // never polled, whichever entry asked (R-11, R-31). An unregistered
+        // root, or a registry that cannot be read here, refuses nothing: the
+        // poll's own reads answer for it as they always have.
+        if matches!(
+            self.registration_publication(&request.root),
+            Ok(Some(crate::repository::Publication::Off))
+        ) {
+            return Err(RemotePollError::PublicationOff);
+        }
         let root = request.root.clone();
         let result = self.poll_probed_inner(request, session, probe, original, live);
         let _ = crate::repository::setup::complete::finish(self, &root);

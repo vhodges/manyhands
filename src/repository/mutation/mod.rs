@@ -45,6 +45,10 @@ use super::{
 mod bind;
 // Private shared-domain authority input, not a new mutation/DTO/CLI binding.
 pub(crate) use bind::Accepted;
+// An `Accepted` is built by hand only in the library's tests, which reach it
+// from outside this module (the poll's refusal of an off registration).
+#[cfg(test)]
+pub(crate) use evidence::Position;
 pub(crate) mod command;
 mod confirm;
 mod context;
