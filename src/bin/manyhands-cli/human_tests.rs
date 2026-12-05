@@ -343,6 +343,84 @@ fn content_item_lists_keep_one_line_per_entry_and_mark_lifecycle_and_nonconformi
 }
 
 #[test]
+fn ticket_show_prints_the_fields_after_team() {
+    let lines = |item: &ItemDto| -> Vec<String> {
+        item_show(item)
+            .stdout
+            .lines()
+            .skip_while(|line| !line.starts_with("Team:"))
+            .take_while(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut ticket = content_item();
+    ticket.kind = ItemDtoKind::Ticket;
+    ticket.team = Some("core".into());
+    ticket
+        .unknown_metadata
+        .insert("a".into(), serde_json::json!(1));
+
+    // All five set: in order, right after `Team:`, before `Metadata:`.
+    ticket.fields = TicketFieldsDto {
+        queue: Some("implementation".into()),
+        priority: Some(2),
+        assignee: Some("Ada Lovelace <ada@example.com>".into()),
+        worker: Some("impl-1 <noreply@manyhands.invalid>".into()),
+        worker_since: Some("2026-12-04T09:30:00Z".into()),
+    };
+    assert_eq!(
+        lines(&ticket)[..7],
+        [
+            "Team: core",
+            "Queue: implementation",
+            "Priority: 2",
+            "Assignee: Ada Lovelace <ada@example.com>",
+            "Worker: impl-1 <noreply@manyhands.invalid>",
+            "Worker since: 2026-12-04T09:30:00Z",
+            "Metadata: a = 1",
+        ]
+    );
+
+    // None set: dashes, and no worker lines.
+    ticket.fields = TicketFieldsDto::default();
+    assert_eq!(
+        lines(&ticket)[..5],
+        [
+            "Team: core",
+            "Queue: -",
+            "Priority: -",
+            "Assignee: -",
+            "Metadata: a = 1",
+        ]
+    );
+    assert!(!item_show(&ticket).stdout.contains("Worker"));
+
+    // A control character in a field is escaped as `field` escapes it.
+    ticket.fields.queue = Some("impl\nforged\u{1b}".into());
+    assert_eq!(lines(&ticket)[1], "Queue: impl\\nforged\\u{1b}");
+
+    // A document prints none of the five lines.
+    let mut document = content_item();
+    document.fields = TicketFieldsDto {
+        queue: Some("implementation".into()),
+        priority: Some(2),
+        assignee: Some("Ada".into()),
+        worker: Some("impl-1".into()),
+        worker_since: Some("2026-12-04T09:30:00Z".into()),
+    };
+    let stdout = item_show(&document).stdout;
+    for label in [
+        "Queue:",
+        "Priority:",
+        "Assignee:",
+        "Worker:",
+        "Worker since:",
+    ] {
+        assert!(!stdout.contains(label), "{label}");
+    }
+}
+
+#[test]
 fn show_names_the_publication_and_the_pull_request_link_when_it_has_them() {
     let mut item = content_item();
     item.kind = ItemDtoKind::Ticket;
@@ -470,7 +548,7 @@ fn content_show_escapes_metadata_but_preserves_requested_body_bytes() {
     assert_eq!(body, item.body.as_deref().unwrap());
     let after_team: Vec<_> = metadata
         .lines()
-        .skip_while(|line| !line.starts_with("Team:"))
+        .skip_while(|line| !line.starts_with("Assignee:"))
         .skip(1)
         .take(2)
         .collect();
