@@ -51,11 +51,13 @@
 //! for `context prepare`.
 //!
 //! **Re-entry.** As for `context prepare`, except for a row that completed
-//! and recorded its checkpoint (the hand-off after a worktree it made): the
-//! request is answered from the worktree, `ok` with `created` true when it
-//! is there on the branch and `external_change` when it is not (the
-//! context was released or moved since), where `context prepare` answers
-//! `internal_error` (R-28).
+//! and recorded its checkpoint: the request is answered from the worktree,
+//! `ok` with `created` true when it is there on the branch and
+//! `external_change` when it is not (the context was released or moved
+//! since), where `context prepare` answers `internal_error` (R-28). A run
+//! that made the worktree records no checkpoint (ruling 7-1), so that path
+//! is a safeguard for a checkpointed row: an ordinary lost answer runs again
+//! as new and is `already_applied` with `created` false.
 //!
 //! # `context release`
 //!
@@ -645,9 +647,10 @@ impl Binding for ContextMaterializeBinding {
         Command::ContextMaterialize
     }
 
-    /// A completed row without a checkpoint step found the worktree there
-    /// already and did nothing: run as new, the request finds it again and
-    /// is `already_applied` (K-8).
+    /// A completed row without a checkpoint step either found the worktree
+    /// there already or made it: an ordinary run that made it records no
+    /// checkpoint (ruling 7-1). Run as new, the request finds the worktree
+    /// and is `already_applied` (K-8), with `created` false.
     fn ended_without_checkpoint(&self) -> EndedWithoutCheckpoint {
         EndedWithoutCheckpoint::DidNothing
     }

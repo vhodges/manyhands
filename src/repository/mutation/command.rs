@@ -718,7 +718,9 @@ impl Command {
             // and commit them; its continuation then reports the stages
             // of the synchronization's safe points.
             | Self::ConflictResolve
-            // What a context preparation does first is cut the branch.
+            // What a context preparation does first is cut the branch;
+            // what a materialization does first is make the worktree,
+            // for a branch that exists.
             | Self::ContextPrepare
             | Self::ContextMaterialize
             // What a context release does is remove the worktree and
@@ -865,9 +867,9 @@ impl Command {
             // A directory that holds nothing is made and nothing else:
             // there is nothing to show first.
             | Self::FolderCreate
-            // A work context is a branch and a worktree cut from
-            // primary's head, with no content of the caller's in them:
-            // there is nothing to show first.
+            // A work context is a worktree, on a branch cut from
+            // primary's head or one that exists, with no content of the
+            // caller's in them: there is nothing to show first.
             | Self::ContextPrepare
             | Self::ContextMaterialize
             // A release removes only a context that holds nothing of
