@@ -95,9 +95,8 @@ fn verb_command(spec: &CommandSpec) -> Command {
                 let name = option.name.strip_prefix("--").expect("catalog long option");
                 let mut arg = Arg::new(name).long(name).help(option.summary);
                 if let Some(value) = option.value {
-                    // `--metadata` is the one repeatable option; `Append`
-                    // does not take the root's `args_override_self`.
-                    let action = if name == "metadata" {
+                    // `Append` does not take the root's `args_override_self`.
+                    let action = if option.repeatable {
                         ArgAction::Append
                     } else {
                         ArgAction::Set
@@ -264,6 +263,9 @@ fn validate(command: &CommandSpec, args: &ArgMatches) -> Result<(), String> {
                     ));
                 }
             }
+            if command.resource == "ticket" {
+                ticket_field_filters(args)?;
+            }
             if (command.resource, command.verb) == ("ticket", "list")
                 && args.get_flag("ready")
                 && args.get_flag("blocked")
@@ -279,6 +281,47 @@ fn validate(command: &CommandSpec, args: &ArgMatches) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// The rules of the field filters of a ticket verb that has them.
+fn ticket_field_filters(args: &ArgMatches) -> Result<(), String> {
+    let given = |name: &str| {
+        args.try_get_many::<String>(name)
+            .is_ok_and(|values| values.is_some())
+    };
+    let set = |name: &str| args.try_get_one::<bool>(name).ok().flatten().copied() == Some(true);
+    for text in args
+        .try_get_many::<String>("priority")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+    {
+        if priority_text(text).is_none() {
+            return Err(
+                "--priority needs a whole number from 0 to 2147483647, written in digits."
+                    .to_owned(),
+            );
+        }
+    }
+    if given("queue") && set("no-queue") {
+        return Err("--queue conflicts with --no-queue.".to_owned());
+    }
+    if given("assignee") && set("no-assignee") {
+        return Err("--assignee conflicts with --no-assignee.".to_owned());
+    }
+    Ok(())
+}
+
+/// A priority as typed: one to ten ASCII digits, at most `PRIORITY_MAX`. The
+/// text is checked, not parsed by `u32::from_str`, which takes a leading `+`.
+pub fn priority_text(text: &str) -> Option<u32> {
+    if text.is_empty() || text.len() > 10 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>()
+        .ok()
+        .filter(|priority| *priority <= manyhands::canonical::PRIORITY_MAX)
 }
 
 /// Rules checked by startup after the mode is known. Errors hold usage detail

@@ -888,7 +888,7 @@ fn filters_choose_which_tickets_are_returned_and_never_which_are_ready() {
     let repo = enabled.service.resolve_repository(root).unwrap();
     let service = &enabled.service;
     let of = |project: &str, readiness| TicketFilter {
-        project: Some(project.to_owned()),
+        project: vec![project.to_owned()],
         readiness,
         ..Default::default()
     };
@@ -920,8 +920,8 @@ fn filters_choose_which_tickets_are_returned_and_never_which_are_ready() {
     );
     // The other list filters apply as they do to the ticket list.
     let triage = readiness(&TicketFilter {
-        status: Some("triage".to_owned()),
-        ticket_type: Some("bug".to_owned()),
+        status: vec!["triage".to_owned()],
+        ticket_type: vec!["bug".to_owned()],
         ..Default::default()
     });
     assert_eq!(ids(&triage), [TICKET_D]);
@@ -955,7 +955,7 @@ fn filters_choose_which_tickets_are_returned_and_never_which_are_ready() {
         .ticket_plan(
             &repo,
             &TicketFilter {
-                ticket_type: Some("bug".to_owned()),
+                ticket_type: vec!["bug".to_owned()],
                 ..Default::default()
             },
         )

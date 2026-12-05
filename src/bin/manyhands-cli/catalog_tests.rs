@@ -228,6 +228,12 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
                 ("--status", Some("text"), false),
                 ("--type", Some("text"), false),
                 ("--project", Some("text"), false),
+                ("--team", Some("text"), false),
+                ("--queue", Some("text"), false),
+                ("--no-queue", None, false),
+                ("--assignee", Some("text"), false),
+                ("--no-assignee", None, false),
+                ("--priority", Some("number"), false),
             ]);
         }
         if (resource, verb) == ("document", "list")

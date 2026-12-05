@@ -387,21 +387,21 @@ fn every_ticket_filter_matches_the_same_f1_filter() {
         (
             vec!["--status", "done"],
             TicketFilter {
-                status: Some("done".into()),
+                status: vec!["done".into()],
                 ..Default::default()
             },
         ),
         (
             vec!["--type", "bug"],
             TicketFilter {
-                ticket_type: Some("bug".into()),
+                ticket_type: vec!["bug".into()],
                 ..Default::default()
             },
         ),
         (
             vec!["--project", "manyhands"],
             TicketFilter {
-                project: Some("manyhands".into()),
+                project: vec!["manyhands".into()],
                 ..Default::default()
             },
         ),
@@ -441,19 +441,20 @@ fn every_ticket_filter_matches_the_same_f1_filter() {
                 "--blocked",
             ],
             TicketFilter {
-                status: Some("open".into()),
-                ticket_type: Some("task".into()),
-                project: Some("manyhands".into()),
+                status: vec!["open".into()],
+                ticket_type: vec!["task".into()],
+                project: vec!["manyhands".into()],
                 slug: Some(items::SHARED_SLUG.into()),
                 closure: ClosureFilter::Open,
                 readiness: Some(ReadinessFilter::Blocked),
                 metadata: Vec::new(),
+                ..Default::default()
             },
         ),
         (
             vec!["--status", "absent"],
             TicketFilter {
-                status: Some("absent".into()),
+                status: vec!["absent".into()],
                 ..Default::default()
             },
         ),

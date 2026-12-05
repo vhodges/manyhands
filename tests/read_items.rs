@@ -652,6 +652,7 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         ids
     };
     let text = |value: &str| Some(value.to_owned());
+    let texts = |value: &str| vec![value.to_owned()];
 
     assert_eq!(TicketFilter::default().closure, ClosureFilter::All);
     assert_eq!(
@@ -661,70 +662,70 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
     for (filter, expected) in [
         (
             TicketFilter {
-                status: text("open"),
+                status: texts("open"),
                 ..Default::default()
             },
             vec![TICKET_A, TICKET_C],
         ),
         (
             TicketFilter {
-                status: text("closed"),
+                status: texts("closed"),
                 ..Default::default()
             },
             vec![TICKET_B],
         ),
         (
             TicketFilter {
-                status: text("Open"),
+                status: texts("Open"),
                 ..Default::default()
             },
             vec![],
         ),
         (
             TicketFilter {
-                status: text("ope"),
+                status: texts("ope"),
                 ..Default::default()
             },
             vec![],
         ),
         (
             TicketFilter {
-                ticket_type: text("task"),
+                ticket_type: texts("task"),
                 ..Default::default()
             },
             vec![TICKET_A, TICKET_C],
         ),
         (
             TicketFilter {
-                ticket_type: text("bug"),
+                ticket_type: texts("bug"),
                 ..Default::default()
             },
             vec![TICKET_B],
         ),
         (
             TicketFilter {
-                ticket_type: text("Bug"),
+                ticket_type: texts("Bug"),
                 ..Default::default()
             },
             vec![],
         ),
         (
             TicketFilter {
-                project: text("alpha"),
+                project: texts("alpha"),
                 ..Default::default()
             },
             vec![TICKET_A],
         ),
         (
             TicketFilter {
-                project: text("Alpha"),
+                project: texts("Alpha"),
                 ..Default::default()
             },
             vec![TICKET_B],
         ),
         (
             TicketFilter {
-                project: text("beta"),
+                project: texts("beta"),
                 ..Default::default()
             },
             vec![],
@@ -755,7 +756,7 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         // Filters combine.
         (
             TicketFilter {
-                status: text("open"),
+                status: texts("open"),
                 closure: ClosureFilter::Closed,
                 ..Default::default()
             },
@@ -763,8 +764,8 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         ),
         (
             TicketFilter {
-                ticket_type: text("task"),
-                project: text("alpha"),
+                ticket_type: texts("task"),
+                project: texts("alpha"),
                 closure: ClosureFilter::Open,
                 ..Default::default()
             },
@@ -772,7 +773,7 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         ),
         (
             TicketFilter {
-                status: text("closed"),
+                status: texts("closed"),
                 closure: ClosureFilter::Closed,
                 ..Default::default()
             },
@@ -1323,17 +1324,18 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
     }
 
     let text = |value: &str| Some(value.to_owned());
+    let texts = |value: &str| vec![value.to_owned()];
     for filter in [
         TicketFilter {
-            status: text("absent"),
+            status: texts("absent"),
             ..Default::default()
         },
         TicketFilter {
-            ticket_type: text("absent"),
+            ticket_type: texts("absent"),
             ..Default::default()
         },
         TicketFilter {
-            project: text("absent"),
+            project: texts("absent"),
             ..Default::default()
         },
         TicketFilter {
@@ -1341,13 +1343,14 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
             ..Default::default()
         },
         TicketFilter {
-            status: text("absent"),
-            ticket_type: text("absent"),
-            project: text("absent"),
+            status: texts("absent"),
+            ticket_type: texts("absent"),
+            project: texts("absent"),
             closure: ClosureFilter::Closed,
             slug: text("absent"),
             readiness: Some(ReadinessFilter::Ready),
             metadata: Vec::new(),
+            ..Default::default()
         },
     ] {
         let filtered = service.list_tickets(&repo, &filter).unwrap();

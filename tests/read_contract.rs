@@ -2254,7 +2254,7 @@ fn ticket_relationship_problems_match_their_schema_and_golden() {
         .list_tickets(
             &repo,
             &TicketFilter {
-                ticket_type: Some("chore".to_owned()),
+                ticket_type: vec!["chore".to_owned()],
                 ..Default::default()
             },
         )
@@ -2581,7 +2581,7 @@ fn a_nonconforming_ticket_list_entry_matches_its_schema_and_golden() {
         .list_tickets(
             &repo,
             &TicketFilter {
-                status: Some("no such status".to_owned()),
+                status: vec!["no such status".to_owned()],
                 ..Default::default()
             },
         )

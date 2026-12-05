@@ -66,13 +66,18 @@ pub enum ReadinessFilter {
     Blocked,
 }
 
-/// Which tickets `list_tickets` returns. `status`, `ticket_type` and
-/// `project` each match the whole stored value, case-sensitively; an unset
-/// filter matches every ticket. `slug` matches a ticket's whole short code
-/// without regard to ASCII case, and never a ticket that has none.
-/// `readiness` keeps the open tickets that are ready, or the ones that are
-/// blocked, and never a closed or a closing ticket. The default matches all
-/// of them.
+/// Which tickets `list_tickets` returns. Each of `status`, `ticket_type`,
+/// `project`, `team` and `priority` is a list of values, and a ticket matches
+/// when its value is any of them; an empty list is no condition, and a
+/// ticket without the field (a document's type, a ticket with no project)
+/// never matches a non-empty list. Values are compared whole and
+/// case-sensitively. `queue` and `assignee` are a `PresenceFilter`, which
+/// can also ask for the tickets that lack the field; a field with a problem
+/// is absent. The conditions are joined by "and". `slug` matches a ticket's
+/// whole short code without regard to ASCII case, and never a ticket that
+/// has none. `readiness` keeps the open tickets that are ready, or the ones
+/// that are blocked, and never a closed or a closing ticket. The default
+/// matches all of them.
 ///
 /// A filter chooses which tickets are returned and never what a ticket
 /// depends on: readiness is decided against every ticket the index holds.
@@ -80,14 +85,43 @@ pub enum ReadinessFilter {
 /// A nonconforming entry has no metadata to match and is never removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TicketFilter {
-    pub status: Option<String>,
-    pub ticket_type: Option<String>,
-    pub project: Option<String>,
+    /// Each list is "any of"; an empty list is no condition.
+    pub status: Vec<String>,
+    pub ticket_type: Vec<String>,
+    pub project: Vec<String>,
+    pub team: Vec<String>,
+    pub queue: PresenceFilter,
+    pub assignee: PresenceFilter,
+    pub priority: Vec<u32>,
     pub closure: ClosureFilter,
     pub slug: Option<String>,
     pub readiness: Option<ReadinessFilter>,
     /// Every one must hold of the ticket's unknown metadata.
     pub metadata: Vec<MetadataMatch>,
+}
+
+/// A condition on a field a ticket may lack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PresenceFilter {
+    #[default]
+    Any,
+    /// The ticket has the field, with one of these values. An empty list is
+    /// no condition, as `Any` is.
+    AnyOf(Vec<String>),
+    /// The ticket lacks the field.
+    Absent,
+}
+
+impl PresenceFilter {
+    fn holds(&self, stored: Option<&String>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::AnyOf(wanted) => {
+                wanted.is_empty() || stored.is_some_and(|stored| wanted.contains(stored))
+            }
+            Self::Absent => stored.is_none(),
+        }
+    }
 }
 
 /// One condition on an item's unknown (project-defined) front-matter keys:
@@ -141,15 +175,24 @@ impl TicketFilter {
         state: ClosureState,
         graph: &TicketGraph,
     ) -> bool {
-        let equals = |wanted: &Option<String>, stored: &Option<String>| {
-            wanted
-                .as_ref()
-                .is_none_or(|wanted| stored.as_ref() == Some(wanted))
+        let any_of = |wanted: &[String], stored: &Option<String>| {
+            wanted.is_empty()
+                || stored
+                    .as_ref()
+                    .is_some_and(|stored| wanted.contains(stored))
         };
-        equals(&self.status, &item.status)
+        any_of(&self.status, &item.status)
             && metadata_holds(&item.unknown.values, &self.metadata)
-            && equals(&self.ticket_type, &item.ticket_type)
-            && equals(&self.project, &item.project)
+            && any_of(&self.ticket_type, &item.ticket_type)
+            && any_of(&self.project, &item.project)
+            && any_of(&self.team, &item.team)
+            && self.queue.holds(item.fields.queue.as_ref())
+            && self.assignee.holds(item.fields.assignee.as_ref())
+            && (self.priority.is_empty()
+                || item
+                    .fields
+                    .priority
+                    .is_some_and(|priority| self.priority.contains(&priority)))
             && match self.closure {
                 ClosureFilter::Open => matches!(state, ClosureState::Open | ClosureState::Closing),
                 ClosureFilter::Closed => state == ClosureState::Closed,
