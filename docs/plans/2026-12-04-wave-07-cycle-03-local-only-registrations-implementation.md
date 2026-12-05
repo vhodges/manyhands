@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 03 design](2026-12-04-wave-07-cycle-03-local-only-registrations-design.md) (revision 4), under the [Cycle document](../Cycles/wave-07-cycle-03-local-only-registrations.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **approved** by the owner on 2026-12-04, at revision 4 (Cycle document decision 11). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 3's design checkpoint and the final review. Revision 4: the reviews of revisions 1, 2 and 3 applied, with decision 10. Three rounds found blockers in the gate's handling of a changing setting, so Task 3 is test-first with a design checkpoint (design "Design Checkpoint Obligations"); revision 4 is not independently reviewed.
+Status: **approved** by the owner on 2026-12-04, at revision 4 (Cycle document decision 11). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 3's design checkpoint and the final review. Revision 4: the reviews of revisions 1, 2 and 3 applied, with decision 10. Three rounds found blockers in the gate's handling of a changing setting, so Task 3 is test-first with a design checkpoint (design "Design Checkpoint Obligations"); revision 4 is not independently reviewed. Implementation: **done**: the owner approved the review on 2026-12-05, and the ticket was closed and merged on 2026-12-05 at `37b9855e`. The execution ledger `docs/plans/2026-12-04-wave-07-cycle-03-local-only-registrations-execution.md` records each task, the rulings made in execution (0-1 to 12-1) and the named edits added in execution (E-19 to E-22).
 
 ## Global Constraints
 
