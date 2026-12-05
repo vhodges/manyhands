@@ -49,9 +49,18 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 - X-4 (Task 0): `src/repository/read/items.rs:144-152` (`TicketFilter::matches`) and `dispatch.rs:53-56` are design Part E items 2 and 5, production code, not test edits. The three assignments `tests/cli/relationships.rs:433-435` become one-element lists as part of E-8, which names that test.
 - X-5 (Task 6): the `..Default::default()` added to the nonconforming test's literal that named every field (`tests/read_items.rs`, `nonconforming_files_are_listed_with_null_ids_and_survive_every_filter`) is a compile edit under E-8, not a weakening: no assertion was removed and the four new fields did not exist before. It leaves the new fields unexercised against a nonconforming entry, so the final fix wave names them there with values that match nothing. Cost if wrong: a coverage gap the final review sees.
 
+- X-6 (final review): the final review ran on `076ba2e9` before the review-ready gate, and the gate ran once on `076ba2e9` while the fix wave waited (it edits files the running fast tier reads). After the fix wave, only the targets whose code or tests it changed run again: `--lib`, `--bin manyhands-cli`, `--test cli`, `local_authoring`, `mutation_replay`, `read_items`. Cost if wrong: none, every changed target reruns.
+- X-7 (final review): the fix wave's comment-only edits under `src/repository/mutation/` (F-8) and in `src/bin/manyhands-cli/dispatch.rs` (F-9) select no SSH rerun (`mutation_remote`, `cli_remote`): the compiled code is unchanged, checked on the fix diff. Cost if wrong: an SSH run missed for a change that cannot alter behaviour.
+- X-8 (gate): the gate's one real failure, `repository::discovery::tests::an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked` (expected 6 missing schema objects, found 11), is Task 2a's five new `ITEM_READ_COLUMNS` entries: the test's index from before relationships lacks them too, as such an index would. It is fixed in the fix wave as E-16 (an expected value changed by the new columns, not a weakened assertion), not stopped for the owner. Cost if wrong: one assertion to restore.
+- X-9 (final review triage): the fix wave takes Task 4's vacuous `priority:` assertion, the three new keys' order, pinned digests for requests with fields, the control-character and Clear-assignee binding rows and the stale doc comments; Task 1's extra form rows; Task 6's X-5 rows, the `priority_text` comment and the repeatable-set pin; Task 8's placement wording; and the `invalid_worker` guidance the final review found. Every other deferred Minor stays deferred for the reasons the final review gave. Cost if wrong: Minor polish left for later.
+- X-10 (final review, declined): (1) an older build reading an index this build migrated sees `unknown_problem` and the five keys missing from `unknown_metadata`, so its show reads the index behind: accepted under decision 10's mixed-build window, told to the owner at review-ready, and K-8's text gains the read side at closure; (2) `Cf` characters and U+2028 in a queue or identity: accepted, the contract restricts `Cc` only; (3) white space inside an address: K-4; (4) a sub-second `worker_since`: R-5; (5) about 108 CLI spawns in `repeated_field_flags_and_their_usage_errors`: the plan's table over four verbs; (6) no write-path index-currency test: writes and refresh share `persist_context`; (7) `TicketFilter`'s `Option` to `Vec` change: R-11; (8) a save rewriting `+1` as `1`: K-2. Cost if wrong: a later tightening or a doc sentence each.
+
 ## Test edits applied
 
 - E-14 (Task 0, applied in Task 7): `tests/read_contract.rs:2388-2398`, `ticket_blocked_matches_its_schema_and_golden`: the inline blocked order `[RELATED_G, RELATED_F, RELATED_E, RELATED_D, RELATED_C]` under `// Latest change first.` becomes ID order, `[RELATED_C, RELATED_D, RELATED_E, RELATED_F, RELATED_G]`, with the comment saying priority then ID (decision 1).
+
+- E-15 (final review, applied in the fix wave): `src/bin/manyhands-cli/catalog_tests.rs`, `catalog_publishes_only_the_available_verbs_options_and_requirements`: an added assertion of the exact set of `repeatable` options (an extension; no assertion changes).
+- E-16 (gate, applied in the fix wave): `src/repository/discovery.rs`, `an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked`: the expected count of missing schema objects becomes `ITEM_READ_ADDITIONS - 3` (all but the three columns the test adds back), since its index from before relationships also lacks the five field columns (X-8).
 
 ## Tasks
 
@@ -132,4 +141,13 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 
 ## Gate runs
 
-None yet.
+### Review-ready gate on `076ba2e9`, 2026-12-05 04:29-07:31Z (3 h 1 min)
+
+The machine was shared with the Cycle 03 session's work for part of the fast tier, which ran slower than usual.
+
+- Static gates: `cargo check --all-features --locked` exit 0 (1 s); `cargo fmt --check` exit 0 (17 s); `cargo clippy --all-targets --all-features --locked -- -D warnings` exit 0 (2 s).
+- Fast tier (the AGENTS.md command, 27 integration targets checked against the list, with `--no-fail-fast`), 1 h 53 min: 79 test binaries, 6787 passed, 4 failed.
+  - `--lib`: 2043 passed, 1 failed, 167 filtered (`repository::local_sync::` skipped): `repository::discovery::tests::an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked` (`left: 11, right: 6`), a real failure from Task 2a's columns (X-8, fixed as E-16).
+  - `--bin manyhands`: 2067 passed, 3 failed: `desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention`, `loop_tests::user_job_waits_for_retirement`, `attention_tests::unlock_after_cancelled_prompt`, the scheduler tests known to fail under load. Run alone on the same tree: 3 passed (9 s). The branch does not touch the scheduler.
+  - Every other target passed.
+- SSH tier (by changed path: `src/repository/mutation/`, `src/repository/comment_publication*` and the CLI's remote commands): `--test mutation_remote` 811 SSH cases passed (51 min 43 s); `--test comment_publication` 41 passed (2 min 46 s); `--test cli_remote` 167 passed (13 min 9 s).
