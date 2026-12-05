@@ -48,6 +48,7 @@ Read `data.targets[]`: `target` (a ref), `kind` (`ticket` or `document`, null fo
 | --- | --- |
 | `ok` (0) | The poll finished. Read the targets. |
 | `publication_remote_required` (3) | No publication remote: nothing to poll ([repositories](../manyhands-repositories/SKILL.md)). A repository with a pending first-time setup has none in its configuration yet: its poll is the setup's ("A pending setup's poll" below). |
+| `publication_off` (3) | The registration is local-only (`repo enable --local-only`): it is never polled, by the desktop or by this verb, and nothing was written. `poll status` still shows a stored policy, which nothing uses. `poll once` has nothing to fetch there, whatever the configuration names ([repositories](../manyhands-repositories/SKILL.md), "Local-only registrations"). |
 | `no_selected_key`, `host_approval_required`, `key_rejected` (3) | A key or host step for the person ([keys and hosts](../manyhands-keys-and-hosts/SKILL.md)). `no_selected_key` and `host_approval_required` were run; `key_rejected` is the same hand-off. |
 | `unlock_required` (3) | A passphrase key: the person runs a new `poll once` at their terminal, with a new request ID ([keys and hosts](../manyhands-keys-and-hosts/SKILL.md)). See "A passphrase key" below. |
 | `recovery_required` (3) | Something unfinished holds the repository (verified with a pending conflict). Find it with `operation list` (on a build with the change the answer's `data.blocker` names it) and take it to [recovery](../manyhands-recovery/SKILL.md). |

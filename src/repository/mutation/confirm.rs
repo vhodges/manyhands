@@ -36,6 +36,7 @@ use super::{
     observe::ObservationDigest,
     outcome,
     progress::NoSession,
+    publication_gate,
     records::{ConfirmationRecord, NewConfirmation},
     reply::Reply,
     setup_gate, stored_time,
@@ -344,6 +345,13 @@ impl RepositoryService {
         // for it: the envelope's own code, not an entry of the blockers.
         if let Some(root) = setup_gate::root_of(binding.place())
             && let Err(answer) = setup_gate::check(self, command, root)
+        {
+            return without_preview(command, scope, answer);
+        }
+        // So does a registration with publication off: the envelope's own
+        // code, as the setup gate's.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = publication_gate::check(self, command, root)
         {
             return without_preview(command, scope, answer);
         }

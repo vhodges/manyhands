@@ -379,9 +379,10 @@ impl TicketBinding {
                     unknown,
                 }
             }
-            // No ticket binding is made with it: a repair has a binding
-            // of its own, and a source in place of a draft.
-            ContextIntent::Repair => return false,
+            // No ticket binding is made with either: a repair has a binding
+            // of its own, and a source in place of a draft, and a
+            // materialization writes no item.
+            ContextIntent::Repair | ContextIntent::Materialize => return false,
         };
         intended == *file
     }
@@ -402,7 +403,9 @@ impl TicketBinding {
         } = self.draft.clone();
         let verb = match self.intent {
             ContextIntent::Create => MetadataVerb::Create,
-            ContextIntent::Edit | ContextIntent::Repair => MetadataVerb::Save,
+            ContextIntent::Edit | ContextIntent::Repair | ContextIntent::Materialize => {
+                MetadataVerb::Save
+            }
         };
         self.metadata
             .check(MetadataKind::Ticket, verb)
@@ -825,8 +828,10 @@ impl save::Save for TicketBinding {
                     .unwrap_or_default();
                 self.check_relationships(service, &repository, current, Checking::Reentry)?;
             }
-            // No ticket binding is made with it; see `holds`.
-            ContextIntent::Repair => return Err(Answer::stopped(ResultCode::InternalError)),
+            // No ticket binding is made with either; see `holds`.
+            ContextIntent::Repair | ContextIntent::Materialize => {
+                return Err(Answer::stopped(ResultCode::InternalError));
+            }
         }
         Ok(())
     }

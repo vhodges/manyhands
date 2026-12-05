@@ -5191,6 +5191,7 @@ fn a_setup_branch_is_published_activated_changed_and_cancelled() -> Result<(), F
             publication_remote: Some("origin".into()),
             integration: Some(canonical::Integration::PullRequest),
             forge: None,
+            local_only: false,
         })
     };
     let ticket = |request_id: &str, id: &str| {

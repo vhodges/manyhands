@@ -2428,6 +2428,7 @@ fn killed_enable(root: &Path) -> Mutation {
         publication_remote: None,
         integration: None,
         forge: None,
+        local_only: false,
     })
 }
 
@@ -2588,6 +2589,7 @@ fn of_two_requests_racing_for_one_confirmation_one_is_confirmation_used() {
                 publication_remote: None,
                 integration: None,
                 forge: None,
+                local_only: false,
             }),
         );
         assert_eq!(enabled.code, ResultCode::Ok, "{}", enabled.message);

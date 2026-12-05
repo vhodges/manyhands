@@ -737,9 +737,10 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         LifecycleMutationType, LifecyclePathChangeKind, LifecyclePlannedIntegration,
         LifecyclePlannedPublication, LifecyclePublicationPendingReason, LifecyclePublicationState,
         LifecycleRecording, LocalBranch, PollMadeReadyState, PollMutationCompletion,
-        PollTargetDisposition, PullRequestClosureAction, PullRequestClosureMutationType,
-        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
-        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        PollTargetDisposition, Publication, PullRequestClosureAction,
+        PullRequestClosureMutationType, PullRequestClosurePreviewType,
+        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
+        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
@@ -1227,6 +1228,20 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             Accessibility::ALL.map(Accessibility::as_str).to_vec(),
         ),
         (
+            "repository_summary.schema.json",
+            "publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
+            "repository_inspection.schema.json",
+            "publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
             "repository_configuration.schema.json",
             "state",
             ConfigurationState::ALL
@@ -1475,6 +1490,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .to_vec(),
         ),
         (
+            "preview.schema.json",
+            "details.publication",
+            [Publication::On, Publication::Off]
+                .map(Publication::as_str)
+                .to_vec(),
+        ),
+        (
             "progress_event.schema.json",
             "stage",
             ProgressStage::ALL.map(ProgressStage::as_str).to_vec(),
@@ -1546,16 +1568,14 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
                 .map(CommentMutationType::as_str)
                 .to_vec(),
         ),
-        // A comment's publication is always asked for: never
-        // `not_requested`.
+        // A comment's publication is as its effects say, and
+        // `not_requested` when the registration's publication is off.
         (
             comment,
             "publication",
             PublicationEffect::ALL
-                .into_iter()
-                .filter(|effect| *effect != PublicationEffect::NotRequested)
                 .map(PublicationEffect::as_str)
-                .collect(),
+                .to_vec(),
         ),
         (
             comment,

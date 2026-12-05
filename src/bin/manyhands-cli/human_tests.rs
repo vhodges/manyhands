@@ -792,6 +792,7 @@ fn repository_list_reports_each_registration_and_index_notes() {
                 refreshed_at: None,
             },
             problem_count: 2,
+            publication: Publication::On,
         }],
         complete: false,
     };
@@ -825,6 +826,7 @@ fn repository_inspection_reports_registration_configuration_and_remotes() {
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote()],
         operations: vec![operation()],
+        publication: Some(Publication::On),
     };
     contains(
         repository_inspection(&data),
@@ -861,6 +863,7 @@ fn repository_inspection_names_mode_and_forge() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            publication: Some(Publication::On),
         })
         .stdout
     };
@@ -1202,6 +1205,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
                     refreshed_at: None,
                 },
                 problem_count: 0,
+                publication: Publication::On,
             }],
             complete: true,
         }),
@@ -1240,6 +1244,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![remote],
             operations: Vec::new(),
+            publication: Some(Publication::On),
         }),
         12,
         10,
@@ -1342,6 +1347,7 @@ fn repository_inspection_names_a_pending_setup() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            publication: Some(Publication::On),
         })
         .stdout
     };
@@ -1395,6 +1401,7 @@ fn repository_list_marks_a_pending_setup() {
                     refreshed_at: None,
                 },
                 problem_count: 0,
+                publication: Publication::On,
             }],
             complete: true,
         })
@@ -1405,4 +1412,53 @@ fn repository_list_marks_a_pending_setup() {
     );
     assert!(list(Some(pending_setup("recorded", None))).ends_with("problems=0  setup=recorded\n"));
     assert!(list(None).ends_with("problems=0\n"));
+}
+
+#[test]
+fn an_off_registration_says_so() {
+    let list = |publication: Publication| {
+        repository_list(&RepositoryListDto {
+            items: vec![RepositorySummaryDto {
+                root: "/repository".into(),
+                enabled_at: None,
+                accessibility: Accessibility::Accessible,
+                configuration: configuration(),
+                setup: None,
+                index: IndexStateDto {
+                    state: IndexState::Current,
+                    refreshed_at: None,
+                },
+                problem_count: 0,
+                publication,
+            }],
+            complete: true,
+        })
+        .stdout
+    };
+    let inspect = |publication: Option<Publication>| {
+        repository_inspection(&RepositoryInspectionDto {
+            selected_path: "/repository".into(),
+            root: "/repository".into(),
+            registered: publication.is_some(),
+            head_branch: Some("main".into()),
+            local_branches: vec!["main".into()],
+            configuration: configuration(),
+            setup: None,
+            identity_state: IdentityAvailability::Available,
+            remotes: vec![],
+            operations: vec![],
+            publication,
+        })
+        .stdout
+    };
+
+    assert!(list(Publication::Off).ends_with("problems=0  publication=off\n"));
+    let off = inspect(Some(Publication::Off));
+    assert!(off.contains("\nPublication: off\n"), "{off}");
+
+    // An on registration, and a root that is not registered, are worded as
+    // they were before the setting existed.
+    assert!(list(Publication::On).ends_with("problems=0\n"));
+    assert!(!inspect(Some(Publication::On)).contains("Publication:"));
+    assert!(!inspect(None).contains("Publication:"));
 }
