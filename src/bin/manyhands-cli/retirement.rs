@@ -9,8 +9,8 @@ use crate::{
 use clap::ArgMatches;
 use manyhands::{
     repository::{
-        AuthoringKind, ContextRetireInput, ContextRetirementMutationDto, Mutation, MutationDataDto,
-        RepositoryService,
+        AuthoringKind, ContextMaterializeInput, ContextRetireInput, ContextRetirementMutationDto,
+        Mutation, MutationDataDto, RepositoryService,
     },
     results::{Envelope, RecoveryActionKind},
 };
@@ -59,6 +59,47 @@ pub fn retire(
     )
 }
 
+/// `context materialize`: the worktree of an item's existing local branch,
+/// through the ordinary unconfirmed driver. No kind (the library finds the
+/// branch's), no input, and `--prepare` / `--confirm` answer `not_confirmable`.
+pub fn materialize(
+    service: &RepositoryService,
+    session: &mut Session,
+    spec: &'static CommandSpec,
+    args: &ArgMatches,
+) -> Output {
+    let selected = || {
+        let flags = admin::flags(session, spec, args)?;
+        let root = admin::mutation_root(session, spec, args, flags.request_id)?;
+        let id = authoring::item_id(session, spec, args, flags.request_id)?;
+        Ok::<_, Output>((flags, root, id))
+    };
+    let (flags, root, id) = match selected() {
+        Ok(v) => v,
+        Err(out) => return out,
+    };
+    let driven = mutate::drive(
+        service,
+        session,
+        spec,
+        flags,
+        mutate::RETRYING,
+        &mut |_| {
+            Mutation::ContextMaterialize(ContextMaterializeInput {
+                root: root.clone(),
+                id: id.clone(),
+            })
+        },
+        &mut std::thread::sleep,
+    );
+    mutate::finish(
+        session.json,
+        driven,
+        |e| render::prepare_output(false, e),
+        materialized,
+    )
+}
+
 pub(crate) fn removal(data: &ContextRetirementMutationDto) -> String {
     format!(
         "worktree_removal={} branch_removal={} materialization_settled={}",
@@ -79,6 +120,27 @@ fn output(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
             data.state.as_str(),
             data.code.as_str(),
             removal(data)
+        )
+    } else {
+        String::new()
+    };
+    compact(&plain, supplied, &body, "")
+}
+
+/// The human answer of `context materialize`: the context's worktree and
+/// whether this request made it, on the line the generic field list would
+/// have spread over five.
+fn materialized(envelope: &Envelope<MutationDataDto>, supplied: bool) -> Output {
+    let mut plain = envelope.clone();
+    let body = if let Some(MutationDataDto::Context(data)) = &envelope.data {
+        plain.data = None;
+        format!(
+            "context: kind={} item={} branch={} worktree={} created={}\n",
+            field(&data.kind),
+            field(&data.id),
+            field(&data.branch),
+            field(&data.worktree),
+            data.created
         )
     } else {
         String::new()

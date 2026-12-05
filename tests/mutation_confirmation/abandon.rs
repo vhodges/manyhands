@@ -39,6 +39,7 @@ fn save_at(root: &Path, token: &str) -> Mutation {
         parent: RelationshipWrite::Unchanged,
         observation: token.to_owned(),
         metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -2349,6 +2350,7 @@ fn a_rebuild_that_is_running_is_not_offered_and_its_abandon_is_busy() {
                 parent: None,
                 initials: None,
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
         );
         let preview = prepare_with(&other, &abandon(&root, &operation_id));

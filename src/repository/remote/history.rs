@@ -115,6 +115,7 @@ impl RemoteHistoryError {
                 RemotePollError::ConflictPending | RemotePollError::Interrupted => {
                     ResultCode::RecoveryRequired
                 }
+                RemotePollError::PublicationOff => ResultCode::PublicationOff,
             },
             Self::Stopped(category) => crate::repository::mutation::category_code(*category),
             Self::Cancelled => ResultCode::Cancelled,

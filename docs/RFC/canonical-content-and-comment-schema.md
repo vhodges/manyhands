@@ -144,6 +144,8 @@ be preserved.
 
 Amended 2026-12-04 by vh-4wqvr (front-matter metadata): a ticket create, ticket save, document create, document save and comment add may write front-matter keys that Manyhands does not define (a project's own `wave`, `component` or `tags`), and may remove them again. The keys Manyhands owns are refused: for every kind `id`, `manyhands_managed`, `manyhands_kind` and any key that starts with `manyhands_` (the prefix is reserved); for a document `title`; for a ticket `title`, `type`, `status`, `project`, `team`, `closed_at`, `closed_by`, `slug`, `parent` and `deps`; for a comment `item_id`, `parent_id`, `created_at`, `created_by` and `author`. A key MUST NOT be empty, hold a control character (Unicode category Cc) or hold `=`, so that every key Manyhands writes can be named by a list filter. A value is any JSON value, written as the matching YAML. The write is a patch applied key by key: a key sent is set, a key sent as `null` is removed, and a key left out keeps its value and its place in the file. A create or an add sets keys and removes none. A new key is placed after the item's existing project-defined keys, which serialization writes before Manyhands' own keys, and a replaced key keeps its place. Setting a key to the value it already holds leaves the stored value as it is. The keys of a nested map are written in byte order of their UTF-8 text, whatever order the caller sent them in. A caller sends only the keys it changes, and never sends back a whole `unknown_metadata` it read: a read reports a value that JSON cannot hold (a YAML tag, a number that is not finite) as `null`, and sending that `null` back would remove the key (the design's R-16).
 
+Amended 2026-12-04 by Wave 07 Cycle 01 (ticket fields): for a ticket the owned keys above also include `queue`, `priority`, `assignee`, `worker` and `worker_since`, so a ticket's `metadata` patch that names one is refused with `invalid_input` and writes nothing, and none of the five appears in a ticket's `unknown_metadata`. For a document and a comment they stay project-defined keys. The [Tickets](#tickets) section below says what the five hold.
+
 ### Managed Documents
 
 Managed documents live under `docs/` and require:
@@ -200,6 +202,17 @@ A ticket may also carry the optional `deps`, `parent` and `slug` fields
 defined by the [ticket relationships and short codes RFC](ticket-relationships-and-short-codes.md).
 They never decide conformity, they do not replace the ULID as identity, and
 that RFC owns their validation.
+
+Amended 2026-12-04 by Wave 07 Cycle 01 (ticket fields): a ticket may also carry the optional keys `queue`, `priority`, `assignee`, `worker` and `worker_since`, read from the front-matter mapping, where they stay, as `slug`, `parent` and `deps` are. A key that is missing or `null` is absent and reports nothing. A value of the wrong type or form reads as absent and adds one problem to the ticket, which stays conforming and keeps its ID, title, other fields and relationships: the five never decide conformity. The problem names its code and holds no text from the file. The forms are:
+
+| Key | Valid value | Otherwise |
+| --- | --- | --- |
+| `queue` | a non-empty string without control characters | `invalid_queue` |
+| `priority` | a YAML integer from 0 to 2147483647; smaller is more urgent | `invalid_priority`: a quoted `"1"`, `01` (which YAML reads as a string), `1.0`, `true`, `-1` and `2147483648` are each invalid |
+| `assignee` | an identity | `invalid_assignee` |
+| `worker` and `worker_since` | both present: `worker` an identity, `worker_since` a UTC time in the form `closed_at` takes (an RFC 3339 string whose offset is UTC) | `invalid_worker`, once, when either is invalid or one is present without the other; both then read as absent |
+
+An identity is `Name <address>`: a name, one space and an address in angle brackets. The name and the address are each non-empty and hold no `<`, `>`, control character, or leading or trailing whitespace; the address holds exactly one `@`; the whole is at most 256 bytes. These are the rules `comment add` applies to an author, except that the address must hold exactly one `@` and the identity is not tried as a Git signature. YAML reads `+1`, `0x1`, `0o1` and `0b1` as the integer 1 and `-0` as 0, so each is a valid priority; any save of the ticket rewrites it as `1` or `0`. A save that leaves a key out keeps its value as written, valid or not: nothing is corrected. The CLI contract says how a ticket create and save set and clear `queue`, `priority` and `assignee`; no input writes `worker` or `worker_since`.
 
 ### Comments
 

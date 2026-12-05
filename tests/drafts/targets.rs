@@ -265,6 +265,7 @@ fn ticket_save(root: &Path, fields: &DraftFields, observation: &str) -> Mutation
         parent: RelationshipWrite::Unchanged,
         observation: observation.to_owned(),
         metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 

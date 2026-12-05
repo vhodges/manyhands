@@ -13,6 +13,9 @@
 //!
 //! `context prepare` needs none, and is refused an edit of an item nothing holds.
 //!
+//! `context materialize` needs none, and is refused an item with no
+//! branch; the branch it makes a worktree on is made with Git.
+//!
 //! `context release` needs none either. The request that is refused is one
 //! the domain refuses, for a context whose worktree holds a file nobody
 //! committed: it was accepted first, and its row is discarded.
@@ -22,9 +25,9 @@
 //! the rule is that nothing of it is left.
 
 use manyhands::repository::{
-    AuthoringKind, ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput,
-    ContextRetireInput, FolderCreateInput, InitialsChange, Mutation, RepoIdentitySetInput,
-    TicketRepairInput,
+    AuthoringKind, ContextMaterializeInput, ContextPrepareInput, ContextPrepareIntent,
+    ContextReleaseInput, ContextRetireInput, FolderCreateInput, InitialsChange, Mutation,
+    RepoIdentitySetInput, TicketRepairInput,
 };
 
 use super::support::{
@@ -38,7 +41,7 @@ use super::support::{
 /// What someone commits on primary over the file a preview was of.
 const EDITED: &str = "---\nmanyhands_managed: true\n---\nEdited since the preview.\n";
 
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 8] = [
     Row::new("context retire", false, "invalid_path", |rule| {
         git_home::isolated();
         let world = World::new();
@@ -138,6 +141,30 @@ const ROWS: [Row; 7] = [
                 Ask::Changed => prepare(items::TICKET_A, ContextPrepareIntent::Create),
                 // A ticket no repository holds.
                 Ask::Refused => prepare(TICKET_NEW, ContextPrepareIntent::Edit),
+            },
+            rule,
+        );
+        Ok(())
+    }),
+    Row::new("context materialize", false, "item_not_found", |rule| {
+        git_home::isolated();
+        let world = World::new();
+        world.git_branch(items::TICKET_A);
+        let materialize = |id: &str| {
+            Mutation::ContextMaterialize(ContextMaterializeInput {
+                root: world.root.clone(),
+                id: items::item_id(id),
+            })
+        };
+        drive_plain(
+            &world.service,
+            world.data.path(),
+            &|ask| match ask {
+                Ask::Same | Ask::Unconsented => materialize(items::TICKET_A),
+                // Another item.
+                Ask::Changed => materialize(TICKET_NEW),
+                // An item with no branch.
+                Ask::Refused => materialize(TICKET_NEW),
             },
             rule,
         );

@@ -448,6 +448,7 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("item republish", 1, "`item republish`"),
     ("operation resume", 1, "`operation resume`"),
     ("context retire", 1, "`context retire`"),
+    ("context materialize", 1, "`context materialize`"),
     ("key delete", 2, "`key delete`"),
     ("key remove", 2, "`key remove`"),
     ("repo remove", 2, "`repo remove`"),

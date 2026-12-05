@@ -109,6 +109,7 @@ pub(super) fn canned(root: &Path, configured: Option<&str>) -> RepositoryInspect
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote("origin", SSH, true), remote("backup", HTTPS, false)],
         operations: Vec::new(),
+        publication: Some(manyhands::repository::Publication::On),
     }
 }
 

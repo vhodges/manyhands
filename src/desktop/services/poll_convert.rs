@@ -130,6 +130,16 @@ pub(crate) fn classify(result: &Result<RemotePollResult, RemotePollError>) -> Li
         Err(RemotePollError::PollYielding) => return Library::PollYielding,
         Err(RemotePollError::Interrupted) => return Library::Interrupted,
         Err(RemotePollError::ConflictPending) => return Library::ConflictPending,
+        // A poll begun on a read made before the root was made off: it ends
+        // as an ineligible poll, not a failure, and the next read gives
+        // `NotPolled` (design Part F item 2).
+        Err(RemotePollError::PublicationOff) => {
+            return Library::NotEligible {
+                reason: PollIneligibility::PublicationOff,
+                next_eligible_at: None,
+                index_pending: false,
+            };
+        }
         Err(RemotePollError::Repository(error)) => {
             return match error.kind {
                 RepositoryErrorKind::OperationMismatch => Library::Mismatch,
@@ -346,7 +356,9 @@ pub(crate) fn attempt_of(
             index_pending,
         } => {
             attempt.answer = Answer::NotEligible(match reason {
-                PollIneligibility::Disabled => NotEligible::Disabled,
+                PollIneligibility::Disabled | PollIneligibility::PublicationOff => {
+                    NotEligible::Disabled
+                }
                 PollIneligibility::Paused => NotEligible::Paused,
                 PollIneligibility::RecoverySuspended => NotEligible::RecoverySuspended,
                 PollIneligibility::NotDue => NotEligible::NotDue,

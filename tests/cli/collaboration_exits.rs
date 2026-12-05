@@ -100,6 +100,10 @@ const ROWS: &[Row] = &[
         3,
         "a_pull_request_enable_without_a_key_stops_with_no_selected_key",
     ),
+    // `item sync`, `repo sync`, `item republish`, `conflict resolve` and
+    // `operation resume` meet a registration with publication off (Wave 07
+    // Cycle 03).
+    binary("publication_off", 3, "the_local_only_journey"),
     binary(
         "invalid_input",
         2,
@@ -333,9 +337,9 @@ fn union() -> BTreeSet<&'static str> {
 #[test]
 fn the_c4_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = union();
-    assert_eq!(library.len(), 50);
+    assert_eq!(library.len(), 51);
     let expected = set(library.iter().copied().chain(CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 52);
+    assert_eq!(expected.len(), 53);
     let covered = set(ROWS.iter().map(|row| row.code));
     let reasons = set(REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), ROWS.len(), "a code appears twice");
@@ -1193,6 +1197,9 @@ const C5_ROWS: &[Row] = &[
         "a_closed_ticket_is_ticket_closed_at_prepare",
     ),
     remote("publication_remote_required", 3, "c5_polling_no_remote"),
+    // `ticket close`, `ticket withdraw-closure`, `document promote` and
+    // `poll once` meet a registration with publication off (Wave 07 Cycle 03).
+    binary("publication_off", 3, "the_local_only_journey"),
     binary(
         "no_selected_key",
         3,
@@ -1303,9 +1310,9 @@ const C5_REASONS: &[Row] = &[
 #[test]
 fn the_c5_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = c5_union();
-    assert_eq!(library.len(), 48);
+    assert_eq!(library.len(), 49);
     let expected = set(library.iter().copied().chain(C5_CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 51);
+    assert_eq!(expected.len(), 52);
     let covered = set(C5_ROWS.iter().map(|row| row.code));
     let reasons = set(C5_REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), C5_ROWS.len(), "a code appears twice");
