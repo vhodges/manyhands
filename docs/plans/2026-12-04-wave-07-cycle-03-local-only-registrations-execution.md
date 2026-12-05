@@ -216,3 +216,12 @@ Unfinished-record rows were created with `closure::begin_record` / `promotion::b
 - Beyond the brief: `autonomy.md`'s sentence listing the `not_confirmable` verbs gains `context materialize`, identically in both trees. The taxonomy row cites vh-fz92n as other rows cite their tickets.
 - Review (Sonnet): spec compliant, approved; no Critical or Important; the four named risks checked (the `RETRYING` mode as `context retire`'s, not in `stops_on_ctrl_c` like other local verbs; the renderer cannot panic and falls back to `compact`; both `autonomy.md` trees identical; the taxonomy row accurate). Minor, carried to the final review: the human test covers only `ok` and `already_applied`, not a refusal or `discovery_pending`.
 - Task 8: complete (commits 452a68b..72cb2be, review clean).
+
+## Task 9
+
+- Commit `92cc220c..afaa47e0` "cli: the local-only journey" (`tests/cli/local_only.rs`, `tests/cli.rs` `mod local_only`; no src change). Implementer `cycle-implementer` (Sonnet 5.5).
+- `--test cli local_only::the_local_only_journey`: green (1 test, about 3 s). The journey: enable without the flag `invalid_remote` (exit 2); `--local-only` `ok`, preview and `repo inspect` `off`; `ticket create`, `ticket save`, `document create`, `document save`, `comment add` `not_requested`; `operation list` empty and no `remote_operation_records` row; 18 refused calls (every Refused verb, `poll once --retire-completed`, `host observe`, `remote history`, `operation resume` of the comment) each `publication_off`, exit 3, empty recovery, the remote tables unchanged; a `git2`-made ticket branch with no worktree, `context materialize` `ok` created true, then `ticket show` and `ticket save`.
+- Red: with `publication_gate` answering `Carries` (temporary, restored; `git diff -- src` empty), `item sync` answered `recovery_required`. The two reads refuse outside the gate, so this red run does not reach them; the journey's own assertions and Tasks 4's tests pin them.
+- The fixture's enable input names only `primary_branch` (the stock input's slug prefix would make the configured clone answer `invalid_input`).
+- Review (Sonnet): spec compliant, approved; no Critical or Important; the four named risks checked. Minor, carried to the final review: `remote_rows` turns a missing table into an empty result (all six exist today); the call table's third field is used as "takes `--prepare`" though documented otherwise; the "unchanged" snapshots are mostly empty tables; the red run proves the first row only.
+- Task 9: complete (commits 92cc220..afaa47e, review clean).
