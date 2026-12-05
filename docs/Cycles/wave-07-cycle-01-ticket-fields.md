@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-9h0d1 (`01M91AKV7NSDNE44YMYNP7WHWW`), branch `manyhands/ticket/01M91AKV7NSDNE44YMYNP7WHWW`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 01 design](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-design.md). Plan: [Cycle 01 implementation plan](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-implementation.md).
 
-Status: **draft**, revision 5, 2026-12-04. Revision 2 had two independent reviews, and revisions 3 and 4 a scoped re-review each; revision 5's edits have not been independently reviewed. Nothing has been built or run for it.
+Status: **approved**, 2026-12-04 (decision 11): revision 5, with the approval's edits in revision 6. Revision 2 had two independent reviews, and revisions 3 and 4 a scoped re-review each; revision 5's and revision 6's edits have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the final review. Implementation: authorized 2026-12-04, in progress.
 
 Revision history:
 
@@ -19,6 +19,8 @@ Revision history:
 - Revision 4: its findings, and the owner's decision 10. The blocker was a named test edit aimed at a test that cannot see the change (design E-13), not a mechanism.
 - Revision 4 (`84b2bdf5`, with design `857b11ff` and plan `776df7b7`) had a scoped re-review (0 Blocking, 1 Important, 9 Minor).
 - Revision 5: its findings. The Important one: decision 10's rebuild note also amends the polling-and-index skill, whose rule forbids `index rebuild` as the answer to a stale index. Not independently reviewed.
+- Revision 5 (Cycle document `100c5d83`, design `8e2e1c66`, plan `c3dbaf9d`) was approved by the owner (decision 11).
+- Revision 6: the approval's edits only: decision 11, the status lines, the Open Questions, and the notes left on other tickets. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -69,6 +71,8 @@ Authorities, in order:
 - **For Cycle 05:** a field with a problem reads as absent, so `ticket_fields` cannot tell `queue: 7` from no queue. The guard's rules on fields ("no `queue`, `assignee`, worker record") must test the raw keys in the mapping, not the values this Cycle reads.
 - **For Cycle 06:** this Cycle orders tickets within one repository. Choosing work across the repositories an agent serves applies the same rule (priority, none last, then ID) to the items' `priority` and `id`.
 - **The skills' minimum CLI version** is raised at release, not here (vh-4wqvr's R-18).
+
+**Notes left on other tickets at approval** (the planning skill's step 9), each a comment naming what this Cycle gives that ticket: vh-wahys (`01M91RN52RPDT4CFHTH3QKMBQT`, the five owned keys and the redeclaration check), Cycle 02 vh-s86v0 (`01M91RN6JNW37QD380S6VSZAAQ`, the reader, the item's fields, the write input, the filter and the order), Cycle 04 vh-r0fxr (`01M91RN82MP2WD4H24RBQ8ACPZ`, the filter type and its empty list), Cycle 05 vh-j4qek (`01M91RN9KMS9F1RTFBGKDWD7W7`, raw keys for the guard) and Cycle 06 vh-eqzn3 (`01M91RNB6P1M81TWP9HR9P8HFP`, the order across repositories and the worker record's writer).
 
 ## Departures From The RFC And Earlier Cycles
 
@@ -127,7 +131,7 @@ An identity is `Name <address>`: a name, one space and an address in angle brack
 
 ## Product-Owner Decisions
 
-Decisions 1 to 10 are of 2026-12-04. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting; decisions 6 to 9 answer the questions the reviews of revision 2 raised, and decision 10 the re-review's.
+Decisions 1 to 11 are of 2026-12-04. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting; decisions 6 to 9 answer the questions the reviews of revision 2 raised, and decision 10 the re-review's. Decision 11 is the approval.
 
 1. **Blocked work is in the same order as ready work.** `ticket ready` and `ticket blocked`, one library query, both list tickets by priority and then ID. Chosen over keeping blocked newest first, which would sort the two halves of one query differently.
 2. **The worker record has one problem code and is valid only as a pair.** `invalid_worker` reports a bad `worker`, a bad `worker_since`, or one without the other, and both then read as absent, as `closed_at` and `closed_by` must come together. Chosen over a fifth code, `invalid_worker_since`, which would let half a record read as present.
@@ -139,6 +143,7 @@ Decisions 1 to 10 are of 2026-12-04. Decisions 1 to 4 answer the questions asked
 8. **An empty list in the filter type is no condition, for every field.** Cycle 04 refuses an empty list in a definition. `--queue ""` is a list holding the empty string: accepted, and matching no ticket, as `--status ""` does today. Chosen over an empty list matching nothing, which would need an "any" state on every field.
 9. **Human `show` prints the three fields for tickets only.** A document never has them. Chosen over printing `Queue: -`, `Priority: -` and `Assignee: -` on every document, as the other ticket fields are.
 10. **An older build writing to a migrated index is a known limit** (K-8), with a note in the skills to run `index rebuild` after it. Chosen over a marker column that a refresh would use to re-observe contexts an older build wrote, which adds a migration column, refresh logic and tests for a window that ends once a release carries both front ends.
+11. **The documents are approved and implementation is authorized**, as recommended: revision 5 (Cycle document `100c5d83`, design `8e2e1c66`, plan `c3dbaf9d`); the rulings named for the owner's eye as written (R-3, R-4, R-11, R-14, R-15, R-20, R-22, and the Departures' in-place change to a repeated flag's meaning); the named test edits E-1 to E-13; and subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the final review.
 
 ## Known Limits
 
@@ -153,7 +158,7 @@ Decisions 1 to 10 are of 2026-12-04. Decisions 1 to 4 answer the questions asked
 
 ## Open Questions
 
-None at this revision. The rulings for the owner's eye are in the design: R-3 (the priority's forms in a file), R-4 (the identity), R-11 (the filter type), R-14 (`--order`'s value name `changed`), R-15 (the item's fields), R-20 (the order of an item's problems) and R-22 (the SSH targets chosen by path, with compile-only default fields in shared support selecting none); and the Departures' in-place change to a repeated flag's meaning.
+None at this revision. The rulings the approval message named for the owner's eye were R-3 (the priority's forms in a file), R-4 (the identity), R-11 (the filter type), R-14 (`--order`'s value name `changed`), R-15 (the item's fields), R-20 (the order of an item's problems) and R-22 (the SSH targets chosen by path, with compile-only default fields in shared support selecting none), and the Departures' in-place change to a repeated flag's meaning; they are approved as written (decision 11).
 
 ## Review Record
 
@@ -179,3 +184,4 @@ None at this revision. The rulings for the owner's eye are in the design: R-3 (t
 | Review round 2, scoped re-review with an adversarial angle | Revision 3 of the three documents | review | 1 Blocking (E-13 aimed at a snapshot test that reads none of the stored fields), 2 Important, 14 Minor; each checked against the source; all applied in revision 4 | design Review Record |
 | Review round 2 | An older build writing to a migrated index | decision | A known limit with a rebuild note (decision 10, K-8) | Owner, 2026-12-04; `src/repository.rs:8589` |
 | Review round 3, scoped re-review | Revision 4 of the three documents | review | 0 Blocking, 1 Important (the rebuild note against the polling-and-index skill's rule), 9 Minor; all applied in revision 5, not independently reviewed | design Review Record |
+| Approval | Revision 5, its rulings, the named edits and the execution method | decision | Approved as recommended (decision 11); revision 6's edits not independently reviewed | Owner, 2026-12-04 |
