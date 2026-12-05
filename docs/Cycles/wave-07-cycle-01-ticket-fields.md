@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-9h0d1 (`01M91AKV7NSDNE44YMYNP7WHWW`), branch `manyhands/ticket/01M91AKV7NSDNE44YMYNP7WHWW`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 01 design](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-design.md). Plan: [Cycle 01 implementation plan](../plans/2026-12-04-wave-07-cycle-01-ticket-fields-implementation.md).
 
-Status: **approved**, 2026-12-04 (decision 11): revision 5, with the approval's edits in revision 6. Revision 2 had two independent reviews, and revisions 3 and 4 a scoped re-review each; revision 5's and revision 6's edits have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the final review. Implementation: **review-ready**, 2026-12-05: Tasks 0 to 8 subagent-driven, each reviewed, then a whole-branch review on Opus 5.5 and one fix wave; the branch at `71bb45e5`, its execution ledger `docs/plans/2026-12-04-wave-07-cycle-01-ticket-fields-execution.md`.
+Status: **approved**, 2026-12-04 (decision 11): revision 5, with the approval's edits in revision 6. Revision 2 had two independent reviews, and revisions 3 and 4 a scoped re-review each; revision 5's and revision 6's edits have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the final review. Implementation: **done**: Tasks 0 to 8 subagent-driven, each reviewed, then a whole-branch review on Opus 5.5 and one fix wave; the owner approved the review on 2026-12-05, and the ticket was closed and merged on 2026-12-05 at `831efe63`. The execution ledger is `docs/plans/2026-12-04-wave-07-cycle-01-ticket-fields-execution.md`.
 
 Revision history:
 
@@ -22,6 +22,7 @@ Revision history:
 - Revision 5 (Cycle document `100c5d83`, design `8e2e1c66`, plan `c3dbaf9d`) was approved by the owner (decision 11).
 - Revision 6: the approval's edits only: decision 11, the status lines, the Open Questions, and the notes left on other tickets. Not independently reviewed.
 - Revision 7: at review-ready, the Status line, the Acceptance statuses and the Review Record's implementation rows, from the execution ledger. Not independently reviewed.
+- Revision 8: at closure, the Status line, K-8's read side (X-10) and the Review Record's closure row. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -155,7 +156,7 @@ Decisions 1 to 11 are of 2026-12-04. Decisions 1 to 4 answer the questions asked
 - K-5: An integer from 2^64 up to below 2^128, or from -2^127 up to below -2^63, in any front-matter key makes the YAML unreadable to the parser, so `priority: 18446744073709551616` makes the ticket nonconforming rather than giving `invalid_priority`; beyond those bounds the parser reads a float, which is `invalid_priority`. This is today's behaviour for any key.
 - K-6: A request recorded by an unreleased main build between vh-4wqvr and this Cycle, whose `metadata` patch named one of the five keys, is now refused as input before its record is read, so it neither replays nor resumes. No release carried the patch.
 - K-7: The input schemas give `priority` as an integer from 0, and the schema language accepts `1.0` as an integer; the CLI refuses it. The upper bound is the CLI's and the library's check, since the schemas have no `maximum`.
-- K-8: An older build that writes to the same data directory after this one has migrated it (a released desktop beside a CLI built from main) indexes a context it re-reads with null fields and no field problems, and leaves the index current. Lists and `ticket ready` then show those tickets without their fields and ignore their priorities until the ticket changes again or `index rebuild` runs; `show` reads the file and reports the index as behind. The skills say so (decision 10). The same held when `slug` was added.
+- K-8: An older build that writes to the same data directory after this one has migrated it (a released desktop beside a CLI built from main) indexes a context it re-reads with null fields and no field problems, and leaves the index current. Lists and `ticket ready` then show those tickets without their fields and ignore their priorities until the ticket changes again or `index rebuild` runs; `show` reads the file and reports the index as behind. The skills say so (decision 10). The same held when `slug` was added. An older build that only reads an index this build has migrated reports a field problem as `unknown_problem`, and its lists' `unknown_metadata` lacks the five keys, which this build keeps in their own columns, so its `show` reports the index as behind (final review, X-10).
 
 ## Open Questions
 
@@ -189,4 +190,5 @@ None at this revision. The rulings the approval message named for the owner's ey
 | Implementation | Tasks 0 to 8 | review | Each task reviewed: spec compliant and approved; Task 8's one Important finding (field text in the CLI contract's wrong column) fixed in one round | Execution ledger, Tasks |
 | Final review, Opus 5.5 | The whole branch, `cb3721d7..076ba2e9`, with the deferred Minor findings | review | Ready to merge with fixes: 0 Critical, 0 Important, 5 Minor; one fix wave (`fab206ac`, `f6135943`) took them and the triaged Minors (X-9), and its scoped re-review found every item addressed | Execution ledger, Final review and fix wave |
 | Review-ready gate | `an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked` expected the column count from before the five columns | ruling | The expected count follows the columns: named edit E-16 (X-8) | Execution ledger, Gate runs |
-| Final review | An older build reading an index this build migrated reports `unknown_problem` for a field problem and lists none of the five keys | ruling | Accepted under decision 10's mixed-build window; K-8 gains this read side at closure (X-10) | Execution ledger, X-10 |
+| Final review | An older build reading an index this build migrated reports `unknown_problem` for a field problem and lists none of the five keys | ruling | Accepted under decision 10's mixed-build window; K-8 gains this read side at closure (X-10), done in revision 8 | Execution ledger, X-10 |
+| Owner review | The branch at `96e09d20` | decision | Approved; status `done`, then `ticket close` merged it into main at `831efe63` | Owner, 2026-12-05; execution ledger, Review and closure |
