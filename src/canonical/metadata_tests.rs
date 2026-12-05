@@ -138,6 +138,15 @@ fn owned_keys_are_the_ones_the_parser_takes_out() {
         assert!(is_owned_key(MetadataKind::Ticket, key));
         assert!(is_never_unknown(MetadataKind::Ticket, key));
     }
+    // The five field keys stay in unknown too, and are a ticket's alone.
+    for key in canonical::FIELD_KEYS {
+        assert!(is_owned_key(MetadataKind::Ticket, key), "{key}");
+        assert!(is_never_unknown(MetadataKind::Ticket, key), "{key}");
+        for kind in [MetadataKind::Document, MetadataKind::Comment] {
+            assert!(!is_owned_key(kind, key), "{kind:?}: {key} is owned");
+            assert!(!is_never_unknown(kind, key), "{kind:?}: {key} is named");
+        }
+    }
     assert!(!is_owned_key(MetadataKind::Document, "status"));
     assert!(is_never_unknown(MetadataKind::Ticket, "status"));
     assert!(is_never_unknown(MetadataKind::Document, "title"));
@@ -149,7 +158,7 @@ fn a_patch_is_refused_at_its_first_bad_entry() {
     use MetadataRefusal::*;
     use MetadataVerb::{Create, Save};
 
-    let rows: Vec<(
+    let mut rows: Vec<(
         MetadataKind,
         MetadataVerb,
         MetadataPatch,
@@ -272,6 +281,17 @@ fn a_patch_is_refused_at_its_first_bad_entry() {
             InvalidKey,
         ),
     ];
+    for key in canonical::FIELD_KEYS {
+        for verb in [Create, Save] {
+            rows.push((
+                Ticket,
+                verb,
+                patch(vec![set(key, json!("x"))]),
+                key,
+                OwnedKey,
+            ));
+        }
+    }
     for (kind, verb, patch, key, refusal) in rows {
         assert_eq!(
             patch.check(kind, verb),

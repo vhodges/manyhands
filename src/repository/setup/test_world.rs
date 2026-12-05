@@ -689,6 +689,7 @@ pub(crate) fn create_ticket(
                     parent: None,
                     initials: None,
                     metadata: Default::default(),
+                    fields: Default::default(),
                 },
             ),
         },

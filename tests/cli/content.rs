@@ -387,21 +387,21 @@ fn every_ticket_filter_matches_the_same_f1_filter() {
         (
             vec!["--status", "done"],
             TicketFilter {
-                status: Some("done".into()),
+                status: vec!["done".into()],
                 ..Default::default()
             },
         ),
         (
             vec!["--type", "bug"],
             TicketFilter {
-                ticket_type: Some("bug".into()),
+                ticket_type: vec!["bug".into()],
                 ..Default::default()
             },
         ),
         (
             vec!["--project", "manyhands"],
             TicketFilter {
-                project: Some("manyhands".into()),
+                project: vec!["manyhands".into()],
                 ..Default::default()
             },
         ),
@@ -441,19 +441,20 @@ fn every_ticket_filter_matches_the_same_f1_filter() {
                 "--blocked",
             ],
             TicketFilter {
-                status: Some("open".into()),
-                ticket_type: Some("task".into()),
-                project: Some("manyhands".into()),
+                status: vec!["open".into()],
+                ticket_type: vec!["task".into()],
+                project: vec!["manyhands".into()],
                 slug: Some(items::SHARED_SLUG.into()),
                 closure: ClosureFilter::Open,
                 readiness: Some(ReadinessFilter::Blocked),
                 metadata: Vec::new(),
+                ..Default::default()
             },
         ),
         (
             vec!["--status", "absent"],
             TicketFilter {
-                status: Some("absent".into()),
+                status: vec!["absent".into()],
                 ..Default::default()
             },
         ),
@@ -806,6 +807,11 @@ fn lists_filter_by_metadata_and_refuse_keys_they_never_hold() {
         vec!["ticket", "blocked", "--metadata", "slug=x"],
         vec!["ticket", "plan", "--metadata", "deps"],
         vec!["ticket", "list", "--metadata", "id=x"],
+        vec!["ticket", "list", "--metadata", "queue=x"],
+        vec!["ticket", "ready", "--metadata", "priority=1"],
+        vec!["ticket", "blocked", "--metadata", "assignee"],
+        vec!["ticket", "plan", "--metadata", "worker=x"],
+        vec!["ticket", "list", "--metadata", "worker_since"],
         vec!["document", "list", "--metadata", "title=x"],
         vec!["ticket", "list", "--metadata", "=x"],
         vec!["ticket", "list", "--metadata", ""],
@@ -822,4 +828,81 @@ fn lists_filter_by_metadata_and_refuse_keys_they_never_hold() {
     }
     // A document's `status` and `type` are ordinary keys; a ticket's are not.
     list(&["document", "list", "--metadata", "status=open"]);
+}
+
+#[test]
+fn ticket_list_order_priority_and_changed() {
+    const TICKET_D: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC3";
+    let d = TICKET_D;
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    let root = &fixture.root;
+    // A to D are committed in ID order, ten seconds apart, so the list order,
+    // latest change first, is D, C, B, A. C has priority 0 and A priority 5.
+    let tickets = [
+        (items::TICKET_A, "priority: 5\n"),
+        (items::TICKET_B, ""),
+        (items::TICKET_C, "priority: 0\n"),
+        (TICKET_D, ""),
+    ];
+    for ((id, extra), seconds) in tickets.iter().zip((items::COMMITTED_AT..).step_by(10)) {
+        let path = items::ticket_path(id);
+        items::write(root, &path, &items::ticket_source(id, id, extra));
+        items::commit(&fixture, &[&path], seconds);
+    }
+    // A file under the tickets that is not a ticket.
+    items::write(
+        root,
+        &items::ticket_path("01ARZ3NDEKTSV4RRFFQ69G5FC4"),
+        "---\nmanyhands_managed: true\n---\n",
+    );
+    items::refresh_completely(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+    let env = CliEnv::new(enabled.data_directory.path().to_owned());
+    let listed = |args: &[&str]| -> Vec<Option<String>> {
+        checked(
+            &env,
+            root,
+            args,
+            "ok",
+            0,
+            Some("item_list.schema.json"),
+            repo.scope(),
+        )["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (a, b, c) = (items::TICKET_A, items::TICKET_B, items::TICKET_C);
+    let some = |ids: [&str; 4]| -> Vec<Option<String>> {
+        ids.into_iter()
+            .map(|id| Some(id.to_owned()))
+            .chain([None])
+            .collect()
+    };
+    let by_priority = some([c, a, b, d]);
+    let by_change = some([d, c, b, a]);
+    for (args, expected) in [
+        (vec!["ticket", "list", "--order", "priority"], &by_priority),
+        (vec!["ticket", "list", "--order", "changed"], &by_change),
+        (vec!["ticket", "list"], &by_change),
+        (vec!["ticket", "list", "--ready"], &by_change),
+        (
+            vec!["ticket", "list", "--ready", "--order", "priority"],
+            &by_priority,
+        ),
+    ] {
+        assert_eq!(&listed(&args), expected, "{args:?}");
+    }
+    checked(
+        &env,
+        root,
+        &["ticket", "list", "--order", "newest"],
+        "usage_error",
+        2,
+        None,
+        Scope::default(),
+    );
 }

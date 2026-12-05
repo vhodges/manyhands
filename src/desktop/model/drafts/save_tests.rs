@@ -9,7 +9,7 @@ use manyhands::{
     drafts::{BaseContext, ContextKind, DraftBase, DraftFields, DraftTarget, ItemKind},
     repository::{
         IndexState, IndexStateDto, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind,
-        RelationshipWrite,
+        RelationshipWrite, TicketFieldsDto,
     },
     results::{CheckpointEffect, Outcome, ResultCode},
 };
@@ -67,6 +67,7 @@ fn read(title: &str, body: &str) -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
