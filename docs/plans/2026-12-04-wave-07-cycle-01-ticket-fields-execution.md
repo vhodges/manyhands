@@ -59,8 +59,8 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 
 - E-14 (Task 0, applied in Task 7): `tests/read_contract.rs:2388-2398`, `ticket_blocked_matches_its_schema_and_golden`: the inline blocked order `[RELATED_G, RELATED_F, RELATED_E, RELATED_D, RELATED_C]` under `// Latest change first.` becomes ID order, `[RELATED_C, RELATED_D, RELATED_E, RELATED_F, RELATED_G]`, with the comment saying priority then ID (decision 1).
 
-- E-15 (final review, applied in the fix wave): `src/bin/manyhands-cli/catalog_tests.rs`, `catalog_publishes_only_the_available_verbs_options_and_requirements`: an added assertion of the exact set of `repeatable` options (an extension; no assertion changes).
-- E-16 (gate, applied in the fix wave): `src/repository/discovery.rs`, `an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked`: the expected count of missing schema objects becomes `ITEM_READ_ADDITIONS - 3` (all but the three columns the test adds back), since its index from before relationships also lacks the five field columns (X-8).
+- E-15 (final review, applied in the fix wave, `fab206ac`): `src/bin/manyhands-cli/catalog_tests.rs`, `catalog_publishes_only_the_available_verbs_options_and_requirements`: an added assertion of the exact set of `repeatable` options (an extension; no assertion changes).
+- E-16 (gate, applied in the fix wave, `fab206ac`): `src/repository/discovery.rs`, `an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked`: the expected count of missing schema objects becomes `ITEM_READ_ADDITIONS - 3` (all but the three columns the test adds back), since its index from before relationships also lacks the five field columns (X-8).
 
 ## Tasks
 
@@ -139,6 +139,14 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 - Green, `--test cli … -- --exact`, 1 passed each: `skills::skill_commands_are_catalogued`, `skills::skill_json_examples_match_their_input_schema`, `skills::readme_lists_every_skill_and_states_the_minimum_version`.
 - Task review (Sonnet 5.5): one Important, the `ticket create` and `ticket save` field text placed in the CLI contract's "Schema / example" column; fix round 1 moved it to "Optional input and semantics" (scoped re-review: addressed, no new breakage). Minor, deferred to the final review: polling-and-index's "run `index refresh` once" after the migration may be an extra step; the tickets skill's wording of where a new field key goes is looser than the Contract; `-1` among the `--priority` examples (clap refuses it, still a `usage_error`); one long `cli-contract.md` row.
 
+### Final review and fix wave
+
+- Final review (Opus 5.5, the whole branch `cb3721d7..076ba2e9`, with the ledger's deferred Minor lines): ready to merge with fixes; 0 Critical, 0 Important, 5 Minor, and a triage of the deferred Minors (X-9). The behaviours it named and did not call defects are X-10.
+- Fix wave: `cycle-implementer` (Sonnet 5.5, high), FIX_BASE `f0182e1d`; commits `fab206ac` "fix: final-review fixes for ticket fields" (F-1 to F-12) and `f6135943` "test: pin the digest of a request with fields and metadata". The second answers the implementer's concern: F-6's first two pins carry an empty `metadata`, so a swap of `fields_field` and `metadata_field` would pass them. With the two calls swapped, the test failed at the third pin (`489deff9…` for `9d73b24a…`) and the first two still passed; the swap was not committed.
+- F-12 (E-16) red (`left: 11, right: 6`), then green. F-2's six rows pin existing behaviour, so are exempt from red-first; green with no reader change. Pinned digests: a create setting the three fields `8e333763…`, a save clearing the three `cdc1fde3…`, a create with the three and `wave: "07"` `9d73b24a…`. Green by exact name, 1 passed each: `canonical::fields::tests::each_form_of_each_field`, `repository::discovery::tests::an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked`, `repository::mutation::digest_compat_tests::requests_with_fields_digest_each_only_when_present`, `mutation_replay` `bindings::the_binding_refuses_bad_fields_before_reading`, `local_authoring` `ticket_fields_keep_their_place_and_new_ones_follow`, `read_items` `nonconforming_files_are_listed_with_null_ids_and_survive_every_filter`, `manyhands-cli` `catalog::tests::catalog_publishes_only_the_available_verbs_options_and_requirements` (E-15), `cli` `skills::skill_commands_are_catalogued` and `skills::skill_json_examples_match_their_input_schema`. Static gates clean after both commits.
+- F-8 and F-9 change comment text only (checked on the diff), and `digest_compat_tests` is a `#[cfg(test)]` module, so the library that `mutation_remote` and `cli_remote` link is unchanged (X-7).
+- Scoped re-review (Sonnet 5.5) of `f0182e1d..f6135943`: F-1 to F-12 and the reorder guard addressed; no new breakage; no out-of-scope observations.
+
 ## Gate runs
 
 ### Review-ready gate on `076ba2e9`, 2026-12-05 04:29-07:31Z (3 h 1 min)
@@ -151,3 +159,10 @@ The machine was shared with the Cycle 03 session's work for part of the fast tie
   - `--bin manyhands`: 2067 passed, 3 failed: `desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention`, `loop_tests::user_job_waits_for_retirement`, `attention_tests::unlock_after_cancelled_prompt`, the scheduler tests known to fail under load. Run alone on the same tree: 3 passed (9 s). The branch does not touch the scheduler.
   - Every other target passed.
 - SSH tier (by changed path: `src/repository/mutation/`, `src/repository/comment_publication*` and the CLI's remote commands): `--test mutation_remote` 811 SSH cases passed (51 min 43 s); `--test comment_publication` 41 passed (2 min 46 s); `--test cli_remote` 167 passed (13 min 9 s).
+
+### Rerun after the fix wave, on `f6135943`, 2026-12-05 07:43-08:51Z (1 h 7 min)
+
+- The targets whose code or tests the fix wave changed (X-6), one command with `--no-fail-fast` and `--skip repository::local_sync::`: `--lib` 2044 passed, 167 filtered; `--bin manyhands-cli` 344 passed; `--test cli` 514; `--test local_authoring` 147; `--test mutation_replay` 428; `--test read_items` 93. 3570 passed, 0 failed.
+- Static gates clean at `fab206ac` and, `fmt --check` and `clippy`, at `f6135943` (the implementer's runs, in the fix wave above).
+- Not rerun: the SSH targets (X-7), the desktop binary and the other integration targets, whose code and tests the fix wave did not change.
+- `origin/main` `cb3721d7`, unchanged since the branch started; `git merge-tree --write-tree HEAD origin/main` clean.
