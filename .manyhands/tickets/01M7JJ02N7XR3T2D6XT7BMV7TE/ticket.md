@@ -44,3 +44,15 @@ To settle in planning: whether (1) ships alone before (2); how the committed
 over HTTPS and another over SSH; whether the eligibility check keeps rejecting
 rewritten URLs; and which transports the SSH-harness tests must cover. Per the
 Testing Strategy, only transport-dependent behavior gets an SSH case.
+
+## After Wave 07 Cycle 03 (vh-fz92n, closed 2026-12-05 at `37b9855e`)
+
+Request 1 is delivered for local-only use. `repo enable --local-only` registers a repository with publication off, a registry setting that is never committed, with no publication remote, key or host trust needed: it works in a clone whose configuration names a remote it lacks, an HTTPS remote, or no remote. In such a registration every write is local and nothing is left pending; every synchronization, poll, close and promote, and every other command that would contact a remote, answers `publication_off` (blocked, exit 3) with nothing written. `repo inspect` and `repo list` show the setting, and `context materialize` opens an item's worktree from a branch the clone already has.
+
+What is left here:
+
+- Changing the setting in place: today only `repo remove`, then `repo enable` with or without `--local-only`.
+- The desktop showing or choosing the setting: it skips polling an off registration and shows nothing about it.
+- Materializing from a remote-tracking ref: a person who fetched by hand first makes the local branch with Git.
+- An ordinary enable (publication on) still needs an SSH publication remote and a key, as described above.
+- Request 2: other transports (anonymous and token-authenticated HTTPS, `file://` and local paths, SSH without a managed key), with their trust, credential and output-privacy rules.
