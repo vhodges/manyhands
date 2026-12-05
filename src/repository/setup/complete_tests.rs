@@ -68,6 +68,7 @@ fn gate(world: &World) -> ResultCode {
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
         }))
         .code
 }

@@ -113,6 +113,7 @@ fn create(f: &Fixture, id: &str) -> Mutation {
         parent: None,
         initials: Some("tt".to_owned()),
         metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -139,6 +140,7 @@ fn save(f: &Fixture, title: &str) -> Mutation {
         parent: RelationshipWrite::Unchanged,
         observation,
         metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 

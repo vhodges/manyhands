@@ -7,9 +7,13 @@ use serde::{
     de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 
-use manyhands::canonical::metadata::{
-    MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
+use manyhands::canonical::{
+    is_valid_priority,
+    metadata::{
+        MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
+    },
 };
+use manyhands::repository::RelationshipWrite;
 
 use super::render;
 
@@ -46,6 +50,12 @@ pub enum InputError {
         field: &'static str,
         allowed: &'static [&'static str],
     },
+    /// A string that is not in the form its field takes, such as a `queue`
+    /// that is empty. Names the field and the form, never the value.
+    InvalidForm {
+        field: &'static str,
+        form: &'static str,
+    },
     /// A `metadata` member the library's check refuses: the key, never the
     /// value, and why.
     Metadata {
@@ -81,6 +91,13 @@ impl InputError {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::InvalidForm { field, form } => {
+                format!(
+                    "Input field {} must be {}.",
+                    render::field(field),
+                    render::field(form)
+                )
+            }
             Self::Metadata { key, reason } => format!(
                 "Input field {} is refused: {reason}.",
                 render::field(&format!("metadata.{key}"))
@@ -240,6 +257,41 @@ impl InputObject {
         }
     }
 
+    /// An optional priority: a JSON number that reads as a whole number from
+    /// 0 to `PRIORITY_MAX`. `null` is a type error, as for any optional field.
+    pub fn optional_priority(&self, field: &'static str) -> Result<Option<u32>, InputError> {
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Number(number)) => number
+                .as_u64()
+                .filter(|value| is_valid_priority(*value))
+                .and_then(|value| u32::try_from(value).ok())
+                .map(Some)
+                .ok_or(InputError::WrongType {
+                    field,
+                    expected: PRIORITY_TYPE,
+                }),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: PRIORITY_TYPE,
+            }),
+        }
+    }
+
+    /// A priority a save patches: a missing field leaves it, `null` removes
+    /// it and a number sets it.
+    pub fn tristate_priority(
+        &self,
+        field: &'static str,
+    ) -> Result<RelationshipWrite<u32>, InputError> {
+        if matches!(self.fields.get(field), Some(Json::Null)) {
+            return Ok(RelationshipWrite::Clear);
+        }
+        Ok(self
+            .optional_priority(field)?
+            .map_or(RelationshipWrite::Unchanged, RelationshipWrite::Set))
+    }
+
     pub fn optional_object(&self, field: &'static str) -> Result<Option<InputObject>, InputError> {
         match self.fields.get(field) {
             None => Ok(None),
@@ -344,6 +396,8 @@ impl InputObject {
             .ok_or(InputError::InvalidValue { field, allowed })
     }
 }
+
+const PRIORITY_TYPE: &str = "a whole number from 0 to 2147483647";
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn schema_name(resource: &str, verb: &str) -> String {

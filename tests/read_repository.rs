@@ -400,6 +400,59 @@ fn inspect_repository_reports_an_unregistered_repository_without_enabling_it() {
     assert_git_transport_uninitialized();
 }
 
+/// `repo list` and `repo inspect` give each registration's publication
+/// setting, and `null` for a root that is not registered.
+#[test]
+fn repo_inspect_and_list_give_the_publication() {
+    let on = support::born_repository();
+    let off = support::born_repository();
+    let unregistered = support::born_repository();
+    let data = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(data.path()).unwrap();
+    for fixture in [&on, &off] {
+        service
+            .enable(support::enable_request(&fixture.root))
+            .unwrap();
+    }
+    // The registration made `--local-only` stores `off`; the library's
+    // enable path for it is tested with the verb itself.
+    rusqlite::Connection::open(data.path().join("manyhands.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE repositories SET publication = 'off' WHERE root_path = ?1",
+            [path_string(&off.root)],
+        )
+        .unwrap();
+
+    let inspected = |fixture: &support::TestRepository| {
+        let inspection = service.inspect_repository(&fixture.root).unwrap();
+        serde_json::to_value(&inspection).unwrap()["publication"].clone()
+    };
+    assert_eq!(inspected(&on), json!("on"));
+    assert_eq!(inspected(&off), json!("off"));
+    assert_eq!(inspected(&unregistered), Value::Null);
+
+    let listed: BTreeMap<String, Value> = service
+        .list_repositories()
+        .unwrap()
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.root.clone(),
+                serde_json::to_value(item).unwrap()["publication"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        BTreeMap::from([
+            (path_string(&on.root), json!("on")),
+            (path_string(&off.root), json!("off")),
+        ])
+    );
+}
+
 /// `repo inspect` names the unfinished operations of the root it inspects,
 /// each as `operation list` does, so a person told to inspect a repository
 /// sees who holds it and whether that holder still works.
