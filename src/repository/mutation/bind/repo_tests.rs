@@ -1528,3 +1528,89 @@ fn stale_first_enable(own_row_gone: bool) {
     );
     w.assert_local_primary_untouched("a stale first call");
 }
+
+/// R-3: the digests of an enable without `--local-only` are the ones they
+/// were before the flag existed. The literals were printed by this test
+/// before `RepoEnableInput` had the field and `State::Enable` had the
+/// setting, and are recorded in the commit that added it. A request
+/// recorded or a confirmation stored by an earlier build must go on
+/// matching.
+#[test]
+fn the_enable_digests_are_unchanged_without_the_flag() {
+    use super::{Head, State};
+    use crate::{
+        canonical::{ForgeKind, ForgeSetting},
+        repository::{
+            ConfigurationInspection, WorktreeState,
+            mutation::identity::{DigestSalt, IntentDigest, ScopeKey},
+        },
+    };
+
+    let request = |input: RepoEnableInput| {
+        RepoBinding::from(input)
+            .fields(IntentDigest::builder(
+                DigestSalt::Request(RequestId::parse(R1).unwrap()),
+                "repo enable",
+                &ScopeKey::from_stored("/fixed"),
+                "",
+            ))
+            .finish()
+            .to_string()
+    };
+    let plain = RepoEnableInput {
+        root: PathBuf::from("/fixed"),
+        primary_branch: "main".into(),
+        identity: None,
+        slug_prefix: None,
+        publication_remote: None,
+        integration: None,
+        forge: None,
+    };
+    let full = RepoEnableInput {
+        identity: Some(ada()),
+        slug_prefix: Some("mh".into()),
+        publication_remote: Some("origin".into()),
+        integration: Some(Integration::PullRequest),
+        forge: Some(ForgeSetting {
+            kind: Some(ForgeKind::Github),
+            web_url: Some("https://example.invalid/team/repo".into()),
+            pull_request_url: None,
+        }),
+        ..plain.clone()
+    };
+    let intent_digests = [request(plain.clone()), request(full)];
+
+    let commit = Oid::from_str(&"1".repeat(40)).unwrap();
+    let state = |registered: bool, remote_eligible: bool| State::Enable {
+        head: Head::Branch {
+            name: "main".into(),
+            commit,
+        },
+        worktree: WorktreeState::Clean,
+        configuration: ConfigurationInspection::Missing,
+        registered,
+        remote_eligible,
+    };
+    let binding = RepoBinding::from(plain);
+    let state_digests = [
+        binding.state_digest(&state(false, true), None),
+        binding.state_digest(&state(true, true), None),
+        binding.state_digest(&state(true, false), None),
+    ];
+
+    assert_eq!(
+        intent_digests,
+        [
+            "d16d28da5cc490939020b0d06cb5e3037b74215d4ac8fa57313c20992f3193cb",
+            "1b727631600be925cffa8fc21f063cc9c803c9f1810d4610591d658143f03c6c",
+        ]
+    );
+    assert_eq!(
+        state_digests,
+        [
+            "efc27f20ce6c0a8edbfb59f58dc75c10",
+            "d7ac2b9087ec5f2f8c0dfb38b4bd57c5",
+            "c5b09d31633244c2f35176a5285b915a",
+        ]
+    );
+}
