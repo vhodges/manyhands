@@ -1,7 +1,7 @@
 ---
 slug: vh-0tcrp
 id: 01M7JJ02N7XR3T2D6XT7BMV7TE
-title: Repository add requires an SSH publication remote and key; support read-only use and more transports
+title: Publication needs SSH with a Manyhands-managed key; support more transports, and the local-only follow-ups
 type: defect
 status: open
 project: manyhands
