@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Cycle document: [Wave 07 Cycle 03](../Cycles/wave-07-cycle-03-local-only-registrations.md). Ticket: vh-fz92n (`01M91AM0JEM7MB1FCV6CQ8P1WB`). Authority: the [Implementation Queues RFC](../RFC/implementation-queues.md)'s decision 5, and the Cycle document's Product-Owner Decisions 1 to 10 (decision 9 superseded by 10).
 
-Status: **draft**, revision 4: the reviews of revisions 1, 2 and 3 applied (Review Record), with the Cycle document's decisions 7 to 10. Three rounds found blockers in the gate's handling of a setting that changes, so Part B states the gate as required outcomes (PG1 to PG15), plan Task 3 is test-first with a design checkpoint, and revision 4 is not independently reviewed.
+Status: **approved** by the owner on 2026-12-04, at revision 4 (Cycle document decision 11), with the named edits E-1, E-2 and E-4 to E-18. Revision 4: the reviews of revisions 1, 2 and 3 applied (Review Record), with the Cycle document's decisions 7 to 10. Three rounds found blockers in the gate's handling of a setting that changes, so Part B states the gate as required outcomes (PG1 to PG15), plan Task 3 is test-first with a design checkpoint, and revision 4 is not independently reviewed.
 
 ## Intent And Approval Boundary
 
