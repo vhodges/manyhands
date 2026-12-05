@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-fz92n (`01M91AM0JEM7MB1FCV6CQ8P1WB`), branch `manyhands/ticket/01M91AM0JEM7MB1FCV6CQ8P1WB`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 03 design](../plans/2026-12-04-wave-07-cycle-03-local-only-registrations-design.md). Plan: [Cycle 03 implementation plan](../plans/2026-12-04-wave-07-cycle-03-local-only-registrations-implementation.md).
 
-Status: **draft**, revision 4. Revisions 1, 2 and 3 had two independent reviews each; revision 4 has not been independently reviewed. Nothing has been implemented or run.
+Status: **approved** by the owner on 2026-12-04, at revision 4, without a further review round (decision 11). Revisions 1, 2 and 3 had two independent reviews each; revision 4 has not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 3's design checkpoint and the final review. Implementation: authorized, not started.
 
 Revision history:
 
@@ -18,6 +18,7 @@ Revision history:
 - Revision 3: a scoped re-review (1 Blocking, 5 Important, 7 Minor) and an adversarial round (2 Blocking, 4 Important, 5 Minor) of revision 2, and the owner's decision 9. Both rounds found blockers in the gate's coverage (a poll reached by a verb that is not a command, and a request accepted before the setting changed), so revision 3 states the gate as required outcomes (design Part B).
 - Revision 3 (Cycle document `910cfa12`, design `5c12a325`, plan `8c832bab`).
 - Revision 4: a scoped re-review (1 Blocking, 3 Important, 8 Minor) and an adversarial round (1 Blocking, 1 Important, 7 Minor) of revision 3, and the owner's decision 10, which replaces decision 9. The third round's blocker was again in the gate's handling of a setting that changes, so revision 4 stops rewriting it: the required outcomes (PG1 to PG15) stand, and plan Task 3 is test-first with a design checkpoint. Not independently reviewed.
+- Revision 4 (Cycle document `59b895e5`, design `354151a2`, plan `3a322669`) was approved by the owner on 2026-12-04, without a further round (decision 11). This approval edit changes only the status lines, this history, decision 11 and the Review Record.
 
 ## Purpose And Authority
 
@@ -101,7 +102,7 @@ Authorities, in order:
 
 ## Product-Owner Decisions
 
-All of 2026-12-04; decisions 7 and 8 after review round 1, 9 after round 2, 10 (replacing 9) after round 3.
+All of 2026-12-04; decisions 7 and 8 after review round 1, 9 after round 2, 10 (replacing 9) after round 3, 11 at approval.
 
 1. **`context materialize` is a CLI verb over a local branch.** A library operation and the verb `context materialize --repo R --id <ID>` create the worktree of an existing local `manyhands/<kind>/<ID>` branch, after checking that its tree conforms and holds the item; idempotent; in any registration; tickets and documents. A worker's sandbox can call it through `manyhands-cli`, and a person whose local-only clone fetched by hand has a way in. Chosen over the library only, which would leave a local-only person no way to open a fetched item, and over also taking a remote-tracking ref, which overlaps vh-0tcrp and adds rows.
 2. **The setting changes only by `repo remove` and `repo enable`.** An enable on a registered root with the other setting answers `invalid_input` and writes nothing. A local-only registration never has remote operations, so nothing can be stranded. Changing it in place is left to vh-0tcrp. Chosen over switching in place, which would have to refuse or settle unfinished remote operations, conflicts and lifecycle records first.
@@ -113,6 +114,7 @@ All of 2026-12-04; decisions 7 and 8 after review round 1, 9 after round 2, 10 (
 8. **Publication off is not a trust boundary, and the documents say so** (after review round 1). It keeps an honest agent's writes local; the boundary is the sandbox without a key (Cycle 07) and the dispatcher's guard (Cycle 05). Stated as an exclusion; no behaviour changes. Chosen over leaving it unsaid.
 9. **Superseded by decision 10.** *A local-only enable refuses while a refused request remains* (2026-12-04, after review round 2, which found that a request accepted in an on registration survives `repo remove` and could run after the root is enabled again local-only). `repo enable --local-only` answers `recovery_required` while the repository holds an accepted, unfinished request of a command the gate refuses; the person finishes or cancels it (`request cancel`) and enables again. This also closes a race with a process still running such a request. Chosen over making `repo remove` refuse while any request is accepted, which changes removal for everyone, and over a known limit.
 10. **Gate re-entry; a concurrent change of the setting is a known limit** (2026-12-04, after review round 3, which found that decision 9's way out, `request cancel`, never finishes a request whose process died before its operation began, that the refusal could not name the request, and that a poll or `host observe` already running when the root is removed and enabled again local-only can still write or connect). A request of a refused command, accepted while the registration was on and sent again after it was made off, answers `publication_off` and runs nothing; its record is settled as a re-entry that did not run, so it no longer waits. A local-only enable is never refused for old requests. An operation still running while its root is removed and enabled again with the other setting may finish against the new registration (K-10); the skills tell a person to let running work finish before changing the setting. Chosen over keeping decision 9 with an extended `request cancel` and re-checks inside every reserving transaction, which touches the remote reservation code, and over both.
+11. **Approval** (2026-12-04). The owner approved the three documents at revision 4 without a further review round; approved the named test edits E-1, E-2 and E-4 to E-18 (E-3 withdrawn); chose subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 3's design checkpoint and the final review; and authorized implementation.
 
 ## Known Limits
 
@@ -167,3 +169,4 @@ None at this revision.
 | Review round 3 (both, Blocking) | Decision 9's way out does not finish a request, and its refusal cannot name it | decision | Re-entry is gated instead (decision 10, design PG4) | `mutation/progress.rs` about 804-899; `bind/sync.rs` about 296-310 |
 | Review round 3, adversarial | A poll or `host observe` running while the root is removed and enabled again local-only can still write or connect | decision | A known limit (decision 10, K-10) | `remote/poll.rs` about 1814-1883; `bind/host.rs` about 978-1017 |
 | Three rounds | Blockers in the gate's handling of a changing setting each round | settled | Required outcomes PG1 to PG15, plan Task 3 test-first with a design checkpoint, revision 4 not rewritten further | The planning skill, step 7 |
+| Approval | Revision 4 presented with no independent review of it | decision | Approved without another round, with the named edits, the execution method and implementation (decision 11) | Owner, 2026-12-04 |
