@@ -55,6 +55,7 @@ impl Entry {
                 parent_id: None,
                 body: "A comment published behind another writer.\n".to_owned(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             Self::ItemSync => Mutation::ItemSync(ItemSyncInput {
                 root: world.root.clone(),
@@ -145,6 +146,7 @@ fn held_by(entry: Entry, pid: u32, peer: Peer) -> (World, Arc<StepClock>, String
             parent_id: None,
             body: "The peer's comment.\n".to_owned(),
             created_by: None,
+            metadata: Default::default(),
         })
     };
     let (mutation, command) = match (peer, entry) {

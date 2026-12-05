@@ -1188,6 +1188,7 @@ fn a_relationship_check_reads_a_moved_context_from_disk() {
                 deps: RelationshipWrite::Set(vec![target.to_owned()]),
                 parent: RelationshipWrite::Unchanged,
                 observation,
+                metadata: Default::default(),
             }));
             assert_eq!(envelope.code, code, "{case}: {envelope:?}");
             let Some(MutationDataDto::Ticket(data)) = &envelope.data else {

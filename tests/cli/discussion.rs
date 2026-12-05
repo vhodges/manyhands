@@ -103,8 +103,28 @@ impl Fixture {
     }
 }
 
+/// The location of every object the schema leaves open.
+fn open_objects_in(node: &Value, location: &str, found: &mut Vec<String>) {
+    let allows_object = match node.get("type") {
+        Some(Value::Array(types)) => types.iter().any(|kind| kind == "object"),
+        Some(kind) => kind == "object",
+        None => true,
+    };
+    if allows_object && node["additionalProperties"] != false {
+        found.push(location.to_owned());
+    }
+    if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+        for (name, property) in properties {
+            open_objects_in(property, &format!("{location}/properties/{name}"), found);
+        }
+    }
+    if let Some(items) = node.get("items") {
+        open_objects_in(items, &format!("{location}/items"), found);
+    }
+}
+
 #[test]
-fn the_input_schema_has_two_required_fields_and_two_optional_and_is_closed() {
+fn the_input_schema_has_two_required_fields_and_three_optional_and_only_metadata_is_open() {
     let file = "comment_add.schema.json";
     let directory = input_directory();
     schema::validate(&directory, file).unwrap();
@@ -114,7 +134,28 @@ fn the_input_schema_has_two_required_fields_and_two_optional_and_is_closed() {
     assert!(ok(&example));
     let mut fields: Vec<_> = example.as_object().unwrap().keys().cloned().collect();
     fields.sort();
-    assert_eq!(fields, ["body", "comment_id", "created_by", "parent_id"]);
+    assert_eq!(
+        fields,
+        ["body", "comment_id", "created_by", "metadata", "parent_id"]
+    );
+
+    // `metadata` is an optional object, open: its keys are the project's own.
+    let mut without = example.clone();
+    without.as_object_mut().unwrap().remove("metadata");
+    assert!(ok(&without));
+    for wrong in [json!(1), json!(true), json!(["a"]), json!("a"), Value::Null] {
+        let mut value = example.clone();
+        value["metadata"] = wrong;
+        assert!(!ok(&value), "metadata wrongly typed");
+    }
+    let mut open = example.clone();
+    open["metadata"] = json!({"any": {"nested": [1, null]}, "other": "x"});
+    assert!(ok(&open));
+    // Of every object in the schema, `metadata` alone is open.
+    let schema = serde_json::from_slice::<Value>(&fs::read(directory.join(file)).unwrap()).unwrap();
+    let mut open_objects = Vec::new();
+    open_objects_in(&schema, "", &mut open_objects);
+    assert_eq!(open_objects, ["/properties/metadata"]);
 
     for (field, required) in [
         ("comment_id", true),

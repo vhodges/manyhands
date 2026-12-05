@@ -331,6 +331,7 @@ fn comment_on(world: &World, id: &str) -> Mutation {
         parent_id: None,
         body: "A comment.\n".to_owned(),
         created_by: None,
+        metadata: Default::default(),
     })
 }
 

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical,
+    canonical::{self, metadata::MetadataPatch},
     results::{Effects, RecoveryAction, ResultCode, Scope, absolute_path_string},
 };
 
@@ -27,7 +27,7 @@ use super::{
         PreviewEffect,
     },
     evidence::{PathEvidence, Position},
-    identity::{IntentDigestBuilder, RequestId, ScopeKey},
+    identity::{FieldValue, IntentDigestBuilder, RequestId, ScopeKey},
     observe::ObservationDigest,
     outcome,
     progress::Session,
@@ -872,6 +872,19 @@ pub(crate) trait OneTransaction {
         transaction: &rusqlite::Transaction<'_>,
         scope: &ScopeKey,
     ) -> Result<Answer, ReadError>;
+}
+
+/// The metadata patch as a field of a request's digest: after the command's
+/// other fields, and only when the patch is not empty, so a request without
+/// metadata digests exactly as it did before the patch existed (R-2).
+pub(crate) fn metadata_field(
+    builder: IntentDigestBuilder,
+    metadata: &MetadataPatch,
+) -> IntentDigestBuilder {
+    if metadata.is_empty() {
+        return builder;
+    }
+    builder.field("metadata", FieldValue::Text(&metadata.digest_text()))
 }
 
 pub(crate) trait Binding {

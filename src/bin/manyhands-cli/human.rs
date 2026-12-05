@@ -384,6 +384,15 @@ pub fn item_show(data: &ItemDto) -> Human {
         optional(data.project.as_deref()),
         optional(data.team.as_deref())
     ));
+    // Sorted here: the map's own order depends on `serde_json`'s features.
+    let mut metadata: Vec<_> = data.unknown_metadata.iter().collect();
+    metadata.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    for (key, value) in metadata {
+        let value = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
+        output
+            .stdout
+            .push_str(&format!("Metadata: {} = {}\n", field(key), field(&value)));
+    }
     if let Some(closure) = &data.closure {
         output.stdout.push_str(&format!(
             "Closure: {}\nClosed at: {}\nClosed by: {}\n",

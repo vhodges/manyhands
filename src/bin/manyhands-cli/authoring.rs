@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use clap::ArgMatches;
-use manyhands::canonical::ItemId;
+use manyhands::canonical::{
+    ItemId,
+    metadata::{MetadataKind, MetadataVerb},
+};
 use manyhands::repository::{
     DocumentCreateInput, DocumentDraft, DocumentMoveInput, DocumentRepairInput, DocumentSaveInput,
     FolderCreateInput, IndexRebuildInput, IndexRefreshInput, ItemDtoKind, Mutation,
@@ -196,11 +199,11 @@ pub fn document_create(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, path, draft) = match (|| {
+    let (flags, root, id, path, draft, metadata) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (id, path, draft) = (|| {
-            object.only(&["item_id", "path", "title", "body"])?;
+        let (id, path, draft, metadata) = (|| {
+            object.only(&["item_id", "path", "title", "body", "metadata"])?;
             let id = ulid(object.string("item_id")?, "item_id")?;
             Ok((
                 id,
@@ -209,11 +212,12 @@ pub fn document_create(
                     title: object.string("title")?,
                     body: object.string("body")?,
                 },
+                object.metadata(MetadataKind::Document, MetadataVerb::Create)?,
             ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        Ok((flags, root, id, path, draft))
+        Ok((flags, root, id, path, draft, metadata))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -230,6 +234,7 @@ pub fn document_create(
                 id: id.clone(),
                 path: path.clone(),
                 draft: draft.clone(),
+                metadata: metadata.clone(),
             })
         },
         &mut std::thread::sleep,
@@ -275,17 +280,18 @@ pub fn document_save(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, observation, draft) = match (|| {
+    let (flags, root, id, observation, draft, metadata) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (observation, fields) = (|| {
-            object.only(&["observation", "title", "body"])?;
+        let (observation, fields, metadata) = (|| {
+            object.only(&["observation", "title", "body", "metadata"])?;
             Ok((
                 object.string("observation")?,
                 DocumentFields {
                     title: object.optional_string("title")?,
                     body: object.optional_string("body")?,
                 },
+                object.metadata(MetadataKind::Document, MetadataVerb::Save)?,
             ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
@@ -310,7 +316,7 @@ pub fn document_save(
                 .ok()
                 .expect("both document fields are present")
         };
-        Ok((flags, root, id, observation, draft))
+        Ok((flags, root, id, observation, draft, metadata))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -327,6 +333,7 @@ pub fn document_save(
                 id: id.clone(),
                 observation: Some(observation.clone()),
                 draft: draft.clone(),
+                metadata: metadata.clone(),
             })
         },
         &mut std::thread::sleep,
@@ -387,13 +394,13 @@ pub fn ticket_create(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, draft, deps, parent, initials) = match (|| {
+    let (flags, root, id, draft, deps, parent, initials, metadata) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (id, draft, deps, parent, initials) = (|| {
+        let (id, draft, deps, parent, initials, metadata) = (|| {
             object.only(&[
                 "item_id", "title", "type", "status", "body", "project", "team", "deps", "parent",
-                "initials",
+                "initials", "metadata",
             ])?;
             let id = ulid(object.string("item_id")?, "item_id")?;
             let draft = TicketDraft {
@@ -412,11 +419,19 @@ pub fn ticket_create(
                 Tristate::Missing | Tristate::Null => None,
                 Tristate::Value(value) => Some(value),
             };
-            Ok((id, draft, deps, parent, object.optional_string("initials")?))
+            let metadata = object.metadata(MetadataKind::Ticket, MetadataVerb::Create)?;
+            Ok((
+                id,
+                draft,
+                deps,
+                parent,
+                object.optional_string("initials")?,
+                metadata,
+            ))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
-        Ok((flags, root, id, draft, deps, parent, initials))
+        Ok((flags, root, id, draft, deps, parent, initials, metadata))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -435,6 +450,7 @@ pub fn ticket_create(
                 deps: deps.clone(),
                 parent: parent.clone(),
                 initials: initials.clone(),
+                metadata: metadata.clone(),
             })
         },
         &mut std::thread::sleep,
@@ -447,10 +463,10 @@ pub fn ticket_save(
     spec: &'static CommandSpec,
     args: &ArgMatches,
 ) -> Output {
-    let (flags, root, id, observation, draft, deps, parent) = match (|| {
+    let (flags, root, id, observation, draft, deps, parent, metadata) = match (|| {
         let flags = admin::flags(session, spec, args)?;
         let object = admin::input_object(session, spec, args, flags.request_id)?;
-        let (observation, fields, deps, parent) = (|| {
+        let (observation, fields, deps, parent, metadata) = (|| {
             object.only(&[
                 "observation",
                 "title",
@@ -461,6 +477,7 @@ pub fn ticket_save(
                 "team",
                 "deps",
                 "parent",
+                "metadata",
             ])?;
             let observation = object.string("observation")?;
             let fields = TicketFields {
@@ -482,7 +499,8 @@ pub fn ticket_save(
                 Tristate::Null => RelationshipWrite::Clear,
                 Tristate::Value(value) => RelationshipWrite::Set(value),
             };
-            Ok((observation, fields, deps, parent))
+            let metadata = object.metadata(MetadataKind::Ticket, MetadataVerb::Save)?;
+            Ok((observation, fields, deps, parent, metadata))
         })()
         .map_err(|e| admin::input_failure(session, spec, flags.request_id, e))?;
         let root = admin::mutation_root(session, spec, args, flags.request_id)?;
@@ -506,7 +524,7 @@ pub fn ticket_save(
                 .ok()
                 .expect("all six ticket fields are present")
         };
-        Ok((flags, root, id, observation, draft, deps, parent))
+        Ok((flags, root, id, observation, draft, deps, parent, metadata))
     })() {
         Ok(values) => values,
         Err(out) => return out,
@@ -525,6 +543,7 @@ pub fn ticket_save(
                 draft: draft.clone(),
                 deps: deps.clone(),
                 parent: parent.clone(),
+                metadata: metadata.clone(),
             })
         },
         &mut std::thread::sleep,

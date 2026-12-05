@@ -2245,6 +2245,9 @@ mod slug_assign;
 #[path = "mutation_replay/documents.rs"]
 mod documents;
 
+#[path = "mutation_replay/comments.rs"]
+mod comments;
+
 #[path = "mutation_replay/live_calls.rs"]
 mod live_calls;
 

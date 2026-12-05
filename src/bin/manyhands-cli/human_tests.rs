@@ -459,9 +459,27 @@ fn content_show_escapes_metadata_but_preserves_requested_body_bytes() {
         merged_at: None,
         publication: None,
     });
+    // Inserted out of byte order: the lines must come out sorted (P-3).
+    item.unknown_metadata
+        .insert("b".into(), serde_json::json!([1, "x"]));
+    item.unknown_metadata
+        .insert("a\u{9b}".into(), serde_json::json!("\u{9b}31m"));
     let output = item_show(&item);
     let (metadata, body) = output.stdout.split_once("\n\n").unwrap();
     assert_eq!(body, item.body.as_deref().unwrap());
+    let after_team: Vec<_> = metadata
+        .lines()
+        .skip_while(|line| !line.starts_with("Team:"))
+        .skip(1)
+        .take(2)
+        .collect();
+    assert_eq!(
+        after_team,
+        [
+            "Metadata: a\\u{9b} = \"\\u{9b}31m\"",
+            "Metadata: b = [1,\"x\"]"
+        ]
+    );
     for expected in [
         "ID: 01ARZ3NDEKTSV4RRFFQ69G5FD0",
         "Slug: mh-vh-k9x2b",
