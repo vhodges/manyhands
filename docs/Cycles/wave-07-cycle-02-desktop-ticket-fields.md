@@ -1,0 +1,145 @@
+---
+id: 01M94602PC8W2RY0SFA7R86HK8
+title: 'Wave 07 Cycle 02: Desktop Ticket Fields'
+manyhands_managed: true
+manyhands_kind: document
+---
+# Wave 07 Cycle 02: Desktop Ticket Fields
+
+Ticket: vh-s86v0 (`01M91AKXWABH7V40A19JQ0ZV8E`), branch `manyhands/ticket/01M91AKXWABH7V40A19JQ0ZV8E`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 02 design](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md). Plan: [Cycle 02 implementation plan](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-implementation.md).
+
+Status: **draft**, 2026-12-05, revision 1. Not yet reviewed.
+
+Revision history:
+
+- Revision 1: first draft of the three documents, after the owner's decisions 1 to 4 on the outline presented in chat (2026-12-05).
+
+## Purpose And Authority
+
+This Cycle brings Cycle 01's ticket fields to the desktop. The ticket details sheet gains Queue, Priority and Assignee rows, edited as Project and Team are, with suggestions, and checked before a save; Worker and Since show read-only when a ticket has a worker record; the header shows the four as chips when present; the ticket list filters by queue and by assignee; and the drafts store carries the three fields, in a new version of its file that still reads the old one. A ticket without the fields looks and saves as before.
+
+Authorities, in order:
+
+1. The [Implementation Queues RFC](../RFC/implementation-queues.md), approved 2026-12-04 and merged as `032c2ffc`: its "Desktop" section; decisions 1 and 3; the "Ticket fields" forms.
+2. The [Implementation Queues PRD](../PRD/implementation-queues.md) 0.2, approved 2026-12-04: `MH-FIELD-005`'s desktop parts, `MH-FIELD-001` ("a ticket's queue is shown wherever its other fields are"), `MH-FIELD-003` and `MH-FIELD-004` (the record "is information, not a lock").
+3. [Cycle 01](wave-07-cycle-01-ticket-fields.md): its Required Contract (the forms, the write input, the item's fields), decision 3 and its known limits K-1 to K-3.
+4. This Cycle's Product-Owner Decisions, below.
+5. AGENTS.md, including its Testing Strategy (desktop behaviour, not appearance) and local test gate.
+6. The documents this Cycle amends: the [desktop RFC](../RFC/desktop-information-architecture-and-editor.md) and, as the RFC asks, the [Wave 03 D3 design](../plans/2026-10-24-wave-03-desktop-03-rich-text-and-source-authoring-design.md) it points to (its details sheet, decision 14, R-27 and R-57); and the [Wave 03 D2 design](../plans/2026-10-20-wave-03-desktop-02-recoverable-drafts-design.md)'s rule for a draft file's first version change (its R7), which this Cycle applies.
+
+## Entry Evidence And Dependency Boundary
+
+| Gate | State |
+| --- | --- |
+| RFC and PRD approved and on main | RFC `032c2ffc`, PRD 0.2 `2bb450ec`, both 2026-12-04 |
+| Dependency | Cycle 01, vh-9h0d1: closed and merged at `831efe63`, 2026-12-05 |
+| Ticket branch holds current main | `origin/main` `bf58dbc1` merged at `74912606` (merged, not rebased; published) |
+| Running in parallel | Cycle 04, vh-r0fxr (factory definitions), planned in another session from 2026-12-05; by its RFC scope it touches neither `src/drafts/` nor the desktop's ticket views, and the two sessions agreed which lands the definitions' queues (Exclusions) |
+| Related open tickets | vh-j39te (details-sheet fields, `01M5X0YK5JQSMEZH59K38X8458`): ticket checkpoints only, no commit under `src/drafts/` |
+| Other branches touching this Cycle's files | none at `bf58dbc1`: no `manyhands/*` branch differs from main under `src/desktop/`, `src/drafts/`, `tests/drafts/` or `tests/fixtures/drafts/` |
+| Tickets using the fields | none on main at `bf58dbc1` |
+
+## Scope
+
+1. **The sheet's rows:** Queue, Priority and Assignee, viewed and edited as Project and Team are, for an existing ticket and a new one; Worker and Since read-only when the ticket has a worker record; a note where the file's value is invalid.
+2. **Checks before a save:** a priority's and an assignee's form, and a queue's, with Save blocked and the reason given, as for an empty required field.
+3. **Writes:** a save sends only the fields that changed; a create sends those that have a value.
+4. **Suggestions:** queues from loaded tickets; identities from loaded tickets' assignees and closers and from the ticket's comments.
+5. **Chips** (decision 1): Queue, Priority, Assignee and Worker, when present.
+6. **The list's filters** (decision 2): queue and assignee, one choice each.
+7. **Drafts:** the three fields in the draft, its file at version 2 with version 1 still read, and the comparison, review, restore and export carrying them.
+8. **Documents:** the amendments to the desktop RFC, the D3 design and the Implementation Queues RFC's "Desktop" section; the Wave 07 document's Cycle 02 boxes.
+
+## Explicit Exclusions And Downstream Obligations
+
+- **Queues from definitions** (the RFC's "queues from the definitions the repository has"): definitions are Cycle 04's, which has not landed. The ticket gives the source to whichever of the two lands second; Cycle 04's session agreed on 2026-12-05 to add a library read of the queue names the published definitions declare and, if this Cycle lands first, to feed them to the sheet through `Suggestions::add(Field::Queue, …)` in `take_loaded_tickets` (design Part D item 5). K-1.
+- **Priority in the list** (decision 3): no priority column, sort or filter in the desktop list; the CLI has them (Cycle 01). K-2.
+- **Editing the worker record:** Worker and Since are the dispatcher's (Cycle 06); the library has no write for them. The sheet shows them and never sends them. The record is not a lock (`MH-FIELD-004`): the sheet edits a ticket that has one as any other.
+- **No library or CLI change** beyond `src/drafts/`, the drafts store the desktop uses. `TicketFieldsWrite`, the checks and the reads are Cycle 01's, used as they are.
+- **The Problems section and Other fields** are unchanged: the four field problem codes are listed with the library's guidance, as now, and the five keys never appear among Other fields (Cycle 01).
+- **No SSH-harness target:** every path this Cycle touches is under `src/desktop/`, `src/drafts/`, `tests/drafts/`, `tests/fixtures/drafts/` or `docs/`, so AGENTS.md's local gate is the fast tier alone.
+- **vh-j39te** (other front-matter fields in the sheet) also changes the draft file. If this Cycle lands first, vh-j39te adds its keys at version 3, or in version 2 if no release has carried version 2, and its note about `v2-ticket.json` changes (E-3); a note is left on it at approval.
+- **For Cycle 04:** the seam above, and that the sheet's queue suggestions are a set of plain names.
+
+**Notes left on other tickets at approval** (the planning skill's step 9): vh-j39te (the draft version and the fixtures) and Cycle 04 vh-r0fxr (the suggestion seam).
+
+## Departures From The RFC And Earlier Cycles
+
+- The RFC's "queues from the definitions the repository has": not in this Cycle (Exclusions, K-1).
+- The PRD's "Lists of tickets can be filtered and ordered by priority" (`MH-FIELD-002`) and RFC decision 21's "everywhere": the desktop list does neither (decision 3, K-2); the CLI does.
+- The D3 design's decision 14 ("every other front-matter key … never edited here") and its R-57 (suggestions are "the distinct values on the tickets the desktop has loaded"): the three fields become named, editable fields, and identities are also suggested from the ticket's comments. Both are amended (design D-2).
+- Cycle 01 decision 7's `--priority` accepts `01`; the sheet does not (design R-4, K-6).
+
+## Required Contract
+
+1. **Rows.** A ticket's details show Queue, Priority and Assignee after Team, each with its value, or as Project and Team show an absent one. Worker and Since follow, read-only, only while the ticket has a worker record: the worker's identity, and the time as the library gives it. While a ticket is edited, its own or a new one, Queue, Priority and Assignee are text fields as Project and Team are; Worker and Since stay read-only. Where the file holds an invalid queue, priority or assignee, the field shows empty and says "The file's value is not valid; see Problems." until a value is typed; the Problems section lists the problem as today.
+
+2. **Checks.** A field's text is kept exactly as typed, and an emptied field is absent. A queue must hold no control character. A priority must be `0` or a whole number written without a sign, space or leading zero, at most 2147483647. An assignee must be an identity, `Name <address>`, by Cycle 01's rule. A value that fails shows its message under the field, with the field marked as an empty required field is, and blocks every save the way an empty required field does: Save is disabled with the message as its reason, and the shortcut and the close dialog's Save refuse with it. The messages are the design's (Part B item 4).
+
+3. **Writes.** A save sends each of the three only when its value differs from the value it was read with: a changed value is set, an emptied one removed. A field left as it was is not sent, so the file keeps its value, valid or not, and nothing is corrected (`MH-FIELD-005`). A create sends each of the three that has a value. The worker record is never sent. A saved priority reads back as typed, so the tab's next save needs no review.
+
+4. **Suggestions.** Queue suggests the distinct queues of the open and closing tickets loaded for the repository, and the ticket's own. Assignee suggests the distinct identities among the loaded tickets' assignees, the closers of loaded tickets, the ticket's own assignee, and the authors of the comments loaded for the ticket, each only if it is an identity. They show, filter and fill the field as Project's suggestions do. Priority has none.
+
+5. **Chips** (decision 1). The header shows a Queue, Priority, Assignee and Worker chip, after Team, each only when present; Assignee and Worker show the identity's name. Each opens the details with its row focused, as Project's does.
+
+6. **Filters** (decision 2). After Readiness the list's filter bar has a Queue menu (Any queue, each queue, No queue) and an Assignee menu (Anyone, each identity, Unassigned), one choice each, offering the values of every loaded ticket whatever its lifecycle, and the chosen value while it is chosen. A ticket is listed when its value equals the choice exactly; No queue and Unassigned list those without one, an invalid value included. They act as Readiness does: the lifecycle counts ignore them, "more tickets match with other filters" counts what they leave out, Clear filters and Show all reset them, nonconforming and unreadable entries pass them, and they are not kept across restarts. Each button says its choice as Readiness's does.
+
+7. **Drafts.** A draft holds the three fields as typed. Draft files are version 2 and hold them; a version 1 file is read with the three absent and is written as version 2 at its next write; a version 1 or 2 file that cannot be read stays as it is, listed unreadable; a version 3 or later file is listed as saved by a newer Manyhands and kept byte for byte. Restore brings back the three as typed. The comparison and the review list Queue, Priority and Assignee after Team. Export writes them, a valid priority as a number.
+
+8. **Nothing else changes.** A ticket without the three fields and without a worker record shows, edits, saves and lists as before, apart from three empty rows in its details and two menus in the filter bar. Documents are unchanged. The list's columns, sorts and order do not change.
+
+9. **Documents.** The desktop RFC, the D3 design and the Implementation Queues RFC say what clauses 1 to 7 say (design D-1 to D-3). The Wave 07 document's Cycle 02 boxes are ticked through `manyhands-documents` after the close, with the owner's go-ahead.
+
+## Acceptance And Exit Evidence
+
+| # | Contract | Proof | Status |
+| --- | --- | --- | --- |
+| A1 | 1 | A view test of a ticket with the three and a worker record (the rows' values, Worker and Since read-only), one without (no Worker or Since row), and one whose file holds an invalid assignee (empty, the note) | planned |
+| A2 | 2 | A model table of the priority's form (`0`, `7`, `2147483647` valid; `01`, `+1`, `-1`, ` 1`, `1.0`, `2147483648`, `abc` not) and of the messages and the gate's reason; a view test where an invalid priority and an invalid assignee each block Save with their message and nothing is written | planned |
+| A3 | 3 | A model table of the writes (unchanged, changed, emptied, an invalid value left alone, a create with and without values); view tests that set and clear each field through the sheet and find it in the committed file, that keep a file's invalid assignee through a save of another field, and that create a ticket with the three; a saved priority leaves the base verified | planned |
+| A4 | 4 | A model table of the suggestions (open tickets' queues, every ticket's assignee and closer, an invalid identity left out); a view test of the offers under Queue and Assignee, a comment's author among them | planned |
+| A5 | 5 | Header tests: the four chips when present, none when absent, each opening the details on its row | planned |
+| A6 | 6 | A model table of the list's derivation with the two choices (exact value, No queue admitting an invalid value, nonconforming entries passing, the other-filters count); `narrowed`; the menu values keeping a chosen value no ticket has; a view test choosing each menu's value and resetting with Clear filters | planned |
+| A7 | 7 | Library tests: a ticket draft with the three round-trips; the new version 2 golden files round-trip; each version 1 file decodes and encodes as version 2; a version 3 file is newer and survives the store; the comparison's eleven fields; export with a valid and an invalid priority; a view test that restores a draft holding the three | planned |
+| A8 | 8 | The existing tests, with only the named edits; the static gates; the fast tier once at review-ready | planned |
+| A9 | 9 | The amended documents | planned |
+
+## Product-Owner Decisions
+
+Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting.
+
+1. **Chips when present.** Queue, Priority, Assignee and Worker chips show in the ticket's header when the ticket has the field, following `MH-FIELD-001`'s "shown wherever its other fields are". Chosen over rows in the details only, the RFC's "Desktop" section as written, which shows who is assigned or working only once the details are open.
+2. **One choice per filter.** Each menu chooses one value, or none, like Readiness. Chosen over checkable "any of" menus matching the CLI's repeatable flags, which add menu state and labels for a case the desktop does not need yet.
+3. **The list's order stays.** The desktop list gains no priority column, sort or filter; a known limit (K-2). Chosen over a Priority sort bringing RFC decision 21 to the desktop, which changes the list's columns and the tests that pin them, outside the RFC's "Desktop" section.
+4. **Priority is a text field.** The same control as the other rows, refusing anything but a whole number. Chosen over the Kit's number input with step buttons, which needs rules for stepping from empty and at the limits.
+5. **Managed documents.** The Cycle document, the design and the plan are authored as Manyhands managed documents and published with `item sync`, so the owner reviews them in the desktop; the execution ledger stays on the ticket branch (the owner's standing instruction of 2026-11-25).
+
+## Known Limits
+
+- K-1: Queues from the repository's definitions are not suggested until the later of this Cycle and Cycle 04 lands (Exclusions).
+- K-2: The desktop list neither orders nor filters by priority (decision 3). `ticket ready` and `ticket list --order priority` do.
+- K-3: Identities are suggested from the comments of the ticket being edited only. An identity known only from another ticket's comments is not offered until it is assigned to, or closes, a loaded ticket (design R-6).
+- K-4: A draft this build writes is version 2. An older build lists it as saved by a newer Manyhands and offers only to export it as it is or discard it. A draft written before is read by both.
+- K-5: An invalid value in the file shows as empty with a note, since the library reads it as absent (design R-8); the item's source view shows the raw value.
+- K-6: The sheet refuses a priority with a leading zero, such as `07`, which `--priority` accepts (design R-4).
+- K-7: Values are compared exactly (Cycle 01 K-3): `Implementation` and `implementation` are two queues, and the suggestions and the queue menu show both.
+
+## Open Questions
+
+None at this revision.
+
+## Review Record
+
+| Source | Concern | Classification | Resolution | Evidence |
+| --- | --- | --- | --- | --- |
+| Planning | Chips for the new fields | decision | When present, four chips (decision 1) | Owner, 2026-12-05; PRD `MH-FIELD-001` |
+| Planning | One or several values per filter | decision | One (decision 2) | Owner, 2026-12-05 |
+| Planning | RFC decision 21 and the desktop list | decision | The list's order stays; K-2 (decision 3) | Owner, 2026-12-05; RFC decision 21 |
+| Planning | The priority's control | decision | A checked text field (decision 4) | Owner, 2026-12-05 |
+| Planning | The draft file has never changed version and has no migration code | ruling | Version 2; version 1 read with the version 2 types and written back as version 2 (design Part A, R-2), as the D2 design's R7 fixed | `src/drafts/schema.rs:424-445`; D2 design `:160-166`, `:979` |
+| Planning | Every "newer format" test uses version 2 | ruling | They move to version 3 (design E-3 to E-6) | `tests/drafts/format.rs:32-38`; `tests/drafts/access.rs:126-150`; `view/drafts_tests.rs:165` |
+| Planning | A save is confirmed by reading back exactly the submitted fields | ruling | A priority has one written form (design R-4, K-6) | `model/drafts/save.rs:44-64` |
+| Planning | The library reads an invalid value as absent | ruling | Shown empty with a note; never sent unless changed (design R-8, Part C) | `src/repository/read/dto.rs:570-573`; PRD `MH-FIELD-005` |
+| Planning | The sheet has no comment list but the ticket's own | ruling | Comments' authors are the ticket's (design R-6, K-3) | `model/item.rs:200-207` |
+| Planning | Queues from definitions, which are Cycle 04's | settled | Whichever lands second; Cycle 04's session agreed the seam (Exclusions, K-1) | the ticket's Scope; the two sessions, 2026-12-05 |
+| Planning | vh-j39te shares the draft-file version change | settled | Whichever lands second takes the next version; a note at approval | the ticket; the Wave 07 document's Related tickets |
