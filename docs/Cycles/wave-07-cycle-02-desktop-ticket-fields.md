@@ -8,14 +8,16 @@ manyhands_kind: document
 
 Ticket: vh-s86v0 (`01M91AKXWABH7V40A19JQ0ZV8E`), branch `manyhands/ticket/01M91AKXWABH7V40A19JQ0ZV8E`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 02 design](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md). Plan: [Cycle 02 implementation plan](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-implementation.md).
 
-Status: **draft**, 2026-12-05, revision 3. Revision 1 had two independent reviews and revision 2 a scoped re-review; revision 3 applies it and has not been independently reviewed.
+Status: **draft**, 2026-12-05, revision 4. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revision 4 applies the last and has not been independently reviewed.
 
 Revision history:
 
 - Revision 1 (Cycle document `c86c9cb7`, design `e71255bb`, plan `9f0d292b`): first draft of the three documents, after the owner's decisions 1 to 4 on the outline presented in chat (2026-12-05).
 - Revision 2: two independent reviews of revision 1 (source and feasibility: 1 Blocking, 6 Important, 9 Minor; contract, consistency and completeness: 3 Blocking, 12 Important, 16 Minor), each finding checked against the source or its authority before it was applied. The blockers were a test edit outside the plan's allowed paths, the missing case where Cycle 04 lands first, and no test of the restore or of the review with the three fields.
 - Revision 2 (Cycle document `56ae1bd8`, design `e6481aa6`, plan `3921a043`) had a scoped re-review with an adversarial angle on the draft migration, the review and the save gate (0 Blocking, 2 Important, 10 Minor).
-- Revision 3: its findings. The two Important ones: a draft written before this build, of a ticket that already had a queue, opened a review that called the queue the item's change (now migrated from the draft's own source, design R-2); and the hand-off of the definitions' queues to Cycle 04 could leave it to neither (now one rule for both Cycles, checked just before each close, R-12). Not independently reviewed.
+- Revision 3: its findings. The two Important ones: a draft written before this build, of a ticket that already had a queue, opened a review that called the queue the item's change (now migrated from the draft's own source, design R-2); and the hand-off of the definitions' queues to Cycle 04 could leave it to neither (now one rule for both Cycles, checked just before each close, R-12).
+- Revision 3 (Cycle document `aff97001`, design `acb2613f`, plan `e4ecd62c`) had a scoped re-review of its changes, with an adversarial look at the migration (0 Blocking, 1 Important, 8 Minor).
+- Revision 4: its findings. The Important one: the documents disagreed on when the wiring runs if Cycle 04 is found merged before the close check (now: at any check, R-12). Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -56,7 +58,7 @@ Authorities, in order:
 
 ## Explicit Exclusions And Downstream Obligations
 
-- **Queues from definitions** (the RFC's "queues from the definitions the repository has"): definitions are Cycle 04's. The ticket gives the source to whichever of the two lands second, and Cycle 04's draft agrees (its R-17). The rule for both Cycles: each checks `origin/main` immediately before its own `ticket close`, and the one that finds the other merged wires Cycle 04's `RepositoryService::declared_queue_names` into the queue suggestions first, as its own reviewed task with the owner's approval again (design Part I, R-12). K-1.
+- **Queues from definitions** (the RFC's "queues from the definitions the repository has"): definitions are Cycle 04's. The ticket gives the source to whichever of the two lands second, and Cycle 04's draft agrees (its R-17). The rule for both Cycles: the one that finds the other merged, at any of its checks, wires Cycle 04's `RepositoryService::declared_queue_names` into the queue suggestions; the last check is immediately before its own `ticket close`, after telling the other session, which holds its own check until that close is done, and there the wiring is its own reviewed task with the owner's approval again (design Part I, R-12). K-1.
 - **Priority in the list** (decision 3): no priority column, sort or filter in the desktop list; the CLI has them (Cycle 01). K-2.
 - **Editing the worker record:** Worker and Worker since are the dispatcher's (Cycle 06); the library has no write for them. The sheet shows them and never sends them. The record is not a lock (`MH-FIELD-004`): the sheet edits a ticket that has one as any other.
 - **The new-ticket dialog** is unchanged: it holds Title and Type; the three are set in the new ticket's details.
@@ -75,6 +77,7 @@ Authorities, in order:
 - `MH-FIELD-005`'s "can filter tickets by the three fields" and "equality and 'any of' on queue … and assignee", and `MH-FIELD-002`'s "Lists of tickets can be filtered and ordered by priority", with RFC decision 21's "everywhere": the desktop list filters by one queue and one assignee and does not order or filter by priority (decisions 2 and 3, K-2); the CLI does all of these.
 - The D3 Cycle's decision 14, "**Other front-matter keys stay read-only.** A document's status, date and author, and a ticket's other fields, are shown exactly as written in the chips and the sheet, never edited" (`docs/Cycles/wave-03-desktop-03-rich-text-and-source-authoring.md:615`; the D3 design `:1872-1873`), and the D3 design's R-57, suggestions are "the distinct values on the tickets the desktop has loaded": the three become named, editable fields, and identities are also suggested from the ticket's comments. Both are amended (design D-2).
 - Cycle 01 decision 7's `--priority` accepts `01`; the sheet does not (design R-4, K-6).
+- The D2 design's R7 makes a failed migration unreadable. A version 1 draft whose base source is missing or not a readable ticket is not treated as a failed migration: it stays readable with the three absent, since otherwise every version 1 draft of a new item would become unreadable (design Part A item 5, K-8).
 
 ## Required Contract
 
@@ -133,7 +136,7 @@ Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked 
 - K-5: An invalid value in the file shows as empty with a note, since the library reads it as absent (design R-8); the item's source view shows the raw value.
 - K-6: The sheet refuses a priority with a leading zero, such as `07`, which `--priority` accepts (design R-4).
 - K-7: Values are compared exactly (Cycle 01 K-3): `Implementation` and `implementation` are two queues, and the suggestions and the queue menu show both.
-- K-8: A version 1 draft whose base has no source, or a source that is not a readable ticket, keeps the three absent. If its ticket has one of them, the Drafts page lists it current rather than already saved, and Continue editing opens the review, which shows the field as changed by the item; the item's value is the default, and choosing Mine removes it (design R-2).
+- K-8: A version 1 draft whose base has no source, or a source that is not a readable ticket, keeps the three absent. Such a draft, in practice a new item's, has no observation, so the Drafts page lists it with its comparison, which shows a field the ticket has as the item's change; the item's value is the default, and choosing Mine removes it (design R-2).
 - K-9: Emptying a field whose file value is invalid does not remove that value. Removing it takes a valid value saved and then cleared, an edit of the source, or `ticket save` with `null` (design R-13).
 
 ## Open Questions
@@ -159,14 +162,16 @@ Asked with the approval; the documents are written to the recommended answers:
 | Planning | The library reads an invalid value as absent | ruling | Shown empty with a note; never sent unless changed (design R-8, Part C) | `src/repository/read/dto.rs:570-573`; PRD `MH-FIELD-005` |
 | Planning | The sheet has no comment list but the ticket's own | ruling | Comments' authors are the ticket's (design R-6, K-3) | `model/item.rs:200-207` |
 | Planning | vh-j39te shares the draft-file version change | settled | Whichever lands second takes the next version; a note at approval | the ticket; the Wave 07 document's Related tickets |
-| Review round 1, source and feasibility | Revision 1 of the three documents | review | 1 Blocking (an E-1 site in `src/repository/context_retirement/acceptance_tests.rs`, outside the plan's paths), 6 Important, 9 Minor; each checked against the source; all applied in revision 2 | the planning checkpoint comment on this ticket; design E-1, E-10, E-11, Part A item 2, R-2, K-8 |
-| Review round 1, contract and consistency | Revision 1 of the three documents | review | 3 Blocking (Cycle 04 landing first, the restore test, the review's handling of the three), 12 Important, 16 Minor; each checked against its authority; all applied in revision 2, four as open questions | the planning checkpoint comment on this ticket; design Parts G and I, E-12, E-13, D-3, D-5; Departures |
+| Review round 1, source and feasibility | Revision 1 of the three documents | review | 1 Blocking (an E-1 site in `src/repository/context_retirement/acceptance_tests.rs`, outside the plan's paths), 6 Important, 9 Minor; each checked against the source; all applied in revision 2 | ticket comment `01M949CBBQV428X17MBNDFDKFW`; design E-1, E-10, E-11, Part A item 2, R-2, K-8 |
+| Review round 1, contract and consistency | Revision 1 of the three documents | review | 3 Blocking (Cycle 04 landing first, the restore test, the review's handling of the three), 12 Important, 16 Minor; each checked against its authority; all applied in revision 2, four as open questions | ticket comment `01M949CBBQV428X17MBNDFDKFW`; design Parts G and I, E-12, E-13, D-3, D-5; Departures |
 | Review round 1 | Cycle 04 may land first | settled | This Cycle then wires `declared_queue_names` (design Part I, R-12), as the ticket and Cycle 04's R-17 say | the ticket's Scope; Cycle 04 design `01M945PG5NWN0HHTX3QEBZ5SES` |
 | Review round 1 | One priority parser for the library's export and the desktop | ruling | `drafts::priority_of` in the library (design Part A item 2) | AGENTS.md, Structure; `src/lib.rs:4` |
 | Review round 1 | The factory's identities among the suggestions | open question 1 | Left out, as recommended | RFC decision 12 |
 | Review round 1 | An invalid file value cannot be removed by emptying the field | open question 2 | A known limit (K-9, R-13) | design Part C item 2 |
 | Review round 1 | A version 1 draft of a ticket that gained a field opens the review | ruling | Superseded by round 2's row below | `src/drafts/compare.rs:252-290`; `model/review.rs:218-306` |
-| Review round 2, scoped re-review with an adversarial angle | Revision 2 of the three documents | review | 0 Blocking, 2 Important, 10 Minor; each checked against the source; all applied in revision 3, not independently reviewed | the planning checkpoint comment on this ticket |
+| Review round 2, scoped re-review with an adversarial angle | Revision 2 of the three documents | review | 0 Blocking, 2 Important, 10 Minor; each checked against the source; all applied in revision 3, not independently reviewed | ticket comment `01M949CBBQV428X17MBNDFDKFW` |
 | Review round 2 | A version 1 draft of a ticket that already had a queue: listed current, then a review calling the queue the item's change, where Mine removes it | ruling | Migrated in memory from the draft's base source at decode, the D2 rule's "migrated in memory" (design Part A item 5, R-2); K-8 keeps only drafts with no readable source | `model/edit.rs:94-109`; `src/drafts/compare.rs:262-290`; `src/canonical.rs:518` |
-| Review round 2 | Each Cycle checked for the other at a different point, so neither might wire the definitions' queues | settled | One rule: whichever closes second, checked immediately before each close (R-12); Cycle 04's session asked to match | Cycle 04 design R-17; the two sessions, 2026-12-05 |
+| Review round 2 | Each Cycle checked for the other at a different point, so neither might wire the definitions' queues | settled | One rule: whichever closes second, checked immediately before each close (R-12); Cycle 04's session matched it | Cycle 04 design R-17; the two sessions, 2026-12-05 |
+| Review round 3, scoped re-review of revision 3 | Revision 3's changes, the migration attacked | review | 0 Blocking, 1 Important (when the wiring runs if Cycle 04 is found merged early), 8 Minor; each checked against the source; all applied in revision 4, not independently reviewed | ticket comment `01M949CBBQV428X17MBNDFDKFW` |
+| Review round 3 | A version 1 draft with no readable base source against the D2 design's R7 | ruling | Readable with the three absent, not a failed migration (Departures, K-8) | D2 design `:160-166`; `src/drafts/compare.rs:206-208` |
 | Review round 1 | The conflict view shows `priority` raw | open question 3 | Named, as recommended (design Part G, E-12) | `model/conflict/names.rs:15-16`; `names_tests.rs:21` |
