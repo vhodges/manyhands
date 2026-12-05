@@ -183,6 +183,8 @@ Without `--confirm` the verb answers `confirmation_required` (exit 3). The previ
 
 This section is the direct repository's close; in a pull-request repository read "Close in a pull-request repository" below first. Closing records `closed_at` and `closed_by`, merges the ticket's branch into the main branch, publishes the main branch when a publication remote is selected, and removes the branch and worktree. It cannot be undone from the CLI, so it is show then wait ([autonomy](../manyhands-overview/references/autonomy.md)), even when the person said "close it": the request does not show them these effects. As part of showing the preview, ask the person whether the work has been reviewed and approved, and treat their OK as covering that too: closing is the last step after approval, and the CLI does not check it.
 
+In a registration with publication off (`repo enable --local-only`), `ticket close` and `ticket withdraw-closure` answer `publication_off` (exit 3) at `--prepare` and on a first call: nothing is prepared, written or recorded, so there is no preview to show. Tell the person; the ticket is closed outside Manyhands or the registration is changed first ([repositories](../manyhands-repositories/SKILL.md), "Local-only registrations").
+
 Before you prepare:
 
 1. Save the text you want to keep, and ask the person which status the ticket should end with: never pick a done-like status yourself. A closed ticket cannot be saved, and close does not rewrite the status.
@@ -354,6 +356,7 @@ The preview is the close's, with `details.action` `withdraw`, `details.closure.r
 | `external_change` (3) | The token is stale. Read again, merge, save with the new token and a new request ID. |
 | `ticket_closed` (3) | The ticket is closed: no save, slug-assign or second close, and no withdraw. In a pull-request repository only the main branch's closure counts: a closing ticket still takes saves and comments. |
 | `already_closing` (0) | A pull-request close of a ticket whose branch already holds a closure: a success with the link, nothing new written. |
+| `publication_off` (3) | `ticket close` or `ticket withdraw-closure` in a registration made with `repo enable --local-only`. It answers at `--prepare` too, before anything is written or recorded, and `recovery` is empty. The ticket stays as it is; tell the person that a close publishes and so has no way through there. [Repositories](../manyhands-repositories/SKILL.md), "Local-only registrations". |
 | `relationship_cycle` (2) | The `deps` or `parent` would form a cycle. `data.rejected` names the tickets. Try with `ticket check`. |
 | `invalid_relationship` (2) | A `deps` or `parent` ID is not a ticket ID. |
 | `slug_already_assigned` (2) | The ticket has a code and the initials (given, or derived from the identity) differ from it. |
