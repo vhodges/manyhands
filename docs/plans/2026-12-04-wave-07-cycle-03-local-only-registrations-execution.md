@@ -43,3 +43,10 @@ The table of task pairs and per-task consistency is in the workspace `preflight.
 ### Task 0 status
 
 Complete. Next: Task 1.
+
+## Task 1
+
+- Commits `202c1fb7..7dba3fce` ("repository: the registration's publication setting"). Implementer `cycle-implementer` (Sonnet 5.5, high).
+- Tests, each red then green by exact name: `repository::discovery::tests::repository_publication_migration_adds_the_column_once`, `repository::publication::tests::of_reads_on_off_and_unregistered`, `repository::publication::tests::the_setting_survives_refresh_and_rebuild`, and E-1's `repository_enablement registry_creates_repository_and_discovery_metadata_schema`. Static gates clean.
+- Review (Sonnet): spec compliant, task quality approved; no Critical or Important. Minor notes carried forward: `registration_publication` answers `Ok(None)` for a root it cannot canonicalize and `index_unavailable` when the index is degraded, which Task 3's gate must not read as "publication on" for a registered root (Task 3); nothing yet pins that `reconcile_registration`'s `UPDATE` leaves an off row off (Task 2's re-enable rows); `Publication` derives `Hash` (harmless).
+- Task 1: complete (commits 202c1fb..7dba3fc, review clean).
