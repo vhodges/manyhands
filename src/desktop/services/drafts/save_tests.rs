@@ -432,6 +432,7 @@ fn second_actor_child() {
             parent: RelationshipWrite::Unchanged,
             observation: shown.observation.unwrap(),
             metadata: Default::default(),
+            fields: Default::default(),
         }),
     };
     let saved = service.execute(

@@ -4337,6 +4337,7 @@ fn a_pull_request_enable_without_a_key_leaves_a_recorded_setup() {
             parent: None,
             initials: None,
             metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(created.code, ResultCode::SetupPending);

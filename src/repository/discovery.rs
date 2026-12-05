@@ -243,6 +243,9 @@ pub(super) struct ObservedItem {
     /// A ticket's short code, parent and dependencies, and which of their
     /// values were ignored. Empty for a document.
     pub(super) relationships: canonical::TicketRelationships,
+    /// A ticket's queue, priority, assignee and worker record, and which of
+    /// their values were ignored. Empty for a document.
+    pub(super) fields: canonical::TicketFields,
     pub(super) comments: Vec<ObservedCommentThread>,
     pub(super) activity_at: OffsetDateTime,
     pub(super) activity_source: super::DiscoveryActivitySource,
@@ -279,11 +282,14 @@ impl UnknownMetadata {
         }
     }
 
-    /// A ticket's, without the relationship keys: those are read as fields
-    /// of their own and are not unknown to Manyhands.
+    /// A ticket's, without the relationship and field keys: those are read
+    /// as fields of their own and are not unknown to Manyhands.
     pub(super) fn from_ticket(ticket: &canonical::Ticket) -> Self {
         let mut unknown = ticket.unknown.clone();
-        for key in canonical::RELATIONSHIP_KEYS {
+        for key in canonical::RELATIONSHIP_KEYS
+            .into_iter()
+            .chain(canonical::FIELD_KEYS)
+        {
             unknown.shift_remove(key);
         }
         Self::from_yaml(&unknown)
@@ -1262,6 +1268,7 @@ fn observe_items(
                     None,
                     UnknownMetadata::from_yaml(&document.unknown),
                     canonical::TicketRelationships::default(),
+                    canonical::TicketFields::default(),
                 )),
                 canonical::CanonicalItem::Ticket(ticket) if ticket.id == *id => Some((
                     AuthoringKind::Ticket,
@@ -1274,6 +1281,7 @@ fn observe_items(
                     ticket.closed_by.clone(),
                     UnknownMetadata::from_ticket(ticket),
                     canonical::ticket_relationships(ticket),
+                    canonical::ticket_fields(ticket),
                 )),
                 _ => None,
             })?;
@@ -1311,6 +1319,7 @@ fn observe_items(
                 closed_by: metadata.7,
                 unknown_metadata: metadata.8,
                 relationships: metadata.9,
+                fields: metadata.10,
                 comments,
                 activity_at,
                 activity_source,
@@ -3135,13 +3144,18 @@ fn item_merges_state(connection: &Connection) -> Result<ItemMergesState, Reposit
 }
 
 /// The columns the item reads need: who closed a ticket, an item's unknown
-/// front matter, when a registration was last refreshed, and a ticket's
-/// short code.
-const ITEM_READ_COLUMNS: [(&str, &str, &str); 4] = [
+/// front matter, when a registration was last refreshed, a ticket's short
+/// code, and its queue, priority, assignee and worker record.
+const ITEM_READ_COLUMNS: [(&str, &str, &str); 9] = [
     ("discovered_items", "closed_by", "TEXT"),
     ("discovered_items", "unknown_metadata", "TEXT"),
     ("repositories", "refreshed_at", "INTEGER"),
     ("discovered_items", "slug", "TEXT"),
+    ("discovered_items", "queue", "TEXT"),
+    ("discovered_items", "priority", "INTEGER"),
+    ("discovered_items", "assignee", "TEXT"),
+    ("discovered_items", "worker", "TEXT"),
+    ("discovered_items", "worker_since", "INTEGER"),
 ];
 
 /// The tables and indexes the relationship reads need, each by its kind and
@@ -4609,7 +4623,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     }
 
     // An index written when the item read columns existed and the
-    // relationship column, tables and indexes did not.
+    // relationship column, the ticket field columns, and the tables and
+    // indexes did not.
     #[test]
     fn an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked() {
         let directory = tempfile::tempdir().unwrap();
@@ -4625,7 +4640,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .unwrap();
         assert_eq!(
             missing_item_read_schema(&connection).unwrap().len(),
-            1 + ITEM_READ_OBJECTS.len()
+            ITEM_READ_ADDITIONS - 3
         );
 
         migrate_item_read_schema(&mut connection).unwrap();

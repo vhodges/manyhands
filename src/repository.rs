@@ -244,7 +244,8 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 /// the form the file holds them: `deps` sorted by ID text with each ID
 /// once, `parent` one string, and neither key for a clear or an empty list.
 /// A key that is replaced keeps its place and a new one follows the others.
-/// The metadata patch is applied last of all.
+/// The ticket fields (`queue`, `priority`, `assignee`) follow `deps`, and
+/// the metadata patch is applied last of all.
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
@@ -268,7 +269,34 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
         RelationshipWrite::Clear => write_dependencies(unknown, Vec::new()),
         RelationshipWrite::Set(dependencies) => write_dependencies(unknown, dependencies),
     }
+    write_field(unknown, "queue", options.fields.queue, |queue| queue.into());
+    write_field(unknown, "priority", options.fields.priority, |priority| {
+        serde_yaml::Value::Number(priority.into())
+    });
+    write_field(unknown, "assignee", options.fields.assignee, |assignee| {
+        assignee.into()
+    });
     options.metadata.apply(unknown);
+}
+
+/// Writes one of the ticket fields: `Set` inserts the key (a key already
+/// there keeps its place, a new one is appended), `Clear` removes it and
+/// `Unchanged` leaves whatever the file has, valid or not.
+fn write_field<T>(
+    unknown: &mut serde_yaml::Mapping,
+    key: &str,
+    write: RelationshipWrite<T>,
+    value: impl FnOnce(T) -> serde_yaml::Value,
+) {
+    match write {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => {
+            unknown.shift_remove(key);
+        }
+        RelationshipWrite::Set(set) => {
+            unknown.insert(key.into(), value(set));
+        }
+    }
 }
 
 /// Writes `deps` sorted by ID text with each ID once, or no key for an
@@ -887,7 +915,8 @@ pub struct SaveTicketRequest {
     pub expected_path: ExpectedPathObservation,
 }
 
-/// What a ticket save does with one relationship key.
+/// What a ticket save does with one key it writes into its front-matter
+/// mapping.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum RelationshipWrite<T> {
     /// The key is carried through as the file has it.
@@ -933,6 +962,20 @@ pub struct TicketWriteOptions {
     /// library caller could otherwise write an owned key such as `slug`, or
     /// a value nested too deeply.
     pub metadata: MetadataPatch,
+    /// `queue`, `priority` and `assignee`, written after the relationship
+    /// options and before the metadata patch. The default leaves all three
+    /// as the file has them. The values are written as they are given; the
+    /// mutation layer checks them against the forms `canonical` defines.
+    pub fields: TicketFieldsWrite,
+}
+
+/// What a ticket create or save does with `queue`, `priority` and
+/// `assignee`. The default leaves all three as the file has them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TicketFieldsWrite {
+    pub queue: RelationshipWrite<String>,
+    pub priority: RelationshipWrite<u32>,
+    pub assignee: RelationshipWrite<String>,
 }
 
 /// What a document write adds to the file beside its title and body. The
@@ -8720,11 +8763,12 @@ fn persist_context(
     let context_id = transaction.last_insert_rowid();
     for item in &observed.items {
         transaction.execute(
-            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug],
+            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug, queue, priority, assignee, worker, worker_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug, item.fields.queue, item.fields.priority, item.fields.assignee, item.fields.worker.as_ref().map(|record| &record.worker), item.fields.worker.as_ref().map(|record| record.since.unix_timestamp())],
         ).map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
         let item_row = transaction.last_insert_rowid();
         persist_relationships(transaction, item_row, &item.relationships, root)?;
+        persist_field_problems(transaction, item_row, &item.fields, root)?;
         persist_comments(transaction, item_row, &item.comments, None, root)?;
     }
     // Nothing is deleted here: the folders of the context's earlier
@@ -8831,6 +8875,28 @@ fn persist_relationships(
     Ok(())
 }
 
+/// Stores a ticket's ignored field values under the item row just inserted
+/// for it, after its relationship problems, with no detail.
+fn persist_field_problems(
+    transaction: &rusqlite::Transaction<'_>,
+    item_row: i64,
+    fields: &canonical::TicketFields,
+    root: &Path,
+) -> Result<(), RepositoryError> {
+    for problem in &fields.problems {
+        transaction
+            .execute(
+                "INSERT INTO item_problems (item_id, code, detail) VALUES (?1, ?2, NULL)",
+                params![item_row, field_problem_code_name(*problem)],
+            )
+            .map_err(|error| {
+                RepositoryError::sqlite(error)
+                    .for_operation(RepositoryOperation::RefreshRepository, root)
+            })?;
+    }
+    Ok(())
+}
+
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8880,6 +8946,16 @@ fn relationship_problem_code_name(code: canonical::RelationshipProblemCode) -> &
         canonical::RelationshipProblemCode::SelfReference => "relationship-self-reference",
         canonical::RelationshipProblemCode::DuplicateDependency => "duplicate-dependency",
         canonical::RelationshipProblemCode::InvalidSlug => "invalid-slug",
+    }
+}
+
+/// The code string the index stores for an ignored field value.
+fn field_problem_code_name(code: canonical::FieldProblemCode) -> &'static str {
+    match code {
+        canonical::FieldProblemCode::InvalidQueue => "invalid-queue",
+        canonical::FieldProblemCode::InvalidPriority => "invalid-priority",
+        canonical::FieldProblemCode::InvalidAssignee => "invalid-assignee",
+        canonical::FieldProblemCode::InvalidWorker => "invalid-worker",
     }
 }
 

@@ -480,10 +480,14 @@ contract_enum!(
 );
 
 /// Documents ordered by path and then ID; tickets by content-change time,
-/// latest first, and then ID. Nonconforming entries have no ID: among
-/// documents they sort by path with the rest, and among tickets they
-/// follow every ticket, ordered by path. The relationship queries return
-/// tickets only, and the critical path in its own order.
+/// latest first, and then ID, or by priority and then ID when a list asks
+/// for it. Nonconforming entries have no ID: among documents they sort by
+/// path with the rest, and among tickets they follow every ticket, ordered
+/// by path. The relationship queries return tickets only: ready and blocked
+/// in priority order (tickets with a priority first, smallest first, then
+/// ID), the children and short code lookups in the ticket list ordering, a
+/// plan's batches in priority order, and the critical path in its own
+/// order.
 ///
 /// A list opens no file, so while a refresh is under way it may name an
 /// item worktree as the context of an item whose file there is gone, where
@@ -532,6 +536,18 @@ pub struct DocumentFolderDto {
     pub empty: bool,
 }
 
+/// A ticket's `queue`, `priority`, `assignee`, `worker` and `worker_since`,
+/// as an item carries them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TicketFieldsDto {
+    pub queue: Option<String>,
+    pub priority: Option<u32>,
+    pub assignee: Option<String>,
+    pub worker: Option<String>,
+    /// In `closure.closed_at`'s format.
+    pub worker_since: Option<String>,
+}
+
 /// A document or a ticket, or a file where one should be.
 ///
 /// A nonconforming entry has no `id` and no metadata; its `path`, `context`
@@ -550,6 +566,11 @@ pub struct ItemDto {
     pub status: Option<String>,
     pub project: Option<String>,
     pub team: Option<String>,
+    /// A ticket's five field values, at the item's top level. Null for a
+    /// document, for a nonconforming entry and for a value that is absent
+    /// or invalid, which `problems` reports.
+    #[serde(flatten)]
+    pub fields: TicketFieldsDto,
     /// Null for a document and for a nonconforming entry.
     pub closure: Option<ClosureDto>,
     /// A ticket's short code, in lowercase. Null when it has none, and when

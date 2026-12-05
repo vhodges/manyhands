@@ -392,6 +392,23 @@ pub fn item_show(data: &ItemDto) -> Human {
         optional(data.project.as_deref()),
         optional(data.team.as_deref())
     ));
+    if data.kind == ItemDtoKind::Ticket {
+        let fields = &data.fields;
+        let priority = fields.priority.map(|priority| priority.to_string());
+        output.stdout.push_str(&format!(
+            "Queue: {}\nPriority: {}\nAssignee: {}\n",
+            optional(fields.queue.as_deref()),
+            optional(priority.as_deref()),
+            optional(fields.assignee.as_deref())
+        ));
+        if fields.worker.is_some() {
+            output.stdout.push_str(&format!(
+                "Worker: {}\nWorker since: {}\n",
+                optional(fields.worker.as_deref()),
+                optional(fields.worker_since.as_deref())
+            ));
+        }
+    }
     // Sorted here: the map's own order depends on `serde_json`'s features.
     let mut metadata: Vec<_> = data.unknown_metadata.iter().collect();
     metadata.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));

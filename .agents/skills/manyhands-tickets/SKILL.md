@@ -28,7 +28,7 @@ Mint a new `item_id` for every ticket with `manyhands-cli id new` and a differen
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `ticket create` | `item_id` (a ULID from `id new`), `title`, `type`, `status` (strings) | `body`, `project`, `team`, `initials` (strings); `deps` (array of ticket IDs, or null); `parent` (ticket ID, or null); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
+| `ticket create` | `item_id` (a ULID from `id new`), `title`, `type`, `status` (strings) | `body`, `project`, `team`, `initials` (strings); `deps` (array of ticket IDs, or null); `parent` (ticket ID, or null); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)); `queue`, `assignee` (strings) and `priority` (a whole number), on a build with ticket fields (Wave 07 Cycle 01): [ticket fields](#ticket-fields-queue-priority-and-assignee) |
 
 ```json schema=ticket_create
 {
@@ -59,7 +59,7 @@ manyhands-cli --json --non-interactive ticket create --repo <repo-root> --input 
 manyhands-cli --json ticket show --repo <repo-root> --id <ITEM_ID>
 ```
 
-`data.observation` is the token a save needs, `data.status`, `data.deps`, `data.parent` and `data.body` are what is there now, `data.closure` says whether it is open, and `data.context.worktree` is the ticket's worktree, and `data.unknown_metadata` holds the project's own front-matter keys. The human output does not print the token, so read with `--json`; on a build with front-matter metadata (vh-4wqvr) it prints one `Metadata: <key> = <json>` line for each of those keys.
+`data.observation` is the token a save needs, `data.status`, `data.deps`, `data.parent` and `data.body` are what is there now, `data.closure` says whether it is open, and `data.context.worktree` is the ticket's worktree, and `data.unknown_metadata` holds the project's own front-matter keys. The human output does not print the token, so read with `--json`; on a build with front-matter metadata (vh-4wqvr) it prints one `Metadata: <key> = <json>` line for each of those keys. On a build with ticket fields (Wave 07 Cycle 01), `data.queue`, `data.priority`, `data.assignee`, `data.worker` and `data.worker_since` are the ticket's fields (null when it has none), and the human output prints `Queue:`, `Priority:` and `Assignee:` after `Team:` (`-` when there is none), then `Worker:` and `Worker since:` when the ticket has a worker record, before the `Metadata:` lines.
 
 ## Save: a patch
 
@@ -67,7 +67,7 @@ A save names the ticket with `--id` and sends a patch; the token comes from the 
 
 | Verb | Required | Optional |
 | --- | --- | --- |
-| `ticket save` | `observation` (string) | `title`, `type`, `status`, `body` (strings; none accepts null); `project`, `team` (string, or null to clear); `deps` (array of ticket IDs; null or `[]` clears); `parent` (ticket ID, or null to clear); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)) |
+| `ticket save` | `observation` (string) | `title`, `type`, `status`, `body` (strings; none accepts null); `project`, `team` (string, or null to clear); `deps` (array of ticket IDs; null or `[]` clears); `parent` (ticket ID, or null to clear); `metadata` (object, on a build with front-matter metadata (vh-4wqvr): [project-defined keys](#project-defined-keys-metadata)); `queue`, `assignee` (strings) and `priority` (a whole number), each also null to clear, on a build with ticket fields (Wave 07 Cycle 01): [ticket fields](#ticket-fields-queue-priority-and-assignee) |
 
 ```json schema=ticket_save
 {
@@ -123,11 +123,45 @@ The first is sent with the `ticket create` command above, the second with the `t
 - A value is any JSON value, written as the matching YAML: `"06"` stays the text `06`, `6` is a number, and a list or an object is kept as it is. Ask for the type the project already uses.
 - In a save, a key you send is set, `null` removes it (`needs_review` above), and a key you leave out stays as it is, in its place in the file. A create sets keys and removes none: `null` there is `invalid_input`.
 - **Send only the keys you change.** Never send back a whole `unknown_metadata` from a read: a value that a read reports as `null`, including one it could not represent (`metadata_not_representable` in `problems`), would be removed, and a `null` in `metadata` removes the key whatever it held.
-- Manyhands' own keys are refused: `id`, `title`, `type`, `status`, `project`, `team`, `closed_at`, `closed_by`, `slug`, `parent`, `deps`, and any key that starts with `manyhands_`. Set those through their own fields. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` (exit 2) with nothing written. The JSON answer does not say which key: rerun without `--json` to read it ("Input field metadata.<key> is refused: Manyhands owns this key").
+- Manyhands' own keys are refused: `id`, `title`, `type`, `status`, `project`, `team`, `closed_at`, `closed_by`, `slug`, `parent`, `deps`, on a build with ticket fields (Wave 07 Cycle 01) `queue`, `priority`, `assignee`, `worker` and `worker_since`, and any key that starts with `manyhands_`. Set those through their own fields (`worker` and `worker_since` are Manyhands' own record: no input writes them). A build with front-matter metadata but without ticket fields accepts the five as project keys. A key must not be empty, hold a control character or hold `=`, must not be named twice, and a value must not nest lists or objects deeper than 64. Each is `invalid_input` (exit 2) with nothing written. The JSON answer does not say which key: rerun without `--json` to read it ("Input field metadata.<key> is refused: Manyhands owns this key").
 - `"metadata": null`, or anything but an object, is `invalid_input`. `{}` is the same as leaving `metadata` out.
 - A save whose only change is `metadata` still needs the `observation`, and the CLI still reads the ticket for the fields you left out. A key set to the value it already has changes nothing: with nothing else changed the save answers `already_applied`.
 - The patch is part of the request: the same `--request-id` with a different `metadata` answers `request_mismatch`. A closed ticket still answers `ticket_closed`.
 - To find tickets by these keys, use `--metadata` on the list verbs ([finding work](../manyhands-finding-work/SKILL.md)).
+
+## Ticket fields: `queue`, `priority` and `assignee`
+
+A ticket can carry three fields that say where it waits, how urgent it is and who has it: `queue` (the name of a queue of work), `priority` (a whole number; smaller is more urgent) and `assignee` (a person). Two more keys, `worker` and `worker_since`, are Manyhands' own record of who has taken the ticket: reads show them, and no input writes them. Ask the person which queue names the project uses, and look at `ticket list` before you invent one. This is on a build with ticket fields (Wave 07 Cycle 01). A build without it (0.2.2) answers `invalid_input` (exit 2) for a `queue`, `priority` or `assignee` member of the input, as it does for any field it does not know, and writes nothing; there a ticket file that has the keys lists them in `unknown_metadata`, and you leave them out and tell the person if they are needed.
+
+```json schema=ticket_create
+{
+  "item_id": "<ITEM_ID>",
+  "title": "Fix the login redirect",
+  "type": "bug",
+  "status": "open",
+  "queue": "implementation",
+  "priority": 1,
+  "assignee": "Ada Example <ada@example.com>"
+}
+```
+
+```json schema=ticket_save
+{
+  "observation": "<OBSERVATION>",
+  "queue": "review",
+  "priority": null,
+  "assignee": "Ada Example <ada@example.com>"
+}
+```
+
+The first is sent with the `ticket create` command above, the second with the `ticket save` command above.
+
+- The forms: `queue` is a non-empty string without control characters. `priority` is a JSON integer from 0 to 2147483647, not a string and not `1.0`; smaller is more urgent. `assignee` is `Name <address>`: a name, one space and an address in angle brackets that holds exactly one `@`, at most 256 bytes in all.
+- In a create, each is optional and `null` is `invalid_input`. In a save, a field you send is set, `null` removes it (`priority` above) and one you leave out stays as it is, in its place in the file. A field that is new is placed as a new `deps` or `parent` is: after the project-defined keys the file already has and before any key the same request's `metadata` adds, all of them before Manyhands' own keys (`id`, `title` and the rest).
+- A value outside its form, `null` in a create, a `priority` that is not an integer, and `worker` or `worker_since` as input are each `invalid_input` (exit 2) with nothing written. The JSON answer does not say which field: rerun without `--json` to read it ("Input field queue must be ...").
+- A save that leaves a field out keeps the file's value even when it is not valid, and fixes nothing. Reads then show that field as null and add one of the problems `invalid_queue`, `invalid_priority`, `invalid_assignee` or `invalid_worker` to the ticket's `problems`; the ticket stays readable and conforming. For `invalid_queue`, `invalid_priority` and `invalid_assignee`, send a valid value, or `null`, to put it right. For `invalid_worker` no input helps on this build: `worker` and `worker_since` are refused as input and as `metadata` keys, so edit the ticket file itself to hold both keys with valid values, or remove both (the dispatcher, Wave 07 Cycle 06, will write the record).
+- The fields are part of the request: the same `--request-id` with another value answers `request_mismatch`. A save that sets a field to the value it has changes nothing: with nothing else changed it answers `already_applied`. A stale `observation` and a closed ticket answer `external_change` and `ticket_closed` as for any save.
+- To find tickets by these fields, and for the order they give, see [finding work](../manyhands-finding-work/SKILL.md).
 
 ## Short codes: `ticket slug-assign`
 

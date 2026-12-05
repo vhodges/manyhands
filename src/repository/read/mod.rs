@@ -61,10 +61,11 @@ pub use dto::{
     PullRequestDto, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
     RelationshipCheckDto, RelationshipRejectionDto, RemoteDto, RemoteListDto,
     RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
-    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
+    TicketFieldsDto, UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
 };
 pub use items::{
-    ClosureFilter, MetadataMatch, ProposedRelationships, ReadinessFilter, TicketFilter,
+    ClosureFilter, MetadataMatch, PresenceFilter, ProposedRelationships, ReadinessFilter,
+    TicketFilter, TicketOrder,
 };
 pub(crate) use items::{
     invalid_context_problem_path, is_in_item_directories, is_plain_relative, observe_in_context,
@@ -436,6 +437,17 @@ impl From<canonical::RelationshipProblemCode> for ProblemCode {
             canonical::RelationshipProblemCode::SelfReference => Self::RelationshipSelfReference,
             canonical::RelationshipProblemCode::DuplicateDependency => Self::DuplicateDependency,
             canonical::RelationshipProblemCode::InvalidSlug => Self::InvalidSlug,
+        }
+    }
+}
+
+impl From<canonical::FieldProblemCode> for ProblemCode {
+    fn from(code: canonical::FieldProblemCode) -> Self {
+        match code {
+            canonical::FieldProblemCode::InvalidQueue => Self::InvalidQueue,
+            canonical::FieldProblemCode::InvalidPriority => Self::InvalidPriority,
+            canonical::FieldProblemCode::InvalidAssignee => Self::InvalidAssignee,
+            canonical::FieldProblemCode::InvalidWorker => Self::InvalidWorker,
         }
     }
 }

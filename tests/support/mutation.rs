@@ -376,6 +376,7 @@ impl World {
             parent: RelationshipWrite::Unchanged,
             observation: observation.to_owned(),
             metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -394,6 +395,7 @@ impl World {
             parent: None,
             initials: None,
             metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
