@@ -5,7 +5,7 @@ wave: '07'
 id: 01M91AKV7NSDNE44YMYNP7WHWW
 title: 'Wave 07 Cycle 01: Ticket fields: queue, priority, assignee and the worker record'
 type: cycle
-status: in_progress
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
