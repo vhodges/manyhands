@@ -11,7 +11,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical::{self, ItemId},
+    canonical::{
+        self, ItemId,
+        metadata::{MetadataKind, MetadataPatch, MetadataVerb},
+    },
     results::{Effects, ResultCode, Scope},
 };
 
@@ -35,7 +38,7 @@ use super::{
         records::RequestRecord,
     },
     Accepted, Answer, Binding, CallContext, Confirmed, EndedWithoutCheckpoint, Entered, Place,
-    Prepared, Ran, Standing, resolve_root, save,
+    Prepared, Ran, Standing, metadata_field, resolve_root, save,
 };
 
 /// The input of `ticket create`. The caller supplies the ticket's ID: the
@@ -51,6 +54,9 @@ pub struct TicketCreateInput {
     /// Initials for this ticket's short code, for this one call. They are
     /// not stored.
     pub initials: Option<String>,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 /// The input of `ticket save`.
@@ -64,6 +70,9 @@ pub struct TicketSaveInput {
     pub parent: RelationshipWrite<String>,
     /// The token `show_item` gave for the ticket as the caller saw it.
     pub observation: String,
+    /// The project-defined front-matter keys to set or remove. An empty patch
+    /// leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 pub(crate) struct TicketBinding {
@@ -76,6 +85,9 @@ pub(crate) struct TicketBinding {
     parent: RelationshipWrite<String>,
     initials: Option<String>,
     observation: Option<String>,
+    /// The patch the request carries, taken from the input and never
+    /// recomputed: re-entry runs neither `prepare` nor `validate`.
+    metadata: MetadataPatch,
     /// What `prepare` works out: the relationship and short
     /// code options of the domain call, and the targets nothing holds.
     options: TicketWriteOptions,
@@ -100,6 +112,7 @@ impl From<TicketCreateInput> for TicketBinding {
             deps,
             parent,
             initials,
+            metadata,
         } = input;
         Self {
             command: Command::TicketCreate,
@@ -114,6 +127,7 @@ impl From<TicketCreateInput> for TicketBinding {
             },
             initials,
             observation: None,
+            metadata,
             options: TicketWriteOptions::default(),
             unresolved: Vec::new(),
             rejected: None,
@@ -132,6 +146,7 @@ impl From<TicketSaveInput> for TicketBinding {
             deps,
             parent,
             observation,
+            metadata,
         } = input;
         Self {
             command: Command::TicketSave,
@@ -143,6 +158,7 @@ impl From<TicketSaveInput> for TicketBinding {
             parent,
             initials: None,
             observation: Some(observation),
+            metadata,
             options: TicketWriteOptions::default(),
             unresolved: Vec::new(),
             rejected: None,
@@ -275,6 +291,16 @@ impl TicketBinding {
         self.id.to_string()
     }
 
+    /// The options of the domain call: what `prepare` or re-entry worked
+    /// out, and the request's patch. `options` itself never holds the
+    /// patch, so nothing `prepare` does can lose or change it.
+    fn write_options(&self) -> TicketWriteOptions {
+        TicketWriteOptions {
+            metadata: self.metadata.clone(),
+            ..self.options.clone()
+        }
+    }
+
     fn data(&self, slug: Option<String>, rejected: Vec<String>) -> MutationDataDto {
         MutationDataDto::Ticket(TicketMutationDto {
             id: self.id_text(),
@@ -290,9 +316,9 @@ impl TicketBinding {
     /// create a short code must be present.
     ///
     /// The intent is built the way the domain operation builds it: an edit
-    /// is the file with the draft's fields and the relationship options
-    /// applied, so the file is as intended exactly when applying them
-    /// changes nothing.
+    /// is the file with the draft's fields, the relationship options and
+    /// the metadata patch (through `write_options()`) applied, so the file
+    /// is as intended exactly when applying them changes nothing.
     fn holds(&self, file: &canonical::Ticket) -> bool {
         // Every field of the draft is named: one added to it does not
         // compile until the intended file below has it or leaves it out.
@@ -313,7 +339,7 @@ impl TicketBinding {
                 ticket.project = project;
                 ticket.team = team;
                 ticket.body = body;
-                apply_ticket_write_options(&mut ticket.unknown, self.options.clone());
+                apply_ticket_write_options(&mut ticket.unknown, self.write_options());
                 ticket
             }
             ContextIntent::Create => {
@@ -324,7 +350,7 @@ impl TicketBinding {
                     }
                     Some(_) | None => return false,
                 }
-                apply_ticket_write_options(&mut unknown, self.options.clone());
+                apply_ticket_write_options(&mut unknown, self.write_options());
                 canonical::Ticket {
                     id: self.id.clone(),
                     title,
@@ -359,6 +385,15 @@ impl TicketBinding {
             team,
             body,
         } = self.draft.clone();
+        let verb = match self.intent {
+            ContextIntent::Create => MetadataVerb::Create,
+            ContextIntent::Edit | ContextIntent::Repair => MetadataVerb::Save,
+        };
+        self.metadata
+            .check(MetadataKind::Ticket, verb)
+            .map_err(|_| Answer::stopped(ResultCode::InvalidInput))?;
+        let mut unknown = serde_yaml::Mapping::new();
+        self.metadata.apply(&mut unknown);
         let probe = canonical::Ticket {
             id: self.id.clone(),
             title,
@@ -369,7 +404,7 @@ impl TicketBinding {
             closed_at: None,
             closed_by: None,
             body,
-            unknown: serde_yaml::Mapping::new(),
+            unknown,
         };
         canonical::serialize_item(&canonical::CanonicalItem::Ticket(probe))
             .map(|_| ())
@@ -383,6 +418,12 @@ impl TicketBinding {
     /// Nothing is checked when the request sets neither: a save that
     /// leaves the relationships alone is not refused for what they
     /// already are.
+    ///
+    /// The check is against the index and, read from disk, each context
+    /// whose basis moved since the index stored it, so a relationship
+    /// committed outside Manyhands since the last refresh is seen. It runs
+    /// with no lease held: before a request is accepted, and on re-entry
+    /// before the domain call.
     ///
     /// A request that is re-entered was checked when it was accepted, and
     /// another request may have written a relationship since that closes
@@ -438,7 +479,9 @@ impl TicketBinding {
             {
                 Err(ReadError::new(ResultCode::IndexUnavailable))
             } else {
-                service.check_ticket_relationships(repository, &self.id, &proposed)
+                service.check_ticket_relationships_reading_moved_contexts(
+                    repository, &self.id, &proposed,
+                )
             };
             let check = match (check, checking) {
                 (Ok(check), _) => Some(check),
@@ -696,7 +739,7 @@ impl save::Save for TicketBinding {
                     draft: self.draft.clone(),
                     expected_path: accepted.expectation(),
                 },
-                self.options.clone(),
+                self.write_options(),
             )
             .map(SaveReport::of)
     }
@@ -829,6 +872,7 @@ impl Binding for TicketBinding {
             parent,
             initials,
             observation,
+            metadata,
             // Worked out by `prepare` or on re-entry from the input and
             // the repository: no part of what the caller asked for.
             options: _,
@@ -840,7 +884,7 @@ impl Binding for TicketBinding {
             RelationshipWrite::Set(deps) => deps.iter().map(String::as_str).collect(),
             RelationshipWrite::Unchanged | RelationshipWrite::Clear => Vec::new(),
         };
-        builder
+        let builder = builder
             .field("title", FieldValue::Text(title))
             .field("type", FieldValue::Text(ticket_type))
             .field("status", FieldValue::Text(status))
@@ -864,7 +908,8 @@ impl Binding for TicketBinding {
                 },
             )
             .field("initials", supplied(initials))
-            .field("observation", supplied(observation))
+            .field("observation", supplied(observation));
+        metadata_field(builder, metadata)
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {

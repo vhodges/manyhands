@@ -87,8 +87,11 @@ const NO_INPUT: &[&str] = &[
     "operation resume",
     "operation abandon",
     // C5's (R-2: the lifecycle verbs take none).
+    "repo setup-cancel",
     "document promote",
     "ticket close",
+    "ticket withdraw-closure",
+    "context cleanup",
     "poll once",
     "poll pause",
     "poll resume",
@@ -99,6 +102,9 @@ const NO_INPUT: &[&str] = &[
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
 /// result and its preview's. An empty list is a verb whose data is always null.
+/// `blocked` is the data of a `busy` or `recovery_required` answer that names
+/// the operation in its way, in place of the command's own: listed for every
+/// verb whose answer can name one.
 const DATA: &[(&str, &[&str])] = &[
     ("repo list", &["repository_list"]),
     ("repo inspect", &["repository_inspection"]),
@@ -130,18 +136,44 @@ const DATA: &[(&str, &[&str])] = &[
     ("id new", &["new_id"]),
     // A create or enable answers with its preview and no other data.
     ("repo create", &["preview"]),
-    ("repo enable", &["preview"]),
+    (
+        "repo enable",
+        &[
+            "blocked",
+            "preview",
+            "primary_local_commits",
+            "setup_mutation",
+            "setup_preview",
+        ],
+    ),
     ("repo remove", &["repository_removal_preview"]),
+    (
+        "repo setup-cancel",
+        &[
+            "blocked",
+            "setup_cancel_preview",
+            "setup_cancel",
+            "setup_mutation",
+        ],
+    ),
     (
         "repo identity-set",
         &["identity_preview", "identity_mutation"],
     ),
-    ("remote add", &["remote_mutation"]),
+    ("remote add", &["blocked", "remote_mutation"]),
     (
         "remote remove",
-        &["remote_removal_preview", "remote_mutation"],
+        &["blocked", "remote_removal_preview", "remote_mutation"],
     ),
-    ("remote select", &["remote_mutation"]),
+    (
+        "remote select",
+        &[
+            "blocked",
+            "primary_local_commits",
+            "remote_mutation",
+            "setup_mutation",
+        ],
+    ),
     ("key generate", &["key_mutation"]),
     ("key import", &["key_mutation"]),
     ("key select", &["key_mutation"]),
@@ -159,32 +191,42 @@ const DATA: &[(&str, &[&str])] = &[
     ("host observe", &["host_observation"]),
     ("request show", &["request"]),
     ("request cancel", &["cancel"]),
-    ("folder create", &[]),
-    ("document create", &["document_mutation"]),
-    ("document save", &["document_mutation"]),
-    ("document move", &["document_mutation"]),
-    ("document repair", &["repair_preview", "repair_mutation"]),
-    ("ticket create", &["ticket_mutation"]),
-    ("ticket save", &["ticket_mutation"]),
-    ("ticket repair", &["repair_preview", "repair_mutation"]),
-    ("ticket slug-assign", &["ticket_mutation"]),
-    ("index refresh", &[]),
-    ("index rebuild", &[]),
+    ("folder create", &["blocked"]),
+    ("document create", &["blocked", "document_mutation"]),
+    ("document save", &["blocked", "document_mutation"]),
+    ("document move", &["blocked", "document_mutation"]),
+    (
+        "document repair",
+        &["blocked", "repair_preview", "repair_mutation"],
+    ),
+    ("ticket create", &["blocked", "ticket_mutation"]),
+    ("ticket save", &["blocked", "ticket_mutation"]),
+    (
+        "ticket repair",
+        &["blocked", "repair_preview", "repair_mutation"],
+    ),
+    ("ticket slug-assign", &["blocked", "ticket_mutation"]),
+    ("index refresh", &["blocked"]),
+    ("index rebuild", &["blocked"]),
     ("path observe", &["path_observation"]),
     ("ticket check", &["relationship_check"]),
-    ("comment add", &["comment_mutation"]),
+    ("comment add", &["blocked", "comment_mutation"]),
     (
         "item sync",
         &[
+            "blocked",
             "synchronization_mutation",
             "synchronization_conflict_mutation",
+            "pull_request_link",
         ],
     ),
     (
         "repo sync",
         &[
+            "blocked",
             "synchronization_mutation",
             "synchronization_conflict_mutation",
+            "primary_local_commits",
         ],
     ),
     // A republish's result is its effects; only its preview has data.
@@ -209,11 +251,15 @@ const DATA: &[(&str, &[&str])] = &[
     (
         "operation resume",
         &[
+            "blocked",
             "comment_mutation",
             "synchronization_conflict_mutation",
+            "primary_local_commits",
             "local_context_sync_mutation",
             "lifecycle_mutation",
+            "pull_request_closure_mutation",
             "context_retirement_mutation",
+            "context_cleanup_mutation",
         ],
     ),
     (
@@ -224,16 +270,53 @@ const DATA: &[(&str, &[&str])] = &[
         "document promote",
         &[
             "lifecycle_preview",
+            "pull_request_promotion_preview",
             "lifecycle_blocked",
             "lifecycle_mutation",
+            "pull_request_promotion_mutation",
+            "synchronization_mutation",
+            "synchronization_conflict_mutation",
+            "blocked",
         ],
     ),
+    // A pull-request close's preview, its blocked prepares and its answers
+    // are the lifecycle's or their own; a child of the record that stops
+    // answers as `item sync` does, and a busy stop is named by the blocker.
+    // The record's own answers are `pull_request_closure_mutation`.
     (
         "ticket close",
         &[
             "lifecycle_preview",
+            "pull_request_closure_preview",
             "lifecycle_blocked",
             "lifecycle_mutation",
+            "pull_request_closure_mutation",
+            "synchronization_mutation",
+            "synchronization_conflict_mutation",
+            "blocked",
+        ],
+    ),
+    (
+        "ticket withdraw-closure",
+        &[
+            "pull_request_closure_preview",
+            "lifecycle_blocked",
+            "lifecycle_mutation",
+            "pull_request_closure_mutation",
+            "synchronization_mutation",
+            "synchronization_conflict_mutation",
+            "blocked",
+        ],
+    ),
+    // A cleanup's preview, its blocked prepares and its answers are its own;
+    // a busy or recoverable stop that names an operation is `blocked`.
+    (
+        "context cleanup",
+        &[
+            "context_cleanup_preview",
+            "lifecycle_blocked",
+            "context_cleanup_mutation",
+            "blocked",
         ],
     ),
     // A first call's host stop carries the synchronization's host data.
@@ -242,6 +325,7 @@ const DATA: &[(&str, &[&str])] = &[
         &[
             "poll_mutation",
             "poll_retirement_mutation",
+            "setup_poll",
             "synchronization_mutation",
         ],
     ),
@@ -286,7 +370,7 @@ fn help(args: &[&str]) -> Value {
 }
 
 /// The root help's commands, by name.
-fn catalog() -> BTreeMap<String, Value> {
+pub(crate) fn catalog() -> BTreeMap<String, Value> {
     let root = help(&["--help", "--json"]);
     let commands: BTreeMap<String, Value> = root["data"]["commands"]
         .as_array()
@@ -307,7 +391,7 @@ fn catalog() -> BTreeMap<String, Value> {
     commands
 }
 
-fn options(command: &Value) -> BTreeSet<String> {
+pub(crate) fn options(command: &Value) -> BTreeSet<String> {
     command["options"]
         .as_array()
         .unwrap()
@@ -377,7 +461,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 44);
+    assert_eq!(mutating.len(), 47);
 }
 
 #[test]
@@ -395,7 +479,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 81);
+    assert_eq!(catalogued.len(), 84);
 }
 
 #[test]

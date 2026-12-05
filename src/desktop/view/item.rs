@@ -12,11 +12,14 @@
 //! show, and where a link clicked in the tab's editors is followed. A chip
 //! opens the details `sheet`, which holds D1's identity details,
 //! provenance, fields, metadata, problems and, from the sibling view,
-//! relationships; a file read by its path has no sheet, so its page
-//! keeps D1's `details`. `reads` owns the ordered per-tab read and refresh
-//! job, `status` D1's loading and recovery controls, `source` the
-//! read-only textarea of a file read by its path (an Inspect tab, which
-//! the sheet's Inspect link opens: R-64), `discussion` the threads, with a
+//! relationships; a file read by its path has no such sheet, so its page
+//! keeps D1's `details`, except that a nonconforming file's provenance is
+//! in a Git details sheet, opened from the header (`sheet::git`). `reads`
+//! owns the ordered per-tab read and refresh job, `status` D1's loading
+//! and recovery controls, `source` the read-only textarea of a conforming
+//! file read by its path (an Inspect tab, which the sheet's Inspect link
+//! opens: R-64; a nonconforming file reads in the read view),
+//! `discussion` the threads, with a
 //! read editor per comment body, the jump to them and the floating button
 //! over the region, and `draft` the banner of a stored draft and the
 //! section of one restored here, with `draft_actions` its Export… and
@@ -101,10 +104,10 @@ pub(crate) use header::{LIFECYCLE_ACTION, LIFECYCLE_NOTE, NO_ID, NOT_CREATED};
 pub(crate) use lock::OpenedFolders;
 #[cfg(all(test, feature = "desktop-test-support"))]
 pub(crate) use lock::RETIRING;
-#[cfg(test)]
-pub(crate) use lock::lock_words;
-pub(crate) use lock::locked_text;
+pub(crate) use lock::locked_text_of;
 pub(crate) use lock::{CHECK_AGAIN, open_folder};
+#[cfg(test)]
+pub(crate) use lock::{lock_words, lock_words_of, locked_text};
 pub(crate) use repair::FollowItem;
 pub(crate) use sheet::open_details;
 
@@ -223,6 +226,10 @@ pub(crate) struct ItemPane {
     /// The repository's primary branch, as navigation last gave it (R-35):
     /// what the lifecycle dialog and the sheet name before a preview does.
     primary_branch: Option<String>,
+    /// Whether the repository is in pull-request mode, as navigation last
+    /// gave it (Part E): the words of a closing ticket and of a request
+    /// that may hold the repository follow it.
+    pull_request: bool,
     /// The discussion's new-comment and reply composers (`composer`).
     composers: composer::Composers,
     /// The comments being posted, drawn pending in their threads
@@ -323,6 +330,7 @@ impl ItemPane {
             share: share::ShareState::default(),
             publication_remote: PublicationRemote::Unknown,
             primary_branch: None,
+            pull_request: false,
             composers: composer::Composers::default(),
             posting,
             draft: draft::TabDraft::default(),
@@ -421,6 +429,20 @@ impl ItemPane {
         self.primary_branch.as_deref()
     }
 
+    /// Whether the repository is in pull-request mode, as navigation last
+    /// gave it; a repository whose mode is not known is not.
+    pub(crate) fn pull_request(&self) -> bool {
+        self.pull_request
+    }
+
+    /// The workspace's navigation gives the repository's mode.
+    pub(crate) fn set_pull_request(&mut self, pull_request: bool, cx: &mut Context<Self>) {
+        if self.pull_request != pull_request {
+            self.pull_request = pull_request;
+            cx.notify();
+        }
+    }
+
     /// The workspace's navigation gives the repository's primary branch
     /// (R-35).
     pub(crate) fn set_primary_branch(&mut self, primary: Option<String>, cx: &mut Context<Self>) {
@@ -480,8 +502,9 @@ impl Render for ItemPane {
         let item = self.model.item().rows().cloned();
         let header = self.header(item.as_ref(), window, cx);
         // An item tab's details are in its sheet. A file read by its path
-        // has no sheet, so its page keeps D1's; a nonconforming file shows
-        // its problems in "Needs fixing".
+        // has no such sheet, so its page keeps D1's, but for a nonconforming
+        // file's provenance, which is in its Git details sheet; a
+        // nonconforming file shows its problems in "Needs fixing".
         let inspect = matches!(self.model.target(), OpenTarget::Inspect { .. });
         let identity = inspect.then(|| self.identity(item.as_ref(), cx));
         // While a session lives, kept or not, its text is the edit editor's;
@@ -494,19 +517,23 @@ impl Render for ItemPane {
         let body = match item.as_ref() {
             Some(item) => {
                 let details = inspect.then(|| {
+                    // A nonconforming file's Git details are in their own
+                    // sheet.
+                    let git = (!self.nonconforming_file(item)).then(|| self.provenance(item, cx));
                     v_flex()
                         .gap_3()
-                        .child(self.provenance(item, cx))
+                        .children(git)
                         .child(self.fields(item, cx))
                         .children((!banners::nonconforming(item)).then(|| self.problems(item, cx)))
                         .child(self.metadata(item, &[], cx))
                 });
                 // An item tab reads its body in the read view (decision
-                // 17); a file read by its path keeps D1's source view
-                // (R-64). The repair view takes the place of either.
+                // 17), as does a nonconforming file read by its path; any
+                // other file read by its path keeps D1's source view
+                // (R-64). The repair view takes the place of any.
                 let text = if let Some(repairing) = self.repair_view(cx) {
                     repairing
-                } else if inspect {
+                } else if inspect && !self.nonconforming_file(item) {
                     self.source(item, cx)
                 } else if let Some(editing) = self.edit_view(cx) {
                     editing

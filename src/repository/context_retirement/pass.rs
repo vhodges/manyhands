@@ -117,10 +117,14 @@ pub(super) struct Candidate {
     pub refusal: Option<String>,
     pub child_request: String,
 }
+/// The canonical JSON a stored pass is compared with, byte for byte, by any
+/// later process. Keys are sorted: Cargo turns on `serde_json`'s
+/// `preserve_order` for the desktop build only, so an object's key order
+/// would otherwise depend on which binary wrote the row.
 pub(super) fn encode<T: serde::Serialize>(v: &T) -> Result<String, RepositoryError> {
-    serde_json::to_value(v)
-        .map(|v| v.to_string())
-        .map_err(|_| recovery_required())
+    let mut value = serde_json::to_value(v).map_err(|_| recovery_required())?;
+    value.sort_all_objects();
+    Ok(value.to_string())
 }
 impl Candidate {
     pub(super) fn decode(s: &str) -> Result<Self, RepositoryError> {
@@ -374,8 +378,16 @@ pub(in super::super) fn is_parent(db: &Connection, ri: RequestId) -> Result<bool
     )
     .map_err(|_| recovery_required())
 }
+/// Whether debt blocks a poll's retirement pass before it retires anything:
+/// a local row that holds a call of the whole repository and of no one item
+/// (`holds`), which is what the pass is until each candidate's claim asks
+/// after its own item; or a remote operation's, whose index debt holds the
+/// pass as such a row would (`holds_remote_index_debt_sql`).
 pub(super) fn blocking_debt(db: &Connection, id: i64) -> Result<bool, RepositoryError> {
-    let pending:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM operation_records WHERE repository_id=?1 AND (state!='completed' OR completed_step='comment_registration_pending')) OR EXISTS(SELECT 1 FROM remote_operation_records WHERE repository_id=?1 AND (phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling') OR index_pending!=0 OR reconciliation_required!=0))",[id],|r|r.get(0)).map_err(|_|recovery_required())?;
+    let call = crate::repository::recovery::CallScope::repository();
+    let holds = crate::repository::recovery::holds_sql(&call, "");
+    let debt = crate::repository::recovery::holds_remote_index_debt_sql(&call, "");
+    let pending:bool=db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM operation_records WHERE repository_id=?1 AND {holds}) OR EXISTS(SELECT 1 FROM remote_operation_records WHERE repository_id=?1 AND (phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling') OR {debt} OR reconciliation_required!=0))"),[id],|r|r.get(0)).map_err(|_|recovery_required())?;
     Ok(pending || state::has_pending_conflict(db, id)?)
 }
 pub(in super::super) fn has_blocking_debt(

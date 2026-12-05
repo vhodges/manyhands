@@ -17,24 +17,46 @@ use crate::desktop::{
         },
     },
     services::scheduler::SharedCopy,
-    view::sidebar::{SHARE_MAIN, SHARE_MAIN_SET_UP, SHARING},
+    view::sidebar::SHARING,
 };
 use manyhands::results::{ProblemCode, ResultCode};
 
 #[path = "repository_state_tests/causes.rs"]
 mod causes;
+#[path = "repository_state_tests/checkout.rs"]
+mod checkout;
 #[path = "repository_state_tests/menus.rs"]
 mod menus;
 #[path = "repository_state_tests/pairs.rs"]
 mod pairs;
+#[path = "repository_state_tests/primary.rs"]
+mod primary;
 #[path = "repository_state_tests/scene.rs"]
 mod scene;
+#[path = "repository_state_tests/setups.rs"]
+mod setups;
 #[path = "repository_state_tests/states.rs"]
 mod states;
 #[path = "repository_state_tests/tips.rs"]
 mod tips;
 
 use scene::{ROOT, Scene, attempt, id, item, key, main_ahead, problem, ulid, unreachable, waiting};
+
+/// The repository action's words for a direct repository whose primary
+/// branch is `main`, which is what the scene's configuration says.
+fn share_main() -> String {
+    repo_sync_words(PrimaryName::named("main"), false)
+}
+
+/// The same with no publication remote, where it opens Settings.
+fn share_main_set_up() -> String {
+    format!("{}\u{2026}", share_main())
+}
+
+/// What the row says Share main does, for the same repository.
+fn share_main_shares() -> String {
+    repo_sync_shares(PrimaryName::named("main"), false, Some("origin"))
+}
 
 /// What a state's action is, without the data inside it.
 #[derive(Debug, PartialEq)]
@@ -407,5 +429,95 @@ fn check_all_takes_each_repository_that_can_check() {
         set(&mut scene);
         let titles = |_: &manyhands::canonical::ItemId| None;
         assert_eq!(check_all_applies(&scene.facts(&titles)), takes, "{name}");
+    }
+}
+
+fn setup(kind: &str, state: &str) -> Option<manyhands::repository::RepositorySetupDto> {
+    Some(manyhands::repository::RepositorySetupDto {
+        id: ulid(1),
+        kind: kind.to_owned(),
+        state: state.to_owned(),
+        request_id: ulid(2),
+        branch: format!("manyhands/setup/{}", ulid(1)),
+        remote: "origin".to_owned(),
+        integration: "pull_request".to_owned(),
+        pull_request: manyhands::repository::PullRequestDto {
+            source: format!("manyhands/setup/{}", ulid(1)),
+            target: "main".to_owned(),
+            forge: None,
+            url: None,
+        },
+    })
+}
+
+/// Wave 06 Cycle 02, Part J: a repository whose first-time setup waits on a
+/// pull request has no configuration yet, which is not a fault. Its row says
+/// where the setup is, ahead of Needs fixing, and offers nothing; a missing
+/// configuration with no setup, and a change to a configuration the
+/// repository has, read as they did.
+#[test]
+fn a_setup_pending_repository_reads_waiting_not_needs_fixing() {
+    let cases: Vec<(&str, Set, StateKind, Option<&str>)> = vec![
+        (
+            "published",
+            |s| {
+                s.invalid(ConfigurationState::Missing, Vec::new());
+                s.entry.summary.setup = setup("enable", "published");
+            },
+            StateKind::SetupPending,
+            Some("Waiting for setup to merge"),
+        ),
+        (
+            "recorded",
+            |s| {
+                s.invalid(ConfigurationState::Missing, Vec::new());
+                s.entry.summary.setup = setup("enable", "recorded");
+            },
+            StateKind::SetupPending,
+            Some("Setup not published yet"),
+        ),
+        (
+            "published, while a poll is queued",
+            |s| {
+                s.invalid(ConfigurationState::Missing, Vec::new());
+                s.entry.summary.setup = setup("enable", "published");
+                s.schedule().phase = Phase::Queued;
+            },
+            StateKind::SetupPending,
+            Some("Waiting for setup to merge"),
+        ),
+        (
+            "a missing configuration with no setup",
+            |s| s.invalid(ConfigurationState::Missing, Vec::new()),
+            StateKind::NeedsFixing,
+            Some(NEEDS_FIXING),
+        ),
+        (
+            "a change, on a configuration the repository has",
+            |s| s.entry.summary.setup = setup("change", "published"),
+            StateKind::Unknown,
+            None,
+        ),
+    ];
+    for (name, set, kind, label) in cases {
+        let mut scene = Scene::new();
+        set(&mut scene);
+        let state = scene.state();
+        assert_eq!(state.kind, kind, "{name}: kind");
+        assert_eq!(state.label.as_deref(), label, "{name}: label");
+        if kind == StateKind::SetupPending {
+            assert_eq!(act_of(&state.action), Act::None, "{name}: no action");
+            // The menu (E-5): Cancel setup… and Check now, and neither
+            // Share nor Update, which a pending first-time setup refuses.
+            let titles = |_: &manyhands::canonical::ItemId| None;
+            let facts = scene.facts(&titles);
+            let choices: Vec<MenuChoice> = menu_items(&facts, &state)
+                .iter()
+                .map(|item| item.choice)
+                .collect();
+            assert!(choices.contains(&MenuChoice::CancelSetup), "{name}: Cancel");
+            assert!(choices.contains(&MenuChoice::CheckNow), "{name}: Check now");
+            assert!(!choices.contains(&MenuChoice::ShareMain), "{name}: Share");
+        }
     }
 }

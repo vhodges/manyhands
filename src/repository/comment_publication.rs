@@ -131,6 +131,11 @@ impl CommentSubmissionError {
     pub fn external_change(&self) -> Option<&ExternalChangeDiagnostic> {
         self.error.external_change()
     }
+    /// The operation whose row the submission was refused for, when
+    /// another's row is why; see `RepositoryError::blocker`.
+    pub fn blocker(&self) -> Option<&crate::repository::Blocker> {
+        self.error.blocker()
+    }
 }
 impl From<RepositoryError> for CommentSubmissionError {
     fn from(error: RepositoryError) -> Self {
@@ -230,16 +235,34 @@ pub(super) fn recovery_error() -> RepositoryError {
 pub(crate) type Synchronizer<'a> = dyn FnMut(SynchronizeRemoteRequest) -> Option<Result<SynchronizationResult, SynchronizationError>>
     + 'a;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times `prove_comment_receipt` has proved a receipt on this
+    /// thread.
+    static RECEIPT_PROOFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many receipts this thread has proved so far.
+#[cfg(test)]
+pub(super) fn receipt_proofs_for_testing() -> usize {
+    RECEIPT_PROOFS.with(std::cell::Cell::get)
+}
+
+/// A comment's publication left pending by `error`, its synchronization's.
+/// A repository error is told as the submission's, of the same kind and
+/// with nothing of its text, and keeps the operation in its way, which the
+/// comment's answer names.
 pub(super) fn pending_synchronization(error: SynchronizationError) -> CommentPublicationState {
     let error = match error {
-        SynchronizationError::Repository(error) => {
-            SynchronizationError::Repository(RepositoryError::new(
+        SynchronizationError::Repository(error) => SynchronizationError::Repository(
+            RepositoryError::new(
                 RepositoryOperation::SubmitComment,
                 None,
                 error.kind,
                 "context synchronization requires recovery",
-            ))
-        }
+            )
+            .with_blocker(error.blocker().cloned()),
+        ),
         error => error,
     };
     CommentPublicationState::Pending {
@@ -277,8 +300,30 @@ impl RepositoryService {
         release_unwritten: bool,
         synchronize: &mut Synchronizer<'_>,
     ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
+        self.submit_comment_with_metadata(
+            request,
+            &MetadataPatch::default(),
+            author,
+            restart,
+            release_unwritten,
+            synchronize,
+        )
+    }
+
+    /// `submit_comment_with` that also writes `metadata`, the project-defined
+    /// front-matter keys of the new comment.
+    pub(crate) fn submit_comment_with_metadata(
+        &self,
+        request: PublishCommentRequest,
+        metadata: &MetadataPatch,
+        author: Option<CommentAuthor>,
+        restart: bool,
+        release_unwritten: bool,
+        synchronize: &mut Synchronizer<'_>,
+    ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
         self.publish_comment_with_config(
             request,
+            metadata,
             None,
             author,
             restart,
@@ -296,6 +341,7 @@ impl RepositoryService {
     ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
         self.publish_comment_with_config(
             request,
+            &MetadataPatch::default(),
             Some(effective_config),
             None,
             false,
@@ -304,9 +350,11 @@ impl RepositoryService {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn publish_comment_with_config(
         &self,
         request: PublishCommentRequest,
+        metadata: &MetadataPatch,
         config: Option<&Config>,
         author: Option<CommentAuthor>,
         restart: bool,
@@ -321,11 +369,14 @@ impl RepositoryService {
                 &request.comment.target.root,
                 RepositoryOperation::SubmitComment,
             )?;
+            let intended = intended_unknown(metadata);
             if let Some(binding) = self.read_comment_binding(&root, id)? {
                 binding.matches_request(&request.comment)?;
-                if let Ok((receipt, time)) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.comment.body))
-                {
+                if let Ok((receipt, time)) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.comment.body, &intended)),
+                ) {
                     let persistence_pending = self
                         .store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)
                         .is_err();
@@ -348,9 +399,10 @@ impl RepositoryService {
             // The public path goes on through the function it always
             // called (fact 73); only the binding asks for its semantics,
             // or gives an author.
-            let local = if release_unwritten || author.is_some() {
+            let local = if release_unwritten || author.is_some() || !metadata.is_empty() {
                 self.checkpoint_comment_locally_with(
                     request.comment.clone(),
+                    metadata,
                     config,
                     author,
                     release_unwritten,
@@ -374,37 +426,50 @@ impl RepositoryService {
                     binding,
                 } => (context, checkpoint, true, binding),
             };
+            // The local checkpoint proves its receipt from Git and records
+            // it. One recorded with this commit is not proved again.
+            let mut recorded = None;
             if let LocalCheckpoint::Checkpointed { commit_oid }
             | LocalCheckpoint::RefreshPending { commit_oid } = &checkpoint
             {
+                if binding.receipt_recorded && binding.checkpoint_oid == Some(*commit_oid) {
+                    recorded = binding.created_at.clone();
+                }
                 binding.checkpoint_oid = Some(*commit_oid);
             }
-            let (receipt, time) =
-                match self.prove_comment_receipt(&root, &binding, Some(&request.comment.body)) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        // A scoped commit returned by the local writer remains
-                        // authoritative even if later correlation proof is refused.
-                        // Never turn it into an unsaved result or attempt transport.
-                        if let LocalCheckpoint::Checkpointed { commit_oid }
-                        | LocalCheckpoint::RefreshPending { commit_oid } = &checkpoint
-                        {
-                            return Ok(CommentSubmissionOutcome::Saved {
-                                receipt: Box::new(binding_receipt(&root, &binding, *commit_oid)),
-                                context,
-                                checkpoint,
-                                publication: CommentPublicationState::Pending {
-                                    reason: CommentPublicationPendingReason::LocalRecoveryRequired,
-                                },
-                                indexing: CommentIndexingState {
-                                    local_pending: true,
-                                    remote_pending: false,
-                                },
-                            });
-                        }
-                        return Err(error);
+            let proved = match (recorded, binding.checkpoint_oid) {
+                (Some(time), Some(oid)) => Ok((binding_receipt(&root, &binding, oid), time)),
+                _ => self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.comment.body, &intended)),
+                ),
+            };
+            let (receipt, time) = match proved {
+                Ok(value) => value,
+                Err(error) => {
+                    // A scoped commit returned by the local writer remains
+                    // authoritative even if later correlation proof is refused.
+                    // Never turn it into an unsaved result or attempt transport.
+                    if let LocalCheckpoint::Checkpointed { commit_oid }
+                    | LocalCheckpoint::RefreshPending { commit_oid } = &checkpoint
+                    {
+                        return Ok(CommentSubmissionOutcome::Saved {
+                            receipt: Box::new(binding_receipt(&root, &binding, *commit_oid)),
+                            context,
+                            checkpoint,
+                            publication: CommentPublicationState::Pending {
+                                reason: CommentPublicationPendingReason::LocalRecoveryRequired,
+                            },
+                            indexing: CommentIndexingState {
+                                local_pending: true,
+                                remote_pending: false,
+                            },
+                        });
                     }
-                };
+                    return Err(error);
+                }
+            };
             let persisted = self
                 .store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)
                 .is_ok();
@@ -591,11 +656,17 @@ impl RepositoryService {
                 RepositoryOperation::SubmitComment,
             )?;
             let connection = open_registry(&self.registry_path, &mut |_| {})?;
-            connection.execute("UPDATE operation_records SET state='authoring_checkpoint_observed',completed_step='authoring_checkpoint_observed'
+            // Its time is now by the wall clock the index's times are read
+            // by, after the commit Git has proved: a row whose commit is
+            // observed is read by its time (design decision 32).
+            connection.execute("UPDATE operation_records SET state='authoring_checkpoint_observed',completed_step='authoring_checkpoint_observed',observed_at=max(observed_at,?3)
                 WHERE operation_ulid=?1 AND root_path=?2 AND action='submit_comment' AND (state IN ('created','worktree_observed','comment_checkpoint_intent','authoring_destination_observed') OR (state='completed' AND completed_step='comment_registration_pending'))",
-                params![receipt.operation_id.to_string(),root.to_str()]).map_err(|_| recovery_error())?;
+                params![receipt.operation_id.to_string(),root.to_str(),OffsetDateTime::now_utc().unix_timestamp()]).map_err(|_| recovery_error())?;
         }
-        self.refresh_repository(RefreshRepositoryRequest {
+        // The row's own hand-off: the comment's context, which the row
+        // records it owes, and nothing else (one an older build began, which
+        // records none, still gets a refresh of the whole repository).
+        self.resume_hand_off(RefreshRepositoryRequest {
             root,
             operation_id: receipt.operation_id,
         })?;
@@ -678,8 +749,10 @@ impl RepositoryService {
         &self,
         root: &Path,
         binding: &recovery::CommentBinding,
-        body: Option<&str>,
+        request: Option<(&str, &serde_yaml::Mapping)>,
     ) -> Result<(CommentReceipt, String), RepositoryError> {
+        #[cfg(test)]
+        RECEIPT_PROOFS.with(|proofs| proofs.set(proofs.get() + 1));
         let repository = Repository::open(root).map_err(|_| recovery_error())?;
         let branch = format!(
             "manyhands/{}/{}",
@@ -708,13 +781,25 @@ impl RepositoryService {
             candidate
         };
         let comment = checkpoint_comment(&repository, oid, binding, &path)?;
-        if body.is_some_and(|body| body != comment.body) {
-            return Err(RepositoryError::new(
-                RepositoryOperation::SubmitComment,
-                None,
-                RepositoryErrorKind::OccupiedItemPath,
-                "submitted body differs from the original checkpoint",
-            ));
+        if let Some((body, unknown)) = request {
+            if body != comment.body {
+                return Err(RepositoryError::new(
+                    RepositoryOperation::SubmitComment,
+                    None,
+                    RepositoryErrorKind::OccupiedItemPath,
+                    "submitted body differs from the original checkpoint",
+                ));
+            }
+            // Extra keys are compared as the body is: a checkpoint that
+            // holds others than the request's patch is not this request's.
+            if *unknown != comment.unknown {
+                return Err(RepositoryError::new(
+                    RepositoryOperation::SubmitComment,
+                    None,
+                    RepositoryErrorKind::OccupiedItemPath,
+                    "submitted metadata differs from the original checkpoint",
+                ));
+            }
         }
         let time = comment.created_at.unix_timestamp_nanos().to_string();
         if binding
@@ -791,6 +876,14 @@ impl RepositoryService {
     }
 }
 
+/// The keys a new comment holds besides its own: the patch applied to an
+/// empty mapping.
+pub(super) fn intended_unknown(metadata: &MetadataPatch) -> serde_yaml::Mapping {
+    let mut unknown = serde_yaml::Mapping::new();
+    metadata.apply(&mut unknown);
+    unknown
+}
+
 /// A receiptless retry is rare and must also notice an unreachable original
 /// checkpoint. Reachable-history-only search would authorize a replacement
 /// after an external reset. No object is written and no body digest is retained.
@@ -849,7 +942,7 @@ fn binding_receipt(
     }
 }
 
-fn checkpoint_comment(
+pub(super) fn checkpoint_comment(
     repository: &Repository,
     oid: git2::Oid,
     binding: &recovery::CommentBinding,
@@ -889,8 +982,7 @@ fn checkpoint_comment(
         canonical::CanonicalItem::Comment(comment)
             if comment.id == binding.comment_id
                 && comment.item_id == binding.item_id
-                && comment.parent_id == binding.parent_id
-                && comment.unknown.is_empty() =>
+                && comment.parent_id == binding.parent_id =>
         {
             Ok(comment)
         }

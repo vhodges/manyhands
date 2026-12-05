@@ -1,6 +1,7 @@
 use std::fs;
 
 use git2::{Config, Repository, Signature, Time, WorktreeAddOptions};
+use manyhands::canonical::metadata::{MetadataChange, MetadataPatch};
 #[cfg(unix)]
 use manyhands::repository::OwnedPathBoundary;
 use manyhands::repository::{
@@ -11,6 +12,7 @@ use manyhands::repository::{
     LocalCheckpoint, RepositoryErrorKind, RepositoryOperation, RepositoryService,
     SaveDocumentRequest, SaveOutcome, SaveTicketRequest, SubmitCommentRequest, TicketDraft,
 };
+use manyhands::repository::{DocumentWriteOptions, TicketWriteOptions};
 use manyhands::repository::{OperationNextAction, PendingStanding};
 
 mod support;
@@ -2205,7 +2207,10 @@ fn document_exact_create_retry_checkpoints_once_then_is_a_no_op() {
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(first)
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
 }
 
 #[test]
@@ -2598,7 +2603,10 @@ fn document_completed_move_retry_retries_only_registry_invalidation() {
             ..
         } if pending == commit_oid
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -2614,7 +2622,10 @@ fn document_completed_move_retry_retries_only_registry_invalidation() {
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -2991,7 +3002,10 @@ fn document_noop_registry_failure_returns_pending_then_invalidates_without_commi
     assert!(
         matches!(outcome, SaveOutcome::Saved { checkpoint: LocalCheckpoint::Checkpointed { commit_oid } , .. } if commit_oid == oid)
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(oid)
@@ -3004,7 +3018,10 @@ fn document_noop_registry_failure_returns_pending_then_invalidates_without_commi
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(context.worktree).unwrap()),
         Some(oid)
@@ -3216,6 +3233,8 @@ fn recovery_document_registry_failure_returns_refresh_pending_and_retry_does_not
     assert_eq!(checkpoint_retry, checkpoint_failure);
     assert_retry_only_updates_registry_state(&failure_state, &retry_state);
     assert_registry_refresh_is_the_only_row_change(
+        &enabled.service,
+        &context,
         &failure_state.registry_rows,
         &retry_state.registry_rows,
     );
@@ -4018,6 +4037,210 @@ fn ticket_edit_preserves_unknown_closure_and_exact_body() {
     );
 }
 
+/// A metadata change that sets `key` to `value`.
+fn metadata_set(key: &str, value: serde_json::Value) -> (String, MetadataChange) {
+    (key.to_owned(), MetadataChange::Set(value))
+}
+
+/// The ticket fixture with `extra` front matter lines before its known keys.
+fn ticket_with_front_matter(extra: &str) -> String {
+    support::ticket_source().replacen("---\n", &format!("---\n{extra}"), 1)
+}
+
+#[test]
+fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = ticket_with_front_matter("wave: 1\nx: gone\ncycle: c3\n");
+    source.push_str("Exact body\n");
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &source,
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                {
+                    let mut request = ticket_request(
+                        &fixture.root,
+                        ContextIntent::Edit,
+                        "Fixture ticket",
+                        "Exact body\n",
+                    );
+                    request.draft.ticket_type = "task".to_owned();
+                    request.draft.project = None;
+                    request.draft.team = None;
+                    request
+                },
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("wave", serde_json::json!(2)),
+                            ("x".to_owned(), MetadataChange::Remove),
+                            metadata_set("component", serde_json::json!("parser")),
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nwave: 2\ncycle: c3\ncomponent: parser\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+    assert_eq!(fs::read_to_string(ticket_path(&context)).unwrap(), expected);
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, ticket_relative_path()),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn a_metadata_value_64_deep_reads_back() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    // A list nested 64 deep, counting the value itself as 1.
+    let mut deep = serde_json::json!("leaf");
+    for _ in 0..64 {
+        deep = serde_json::Value::Array(vec![deep]);
+    }
+
+    let mut request = ticket_request(&fixture.root, ContextIntent::Edit, "Fixture ticket", "");
+    request.draft.ticket_type = "task".to_owned();
+    request.draft.project = None;
+    request.draft.team = None;
+    saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                request,
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![metadata_set("deep", deep.clone())],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    let shown = enabled
+        .service
+        .show_item(&repo, &support::ticket_id())
+        .unwrap();
+    assert_eq!(shown.unknown_metadata.get("deep"), Some(&deep));
+    assert!(
+        shown.problems.iter().all(
+            |problem| problem.code != manyhands::results::ProblemCode::MetadataNotRepresentable
+        ),
+        "{:?}",
+        shown.problems
+    );
+}
+
+#[test]
+fn document_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = support::document_source().replacen(
+        "---\n",
+        "---\ndate: 2026-01-01\nauthor: ada\nstatus: draft\n",
+        1,
+    );
+    source.push_str("Exact body\n");
+    commit_source(&fixture, "docs/edit.md", &source);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Edit,
+                    Some("docs/edit.md"),
+                    "docs/edit.md",
+                    "Fixture document",
+                    "Exact body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("published")),
+                            ("author".to_owned(), MetadataChange::Remove),
+                            metadata_set("topic", serde_json::json!("api")),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\ndate: 2026-01-01\nstatus: published\ntopic: api\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: Fixture document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nExact body\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/edit.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/edit.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn document_create_writes_its_metadata() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Create,
+                    None,
+                    "docs/new.md",
+                    "New document",
+                    "Body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("draft")),
+                            metadata_set("tags", serde_json::json!(["a", "b"])),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nstatus: draft\ntags:\n- a\n- b\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: New document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nBody\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/new.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/new.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
 #[test]
 fn ticket_exact_create_retry_checkpoints_pending_work_then_noops() {
     let fixture = support::born_repository();
@@ -4166,7 +4389,10 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
         &context,
         commit_oid,
     );
-    assert_eq!(registry_refresh_required(&enabled.service), 0);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        0
+    );
 
     let outcome = enabled.service.save_ticket(request()).unwrap();
     assert!(matches!(
@@ -4176,7 +4402,10 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
             ..
         }
     ));
-    assert_eq!(registry_refresh_required(&enabled.service), 1);
+    assert_eq!(
+        registry_context_dirty(&enabled.service, &context.worktree),
+        1
+    );
     assert_eq!(
         support::head_commit(&Repository::open(&context.worktree).unwrap()),
         Some(commit_oid)
@@ -4186,6 +4415,8 @@ fn recovery_ticket_registry_failure_returns_refresh_pending_then_invalidates_wit
     assert_eq!(checkpoint_retry, checkpoint_failure);
     assert_retry_only_updates_registry_state(&failure_state, &retry_state);
     assert_registry_refresh_is_the_only_row_change(
+        &enabled.service,
+        &context,
         &failure_state.registry_rows,
         &retry_state.registry_rows,
     );
@@ -6373,7 +6604,14 @@ fn reference_state(repository: &Repository) -> Vec<(String, bool, Option<git2::O
     references
 }
 
-fn assert_registry_refresh_is_the_only_row_change(before: &[RegistryRow], after: &[RegistryRow]) {
+/// A retry's only change to the registry is the dirty mark of the context it
+/// checkpointed: the repository's own row is as it was.
+fn assert_registry_refresh_is_the_only_row_change(
+    service: &RepositoryService,
+    context: &manyhands::repository::ItemContext,
+    before: &[RegistryRow],
+    after: &[RegistryRow],
+) {
     assert_eq!(after.len(), before.len());
     for (before, after) in before.iter().zip(after) {
         assert_eq!(after.id, before.id);
@@ -6382,8 +6620,9 @@ fn assert_registry_refresh_is_the_only_row_change(before: &[RegistryRow], after:
         assert_eq!(after.accessibility, before.accessibility);
         assert_eq!(after.config_blob_oid, before.config_blob_oid);
         assert_eq!(before.refresh_required, 0);
-        assert_eq!(after.refresh_required, 1);
+        assert_eq!(after.refresh_required, 0);
     }
+    assert_eq!(registry_context_dirty(service, &context.worktree), 1);
 }
 
 fn index_entries_excluding(repository: &Repository, owned: &[&std::path::Path]) -> Vec<String> {
@@ -7020,6 +7259,21 @@ fn registry_rows(service: &RepositoryService) -> Vec<RegistryRow> {
                 .unwrap()
                 .map(Result::unwrap)
                 .collect()
+        })
+        .unwrap()
+}
+
+/// The dirty mark of the context whose worktree is `worktree`.
+fn registry_context_dirty(service: &RepositoryService, worktree: &std::path::Path) -> i64 {
+    service
+        .with_registry_connection_for_testing(|connection| {
+            connection
+                .query_row(
+                    "SELECT dirty FROM contexts WHERE worktree_path = ?1",
+                    [worktree.to_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap()
         })
         .unwrap()
 }
@@ -8107,20 +8361,34 @@ fn context_git_failure_after_branch_creation_stays_pending_until_exact_retry() {
         RepositoryErrorKind::Git
     );
     let fresh = RepositoryService::open_at(enabled.data_directory.path()).unwrap();
+    // The pending row holds its own item: a preparation of the item under
+    // another operation ID is refused for it.
     assert_eq!(
         context_error(fresh.prepare_context(target(
             &fixture.root,
-            AuthoringKind::Ticket,
-            support::ticket_id(),
+            AuthoringKind::Document,
+            support::document_id(),
             ContextIntent::Create,
         )))
         .kind,
         RepositoryErrorKind::RecoveryRequired,
     );
+    // It holds no other item: another item's preparation goes on.
+    assert!(matches!(
+        fresh.prepare_context(target(
+            &fixture.root,
+            AuthoringKind::Ticket,
+            support::ticket_id(),
+            ContextIntent::Create,
+        )),
+        Ok(ContextProvisionOutcome::Created(_))
+    ));
+    // The exact retry finishes the row.
     assert!(matches!(
         fresh.prepare_context(request()),
         Ok(ContextProvisionOutcome::Created(_))
     ));
+    assert!(fresh.recovery_inspection(&fixture.root).unwrap().is_empty());
 }
 
 const FIXTURE_AUTHOR: &str = "Manyhands Test <manyhands-test@example.invalid>";

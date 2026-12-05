@@ -40,6 +40,9 @@ pub(super) fn intent(name: &str) -> Intent {
             primary_branch: PRIMARY.to_owned(),
             identity: None,
             slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
         },
         "RepoRemove" => Intent::RepoRemove { root },
         "RepoIdentitySet" => Intent::RepoIdentitySet {

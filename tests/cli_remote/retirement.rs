@@ -111,12 +111,17 @@ fn retirement_cli_authenticated_live_pass() -> Result<(), FixtureError> {
     let before_default = uploads(&p);
     let default = polling::polled(&p.b, &request());
     let default_uploads = uploads(&p) - before_default;
+    // Named edit E-62: a remote call lists and downloads on the one connection
+    // it authenticated (was 2: the download reconnected for its advertisement).
     assert_eq!(
-        default_uploads, 2,
-        "ordinary Fetch authenticates, then reconnects for its authoritative download advertisement"
+        default_uploads, 1,
+        "ordinary Fetch lists and downloads on its one authenticated connection"
     );
     schema::check_published("poll_mutation.schema.json", &default["data"]).unwrap();
-    assert_eq!(default["data"].as_object().unwrap().len(), 5);
+    // Named edit E-2: the five fields and `merged`, which a poll lists whether
+    // or not its own move brought an item.
+    assert_eq!(default["data"].as_object().unwrap().len(), 6);
+    assert!(default["data"]["merged"].is_array());
     assert_eq!(
         default["data"]["targets"]
             .as_array()
@@ -136,8 +141,8 @@ fn retirement_cli_authenticated_live_pass() -> Result<(), FixtureError> {
         0,
     );
     assert_eq!(
-        old_read["data"]["closure"]["state"], "open",
-        "default poll retains own-worktree read precedence"
+        old_read["data"]["closure"]["state"], "closed",
+        "default poll keeps the old copy, and the primary's closure decides the read"
     );
     let old_ready =
         p.b.json(&["ticket", "ready", "--repo", p.b.root()], &[], "ok", 0);
@@ -184,12 +189,12 @@ fn retirement_cli_authenticated_live_pass() -> Result<(), FixtureError> {
     let ready_after =
         p.b.json(&["ticket", "ready", "--repo", p.b.root()], &[], "ok", 0);
     assert!(
-        ready_after["data"]["items"]
+        !ready_after["data"]["items"]
             .as_array()
             .unwrap()
             .iter()
             .any(|i| i["id"] == OTHER_ITEM),
-        "retirement exposes primary closure and unblocks the still-open peer dependent"
+        "the peer dependent is closed on the primary, whichever copies exist"
     );
     // A new local lifetime at the same ID/tip must survive old request replay.
     let git = p.b.repo()?;

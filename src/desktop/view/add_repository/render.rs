@@ -35,7 +35,7 @@ use crate::desktop::{
     },
 };
 
-/// The sheet's width (`05`, Add repository; B1).
+/// The sheet's narrowest width (`05`, Add repository; B1).
 const WIDTH: f32 = 470.;
 
 /// A piece of text a test reads by `id`.
@@ -223,8 +223,10 @@ impl AddRepositorySheet {
             .children(self.checks(cx))
             .child(self.branch_field(cx))
             .children(self.share_field(cx))
+            .children(self.way_fields(cx))
             .children(prefix)
             .children(identity)
+            .children(self.notice())
             .child(remove_note("add-note", cx))
     }
 
@@ -237,6 +239,7 @@ impl AddRepositorySheet {
         cx: &mut Context<Self>,
     ) -> Sheet {
         self.sync_choices(window, cx);
+        self.sync_way(window, cx);
         let handle = self.scroll.handle().clone();
         let submit = match self.mode {
             Mode::Existing => {
@@ -259,7 +262,7 @@ impl AddRepositorySheet {
             Mode::New => self.create_form(cx).into_any_element(),
         };
         sheet
-            .size(px(WIDTH))
+            .size(frame::sheet_width(window, WIDTH))
             .title(frame::sheet_header(
                 Header {
                     icon: None,

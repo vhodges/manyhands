@@ -42,6 +42,8 @@ pub enum PollDisposition {
     HistoryUnknown,
     Unpublished,
     NotReached,
+    Merged,
+    Unheld,
 }
 impl PollDisposition {
     pub fn guidance(self) -> &'static str {
@@ -80,6 +82,12 @@ impl PollDisposition {
             }
             Self::Unpublished => "The remote context is not published yet; item sync publishes it.",
             Self::NotReached => "This target was not reached; retry the poll when ready.",
+            Self::Merged => {
+                "Done on the primary while its remote branch remains: run context cleanup to delete the branch and retire the context."
+            }
+            Self::Unheld => {
+                "Closed on the primary, but its branch holds changes the primary does not: review them with context cleanup --prepare."
+            }
         }
     }
 }
@@ -209,6 +217,38 @@ fn poll_materialized_target(
     Ok(linked)
 }
 
+/// The root checkout, as the poll's guard for the primary reads it (design
+/// Part F). It is `OnCleanPrimary` exactly when a poll may move the primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootCheckout {
+    OnCleanPrimary,
+    NotOnPrimary,
+    Dirty,
+    Conflicted,
+}
+
+/// The root checkout as a poll reads it before it classifies the primary
+/// (R-16): the same `guarded_target` the primary's classification starts
+/// with, so what is reported and what a poll does cannot drift. A path the
+/// poll cannot open as the primary's checkout (another branch, a detached
+/// HEAD, a primary held by another worktree or missing) is `NotOnPrimary`. A
+/// checkout with an operation in progress or a conflict is `Conflicted`. One
+/// with changes, untracked files, or an index that does not describe HEAD's
+/// tree is `Dirty`.
+pub fn root_checkout(root: &Path, primary: &str) -> RootCheckout {
+    match guarded_target(root, primary, &SynchronizationTarget::Primary) {
+        Ok(_) => RootCheckout::OnCleanPrimary,
+        Err((PollDisposition::Conflicted, _)) => RootCheckout::Conflicted,
+        // A target Git opened but could not prove clean (its index does not
+        // describe HEAD's tree) is `inaccessible` with its tip; R-16 reads it
+        // as changes.
+        Err((PollDisposition::Dirty | PollDisposition::Inaccessible, Some(_))) => {
+            RootCheckout::Dirty
+        }
+        Err(_) => RootCheckout::NotOnPrimary,
+    }
+}
+
 /// What an unadvertised target means, from its previous fetch evidence. The
 /// primary (no evidence) stays unknown.
 pub(super) fn absent_tracking_state(
@@ -221,6 +261,32 @@ pub(super) fn absent_tracking_state(
         Some(super::RemotePublicationEvidence::NeverPublished) => PollTrackingState::Unpublished,
         _ => PollTrackingState::HistoryUnknown,
     }
+}
+
+/// The guard a poll puts on a target before it reads or moves it: the poll's
+/// ownership proof, the branch's tip, and a clean checkout. A refusal is the
+/// disposition the poll reports and the tip, when one was read. The primary's
+/// classification and `root_checkout` both start here.
+fn guarded_target(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+) -> Result<(git2::Repository, git2::Oid), (PollDisposition, Option<git2::Oid>)> {
+    let Ok(linked) = poll_materialized_target(root, primary, target) else {
+        return Err((PollDisposition::Inaccessible, None));
+    };
+    let Ok(local) = sync::local_oid(&linked) else {
+        return Err((PollDisposition::Inaccessible, None));
+    };
+    if let Err(error) = sync::require_clean_target(&linked, target) {
+        let disposition = match error {
+            SynchronizationError::WorktreeConflicted { .. } => PollDisposition::Conflicted,
+            SynchronizationError::WorktreeNotClean { .. } => PollDisposition::Dirty,
+            _ => PollDisposition::Inaccessible,
+        };
+        return Err((disposition, Some(local)));
+    }
+    Ok((linked, local))
 }
 
 pub(super) fn classify_local_target(
@@ -249,20 +315,10 @@ pub(super) fn classify_local_target(
             return Ok(unchanged(PollDisposition::Unpublished, None));
         }
     };
-    let Ok(linked) = poll_materialized_target(root, primary, target) else {
-        return Ok(unchanged(PollDisposition::Inaccessible, None));
+    let (linked, local) = match guarded_target(root, primary, target) {
+        Ok(guarded) => guarded,
+        Err((disposition, local_oid)) => return Ok(unchanged(disposition, local_oid)),
     };
-    let Ok(local) = sync::local_oid(&linked) else {
-        return Ok(unchanged(PollDisposition::Inaccessible, None));
-    };
-    if let Err(error) = sync::require_clean_target(&linked, target) {
-        let disposition = match error {
-            SynchronizationError::WorktreeConflicted { .. } => PollDisposition::Conflicted,
-            SynchronizationError::WorktreeNotClean { .. } => PollDisposition::Dirty,
-            _ => PollDisposition::Inaccessible,
-        };
-        return Ok(unchanged(disposition, Some(local)));
-    }
     let relation = classify_relation(local, incoming, |a, b| linked.graph_descendant_of(b, a))
         .map_err(|_| SynchronizationError::RecoveryRequired)?;
     Ok(match relation {
@@ -270,7 +326,10 @@ pub(super) fn classify_local_target(
             local_oid: local,
             tracking_oid: incoming,
         },
-        PollRelation::Current => unchanged(PollDisposition::Current, Some(local)),
+        PollRelation::Current => unchanged(
+            done_on_the_primary(root, primary, target, local).unwrap_or(PollDisposition::Current),
+            Some(local),
+        ),
         PollRelation::LocalAhead => unchanged(PollDisposition::LocalAhead, Some(local)),
         PollRelation::Diverged => unchanged(PollDisposition::Diverged, Some(local)),
     })
@@ -281,29 +340,159 @@ fn completed_deleted_context(
     primary: &str,
     target: &SynchronizationTarget,
 ) -> Option<PollDisposition> {
-    use crate::repository::context_retirement::proof;
+    use crate::repository::context_retirement::proof::{self, ProofRefusal};
     let SynchronizationTarget::Context { kind, item_id } = target else {
         return None;
     };
     let repository = git2::Repository::open(root).ok()?;
     let primary = direct_oid(&repository, &format!("refs/heads/{primary}"))?;
+    let local = direct_oid(
+        &repository,
+        &format!(
+            "refs/heads/manyhands/{}/{item_id}",
+            crate::repository::authoring_kind_segment(kind)
+        ),
+    );
     match kind {
         AuthoringKind::Ticket => {
             proof::completion(&repository, primary, *kind, item_id).ok()?;
-            Some(PollDisposition::Closed)
+            // Decision 8: the closure needs the content proof as well, and
+            // only a real mismatch makes the branch `unheld`. A proof that
+            // cannot be decided, or a branch that cannot be read, keeps
+            // `closed` as before.
+            Some(
+                match local
+                    .map(|local| proof::preservation(&repository, local, primary, *kind, item_id))
+                {
+                    Some(Err(ProofRefusal::ContentMismatch)) => PollDisposition::Unheld,
+                    _ => PollDisposition::Closed,
+                },
+            )
         }
         AuthoringKind::Document => {
-            let local = direct_oid(
-                &repository,
-                &format!(
-                    "refs/heads/manyhands/{}/{item_id}",
-                    crate::repository::authoring_kind_segment(kind)
-                ),
-            )?;
-            proof::preservation(&repository, local, primary, *kind, item_id).ok()?;
+            proof::preservation(&repository, local?, primary, *kind, item_id).ok()?;
             Some(PollDisposition::Promoted)
         }
     }
+}
+
+/// A context whose remote branch is present and equal to its local one,
+/// read after the primary moved: `merged` when the local primary holds the
+/// item's done state and the branch's work, `unheld` when a ticket's closure is
+/// held but the branch holds content the primary does not. `None` is
+/// `current`. The proof runs only past a cheap check that the primary holds
+/// the item done (R-12), and a document is never `unheld`: the poll cannot
+/// tell a squash the primary moved on from an edit in progress.
+fn done_on_the_primary(
+    root: &Path,
+    primary: &str,
+    target: &SynchronizationTarget,
+    local: git2::Oid,
+) -> Option<PollDisposition> {
+    use crate::repository::context_retirement::proof::{self, ProofRefusal};
+    let SynchronizationTarget::Context { kind, item_id } = target else {
+        return None;
+    };
+    // The repository at the root, not the context's own: a linked worktree's
+    // handle does not see the common directory's `shallow` file.
+    let repository = &git2::Repository::open(root).ok()?;
+    let primary = direct_oid(repository, &format!("refs/heads/{primary}"))?;
+    let primary_tree = repository.find_commit(primary).ok()?.tree().ok()?;
+    let held = match kind {
+        AuthoringKind::Ticket => {
+            let path = format!(".manyhands/tickets/{item_id}/ticket.md");
+            let entry = primary_tree.get_path(Path::new(&path)).ok()?;
+            let blob = repository.find_blob(entry.id()).ok()?;
+            matches!(
+                canonical::parse_item(Path::new(&path), std::str::from_utf8(blob.content()).ok()?),
+                Ok(canonical::CanonicalItem::Ticket(ticket)) if ticket.closed_at.is_some()
+            )
+        }
+        AuthoringKind::Document => {
+            let local_tree = repository.find_commit(local).ok()?.tree().ok()?;
+            document_held(repository, &primary_tree, &local_tree, item_id, &mut || {})?
+        }
+    };
+    if !held {
+        return None;
+    }
+    match proof::preservation(repository, local, primary, *kind, item_id) {
+        Ok(_) => Some(PollDisposition::Merged),
+        Err(ProofRefusal::ContentMismatch) if *kind == AuthoringKind::Ticket => {
+            Some(PollDisposition::Unheld)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether the primary holds the document `item_id` as the branch's tip does:
+/// at the path the branch has it, with the same blob. `None` when the branch
+/// holds no document by that ID.
+///
+/// It reads no whole tree (R-12): the two `docs` trees are diffed, which
+/// compares tree and blob IDs and reads only the trees that differ, and only
+/// the changed `.md` files are parsed for the ID, each at most once per side.
+/// A file the branch changed that carries the ID is the document, and it is
+/// held only if the primary has that blob at that path. When no changed file of
+/// the branch carries it, the document is in a file both trees hold alike, so
+/// it is held at its own path, unless a file the branch changed or removed
+/// carried it before, which leaves the branch with none. `read` is told of each
+/// blob read.
+fn document_held(
+    repository: &git2::Repository,
+    primary_tree: &git2::Tree<'_>,
+    local_tree: &git2::Tree<'_>,
+    item_id: &canonical::ItemId,
+    read: &mut dyn FnMut(),
+) -> Option<bool> {
+    let local_docs = repository
+        .find_tree(local_tree.get_name("docs")?.id())
+        .ok()?;
+    let primary_docs = primary_tree
+        .get_name("docs")
+        .and_then(|entry| repository.find_tree(entry.id()).ok());
+    let diff = repository
+        .diff_tree_to_tree(primary_docs.as_ref(), Some(&local_docs), None)
+        .ok()?;
+    let id = item_id.to_string();
+    let mut carries_id = |file: git2::DiffFile<'_>| -> bool {
+        if !file
+            .path()
+            .is_some_and(|path| path.extension().is_some_and(|e| e == "md"))
+        {
+            return false;
+        }
+        read();
+        repository
+            .find_blob(file.id())
+            .ok()
+            .and_then(|blob| {
+                std::str::from_utf8(blob.content())
+                    .ok()
+                    .and_then(canonical::front_matter)
+                    .and_then(|front| front.get("id").and_then(|v| v.as_str()).map(str::to_owned))
+            })
+            .is_some_and(|value| value == id)
+    };
+    for delta in diff.deltas() {
+        if delta.status() == git2::Delta::Deleted {
+            continue;
+        }
+        let file = delta.new_file();
+        let (path, blob) = (file.path()?.to_owned(), file.id());
+        if carries_id(file) {
+            let held = primary_tree
+                .get_path(&Path::new("docs").join(path))
+                .is_ok_and(|entry| entry.id() == blob);
+            return Some(held);
+        }
+    }
+    for delta in diff.deltas() {
+        if delta.status() != git2::Delta::Added && carries_id(delta.old_file()) {
+            return None;
+        }
+    }
+    Some(true)
 }
 impl RepositoryService {
     #[cfg(test)]
@@ -1314,6 +1503,8 @@ impl RemotePollReport {
                 PollDisposition::Closed,
                 PollDisposition::Promoted,
                 PollDisposition::HistoryUnknown,
+                PollDisposition::Merged,
+                PollDisposition::Unheld,
             ]
             .into_iter()
             .find(|d| row["disposition"] == format!("{d:?}"))
@@ -1532,7 +1723,28 @@ impl RepositoryService {
         Ok((result, live))
     }
 
+    /// Every poll, then the completion of a pending setup the local primary
+    /// already holds (design Part B, R-17): a CLI poll and the desktop's
+    /// direct poll both finish it. It runs only after the poll's own remote
+    /// row is final: `finish` takes the lifecycle check of remote selection,
+    /// which an active remote reservation refuses, so the plan store never
+    /// fences the poll that calls it. A `finish` that fails, or finds the
+    /// lock held or an operation in the way, changes no answer.
     fn poll_probed<P: crate::repository::keys::SessionCredentialProvider>(
+        &self,
+        request: PollPublicationRemoteRequest,
+        session: &mut crate::repository::keys::SessionCredentials<P>,
+        probe: Option<&CancellationProbe>,
+        original: Option<&crate::repository::mutation::Accepted>,
+        live: &mut Option<crate::repository::context_retirement::handoff::Live>,
+    ) -> Result<RemotePollResult, RemotePollError> {
+        let root = request.root.clone();
+        let result = self.poll_probed_inner(request, session, probe, original, live);
+        let _ = crate::repository::setup::complete::finish(self, &root);
+        result
+    }
+
+    fn poll_probed_inner<P: crate::repository::keys::SessionCredentialProvider>(
         &self,
         request: PollPublicationRemoteRequest,
         session: &mut crate::repository::keys::SessionCredentials<P>,
@@ -1671,7 +1883,11 @@ impl RepositoryService {
                 request.operation_id,
                 priority,
             )?;
-            crate::repository::recovery::require_no_pending_local(tx, id)?;
+            crate::repository::recovery::require_no_pending_local(
+                tx,
+                id,
+                &crate::repository::recovery::CallScope::of_remote(&target),
+            )?;
             if state::has_pending_conflict(tx, id)? {
                 return Ok(false);
             }
@@ -2154,18 +2370,30 @@ impl RepositoryService {
                                 tracking_oid,
                             } => {
                                 self.poll_prepare_local_effect(root, owner)?;
-                                self.poll_fast_forward_unlocked(
-                                    root,
-                                    plan,
-                                    configuration,
-                                    &PollFastForward {
-                                        target,
-                                        before: local_oid,
-                                        after: tracking_oid,
-                                    },
-                                    &repository,
-                                )
-                                .map_err(poll_local_error)?
+                                let primary = matches!(target, SynchronizationTarget::Primary);
+                                let answered = self
+                                    .poll_fast_forward_unlocked(
+                                        root,
+                                        plan,
+                                        configuration,
+                                        &PollFastForward {
+                                            target,
+                                            before: local_oid,
+                                            after: tracking_oid,
+                                        },
+                                        &repository,
+                                    )
+                                    .map_err(poll_local_error)?;
+                                if primary && answered == PollDisposition::FastForwarded {
+                                    crate::repository::item_merges::record_after_move(
+                                        self,
+                                        root,
+                                        &owner.operation_id(),
+                                        local_oid,
+                                        tracking_oid,
+                                    );
+                                }
+                                answered
                             }
                         };
                     }
@@ -2495,13 +2723,8 @@ impl RepositoryService {
             outcome: record.outcome,
             local_changes: original_targets.is_some_and(|(_, changed)| changed),
         });
-        let pending: bool = tx
-            .query_row(
-                "SELECT refresh_required FROM repositories WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .map_err(|_| state::recovery_required())?;
+        let pending =
+            crate::repository::index_behind(tx, id).map_err(|_| state::recovery_required())?;
         // A foreign generation fence may release this owner before it observes
         // the stop. Later index repair cannot rewrite its original handoff.
         let pending = pending

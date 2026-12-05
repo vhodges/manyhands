@@ -38,6 +38,7 @@ fn row(step: &str, updated: &str) -> OperationDto {
         worktree: None,
         updated_at: Some(updated.to_owned()),
         failure_code: None,
+        attribution: Default::default(),
     }
 }
 
@@ -252,4 +253,394 @@ fn a_forgotten_repository_awaits_its_first_read_again() {
     locks.forget(ROOT);
     assert!(!locks.read(ROOT));
     assert_eq!(locks.state(&key(), false, true), LockState::Awaiting);
+}
+
+/// Design Part K's LP4 (R-14): the lock's words follow the verb and the mode,
+/// from every source (the open dialog, the worker, the listed row), and the
+/// tab, the drafts row and the workspace's Activity say them through one
+/// function, `locked_text_of`. With no verb known they follow the item's
+/// kind and mode, as for a close or a promote; a stranded cleanup's row at
+/// `abandoned` reads "Cleanup stopped". Every row is built and then judged,
+/// so one run names every row that fails.
+#[test]
+fn lp4_lock_words_follow_the_verb() {
+    use manyhands::repository::OperationAttributionDto;
+
+    use crate::desktop::{
+        services::requests::LifecycleVerb,
+        view::item::{lock_words_of, locked_text_of},
+    };
+
+    const CLOSING: &str = "Closing\u{2026}";
+    const MERGING: &str = "Merging\u{2026}";
+    const APPROVING: &str = "Approving\u{2026}";
+    const WITHDRAWING: &str = "Withdrawing\u{2026}";
+    const CLEANING_UP: &str = "Cleaning up\u{2026}";
+    const STOPPED: &str = "Cleanup stopped";
+    const RETIRING: &str = "Retiring\u{2026}";
+
+    let mut failures: Vec<String> = Vec::new();
+    let mut expect = |row: &str, found: &str, expected: &str| {
+        if found != expected {
+            failures.push(format!("{row}: found {found:?}, expected {expected:?}"));
+        }
+    };
+
+    // The record source: a listed row of `action`, whose request's command
+    // is `command`, in `step`, of an item of the action's kind, in a
+    // direct or a pull-request repository.
+    let listed = |action, command: Option<&str>, step: &str| OperationDto {
+        action,
+        state: step.to_owned(),
+        attribution: OperationAttributionDto {
+            command: command.map(str::to_owned),
+            ..Default::default()
+        },
+        ..row(step, "t1")
+    };
+    let record = [
+        (
+            "K123 a ticket close row",
+            OperationAction::Close,
+            Some("ticket close"),
+            "closing",
+            false,
+            CLOSING,
+        ),
+        (
+            "K124 a direct promote row",
+            OperationAction::Promote,
+            Some("document promote"),
+            "integrating",
+            false,
+            MERGING,
+        ),
+        (
+            "K125 a pull-request promote row",
+            OperationAction::Promote,
+            Some("document promote"),
+            "integrating",
+            true,
+            APPROVING,
+        ),
+        (
+            "K126 a withdraw row",
+            OperationAction::Close,
+            Some("ticket withdraw-closure"),
+            "closing",
+            true,
+            WITHDRAWING,
+        ),
+        (
+            "K127 a ticket's cleanup row",
+            OperationAction::Close,
+            Some("context cleanup"),
+            "remote_deleting",
+            true,
+            CLEANING_UP,
+        ),
+        (
+            "K127 a document's cleanup row",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            "remote_deleting",
+            false,
+            CLEANING_UP,
+        ),
+        (
+            "K128 a ticket row with no command",
+            OperationAction::Close,
+            None,
+            "closing",
+            true,
+            CLOSING,
+        ),
+        (
+            "K128 a direct document row with no command",
+            OperationAction::Promote,
+            None,
+            "integrating",
+            false,
+            MERGING,
+        ),
+        (
+            "K128 a pull-request document row with no command",
+            OperationAction::Promote,
+            None,
+            "integrating",
+            true,
+            APPROVING,
+        ),
+        (
+            "K129 a stranded cleanup row at abandoned",
+            OperationAction::Close,
+            Some("context cleanup"),
+            "abandoned",
+            true,
+            STOPPED,
+        ),
+        (
+            "K129 a document's stranded cleanup row",
+            OperationAction::Promote,
+            Some("context cleanup"),
+            "abandoned",
+            false,
+            STOPPED,
+        ),
+    ];
+    for (name, action, command, step, pull_request, words) in record {
+        let kind = match action {
+            OperationAction::Close => ItemDtoKind::Ticket,
+            _ => ItemDtoKind::Document,
+        };
+        let mut locks = LifecycleLocks::default();
+        locks.set_mode(ROOT, pull_request);
+        locks.rows_read(ROOT, &read(vec![listed(action, command, step)]));
+        let locked = state(&locks);
+        expect(
+            &format!("{name}: the item is locked by its record"),
+            &format!("{locked:?}"),
+            &format!("{:?}", LockState::Locked(LockSource::Record)),
+        );
+        // The tab, the drafts row and Activity say these words.
+        expect(
+            name,
+            locked_text_of(locked, kind, locks.held(&key(), None)),
+            words,
+        );
+    }
+
+    // The dialog and the worker name their own verb, over the row's; a
+    // dialog that names none leaves the row to answer (K114 to K120).
+    let dialog = EntityId::from(7u64);
+    let sources = [
+        (
+            "K114 a close dialog",
+            Some(LifecycleVerb::Close),
+            false,
+            ItemDtoKind::Ticket,
+            CLOSING,
+        ),
+        (
+            "K115 a direct promote dialog",
+            Some(LifecycleVerb::Promote),
+            false,
+            ItemDtoKind::Document,
+            MERGING,
+        ),
+        (
+            "K116 a pull-request promote dialog",
+            Some(LifecycleVerb::Promote),
+            true,
+            ItemDtoKind::Document,
+            APPROVING,
+        ),
+        (
+            "a withdraw dialog",
+            Some(LifecycleVerb::Withdraw),
+            true,
+            ItemDtoKind::Ticket,
+            WITHDRAWING,
+        ),
+        (
+            "a cleanup dialog",
+            Some(LifecycleVerb::Cleanup),
+            true,
+            ItemDtoKind::Ticket,
+            CLEANING_UP,
+        ),
+        (
+            "a dialog with no verb, a ticket",
+            None,
+            true,
+            ItemDtoKind::Ticket,
+            CLOSING,
+        ),
+        (
+            "a dialog with no verb, a direct document",
+            None,
+            false,
+            ItemDtoKind::Document,
+            MERGING,
+        ),
+        (
+            "a dialog with no verb, a pull-request document",
+            None,
+            true,
+            ItemDtoKind::Document,
+            APPROVING,
+        ),
+    ];
+    for (name, verb, pull_request, kind, words) in sources {
+        let mut locks = LifecycleLocks::default();
+        locks.set_mode(ROOT, pull_request);
+        locks.rows_read(ROOT, &read(Vec::new()));
+        locks.hold_dialog(dialog, key(), verb, true);
+        let locked = state(&locks);
+        expect(
+            &format!("{name}: the dialog locks"),
+            &format!("{locked:?}"),
+            &format!("{:?}", LockState::Locked(LockSource::Dialog)),
+        );
+        expect(
+            name,
+            locked_text_of(locked, kind, locks.held(&key(), None)),
+            words,
+        );
+    }
+    let workers = [
+        (
+            "K119 a close in the worker",
+            Some(LifecycleVerb::Close),
+            false,
+            ItemDtoKind::Ticket,
+            CLOSING,
+        ),
+        (
+            "K119 a direct promote in the worker",
+            Some(LifecycleVerb::Promote),
+            false,
+            ItemDtoKind::Document,
+            MERGING,
+        ),
+        (
+            "K120 a pull-request promote in the worker",
+            Some(LifecycleVerb::Promote),
+            true,
+            ItemDtoKind::Document,
+            APPROVING,
+        ),
+        (
+            "a withdraw in the worker",
+            Some(LifecycleVerb::Withdraw),
+            true,
+            ItemDtoKind::Ticket,
+            WITHDRAWING,
+        ),
+        (
+            "a cleanup in the worker",
+            Some(LifecycleVerb::Cleanup),
+            true,
+            ItemDtoKind::Document,
+            CLEANING_UP,
+        ),
+        (
+            "a resume in the worker names no verb: the row's",
+            None,
+            true,
+            ItemDtoKind::Document,
+            APPROVING,
+        ),
+    ];
+    for (name, verb, pull_request, kind, words) in workers {
+        let mut locks = LifecycleLocks::default();
+        locks.set_mode(ROOT, pull_request);
+        // A resume in the worker is the item's lifecycle; its listed row
+        // is a promote's of the document, or a close's of the ticket.
+        let action = match kind {
+            ItemDtoKind::Ticket => OperationAction::Close,
+            ItemDtoKind::Document => OperationAction::Promote,
+        };
+        locks.rows_read(ROOT, &read(vec![listed(action, None, "confirmed")]));
+        let locked = locks.state(&key(), true, false);
+        expect(
+            &format!("{name}: the worker locks"),
+            &format!("{locked:?}"),
+            &format!("{:?}", LockState::Locked(LockSource::Worker)),
+        );
+        expect(
+            name,
+            locked_text_of(locked, kind, locks.held(&key(), verb)),
+            words,
+        );
+    }
+
+    // The verb unknown from every source: by the kind and the mode.
+    for (name, kind, pull_request, words) in [
+        ("no source, a ticket", ItemDtoKind::Ticket, false, CLOSING),
+        (
+            "no source, a document",
+            ItemDtoKind::Document,
+            false,
+            MERGING,
+        ),
+        (
+            "no source, a pull-request document",
+            ItemDtoKind::Document,
+            true,
+            APPROVING,
+        ),
+    ] {
+        let mut locks = LifecycleLocks::default();
+        locks.set_mode(ROOT, pull_request);
+        expect(name, lock_words_of(kind, locks.held(&key(), None)), words);
+    }
+
+    // "Retiring…" comes before any lifecycle's words, whoever holds the item
+    // (K133 reads the order in `Services::lock`).
+    let mut locks = LifecycleLocks::default();
+    locks.rows_read(
+        ROOT,
+        &read(vec![listed(OperationAction::Close, None, "closing")]),
+    );
+    expect(
+        "a retirement says so, not the row's words",
+        locked_text_of(
+            LockState::Locked(LockSource::Retiring),
+            ItemDtoKind::Ticket,
+            locks.held(&key(), None),
+        ),
+        RETIRING,
+    );
+
+    // A repository the workspace no longer lists is not in pull-request
+    // mode: its words go by its kind as a direct one's.
+    let mut locks = LifecycleLocks::default();
+    locks.set_mode(ROOT, true);
+    locks.forget(ROOT);
+    expect(
+        "a forgotten repository's mode",
+        lock_words_of(ItemDtoKind::Document, locks.held(&key(), None)),
+        MERGING,
+    );
+
+    assert!(
+        failures.is_empty(),
+        "LP4's rows that fail:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// R-26 and K-4 (design Part J item 2): a record the list shows at
+/// `confirmed` leaves its item editable, whatever its command and mode. The
+/// list cannot tell a pull-request close's record on a new branch from a
+/// close stopped at its synchronization, which stays editable so the person
+/// can fix it, so a pull-request repository's `confirmed` record does not
+/// lock either. Unchanged behaviour: this row is exempt from a red run.
+#[test]
+fn a_new_branch_record_at_confirmed_stays_unlocked() {
+    for (name, action, command) in [
+        ("a close", OperationAction::Close, "ticket close"),
+        (
+            "a withdraw",
+            OperationAction::Close,
+            "ticket withdraw-closure",
+        ),
+        ("a promote", OperationAction::Promote, "document promote"),
+        ("a cleanup", OperationAction::Close, "context cleanup"),
+    ] {
+        for pull_request in [false, true] {
+            let mut locks = LifecycleLocks::default();
+            locks.set_mode(ROOT, pull_request);
+            let mut listed = row("confirmed", "t1");
+            listed.action = action;
+            listed.attribution.command = Some(command.to_owned());
+            locks.rows_read(ROOT, &read(vec![listed]));
+            assert_eq!(
+                state(&locks),
+                LockState::Open,
+                "{name} at confirmed, pull request {pull_request}"
+            );
+        }
+    }
 }

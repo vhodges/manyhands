@@ -1,7 +1,9 @@
 //! Complete authenticated advertisements; no transfer or Git mutation.
 #![allow(clippy::result_large_err)]
 use super::*;
-use crate::repository::{OperationId, RepositoryError, RepositoryService, keys::*, transport::*};
+use crate::repository::{
+    CallRegistry, OperationId, RepositoryError, RepositoryService, keys::*, transport::*,
+};
 use std::{fmt, path::PathBuf};
 
 /// Process-only equality evidence. Never serialized or included in Debug/errors.
@@ -111,21 +113,51 @@ impl ObservationConfiguration {
     // parsing rejects passwords, query/fragment credentials and non-SSH URLs.
     // Key registration/source identity stays process-only.
     pub(in super::super) fn endpoint_digest(&self) -> [u8; 32] {
-        let mut digest = blake3::Hasher::new();
-        for endpoint in [&self.fetch, &self.push] {
-            match endpoint {
-                Ok(endpoint) => {
-                    digest.update(&[1]);
-                    digest.update(&(endpoint.connection_url.len() as u64).to_le_bytes());
-                    digest.update(endpoint.connection_url.as_bytes());
-                }
-                Err(_) => {
-                    digest.update(&[0]);
-                }
+        digest_endpoints(&self.fetch, &self.push)
+    }
+}
+
+/// The digest of the endpoints of the remote `remote_name`, as
+/// `ObservationConfiguration::endpoint_digest` digests them for the remote
+/// of the plan: the fetch and the push endpoint, each as the transport
+/// connects to it, or as the absence of a usable one. The setup record holds
+/// this digest, and the setup channel's rechecks compare it.
+pub(in super::super) fn endpoint_digest_of(
+    repository: &git2::Repository,
+    remote_name: &str,
+) -> [u8; 32] {
+    digest_endpoints(
+        &crate::repository::transport::endpoint::configured_remote_endpoint(
+            repository,
+            remote_name,
+            SshDirection::Fetch,
+        ),
+        &crate::repository::transport::endpoint::configured_remote_endpoint(
+            repository,
+            remote_name,
+            SshDirection::Push,
+        ),
+    )
+}
+
+fn digest_endpoints(
+    fetch: &Result<crate::repository::transport::endpoint::SshEndpoint, SshTransportErrorKind>,
+    push: &Result<crate::repository::transport::endpoint::SshEndpoint, SshTransportErrorKind>,
+) -> [u8; 32] {
+    let mut digest = blake3::Hasher::new();
+    for endpoint in [fetch, push] {
+        match endpoint {
+            Ok(endpoint) => {
+                digest.update(&[1]);
+                digest.update(&(endpoint.connection_url.len() as u64).to_le_bytes());
+                digest.update(endpoint.connection_url.as_bytes());
+            }
+            Err(_) => {
+                digest.update(&[0]);
             }
         }
-        *digest.finalize().as_bytes()
     }
+    *digest.finalize().as_bytes()
 }
 
 impl RepositoryService {
@@ -134,15 +166,38 @@ impl RepositoryService {
         root: &std::path::Path,
         plan: &RemoteRefPlan,
     ) -> Result<ObservationConfiguration, RepositoryError> {
+        self.observation_configuration_reading(None, root, plan)
+    }
+
+    /// `observation_configuration` during the remote call `call`: its key
+    /// read goes through the call's registry connection (design decision
+    /// 36), and reads the current rows as the other does.
+    pub(in super::super) fn observation_configuration_in(
+        &self,
+        call: &CallRegistry,
+        root: &std::path::Path,
+        plan: &RemoteRefPlan,
+    ) -> Result<ObservationConfiguration, RepositoryError> {
+        self.observation_configuration_reading(Some(call), root, plan)
+    }
+
+    pub(super) fn observation_configuration_reading(
+        &self,
+        call: Option<&CallRegistry>,
+        root: &std::path::Path,
+        plan: &RemoteRefPlan,
+    ) -> Result<ObservationConfiguration, RepositoryError> {
         let repository = git2::Repository::open(root).map_err(|_| state::recovery_required())?;
-        let selected = self
-            .list_shared_keys()?
-            .into_iter()
-            .find(|key| key.selected)
-            .map(|key| {
-                let source = KeySourceToken::observe(&key.private_key_path).ok();
-                (key.id, key.private_key_path, source)
-            });
+        let selected = match call {
+            Some(call) => self.list_shared_keys_in(call)?,
+            None => self.list_shared_keys()?,
+        }
+        .into_iter()
+        .find(|key| key.selected)
+        .map(|key| {
+            let source = KeySourceToken::observe(&key.private_key_path).ok();
+            (key.id, key.private_key_path, source)
+        });
         Ok(ObservationConfiguration {
             plan: plan.clone(),
             fetch: crate::repository::transport::endpoint::configured_remote_endpoint(

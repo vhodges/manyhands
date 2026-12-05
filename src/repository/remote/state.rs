@@ -11,6 +11,8 @@ use super::{
 };
 use crate::repository::{
     ReadError, RepositoryError, RepositoryErrorKind, RepositoryOperation,
+    discovery::ContextKey,
+    mark_registered_contexts_dirty,
     recovery::{FinalKind, JournalRow, PendingOperation},
 };
 use crate::results::ResultCode;
@@ -463,9 +465,14 @@ const POLL_DISPOSITION_SCHEMA_16: &str = poll_disposition_catalog!(
 const POLL_DISPOSITION_SCHEMA_17: &str = poll_disposition_catalog!(
     "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','not_reached'"
 );
-const POLL_DISPOSITION_SCHEMA: &str = poll_disposition_catalog!(
+const POLL_DISPOSITION_SCHEMA_18: &str = poll_disposition_catalog!(
     "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','unpublished','not_reached'"
 );
+const POLL_DISPOSITION_SCHEMA: &str = poll_disposition_catalog!(
+    "'current','fast_forwarded','local_ahead','diverged','dirty','conflicted','inaccessible','materialized','nonconforming','blocked_by_local_state','materialization_incomplete','malformed','remotely_deleted','closed','promoted','history_unknown','unpublished','not_reached','merged','unheld'"
+);
+const POLL_DISPOSITION_UNPUBLISHED_MARKER: &str = "remote_poll_dispositions_unpublished_v1";
+const POLL_DISPOSITION_MERGED_MARKER: &str = "wave_06_poll_dispositions_merged_v1";
 const POLL_DISPOSITION_OBJECTS: &[(&str, &str)] = &[
     ("TABLE", "remote_poll_dispositions"),
     ("TRIGGER", "remote_poll_disposition_owner_immutable"),
@@ -585,15 +592,23 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
     if !((objects == 0 && columns == 0) || (objects == 2 && columns == 2)) {
         return Err(recovery_required());
     }
-    let marked = if super::super::recovery::has_table(tx, "registry_migrations")
-        .map_err(|_| recovery_required())?
-    {
-        tx.query_row("SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name='remote_poll_dispositions_unpublished_v1')", [], |r| r.get::<_,bool>(0)).map_err(|_| recovery_required())?
-    } else {
-        false
+    let has_markers = super::super::recovery::has_table(tx, "registry_migrations")
+        .map_err(|_| recovery_required())?;
+    let marker = |name: &str| -> Result<bool, RepositoryError> {
+        if !has_markers {
+            return Ok(false);
+        }
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM registry_migrations WHERE name=?1)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| recovery_required())
     };
+    let marked = marker(POLL_DISPOSITION_UNPUBLISHED_MARKER)?;
+    let merged_marked = marker(POLL_DISPOSITION_MERGED_MARKER)?;
     if objects == 0 {
-        if marked {
+        if marked || merged_marked {
             return Err(recovery_required());
         }
         validate_poll_disposition_dependencies(tx)?;
@@ -608,16 +623,20 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
         tx.execute("UPDATE remote_operation_records SET poll_completed_at=updated_at WHERE action='poll' AND poll_kind='update' AND phase IN ('completed','cancelled','failed','interrupted')",[]).map_err(|_|recovery_required())?;
     } else {
         validate_poll_time_columns(tx)?;
-        let (source, source_marked) = [
-            (POLL_DISPOSITION_SCHEMA, true),
-            (POLL_DISPOSITION_SCHEMA_15, false),
-            (POLL_DISPOSITION_SCHEMA_16, true),
-            (POLL_DISPOSITION_SCHEMA_17, false),
+        // Each frozen catalog with the pair of markers it carries: the
+        // `unpublished` marker came with 16 and 18, the `merged` marker only
+        // with the current catalog.
+        let (source, source_marked, source_merged) = [
+            (POLL_DISPOSITION_SCHEMA, true, true),
+            (POLL_DISPOSITION_SCHEMA_18, true, false),
+            (POLL_DISPOSITION_SCHEMA_15, false, false),
+            (POLL_DISPOSITION_SCHEMA_16, true, false),
+            (POLL_DISPOSITION_SCHEMA_17, false, false),
         ]
         .into_iter()
-        .find(|(schema, _)| validate_poll_disposition_envelope(tx, schema).is_ok())
+        .find(|(schema, _, _)| validate_poll_disposition_envelope(tx, schema).is_ok())
         .ok_or_else(recovery_required)?;
-        if marked != source_marked {
+        if marked != source_marked || merged_marked != source_merged {
             return Err(recovery_required());
         }
         // Only trusted frozen catalog text supplies this IN list. Match source
@@ -639,8 +658,14 @@ fn migrate_poll_dispositions(tx: &Transaction<'_>) -> Result<(), RepositoryError
     }
     tx.execute_batch("CREATE TABLE IF NOT EXISTS registry_migrations (name TEXT PRIMARY KEY);")
         .map_err(|_| recovery_required())?;
-    if !marked {
-        tx.execute("INSERT INTO registry_migrations(name) VALUES('remote_poll_dispositions_unpublished_v1')",[]).map_err(|_|recovery_required())?;
+    for (name, present) in [
+        (POLL_DISPOSITION_UNPUBLISHED_MARKER, marked),
+        (POLL_DISPOSITION_MERGED_MARKER, merged_marked),
+    ] {
+        if !present {
+            tx.execute("INSERT INTO registry_migrations(name) VALUES(?1)", [name])
+                .map_err(|_| recovery_required())?;
+        }
     }
     validate_poll_disposition_schema(tx)?;
     Ok(())
@@ -807,6 +832,8 @@ fn disposition_name(d: super::poll::PollDisposition) -> &'static str {
         HistoryUnknown => "history_unknown",
         Unpublished => "unpublished",
         NotReached => "not_reached",
+        Merged => "merged",
+        Unheld => "unheld",
     }
 }
 fn disposition(value: &str) -> Result<super::poll::PollDisposition, RepositoryError> {
@@ -830,6 +857,8 @@ fn disposition(value: &str) -> Result<super::poll::PollDisposition, RepositoryEr
         "history_unknown" => HistoryUnknown,
         "unpublished" => Unpublished,
         "not_reached" => NotReached,
+        "merged" => Merged,
+        "unheld" => Unheld,
         _ => return Err(recovery_required()),
     })
 }
@@ -2067,7 +2096,7 @@ pub(crate) enum SynchronizationCheckpoint {
     DiscoveryPending,
 }
 impl SynchronizationCheckpoint {
-    pub(super) fn name(self) -> &'static str {
+    pub(in super::super) fn name(self) -> &'static str {
         match self {
             Self::FetchPrepared => "fetch_prepared",
             Self::FetchObserved => "fetch_observed",
@@ -3148,6 +3177,42 @@ pub(super) fn record_poll_attempt(
     Ok(())
 }
 
+/// Records the attempt of a first-time setup's poll where the desktop reads
+/// it (design Part G): the outcome (`Completed` for any answered
+/// advertisement, `stopped_by` the transport's stop otherwise), the attempt's
+/// time and the next eligible time, as an ordinary poll's finish writes them.
+/// No remote row is reserved, so the rows of the poll are not touched.
+pub(in super::super) fn record_setup_poll_attempt(
+    transaction: &Transaction<'_>,
+    repository_id: i64,
+    stopped_by: Option<&crate::repository::transport::SshTransportErrorKind>,
+    invocation: super::RemotePollInvocation,
+    now: OffsetDateTime,
+) -> Result<(), RepositoryError> {
+    let category = stopped_by.map_or(
+        RemoteOutcomeCategory::Completed,
+        super::observation::transport_category,
+    );
+    let policy = read_snapshot(transaction, repository_id)?.polling().clone();
+    let next = super::poll::next_eligible(category, invocation, now, &policy);
+    // The backoff grows for an automatic stop the network may cure, is
+    // cleared by an answered advertisement and is kept otherwise.
+    let backoff = match category {
+        RemoteOutcomeCategory::Completed => None,
+        RemoteOutcomeCategory::TransportUnavailable | RemoteOutcomeCategory::ProtocolRejected
+            if invocation == super::RemotePollInvocation::Automatic =>
+        {
+            next.and_then(|at| u64::try_from((at - now).whole_seconds()).ok())
+                .and_then(|seconds| AutomaticBackoff::from_seconds(seconds).ok())
+        }
+        _ => policy
+            .automatic_backoff()
+            .and_then(|current| AutomaticBackoff::from_seconds(current.as_secs()).ok()),
+    };
+    record_outcome(transaction, repository_id, category, backoff)?;
+    record_poll_attempt(transaction, repository_id, now, next)
+}
+
 /// Invoke only with the complete result of a successful advertisement. Failed,
 /// partial, or cancelled calls use record_outcome and leave the current batch.
 /// The caller wraps this in with_transaction; a stale configuration is rejected
@@ -3816,12 +3881,24 @@ pub(in super::super) fn lookup_fenced(
         .unwrap_or(false))
 }
 
-/// The context child that the promotion or closure `operation_id` of the
-/// repository `repository_id` holds now (decision 34): the outer `None` when
+/// A closure record that is a branch record (Part D, R-3): any but the direct
+/// close, whose second child slot is the primary's. The one test every read
+/// of the slot that tells the two apart makes.
+const BRANCH_RECORD: &str = "NOT (integration_mode = 'direct' AND action = 'close')";
+
+/// The child that the promotion or closure `operation_id` of the repository
+/// `repository_id` holds now (decision 34): the outer `None` when
 /// `operation_id` is no lifecycle parent of it, the inner one when the parent
-/// has no context child yet. A plain read of the parent's own row, as
-/// `conflict show` and `conflict resolve` map a parent's ID to its child. A
-/// stored ID that isn't one is `recovery_required`, never "no child".
+/// has no child yet. A plain read of the parent's own row, as `conflict show`
+/// and `conflict resolve` map a parent's ID to its child.
+///
+/// A promotion's or a direct close's child is its context child. A branch
+/// record has two slots: once its publication child exists (`primary_attempt`
+/// above 0) every call of the record goes straight to it and the context
+/// child is done with, so the publication child is the current one; before
+/// that, the context child (a new branch never has one: its first slot stays
+/// empty). A stored ID that isn't one is `recovery_required`, never "no
+/// child".
 #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
 pub(in super::super) fn lifecycle_context_child(
     connection: &Connection,
@@ -3830,12 +3907,17 @@ pub(in super::super) fn lifecycle_context_child(
 ) -> Result<Option<Option<crate::repository::OperationId>>, ReadError> {
     let row: Option<Option<String>> = connection
         .query_row(
-            "SELECT context_sync_id FROM document_promotions
-              WHERE repository_id = ?1 AND operation_id = ?2
-             UNION ALL
-             SELECT context_sync_id FROM ticket_closures
-              WHERE repository_id = ?1 AND operation_id = ?2
-             LIMIT 1",
+            &format!(
+                "SELECT context_sync_id FROM document_promotions
+                  WHERE repository_id = ?1 AND operation_id = ?2
+                 UNION ALL
+                 SELECT CASE WHEN {BRANCH_RECORD}
+                             THEN COALESCE(primary_sync_id, context_sync_id)
+                             ELSE context_sync_id END
+                   FROM ticket_closures
+                  WHERE repository_id = ?1 AND operation_id = ?2
+                 LIMIT 1"
+            ),
             params![repository_id, operation_id.to_string()],
             |row| row.get(0),
         )
@@ -3851,9 +3933,11 @@ fn stored_operation_id(text: &str) -> Result<crate::repository::OperationId, Rea
     crate::repository::OperationId::parse(text).map_err(|_| recovery_required().into())
 }
 
-/// The promotion or closure of the repository `repository_id` whose context
-/// child is `child` now, if one is (decision 34). A stored ID that isn't one
-/// is `recovery_required`.
+/// The promotion or closure of the repository `repository_id` whose child is
+/// `child` now, if one is (decision 34): a promotion's or a closure's context
+/// child, and a branch record's publication child (a direct close's primary
+/// child is no one's to map). A stored ID that isn't one is
+/// `recovery_required`.
 #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
 pub(in super::super) fn lifecycle_parent_of(
     connection: &Connection,
@@ -3862,12 +3946,15 @@ pub(in super::super) fn lifecycle_parent_of(
 ) -> Result<Option<crate::repository::OperationId>, ReadError> {
     let row: Option<String> = connection
         .query_row(
-            "SELECT operation_id FROM document_promotions
-              WHERE repository_id = ?1 AND context_sync_id = ?2
-             UNION ALL
-             SELECT operation_id FROM ticket_closures
-              WHERE repository_id = ?1 AND context_sync_id = ?2
-             LIMIT 1",
+            &format!(
+                "SELECT operation_id FROM document_promotions
+                  WHERE repository_id = ?1 AND context_sync_id = ?2
+                 UNION ALL
+                 SELECT operation_id FROM ticket_closures
+                  WHERE repository_id = ?1
+                    AND (context_sync_id = ?2 OR (primary_sync_id = ?2 AND {BRANCH_RECORD}))
+                 LIMIT 1"
+            ),
             params![repository_id, child.to_string()],
             |row| row.get(0),
         )
@@ -4191,6 +4278,29 @@ pub(super) fn integration_window(
     Ok(Some(IntegrationWindowEvidence { number, intent }))
 }
 
+/// The primary side the integration validators check a ticket's closure
+/// against (R-12): the fetched primary a ticket context's pinned window
+/// froze. In its Context stage that is the window's `primary_oid`, and in its
+/// Primary stage the step's incoming commit, which is the same commit. A
+/// primary-target synchronization and window zero (the legacy envelope, which
+/// has no `primary_oid`) have none, and so keep the strict rule.
+pub(super) fn window_primary_side(
+    connection: &Connection,
+    record: &StoredRemoteOperation,
+    window_number: u32,
+) -> Result<Option<Oid>, RepositoryError> {
+    if !record
+        .target
+        .item()
+        .is_some_and(|(kind, _)| kind == AuthoringKind::Ticket)
+    {
+        return Ok(None);
+    }
+    Ok(integration_window(connection, record, window_number)?
+        .and_then(|window| window.intent)
+        .map(|intent| intent.primary_oid))
+}
+
 /// Active orchestration reads only the newest pass and its two fixed slots.
 /// Historical compatibility lookups remain explicitly bound to window zero.
 pub(super) fn latest_integration_window(
@@ -4464,6 +4574,67 @@ pub(super) fn prepare_integration_step_in_window(
     ).map_err(|_| recovery_required())?;
     integration_step_in_window(tx, record.id, window_number, intent.ordinal)?
         .ok_or_else(recovery_required)
+}
+
+/// The state a child that stopped mid-integration leaves, as its own
+/// reservation layer writes it: the first integration step of the child
+/// `operation` prepared and not applied, which the parent's child state reads
+/// as retained. For the parents' record tests.
+#[cfg(test)]
+pub(in super::super) fn prepare_step_for_test(
+    tx: &Transaction<'_>,
+    id: i64,
+    operation: crate::repository::OperationId,
+    oid: Oid,
+) -> Result<(), RepositoryError> {
+    let record = read_operation(tx, id, operation)?.ok_or_else(recovery_required)?;
+    prepare_integration_step(
+        tx,
+        &record,
+        &IntegrationStepIntent {
+            ordinal: 0,
+            stage: IntegrationStage::Context,
+            local_oid: oid,
+            incoming_oid: oid,
+            baseline_tree_oid: oid,
+            baseline_index_digest: [4; 32],
+        },
+    )?;
+    Ok(())
+}
+
+/// An integration step of the synchronization `operation`, applied: from the
+/// head `from` it began at to the head `to` it left, as the layer's own
+/// functions record it (the step is prepared, begun and observed). Ordinal 0 is
+/// the context stage, ordinal 1 the primary stage. For the parents' tests.
+#[cfg(test)]
+pub(in super::super) fn applied_step_for_test(
+    tx: &Transaction<'_>,
+    id: i64,
+    operation: crate::repository::OperationId,
+    ordinal: u8,
+    from: Oid,
+    to: Oid,
+) -> Result<(), RepositoryError> {
+    let record = read_operation(tx, id, operation)?.ok_or_else(recovery_required)?;
+    prepare_integration_step(
+        tx,
+        &record,
+        &IntegrationStepIntent {
+            ordinal,
+            stage: if ordinal == 0 {
+                IntegrationStage::Context
+            } else {
+                IntegrationStage::Primary
+            },
+            local_oid: from,
+            incoming_oid: to,
+            baseline_tree_oid: from,
+            baseline_index_digest: [4; 32],
+        },
+    )?;
+    begin_integration_effect(tx, &record, ordinal, Some(to))?;
+    observe_integration_effect(tx, &record, ordinal, to, to)
 }
 
 pub(super) fn begin_integration_effect(
@@ -6526,11 +6697,21 @@ pub(super) fn observe_resolution_checkpoint(
     )
     .map_err(|_| recovery_required())?;
     tx.execute("UPDATE remote_integration_steps SET phase='applied',result_oid=?2,observed_tree_oid=?3 WHERE id=(SELECT integration_step_id FROM remote_resolution_attempts WHERE id=?1) AND phase='commit_prepared'",params![attempt_id,checkpoint_oid.to_string(),observed_tree_oid.to_string()]).map_err(|_| recovery_required())?;
-    tx.execute(
-        "UPDATE repositories SET refresh_required=1 WHERE id=(SELECT repository_id FROM remote_operation_records WHERE id=?1)",
-        [record.id],
-    )
-    .map_err(|_| recovery_required())?;
+    // The checkpoint is in the context the synchronization resolved: an
+    // item's, or the primary's.
+    let repository_id: i64 = tx
+        .query_row(
+            "SELECT repository_id FROM remote_operation_records WHERE id=?1",
+            [record.id],
+            |row| row.get(0),
+        )
+        .map_err(|_| recovery_required())?;
+    let resolved = match record.target.item() {
+        Some((_, item_id)) => ContextKey::Item(item_id.clone()),
+        None => ContextKey::Primary,
+    };
+    mark_registered_contexts_dirty(tx, repository_id, &[resolved])
+        .map_err(|_| recovery_required())?;
     Ok(())
 }
 
@@ -6587,10 +6768,15 @@ pub(in super::super) fn insert_operation(
         target,
         priority,
         (target.action() == RemoteOperationAction::Poll).then_some(PollKind::Observe),
+        false,
         created_at,
     )
 }
 
+/// `insert_operation`, with the row's poll kind and its mode: `pull_only`
+/// is stored here, in the INSERT, and a trigger refuses any later change
+/// (R-11).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn insert_operation_with_kind(
     transaction: &Transaction<'_>,
     repository_id: i64,
@@ -6598,6 +6784,7 @@ pub(super) fn insert_operation_with_kind(
     target: &RemoteOperationTarget,
     priority: RemoteOperationPriority,
     poll_kind: Option<PollKind>,
+    pull_only: bool,
     created_at: i64,
 ) -> Result<i64, RepositoryError> {
     read_snapshot(transaction, repository_id)?;
@@ -6624,7 +6811,7 @@ pub(super) fn insert_operation_with_kind(
         PollKind::Observe => "observe",
         PollKind::Update => "update",
     });
-    transaction.execute("INSERT INTO remote_operation_records(repository_id,operation_ulid,configuration_generation,remote_name,primary_branch,primary_ref,primary_tracking_ref,context_ref,context_tracking_ref,kind,item_id,local_branch,action,priority,phase,created_at,updated_at,poll_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'reserved',?15,?15,?16)",params![repository_id,operation_id.to_string(),policy.generation,target.remote_name(),plan.primary_branch(),target.primary_ref().remote_ref(),target.primary_ref().tracking_ref(),target.context_ref().map(RemoteRefTarget::remote_ref),target.context_ref().map(RemoteRefTarget::tracking_ref),target.item().map(|(kind,_)|match kind {AuthoringKind::Document=>"document",AuthoringKind::Ticket=>"ticket"}),target.item().map(|(_,id)|id.to_string()),target.local_branch(),action,priority,created_at,poll_kind]).map_err(|_| recovery_required())?;
+    transaction.execute("INSERT INTO remote_operation_records(repository_id,operation_ulid,configuration_generation,remote_name,primary_branch,primary_ref,primary_tracking_ref,context_ref,context_tracking_ref,kind,item_id,local_branch,action,priority,phase,created_at,updated_at,poll_kind,pull_only) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'reserved',?15,?15,?16,?17)",params![repository_id,operation_id.to_string(),policy.generation,target.remote_name(),plan.primary_branch(),target.primary_ref().remote_ref(),target.primary_ref().tracking_ref(),target.context_ref().map(RemoteRefTarget::remote_ref),target.context_ref().map(RemoteRefTarget::tracking_ref),target.item().map(|(kind,_)|match kind {AuthoringKind::Document=>"document",AuthoringKind::Ticket=>"ticket"}),target.item().map(|(_,id)|id.to_string()),target.local_branch(),action,priority,created_at,poll_kind,i64::from(pull_only)]).map_err(|_| recovery_required())?;
     let record_id = transaction.last_insert_rowid();
     if matches!(
         target.action(),
@@ -6633,6 +6820,25 @@ pub(super) fn insert_operation_with_kind(
         transaction.execute("INSERT INTO remote_integration_windows(operation_record_id,number,configuration_generation,owner_epoch,kind) VALUES(?1,0,?2,0,'legacy')", params![record_id, policy.generation]).map_err(|_| recovery_required())?;
     }
     Ok(record_id)
+}
+
+/// Whether the row `record_id` is pull-only, as its INSERT stored it.
+pub(super) fn read_pull_only(
+    connection: &Connection,
+    record_id: i64,
+) -> Result<bool, RepositoryError> {
+    match connection
+        .query_row(
+            "SELECT pull_only FROM remote_operation_records WHERE id=?1",
+            [record_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|_| recovery_required())?
+    {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(recovery_required()),
+    }
 }
 
 struct StoredPolicy {
@@ -7287,6 +7493,38 @@ pub(in super::super) fn update_remote_polling(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The roots whose registry cache lock a test holds for this thread's
+    /// transactions (`hold_registry_for_testing`).
+    static HELD_REGISTRIES: std::cell::RefCell<std::collections::BTreeSet<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Holds (`held`) or lets go of the registry cache lock of `root` for this
+/// thread's `with_transaction` calls: while held, each answers as
+/// `cache_read_guard` does once its wait for a writer that holds the lock is
+/// spent, `RepositoryBusy` naming no operation. Reads that are not
+/// transactions of a remote operation, as a waiting call's look at who is at
+/// work, are not held.
+#[cfg(test)]
+pub(in super::super) fn hold_registry_for_testing(root: &Path, held: bool) {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    HELD_REGISTRIES.with(|roots| {
+        if held {
+            roots.borrow_mut().insert(root);
+        } else {
+            roots.borrow_mut().remove(&root);
+        }
+    });
+}
+
+/// Lets go of every registry cache lock this thread's test holds.
+#[cfg(test)]
+pub(in super::super) fn release_registries_for_testing() {
+    HELD_REGISTRIES.with(|roots| roots.borrow_mut().clear());
+}
+
 /// A short cache-recovery-guarded transaction, never held across Git or network
 /// work. The registry is an observation cache, not a repository mutation lock.
 pub(in super::super) fn with_transaction<T>(
@@ -7298,6 +7536,15 @@ pub(in super::super) fn with_transaction<T>(
     let operation = RepositoryOperation::RepositorySnapshot;
     service.require_index_available(operation, Some(root))?;
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    #[cfg(test)]
+    if HELD_REGISTRIES.with(|roots| roots.borrow().contains(&root)) {
+        return Err(RepositoryError::new(
+            operation,
+            Some(root),
+            RepositoryErrorKind::RepositoryBusy,
+            "another repository operation is in progress",
+        ));
+    }
     let _guard = cache_read_guard(&service.registry_path, &root, operation)?;
     let mut connection =
         open_registry(&service.registry_path, &mut |_| {}).map_err(|_| recovery_required())?;

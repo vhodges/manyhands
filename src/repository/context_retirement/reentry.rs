@@ -10,7 +10,9 @@ use crate::{
         RemoteReservation, RepositoryError, RepositoryErrorKind, RepositoryOperation,
         RepositoryService, authoring_kind_segment, canonical_repository_root,
         cleanup::ContextCleanup,
+        discovery::ContextKey,
         keys::*,
+        mark_registered_contexts_dirty,
         remote::{
             observation::{ObservationConfiguration, observation_plan},
             state,
@@ -95,6 +97,9 @@ impl RepositoryService {
         request.root = root;
         let lease = repository_lease(&git, &request.root, RepositoryOperation::RetireContext)?;
         let cleanup = ContextCleanup::holding(&request.root, lease)?;
+        // The re-entry takes the retirement over: its local row records this
+        // process as the holder, read before the registry transaction begins.
+        let holder = crate::repository::recovery::Holder::this_process();
         let claim = state::with_transaction(self, &request.root, |tx, id| {
             record::audit_connection(tx)?;
             let operation = request.operation_id.to_string();
@@ -138,7 +143,10 @@ impl RepositoryService {
             {
                 return Err(recovery_required());
             }
-            let blocked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_records o WHERE (o.repository_id=?1 OR o.root_path=?2) AND o.operation_ulid IS NOT ?3 AND (o.state!='completed' OR o.completed_step='comment_registration_pending')) OR EXISTS(SELECT 1 FROM remote_operation_records o WHERE o.repository_id=?1 AND ((o.operation_ulid IS NOT ?4 AND o.phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')) OR o.index_pending!=0 OR o.reconciliation_required!=0))",params![id,request.root.to_str(),operation,old_observer],|r|r.get(0)).map_err(RepositoryError::sqlite)?;
+            let call = crate::repository::recovery::CallScope::retirement(&request.item_id);
+            let holds = crate::repository::recovery::holds_sql(&call, "o.");
+            let debt = crate::repository::recovery::holds_remote_index_debt_sql(&call, "o.");
+            let blocked:bool=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM operation_records o WHERE (o.repository_id=?1 OR o.root_path=?2) AND o.operation_ulid IS NOT ?3 AND {holds}) OR EXISTS(SELECT 1 FROM remote_operation_records o WHERE o.repository_id=?1 AND ((o.operation_ulid IS NOT ?4 AND o.phase IN ('reserved','advertising','persisting','fetch_prepared','fetch_observed','local_prepared','local_fast_forwarded','push_prepared','push_returned','push_verified','reconciling')) OR {debt} OR o.reconciliation_required!=0))"),params![id,request.root.to_str(),operation,old_observer],|r|r.get(0)).map_err(RepositoryError::sqlite)?;
             if blocked {
                 return Err(recovery_required());
             }
@@ -213,6 +221,7 @@ impl RepositoryService {
                 && tx.execute("UPDATE remote_operation_records SET owner_epoch=owner_epoch+1,phase=CASE WHEN phase IN ('reserved','advertising','persisting') THEN 'interrupted' ELSE phase END,outcome=CASE WHEN phase IN ('reserved','advertising','persisting') THEN 'repository_unavailable' ELSE outcome END WHERE id=?1 AND owner_epoch=?2 AND poll_kind='observe' AND phase IN ('reserved','advertising','persisting','completed','failed','cancelled','interrupted')",params![remote.id,remote.owner_epoch]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
             if tx.execute("UPDATE context_retirement_attempts SET phase='fenced' WHERE operation_ulid=?1 AND owner_epoch=?2 AND phase='active'",params![operation,old_epoch]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
             if tx.execute("UPDATE context_retirement_records SET owner_epoch=?3 WHERE operation_ulid=?1 AND owner_epoch=?2 AND final_result IS NULL",params![operation,old_epoch,epoch]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
+            tx.execute("UPDATE operation_records SET host=?2,pid=?3 WHERE id=(SELECT local_record_id FROM context_retirement_records WHERE operation_ulid=?1)",params![operation,holder.host,holder.pid]).map_err(RepositoryError::sqlite)?;
             tx.execute("INSERT INTO context_retirement_attempts(operation_ulid,owner_epoch,repository_id,phase,request_attempt) VALUES(?1,?2,?3,'active',?4)",params![operation,epoch,id,scope.attempt()]).map_err(RepositoryError::sqlite)?;
             tx.execute("INSERT INTO context_retirement_reentries(operation_ulid,owner_epoch,previous_epoch,purpose) VALUES(?1,?2,?3,?4)",params![operation,epoch,old_epoch,purpose]).map_err(RepositoryError::sqlite)?;
             if purpose=="resume_worktree" && tx.execute("INSERT INTO context_retirement_worktree_resumptions(operation_ulid,owner_epoch,intent_owner_epoch,intent_resource,intent_receipt_id) SELECT operation_ulid,?2,owner_epoch,resource,receipt_id FROM context_retirement_effect_intents WHERE operation_ulid=?1 AND resource='worktree' AND owner_epoch<?2 AND (observation IS NULL OR observation='incomplete') ORDER BY owner_epoch DESC LIMIT 1",params![operation,epoch]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
@@ -239,11 +248,11 @@ impl RepositoryService {
                     tx.execute("UPDATE context_retirement_records SET phase='index_pending',absence_basis='owned_intent',materialization_settled=1 WHERE operation_ulid=?1",[&operation]).map_err(RepositoryError::sqlite)?;
                     if tx.execute("INSERT INTO context_retirement_absence_receipts(operation_ulid,owner_epoch,intent_owner_epoch,intent_resource,intent_receipt_id,inventory,worktree_removal,branch_removal) SELECT c.operation_ulid,c.owner_epoch,e.owner_epoch,e.resource,e.receipt_id,'all_absent',c.worktree_removal,c.branch_removal FROM context_retirement_records c JOIN context_retirement_effect_intents e ON e.operation_ulid=c.operation_ulid WHERE c.operation_ulid=?1 AND c.owner_epoch=?2 AND e.owner_epoch<?2 AND (e.observation IS NULL OR e.observation IN ('removed','already_absent','incomplete')) ORDER BY e.owner_epoch DESC,e.resource LIMIT 1",params![operation,epoch]).map_err(RepositoryError::sqlite)?!=1{return Err(recovery_required());}
                     tx.execute("UPDATE operation_records SET state='authoritative_observed',completed_step='context_branch_released' WHERE operation_ulid=?1",[&operation]).map_err(RepositoryError::sqlite)?;
-                    tx.execute(
-                        "UPDATE repositories SET refresh_required=1 WHERE id=?1",
-                        [id],
-                    )
-                    .map_err(RepositoryError::sqlite)?;
+                    mark_registered_contexts_dirty(
+                        tx,
+                        id,
+                        &[ContextKey::Item(request.item_id.clone())],
+                    )?;
                     Claim::Index
                 }
                 "no_effect" => {

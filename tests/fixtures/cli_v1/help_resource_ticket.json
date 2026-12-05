@@ -33,10 +33,16 @@
             "value": "text"
           },
           {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
+          },
+          {
             "name": "--closure",
             "required": false,
             "summary": "Filter by closure state (default: all).",
-            "value": "open|closed|all"
+            "value": "open|closed|closing|all"
           },
           {
             "name": "--slug",
@@ -121,6 +127,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -154,6 +166,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -256,6 +274,12 @@
             "required": false,
             "summary": "Filter by exact project text.",
             "value": "text"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -536,6 +560,45 @@
         ],
         "repository": "required",
         "summary": "Close a ticket."
+      },
+      {
+        "available": true,
+        "command": "ticket withdraw-closure",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Withdraw a ticket's closure from its branch."
       }
     ]
   },

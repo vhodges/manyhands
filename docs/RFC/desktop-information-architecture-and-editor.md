@@ -54,15 +54,7 @@ failures MUST NOT exist only in transient notifications. Labels use the
 plain-language vocabulary of `docs/design/06-language-and-states.md`, with
 Git detail in tooltips, dialogs and sheets.
 
-Documents retain their folder hierarchy. Tickets use a list with title, type,
-status and latest content/metadata change time. Both lists include visible
-nonconforming and inaccessible entries with a reason and recovery action.
-An empty result, a scan still running, and a failed/stale scan are distinct.
-No boards or project rollups are required.
-Short codes, ready and blocked filters and a ticket's dependencies, parent and
-children are shown as the
-[ticket relationships and short codes RFC](ticket-relationships-and-short-codes.md#desktop)
-defines; tabs and every mutation still key on the canonical ULID.
+Documents retain their folder hierarchy. Tickets use a list with title, type, status and latest content/metadata change time. Both lists include visible nonconforming and inaccessible entries with a reason and recovery action. An empty result, a scan still running, and a failed scan or a stale index are distinct. Amended 2026-11-21 by ticket vh-f3wts (`01M7RDVNZDCCVSMWHDY9503852`): a list reads stale while the index owes some context an indexing (for example after a write whose index step is pending, or a refresh that found a context changing as it read it) or is marked behind as a whole. A save indexes the saved item alone; it no longer refreshes the index of every other item. A change made outside Manyhands is not known to the index until the next refresh, poll or desktop start, as the [index RFC](repository-index-persistence-and-refresh.md#per-context-indexing-amended-2026-11-21) says. No boards or project rollups are required. Short codes, ready and blocked filters and a ticket's dependencies, parent and children are shown as the [ticket relationships and short codes RFC](ticket-relationships-and-short-codes.md#desktop) defines; tabs and every mutation still key on the canonical ULID.
 
 Ticket lists default to lifecycle-open tickets, with visible Closed/All filters.
 Closure is determined by lifecycle metadata, independently of free-form status.
@@ -210,12 +202,7 @@ resolution.
 
 ## Drafts, saves and external changes
 
-Each draft records its base path/content observation, base context and source,
-current body/metadata and a local draft ID. Invalid edits remain in the draft;
-they are never written to canonical files just to make Git report a dirty tree.
-Save validates, checkpoints through the domain service and refreshes discovery.
-Save does not publish. The UI distinguishes unsaved, saved locally, checkpoint
-failed, discovery refresh pending and publication pending.
+Each draft records its base path/content observation, base context and source, current body/metadata and a local draft ID. Invalid edits remain in the draft; they are never written to canonical files just to make Git report a dirty tree. Save validates, checkpoints through the domain service and indexes the saved item (amended 2026-11-21 by ticket vh-f3wts, `01M7RDVNZDCCVSMWHDY9503852`: a save indexes the saved item's context and no other, where it refreshed the whole repository's discovery before; see the [index RFC](repository-index-persistence-and-refresh.md#per-context-indexing-amended-2026-11-21)). Save does not publish. The UI distinguishes unsaved, saved locally, checkpoint failed, discovery refresh pending (the saved item's indexing is pending) and publication pending.
 
 Crash recovery uses an owner-protected, application-local draft store
 separate from SQLite, operation journals and canonical content. It writes
@@ -290,6 +277,10 @@ and requires a new effect summary; retry of unchanged unfinished work can reuse
 the durable consent boundary. The UI never reports cleanup success solely
 because primary integration succeeded.
 
+Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): the desktop's lifecycle actions in a repository in pull-request mode (its `configuration.integration` is `pull_request`, see the [Pull-Request Mode RFC](pull-request-mode.md)) are as follows, and a direct repository keeps the words above, with the primary's configured name in place of "main". The repository action reads "Update <primary>" in a pull-request repository, where it only brings the primary in from the remote, and "Share <primary>" in a direct one. <primary> is the configured name, and "the primary branch" when none is known. A document's action reads "Approve…" in place of "Approve and merge document": it shares the document's branch and gives the pull request link, and it merges nothing. "Close ticket…" keeps its words and records the closure on the ticket's branch and shares that branch. A ticket whose closure only its branch holds reads Closing and counts as open. In a pull-request repository its header offers "Withdraw closure…" in place of "Close ticket…", and in a direct one it keeps "Close ticket…", which finishes the closure. "Clean up…" ends a context whose work reached the primary and deletes its remote branch. Activity offers it for a context a poll reports `merged`, and "Review and clean up…" for one it reports `unheld`. A closed ticket's header offers it while its context remains and no lifecycle record of the ticket is unfinished. A document's header never does, because its `merged_at` is also set while a new edit of it is in progress. Close, approve, withdraw and clean up each run in the lifecycle dialog with their own steps and outcomes. The result of a close or an approve, and the item's Pull request control (shown while the item's read gives a link), offer the link actions: "Open pull request page" and "Copy link" when the link has a URL, and otherwise the sentence "Open a pull request from <source> into <target>" and "Copy branch name".
+
+Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): the rule above that promotion and closure confirmation MUST enumerate the entire branch's effects does not hold for the desktop's pull-request paths, and this is a recorded departure (design ruling R-35). A pull-request close, approve or withdraw integrates nothing into the primary, so its confirmation lists its steps, the branch, the remote and the tip that is shared, and the forge's pull request shows the changes. Where the primary does not hold what the branch holds (a close through a new branch, and a cleanup), the confirmation also lists those paths and changes, and names the old copy or the remote branch, at its tip, that goes. A new path, target or remote observation still invalidates the confirmation and requires a new one. The direct paths still enumerate the whole branch's effects.
+
 Conflicts have base/local/remote views and an editable result, with a path list
 and explicit Save resolution action. Accepting one side is deliberate per file;
 there is no automatic winner. Amended 2026-11-04 by D5 (decision 4): the
@@ -326,6 +317,8 @@ Passphrase prompts and host trust follow the runtime/authentication RFCs.
 Unknown hosts show authority/fingerprint; replacement also shows the old pin.
 Cancellation leaves local work usable and exposes Unlock/Retry without repeated
 background modal prompts.
+
+Amended 2026-11-30 by Wave 06 Cycle 06 (vh-p7st2): Add repository asks how changes reach the primary. For a folder with no configuration and a chosen remote, the sheet shows "How changes reach <primary>" with **By pull request** and **Directly**, preset by the library's default for the remote. "Keep on this computer" is direct and shows no choice. When the library does not recognise the remote's forge, the sheet also shows the forge's Kind (Bitbucket Cloud, Bitbucket Data Center, GitHub, GitLab or none) and an optional Web address, and it sends a forge only with "By pull request". The `pull_request_url` template and changing an enabled repository's mode or forge stay with the CLI. In pull-request mode the sheet sends one enable that carries the remote, the mode and the forge, and a direct add sends the two requests it always did. A folder with a valid configuration shows its mode as configured (and a pull-request folder's remote, which the share is then fixed to), offers no choice of them and sends today's requests. An enable the library refuses with `remote_primary_missing`, `primary_has_local_commits` or `remote_already_set_up` says why in the sheet, which stays open, and in Activity's row, and adds nothing. The sheet closes on the enable's answer, so the setup's link is offered from the repository's row, which reads "Waiting for setup to merge" (design ruling R-33).
 
 ## Architecture, accessibility and feasibility
 

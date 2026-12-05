@@ -9,12 +9,15 @@ use std::path::{Path, PathBuf};
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{AnyElement, App, Bounds, Context, FocusHandle, Pixels, Point, Window};
+use gpui_kit::{
+    AnyElement, App, Bounds, ClipboardItem, Context, FocusHandle, Pixels, Point, Window,
+};
 
 use super::{Region, ToolbarButton, Workspace, modal_open};
 use crate::desktop::{
     keys::{RepositoryMenuChoice, Shown},
     model::{
+        link_actions::{LinkAction, LinkActions},
         repository_state::{MenuChoice, RowAction, more_items},
         stamp::RepoKey,
     },
@@ -228,6 +231,30 @@ impl Workspace {
             MenuChoice::OpenFolder => open_folder(Path::new(&root), cx),
             MenuChoice::Settings => self.manage_in_settings(PathBuf::from(root), window, cx),
             MenuChoice::Remove => self.remove_repository(root, opened_from, window, cx),
+            MenuChoice::CancelSetup => self.cancel_setup(root, opened_from, window, cx),
+            MenuChoice::OpenPullRequest | MenuChoice::CopyLink | MenuChoice::CopyBranchName => {
+                self.use_setup_link(choice.choice, &root, cx);
+            }
+        }
+    }
+
+    /// A link action of the pending setup of `root`, chosen in its menu:
+    /// the page opens in the browser, or the address or the source branch is
+    /// copied (`LinkActions`). The link is read again here, so a link that
+    /// has stopped being the list's own does nothing (R-44).
+    fn use_setup_link(&mut self, choice: MenuChoice, root: &RepoKey, cx: &mut Context<Self>) {
+        let Some(link) = repositories::setup_link(self, root, cx) else {
+            return;
+        };
+        for action in LinkActions::of(&link).actions {
+            match (choice, action) {
+                (MenuChoice::OpenPullRequest, LinkAction::OpenPage(url)) => cx.open_url(&url),
+                (MenuChoice::CopyLink, LinkAction::CopyLink(text))
+                | (MenuChoice::CopyBranchName, LinkAction::CopyBranchName(text)) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                _ => {}
+            }
         }
     }
 

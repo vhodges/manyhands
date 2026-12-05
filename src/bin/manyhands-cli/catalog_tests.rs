@@ -96,6 +96,7 @@ const DESIGN: &[(&str, &[&str])] = &[
         &[
             "document promote",
             "ticket close",
+            "ticket withdraw-closure",
             "poll once",
             "poll configure",
             "poll pause",
@@ -109,6 +110,10 @@ const DESIGN: &[(&str, &[&str])] = &[
             "item resolve-history",
             "remote history",
             "remote resolve-history",
+            // Wave 06 Cycle 02: a pending setup is cancelled.
+            "repo setup-cancel",
+            // Wave 06 Cycle 05: the cleanup after a merge.
+            "context cleanup",
         ],
     ),
 ];
@@ -225,9 +230,14 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
                 ("--project", Some("text"), false),
             ]);
         }
+        if (resource, verb) == ("document", "list")
+            || (resource == "ticket" && matches!(verb, "list" | "ready" | "blocked" | "plan"))
+        {
+            expected.push(("--metadata", Some("key[=value]"), false));
+        }
         if (resource, verb) == ("ticket", "list") {
             expected.extend([
-                ("--closure", Some("open|closed|all"), false),
+                ("--closure", Some("open|closed|closing|all"), false),
                 ("--slug", Some("code"), false),
                 ("--ready", None, false),
                 ("--blocked", None, false),

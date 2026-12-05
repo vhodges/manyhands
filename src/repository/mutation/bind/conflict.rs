@@ -180,10 +180,11 @@ pub(crate) fn attempt_for(
 }
 
 /// The synchronization `operation_id` names (R-5, decision 34): a comment's
-/// synchronization, a promotion's or a closure's context child, or else the
-/// ID itself. `None` for a lifecycle that has no context child yet.
+/// synchronization, a promotion's or a closure's current child (a branch
+/// record's publication child once it has one), or else the ID itself. `None`
+/// for a lifecycle that has no child yet.
 #[allow(clippy::result_large_err)] // `ReadError` carries its scope by value.
-fn synchronization_named(
+pub(super) fn synchronization_named(
     db: &rusqlite::Connection,
     root: &Path,
     repository_id: i64,
@@ -1146,6 +1147,17 @@ fn published(
     };
     let (standing, recovery) = match code {
         ResultCode::Ok | ResultCode::Cancelled => (Standing::Final, Vec::new()),
+        // A lifecycle's child owes no resume: the indexing of its resolved
+        // context is its parent's exit's, and the synchronization's binding
+        // offers the refresh in its place (`owed_to_its_parent`).
+        ResultCode::DiscoveryPending
+            if answer
+                .recovery
+                .iter()
+                .any(|action| action.action == RecoveryActionKind::IndexRefresh) =>
+        {
+            (Standing::Final, answer.recovery)
+        }
         // The publication's hand-off is owed, which a resume does.
         ResultCode::DiscoveryPending => (
             Standing::Final,
@@ -1305,3 +1317,7 @@ impl Binding for ConflictResolveBinding {
         self.call(call, accepted)
     }
 }
+
+#[cfg(test)]
+#[path = "conflict_tests.rs"]
+mod tests;

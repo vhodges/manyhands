@@ -89,6 +89,7 @@ fn a_ticket_create() -> Box<dyn Binding> {
         deps: Vec::new(),
         parent: None,
         initials: None,
+        metadata: Default::default(),
     })
     .into_binding()
 }
@@ -101,6 +102,7 @@ fn a_ticket_save() -> Box<dyn Binding> {
         deps: crate::repository::RelationshipWrite::Unchanged,
         parent: crate::repository::RelationshipWrite::Unchanged,
         observation: String::new(),
+        metadata: Default::default(),
     })
     .into_binding()
 }
@@ -229,6 +231,8 @@ fn a_selection_that_ended_without_a_checkpoint_is_run_as_new_only_unless_its_set
     let binding = Mutation::RemoteSelect(crate::repository::RemoteSelectInput {
         root: PathBuf::from("/nowhere"),
         name: None,
+        integration: None,
+        forge: None,
     })
     .into_binding();
     assert_eq!(

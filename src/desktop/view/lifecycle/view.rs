@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     component::{
-        ActiveTheme, WindowExt,
+        WindowExt,
         button::{Button, ButtonVariants},
         dialog::Confirm,
         v_flex,
@@ -123,17 +123,6 @@ impl LifecycleDialog {
             });
         }
     }
-
-    fn answer(code: ResultCode, message: &str, cx: &App) -> impl IntoElement + use<> {
-        v_flex()
-            .gap_1()
-            .child(text("lifecycle-message", message.to_owned()).text_sm())
-            .child(
-                text("lifecycle-code", code.as_str())
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            )
-    }
 }
 
 impl Render for LifecycleDialog {
@@ -195,7 +184,7 @@ impl Render for LifecycleDialog {
                 ));
             }
             Phase::Answered { code, message } => {
-                body = body.child(Self::answer(*code, message, cx));
+                body = body.child(self.answered_body(*code, message, cx));
                 if *code == ResultCode::Busy {
                     let retry = self.on(cx, |dialog, _, cx| dialog.prepare(cx));
                     actions.push(button("lifecycle-retry", RETRY, true, retry));

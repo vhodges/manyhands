@@ -66,6 +66,7 @@ impl Table {
 /// identity and no remote. Each canned row changes what it is about.
 pub(super) fn canned(root: &Path) -> RepositoryInspectionDto {
     RepositoryInspectionDto {
+        setup: None,
         selected_path: key(root),
         root: key(root),
         registered: false,
@@ -76,9 +77,12 @@ pub(super) fn canned(root: &Path) -> RepositoryInspectionDto {
             primary_branch: None,
             publication_remote: None,
             problems: Vec::new(),
+            integration: None,
+            forge: None,
         },
         identity_state: IdentityAvailability::Available,
         remotes: Vec::new(),
+        operations: Vec::new(),
     }
 }
 

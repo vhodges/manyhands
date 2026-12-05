@@ -40,13 +40,13 @@ mod external;
 mod render;
 mod submit;
 
-pub(crate) use entry::Entry;
+pub(crate) use entry::{Entry, lifecycle_source};
 
 use std::path::PathBuf;
 
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, FocusHandle, ParentElement, Styled, Subscription,
-    Task, Window, component::WindowExt, div, px,
+    Task, Window, component::WindowExt, div,
 };
 use manyhands::{
     canonical::ItemId,
@@ -61,11 +61,14 @@ use crate::desktop::{
         stamp::{Generations, Stamp, ViewScope},
     },
     services::{
-        ReadResult, Services, conflicts::ConflictSource, requests::DesktopRequestId,
+        ReadResult, Services,
+        conflicts::ConflictSource,
+        requests::{DesktopRequestId, LifecycleVerb},
         resolutions::KeptSet,
     },
     view::{
         editor::set_exact,
+        frame,
         lifecycle::{Heading, Reopen},
     },
 };
@@ -89,6 +92,13 @@ pub(crate) fn note_local(primary: &str) -> String {
 }
 pub(crate) const NOTE_CLOSE: &str = "Saving lets the close continue.";
 pub(crate) const NOTE_MERGE: &str = "Saving lets the merge continue.";
+/// A pull-request promote's: nothing merges, and the verb is the promote's
+/// own, "Approving" and "Approved" (Part F items 4 and 7; for the owner's
+/// eye).
+pub(crate) const NOTE_APPROVE: &str = "Saving lets the approval continue.";
+/// A withdraw's: the closure is taken back, and nothing closes or merges (for
+/// the owner's eye).
+pub(crate) const NOTE_WITHDRAW: &str = "Saving lets the withdrawal continue.";
 /// `external_change`: the comparison was read again (P11).
 pub(crate) const CHANGED: &str = "This changed while you were choosing.";
 /// A Save found another window's set of this conflict (R-12).
@@ -152,25 +162,47 @@ pub(crate) enum SheetSource {
     /// A close's child synchronization, with the close's request when this
     /// session holds it.
     Close(Option<DesktopRequestId>),
-    /// A merge's, likewise.
+    /// A direct merge's, likewise.
     Merge(Option<DesktopRequestId>),
+    /// A pull-request promote's, likewise: it merges nothing.
+    Approve(Option<DesktopRequestId>),
+    /// A withdraw's, likewise: it takes a closure back.
+    Withdraw(Option<DesktopRequestId>),
 }
 
 impl SheetSource {
     /// What Saving does (decision 15); `primary` names the primary branch.
-    fn note(self, primary: &str) -> String {
+    pub(crate) fn note(self, primary: &str) -> String {
         match self {
             Self::Share | Self::Post => NOTE_SHARE.to_owned(),
             Self::Local => note_local(primary),
             Self::Close(_) => NOTE_CLOSE.to_owned(),
             Self::Merge(_) => NOTE_MERGE.to_owned(),
+            Self::Approve(_) => NOTE_APPROVE.to_owned(),
+            Self::Withdraw(_) => NOTE_WITHDRAW.to_owned(),
+        }
+    }
+
+    /// The lifecycle a conflict of this source lets continue: its verb, and
+    /// its request when this session holds it (LP2).
+    pub(crate) fn lifecycle(self) -> Option<(LifecycleVerb, Option<DesktopRequestId>)> {
+        match self {
+            Self::Close(held) => Some((LifecycleVerb::Close, held)),
+            Self::Merge(held) | Self::Approve(held) => Some((LifecycleVerb::Promote, held)),
+            Self::Withdraw(held) => Some((LifecycleVerb::Withdraw, held)),
+            Self::Share | Self::Post | Self::Local => None,
         }
     }
 
     fn conflict(self) -> ConflictSource {
         match self {
             Self::Local => ConflictSource::Local,
-            Self::Share | Self::Post | Self::Close(_) | Self::Merge(_) => ConflictSource::Remote,
+            Self::Share
+            | Self::Post
+            | Self::Close(_)
+            | Self::Merge(_)
+            | Self::Approve(_)
+            | Self::Withdraw(_) => ConflictSource::Remote,
         }
     }
 }
@@ -198,11 +230,8 @@ pub(crate) struct Opening {
     pub origin: FocusHandle,
 }
 
-/// The sheet's width, `05`'s, and what it leaves of a narrower window: the
-/// Kit does not clamp a sheet, and the app sets no minimum window width
-/// (Wave 04 Cycle 05b R-28).
+/// The sheet's narrowest width, `05`'s.
 const WIDTH: f32 = 920.;
-const MARGIN: f32 = 48.;
 
 /// Opens the sheet on the right of the window, on Root's one sheet layer
 /// (Wave 04 Cycle 05b B2): `Workspace::show_resolve` does, and owns it.
@@ -223,7 +252,7 @@ pub(in crate::desktop::view) fn open(
     let opened = sheet.clone();
     window.open_sheet(cx, move |kit, window, cx| {
         let origin = origin.clone();
-        let width = (window.viewport_size().width - px(MARGIN)).clamp(px(0.), px(WIDTH));
+        let width = frame::sheet_width(window, WIDTH);
         // The header and the footer, read at each render, as the body is.
         let (header, footer) = sheet.update(cx, |sheet, cx| {
             (sheet.header_slot(cx), sheet.footer_slot(cx))

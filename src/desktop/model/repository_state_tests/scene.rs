@@ -135,6 +135,7 @@ impl Scene {
         Self {
             entry: RepositoryEntry {
                 summary: RepositorySummaryDto {
+                    setup: None,
                     root: ROOT.to_owned(),
                     enabled_at: None,
                     accessibility: Accessibility::Accessible,
@@ -143,6 +144,8 @@ impl Scene {
                         primary_branch: Some("main".to_owned()),
                         publication_remote: Some("origin".to_owned()),
                         problems: Vec::new(),
+                        integration: Some("direct".to_owned()),
+                        forge: None,
                     },
                     index: IndexStateDto {
                         state: IndexState::Current,

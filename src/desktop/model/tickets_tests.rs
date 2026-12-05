@@ -136,6 +136,7 @@ fn rows_are_made_from_the_librarys_entries() {
         let lifecycle = item.closure.as_ref().map(|closure| match closure.state {
             ClosureState::Open => Lifecycle::Open,
             ClosureState::Closed => Lifecycle::Closed,
+            ClosureState::Closing => panic!("{:?}: no fixture ticket is closing", item.id),
         });
         assert_eq!(row.lifecycle, lifecycle);
     }
@@ -613,4 +614,161 @@ fn an_incomplete_reason_is_labeled_incomplete() {
     for reason in reasons {
         assert!(reason.ends_with(&format!(" ({INCOMPLETE})")), "{reason}");
     }
+}
+
+const CLOSING: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC3";
+
+/// Wave 06 Cycle 06, Part E (R-12, R-34): a ticket whose closure is on its
+/// branch and not yet on the primary reads Closing, yet counts as open
+/// wherever the library says so: the Open and All lists and their counts.
+/// It is marked "Closing" under Open and All, and a closed ticket is marked
+/// only under All, as before. One table over an open, a closing and a
+/// closed ticket; every row's failures are collected, so each row shows.
+#[test]
+fn a_closing_ticket_reads_closing() {
+    use manyhands::repository::ClosureDto;
+
+    use crate::desktop::model::{
+        markers::{Markers, row_markers},
+        polling::retire_loop::Held,
+        ticket_view::{SegmentCounts, derive, ticket_tooltip},
+    };
+
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.create_ticket(&root, OPEN, "A ticket", "open");
+    fixture.refresh(&root);
+    let service = fixture.service();
+    let repo = service.resolve_repository(&root).unwrap();
+    let template = service
+        .list_tickets(&repo, &TicketFilter::default())
+        .unwrap()
+        .items
+        .remove(0);
+
+    struct Case {
+        name: &'static str,
+        id: &'static str,
+        state: ClosureState,
+        lifecycle: Lifecycle,
+        /// Listed under Open, Closed and All.
+        listed: [bool; 3],
+        /// The segment counts: open, closed and all.
+        counts: (usize, usize, usize),
+        /// The Closing marker, under Open and All; the Closed marker,
+        /// under All.
+        closing_marker: bool,
+        closed_marker: bool,
+        /// The closure lines of the tooltip.
+        tooltip_lines: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "open",
+            id: OPEN,
+            state: ClosureState::Open,
+            lifecycle: Lifecycle::Open,
+            listed: [true, false, true],
+            counts: (1, 0, 1),
+            closing_marker: false,
+            closed_marker: false,
+            tooltip_lines: &[],
+        },
+        Case {
+            name: "closing",
+            id: CLOSING,
+            state: ClosureState::Closing,
+            lifecycle: Lifecycle::Closing,
+            listed: [true, false, true],
+            counts: (1, 0, 1),
+            closing_marker: true,
+            closed_marker: false,
+            tooltip_lines: &["Closing"],
+        },
+        Case {
+            name: "closed",
+            id: CLOSED,
+            state: ClosureState::Closed,
+            lifecycle: Lifecycle::Closed,
+            listed: [false, true, true],
+            counts: (0, 1, 1),
+            closing_marker: false,
+            closed_marker: true,
+            tooltip_lines: &["Closed"],
+        },
+    ];
+
+    let mut failures = Vec::new();
+    for case in cases {
+        let mut item = template.clone();
+        item.id = Some(case.id.to_owned());
+        item.closure = Some(ClosureDto {
+            state: case.state,
+            closed_at: (case.state != ClosureState::Open)
+                .then(|| "2026-11-29T10:00:00Z".to_owned()),
+            closed_by: (case.state != ClosureState::Open)
+                .then(|| "Ada <ada@example.invalid>".to_owned()),
+            merged_at: None,
+            publication: None,
+        });
+        let row = TicketRow::from_item(&item);
+        let mut said = |what: &str, ok: bool| {
+            if !ok {
+                failures.push(format!("{}: {what}", case.name));
+            }
+        };
+        said(
+            &format!("reads {:?}, not {:?}", case.lifecycle, row.lifecycle),
+            row.lifecycle == Some(case.lifecycle),
+        );
+        let counts = SegmentCounts {
+            open: case.counts.0,
+            closed: case.counts.1,
+            all: case.counts.2,
+        };
+        for (n, filter) in [
+            ClosureFilter::Open,
+            ClosureFilter::Closed,
+            ClosureFilter::All,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let query = TicketQuery {
+                closure: filter,
+                ..TicketQuery::default()
+            };
+            let view = derive(Some(std::slice::from_ref(&row)), &query);
+            said(
+                &format!("under {filter:?}: listed {}", view.rows.len() == 1),
+                (view.rows.len() == 1) == case.listed[n],
+            );
+            said(
+                &format!("counts {:?}", view.counts),
+                view.counts == Some(counts),
+            );
+            let marks = row_markers(Held::No, false, row.lifecycle, filter);
+            let wanted = Markers {
+                unsaved: false,
+                conflict: false,
+                closed: case.closed_marker && filter == ClosureFilter::All,
+                closing: case.closing_marker && filter != ClosureFilter::Closed,
+            };
+            said(
+                &format!("under {filter:?}: marks {marks:?}"),
+                marks == wanted,
+            );
+        }
+        let tooltip = ticket_tooltip(&row, "a");
+        let lines: Vec<&str> = tooltip
+            .iter()
+            .map(String::as_str)
+            .filter(|line| matches!(*line, "Closing" | "Closed"))
+            .collect();
+        said(
+            &format!("the tooltip's closure lines {lines:?}"),
+            lines == case.tooltip_lines,
+        );
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

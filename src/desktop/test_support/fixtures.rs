@@ -337,6 +337,7 @@ impl Fixture {
                 deps: deps.iter().map(|dep| (*dep).to_owned()).collect(),
                 parent: parent.map(str::to_owned),
                 initials: None,
+                metadata: Default::default(),
             }),
         );
         assert_eq!(created.code, ResultCode::Ok, "{}", created.message);
@@ -390,6 +391,7 @@ impl Fixture {
                     title: title.to_owned(),
                     body: format!("# {title}\n"),
                 },
+                metadata: Default::default(),
             }),
         );
         assert_eq!(created.code, ResultCode::Ok, "{}", created.message);
@@ -497,6 +499,7 @@ impl Fixture {
                 deps: RelationshipWrite::Unchanged,
                 parent: RelationshipWrite::Unchanged,
                 observation: shown.observation.unwrap(),
+                metadata: Default::default(),
             }),
         );
         assert_eq!(saved.code, ResultCode::Ok, "{}", saved.message);
@@ -647,6 +650,9 @@ pub(crate) fn enable_through(service: &RepositoryService, root: &Path) {
             primary_branch: "main".to_owned(),
             identity: None,
             slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
         })
     };
     let prepared = service.prepare(&input());
@@ -840,6 +846,7 @@ impl Fixture {
                     deps: RelationshipWrite::Unchanged,
                     parent: RelationshipWrite::Unchanged,
                     observation: shown.observation.unwrap(),
+                    metadata: Default::default(),
                 }),
             },
             &mut SessionCredentials::new(NoPassphrase),
@@ -848,6 +855,35 @@ impl Fixture {
         );
         assert_eq!(owed.code, ResultCode::DiscoveryPending, "{}", owed.message);
         owed.operation_id.expect("the save's operation")
+    }
+
+    /// Leaves a refresh of the whole of `root` stranded: run by a service
+    /// whose index transaction cannot commit
+    /// (`FailurePoint::BeforeIndexTransactionCommit`), its row is left
+    /// `failed` and pending. A row of the whole repository holds every
+    /// other operation, a poll among them (Table B's last rows), where a
+    /// stranded save that owes only its hand-off holds only its own item.
+    /// Gives its operation ID.
+    pub(crate) fn strand_refresh(&self, root: &Path) -> String {
+        let failing = RepositoryService::open_at_with_failure_point_for_testing(
+            self.data_dir(),
+            FailurePoint::BeforeIndexTransactionCommit,
+        )
+        .unwrap();
+        let stranded = failing.execute(
+            MutationCall {
+                request_id: RequestId::new(),
+                confirmation: None,
+                mutation: Mutation::IndexRefresh(IndexRefreshInput {
+                    root: root.to_owned(),
+                }),
+            },
+            &mut SessionCredentials::new(NoPassphrase),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        );
+        assert_ne!(stranded.code, ResultCode::Ok, "{}", stranded.message);
+        stranded.operation_id.expect("the refresh's operation")
     }
 }
 
@@ -1031,6 +1067,8 @@ impl Fixture {
             Mutation::RemoteSelect(RemoteSelectInput {
                 root: root.to_owned(),
                 name: Some("origin".to_owned()),
+                integration: None,
+                forge: None,
             }),
         );
         assert_eq!(selected.code, ResultCode::Ok, "{}", selected.message);

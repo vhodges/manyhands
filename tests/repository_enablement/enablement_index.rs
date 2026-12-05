@@ -45,6 +45,7 @@ fn assert_onboarding_continues(service: &RepositoryService, root: &Path) {
             deps: Vec::new(),
             parent: None,
             initials: Some("ab".to_owned()),
+            metadata: Default::default(),
         }),
     );
     assert_eq!(created.code, ResultCode::Ok, "{}", created.message);
@@ -443,6 +444,8 @@ fn the_synchronization_after_a_selection_is_not_refused_as_not_clean() {
         Mutation::RemoteSelect(RemoteSelectInput {
             root: fixture.root.clone(),
             name: Some("origin".to_owned()),
+            integration: None,
+            forge: None,
         })
     };
     let sync = || {

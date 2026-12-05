@@ -8,11 +8,11 @@ use manyhands::canonical::ItemId;
 use manyhands::repository::{
     ClosureFilter, CommentListDto, CycleListDto, DependencyDirection, DependencyTreeDto,
     DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
-    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, OperationDto, OperationId, OperationListDto,
-    PathObservationDto, PlanDto, PollingStatusDto, ProposedRelationships, PublicKeyDto, ReadError,
-    ReadinessFilter, RelationshipCheckDto, RemoteListDto, RepositoryInspectionDto,
-    RepositoryListDto, RepositoryService, ResolvedRepository, SharedKeyId, TicketFilter,
-    transport::SshAuthority,
+    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, MetadataMatch, OperationDto, OperationId,
+    OperationListDto, PathObservationDto, PlanDto, PollingStatusDto, ProposedRelationships,
+    PublicKeyDto, ReadError, ReadinessFilter, RelationshipCheckDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositoryService, ResolvedRepository, SharedKeyId,
+    TicketFilter, transport::SshAuthority,
 };
 use manyhands::results::{Envelope, ResultCode, Scope};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,7 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
         closure: match text("closure").as_deref() {
             Some("open") => ClosureFilter::Open,
             Some("closed") => ClosureFilter::Closed,
+            Some("closing") => ClosureFilter::Closing,
             _ => ClosureFilter::All,
         },
         readiness: if flag("ready") {
@@ -67,7 +68,18 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
         } else {
             None
         },
+        metadata: metadata_matches(args),
     }
+}
+
+fn metadata_matches(args: &ArgMatches) -> Vec<MetadataMatch> {
+    args.try_get_many::<String>("metadata")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+        .map(|text| parse::metadata_match(text))
+        .collect()
 }
 
 fn repository_path(args: &ArgMatches) -> Result<PathBuf, ReadError> {
@@ -293,7 +305,7 @@ fn document_list(
     Ok(Envelope::read_success(
         "document list",
         repo.scope(),
-        service.list_documents(&repo)?,
+        service.list_documents_matching(&repo, &metadata_matches(args))?,
     ))
 }
 
@@ -592,6 +604,12 @@ pub fn dispatch(
             return crate::lifecycle::document_promote(service, session, command, args);
         }
         "ticket close" => return crate::lifecycle::ticket_close(service, session, command, args),
+        "ticket withdraw-closure" => {
+            return crate::lifecycle::ticket_withdraw_closure(service, session, command, args);
+        }
+        "context cleanup" => {
+            return crate::lifecycle::context_cleanup(service, session, command, args);
+        }
         "poll once" => return crate::polling::once(service, session, command, args),
         "poll configure" => return crate::polling::configure(service, session, command, args),
         "poll pause" => return crate::polling::pause(service, session, command, args),
@@ -615,6 +633,9 @@ pub fn dispatch(
         }
         "repo enable" => return crate::admin::repo_enable(service, session, command, args),
         "repo remove" => return crate::admin::repo_remove(service, session, command, args),
+        "repo setup-cancel" => {
+            return crate::admin::repo_setup_cancel(service, session, command, args);
+        }
         "repo identity-set" => {
             return crate::admin::repo_identity_set(service, session, command, args);
         }

@@ -22,8 +22,8 @@ use manyhands::{
 use super::{
     confirm_tests::worktree,
     lock_tests::{
-        CLOSING, LOCKED_NOTE, MERGING, NOT_TIDIED, assert_edits_live, assert_edits_wait, lock,
-        step, until_lock,
+        APPROVING, CLOSING, LOCKED_NOTE, MERGING, NOT_TIDIED, assert_edits_live, assert_edits_wait,
+        lock, step, until_lock,
     },
     outcome_canned_tests::{finished, intent},
     tests::{
@@ -386,4 +386,99 @@ async fn the_drafts_page_does_not_restore_a_locked_items_draft(cx: &mut TestAppC
         held(&shell.fixture.draft_store(), draft),
         Some(Held::No)
     ));
+}
+
+/// Design Part K's LP4 at its places (K130 to K132), real: a promote stopped
+/// at a locking step holds its document, and the words follow the
+/// repository's mode at the tab (its pill and its Edit's note), the Drafts
+/// row's notice and Activity's unshared row, which all read the same
+/// `Held`: "Merging…" in a direct repository, "Approving…" once the
+/// repository lists as pull-request mode (the mode reaches the lock through
+/// every applied list, `Harness::set_mode` included).
+#[gpui_kit::test]
+async fn a_pull_request_promote_says_approving_at_every_place(cx: &mut TestAppContext) {
+    use crate::desktop::{
+        model::{
+            activity::rows::{RowKey, Target},
+            polling::{Answer, AttemptTarget, Clock, Disposition, PollAttempt, TargetKind},
+        },
+        view::{
+            activity_support::{refresh, row},
+            settings::polling_support::Rig,
+        },
+    };
+
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    fixture.create_document(&root, DOCUMENT, "docs/plan.md", "Plan");
+    fixture.refresh(&root);
+    let draft = store_draft(&fixture, &root, ItemDtoKind::Document, DOCUMENT, "Mine");
+    let failing = RepositoryService::open_at_with_failure_point_for_testing(
+        fixture.data_dir(),
+        FailurePoint::AfterPublication,
+    )
+    .unwrap();
+    let stopped = promote_through(&failing, &root);
+    assert_ne!(stopped.code, ResultCode::Ok, "{}", stopped.message);
+    drop(failing);
+    let rig = Rig::over(fixture, vec![root.clone()], cx);
+    let shell = &rig.shell;
+    rig.schedule(0, cx);
+    let document = item_id(DOCUMENT);
+    let now = rig.clock.now();
+    let attempt = PollAttempt {
+        root: key(&root),
+        operation: manyhands::repository::OperationId::new(),
+        answer: Answer::Completed,
+        completed_at: Some(now.utc),
+        next_eligible_at: Some(now.utc + time::Duration::seconds(300)),
+        targets: vec![AttemptTarget {
+            item_id: Some(document.clone()),
+            kind: Some(TargetKind::Document),
+            disposition: Disposition::Unpublished,
+            main: false,
+        }],
+        index_pending: false,
+    };
+    rig.services.scheduler().update(cx, |scheduler, cx| {
+        scheduler.schedule_mut().after(&now, &attempt);
+        cx.notify();
+    });
+    shell.run(cx);
+    let locked = LockState::Locked(LockSource::Record);
+    until_lock_of(shell, &root, DOCUMENT, locked, cx).await;
+
+    // Activity's unshared row says the lock's words in its detail.
+    let unshared = RowKey::Unshared {
+        root: key(&root),
+        target: Target::Item(document),
+    };
+    let says = |shell: &Shell, words: &str, cx: &mut TestAppContext| {
+        refresh(shell, cx);
+        row(shell, &unshared, cx).is_some_and(|row| row.row.detail.iter().any(|line| line == words))
+    };
+    assert!(says(shell, MERGING, cx), "Activity, direct");
+    shell.set_mode(true, cx);
+    assert!(says(shell, APPROVING, cx), "Activity, pull request");
+
+    // The tab: its pill and its Edit's note.
+    open(
+        shell,
+        OpenTarget::Item {
+            repo: key(&root),
+            kind: ItemDtoKind::Document,
+            id: item_id(DOCUMENT),
+        },
+        cx,
+    );
+    assert_edits_wait(shell, APPROVING, cx);
+
+    // The Drafts row's notice, when Restore is refused.
+    shell.keys("secondary-shift-d", cx);
+    shell.click(row_id(draft, "restore"), cx);
+    assert_eq!(
+        shell.label(row_id(draft, "notice"), cx).as_deref(),
+        Some(APPROVING)
+    );
 }

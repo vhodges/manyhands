@@ -27,27 +27,36 @@
 //! to the next automatic one. No verb sets `enabled`, and `poll resume` doesn't
 //! lift the recovery suspension: its data names one that is set.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Transaction;
+use time::OffsetDateTime;
 
+use crate::canonical::ItemId;
 use crate::results::{DiscoveryEffect, Effects, ResultCode, Scope, timestamp_string};
+
+use crate::repository::setup::{
+    self,
+    poll::{SetupPollError, SetupPollOutcome, SetupPollPath},
+};
 
 use super::{
     super::{
         super::{
-            AuthoringKind, ConfigurationInspection, ItemDtoKind, OperationFamily, PollCompletion,
-            PollDisposition, PollPublicationRemoteRequest, PollTargetReport, PollingInterval,
-            ReadError, RemoteOperationPhase, RemoteOutcomeCategory, RemotePollError,
-            RemotePollInvocation, RemotePollOutcome, RemotePollReport, RemotePollResult,
-            RepositoryOperation, SynchronizationError, read_configuration_for,
+            AuthoringKind, ConfigurationInspection, ItemDtoKind, OperationFamily, OperationId,
+            PollCompletion, PollDisposition, PollPublicationRemoteRequest, PollTargetReport,
+            PollingInterval, ReadError, RemoteOperationPhase, RemoteOutcomeCategory,
+            RemotePollError, RemotePollInvocation, RemotePollOutcome, RemotePollReport,
+            RemotePollResult, RepositoryOperation, RepositoryService, SynchronizationError,
+            item_merges, read_configuration_for,
             recovery::{JournalRow, PendingOperation},
             remote::state::{PollingChange, PollingUpdate, update_remote_polling},
         },
         command::Command,
         dto::{
-            MutationDataDto, PollMutationCompletion, PollMutationDto, PollPolicyMutationDto,
-            PollTargetDisposition, PollTargetDto,
+            LifecycleMadeReadyDto, MutationDataDto, PollMadeReadyState, PollMergedDto,
+            PollMutationCompletion, PollMutationDto, PollPolicyMutationDto, PollTargetDisposition,
+            PollTargetDto, SetupPollDto,
         },
         evidence::Position,
         identity::{FieldValue, IntentDigestBuilder, ScopeKey},
@@ -303,6 +312,8 @@ pub(crate) fn dto_disposition(disposition: PollDisposition) -> PollTargetDisposi
         PollDisposition::HistoryUnknown => PollTargetDisposition::HistoryUnknown,
         PollDisposition::Unpublished => PollTargetDisposition::Unpublished,
         PollDisposition::NotReached => PollTargetDisposition::NotReached,
+        PollDisposition::Merged => PollTargetDisposition::Merged,
+        PollDisposition::Unheld => PollTargetDisposition::Unheld,
     }
 }
 
@@ -337,7 +348,84 @@ pub(crate) fn poll_data(report: &RemotePollReport) -> Option<PollMutationDto> {
             None => None,
         },
         targets: report.targets().iter().map(dto_target).collect(),
+        merged: Vec::new(),
     })
+}
+
+/// The items a poll's own move of the primary brought, as its answer lists
+/// them (design Part C): the rows its operation recorded, ordered by kind and
+/// item, each with when it was merged and, for a ticket, the dependents its
+/// closure made ready. `refreshed` is whether the poll's own refresh of the
+/// index completed: only then can the index say who became ready, and a ticket
+/// is `current` only when that read was complete and holds the ticket closed;
+/// otherwise its `made_ready` is empty and `index_pending`. The index is read
+/// here, outside any registry write transaction. The list is for display, so
+/// a failure to read it gives an empty one and never a failed answer.
+pub(crate) fn merged_of(
+    service: &RepositoryService,
+    root: &Path,
+    operation: &OperationId,
+    refreshed: bool,
+) -> Vec<PollMergedDto> {
+    let list = || -> Option<Vec<PollMergedDto>> {
+        let repository = resolve_root(service, root).ok()?;
+        let rows = service
+            .read_session(RepositoryOperation::Read, |connection| {
+                Ok(item_merges::merges_by(
+                    connection,
+                    repository.registration_id(),
+                    operation,
+                )?)
+            })
+            .ok()?;
+        Some(
+            rows.into_iter()
+                .filter_map(|(kind, item, merge)| {
+                    let merged_at = timestamp_string(
+                        OffsetDateTime::from_unix_timestamp(merge.merged_at).ok()?,
+                    )?;
+                    let (kind, made_ready, made_ready_state) = match kind {
+                        AuthoringKind::Document => (ItemDtoKind::Document, None, None),
+                        AuthoringKind::Ticket => {
+                            let read = refreshed
+                                .then(|| item.parse::<ItemId>().ok())
+                                .flatten()
+                                .and_then(|id| service.tickets_made_ready(&repository, &id).ok())
+                                .filter(|read| read.complete && read.target_closed);
+                            match read {
+                                Some(read) => (
+                                    ItemDtoKind::Ticket,
+                                    Some(
+                                        read.tickets
+                                            .into_iter()
+                                            .map(|ticket| LifecycleMadeReadyDto {
+                                                id: ticket.id,
+                                                slug: ticket.slug,
+                                            })
+                                            .collect(),
+                                    ),
+                                    Some(PollMadeReadyState::Current),
+                                ),
+                                None => (
+                                    ItemDtoKind::Ticket,
+                                    Some(Vec::new()),
+                                    Some(PollMadeReadyState::IndexPending),
+                                ),
+                            }
+                        }
+                    };
+                    Some(PollMergedDto {
+                        kind,
+                        item_id: item,
+                        merged_at,
+                        made_ready,
+                        made_ready_state,
+                    })
+                })
+                .collect(),
+        )
+    };
+    list().unwrap_or_default()
 }
 
 /// Whether a poll's row ended `failed`, which the journal reads as pending: its
@@ -373,6 +461,106 @@ impl PollOnceBinding {
     /// interrupted or killed, and changes nothing for a row that has ended,
     /// whose stored result the domain returns, or for no row.
     fn call(&self, call: &CallContext<'_>, accepted: &Accepted, restart: bool) -> Ran {
+        // The record decides, at every call of the request, so that a request
+        // entered again takes the path the setup says now (L12). A registry
+        // that cannot be read is no setup: the ordinary poll runs.
+        match setup::poll::path_of(call.service, &accepted.root()) {
+            Ok(Some(SetupPollPath::Replace)) => Self::setup_poll(call, accepted)
+                .unwrap_or_else(|| self.ordinary_call(call, accepted, restart)),
+            Ok(Some(SetupPollPath::After)) => {
+                let ran = self.ordinary_call(call, accepted, restart);
+                Self::then_setup_poll(call, accepted, &ran);
+                ran
+            }
+            Ok(None) | Err(_) => self.ordinary_call(call, accepted, restart),
+        }
+    }
+
+    /// The setup poll of a first-time setup, which takes the place of
+    /// today's poll. It reserves no remote row, so the request's operation
+    /// has no journal row to say what is in flight, and every answer is
+    /// final: a stop is final and a new request polls again, as a poll's are
+    /// (R-18). A `Stopped` standing would read the absent row as nothing in
+    /// flight and delete the record, which could not then be replayed.
+    /// `None` when the setup ended between the choice of the poll and the
+    /// lock: there is nothing to poll or recover, and the caller runs today's
+    /// poll.
+    pub(super) fn setup_poll(call: &CallContext<'_>, accepted: &Accepted) -> Option<Ran> {
+        let answer =
+            match call
+                .session
+                .poll_setup(call.service, &accepted.root(), accepted.request_id)
+            {
+                None => Answer::stopped(ResultCode::InternalError),
+                Some(Ok(report)) => {
+                    let activated = report.outcome == SetupPollOutcome::Activated;
+                    Answer {
+                        effects: Effects {
+                            discovery: if activated {
+                                DiscoveryEffect::Current
+                            } else {
+                                DiscoveryEffect::NotRequested
+                            },
+                            ..Effects::not_requested()
+                        },
+                        local_change: activated,
+                        ..Answer::stopped(ResultCode::Ok).with_data(MutationDataDto::SetupPoll(
+                            Box::new(SetupPollDto::of(&report)),
+                        ))
+                    }
+                }
+                Some(Err(error)) => {
+                    let code = error.code();
+                    match error {
+                        SetupPollError::Cancelled => {
+                            // A failure to clear it leaves a flag on a record that
+                            // is finished below, where nothing reads it.
+                            let _ = call.service.take_cancellation(accepted.request_id);
+                            Answer::stopped(code)
+                        }
+                        SetupPollError::Transport(error) => {
+                            let error = SynchronizationError::Transport(error);
+                            Answer {
+                                data: sync::host_data(&error),
+                                ..Answer::stopped(code)
+                            }
+                        }
+                        SetupPollError::Repository(error) => refused(error),
+                        SetupPollError::Gone => return None,
+                        SetupPollError::Busy
+                        | SetupPollError::RecoveryRequired
+                        | SetupPollError::Registry(_) => Answer::stopped(code),
+                    }
+                }
+            };
+        Some(Ran {
+            answer,
+            standing: Standing::Final,
+        })
+    }
+
+    /// A change on another remote: the setup poll follows today's poll of
+    /// the current remote, unless that was cancelled or interrupted. Its
+    /// report and its stops are dropped, since the request's answer is
+    /// today's poll's (R-16), and the setup's state is `repo inspect`'s.
+    pub(super) fn then_setup_poll(call: &CallContext<'_>, accepted: &Accepted, ran: &Ran) {
+        if call.session.cancelled()
+            || ran.answer.code == ResultCode::Cancelled
+            || matches!(ran.standing, Standing::Owed)
+        {
+            return;
+        }
+        let _ = call
+            .session
+            .poll_setup(call.service, &accepted.root(), accepted.request_id);
+    }
+
+    pub(super) fn ordinary_call(
+        &self,
+        call: &CallContext<'_>,
+        accepted: &Accepted,
+        restart: bool,
+    ) -> Ran {
         let request = PollPublicationRemoteRequest {
             root: accepted.root(),
             operation_id: accepted.operation_id,
@@ -421,10 +609,18 @@ impl PollOnceBinding {
                 return Self::by_the_row(call, accepted, answer);
             }
         };
-        let Some(data) = poll_data(&report) else {
+        let Some(mut data) = poll_data(&report) else {
             let answer = Answer::stopped(ResultCode::InternalError);
             return Self::by_the_row(call, accepted, answer);
         };
+        // After the poll's refresh, so a ticket's dependents are read as the
+        // index holds them with the closure (design Part C).
+        data.merged = merged_of(
+            call.service,
+            &accepted.root(),
+            &accepted.operation_id,
+            !pending,
+        );
         let discovery = |otherwise| {
             if pending {
                 DiscoveryEffect::Pending
@@ -586,6 +782,20 @@ impl Binding for PollOnceBinding {
     fn prepare(&mut self, call: &CallContext<'_>) -> Result<Prepared, Answer> {
         let repository = resolve_root(call.service, &self.root)?;
         let root = repository.root();
+        // A first-time setup has no configuration file to name a remote or a
+        // primary: the setup poll takes its place, and the request is placed
+        // on the setup's primary.
+        if let Ok(Some((SetupPollPath::Replace, primary))) =
+            setup::poll::path_and_primary(call.service, root)
+        {
+            return Ok(Prepared {
+                family: Some(OperationFamily::Remote),
+                position: Position::of(root, &format!("refs/heads/{primary}"))
+                    .map_err(|_| Answer::stopped(ResultCode::RepositoryInaccessible))?,
+                expected: None,
+                observation: None,
+            });
+        }
         let configuration =
             match read_configuration_for(root, RepositoryOperation::RepositorySnapshot)
                 .map_err(refused)?
@@ -624,6 +834,13 @@ impl Binding for PollOnceBinding {
         accepted: &Accepted,
         journal: JournalRow,
     ) -> Result<Entered, Ran> {
+        // A setup poll has no row to fence: it takes its path again.
+        if matches!(
+            setup::poll::path_of(call.service, &accepted.root()),
+            Ok(Some(SetupPollPath::Replace))
+        ) {
+            return Ok(Entered::Unfinished);
+        }
         if !ended_failed(&journal)
             && let Some(answer) = sync::fenced_answer(call.service, accepted, Some(&journal))
         {
@@ -643,3 +860,7 @@ impl Binding for PollOnceBinding {
         self.call(call, accepted, true)
     }
 }
+
+#[cfg(test)]
+#[path = "poll_tests.rs"]
+mod tests;
