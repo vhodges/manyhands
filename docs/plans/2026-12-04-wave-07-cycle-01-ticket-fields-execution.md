@@ -58,6 +58,15 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 
 - Approval recorded: the three documents saved and published (Cycle document revision 6 `74154555`, design revision 5 `375f36fc`, plan revision 5 `933e02f2`).
 - Notes left on other tickets: vh-wahys `01M91RN52RPDT4CFHTH3QKMBQT`, Cycle 02 `01M91RN6JNW37QD380S6VSZAAQ`, Cycle 04 `01M91RN82MP2WD4H24RBQ8ACPZ`, Cycle 05 `01M91RN9KMS9F1RTFBGKDWD7W7`, all published. Cycle 06's note (`01M91RNB6P1M81TWP9HR9P8HFP`, request `01M91RNBZE5R8TK8X88VVG8PQM`) was refused `recovery_required` when another session's comment landed on that ticket at the same moment; the refusal left its own `submit_comment` operation `01M91RQN8D3F6V0635CXWC8A32` at `created`, not live, with nothing written (its abandon preview: no commit, no files, no Git state). `operation resume` answered `original_request_required` and the original request `recovery_required`. The abandon is the owner's; the note is sent again after it.
+- 2026-12-05: the owner abandoned `01M91RQN8D3F6V0635CXWC8A32` at their terminal (request `01M921FS2XJPS2PN1F9GPG727K`; "Committed: false", released request `01M91RNBZE5R8TK8X88VVG8PQM`; the first confirmation had expired). Cycle 06's note was then sent with the same comment ID under a new request, and published. `operation list` empty.
+- Commits: `b649dace` (this ledger), `065cb67f` (status `in_progress`), `2c717abc` (Task 0 checkpoint comment, published).
+
+### Task 1
+
+- Implementer: `cycle-implementer` (Sonnet 5.5, high). BASE `2c717abc`; commit `1397a443` "feat(canonical): read ticket fields and own their keys".
+- Red, then green, each by exact name (`--lib` unless noted): `canonical::fields::tests::each_form_of_each_field` (red against a stub `ticket_fields` returning the default: `queue: None` where `Some("implementation")` was expected); E-2 `canonical::metadata::tests::owned_keys_are_the_ones_the_parser_takes_out` (red: panicked on `queue` while `TICKET_KEYS` was `[&str; 10]`) and `canonical::metadata::tests::a_patch_is_refused_at_its_first_bad_entry` (red: a `queue` patch answered `Ok(())`); E-3 `--test cli content::lists_filter_by_metadata_and_refuse_keys_they_never_hold` (red: `--metadata queue=x` answered `ok`, not `usage_error`). Each green: 1 passed. Static gates clean. `cargo fmt` ran after the green runs (formatting only).
+- X-2 not triggered: `serde_yaml` 0.9.34 reads `+1`, `0x1`, `0b1` and `0o1` as 1 and `-0` as 0, as K-2 says.
+- Part A item 6 (the five keys out of `unknown_metadata`) is Task 2b's, as planned.
 
 ## Gate runs
 
