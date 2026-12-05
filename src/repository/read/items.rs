@@ -100,6 +100,17 @@ pub struct TicketFilter {
     pub metadata: Vec<MetadataMatch>,
 }
 
+/// How `list_tickets_ordered` orders the tickets it returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TicketOrder {
+    /// Content-change time, latest first, and then ID.
+    #[default]
+    Changed,
+    /// Tickets with a priority first, smallest first, and then ID; tickets
+    /// without one follow, by ID.
+    Priority,
+}
+
 /// A condition on a field a ticket may lack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PresenceFilter {
@@ -1660,6 +1671,16 @@ pub(super) fn ticket_list_order(tickets: &mut [&StoredItem]) {
     });
 }
 
+/// Puts tickets in priority order: those with a priority first, smallest
+/// first, and then ID. Ties and tickets without a priority go by ID. The
+/// time of a change plays no part.
+pub(super) fn ticket_priority_order(tickets: &mut [&StoredItem]) {
+    tickets.sort_by(|left, right| {
+        let key = |item: &StoredItem| (item.fields.priority.is_none(), item.fields.priority);
+        (key(left), &left.id).cmp(&(key(right), &right.id))
+    });
+}
+
 /// An item DTO that says where a file is and nothing about what it holds.
 /// This is the whole of a nonconforming entry, and what a conforming item
 /// is filled in from.
@@ -2685,7 +2706,7 @@ impl RepositoryService {
     /// The list is what the index holds; `index` says how far behind the
     /// repository that is. No file is opened.
     pub fn list_documents(&self, repo: &ResolvedRepository) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Document, None, &[])
+        self.list_items(repo, ItemDtoKind::Document, None, &[], TicketOrder::Changed)
     }
 
     /// The managed documents whose unknown metadata satisfies every one of
@@ -2696,7 +2717,13 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         metadata: &[MetadataMatch],
     ) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Document, None, metadata)
+        self.list_items(
+            repo,
+            ItemDtoKind::Document,
+            None,
+            metadata,
+            TicketOrder::Changed,
+        )
     }
 
     /// Every directory under `docs/` in the primary worktree, ordered by
@@ -2734,7 +2761,19 @@ impl RepositoryService {
         repo: &ResolvedRepository,
         filter: &TicketFilter,
     ) -> Result<ItemListDto, ReadError> {
-        self.list_items(repo, ItemDtoKind::Ticket, Some(filter), &[])
+        self.list_tickets_ordered(repo, filter, TicketOrder::Changed)
+    }
+
+    /// `list_tickets` with the tickets in `order`: by content-change time
+    /// as it does, or by priority and then ID. The nonconforming entries
+    /// follow the tickets, in path order, in both.
+    pub fn list_tickets_ordered(
+        &self,
+        repo: &ResolvedRepository,
+        filter: &TicketFilter,
+        order: TicketOrder,
+    ) -> Result<ItemListDto, ReadError> {
+        self.list_items(repo, ItemDtoKind::Ticket, Some(filter), &[], order)
     }
 
     fn list_items(
@@ -2743,6 +2782,7 @@ impl RepositoryService {
         kind: ItemDtoKind,
         filter: Option<&TicketFilter>,
         metadata: &[MetadataMatch],
+        order: TicketOrder,
     ) -> Result<ItemListDto, ReadError> {
         self.read_session(RepositoryOperation::Read, |connection| {
             let (index, _) = stored_index_state(connection, repo)?;
@@ -2784,7 +2824,10 @@ impl RepositoryService {
                     items
                 }
                 ItemDtoKind::Ticket => {
-                    ticket_list_order(&mut listed);
+                    match order {
+                        TicketOrder::Changed => ticket_list_order(&mut listed),
+                        TicketOrder::Priority => ticket_priority_order(&mut listed),
+                    }
                     nonconforming.sort_by(|left, right| {
                         (&left.path, &left.context.worktree)
                             .cmp(&(&right.path, &right.context.worktree))

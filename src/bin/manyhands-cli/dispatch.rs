@@ -12,7 +12,7 @@ use manyhands::repository::{
     OperationListDto, PathObservationDto, PlanDto, PollingStatusDto, PresenceFilter,
     ProposedRelationships, PublicKeyDto, ReadError, ReadinessFilter, RelationshipCheckDto,
     RemoteListDto, RepositoryInspectionDto, RepositoryListDto, RepositoryService,
-    ResolvedRepository, SharedKeyId, TicketFilter, transport::SshAuthority,
+    ResolvedRepository, SharedKeyId, TicketFilter, TicketOrder, transport::SshAuthority,
 };
 use manyhands::results::{Envelope, ResultCode, Scope};
 use std::path::{Path, PathBuf};
@@ -97,6 +97,20 @@ fn ticket_filter(args: &ArgMatches) -> TicketFilter {
             None
         },
         metadata: metadata_matches(args),
+    }
+}
+
+// The parser's value list guarantees `changed` and `priority` are the only
+// orders.
+fn ticket_order(args: &ArgMatches) -> TicketOrder {
+    match args
+        .try_get_one::<String>("order")
+        .ok()
+        .flatten()
+        .map(String::as_str)
+    {
+        Some("priority") => TicketOrder::Priority,
+        _ => TicketOrder::Changed,
     }
 }
 
@@ -357,7 +371,7 @@ fn ticket_list(
     Ok(Envelope::read_success(
         "ticket list",
         repo.scope(),
-        service.list_tickets(&repo, &ticket_filter(args))?,
+        service.list_tickets_ordered(&repo, &ticket_filter(args), ticket_order(args))?,
     ))
 }
 

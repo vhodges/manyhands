@@ -266,6 +266,12 @@ const TICKET_LIST: &[OptionSpec] = &[
         false,
         "Only blocked tickets; conflicts with --ready.",
     ),
+    option(
+        "--order",
+        Some("changed|priority"),
+        false,
+        "Order the list by latest change, or by priority and then ID (default: changed).",
+    ),
 ];
 const DEPS: &[OptionSpec] = &[
     REPO,

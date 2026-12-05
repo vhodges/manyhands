@@ -110,6 +110,9 @@ fn verb_command(spec: &CommandSpec) -> Command {
                     "closure" => arg
                         .value_parser(["open", "closed", "closing", "all"])
                         .default_value("all"),
+                    "order" => arg
+                        .value_parser(["changed", "priority"])
+                        .default_value("changed"),
                     "direction" => arg
                         .value_parser(["down", "up", "both"])
                         .default_value("down"),

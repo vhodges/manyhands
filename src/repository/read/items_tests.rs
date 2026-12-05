@@ -1198,3 +1198,41 @@ fn metadata_matches_by_text() {
     assert!(metadata_holds(&nothing, &[]));
     assert!(!metadata_holds(&nothing, &[wants("state", None)]));
 }
+
+#[test]
+fn ticket_priority_order_puts_priorities_first_then_ids() {
+    // Each row is (ID, priority, activity time); the expected order is by
+    // priority, smallest first, then ID, with no priority last by ID.
+    let rows = [
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA9", None, 10),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA3", Some(5), 99),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA1", None, 50),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA7", Some(0), 1),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA2", Some(5), 2),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA5", Some(u32::MAX), 70),
+    ]
+    .map(|(id, priority, activity_at)| StoredItem {
+        fields: StoredFields {
+            priority,
+            ..Default::default()
+        },
+        activity_at,
+        ..stored(id, ItemDtoKind::Ticket, None)
+    });
+    let mut listed: Vec<&StoredItem> = rows.iter().collect();
+
+    ticket_priority_order(&mut listed);
+
+    let ids: Vec<&str> = listed.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "01ARZ3NDEKTSV4RRFFQ69G5FA7",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA3",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA5",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+            "01ARZ3NDEKTSV4RRFFQ69G5FA9",
+        ]
+    );
+}

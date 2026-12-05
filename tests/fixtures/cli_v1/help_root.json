@@ -280,6 +280,12 @@
             "required": false,
             "summary": "Only blocked tickets; conflicts with --ready.",
             "value": null
+          },
+          {
+            "name": "--order",
+            "required": false,
+            "summary": "Order the list by latest change, or by priority and then ID (default: changed).",
+            "value": "changed|priority"
           }
         ],
         "repository": "required",

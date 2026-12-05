@@ -473,10 +473,14 @@ contract_enum!(
 );
 
 /// Documents ordered by path and then ID; tickets by content-change time,
-/// latest first, and then ID. Nonconforming entries have no ID: among
-/// documents they sort by path with the rest, and among tickets they
-/// follow every ticket, ordered by path. The relationship queries return
-/// tickets only, and the critical path in its own order.
+/// latest first, and then ID, or by priority and then ID when a list asks
+/// for it. Nonconforming entries have no ID: among documents they sort by
+/// path with the rest, and among tickets they follow every ticket, ordered
+/// by path. The relationship queries return tickets only: ready and blocked
+/// in priority order (tickets with a priority first, smallest first, then
+/// ID), the children and short code lookups in the ticket list ordering, a
+/// plan's batches in priority order, and the critical path in its own
+/// order.
 ///
 /// A list opens no file, so while a refresh is under way it may name an
 /// item worktree as the context of an item whose file there is gone, where

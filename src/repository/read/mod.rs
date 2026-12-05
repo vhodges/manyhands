@@ -65,7 +65,7 @@ pub use dto::{
 };
 pub use items::{
     ClosureFilter, MetadataMatch, PresenceFilter, ProposedRelationships, ReadinessFilter,
-    TicketFilter,
+    TicketFilter, TicketOrder,
 };
 pub(crate) use items::{
     invalid_context_problem_path, is_in_item_directories, is_plain_relative, observe_in_context,

@@ -247,6 +247,7 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
                 ("--slug", Some("code"), false),
                 ("--ready", None, false),
                 ("--blocked", None, false),
+                ("--order", Some("changed|priority"), false),
             ]);
         }
         if (resource, verb) == ("ticket", "deps") {
