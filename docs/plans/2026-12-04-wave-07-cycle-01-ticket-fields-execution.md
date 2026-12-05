@@ -166,3 +166,7 @@ The machine was shared with the Cycle 03 session's work for part of the fast tie
 - Static gates clean at `fab206ac` and, `fmt --check` and `clippy`, at `f6135943` (the implementer's runs, in the fix wave above).
 - Not rerun: the SSH targets (X-7), the desktop binary and the other integration targets, whose code and tests the fix wave did not change.
 - `origin/main` `cb3721d7`, unchanged since the branch started; `git merge-tree --write-tree HEAD origin/main` clean.
+
+## Review and closure
+
+- 2026-12-05: the owner approved the review of the branch at `96e09d20` (the final review, its fix wave and the gates above). Closure follows the plan's Task 9 Step 6: status `done`, `item sync`, then `ticket close` after the owner approves its preview.
