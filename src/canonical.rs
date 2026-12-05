@@ -10,7 +10,13 @@ use std::{
 use serde_yaml::{Mapping, Value};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+pub mod fields;
 pub mod metadata;
+
+pub use fields::{
+    FieldProblemCode, PRIORITY_MAX, TicketFields, WorkerRecord, is_valid_identity,
+    is_valid_priority, is_valid_queue, ticket_fields,
+};
 
 pub const CONFIG_PATH: &str = ".manyhands/config.toml";
 
@@ -192,6 +198,11 @@ pub struct Ticket {
 /// except that it writes a `deps` with no problem sorted, and leaves out a
 /// `deps` or `parent` that is null and a `deps` that is empty.
 pub const RELATIONSHIP_KEYS: [&str; 3] = ["slug", "parent", "deps"];
+
+/// The optional ticket front matter keys that hold a ticket's queue,
+/// priority, assignee and worker record. Like the relationship keys they
+/// stay in `Ticket::unknown`, and `ticket_fields` reads them from there.
+pub const FIELD_KEYS: [&str; 5] = ["queue", "priority", "assignee", "worker", "worker_since"];
 
 /// Why a relationship value was ignored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1256,21 +1267,37 @@ fn optional_time(
 }
 
 fn parse_time(path: &Path, value: &str, name: &str) -> Result<OffsetDateTime, ValidationProblem> {
-    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
+    read_utc_time(value).map_err(|fault| {
         item_problem(
             path,
             ValidationCode::InvalidField,
-            format!("{name} must be RFC3339"),
+            match fault {
+                TimeFault::NotRfc3339 => format!("{name} must be RFC3339"),
+                TimeFault::NotUtc => format!("{name} must use UTC"),
+            },
         )
-    })?;
+    })
+}
+
+/// Why a timestamp is not one a ticket or comment may hold.
+enum TimeFault {
+    NotRfc3339,
+    NotUtc,
+}
+
+/// A timestamp as an item holds one: RFC 3339, with offset UTC.
+fn read_utc_time(value: &str) -> Result<OffsetDateTime, TimeFault> {
+    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| TimeFault::NotRfc3339)?;
     if time.offset() != UtcOffset::UTC {
-        return Err(item_problem(
-            path,
-            ValidationCode::InvalidField,
-            format!("{name} must use UTC"),
-        ));
+        return Err(TimeFault::NotUtc);
     }
     Ok(time)
+}
+
+/// `read_utc_time` for a reader that only needs to know whether the text is
+/// one.
+pub(crate) fn utc_time(value: &str) -> Option<OffsetDateTime> {
+    read_utc_time(value).ok()
 }
 
 fn format_time(value: OffsetDateTime) -> Result<String, ValidationProblem> {

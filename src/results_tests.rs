@@ -987,7 +987,7 @@ fn failure_rejects_the_ok_code() {
 }
 
 /// Every code string the index stores, with the contract string it maps to.
-const STORED_PROBLEM_CODES: [(&str, &str); 21] = [
+const STORED_PROBLEM_CODES: [(&str, &str); 25] = [
     ("invalid-path", "invalid_path"),
     ("missing-front-matter", "missing_front_matter"),
     ("malformed-front-matter", "malformed_front_matter"),
@@ -1009,6 +1009,10 @@ const STORED_PROBLEM_CODES: [(&str, &str); 21] = [
     ("relationship-self-reference", "relationship_self_reference"),
     ("duplicate-dependency", "duplicate_dependency"),
     ("invalid-slug", "invalid_slug"),
+    ("invalid-queue", "invalid_queue"),
+    ("invalid-priority", "invalid_priority"),
+    ("invalid-assignee", "invalid_assignee"),
+    ("invalid-worker", "invalid_worker"),
 ];
 
 #[test]
@@ -1079,6 +1083,10 @@ fn problem_codes_have_unique_snake_case_strings_and_fixed_guidance() {
             "relationship_self_reference",
             "duplicate_dependency",
             "invalid_slug",
+            "invalid_queue",
+            "invalid_priority",
+            "invalid_assignee",
+            "invalid_worker",
             "metadata_not_representable",
             "relationship_not_a_ticket",
             "dependency_cycle",

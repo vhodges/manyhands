@@ -5,7 +5,7 @@
 use manyhands::{
     repository::{
         DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
-        ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, ProblemDto,
+        ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, ProblemDto, TicketFieldsDto,
     },
     results::{ProblemCode, ResultCode},
 };
@@ -52,6 +52,7 @@ fn document(path: &str, id: Option<&str>) -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
