@@ -1785,7 +1785,7 @@ impl World {
         }
     }
 
-    /// The preview's `publication`: absent, or its text.
+    /// The preview's `publication`: its text, or null (decision 12: always there).
     fn previewed_publication(&self, input: &RepoEnableInput) -> Option<Value> {
         let prepared = self.service.prepare(&Mutation::RepoEnable(input.clone()));
         let data = serde_json::to_value(&prepared.data).unwrap();
@@ -2141,8 +2141,9 @@ fn repo_enable_local_only() {
         rows.is("PG13: still off", w.publication(), Some(Publication::Off));
     }
 
-    // The preview names the setting only with the flag, in the branch that
-    // registers alone and in the one that commits (R-24).
+    // The preview names the setting with the flag and holds null without it
+    // (decision 12), in the branch that registers alone and in the one that
+    // commits.
     {
         let w = World::new();
         w.set_remote(None);
@@ -2154,7 +2155,7 @@ fn repo_enable_local_only() {
         rows.is(
             "the direct preview without the flag",
             w.previewed_publication(&w.plain_input(false)),
-            None,
+            Some(Value::Null),
         );
         let configured = clone_with(None, Some(CONFIGURED));
         rows.is(
@@ -2165,7 +2166,7 @@ fn repo_enable_local_only() {
         rows.is(
             "the registering preview without the flag",
             configured.previewed_publication(&configured.plain_input(false)),
-            None,
+            Some(Value::Null),
         );
     }
 

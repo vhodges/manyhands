@@ -86,8 +86,8 @@ fn a_preview_names_publication_only_when_it_sets_it() {
         publication,
     };
 
-    let off = fields(&repository(Some(manyhands::repository::Publication::Off)));
-    let ordinary = fields(&repository(None));
+    let off = repository_fields(&repository(Some(manyhands::repository::Publication::Off)));
+    let ordinary = repository_fields(&repository(None));
 
     assert!(
         off.contains("Primary branch: main\nPublication: off\nRoot: root\n"),

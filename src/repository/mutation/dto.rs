@@ -271,10 +271,9 @@ pub struct RepositoryPreviewDto {
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
-    /// The publication setting the registration will have, present only
-    /// for a request that sets it (`repo enable --local-only`: `off`), so
-    /// that the preview of every other request is what it was.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The publication setting the registration will have: `off` for
+    /// `repo enable --local-only`, null for every other request, which
+    /// leaves the registration's setting as it is or makes it `on`.
     pub publication: Option<Publication>,
 }
 

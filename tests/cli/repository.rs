@@ -369,7 +369,11 @@ fn enable_local_only_previews_publication_off() {
     );
     assert_eq!(local["data"]["details"]["publication"], "off");
     let ordinary = f.prepare("enable");
-    assert!(ordinary["data"]["details"].get("publication").is_none());
+    // Decision 12: the key is always there, null unless the flag sets it.
+    assert_eq!(
+        ordinary["data"]["details"].get("publication"),
+        Some(&serde_json::Value::Null)
+    );
 }
 #[test]
 fn enable_an_enabled_but_unregistered_repository_registers_it() {
