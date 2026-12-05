@@ -255,6 +255,7 @@ impl World {
                     &local,
                     &root,
                     crate::repository::RepositoryOperation::SetPublicationRemote,
+                    crate::repository::Publication::On,
                 )
                 .unwrap();
         }

@@ -2758,7 +2758,45 @@ pub(super) fn migrate_registry(connection: &mut Connection) -> Result<(), Reposi
     migrate_pull_request_mode(connection)?;
     migrate_repository_setup(connection)?;
     migrate_pull_request_links(connection)?;
-    migrate_item_merges(connection)
+    migrate_item_merges(connection)?;
+    migrate_repository_publication(connection)
+}
+
+/// Adds `repositories.publication`, the registration's publication setting,
+/// when the table lacks it. Every row that exists reads `on`.
+///
+/// There is no marker: nothing here is done once, so the column itself is
+/// what is checked, and a registry that lost it (a table made again by a
+/// build that did not know it) gets it back. A registry that has the column
+/// is only read. One that lacks it is migrated in a transaction that takes
+/// the write lock before it looks again, as `migrate_pull_request_mode` does.
+fn migrate_repository_publication(connection: &mut Connection) -> Result<(), RepositoryError> {
+    if has_repository_publication(connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(RepositoryError::sqlite)?;
+    if !has_repository_publication(&transaction)? {
+        transaction
+            .execute_batch(
+                "ALTER TABLE repositories ADD COLUMN publication TEXT NOT NULL DEFAULT 'on'
+                 CHECK (publication IN ('on', 'off'))",
+            )
+            .map_err(RepositoryError::sqlite)?;
+    }
+    transaction.commit().map_err(RepositoryError::sqlite)
+}
+
+fn has_repository_publication(connection: &Connection) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('repositories')
+                            WHERE name = 'publication')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(RepositoryError::sqlite)
 }
 
 /// The marker of the pull-request mode migration's one-time marks.
@@ -3984,6 +4022,71 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         assert_eq!(
             object_count(connection, "trigger", "remote_pull_only_immutable"),
             1
+        );
+    }
+
+    // A registry from the build before the publication setting has no such
+    // column on `repositories`. The migration adds it, every row reads `on`, a
+    // second migration leaves the columns as they are, and the CHECK refuses
+    // any other value. No marker: the column itself is what is checked.
+    #[test]
+    fn repository_publication_migration_adds_the_column_once() {
+        let (_service, _root, _directory, data) = refreshed_pull_request_repository();
+        let path = data.path().join(crate::repository::REGISTRY_FILE);
+        let mut connection = open_registry(&path, &mut |_| {}).unwrap();
+        if column_names(&connection, "repositories")
+            .iter()
+            .any(|name| name == "publication")
+        {
+            connection
+                .execute_batch("ALTER TABLE repositories DROP COLUMN publication")
+                .unwrap();
+        }
+        assert!(
+            !column_names(&connection, "repositories")
+                .iter()
+                .any(|name| name == "publication")
+        );
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM repositories", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let markers = |connection: &Connection| -> i64 {
+            connection
+                .query_row("SELECT COUNT(*) FROM registry_migrations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let marked = markers(&connection);
+
+        migrate_registry(&mut connection).unwrap();
+        let columns = column_names(&connection, "repositories");
+        assert_eq!(
+            columns.iter().filter(|name| *name == "publication").count(),
+            1
+        );
+        let values: Vec<String> = connection
+            .prepare("SELECT publication FROM repositories")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(values, ["on"]);
+        assert_eq!(markers(&connection), marked);
+
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(column_names(&connection, "repositories"), columns);
+        assert_eq!(markers(&connection), marked);
+
+        connection
+            .execute("UPDATE repositories SET publication = 'off'", [])
+            .unwrap();
+        assert!(
+            connection
+                .execute("UPDATE repositories SET publication = 'maybe'", [])
+                .is_err()
         );
     }
 

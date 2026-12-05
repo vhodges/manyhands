@@ -74,6 +74,8 @@ mod native_resolution;
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
 mod promotion;
+mod publication;
+pub use publication::Publication;
 mod pull_request_links;
 mod read;
 mod recovery;
@@ -4289,6 +4291,7 @@ impl RepositoryService {
         repository: &Repository,
         root: &Path,
         operation: RepositoryOperation,
+        publication: Publication,
     ) -> Result<(), RepositoryError> {
         self.check_failure(FailurePoint::BeforeRegistryWrite, operation, root)?;
         if let Some(hook) = self
@@ -4306,7 +4309,7 @@ impl RepositoryService {
         {
             hook();
         }
-        reconcile_registration(self, repository, root)?;
+        reconcile_registration(self, repository, root, publication)?;
         if operation == RepositoryOperation::SetPublicationRemote {
             let plan = match read_configuration(root)? {
                 ConfigurationInspection::Valid(config) => config
@@ -6131,7 +6134,7 @@ impl RepositoryService {
             // update, or come from a version that made none. The checks above
             // showed the file matches HEAD and the entry only lags behind it.
             publish_configuration_index(&repository, &root, operation)?;
-            self.reconcile_registration(&repository, &root, operation)
+            self.reconcile_registration(&repository, &root, operation, Publication::On)
                 .map_err(|error| registry_refresh_pending(operation, &root, error))?;
             if !record.is_pending
                 && (record.completed_step == Some(LocalStep::PublicationCommitted)
@@ -6264,7 +6267,7 @@ impl RepositoryService {
             &root,
         )?;
         publish_configuration_index(&repository, &root, operation)?;
-        match self.reconcile_registration(&repository, &root, operation) {
+        match self.reconcile_registration(&repository, &root, operation, Publication::On) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
                     &root,
@@ -6875,7 +6878,12 @@ impl RepositoryService {
                     RepositoryOperation::Enable,
                 )
                 .is_err_and(|error| error.kind == RepositoryErrorKind::RepositoryNotRegistered);
-                self.reconcile_registration(&repository, &root, RepositoryOperation::Enable)?;
+                self.reconcile_registration(
+                    &repository,
+                    &root,
+                    RepositoryOperation::Enable,
+                    Publication::On,
+                )?;
                 if record.is_pending || newly_registered {
                     let commit_oid = repository
                         .head()
@@ -7072,7 +7080,12 @@ impl RepositoryService {
             record,
             LocalStep::InitializationCommitted,
         )?;
-        match self.reconcile_registration(&repository, &root, RepositoryOperation::Enable) {
+        match self.reconcile_registration(
+            &repository,
+            &root,
+            RepositoryOperation::Enable,
+            Publication::On,
+        ) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
                     &root,
@@ -13878,6 +13891,7 @@ fn reconcile_registration(
     service: &RepositoryService,
     repository: &Repository,
     root: &Path,
+    publication: Publication,
 ) -> Result<(), RepositoryError> {
     let config_blob_oid = committed_configuration_blob_oid(repository, root)?;
     let enabled_at = SystemTime::now()
@@ -13902,10 +13916,16 @@ fn reconcile_registration(
     let inserted = transaction
         .execute(
             "INSERT INTO repositories (
-                root_path, enabled_at, accessibility, config_blob_oid, refresh_required
-            ) VALUES (?1, ?2, 'accessible', ?3, 1)
+                root_path, enabled_at, accessibility, config_blob_oid, refresh_required,
+                publication
+            ) VALUES (?1, ?2, 'accessible', ?3, 1, ?4)
             ON CONFLICT(root_path) DO NOTHING",
-            (&root_path, enabled_at, config_blob_oid.to_string()),
+            (
+                &root_path,
+                enabled_at,
+                config_blob_oid.to_string(),
+                publication.as_str(),
+            ),
         )
         .map_err(|error| {
             RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
