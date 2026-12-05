@@ -241,7 +241,8 @@ impl Backend for Recorder {
         self.inner.pending_setup(root)
     }
 
-    fn publication(&self, root: &Path) -> Option<Publication> {
+    #[allow(clippy::result_large_err)] // The library's `ReadError`.
+    fn publication(&self, root: &Path) -> Result<Option<Publication>, ReadError> {
         self.heard(Call::Publication);
         self.inner.publication(root)
     }

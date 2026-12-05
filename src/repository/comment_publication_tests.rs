@@ -3092,3 +3092,146 @@ fn a_comment_in_an_off_registration_is_not_requested() {
     ));
     assert_eq!(remote_rows(&f), 0);
 }
+
+/// Part B items 5 and 7, Part F (R-11, R-12), and the final review's I-1: a
+/// check outside the mutation boundary that cannot read the setting refuses
+/// rather than reading it as on. The read fails here by a stored value the
+/// library does not know, which fails the setting's own read and nothing
+/// else: a held cache lease would fail every later read of the request as
+/// well, and so would hide a check that failed open. A publication remote is
+/// configured, so a check that let the request through would synchronize,
+/// poll and reserve a remote row. The comment's publication step does not
+/// call the remote, the poll refuses with a repository error and the
+/// eligibility answers `Err`, and no remote table changes.
+#[test]
+fn a_setting_that_cannot_be_read_refuses_the_checks_outside_the_boundary() {
+    use crate::repository::{
+        CancellationToken,
+        lifecycle::CancellationProbe,
+        remote::{PollPublicationRemoteRequest, RemotePollError, RemotePollInvocation},
+    };
+    let remote_tables = |f: &Fixture| -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+        let db = f.db();
+        let names = db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'remote\\_%' ESCAPE '\\' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(names.iter().any(|name| name == "remote_operation_records"));
+        assert!(names.iter().any(|name| name == "remote_polling_state"));
+        names
+            .into_iter()
+            .map(|name| {
+                let mut statement = db.prepare(&format!("SELECT * FROM {name}")).unwrap();
+                let width = statement.column_count();
+                let rows = statement
+                    .query_map([], |row| {
+                        (0..width)
+                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                (name, rows)
+            })
+            .collect()
+    };
+
+    let f = Fixture::new();
+    f.configure_remote();
+    f.db()
+        .execute("UPDATE repositories SET publication = 'off'", [])
+        .unwrap();
+    // The comment is saved while the setting can be read: not requested.
+    let (receipt, publication, _) = saved(
+        f.service
+            .submit_comment(f.request(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    assert!(
+        matches!(publication, CommentPublicationState::NotRequested),
+        "{publication:?}"
+    );
+    let before = remote_tables(&f);
+
+    // The setting can no longer be read: the column's CHECK is set aside to
+    // store a value it refuses.
+    let db = f.db();
+    db.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    db.execute("UPDATE repositories SET publication = 'maybe'", [])
+        .unwrap();
+    assert!(f.service.registration_publication(f.root.path()).is_err());
+
+    // The comment's publication step: the remote is never asked, and the
+    // comment is left pending for recovery.
+    let mut asked = 0;
+    let mut indexing = CommentIndexingState::default();
+    let state = f.service.synchronize_comment_receipt(
+        &receipt,
+        None,
+        None,
+        false,
+        &mut |_| {
+            asked += 1;
+            None
+        },
+        &mut indexing,
+    );
+    let mut failed = Vec::new();
+    if asked != 0 {
+        failed.push(format!("the comment synchronized: {state:?}"));
+    }
+    if !matches!(
+        state,
+        CommentPublicationState::Pending {
+            reason: CommentPublicationPendingReason::Synchronization(_)
+        }
+    ) {
+        failed.push(format!("the comment's state: {state:?}"));
+    }
+
+    // The poll, by the entry that reads the setting first: a repository
+    // error, whatever the invocation.
+    let request = |invocation| PollPublicationRemoteRequest {
+        root: f.root.path().into(),
+        operation_id: OperationId::new(),
+        invocation,
+        approval: None,
+        restart: false,
+    };
+    let mut session = SessionCredentials::new(NoPrompt);
+    for invocation in [
+        RemotePollInvocation::Explicit,
+        RemotePollInvocation::Automatic,
+    ] {
+        let probe = CancellationProbe::new(CancellationToken::new(), RequestId::new());
+        let polled =
+            f.service
+                .poll_publication_remote_observed(request(invocation), &mut session, probe);
+        if !matches!(
+            &polled,
+            Err(RemotePollError::Repository(error))
+                if error.kind == RepositoryErrorKind::RecoveryRequired
+        ) {
+            failed.push(format!("poll {invocation:?}: {polled:?}"));
+        }
+    }
+    let eligibility = f.service.automatic_poll_eligibility(f.root.path());
+    if !matches!(
+        &eligibility,
+        Err(error) if error.kind == RepositoryErrorKind::RecoveryRequired
+    ) {
+        failed.push(format!("eligibility: {eligibility:?}"));
+    }
+    if remote_tables(&f) != before {
+        failed.push("a remote table changed".to_owned());
+    }
+    assert!(
+        failed.is_empty(),
+        "checks that let the request through: {failed:#?}"
+    );
+}

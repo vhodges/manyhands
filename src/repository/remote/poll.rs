@@ -1316,15 +1316,22 @@ fn automatic_poll_eligibility_at(
 ) -> Result<AutomaticPollEligibility, RepositoryError> {
     // Before the transaction, so that not even the `NotDue` clamp is written
     // for a registration with publication off (R-11). A registry that cannot
-    // be read here is left to the transaction's own read.
-    if matches!(
-        service.registration_publication(root),
-        Ok(Some(crate::repository::Publication::Off))
-    ) {
-        return Ok(AutomaticPollEligibility::NotEligible {
-            reason: PollIneligibility::PublicationOff,
-            next_eligible_at: None,
-        });
+    // be read here is an error, not an answer of on (the final review's I-1).
+    match service.registration_publication(root) {
+        Ok(Some(crate::repository::Publication::Off)) => {
+            return Ok(AutomaticPollEligibility::NotEligible {
+                reason: PollIneligibility::PublicationOff,
+                next_eligible_at: None,
+            });
+        }
+        Ok(Some(crate::repository::Publication::On) | None) => {}
+        Err(error) => {
+            return Err(crate::repository::publication::unreadable(
+                &error,
+                RepositoryOperation::RepositorySnapshot,
+                root,
+            ));
+        }
     }
     state::with_transaction(service, root, |tx, id| {
         let (policy, _, next) = state::select_polling_status(tx, id)
@@ -1760,13 +1767,23 @@ impl RepositoryService {
         // First, before anything is read for the poll or written, the setup
         // completion below included: a registration with publication off is
         // never polled, whichever entry asked (R-11, R-31). An unregistered
-        // root, or a registry that cannot be read here, refuses nothing: the
-        // poll's own reads answer for it as they always have.
-        if matches!(
-            self.registration_publication(&request.root),
-            Ok(Some(crate::repository::Publication::Off))
-        ) {
-            return Err(RemotePollError::PublicationOff);
+        // root refuses nothing: the poll's own reads answer for it as they
+        // always have. A registry that cannot be read here refuses: the
+        // setting is not read as on (the final review's I-1).
+        match self.registration_publication(&request.root) {
+            Ok(Some(crate::repository::Publication::Off)) => {
+                return Err(RemotePollError::PublicationOff);
+            }
+            Ok(Some(crate::repository::Publication::On) | None) => {}
+            Err(error) => {
+                return Err(RemotePollError::Repository(
+                    crate::repository::publication::unreadable(
+                        &error,
+                        RepositoryOperation::RepositorySnapshot,
+                        &request.root,
+                    ),
+                ));
+            }
         }
         let root = request.root.clone();
         let result = self.poll_probed_inner(request, session, probe, original, live);

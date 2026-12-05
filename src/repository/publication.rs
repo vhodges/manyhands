@@ -9,7 +9,10 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Serialize, Serializer};
 
-use super::{ReadError, RepositoryOperation, RepositoryService};
+use super::{
+    ReadError, RepositoryError, RepositoryErrorKind, RepositoryOperation, RepositoryService,
+};
+use crate::results::ResultCode;
 
 /// A registration's publication setting. An existing registration, and one
 /// the index registers again, is `On`.
@@ -75,6 +78,34 @@ impl RepositoryService {
             Ok(of(connection, key)?)
         })
     }
+}
+
+/// The error a check outside the mutation boundary fails with when the
+/// registry cannot be read for the setting. Such a check refuses rather than
+/// read the setting as on (the final review's I-1): the boundary's first-call
+/// check has the acceptance's own read behind it, and nothing else does. A
+/// busy read stays busy and a degraded index stays unavailable, so the
+/// answer says what to do; any other failure needs recovery.
+pub(crate) fn unreadable(
+    error: &ReadError,
+    operation: RepositoryOperation,
+    root: &Path,
+) -> RepositoryError {
+    let (kind, message) = match error.code() {
+        ResultCode::Busy => (
+            RepositoryErrorKind::RepositoryBusy,
+            "another repository operation is in progress",
+        ),
+        ResultCode::IndexUnavailable => (
+            RepositoryErrorKind::IndexUnavailable,
+            "the local repository index is unavailable until an explicit rebuild succeeds",
+        ),
+        _ => (
+            RepositoryErrorKind::RecoveryRequired,
+            "the registration's publication setting cannot be read",
+        ),
+    };
+    RepositoryError::new(operation, Some(root.to_owned()), kind, message)
 }
 
 #[cfg(test)]

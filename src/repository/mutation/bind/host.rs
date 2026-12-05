@@ -235,12 +235,14 @@ impl Host {
         // its remote is observed or contacted (Wave 07 Cycle 03, R-9): this
         // read is not a `Command`, so the publication gate does not see it.
         // It serves `host approve` and `host replace` too, which that gate
-        // stops first. A registry that cannot be read here refuses nothing.
-        if matches!(
-            service.registration_publication(&root),
-            Ok(Some(crate::repository::Publication::Off))
-        ) {
-            return Err(Answer::stopped(ResultCode::PublicationOff));
+        // stops first. A registry that cannot be read here refuses with the
+        // read's own answer: nothing is observed on a setting not known.
+        match service.registration_publication(&root) {
+            Ok(Some(crate::repository::Publication::Off)) => {
+                return Err(Answer::stopped(ResultCode::PublicationOff));
+            }
+            Ok(Some(crate::repository::Publication::On) | None) => {}
+            Err(error) => return Err(Answer::of_read(&error)),
         }
         // The file's publication remote, when it names one. A file with no
         // remote, or none, may still have a pending setup whose remote is

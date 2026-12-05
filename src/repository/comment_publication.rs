@@ -676,7 +676,7 @@ impl RepositoryService {
         Ok(())
     }
 
-    fn synchronize_comment_receipt(
+    pub(super) fn synchronize_comment_receipt(
         &self,
         receipt: &CommentReceipt,
         approval: Option<HostApproval>,
@@ -697,13 +697,14 @@ impl RepositoryService {
         // comment whose context has moved, or whose configuration names a
         // remote the clone lacks, is not requested all the same (design
         // Part C; PG10). A child that has a remote row is its own authority.
-        if child.is_none()
-            && matches!(
-                self.registration_publication(&receipt.root),
-                Ok(Some(Publication::Off))
-            )
-        {
-            return CommentPublicationState::NotRequested;
+        // A setting that cannot be read is not read as on: the comment stays
+        // saved and pending, and nothing is asked of the remote.
+        if child.is_none() {
+            match self.registration_publication(&receipt.root) {
+                Ok(Some(Publication::Off)) => return CommentPublicationState::NotRequested,
+                Ok(Some(Publication::On) | None) => {}
+                Err(_) => return pending(SynchronizationError::RecoveryRequired),
+            }
         }
         let terminal = child == Some(true);
         // This check permits unrelated dirty work but refuses a moved context or

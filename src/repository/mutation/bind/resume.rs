@@ -1719,11 +1719,16 @@ impl Binding for OperationResumeBinding {
                     command: _,
                     item_id: _,
                 }
-        ) && matches!(
-            call.service.registration_publication(&self.root),
-            Ok(Some(Publication::Off))
         ) {
-            return Err(Answer::stopped(ResultCode::PublicationOff));
+            match call.service.registration_publication(&self.root) {
+                Ok(Some(Publication::Off)) => {
+                    return Err(Answer::stopped(ResultCode::PublicationOff));
+                }
+                Ok(Some(Publication::On) | None) => {}
+                // The setting is not known: nothing is taken up through the
+                // remote, and nothing is recorded.
+                Err(error) => return Err(Answer::of_read(&error)),
+            }
         }
         if let Some(answer) = self.held(call.service, Path::new(scope.as_str()), &found) {
             return Err(answer);
