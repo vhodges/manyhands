@@ -2,8 +2,9 @@
 //! controls in the details sheet; R-27, R-38, R-57, R-74; decision 14).
 //!
 //! - **Which.** A document's Title; a ticket's Title, Type, Status,
-//!   Project and Team (`model::edit::fields`). Everything else the sheet
-//!   shows stays a row, never a control.
+//!   Project, Team, Queue, Priority and Assignee (`model::edit::fields`).
+//!   Everything else the sheet shows, the worker record included, stays a
+//!   row, never a control.
 //! - **When.** While the tab is Editing or Saving, the named rows are Kit
 //!   inputs that write into the session's fields through `change_fields`,
 //!   which marks the tab dirty and feeds the draft exactly as typing does;
@@ -18,7 +19,9 @@
 //! - **Opening.** A chip's field focuses its control (`sheet_target`).
 //! - **Required.** An empty Title, Type or Status draws a red border and
 //!   its message under it; every save waits until it is filled
-//!   (`edit::save_view::save_blocked`).
+//!   (`edit::save_view::save_blocked`). A Queue, Priority or Assignee the
+//!   library would refuse is said and bordered the same way, and blocks
+//!   every save as well.
 //! - **Suggestions** (R-57) under a focused Type, Status, Project or Team:
 //!   the values on the tickets the workspace's ticket list loaded for this
 //!   tab's repository, with the item's own as read, given to the tab each
@@ -65,6 +68,9 @@ fn field_of(chip: ChipField) -> Option<Field> {
         ChipField::Status => Some(Field::Status),
         ChipField::Project => Some(Field::Project),
         ChipField::Team => Some(Field::Team),
+        ChipField::Queue => Some(Field::Queue),
+        ChipField::Priority => Some(Field::Priority),
+        ChipField::Assignee => Some(Field::Assignee),
         _ => None,
     }
 }
@@ -281,7 +287,8 @@ impl ItemPane {
         let meta = self.session_meta()?;
         let (input_id, required_id, suggestion_id) = ids(field);
         let danger = cx.theme().danger;
-        let message = fields::required_message(meta, field);
+        let message =
+            fields::required_message(meta, field).or_else(|| fields::invalid_message(meta, field));
         let label = h_flex()
             .gap(px(2.))
             .text_size(px(LABEL_SIZE))
