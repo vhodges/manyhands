@@ -999,6 +999,7 @@ Values are from `item_view/01-item-frame.md`.
   - **Ticket:** Type; Status, tinted for known values; Project; Team;
     Parent (its short code); and Waiting on (red), when `readiness` is
     blocked.
+    Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): a ticket's chips also include Queue, Priority, Assignee and Worker, after Team, each only when the ticket has it; Assignee and Worker show the identity's name, and each opens the details sheet focused on its row.
   - **Document:** Status, Author and Date, each shown only when the key
     holds a string (fact 58); and Updated, relative to `changed_at`.
   - **Last:** All details, with a dashed border.
@@ -1199,6 +1200,8 @@ Values are from `item_view/04-comments.md`.
 | --- | --- |
 | Title *, Type *, Status * | Their values. |
 | Project, Team | Their values. |
+| Queue, Priority, Assignee | Their values, shown as Project and Team show an absent one. Where the file's value is not valid, the field shows empty with "The file's value is not valid; see Problems." until a value is typed. |
+| Worker, Worker since | Read-only, only while the ticket has a worker record: the worker's identity and the time as the library gives it. |
 | Parent | The short code and title. |
 | Waiting on | A chip per dependency, with lifecycle and short code; the readiness note from `readiness`, for example "MH-VH-4KD is closed, so this ticket is ready to work on." |
 | Dependents, Children | D1's rows, read-only, each opening its ticket (R-54). |
@@ -1207,6 +1210,8 @@ Values are from `item_view/04-comments.md`.
 | Facts | Short code with Copy; ID with Copy; the context kind, branch and worktree (D1's provenance); closure: "Not closed. Use Close ticket… to close it.", or "Closed by … on …". |
 | Problems | D1's item problems. |
 | Link | "Inspect the raw front matter (YAML)…" opens the item's Inspect tab, which shows the whole file (R-64). |
+
+Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): the ticket table gains the Queue, Priority, Assignee, Worker and Worker since rows above, and the "Other fields" row's "Never editable (decision 14)" no longer covers those five keys, which never appear among Other fields; Queue, Priority and Assignee are editable named controls and Worker and Worker since are read-only, and every other key is still never editable.
 
 **Document.**
 
@@ -1866,11 +1871,13 @@ While the tab is Preparing, Loading or in Review, they are read-only
   - Type, Status, Project and Team are text fields with a suggestion
     list. The suggestions are the distinct values on the tickets the
     desktop has loaded for the repository (R-57).
+  - Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): Queue, Priority and Assignee are named controls too, text fields that write into the draft and are read-only while the tab is Preparing, Loading or in Review. An emptied one is saved as absent, except over a value the file holds that is not valid (R-27). Each is checked before a save: a queue holds no control character; a priority is `0` or a whole number written without a sign, space or leading zero, at most 2147483647; an assignee is an identity, `Name <address>`. A value that fails shows its message under the field, with the border an empty required field has, and Save, `secondary-s` and the close dialog's Save refuse with it, as for an empty Title. Queue suggests the queues of the open and closing tickets loaded for the repository and the ticket's own; Assignee suggests the identities of the loaded tickets' assignees and closers and the ticket's own assignee, only identities, never a comment's author and never one at `manyhands.invalid`; Priority has no suggestions. Worker and Worker since are shown read-only.
 - **Required fields.** An empty Title, Type or Status shows a red border
   and its message, for example "A ticket needs a type before it can be
   saved.". Save stays disabled until it is filled.
 - **Shown only:** identity, short code, closure, every other front-matter
   key, and a document's status, date and author (decision 14).
+  - Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): decision 14 no longer covers Queue, Priority and Assignee, which are named, editable controls above, nor Worker and Worker since, which are shown read-only as the library gives them; every other key is still shown only, as written.
 - **Status.** Typing `closed` does not close the ticket. Closure is shown
   separately in the facts.
 - **Opening.** A chip opens the sheet focused on its control.
@@ -2313,6 +2320,7 @@ Each ruling reads: decision — why — cost if wrong.
   save checks again — a late cycle answer.
 - **R-27** An emptied Project or Team is saved as absent — the library
   removes the key — an explicit empty value.
+  Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): an emptied Queue, Priority or Assignee is saved as absent the same way, except over a value the file holds that is not valid: the field shows empty, a save that leaves it alone keeps the file's value, and emptying it again sends nothing, so the invalid value stays.
 - **R-32** Release has ownership, (a)–(d) and two removal steps, under one
   lease with lease-held cleanup variants. It then hands off through
   `handoff_post_authoritative`, owed to `operation resume`, as the saves
@@ -2397,6 +2405,7 @@ Each ruling reads: decision — why — cost if wrong.
   from the loaded tickets — the Kit's combobox takes listed values only,
   and no distinct-values read exists (fact 64) — suggestions limited to
   loaded tickets.
+  Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): Queue, Priority and Assignee are named, editable fields with the checks above, and Queue and Assignee are text fields with suggestions as well: Queue's are the queues of the open and closing tickets loaded for the repository and the ticket's own; Assignee's are the identities of the loaded tickets' assignees and closers and the ticket's own assignee, never a comment's author, since agents comment under their own identities, and never an identity at `manyhands.invalid`. Priority has none. Queues from the repository's definitions join Queue's when the later of Wave 07 Cycles 02 and 04 lands.
 - **R-58** Done keeps the session: the edit editor, its undo and the draft
   stay, and the page shows the saved copy in the read editor (decision 15)
   — returning to the same text and undo without preparing again — one

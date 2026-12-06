@@ -166,6 +166,8 @@ migrated in memory and written in the new version only on the next write
 by its claim holder; a failed migration is `Unreadable` and the file is
 untouched (ruling R7).
 
+Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): the file is now version 2, which adds `queue`, `priority` and `assignee` to the fields of a `ticket` draft, kept as typed; the sample above shows version 1. Version 1 is read as before and migrated in memory under R7's rule: a ticket draft's three are taken from its base's source, into its base fields and its current, and the file is written as version 2 at its claim holder's next write. A missing base source, or one that is not a readable ticket, keeps the three absent rather than making the draft unreadable. Every draft is now written as version 2, a document's and a comment's too, so a build before this one lists it as `Unreadable(NewerFormat { version: 2 })`, saved by a newer Manyhands, and keeps the file; a version 3 or later file is newer for this build.
+
 ### Directory and file protection (decisions 3 and 5)
 
 - **Unix (decision 5).** The library creates the data directory with the
