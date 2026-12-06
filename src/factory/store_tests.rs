@@ -640,7 +640,16 @@ fn approved_coverage_reads_odd_sources_and_refuses_corrupt_rows() {
         WORKFLOW_PATH,
         &format!("{HEAD}serves = [\"host:org/x\"]\n"),
     );
+    // Whitespace in a path is a URL `parse` produces, so it reads back.
+    let spaced = RepositoryUrl::parse("host:org/my repo").unwrap();
+    let nbsp = RepositoryUrl::parse("host:org/my\u{a0}repo").unwrap();
+    for url in [&spaced, &nbsp] {
+        approve(&store, url, WORKFLOW_PATH, HEAD);
+    }
     let coverage = approved_coverage(&store).unwrap();
+    assert!(coverage.has_workflow(&spaced));
+    assert!(coverage.has_workflow(&nbsp));
+    assert_ne!(spaced, nbsp);
     assert!(coverage.has_workflow(&odd));
     assert_eq!(
         coverage.serves(&odd),

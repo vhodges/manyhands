@@ -27,14 +27,16 @@ impl RepositoryUrl {
 
     /// A URL read back from its own text, as [`RepositoryUrl::as_str`] gave it
     /// to a store, or `None` when the text is not of the form `host[:port]/path`
-    /// (a host without spaces or control characters, a slash, a path). The
+    /// (a host without whitespace, a slash, a path, and no control character
+    /// anywhere: what `parse` can produce, whose path may hold spaces). The
     /// text is not parsed again: normalising is not idempotent (`h:a.git.git`
     /// gives `h/a.git`, which parses to `h/a`).
     pub(super) fn from_normalised(text: &str) -> Option<RepositoryUrl> {
         let (host, path) = text.split_once('/')?;
         let well_formed = !host.is_empty()
             && !path.is_empty()
-            && !text.chars().any(|c| c.is_control() || c.is_whitespace());
+            && !host.chars().any(char::is_whitespace)
+            && !text.chars().any(char::is_control);
         well_formed.then(|| RepositoryUrl(text.to_owned()))
     }
 
