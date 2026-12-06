@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-j4qek (`01M91AM5Y32PZEESZFJ7P4NAG4`), branch `manyhands/ticket/01M91AM5Y32PZEESZFJ7P4NAG4`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 05 design](../plans/2026-12-06-wave-07-cycle-05-guard-and-approval-check-design.md). Plan: [Cycle 05 implementation plan](../plans/2026-12-06-wave-07-cycle-05-guard-and-approval-check-implementation.md).
 
-Status: **draft**, revision 4. Revision 4 has not been independently reviewed. Nothing has been implemented or run.
+Status: **approved**, 2026-12-06 (decision 8): revision 4 (Cycle document `d02a15e2`, design `ae934ab0`, plan `5349d3a2`), with the approval's edits in revision 5. Revision 1 had three independent reviews, revisions 2 and 3 two rounds each, scoped with an adversarial lens; revisions 4 and 5 have not been independently reviewed, and the plan's design checkpoints (Tasks 3 and 7), security review (Task 9) and final review come later. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints, the security review and the final review. Implementation: not yet authorized. Nothing has been implemented or run.
 
 Revision history:
 
@@ -18,6 +18,8 @@ Revision history:
 - Revision 3: a scoped re-review of revision 2 (0 Blocking, 10 Important, 9 Minor) and an adversarial round (0 Blocking, 6 Important, 12 Minor), each finding checked against the source before it was applied. The bounds drew findings in both rounds, so revision 3 states them as required outcomes (K-3) and makes plan Task 3 test-first with a design checkpoint.
 - Revision 3 (Cycle document `fba1e3d3`, design `2249f251`, plan `225ebd50`).
 - Revision 4: a third review of revision 3, scoped with an adversarial lens, at the owner's request (0 Blocking, 6 Important, 12 Minor), each finding checked against the source before it was applied. Steps 2 and 3 drew findings in all three rounds, so K-18 now gives the rule and plan Task 7 states its required outcomes as test rows, test-first, with a design checkpoint. Not independently reviewed.
+- Revision 4 (Cycle document `d02a15e2`, design `ae934ab0`, plan `5349d3a2`) was approved by the owner (decision 8).
+- Revision 5: the approval's edits only: decision 8, the status lines, the Open Questions, and the notes left on other tickets. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -160,7 +162,7 @@ K-20. **Step 5 and the answer.** T's status must be the one the workflow attache
 
 ## Product-Owner Decisions
 
-Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026-12-06, after the reviews of revision 1:
+Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026-12-06, after the reviews of revision 1; decision 8 of 2026-12-06, the approval:
 
 1. **Net effect, plus every commit's status and reserved fields** (2026-12-06). The guard judges paths on the run's net result, as RFC decision 7 says, and also checks the ticket's status and reserved fields on every new commit, so PRD `MH-DISPATCH-003`'s "any of its commits" holds for them. A run that sets a reserved status in one commit and undoes it in a later one is refused. Chosen over the net effect only, which would have needed the PRD amended.
 2. **Step 4 merges file by file** (2026-12-06). The approval check merges each path three ways itself and uses libgit2's file merge, which reads no attributes, where both sides changed a file; a conflict, a binary file or a mode clash voids the approval, and there is no rename detection, so a file renamed on one side and edited on the other voids it and a person approves again. Chosen over libgit2's tree merge with its attributes shut out, which the operator's global Git setup could break for every close.
@@ -169,6 +171,7 @@ Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026
 5. **An "ours" merge is refused** (2026-12-06). Rule 3 compares T with the file-by-file merge of S and the primary, so a merge that drops a primary change is the agent's change: refused under `.manyhands/`, allowed elsewhere as work under review (rule 5). Chosen over the RFC's literal rule 3, which passes it and leaves the reviewer to notice that the branch reverts the primary's changes.
 6. **The close's merge is checked** (2026-12-06). Step 4 also merges T with the primary the close will merge with, file by file, and any conflict voids the approval, so a person merges the primary and approves again. Chosen over leaving it to the close, whose merge reads gitattributes and could combine conflicting changes nobody reviewed.
 7. **The hardening refusals** (2026-12-06). Malformed trees and wrong object types (K-2); bounds on size (K-3); S published and T descending from it (K-7); every ticket file in every new commit, not only the ticket's own (K-14); a new ticket with no reserved field and with its `ticket.md` (K-11); and new comments and managed documents with unknown IDs (K-10, K-12, K-13). Each can only refuse a run, names its reason, and has a test row.
+8. **The documents are approved** (2026-12-06), as recommended: revision 4 (Cycle document `d02a15e2`, design `ae934ab0`, plan `5349d3a2`), without a fourth review round, the design checkpoints of plan Tasks 3 and 7, the security review (Task 9) and the final review coming later; with them the amendments D-1 to D-3, which take the PRD to 0.4. Unplanned edits to existing tests are approved in advance: each is logged in the execution ledger, and one that weakens an assertion still stops for the owner (none is planned). Execution is subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the two design checkpoints, the security review and the final review. Implementation is authorized separately.
 
 ## Known Limits
 
@@ -191,7 +194,9 @@ Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026
 
 ## Open Questions
 
-None. The owner answered seven on 2026-12-06 (decisions 1 to 7).
+None. The owner answered seven on 2026-12-06 (decisions 1 to 7) and approved the documents (decision 8).
+
+**Notes left on other tickets at approval** (the planning skill's step 9): Cycle 06 vh-eqzn3 (obligations 1 to 8, and `FactoryRecords`) and Cycle 07 vh-pwd36 (obligation 9, the returned pack's bound).
 
 ## Review Record
 
@@ -212,3 +217,4 @@ None. The owner answered seven on 2026-12-06 (decisions 1 to 7).
 | Review of revision 2, scoped re-review | 0 Blocking, 10 Important (a file and a folder of one name; rule 2's descent check pre-empting a missing parent; rows another step answers first; dead code across tasks; the bounds rows needing the snapshot; `file_merge` before libgit2 is initialised; a NUL in a ref name panics; the entry count refusing healthy repositories; large files under `docs/`; other tickets' files after a primary merge), 9 Minor | settled and ruling | All applied: K-2, K-3, K-7, K-14; the descent check from the enumerated commits; rows corrected; items moved to the task that first uses them; `libgit2_sys::init` | Findings checked against the source |
 | Review of revision 2, adversarial | 0 Blocking, 6 Important (memory and time not bounded; the entry count undefined; a file and a folder of one name; intermediate `.git`, `.gitmodules` and `.gitattributes`; NTFS short names for `.manyhands` and the special files; a moved document refused), 12 Minor (the close not bound to T and P; stale-checkout merges revoking; canonicalised `deps`; other tickets' files; large documents; ref binding; new ticket revival and ID times; known-ID gaps; libgit2 initialisation; a file against a folder in merges; the records' meaning; cherry-picks) | ruling | K-2, K-3 as required outcomes with a design checkpoint (plan Task 3), K-7, K-9, K-11, K-12, K-14, K-15, K-18 (a status change differs from every parent's, as revision 1 had it, so a stale checkout's merge does not revoke), K-19; obligations 1, 2, 4, 6 and 7 | Findings checked against the source |
 | Review of revision 3, scoped and adversarial | 0 Blocking, 6 Important (a person's merge keeping another line's status was not a revocation, and a later run could carry the close status forward; time not bounded across many large trees; the tree-ID skip let a published parent hide a reserved status; bound rows missing at the limit; `snapshot` landing before its first use; `ſ` and `ı` not folded), 12 Minor | ruling | K-3 (totals, lookups, obligation 9), K-7, K-9 (upper- then lowercase; Git's short-name loop), K-12 (judged against E), K-14 (no skip for the ticket files), K-15, K-17, K-18 (a change judged against the parents after A; every factory commit on the close status's path from an approved run; Task 7 test-first with a checkpoint); rows and task placement corrected | Findings checked against the source |
+| Approval | Revision 4 | decision | Approved, with test edits approved in advance and subagent-driven execution; implementation authorized separately (decision 8) | Owner, 2026-12-06 |
