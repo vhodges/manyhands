@@ -117,7 +117,7 @@ fn invalid_set(serves: &[&str], tag: &str) -> Set {
 
 fn malformed(tag: &str) -> Set {
     // The text is not TOML, so no `serves` can be read from it.
-    let text = format!("serves = [\"h:b\"\n# {tag}\n");
+    let text = format!("serves = [\"hub:b\"\n# {tag}\n");
     Ok(Some(DefinitionSet {
         workflow: Some(Err(vec![problem(
             DefinitionProblemCode::MalformedToml,
@@ -668,11 +668,11 @@ fn governance_lists_each_source_with_its_members() {
     // files and a registration with no URL are sources of their own; a
     // registration with no set is none.
     let sets = [
-        reg("/b", Some("h:o/hub"), serving(&["h:o/a"], "same")),
-        reg("/a", Some("h:o/hub"), serving(&["h:o/a"], "same")),
-        reg("/c", Some("h:o/hub"), serving(&["h:o/a"], "other")),
+        reg("/b", Some("hub:o/hub"), serving(&["hub:o/a"], "same")),
+        reg("/a", Some("hub:o/hub"), serving(&["hub:o/a"], "same")),
+        reg("/c", Some("hub:o/hub"), serving(&["hub:o/a"], "other")),
         reg("/d", None, own("d")),
-        reg("/e", Some("h:o/e"), Ok(None)),
+        reg("/e", Some("hub:o/e"), Ok(None)),
     ];
     let result = governance(&sets, None);
     let listed: Vec<_> = result

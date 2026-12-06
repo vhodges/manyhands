@@ -17,6 +17,14 @@ impl RepositoryUrl {
             return None;
         }
         let location = crate::forge::parse(text)?;
+        // A single letter before the colon is a Windows drive (`C:\x\hub`,
+        // `C:/x/hub`), a path and not the scp form of a host.
+        let scheme = text
+            .get(..6)
+            .is_some_and(|start| start.eq_ignore_ascii_case("ssh://"));
+        if !scheme && location.host.len() == 1 && location.host.is_ascii() {
+            return None;
+        }
         Some(RepositoryUrl(
             match location.port.filter(|port| *port != 22) {
                 Some(port) => format!("{}:{port}/{}", location.host, location.path),

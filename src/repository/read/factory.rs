@@ -39,8 +39,9 @@ impl RepositoryService {
     /// order `list_repositories` gives (by root).
     ///
     /// The tip is named by the configuration committed at the registration's
-    /// local primary; for `Published`, the configuration at the published tip
-    /// then gives the URL and the mode. A registration with no published tip
+    /// local primary, and so is the URL, the fetch URL of the remote that
+    /// configuration names, for either tip; for `Published`, the
+    /// configuration at the published tip gives only the mode. A registration with no published tip
     /// has no set under `Published`. A registration with a pending enable
     /// setup (no configuration yet) has no set; one with a pending change
     /// setup keeps its set. A root that is gone, a configuration at the tip

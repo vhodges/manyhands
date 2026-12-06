@@ -301,48 +301,48 @@ fn definition_sets_read_each_registration_at_its_tip() {
     world.register(
         "both",
         Some("ssh://git@Example.com:22/org/one.git"),
-        Some(workflow("h:local")),
+        Some(workflow("hub:local")),
     );
-    world.publish("both", &[(WORKFLOW_PATH, &workflow("h:published"))]);
+    world.publish("both", &[(WORKFLOW_PATH, &workflow("hub:published"))]);
     // No tracking ref: no set under `Published`, and the URL still read.
-    world.register("unpublished", remote, Some(workflow("h:local")));
+    world.register("unpublished", remote, Some(workflow("hub:local")));
     // A configuration naming a remote the clone lacks, and a remote URL that
     // does not parse, give no URL.
-    world.register("lacking", remote, Some(workflow("h:local")));
+    world.register("lacking", remote, Some(workflow("hub:local")));
     world.repository("lacking").remote_delete("origin").unwrap();
-    world.register("unparsable", remote, Some(workflow("h:local")));
+    world.register("unparsable", remote, Some(workflow("hub:local")));
     world
         .repository("unparsable")
         .remote_set_url("origin", "https://example.com/org/x")
         .unwrap();
     // A root removed after registration; a configuration at the local tip
     // that does not parse; one at the published tip that does not.
-    world.register("gone", remote, Some(workflow("h:local")));
+    world.register("gone", remote, Some(workflow("hub:local")));
     fs::remove_dir_all(world.root("gone")).unwrap();
-    world.register("bad_local", remote, Some(workflow("h:local")));
+    world.register("bad_local", remote, Some(workflow("hub:local")));
     write(world.repository("bad_local"), CONFIG_PATH, b"not = [toml\n");
     commit(world.repository("bad_local"));
-    world.register("bad_published", remote, Some(workflow("h:local")));
+    world.register("bad_published", remote, Some(workflow("hub:local")));
     world.publish(
         "bad_published",
         &[
             (CONFIG_PATH, b"not = [toml\n"),
-            (WORKFLOW_PATH, &workflow("h:published")),
+            (WORKFLOW_PATH, &workflow("hub:published")),
         ],
     );
     // A published tip in pull-request mode.
-    world.register("pull_request", remote, Some(workflow("h:local")));
+    world.register("pull_request", remote, Some(workflow("hub:local")));
     world.publish(
         "pull_request",
         &[
             (CONFIG_PATH, PULL_REQUEST_CONFIGURATION.as_bytes()),
-            (WORKFLOW_PATH, &workflow("h:published")),
+            (WORKFLOW_PATH, &workflow("hub:published")),
         ],
     );
     // A pending enable setup has no set; a pending change setup keeps it.
-    world.register("enable_pending", remote, Some(workflow("h:local")));
+    world.register("enable_pending", remote, Some(workflow("hub:local")));
     world.set_pending("enable_pending", SetupKind::Enable);
-    world.register("change_pending", remote, Some(workflow("h:local")));
+    world.register("change_pending", remote, Some(workflow("hub:local")));
     world.set_pending("change_pending", SetupKind::Change);
     // A registration without a set at all, never published.
     world.register("empty", remote, None);
@@ -351,7 +351,7 @@ fn definition_sets_read_each_registration_at_its_tip() {
     world.publish("published_empty", &[("other.txt", b"x\n")]);
     // A published configuration in pull-request mode that names a remote
     // the clone lacks: the URL is still the local configuration's remote's.
-    world.register("pull_request_lacking", remote, Some(workflow("h:local")));
+    world.register("pull_request_lacking", remote, Some(workflow("hub:local")));
     world.publish(
         "pull_request_lacking",
         &[
@@ -361,12 +361,12 @@ fn definition_sets_read_each_registration_at_its_tip() {
                     .replace("origin", "upstream")
                     .as_bytes(),
             ),
-            (WORKFLOW_PATH, &workflow("h:published")),
+            (WORKFLOW_PATH, &workflow("hub:published")),
         ],
     );
     // A configuration at the local primary that names another primary than
     // the index holds.
-    world.register("mismatch", remote, Some(workflow("h:local")));
+    world.register("mismatch", remote, Some(workflow("hub:local")));
     write(
         world.repository("mismatch"),
         CONFIG_PATH,
@@ -388,38 +388,38 @@ fn definition_sets_read_each_registration_at_its_tip() {
     let fixture = Some("127.0.0.1:1/repository");
     let one = Some("example.com/org/one");
     let expected_local: BTreeMap<&str, Read> = BTreeMap::from([
-        ("both", read(one, false, true, Ok(Some("h:local")))),
+        ("both", read(one, false, true, Ok(Some("hub:local")))),
         (
             "unpublished",
-            read(fixture, false, true, Ok(Some("h:local"))),
+            read(fixture, false, true, Ok(Some("hub:local"))),
         ),
-        ("lacking", read(None, false, true, Ok(Some("h:local")))),
-        ("unparsable", read(None, false, true, Ok(Some("h:local")))),
+        ("lacking", read(None, false, true, Ok(Some("hub:local")))),
+        ("unparsable", read(None, false, true, Ok(Some("hub:local")))),
         ("gone", read(None, false, false, Err(inaccessible))),
         ("bad_local", read(None, false, false, Err(invalid))),
         (
             "bad_published",
-            read(fixture, false, true, Ok(Some("h:local"))),
+            read(fixture, false, true, Ok(Some("hub:local"))),
         ),
         (
             "pull_request",
-            read(fixture, false, true, Ok(Some("h:local"))),
+            read(fixture, false, true, Ok(Some("hub:local"))),
         ),
         ("enable_pending", read(None, false, false, Ok(None))),
         (
             "change_pending",
-            read(fixture, false, true, Ok(Some("h:local"))),
+            read(fixture, false, true, Ok(Some("hub:local"))),
         ),
         ("empty", read(fixture, false, true, Ok(None))),
         ("published_empty", read(fixture, false, true, Ok(None))),
         (
             "pull_request_lacking",
-            read(fixture, false, true, Ok(Some("h:local"))),
+            read(fixture, false, true, Ok(Some("hub:local"))),
         ),
         ("mismatch", read(None, false, false, Err(invalid))),
     ]);
     let expected_published: BTreeMap<&str, Read> = BTreeMap::from([
-        ("both", read(one, false, true, Ok(Some("h:published")))),
+        ("both", read(one, false, true, Ok(Some("hub:published")))),
         ("unpublished", read(fixture, false, false, Ok(None))),
         ("lacking", read(None, false, false, Ok(None))),
         ("unparsable", read(None, false, false, Ok(None))),
@@ -428,7 +428,7 @@ fn definition_sets_read_each_registration_at_its_tip() {
         ("bad_published", read(None, false, false, Err(invalid))),
         (
             "pull_request",
-            read(fixture, true, true, Ok(Some("h:published"))),
+            read(fixture, true, true, Ok(Some("hub:published"))),
         ),
         ("enable_pending", read(None, false, false, Ok(None))),
         ("change_pending", read(fixture, false, false, Ok(None))),
@@ -436,7 +436,7 @@ fn definition_sets_read_each_registration_at_its_tip() {
         ("published_empty", read(fixture, false, true, Ok(None))),
         (
             "pull_request_lacking",
-            read(fixture, true, true, Ok(Some("h:published"))),
+            read(fixture, true, true, Ok(Some("hub:published"))),
         ),
         ("mismatch", read(None, false, false, Err(invalid))),
     ]);
@@ -473,16 +473,16 @@ const AGENT_PATH: &str = ".manyhands/factory/agents/a.md";
 fn published_blob_marks_a_file_by_the_published_primary() {
     let mut world = World::new();
     let remote = Some(REMOTE);
-    world.register("equal", remote, Some(workflow("h:one")));
+    world.register("equal", remote, Some(workflow("hub:one")));
     let tip = world.repository("equal").refname_to_id("refs/heads/main");
     world
         .repository("equal")
         .reference("refs/remotes/origin/main", tip.unwrap(), true, "fixture")
         .unwrap();
-    world.register("changed", remote, Some(workflow("h:one")));
-    world.publish("changed", &[(WORKFLOW_PATH, &workflow("h:two"))]);
+    world.register("changed", remote, Some(workflow("hub:one")));
+    world.publish("changed", &[(WORKFLOW_PATH, &workflow("hub:two"))]);
     // The published primary is the commit before the workflow was added.
-    world.register("absent", remote, Some(workflow("h:one")));
+    world.register("absent", remote, Some(workflow("hub:one")));
     let tip = world.repository("absent").refname_to_id("refs/heads/main");
     let before = world
         .repository("absent")
@@ -494,11 +494,11 @@ fn published_blob_marks_a_file_by_the_published_primary() {
         .repository("absent")
         .reference("refs/remotes/origin/main", before, true, "fixture")
         .unwrap();
-    world.register("never_fetched", remote, Some(workflow("h:one")));
-    world.register("no_remote", None, Some(workflow("h:one")));
+    world.register("never_fetched", remote, Some(workflow("hub:one")));
+    world.register("no_remote", None, Some(workflow("hub:one")));
     // A tracking ref that is there for a remote the configuration does not
     // name is not the published primary.
-    world.publish("no_remote", &[(WORKFLOW_PATH, &workflow("h:one"))]);
+    world.publish("no_remote", &[(WORKFLOW_PATH, &workflow("hub:one"))]);
 
     let rows = [
         ("equal", Publication::On, Some(true)),
