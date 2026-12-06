@@ -789,3 +789,74 @@ fn a_closing_ticket_reads_closing() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Cycle 04 R-17: the declared queue names a read gives replace the held
+/// ones; a failed or busy read leaves none, and the rows and so the
+/// suggestions made from them are as they were; a stale read changes
+/// nothing; a reload of the same repository keeps the names until the new
+/// read lands; another repository and a clear drop them.
+#[test]
+fn declared_queue_names_follow_the_read() {
+    let names = |names: &[&str]| ReadResult::Ok(names.iter().map(|n| (*n).to_owned()).collect());
+    let failed = || {
+        ReadResult::Failed(ReadFailure {
+            code: ResultCode::RepositoryInaccessible,
+            recovery: Vec::new(),
+        })
+    };
+    let fixture = Fixture::new();
+    let root = related(&fixture);
+    let (list, _) = listed(&fixture, &root, &TicketFilter::default());
+
+    let mut model = Tickets::default();
+    let (first, _) = model.load("/a".to_owned());
+    assert!(model.apply(first.clone(), ReadResult::Ok(list.clone())));
+    let rows = model.list().rows().unwrap().to_vec();
+    assert!(model.declared_queues().is_empty(), "none before a read");
+
+    type Step = (
+        &'static str,
+        ReadResult<Vec<String>>,
+        &'static [&'static str],
+    );
+    let steps: [Step; 5] = [
+        ("a read gives its names", names(&["a", "b"]), &["a", "b"]),
+        ("a later one replaces them", names(&["c"]), &["c"]),
+        ("a failed read leaves none", failed(), &[]),
+        ("names again", names(&["d"]), &["d"]),
+        ("a busy read leaves none", ReadResult::Busy, &[]),
+    ];
+    for (step, result, held) in steps {
+        assert!(model.apply_declared_queues(first.clone(), result), "{step}");
+        assert_eq!(model.declared_queues(), held, "{step}");
+        assert_eq!(
+            model.list().rows().unwrap().as_slice(),
+            rows.as_slice(),
+            "{step}: the rows, which the other suggestions come from, are as they were"
+        );
+    }
+
+    // A reload of the same repository keeps them until its read lands, and
+    // a read of the load before is stale.
+    model.apply_declared_queues(first.clone(), names(&["kept"]));
+    let (second, changed) = model.load("/a".to_owned());
+    assert!(!changed);
+    assert_eq!(model.declared_queues(), ["kept"], "kept over the reload");
+    assert!(!model.apply_declared_queues(first.clone(), names(&["stale"])));
+    assert_eq!(
+        model.declared_queues(),
+        ["kept"],
+        "a stale read changes nothing"
+    );
+    assert!(model.apply_declared_queues(second.clone(), names(&["fresh"])));
+    assert_eq!(model.declared_queues(), ["fresh"]);
+
+    // Another repository drops them, and so does a clear.
+    let (third, changed) = model.load("/b".to_owned());
+    assert!(changed);
+    assert!(model.declared_queues().is_empty(), "another repository");
+    assert!(!model.apply_declared_queues(second, names(&["old"])));
+    assert!(model.apply_declared_queues(third, names(&["b"])));
+    model.clear();
+    assert!(model.declared_queues().is_empty(), "a clear");
+}

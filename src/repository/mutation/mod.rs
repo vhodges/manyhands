@@ -92,6 +92,7 @@ use bind::{
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
     context::{ContextMaterializeBinding, ContextPrepareBinding, ContextReleaseBinding},
+    definition::DefinitionWriteBinding,
     document::DocumentBinding,
     folder::FolderCreateBinding,
     host::HostBinding,
@@ -122,6 +123,7 @@ pub use bind::{
     context::{
         ContextMaterializeInput, ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput,
     },
+    definition::{AgentAddInput, AgentSaveInput, QueueAddInput, QueueSaveInput},
     document::{DocumentCreateInput, DocumentMoveInput, DocumentSaveInput},
     folder::FolderCreateInput,
     host::{HostApproveInput, HostReplaceInput},
@@ -156,17 +158,18 @@ pub use dto::{
     ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewDto,
     ContextCleanupPreviewType, ContextCleanupRemoteBranch, ContextMutationDto,
     ContextRetirementMutationDto, ContextRetirementMutationType, ContextRetirementState,
-    DocumentMutationDto, HistoryMarkerState, HistoryRelation, HostMutationDto, HostObservationDto,
-    HostPreviewDto, HostReplacementDto, IdentityMutationDto, IdentityPreviewDto,
-    ItemRepublishPreviewDto, ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto,
-    KeyDeletionPreviewDto, KeyDeletionState, KeyGenerationState, KeyMutationDto,
-    LifecycleBlockedDto, LifecycleBlocker, LifecycleCleanupPendingReason, LifecycleCleanupState,
-    LifecycleIntegrationKind, LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto,
-    LifecycleMutationType, LifecyclePathChangeDto, LifecyclePathChangeKind,
-    LifecyclePlannedCleanupDto, LifecyclePlannedClosureDto, LifecyclePlannedIntegration,
-    LifecyclePlannedPublication, LifecyclePreviewDto, LifecyclePublicationPendingReason,
-    LifecyclePublicationState, LifecycleRecording, LocalCommitDto, LocalIdentityDto,
-    MutationDataDto, OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
+    DefinitionWriteMutationDto, DefinitionWriteType, DocumentMutationDto, HistoryMarkerState,
+    HistoryRelation, HostMutationDto, HostObservationDto, HostPreviewDto, HostReplacementDto,
+    IdentityMutationDto, IdentityPreviewDto, ItemRepublishPreviewDto,
+    ItemResolveHistoryMutationDto, ItemResolveHistoryPreviewDto, KeyDeletionPreviewDto,
+    KeyDeletionState, KeyGenerationState, KeyMutationDto, LifecycleBlockedDto, LifecycleBlocker,
+    LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
+    LifecycleMadeReadyDto, LifecycleMadeReadyState, LifecycleMutationDto, LifecycleMutationType,
+    LifecyclePathChangeDto, LifecyclePathChangeKind, LifecyclePlannedCleanupDto,
+    LifecyclePlannedClosureDto, LifecyclePlannedIntegration, LifecyclePlannedPublication,
+    LifecyclePreviewDto, LifecyclePublicationPendingReason, LifecyclePublicationState,
+    LifecycleRecording, LocalCommitDto, LocalIdentityDto, MutationDataDto,
+    OperationAbandonEvidenceDto, OperationAbandonPreviewDto, OperationMutationDto,
     PollMadeReadyState, PollMergedDto, PollMutationCompletion, PollMutationDto,
     PollPolicyMutationDto, PollRetirementCompletion, PollRetirementDebt, PollRetirementItemDto,
     PollRetirementItemState, PollRetirementMutationDto, PollRetirementMutationType,
@@ -739,6 +742,10 @@ pub enum Mutation {
     PollOnce(PollOnceInput),
     /// Explicit, original-live-only retirement after the ordinary poll.
     PollOnceRetiring(PollOnceInput),
+    AgentAdd(AgentAddInput),
+    AgentSave(AgentSaveInput),
+    QueueAdd(QueueAddInput),
+    QueueSave(QueueSaveInput),
 }
 
 impl Mutation {
@@ -799,6 +806,10 @@ impl Mutation {
             Self::PollPause(_) => Command::PollPause,
             Self::PollResume(_) => Command::PollResume,
             Self::PollOnce(_) | Self::PollOnceRetiring(_) => Command::PollOnce,
+            Self::AgentAdd(_) => Command::AgentAdd,
+            Self::AgentSave(_) => Command::AgentSave,
+            Self::QueueAdd(_) => Command::QueueAdd,
+            Self::QueueSave(_) => Command::QueueSave,
         }
     }
 
@@ -871,7 +882,11 @@ impl Mutation {
             | Self::ContextPrepare(_)
             | Self::ContextMaterialize(_)
             | Self::ContextRelease(_)
-            | Self::ContextRetire(_) => None,
+            | Self::ContextRetire(_)
+            | Self::AgentAdd(_)
+            | Self::AgentSave(_)
+            | Self::QueueAdd(_)
+            | Self::QueueSave(_) => None,
         }
     }
 
@@ -930,6 +945,10 @@ impl Mutation {
             Self::PollOnceRetiring(input) => {
                 Box::new(bind::poll_retirement::PollRetirementBinding::from(input))
             }
+            Self::AgentAdd(input) => Box::new(DefinitionWriteBinding::from(input)),
+            Self::AgentSave(input) => Box::new(DefinitionWriteBinding::from(input)),
+            Self::QueueAdd(input) => Box::new(DefinitionWriteBinding::from(input)),
+            Self::QueueSave(input) => Box::new(DefinitionWriteBinding::from(input)),
         }
     }
 }

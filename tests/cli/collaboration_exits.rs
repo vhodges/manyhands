@@ -1099,6 +1099,15 @@ const C5_ROWS: &[Row] = &[
         0,
         "a_contained_primary_is_already_applied_and_equal_too",
     ),
+    // The definition writes (Wave 07 Cycle 04), each through the binary.
+    binary("wrong_branch", 3, "every_write_refusal_answers_its_code"),
+    binary("occupied_path", 2, "every_write_refusal_answers_its_code"),
+    binary("path_not_found", 2, "every_write_refusal_answers_its_code"),
+    binary(
+        "pull_request_mode",
+        3,
+        "every_write_refusal_answers_its_code",
+    ),
     binary(
         "usage_error",
         2,
@@ -1310,9 +1319,9 @@ const C5_REASONS: &[Row] = &[
 #[test]
 fn the_c5_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = c5_union();
-    assert_eq!(library.len(), 49);
+    assert_eq!(library.len(), 53);
     let expected = set(library.iter().copied().chain(C5_CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 52);
+    assert_eq!(expected.len(), 56);
     let covered = set(C5_ROWS.iter().map(|row| row.code));
     let reasons = set(C5_REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), C5_ROWS.len(), "a code appears twice");
