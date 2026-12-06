@@ -1,16 +1,18 @@
 //! Every registration's definition set, read at a tip (design Part B).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 use git2::{ErrorCode, Oid, Repository};
 
 use super::{
-    AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, CoveredRegistrationDto,
-    DefinitionFileDto, DefinitionGovernanceDto, DefinitionProblemDto, MetadataConditionDto,
-    PresenceFilter, ReadError, RepositorySummaryDto, ResolvedRepository, TakeAlternativeDto,
+    AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, ClosureFilter, ClosureState,
+    CoveredRegistrationDto, DefinitionFileDto, DefinitionGovernanceDto, DefinitionProblemDto,
+    ItemDto, ItemDtoKind, MetadataConditionDto, PresenceFilter, QueueListDto, QueueRepositoryDto,
+    QueueShowDto, QueueSummaryDto, QueueTicketDto, ReadError, ReadinessState, RepositorySummaryDto,
+    ResolvedRepository, TakeAlternativeDto, TicketFilter, TicketOrder, UnreadableRegistrationDto,
     WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
 };
 use crate::{
@@ -202,6 +204,173 @@ impl RepositoryService {
         })
     }
 
+    /// The queue names the workflows covering the root declare, in the data
+    /// directory in use at the local primaries' tips: sorted, without
+    /// duplicates, and empty when no workflow covers the root (design Part E,
+    /// "The desktop's read"). It reads Git objects and the registry only, so
+    /// the desktop can call it off the UI thread.
+    ///
+    /// A root that could not be read gives its own code.
+    pub fn declared_queue_names(
+        &self,
+        repo: &ResolvedRepository,
+    ) -> Result<Vec<String>, ReadError> {
+        let listed = self.list_repositories().map_err(|e| repo.failure(e))?;
+        let index = listed
+            .items
+            .iter()
+            .position(|item| Path::new(&item.root) == repo.root())
+            .ok_or_else(|| repo.failure(ReadError::new(ResultCode::RepositoryNotRegistered)))?;
+        let declarations = Declarations::of(&listed.items);
+        if let Some(code) = declarations.unreadable(index) {
+            return Err(repo.failure(ReadError::new(code)));
+        }
+        // A map's keys come sorted and once each.
+        Ok(declarations.owners(index).into_keys().collect())
+    }
+
+    /// Every queue a governing workflow declares or an open ticket names,
+    /// over every registration of the data directory in use (design Part E,
+    /// K-12): per repository its owners (from each covering workflow that
+    /// declares the queue), whether it is declared, and its count of open
+    /// tickets. A registration that cannot be read is listed with its code
+    /// and the others are still given.
+    pub fn queue_list(&self) -> Result<QueueListDto, ReadError> {
+        let read = self.read_queues(None)?;
+        let mut queues: BTreeMap<String, Vec<QueueRepositoryDto>> = BTreeMap::new();
+        for registration in &read.registrations {
+            // The queues this repository declares or has open tickets in.
+            let mut open: BTreeMap<&str, u64> = BTreeMap::new();
+            for ticket in &registration.tickets {
+                if let Some(queue) = ticket.fields.queue.as_deref() {
+                    *open.entry(queue).or_default() += 1;
+                }
+            }
+            let names: BTreeSet<&str> = registration
+                .owners
+                .keys()
+                .map(String::as_str)
+                .chain(open.keys().copied())
+                .collect();
+            for name in names {
+                queues
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(registration.repository(name, open.get(name).copied().unwrap_or(0)));
+            }
+        }
+        Ok(QueueListDto {
+            queues: queues
+                .into_iter()
+                .map(|(name, repositories)| QueueSummaryDto { name, repositories })
+                .collect(),
+            unreadable: read.unreadable,
+        })
+    }
+
+    /// The open tickets of the queue `name` from every registration, merged
+    /// in ready order (no priority last, then priority, then ID), with the
+    /// owners each repository gives the queue. A name that is no queue name
+    /// is `invalid_input`. A registration that cannot be read is listed with
+    /// its code and the others are still given.
+    pub fn queue_show(&self, name: &str) -> Result<QueueShowDto, ReadError> {
+        if !canonical::is_valid_queue(name) {
+            return Err(ReadError::new(ResultCode::InvalidInput));
+        }
+        let read = self.read_queues(Some(name))?;
+        let mut tickets = Vec::new();
+        let mut repositories = Vec::new();
+        for registration in &read.registrations {
+            let open = registration.tickets.len() as u64;
+            if open > 0 || registration.owners.contains_key(name) {
+                repositories.push(registration.repository(name, open));
+            }
+            for ticket in &registration.tickets {
+                tickets.push(QueueTicketDto {
+                    root: registration.root.clone(),
+                    id: ticket.id.clone().unwrap_or_default(),
+                    slug: ticket.slug.clone(),
+                    title: ticket.title.clone(),
+                    status: ticket.status.clone(),
+                    readiness: ticket
+                        .readiness
+                        .as_ref()
+                        .map_or(ReadinessState::Ready, |readiness| readiness.state),
+                    priority: ticket.fields.priority,
+                    assignee: ticket.fields.assignee.clone(),
+                    worker: ticket.fields.worker.clone(),
+                    closing: ticket
+                        .closure
+                        .as_ref()
+                        .is_some_and(|closure| closure.state == ClosureState::Closing),
+                });
+            }
+        }
+        // The ready order of one repository (F-14), applied across them.
+        tickets.sort_by(|left, right| {
+            let key = |ticket: &QueueTicketDto| (ticket.priority.is_none(), ticket.priority);
+            (key(left), &left.id, &left.root).cmp(&(key(right), &right.id, &right.root))
+        });
+        Ok(QueueShowDto {
+            name: name.to_owned(),
+            tickets,
+            repositories,
+            unreadable: read.unreadable,
+        })
+    }
+
+    /// Every registration of the data directory in use: what its covering
+    /// workflows declare (`DefinitionTip::Local`, no approvals) and its open
+    /// tickets in ready order (those in `queue` only, when one is given).
+    /// A registration that cannot be read is put aside with its code.
+    fn read_queues(&self, queue: Option<&str>) -> Result<QueueRead, ReadError> {
+        let listed = self.list_repositories()?;
+        let declarations = Declarations::of(&listed.items);
+        let filter = TicketFilter {
+            closure: ClosureFilter::Open,
+            queue: queue.map_or(PresenceFilter::Any, |queue| {
+                PresenceFilter::AnyOf(vec![queue.to_owned()])
+            }),
+            ..TicketFilter::default()
+        };
+        let mut registrations = Vec::new();
+        let mut unreadable = Vec::new();
+        for (index, item) in listed.items.iter().enumerate() {
+            let tickets = match declarations.unreadable(index).map_or_else(
+                || {
+                    self.resolve_repository(Path::new(&item.root))
+                        .and_then(|repo| {
+                            self.list_tickets_ordered(&repo, &filter, TicketOrder::Priority)
+                        })
+                        .map_err(|error| error.code())
+                },
+                Err,
+            ) {
+                Ok(list) => list.items,
+                Err(code) => {
+                    unreadable.push(UnreadableRegistrationDto {
+                        root: item.root.clone(),
+                        code,
+                    });
+                    continue;
+                }
+            };
+            registrations.push(QueueRegistration {
+                root: item.root.clone(),
+                owners: declarations.owners(index),
+                // A nonconforming entry has no ID and no queue.
+                tickets: tickets
+                    .into_iter()
+                    .filter(|ticket| ticket.kind == ItemDtoKind::Ticket && ticket.id.is_some())
+                    .collect(),
+            });
+        }
+        Ok(QueueRead {
+            registrations,
+            unreadable,
+        })
+    }
+
     /// The root's registration among every registration of the data
     /// directory, its set at the local primary, which of its files are
     /// published, and the governance judged from the tips.
@@ -249,6 +418,93 @@ impl RepositoryService {
             governance,
             published,
         })
+    }
+}
+
+/// What the queue reads give of the registrations they could read.
+struct QueueRead {
+    registrations: Vec<QueueRegistration>,
+    unreadable: Vec<UnreadableRegistrationDto>,
+}
+
+/// One registration's declared queues and open tickets.
+struct QueueRegistration {
+    root: String,
+    /// The owners each covering workflow gives a queue it declares, by name.
+    owners: BTreeMap<String, Vec<String>>,
+    /// Its open tickets, in ready order.
+    tickets: Vec<ItemDto>,
+}
+
+impl QueueRegistration {
+    /// The queue `name` here, with `open` tickets.
+    fn repository(&self, name: &str, open: u64) -> QueueRepositoryDto {
+        let owners = self.owners.get(name).cloned().unwrap_or_default();
+        QueueRepositoryDto {
+            root: self.root.clone(),
+            declared: !owners.is_empty(),
+            owners,
+            open,
+        }
+    }
+}
+
+/// Which workflows govern each registration of the data directory, judged
+/// from the local primaries' tips alone, and so which queues each declares.
+struct Declarations {
+    /// Every registration, in the order given.
+    sets: Vec<RegisteredSet>,
+    governance: Governance,
+}
+
+impl Declarations {
+    fn of(registrations: &[RepositorySummaryDto]) -> Self {
+        let sets: Vec<RegisteredSet> = registrations
+            .iter()
+            .map(|registration| registered_set(registration, DefinitionTip::Local))
+            .collect();
+        let governance = governance(&sets, None);
+        Self { sets, governance }
+    }
+
+    /// The code a registration could not be read with.
+    fn unreadable(&self, index: usize) -> Option<ResultCode> {
+        match &self.sets[index].set {
+            Err(code) => Some(*code),
+            Ok(_) => None,
+        }
+    }
+
+    /// The owners of each queue the workflows covering registration `index`
+    /// declare, by queue name: the owner each covering workflow gives it,
+    /// sorted, each once. A workflow that does not parse declares nothing.
+    fn owners(&self, index: usize) -> BTreeMap<String, Vec<String>> {
+        let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in &self.governance.repositories[index].sources {
+            let workflow = self
+                .governance
+                .sources
+                .iter()
+                .find(|source| &source.name == name)
+                .and_then(|source| source.members.first())
+                .and_then(|root| self.sets.iter().find(|set| &set.root == root))
+                .and_then(|registered| match &registered.set {
+                    Ok(Some(set)) => set.workflow.as_ref()?.as_ref().ok(),
+                    _ => None,
+                });
+            for queue in workflow.map_or(&[][..], |workflow| workflow.queues.as_slice()) {
+                let list = owners.entry(queue.name.clone()).or_default();
+                if !list.contains(&queue.owner) {
+                    list.push(queue.owner.clone());
+                }
+            }
+        }
+        // The order of the sources is the order of their roots' names, which
+        // says nothing; the owners are sorted.
+        for list in owners.values_mut() {
+            list.sort();
+        }
+        owners
     }
 }
 

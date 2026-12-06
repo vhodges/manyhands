@@ -1088,3 +1088,387 @@ fn a_prompt_s_control_characters_are_escaped() {
         "Be \u{1b}[31mred\u{1b}[0m.\r\nSecond\tline \u{7}.\n"
     );
 }
+
+// ---- `queue list` and `queue show` (K-12) ----
+
+const TICKET_D: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC3";
+
+impl World {
+    fn service(&self) -> manyhands::repository::RepositoryService {
+        manyhands::repository::RepositoryService::open_at(self.fixture.data.path()).unwrap()
+    }
+
+    /// Registers `repository` in this world's data directory.
+    fn register(&self, repository: &support::TestRepository) {
+        self.service()
+            .enable(manyhands::repository::EnableRepositoryRequest {
+                root: repository.root.clone(),
+                primary_branch: "main".to_owned(),
+                identity: None,
+                operation_id: manyhands::repository::OperationId::new(),
+            })
+            .unwrap();
+    }
+
+    /// A second repository, registered, with `workflow` committed when given.
+    fn second(&self, workflow: Option<&str>) -> support::TestRepository {
+        let repository = support::born_repository();
+        support::commit_tracked_configuration(&repository, PUBLISHING_CONFIGURATION);
+        repository
+            .repository
+            .remote("origin", "ssh://git@example.com/org/hub.git")
+            .unwrap();
+        if let Some(workflow) = workflow {
+            items::write(&repository.root, WORKFLOW_PATH, workflow);
+            items::commit(&repository, &[WORKFLOW_PATH], items::COMMITTED_AT);
+        }
+        self.register(&repository);
+        repository
+    }
+
+    /// Commits tickets (an ID, a title and more front matter) to a
+    /// registered repository's primary and refreshes its index.
+    fn tickets(&self, repository: &support::TestRepository, tickets: &[(&str, &str, &str)]) {
+        let paths: Vec<String> = tickets
+            .iter()
+            .map(|(id, title, extra)| {
+                let path = items::ticket_path(id);
+                items::write(
+                    &repository.root,
+                    &path,
+                    &items::ticket_source(id, title, extra),
+                );
+                path
+            })
+            .collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        items::commit(repository, &paths, items::COMMITTED_AT + 5);
+        items::refresh_completely(&self.service(), &repository.root);
+    }
+
+    fn queue(&self, args: &[&str], status: i32, code: &str, schema: Option<&str>) -> Value {
+        let mut all = vec!["queue"];
+        all.extend_from_slice(args);
+        all.push("--json");
+        checked(&all, &self.fixture.env, &[], status, code, schema)
+    }
+}
+
+fn canonical(path: &std::path::Path) -> String {
+    fs::canonicalize(path).unwrap().to_str().unwrap().to_owned()
+}
+
+/// A golden of a read over registered roots: each root a placeholder, and
+/// the repositories of each queue in the order of the placeholders, so that
+/// the temporary directories' names do not decide it.
+fn golden_over_roots(name: &str, value: &Value, roots: &[(String, &str)]) {
+    let mut value = value.clone();
+    let label = |root: &Value| {
+        roots
+            .iter()
+            .find(|(path, _)| root.as_str() == Some(path))
+            .map_or("", |(_, label)| *label)
+    };
+    let sort = |list: Option<&mut Value>| {
+        if let Some(list) = list.and_then(Value::as_array_mut) {
+            list.sort_by_key(|entry| label(&entry["root"]));
+        }
+    };
+    let data = &mut value["data"];
+    sort(data.get_mut("repositories"));
+    sort(data.get_mut("unreadable"));
+    if let Some(queues) = data.get_mut("queues").and_then(Value::as_array_mut) {
+        for queue in queues {
+            sort(queue.get_mut("repositories"));
+        }
+    }
+    let placeholders: Vec<(&str, &str)> = roots
+        .iter()
+        .map(|(path, label)| (path.as_str(), *label))
+        .collect();
+    cli::assert_cli_golden(name, &value, &placeholders);
+}
+
+/// Two registrations' open tickets of one queue are one list in ready order:
+/// the priority-1 tickets first, by ID across the repositories, then
+/// priority 2, then the ticket with none. A closed ticket and a ticket of
+/// another queue are not in it.
+#[test]
+fn queue_show_merges_two_repositories_in_ready_order() {
+    let world = World::new();
+    let second = world.second(None);
+    // Priorities 2, none, 1 here and 1 there: an ID order within each
+    // repository's list would put FC3 before FC1.
+    world.tickets(
+        &world.fixture.repo,
+        &[
+            (items::TICKET_A, "None", "queue: build\n"),
+            (items::TICKET_C, "Two", "queue: build\npriority: 2\n"),
+            (TICKET_D, "One here", "queue: build\npriority: 1\n"),
+            (
+                "01ARZ3NDEKTSV4RRFFQ69G5FC4",
+                "Elsewhere",
+                "queue: docs\npriority: 0\n",
+            ),
+            (
+                "01ARZ3NDEKTSV4RRFFQ69G5FC5",
+                "Done",
+                &format!("queue: build\npriority: 0\n{}", items::CLOSURE),
+            ),
+        ],
+    );
+    world.tickets(
+        &second,
+        &[(
+            items::TICKET_B,
+            "\"One there \\u001b[31m\"",
+            "queue: build\npriority: 1\n",
+        )],
+    );
+
+    let shown = world.queue(
+        &["show", "--name", "build"],
+        0,
+        "ok",
+        Some("queue_show.schema.json"),
+    );
+    let data = &shown["data"];
+    assert_eq!(data["name"], "build", "{shown}");
+    let tickets: Vec<(&str, Option<u64>, &str)> = data["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ticket| {
+            (
+                ticket["id"].as_str().unwrap(),
+                ticket["priority"].as_u64(),
+                ticket["readiness"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tickets,
+        [
+            (items::TICKET_B, Some(1), "ready"),
+            (TICKET_D, Some(1), "ready"),
+            (items::TICKET_C, Some(2), "ready"),
+            (items::TICKET_A, None, "ready"),
+        ],
+        "{shown}"
+    );
+    assert_eq!(
+        data["tickets"][0]["root"],
+        canonical(&second.root),
+        "{shown}"
+    );
+    assert_eq!(
+        data["tickets"][1]["root"],
+        canonical(&world.fixture.repo.root),
+        "{shown}"
+    );
+    assert_eq!(data["tickets"][1]["closing"], false, "{shown}");
+    assert_eq!(data["tickets"][1]["status"], "open", "{shown}");
+    assert_eq!(data["unreadable"], json!([]), "{shown}");
+    // Each repository the queue is declared in or has tickets in.
+    let counts: BTreeMap<&str, u64> = data["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["root"].as_str().unwrap(),
+                entry["open"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let here = canonical(&world.fixture.repo.root);
+    let there = canonical(&second.root);
+    assert_eq!(
+        counts,
+        BTreeMap::from([(here.as_str(), 3), (there.as_str(), 1)]),
+        "{shown}"
+    );
+    golden_over_roots(
+        "queue_show",
+        &shown,
+        &[(here.clone(), "<repository>"), (there.clone(), "<other>")],
+    );
+
+    // Human output prints each ticket on a line, with no control character
+    // of a title reaching the terminal.
+    let human = run(
+        &["queue", "show", "--name", "build"],
+        &world.fixture.env,
+        &[],
+    );
+    assert_eq!(human.status, 0);
+    let text = cli::stdout(&human);
+    assert!(text.contains(items::TICKET_B), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+    assert!(text.contains("\\u{1b}[31m"), "{text}");
+}
+
+/// Each queue appears once with, per repository, the owners the covering
+/// workflows give it (several in a conflict, none when nothing declares it)
+/// and its count of open tickets.
+#[test]
+fn queue_list_gives_owners_and_marks_undeclared_queues() {
+    let world = World::publishing();
+    // The hub's workflow serves the root, whose own workflow declares
+    // `build` too: the root is in conflict, and `build` has both owners.
+    let hub = world.second(Some(&format!(
+        "statuses = [\"open\"]\napproval = \"open\"\nserves = [\"{URL}\"]\n\n[[queue]]\nname = \"build\"\nowner = \"Hub <h@x.io>\"\n\n[[queue]]\nname = \"hubonly\"\nowner = \"Hub <h@x.io>\"\n"
+    )));
+    world.tickets(
+        &world.fixture.repo,
+        &[
+            (items::TICKET_A, "Build", "queue: build\n"),
+            (items::TICKET_B, "Ghost", "queue: ghost\n"),
+            (items::TICKET_C, "Ghost too", "queue: ghost\n"),
+            (TICKET_D, "No queue", ""),
+        ],
+    );
+    let listed = world.queue(&["list"], 0, "ok", Some("queue_list.schema.json"));
+    let here = canonical(&world.fixture.repo.root);
+    let there = canonical(&hub.root);
+    let rows: BTreeMap<(String, String), (Vec<String>, bool, u64)> = listed["data"]["queues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|queue| {
+            queue["repositories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(move |entry| {
+                    (
+                        (
+                            queue["name"].as_str().unwrap().to_owned(),
+                            entry["root"].as_str().unwrap().to_owned(),
+                        ),
+                        (
+                            entry["owners"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|owner| owner.as_str().unwrap().to_owned())
+                                .collect(),
+                            entry["declared"].as_bool().unwrap(),
+                            entry["open"].as_u64().unwrap(),
+                        ),
+                    )
+                })
+        })
+        .collect();
+    let alice = "Alice <a@x.io>".to_owned();
+    let hub_owner = "Hub <h@x.io>".to_owned();
+    let expected = BTreeMap::from([
+        // The conflict: the root's own owner and the hub's, sorted.
+        (
+            ("build".to_owned(), here.clone()),
+            (vec![alice.clone(), hub_owner.clone()], true, 1),
+        ),
+        (
+            ("build".to_owned(), there.clone()),
+            (vec![hub_owner.clone()], true, 0),
+        ),
+        // Open tickets and no workflow that declares the queue.
+        (("ghost".to_owned(), here.clone()), (vec![], false, 2)),
+        // Declared and empty, where the hub covers.
+        (
+            ("hubonly".to_owned(), here.clone()),
+            (vec![hub_owner.clone()], true, 0),
+        ),
+        (
+            ("hubonly".to_owned(), there.clone()),
+            (vec![hub_owner], true, 0),
+        ),
+    ]);
+    assert_eq!(rows, expected, "{listed}");
+    let names: Vec<&str> = listed["data"]["queues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|queue| queue["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["build", "ghost", "hubonly"], "{listed}");
+    assert_eq!(listed["data"]["unreadable"], json!([]), "{listed}");
+    golden_over_roots(
+        "queue_list",
+        &listed,
+        &[(here, "<repository>"), (there, "<hub>")],
+    );
+}
+
+/// A registration whose root is gone is listed with its code, and the other
+/// registrations are still given, by both reads.
+#[test]
+fn an_unreadable_repository_is_listed_and_the_rest_given() {
+    let world = World::new();
+    world.tickets(
+        &world.fixture.repo,
+        &[(items::TICKET_A, "Build", "queue: build\n")],
+    );
+    let gone = world.second(None);
+    let gone_root = canonical(&gone.root);
+    fs::remove_dir_all(&gone.root).unwrap();
+    let here = canonical(&world.fixture.repo.root);
+
+    let listed = world.queue(&["list"], 0, "ok", Some("queue_list.schema.json"));
+    assert_eq!(
+        listed["data"]["unreadable"],
+        json!([{"root": gone_root, "code": "repository_inaccessible"}]),
+        "{listed}"
+    );
+    assert_eq!(listed["data"]["queues"][0]["name"], "build", "{listed}");
+    assert_eq!(
+        listed["data"]["queues"][0]["repositories"][0]["root"], here,
+        "{listed}"
+    );
+    let shown = world.queue(
+        &["show", "--name", "build"],
+        0,
+        "ok",
+        Some("queue_show.schema.json"),
+    );
+    assert_eq!(
+        shown["data"]["unreadable"],
+        json!([{"root": gone_root, "code": "repository_inaccessible"}]),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["data"]["tickets"][0]["id"],
+        items::TICKET_A,
+        "{shown}"
+    );
+}
+
+/// A name that is no queue name is refused, whatever the registrations hold.
+#[test]
+fn queue_show_refuses_an_invalid_name() {
+    let world = World::new();
+    world.queue(
+        &["show", "--name", "bad\u{7}name"],
+        2,
+        "invalid_input",
+        None,
+    );
+    world.queue(&["show", "--name", ""], 2, "invalid_input", None);
+    // `--repo` is refused by both verbs: they read every registration.
+    for args in [
+        &["queue", "list", "--repo", world.root(), "--json"][..],
+        &[
+            "queue",
+            "show",
+            "--name",
+            "build",
+            "--repo",
+            world.root(),
+            "--json",
+        ][..],
+    ] {
+        let refused = run(args, &world.fixture.env, &[]);
+        assert_eq!(refused.status, 2);
+        assert_eq!(cli::json(&refused)["code"], "usage_error");
+    }
+}

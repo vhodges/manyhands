@@ -98,7 +98,7 @@ const NAME: OptionSpec = option(
     "--name",
     Some("name"),
     true,
-    "The agent's name: the stem of its file under .manyhands/factory/agents/.",
+    "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
 );
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
@@ -1444,6 +1444,24 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Required),
         options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "list",
+        summary: "List the queues the workflows declare or open tickets name, over every registered repository.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "show",
+        summary: "Show a queue's open tickets from every registered repository in ready order, with its owners.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[NAME],
         kind: Kind::Read,
     },
 ];

@@ -640,6 +640,8 @@ pub fn dispatch(
         "agent list" => return crate::factory::agent_list(service, session, args),
         "agent show" => return crate::factory::agent_show(service, session, args),
         "agent check" => return crate::factory::agent_check(service, session, args),
+        "queue list" => return crate::factory::queue_list(service, session),
+        "queue show" => return crate::factory::queue_show(service, session, args),
         "item sync" => return crate::collaboration::item_sync(service, session, command, args),
         "item republish" => {
             return crate::collaboration::item_republish(service, session, command, args);

@@ -710,3 +710,85 @@ fn the_agent_reads_give_covers_governance_and_every_problem() {
         Some(ResultCode::RepositoryInaccessible)
     );
 }
+
+/// A workflow that declares `queues` (each `name` with its owner) and serves
+/// `serves`.
+fn workflow_with_queues(serves: &[&str], queues: &[(&str, &str)]) -> Vec<u8> {
+    let serves: Vec<String> = serves.iter().map(|url| format!("\"{url}\"")).collect();
+    let mut text = format!(
+        "statuses = [\"open\"]\napproval = \"open\"\nserves = [{}]\n",
+        serves.join(", ")
+    );
+    for (name, owner) in queues {
+        text.push_str(&format!(
+            "\n[[queue]]\nname = \"{name}\"\nowner = \"{owner}\"\n"
+        ));
+    }
+    text.into_bytes()
+}
+
+/// The queue names a repository's governing workflows declare: its own, a
+/// hub's that serves it, both in a conflict (their union), and none.
+#[test]
+fn declared_queue_names_come_from_the_governing_workflows() {
+    let mut world = World::new();
+    let own = "ssh://git@example.com/org/own.git";
+    let served = "ssh://git@example.com/org/served.git";
+    let both = "ssh://git@example.com/org/both.git";
+    let alone = "ssh://git@example.com/org/alone.git";
+    let hub = "ssh://git@example.com/org/hub.git";
+    // A repository's own workflow governs it.
+    world.register(
+        "own",
+        Some(own),
+        Some(workflow_with_queues(
+            &[],
+            &[("zeta", "Ann <a@x.io>"), ("alpha", "Ann <a@x.io>")],
+        )),
+    );
+    // A hub's governs the repositories it serves.
+    world.register(
+        "hub",
+        Some(hub),
+        Some(workflow_with_queues(
+            &[served, both],
+            &[("shared", "Hub <h@x.io>"), ("hubbed", "Hub <h@x.io>")],
+        )),
+    );
+    world.register("served", Some(served), None);
+    // Both its own workflow and the hub's cover this one: a conflict, whose
+    // names are the union without the duplicate.
+    world.register(
+        "both",
+        Some(both),
+        Some(workflow_with_queues(
+            &[],
+            &[("mine", "Bo <b@x.io>"), ("shared", "Bo <b@x.io>")],
+        )),
+    );
+    // No workflow covers this one.
+    world.register("alone", Some(alone), None);
+    let names = |name: &str| {
+        world
+            .service
+            .declared_queue_names(&resolved(&world, name))
+            .unwrap()
+    };
+    assert_eq!(names("own"), ["alpha", "zeta"]);
+    assert_eq!(names("served"), ["hubbed", "shared"]);
+    assert_eq!(names("both"), ["hubbed", "mine", "shared"]);
+    // The hub's own workflow covers the hub too.
+    assert_eq!(names("hub"), ["hubbed", "shared"]);
+    assert_eq!(names("alone"), Vec::<String>::new());
+
+    // A root that is not registered is its own failure.
+    let error = world
+        .service
+        .declared_queue_names(&super::ResolvedRepository::registered(
+            i64::MAX,
+            world.root("alone").join("nowhere"),
+        ))
+        .err()
+        .map(|error| error.code());
+    assert_eq!(error, Some(ResultCode::RepositoryNotRegistered));
+}

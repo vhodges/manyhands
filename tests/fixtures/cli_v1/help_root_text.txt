@@ -120,5 +120,7 @@ Command catalog:
   agent list  List the factory's definition files at the primary branch, each marked published or not, with the repository's governance. Available now.
   agent show  Show one agent definition at the primary branch, with the observation agent save takes. Available now.
   agent check  Check the factory's definition files at the primary branch and report every problem and the repository's governance. Available now.
+  queue list  List the queues the workflows declare or open tickets name, over every registered repository. Available now.
+  queue show  Show a queue's open tickets from every registered repository in ready order, with its owners. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.

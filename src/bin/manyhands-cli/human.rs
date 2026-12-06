@@ -5,8 +5,9 @@ use manyhands::repository::{
     DefinitionGovernanceDto, DefinitionProblemDto, DependencyTreeDto, DependencyTreeNodeDto,
     DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
     ItemDtoKind, ItemListDto, KeyDto, KeyListDto, NewIdDto, OperationDto, OperationListDto,
-    PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication, RemoteDto, RemoteListDto,
-    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, TakeAlternativeDto,
+    PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication, QueueListDto,
+    QueueRepositoryDto, QueueShowDto, RemoteDto, RemoteListDto, RepositoryInspectionDto,
+    RepositoryListDto, RepositorySetupDto, TakeAlternativeDto, UnreadableRegistrationDto,
 };
 
 fn text(stdout: String) -> Human {
@@ -832,6 +833,75 @@ pub fn agent_check(data: &AgentCheckDto) -> Human {
     }
     output.stdout.push_str(&governance_lines(&data.governance));
     governance_note(&mut output, &data.governance);
+    output
+}
+
+/// One repository of a queue as a line: its root, whether the queue is
+/// declared there with its owners, and its count of open tickets.
+fn queue_repository_line(entry: &QueueRepositoryDto) -> String {
+    format!(
+        "  {}  declared={}  owners={}  open={}\n",
+        field(&entry.root),
+        entry.declared,
+        joined(&entry.owners),
+        entry.open
+    )
+}
+
+/// The registrations a queue read could not read, one line each, and the
+/// note that the others are all it gives.
+fn unreadable_registrations(output: &mut Human, unreadable: &[UnreadableRegistrationDto]) {
+    for registration in unreadable {
+        output.stdout.push_str(&format!(
+            "unreadable  {}  code={}\n",
+            field(&registration.root),
+            registration.code.as_str()
+        ));
+    }
+    if !unreadable.is_empty() {
+        output
+            .notes
+            .push("A registration could not be read: its queues are not listed.".to_owned());
+    }
+}
+
+pub fn queue_list(data: &QueueListDto) -> Human {
+    let mut output = text(String::new());
+    for queue in &data.queues {
+        output
+            .stdout
+            .push_str(&format!("queue  {}\n", field(&queue.name)));
+        for entry in &queue.repositories {
+            output.stdout.push_str(&queue_repository_line(entry));
+        }
+    }
+    unreadable_registrations(&mut output, &data.unreadable);
+    output
+}
+
+pub fn queue_show(data: &QueueShowDto) -> Human {
+    let mut output = text(format!("queue  {}\n", field(&data.name)));
+    for entry in &data.repositories {
+        output.stdout.push_str(&queue_repository_line(entry));
+    }
+    for ticket in &data.tickets {
+        output.stdout.push_str(&format!(
+            "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  closing={}  {}  {}\n",
+            field(&ticket.id),
+            optional(ticket.slug.as_deref()),
+            optional(ticket.status.as_deref()),
+            ticket.readiness.as_str(),
+            ticket
+                .priority
+                .map_or_else(|| "-".to_owned(), |priority| priority.to_string()),
+            optional(ticket.assignee.as_deref()),
+            optional(ticket.worker.as_deref()),
+            ticket.closing,
+            field(&ticket.root),
+            optional(ticket.title.as_deref()),
+        ));
+    }
+    unreadable_registrations(&mut output, &data.unreadable);
     output
 }
 

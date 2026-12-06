@@ -1477,3 +1477,68 @@ pub struct AgentCheckDto {
     pub problems: Vec<DefinitionProblemDto>,
     pub governance: DefinitionGovernanceDto,
 }
+
+/// What `queue list` reports: each queue a governing workflow declares or an
+/// open ticket names, by name, with its repositories, and the registrations
+/// that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueListDto {
+    pub queues: Vec<QueueSummaryDto>,
+    pub unreadable: Vec<UnreadableRegistrationDto>,
+}
+
+/// One queue in `queue list`: the repositories that declare it or have open
+/// tickets in it, in the order of their roots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueSummaryDto {
+    pub name: String,
+    pub repositories: Vec<QueueRepositoryDto>,
+}
+
+/// A queue in one registered repository. `owners` are the owners the
+/// workflows covering the repository give the queue: one when it is
+/// governed, several in a conflict, none when no covering workflow declares
+/// it. `declared` is `owners` not empty. `open` counts the tickets in the
+/// queue that are not closed, the closing ones included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueRepositoryDto {
+    pub root: String,
+    pub owners: Vec<String>,
+    pub declared: bool,
+    pub open: u64,
+}
+
+/// A registration the queue reads could not read, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnreadableRegistrationDto {
+    pub root: String,
+    pub code: ResultCode,
+}
+
+/// What `queue show` reports: the queue's open tickets from every
+/// registration in ready order, its repositories as `queue list` gives them,
+/// and the registrations that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueShowDto {
+    pub name: String,
+    pub tickets: Vec<QueueTicketDto>,
+    pub repositories: Vec<QueueRepositoryDto>,
+    pub unreadable: Vec<UnreadableRegistrationDto>,
+}
+
+/// One open ticket of a queue. `readiness` is the state a ticket's
+/// readiness has: `ready` or `blocked`. `closing` marks a ticket whose
+/// closure is not the primary's yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueTicketDto {
+    pub root: String,
+    pub id: String,
+    pub slug: Option<String>,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub readiness: ReadinessState,
+    pub priority: Option<u32>,
+    pub assignee: Option<String>,
+    pub worker: Option<String>,
+    pub closing: bool,
+}

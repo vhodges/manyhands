@@ -841,6 +841,13 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             Action::ALL.map(Action::as_str).to_vec(),
         ),
         (
+            "queue_show.schema.json",
+            "tickets.items.readiness",
+            [ReadinessState::Ready, ReadinessState::Blocked]
+                .map(ReadinessState::as_str)
+                .to_vec(),
+        ),
+        (
             "setup_mutation.schema.json",
             "type",
             SetupMutationType::ALL

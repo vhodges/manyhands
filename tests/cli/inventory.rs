@@ -103,6 +103,9 @@ const NO_INPUT: &[&str] = &[
     "agent list",
     "agent show",
     "agent check",
+    // ... and its reads of every registered repository's queues.
+    "queue list",
+    "queue show",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
@@ -361,6 +364,8 @@ const DATA: &[(&str, &[&str])] = &[
     ("agent list", &["agent_list"]),
     ("agent show", &["agent_show"]),
     ("agent check", &["agent_check"]),
+    ("queue list", &["queue_list"]),
+    ("queue show", &["queue_show"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -494,7 +499,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 92);
+    assert_eq!(catalogued.len(), 94);
 }
 
 #[test]

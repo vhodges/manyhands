@@ -125,6 +125,9 @@ const DESIGN: &[(&str, &[&str])] = &[
             "agent list",
             "agent show",
             "agent check",
+            // ... and its reads of the queues.
+            "queue list",
+            "queue show",
         ],
     ),
 ];
@@ -168,6 +171,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("host", "list" | "inspect")
                         | ("id", "new")
                         | ("request", "show" | "cancel")
+                        | ("queue", "list" | "show")
                 );
                 assert_eq!(
                     command.repo,

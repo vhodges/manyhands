@@ -11,9 +11,9 @@ use clap::ArgMatches;
 use manyhands::factory::{AgentFields, AgentPatch, MetadataPair, TakeInput};
 use manyhands::repository::{
     AgentAddInput, AgentCheckDto, AgentListDto, AgentSaveInput, AgentShowDto, Mutation,
-    QueueAddInput, QueueSaveInput, ReadError, RepositoryService,
+    QueueAddInput, QueueListDto, QueueSaveInput, QueueShowDto, ReadError, RepositoryService,
 };
-use manyhands::results::{Envelope, ResultCode};
+use manyhands::results::{Envelope, ResultCode, Scope};
 
 use crate::{
     admin,
@@ -67,6 +67,35 @@ pub fn agent_check(service: &RepositoryService, session: &Session, args: &ArgMat
         ))
     };
     read_output("agent check", session.json, answer(), human::agent_check)
+}
+
+/// `queue list`: every queue a workflow declares or an open ticket names,
+/// over every registration of the data directory in use.
+pub fn queue_list(service: &RepositoryService, session: &Session) -> Output {
+    let answer = || -> Result<Envelope<QueueListDto>, ReadError> {
+        Ok(Envelope::read_success(
+            "queue list",
+            Scope::default(),
+            service.queue_list()?,
+        ))
+    };
+    read_output("queue list", session.json, answer(), human::queue_list)
+}
+
+/// `queue show --name`: a queue's open tickets from every registration, in
+/// ready order.
+pub fn queue_show(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let answer = || -> Result<Envelope<QueueShowDto>, ReadError> {
+        let name = args
+            .get_one::<String>("name")
+            .ok_or_else(|| ReadError::new(ResultCode::InternalError))?;
+        Ok(Envelope::read_success(
+            "queue show",
+            Scope::default(),
+            service.queue_show(name)?,
+        ))
+    };
+    read_output("queue show", session.json, answer(), human::queue_show)
 }
 
 pub fn agent_add(

@@ -458,6 +458,8 @@ pub const CLI_CASES: &[&str] = &[
     "agent_list",
     "agent_show",
     "agent_check",
+    "queue_list",
+    "queue_show",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
     "context_cleanup_blocked_text",

@@ -2977,7 +2977,7 @@
           {
             "name": "--name",
             "required": true,
-            "summary": "The agent's name: the stem of its file under .manyhands/factory/agents/.",
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
             "value": "name"
           }
         ],
@@ -2998,6 +2998,29 @@
         ],
         "repository": "required",
         "summary": "Check the factory's definition files at the primary branch and report every problem and the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "queue list",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "List the queues the workflows declare or open tickets name, over every registered repository."
+      },
+      {
+        "available": true,
+        "command": "queue show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Show a queue's open tickets from every registered repository in ready order, with its owners."
       }
     ]
   },
