@@ -70,6 +70,7 @@ impl Workspace {
         self.status_read = None;
         self.tickets.clear();
         self.ticket_read = None;
+        self.declared_queues_read = None;
         // A Retry or a reload of the same repository keeps the filter text
         // and a held ID read; only another repository drops both (R-35).
         let to = self.navigation.selected().cloned();
@@ -208,6 +209,22 @@ impl Workspace {
     #[allow(clippy::result_large_err)]
     fn read_tickets(&mut self, stamp: Stamp, resolved: ResolvedRepository, cx: &mut Context<Self>) {
         let filter = read_filter();
+        // The queue names the repository's workflows declare, read beside the
+        // tickets under the same stamp: the details sheet suggests them
+        // (Cycle 04, R-17). A failed read leaves none; the list never waits
+        // on it.
+        let repo = resolved.clone();
+        self.declared_queues_read = Some(self.services.read(
+            ReadKind::DeclaredQueues,
+            stamp.clone(),
+            move |service| service.declared_queue_names(&repo),
+            cx,
+            |this: &mut Self, stamp, result, cx| {
+                if this.tickets.apply_declared_queues(stamp, result) {
+                    cx.notify();
+                }
+            },
+        ));
         self.ticket_read = Some(self.services.read(
             ReadKind::Tickets,
             stamp,

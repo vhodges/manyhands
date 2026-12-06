@@ -405,6 +405,12 @@ pub(crate) struct Tickets {
     /// kept over a busy or failed one and during a reload, dropped on a
     /// change of repository.
     unreadable: Vec<UnreadableFile>,
+    /// The queue names the repository's governing workflows declare, as
+    /// the last read of them gave (Cycle 04, R-17), which the details
+    /// sheet suggests beside the loaded tickets' queues. Kept over a
+    /// reload of the same repository until the new read lands; emptied by
+    /// a read that failed or was busy, a change of repository and a clear.
+    declared_queues: Vec<String>,
     view: TicketView,
     generations: Generations,
 }
@@ -426,6 +432,12 @@ impl Tickets {
     /// The list with the rows it kept over a reload.
     pub(crate) fn list(&self) -> &KeptList<Vec<TicketRow>> {
         &self.list
+    }
+
+    /// The queue names the repository's workflows declare, sorted and
+    /// without duplicates.
+    pub(crate) fn declared_queues(&self) -> &[String] {
+        &self.declared_queues
     }
 
     /// The rows under the query, derived whenever the read or the query
@@ -462,6 +474,7 @@ impl Tickets {
         if changed {
             self.list.clear();
             self.unreadable.clear();
+            self.declared_queues.clear();
         } else {
             self.list.reload();
         }
@@ -479,6 +492,7 @@ impl Tickets {
         self.repo = None;
         self.list.clear();
         self.unreadable.clear();
+        self.declared_queues.clear();
         self.derive();
     }
 
@@ -537,6 +551,24 @@ impl Tickets {
             self.unreadable = files;
             self.derive();
         }
+        true
+    }
+
+    /// The read of the declared queue names completed. False when it is no
+    /// longer wanted. One that gave its names replaces them; a failed or
+    /// busy one leaves none, and never fails the list (R-17).
+    pub(crate) fn apply_declared_queues(
+        &mut self,
+        stamp: Stamp,
+        result: ReadResult<Vec<String>>,
+    ) -> bool {
+        if !self.wanted(&stamp) {
+            return false;
+        }
+        self.declared_queues = match result {
+            ReadResult::Ok(names) => names,
+            ReadResult::Busy | ReadResult::Failed(_) => Vec::new(),
+        };
         true
     }
 
