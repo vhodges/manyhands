@@ -16,11 +16,11 @@ manyhands_kind: document
 
 **Spec:** [Cycle 04 design](2026-12-05-wave-07-cycle-04-factory-definitions-design.md) (revision 4), under the [Cycle document](../Cycles/wave-07-cycle-04-factory-definitions.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 4, not independently reviewed. Revision 2 split the write into Tasks 5, 6 and 7; revision 3 added the write's required outcomes (decision 12) and coverage that only grows without approval (decision 13); revision 4 restates the write's recovery as required outcomes W1 to W10 whose mechanism Task 6's design checkpoint decides, with no registry migration (decisions 14 and 15). The named edits are E-1 to E-26.
+Status: **approved** by the owner on 2026-12-05, at revision 4, not independently reviewed (Cycle document decision 16). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 6's design checkpoint and the final review. Revision 2 split the write into Tasks 5, 6 and 7; revision 3 added the write's required outcomes (decision 12) and coverage that only grows without approval (decision 13); revision 4 restates the write's recovery as required outcomes W1 to W10 whose mechanism Task 6's design checkpoint decides, with no registry migration (decisions 14 and 15). The named edits are E-1 to E-26.
 
 ## Global Constraints
 
-**Precondition.** The owner has approved the three documents, approved the named test edits, authorized implementation and chosen the execution method. Task 0 does not start before that.
+**Precondition.** The owner has approved the three documents, approved the named test edits, authorized implementation and chosen the execution method. Task 0 does not start before that. Met on 2026-12-05 (decision 16).
 
 **Roles.** The orchestrator runs the tasks, or dispatches one implementer per task and then a fresh reviewer, one at a time. It alone writes the ledger and ticket comments and publishes the ticket branch. Implementers never dispatch subagents and never edit ticket, comment or ledger files.
 
