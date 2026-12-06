@@ -124,6 +124,7 @@ pub struct ApprovalEntry<'a> {
     path: &'a str,
     digest: DefinitionDigest,
     content: &'a [u8],
+    reviewed: DefinitionDigest,
     by: ApprovedBy,
     at: OffsetDateTime,
     removed: bool,
@@ -131,11 +132,14 @@ pub struct ApprovalEntry<'a> {
 }
 
 impl<'a> ApprovalEntry<'a> {
-    /// The approval of `content`; its digest is the BLAKE3 hash of it.
+    /// The approval of `content`; its digest is the BLAKE3 hash of it, and
+    /// `reviewed` is the digest of the content that was reviewed: the approval
+    /// is a conflict when `content` is not that.
     pub fn file(
         source: &'a RepositoryUrl,
         path: &'a str,
         content: &'a [u8],
+        reviewed: DefinitionDigest,
         expected: PriorState,
         by: ApprovedBy,
         at: OffsetDateTime,
@@ -145,6 +149,7 @@ impl<'a> ApprovalEntry<'a> {
             path,
             digest: DefinitionDigest::of(content),
             content,
+            reviewed,
             by,
             at,
             removed: false,
@@ -167,6 +172,7 @@ impl<'a> ApprovalEntry<'a> {
             path,
             digest: DefinitionDigest::removal(source, path, approved),
             content: &[],
+            reviewed: DefinitionDigest::removal(source, path, approved),
             by,
             at,
             removed: true,
@@ -290,17 +296,22 @@ impl FactoryStore {
     }
 
     /// Approves `content` as the one version of `path` of `source`, replacing
-    /// its row when the row holds `expected`; its digest is that of `content`.
+    /// its row when the row holds `expected`; its digest is that of `content`,
+    /// which must be the `reviewed` digest.
+    #[allow(clippy::too_many_arguments)]
     pub fn approve(
         &self,
         source: &RepositoryUrl,
         path: &str,
         content: &[u8],
+        reviewed: DefinitionDigest,
         expected: PriorState,
         by: ApprovedBy,
         at: OffsetDateTime,
     ) -> Result<(), FactoryStoreError> {
-        self.approve_all(&[ApprovalEntry::file(source, path, content, expected, by, at)])
+        self.approve_all(&[ApprovalEntry::file(
+            source, path, content, reviewed, expected, by, at,
+        )])
     }
 
     /// Approves every entry in one transaction: all are written or none.
@@ -312,6 +323,13 @@ impl FactoryStore {
         let transaction =
             Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         for entry in entries {
+            // The bytes are not the ones that were reviewed: the file moved
+            // after the review.
+            if !entry.removed && entry.digest != entry.reviewed {
+                return Err(FactoryStoreError::Conflict {
+                    path: entry.path.to_owned(),
+                });
+            }
             let held = transaction
                 .query_row(
                     "SELECT digest, removed FROM definition_approvals
@@ -547,15 +565,26 @@ pub fn approved_coverage(store: &FactoryStore) -> Result<ApprovedCoverage, Facto
         return Ok(coverage);
     }
     let mut statement = store.connection.prepare(
-        "SELECT source, content FROM definition_approvals
+        "SELECT source, digest, content FROM definition_approvals
          WHERE path = ?1 AND removed = 0 ORDER BY source",
     )?;
     let rows = statement.query_map(params![WORKFLOW_PATH], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+        ))
     })?;
     for row in rows {
-        let (source, content) = row?;
-        coverage.insert(RepositoryUrl::from_normalised(source), serves(&content));
+        let (source, digest, content) = row?;
+        if DefinitionDigest::from_hex(&digest) != Some(DefinitionDigest::of(&content)) {
+            return Err(FactoryStoreError::Corrupt(format!(
+                "the digest {digest:?}, which is not that of its content"
+            )));
+        }
+        let url = RepositoryUrl::from_normalised(&source)
+            .ok_or_else(|| FactoryStoreError::Corrupt(format!("the source {source:?}")))?;
+        coverage.insert(url, serves(&content));
     }
     Ok(coverage)
 }

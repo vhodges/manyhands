@@ -47,6 +47,7 @@ fn approve(store: &FactoryStore, source: &RepositoryUrl, path: &str, text: &str)
             source,
             path,
             text.as_bytes(),
+            digest(text),
             prior(store, source, path),
             ApprovedBy::Approve,
             at(),
@@ -316,6 +317,7 @@ fn a_batch_of_approvals_is_one_transaction() {
         &source,
         AGENT,
         b"x\n",
+        digest("x\n"),
         PriorState::Absent,
         ApprovedBy::Write,
         at(),
@@ -329,6 +331,7 @@ fn a_batch_of_approvals_is_one_transaction() {
         &source,
         "bad",
         b"y\n",
+        digest("y\n"),
         PriorState::Absent,
         ApprovedBy::Write,
         at(),
@@ -471,6 +474,7 @@ fn an_approval_expects_the_row_it_was_reviewed_against() {
         &source,
         AGENT,
         b"x\n",
+        digest("x\n"),
         PriorState::Absent,
         ApprovedBy::Write,
         at(),
@@ -479,6 +483,7 @@ fn an_approval_expects_the_row_it_was_reviewed_against() {
         &source,
         other,
         b"y\n",
+        digest("y\n"),
         PriorState::Approved(digest("old\n")),
         ApprovedBy::Write,
         at(),
@@ -495,6 +500,7 @@ fn an_approval_expects_the_row_it_was_reviewed_against() {
             &source,
             other,
             b"y\n",
+            digest("y\n"),
             PriorState::Approved(digest("x\n")),
             ApprovedBy::Approve,
             at(),
@@ -507,6 +513,7 @@ fn an_approval_expects_the_row_it_was_reviewed_against() {
             &source,
             AGENT,
             b"z\n",
+            digest("z\n"),
             PriorState::Removed(digest("x\n")),
             ApprovedBy::Approve,
             at(),
@@ -539,6 +546,7 @@ fn an_approval_expects_the_row_it_was_reviewed_against() {
             &source,
             AGENT,
             b"w\n",
+            digest("w\n"),
             PriorState::Removed(token),
             ApprovedBy::Approve,
             at(),
@@ -559,5 +567,118 @@ fn a_failed_diff_fails_waiting() {
     assert!(matches!(
         waiting(None, &source, &files),
         Err(FactoryStoreError::Diff(_))
+    ));
+}
+
+/// An approval records the content that was reviewed: bytes whose digest is
+/// not the reviewed one (the tip moved after the review) are a conflict.
+#[test]
+fn an_approval_records_only_the_content_that_was_reviewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let source = source();
+    let moved = store.approve(
+        &source,
+        AGENT,
+        b"d2\n",
+        digest("d1\n"),
+        PriorState::Absent,
+        ApprovedBy::Approve,
+        at(),
+    );
+    assert!(
+        matches!(&moved, Err(FactoryStoreError::Conflict { path }) if path == AGENT),
+        "{moved:?}"
+    );
+    assert!(store.approved(&source, AGENT).unwrap().is_none());
+
+    // In a batch, the mismatch writes nothing of the other entries.
+    let good = ApprovalEntry::file(
+        &source,
+        AGENT,
+        b"a\n",
+        digest("a\n"),
+        PriorState::Absent,
+        ApprovedBy::Write,
+        at(),
+    );
+    let bad = ApprovalEntry::file(
+        &source,
+        ".manyhands/factory/agents/b.md",
+        b"d2\n",
+        digest("d1\n"),
+        PriorState::Absent,
+        ApprovedBy::Write,
+        at(),
+    );
+    assert!(matches!(
+        store.approve_all(&[good, bad]),
+        Err(FactoryStoreError::Conflict { .. })
+    ));
+    assert!(store.approved(&source, AGENT).unwrap().is_none());
+
+    approve(&store, &source, AGENT, "d2\n");
+    assert_eq!(
+        store.approved(&source, AGENT).unwrap().unwrap().digest,
+        digest("d2\n")
+    );
+}
+
+/// A source whose text `parse` would shorten (`.git.git` loses one `.git`
+/// on each parse) is stored and read back as written; a stored source that
+/// is no normalised URL is corrupt, never a panic; the digest of a workflow
+/// row is checked as `approved` checks it.
+#[test]
+fn approved_coverage_reads_odd_sources_and_refuses_corrupt_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let odd = RepositoryUrl::parse("host:a.git.git").unwrap();
+    assert_eq!(odd.as_str(), "host/a.git");
+    approve(
+        &store,
+        &odd,
+        WORKFLOW_PATH,
+        &format!("{HEAD}serves = [\"host:org/x\"]\n"),
+    );
+    let coverage = approved_coverage(&store).unwrap();
+    assert!(coverage.has_workflow(&odd));
+    assert_eq!(
+        coverage.serves(&odd),
+        [RepositoryUrl::parse("host:org/x").unwrap()]
+    );
+
+    let connection = Connection::open(dir.path().join("store.sqlite3")).unwrap();
+    let insert = |source: &str, digest: DefinitionDigest, content: &[u8]| {
+        connection
+            .execute(
+                "INSERT INTO definition_approvals
+                    (source, path, digest, content, approved_at, approved_by, removed)
+                 VALUES (?1, ?2, ?3, ?4, '2027-01-15T08:00:00Z', 'approve', 0)",
+                rusqlite::params![source, WORKFLOW_PATH, digest.to_hex(), content],
+            )
+            .unwrap();
+    };
+    for source in ["", "host", "/org/repo", "host/", "ho st/a", "host/a\u{1}b"] {
+        insert(source, digest(HEAD), HEAD.as_bytes());
+        assert!(
+            matches!(
+                approved_coverage(&store),
+                Err(FactoryStoreError::Corrupt(_))
+            ),
+            "{source:?}"
+        );
+        connection
+            .execute(
+                "DELETE FROM definition_approvals WHERE source = ?1",
+                [source],
+            )
+            .unwrap();
+    }
+    assert!(approved_coverage(&store).is_ok());
+
+    insert("host/mismatch", digest("other\n"), HEAD.as_bytes());
+    assert!(matches!(
+        approved_coverage(&store),
+        Err(FactoryStoreError::Corrupt(_))
     ));
 }
