@@ -2,12 +2,12 @@
 //! for the details sheet on its field, by emitting `OpenDetails`; the
 //! workspace opens the sheet from it (`sheet::open_details`).
 //!
-//! A ticket shows Type, Status (tinted for known values), Project, Team,
-//! Queue, Priority, Assignee and Worker (the last two by name, each only
-//! when the ticket has it), Parent by its short code, and Waiting on while it is blocked. A
-//! document shows Status, Author and Date, each only when its key holds a
-//! string (fact 58), and Updated, relative to `changed_at`. Both end with
-//! All details. An item read by path has none.
+//! A ticket shows, each only when the ticket has it, Type, Status (tinted
+//! for known values), Project, Team, Queue, Priority, Assignee and Worker
+//! (the last two by name), Parent by its short code, and Waiting on while
+//! it is blocked. A document shows Status, Author and Date, each only when
+//! its key holds a string (fact 58), and Updated, relative to
+//! `changed_at`. Both end with All details. An item read by path has none.
 
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,

@@ -51,12 +51,12 @@ pub(crate) const FILE_VALUE_NOT_VALID: &str = "The file's value is not valid; se
 const NOT_A_PERSON: &str = "@manyhands.invalid";
 
 /// Whether `identity` names a person: a valid identity whose address is not
-/// at `manyhands.invalid`.
+/// at `manyhands.invalid`, whatever the case of the domain.
 fn is_person(identity: &str) -> bool {
     is_valid_identity(identity)
         && !identity
             .strip_suffix('>')
-            .is_some_and(|rest| rest.ends_with(NOT_A_PERSON))
+            .is_some_and(|rest| rest.to_ascii_lowercase().ends_with(NOT_A_PERSON))
 }
 
 /// How many values a field's suggestions show at most.
@@ -133,8 +133,8 @@ pub(crate) fn value(fields: &DraftFields, field: Field) -> Option<&str> {
 }
 
 /// `fields` with `field` holding `typed`, exactly as typed. An emptied
-/// Project or Team is absent (R-27). A field their kind does not name
-/// leaves them as they are.
+/// Project, Team, Queue, Priority or Assignee is absent (R-27). A field
+/// their kind does not name leaves them as they are.
 pub(crate) fn with_value(fields: &DraftFields, field: Field, typed: &str) -> DraftFields {
     let mut fields = fields.clone();
     let optional = (!typed.is_empty()).then(|| typed.to_owned());

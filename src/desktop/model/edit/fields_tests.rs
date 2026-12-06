@@ -138,7 +138,7 @@ fn the_save_gate_names_a_missing_field_before_an_invalid_one() {
 /// assignee is added only when it is a person's identity (R-6); Priority
 /// has no suggestions.
 #[test]
-fn queues_are_suggested_from_open_tickets() {
+fn queue_and_assignee_suggestions_follow_their_rules() {
     let rows = [
         row(ClosureState::Open, "q1"),
         row(ClosureState::Closing, "q2"),
@@ -235,6 +235,11 @@ fn identities_are_suggested_from_every_ticket() {
             ClosureState::Closed,
             None,
             Some("worker-1 <noreply@manyhands.invalid>"),
+        ),
+        person_row(
+            ClosureState::Closed,
+            None,
+            Some("Agent <bot@Manyhands.Invalid>"),
         ),
     ];
     let mut suggestions = Suggestions::default();

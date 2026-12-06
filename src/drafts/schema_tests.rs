@@ -222,3 +222,11 @@ fn an_unknown_kind_or_bad_id_is_damaged() {
         );
     }
 }
+
+#[test]
+fn version_zero_is_damaged() {
+    let mut value: serde_json::Value = serde_json::from_slice(&encode(&ticket_draft())).unwrap();
+    value["version"] = serde_json::json!(0);
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert_eq!(decode(&bytes).err(), Some(UnreadableReason::Damaged));
+}

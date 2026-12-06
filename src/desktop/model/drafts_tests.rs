@@ -449,39 +449,43 @@ fn a_failed_store_again_keeps_its_text_error_and_moved_base() {
 }
 
 /// A never-created ticket's tab shows the queue, priority and assignee
-/// its draft holds; a priority that is not a number is not shown.
+/// its draft holds; a priority that is not a number, a queue with a control
+/// character and an assignee that is not an identity are not shown.
 #[test]
 fn a_new_ticket_shows_its_queue_priority_and_assignee() {
-    let ticket = |priority: &str| DraftFields::Ticket {
+    let ticket = |queue: &str, priority: &str, assignee: &str| DraftFields::Ticket {
         title: "T".to_owned(),
         ticket_type: "task".to_owned(),
         status: "open".to_owned(),
         project: None,
         team: None,
-        queue: Some("q".to_owned()),
+        queue: Some(queue.to_owned()),
         priority: Some(priority.to_owned()),
-        assignee: Some("ada".to_owned()),
+        assignee: Some(assignee.to_owned()),
         deps: Vec::new(),
         parent: None,
         body: String::new(),
     };
     let draft_base = base("T");
     let id = TICKET.parse().unwrap();
-    let shown = |priority: &str| {
+    let shown = |queue: &str, priority: &str, assignee: &str| {
         shown_new_item(
             ItemDtoKind::Ticket,
             &id,
             &draft_base,
-            &ticket(priority),
+            &ticket(queue, priority, assignee),
             false,
         )
         .fields
     };
-    let two = shown("2");
+    let ada = "Ada Lovelace <ada@example.com>";
+    let two = shown("q", "2", ada);
     assert_eq!(
         (two.queue.as_deref(), two.priority, two.assignee.as_deref()),
-        (Some("q"), Some(2), Some("ada"))
+        (Some("q"), Some(2), Some(ada))
     );
     assert_eq!((two.worker, two.worker_since), (None, None));
-    assert_eq!(shown("x").priority, None);
+    assert_eq!(shown("q", "x", ada).priority, None);
+    let invalid = shown("q\u{7}", "2", "ada");
+    assert_eq!((invalid.queue, invalid.assignee), (None, None));
 }

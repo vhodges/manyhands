@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use manyhands::{
-    canonical::ItemId,
+    canonical::{ItemId, is_valid_identity, is_valid_queue},
     drafts::{
         BaseContext, ContextKind, DraftBase, DraftFields, DraftTarget, ItemKind, is_new_item_base,
         priority_of,
@@ -101,7 +101,8 @@ pub(crate) fn new_item_draft(
 /// tab reads it (design, Create: the new tab opens editing, with its header
 /// built from the draft's fields): the draft's named fields over its base's
 /// path and context kind, open, with no body, short code, relationship,
-/// readiness, other key or problem. A field left empty is not shown. Once
+/// readiness, other key or problem. A field left empty, and a queue,
+/// priority or assignee that is not valid, is not shown. Once
 /// `created`, its context kind is Active, whatever the base holds: every
 /// create commits in the item's own private context, the one its Create
 /// prepare made ready (Part D fix 2, N2).
@@ -131,9 +132,9 @@ pub(crate) fn shown_new_item(
             project.clone(),
             team.clone(),
             TicketFieldsDto {
-                queue: queue.clone(),
+                queue: queue.clone().filter(|text| is_valid_queue(text)),
                 priority: priority.as_deref().and_then(priority_of),
-                assignee: assignee.clone(),
+                assignee: assignee.clone().filter(|text| is_valid_identity(text)),
                 worker: None,
                 worker_since: None,
             },

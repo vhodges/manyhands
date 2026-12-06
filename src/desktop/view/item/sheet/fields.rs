@@ -291,8 +291,8 @@ impl ItemPane {
     }
 
     /// `row`, the row of `field`, as a control: its label, the Kit input,
-    /// its message while it is required and empty, and its suggestions
-    /// while focus is in it. `None` while the fields are not controls.
+    /// its message while it is required and empty or its value is not
+    /// valid, and its suggestions while focus is in it. `None` while the fields are not controls.
     pub(super) fn control_row(
         &self,
         row: Row,
@@ -392,7 +392,8 @@ impl ItemPane {
         if !self.controls_editable() {
             return;
         }
-        // The read's open conforming tickets, whatever the filters (R-33).
+        // The read's tickets, whatever the filters (R-33): the open ones give
+        // the values, every one the people.
         let rows = tickets
             .list()
             .rows()

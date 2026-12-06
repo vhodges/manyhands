@@ -1,11 +1,12 @@
 //! A ticket's details (design, Details sheet, Ticket): Title, Type and
 //! Status, required; Project, Team, Queue, Priority and Assignee, each a
 //! control while editing (`fields`); the worker record, when it has one,
-//! as the Worker and Worker since rows, read only; then its relationships: Parent, Waiting on with the
-//! readiness note, Dependents and Children, each D1's rows, and the
-//! relationship problems (R-54), Parent and Waiting on holding the
-//! session's relationships while it is shown (`relations_edit`); then
-//! Other fields, the Facts, the Problems and the Inspect link.
+//! as the Worker and Worker since rows, read only; then its
+//! relationships: Parent, Waiting on with the readiness note, Dependents
+//! and Children, each D1's rows, and the relationship problems (R-54),
+//! Parent and Waiting on holding the session's relationships while it is
+//! shown (`relations_edit`); then Other fields, the Facts, the Problems
+//! and the Inspect link.
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight,
