@@ -187,9 +187,9 @@ const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DOCUMENT_DIRECTORY_DEPTH: usize = 16;
-const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 100_000;
 const MAX_MANAGED_DIRECTORY_DEPTH: usize = 1;
-const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 100_000;
 type LifecycleLeaseHook = (LifecycleLeasePhase, Box<dyn FnOnce() + Send>);
 type PollBoundaryHook = Box<dyn FnMut(FailurePoint, Option<usize>) + Send>;
 #[cfg(unix)]
@@ -11781,13 +11781,29 @@ fn collect_managed_sources(
     Ok(())
 }
 
+const MANAGED_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the managed item directories exceed the bounded canonical source traversal limit";
+const DOCUMENT_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the docs directory exceeds the bounded canonical source traversal limit";
+
 fn managed_traversal_limit_error(root: &Path, operation: RepositoryOperation) -> RepositoryError {
     RepositoryError::new(
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the managed item directories exceed the bounded canonical source traversal limit",
+        MANAGED_TRAVERSAL_LIMIT_MESSAGE,
     )
+}
+
+/// Whether `error` is one of the two canonical source traversal's own
+/// bounds, entries or depth, and not another `InvalidPath`.
+fn is_traversal_limit_error(error: &RepositoryError) -> bool {
+    error.kind == RepositoryErrorKind::InvalidPath
+        && [
+            MANAGED_TRAVERSAL_LIMIT_MESSAGE,
+            DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
+        ]
+        .contains(&error.message.as_str())
 }
 
 fn collect_document_sources(
@@ -11834,7 +11850,7 @@ fn document_traversal_limit_error(root: &Path, operation: RepositoryOperation) -
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the docs directory exceeds the bounded canonical source traversal limit",
+        DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
     )
 }
 

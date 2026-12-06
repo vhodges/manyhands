@@ -622,12 +622,20 @@ fn checked_target(
         };
         let operation = RepositoryOperation::RepositorySnapshot;
         if filesystem {
-            validate_context_worktree(&repository, &context, true, operation)
+            validate_context_worktree(&repository, &context, true, operation).map_err(|error| {
+                // A worktree beyond the traversal's bound is not an item that
+                // is not materialized; the bound's own error says what to remove.
+                if is_traversal_limit_error(&error) {
+                    SynchronizationError::Repository(error)
+                } else {
+                    SynchronizationError::TargetNotMaterialized
+                }
+            })?;
         } else {
             validate_context_worktree_identity(&repository, &context, operation)
                 .and_then(|()| service.validate_context_tree(&linked, &context, operation))
+                .map_err(|_| SynchronizationError::TargetNotMaterialized)?;
         }
-        .map_err(|_| SynchronizationError::TargetNotMaterialized)?;
     }
     require_clean_target(&linked, target)?;
     Ok(linked)

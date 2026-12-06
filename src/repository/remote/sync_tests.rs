@@ -1337,6 +1337,58 @@ fn materialized_context_uses_existing_authoring_identity_and_checks_its_own_work
         b"context dirty"
     );
 }
+/// A worktree beyond the canonical source traversal's bound is the bound's
+/// own `invalid_path`, not an item that is not materialized; any other
+/// refusal of the worktree check stays `TargetNotMaterialized`.
+#[test]
+fn a_worktree_beyond_the_traversal_bound_is_reported_as_invalid_path() {
+    let (root, _data, service) = fixture();
+    let item_id: crate::repository::canonical::ItemId =
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let saved = service.save_ticket(SaveTicketRequest {
+        target: AuthoringTarget {
+            root: root.path().into(),
+            kind: AuthoringKind::Ticket,
+            item_id: item_id.clone(),
+            intent: ContextIntent::Create,
+            operation_id: OperationId::new(),
+        },
+        draft: TicketDraft {
+            title: "Fixture".into(),
+            body: "fixture".into(),
+            ticket_type: "task".into(),
+            status: "open".into(),
+            project: None,
+            team: None,
+        },
+        expected_path: ExpectedPathObservation::Missing,
+    });
+    let context = match saved.unwrap() {
+        SaveOutcome::Saved { context, .. } | SaveOutcome::IndexPending { context, .. } => context,
+        _ => panic!("missing context"),
+    };
+    let target = SynchronizationTarget::Context {
+        kind: AuthoringKind::Ticket,
+        item_id,
+    };
+    // The check passes on the materialized context as it is.
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    // A folder inside a comment folder breaks MAX_MANAGED_DIRECTORY_DEPTH.
+    fs::create_dir_all(context.worktree.join(".manyhands/comments/folder/nested")).unwrap();
+    let Err(SynchronizationError::Repository(error)) =
+        inspected_target(&service, root.path(), "main", &target)
+    else {
+        panic!("the traversal bound's own error");
+    };
+    assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+    // Another refusal of the check is still an item that is not materialized.
+    fs::remove_dir_all(context.worktree.join(".manyhands/comments/folder")).unwrap();
+    fs::write(context.worktree.join(".git"), b"gitdir: /nonexistent\n").unwrap();
+    assert!(matches!(
+        inspected_target(&service, root.path(), "main", &target),
+        Err(SynchronizationError::TargetNotMaterialized)
+    ));
+}
 /// R-SDD-52: a context tree the service accepted is not walked again for
 /// the same item. Another item, another kind or another tree is walked; a
 /// refused tree is walked each time; and the key also holds the tree's
