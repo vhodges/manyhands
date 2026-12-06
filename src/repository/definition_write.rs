@@ -491,7 +491,11 @@ impl RepositoryService {
         discovery_pending: bool,
     ) -> Result<DefinitionWriteOutcome, RepositoryError> {
         let branch = checked_out_branch(repository, &root, OPERATION)?;
-        let plan = self.plan_from_accepted(request, repository, &root, path, &branch)?;
+        let plan = match self.plan_from_accepted(request, repository, &root, path, &branch)? {
+            Planned::Write(plan) => plan,
+            // A write that changed nothing answers so again.
+            Planned::Unchanged(outcome) => return Ok(outcome),
+        };
         let tip = repository
             .refname_to_id(&plan.branch_ref)
             .map_err(|error| git_error(&root, error))?;
@@ -500,7 +504,16 @@ impl RepositoryService {
                 let approval = self.approval(&plan, ApprovalMode::Read);
                 Ok(plan.outcome(approval, commit, discovery_pending))
             }
-            Own::Missing | Own::Unrecognised => Err(self.unrecognised(&root, request)),
+            // A call indexing under the row has a row to name; a row that
+            // ended has none, and its commit is simply not in the history.
+            Own::Missing | Own::Unrecognised if discovery_pending => {
+                Err(self.unrecognised(&root, request))
+            }
+            Own::Missing | Own::Unrecognised => Err(error(
+                &root,
+                RepositoryErrorKind::ExternalChange,
+                "the definition write's commit is not in the primary branch's history",
+            )),
         }
     }
 
@@ -514,8 +527,7 @@ impl RepositoryService {
     }
 
     /// The plan of a write whose configuration, base and bytes are those of
-    /// the accepted tip: what a retry, and a first run once it has found the
-    /// tip to be the accepted one, works from.
+    /// the accepted tip: what a retry works from.
     fn plan_from_accepted(
         &self,
         request: &DefinitionWriteRequest,
@@ -523,7 +535,7 @@ impl RepositoryService {
         root: &Path,
         path: String,
         branch: &str,
-    ) -> Result<Plan, RepositoryError> {
+    ) -> Result<Planned, RepositoryError> {
         let config = configuration_at(repository, root, request.accepted_at)?;
         if config.primary_branch != branch {
             return Err(error(
@@ -532,9 +544,34 @@ impl RepositoryService {
                 "the configured primary branch must be checked out to write a definition",
             ));
         }
-        let base_entry = entry_at(repository, root, request.accepted_at, &path)?;
+        self.plan_write(
+            request,
+            repository,
+            root,
+            path,
+            branch,
+            &config,
+            request.accepted_at,
+        )
+    }
+
+    /// Steps 4 and 5, for a first run and a retry alike: the base at
+    /// `commit` (the accepted tip), the checks on it, and the new bytes.
+    /// `Unchanged` is the answer of a write that changes nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_write(
+        &self,
+        request: &DefinitionWriteRequest,
+        repository: &Repository,
+        root: &Path,
+        path: String,
+        branch: &str,
+        config: &RepositoryConfig,
+        commit: Oid,
+    ) -> Result<Planned, RepositoryError> {
+        let base_entry = entry_at(repository, root, commit, &path)?;
         let base = match base_entry {
-            Some((id, mode)) if mode == REGULAR => Some(
+            Some((id, REGULAR)) => Some(
                 repository
                     .find_blob(id)
                     .map_err(|error| git_error(root, error))?
@@ -550,33 +587,57 @@ impl RepositoryService {
             }
             None => None,
         };
-        let new_bytes = match apply_definition_write(base.as_deref(), &request.write) {
-            Ok(WriteResult::Bytes(bytes)) => bytes,
-            Ok(WriteResult::Unchanged) => {
+        if let DefinitionWrite::AgentSave { observation, .. } = &request.write {
+            // An absent base is `path_not_found` before the observation is
+            // compared with it.
+            let Some(base) = &base else {
+                return Err(error(
+                    root,
+                    RepositoryErrorKind::PathNotFound,
+                    "the agent definition file is not there",
+                ));
+            };
+            if *observation != DefinitionDigest::of(base).to_hex() {
                 return Err(error(
                     root,
                     RepositoryErrorKind::ExternalChange,
-                    "the definition file already is what the write makes it",
+                    "the agent definition file changed since it was read",
                 ));
+            }
+        }
+        let source = self.source_of(repository, config);
+        let name = name_of(&request.write);
+        let new_bytes = match apply_definition_write(base.as_deref(), &request.write) {
+            Ok(WriteResult::Bytes(bytes)) => bytes,
+            Ok(WriteResult::Unchanged) => {
+                let digest = base
+                    .as_deref()
+                    .map(DefinitionDigest::of)
+                    .expect("an unchanged write has a base");
+                return Ok(Planned::Unchanged(DefinitionWriteOutcome {
+                    path,
+                    name,
+                    source,
+                    change: None,
+                    digest,
+                    approval: None,
+                    commit_oid: None,
+                    discovery_pending: false,
+                }));
             }
             Err(refused) => return Err(refusal(root, refused.code, refused.reason)),
         };
-        let source = config
-            .publication_remote
-            .as_deref()
-            .and_then(|name| repository.find_remote(name).ok())
-            .and_then(|remote| remote.url().and_then(RepositoryUrl::parse));
-        Ok(Plan {
+        Ok(Planned::Write(Plan {
             root: root.to_owned(),
-            name: name_of(&request.write),
+            name,
             path,
             branch_ref: format!("refs/heads/{branch}"),
-            accepted: request.accepted_at,
+            accepted: commit,
             source,
             base,
             base_entry,
             new_bytes,
-        })
+        }))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -600,14 +661,14 @@ impl RepositoryService {
                         return Ok(outcome);
                     }
                     Err(error) => {
-                        let _ = self.discard_lifecycle(&root, OPERATION, record);
+                        self.discard_lifecycle(&root, OPERATION, record)?;
                         return Err(error);
                     }
                 };
                 let identity = match self.identity_of(&repository, &root) {
                     Ok(identity) => identity,
                     Err(error) => {
-                        let _ = self.discard_lifecycle(&root, OPERATION, record);
+                        self.discard_lifecycle(&root, OPERATION, record)?;
                         return Err(error);
                     }
                 };
@@ -619,12 +680,16 @@ impl RepositoryService {
                 let step = record.completed_step;
                 let branch = checked_out_branch(&repository, &root, OPERATION)?;
                 let plan =
-                    match self.plan_from_accepted(&request, &repository, &root, path, &branch) {
-                        Ok(plan) => plan,
-                        Err(error) if error.kind == RepositoryErrorKind::WrongCheckedOutBranch => {
-                            return Err(error);
+                    match self.plan_from_accepted(&request, &repository, &root, path, &branch)? {
+                        Planned::Write(plan) => plan,
+                        // The first run reached its intent with bytes to write.
+                        Planned::Unchanged(_) => {
+                            return Err(error(
+                                &root,
+                                RepositoryErrorKind::ExternalChange,
+                                "the definition file already is what the write makes it",
+                            ));
                         }
-                        Err(error) => return Err(error),
                     };
                 let tip = repository
                     .refname_to_id(&plan.branch_ref)
@@ -658,7 +723,7 @@ impl RepositoryService {
                         let identity = match self.identity_of(&repository, &root) {
                             Ok(identity) => identity,
                             Err(error) => {
-                                let _ = self.discard_lifecycle(&root, OPERATION, record);
+                                self.discard_lifecycle(&root, OPERATION, record)?;
                                 return Err(error);
                             }
                         };
@@ -667,7 +732,7 @@ impl RepositoryService {
                     Own::Missing => {
                         // W3: the repository moved after the intent, and
                         // nothing of the write was made.
-                        let _ = self.discard_lifecycle(&root, OPERATION, record);
+                        self.discard_lifecycle(&root, OPERATION, record)?;
                         Err(error(
                             &root,
                             RepositoryErrorKind::ExternalChange,
@@ -746,13 +811,11 @@ impl RepositoryService {
         // Step 3: the path clean, by comparing what the commit, the index
         // and the working tree hold of it, through the filters.
         let base_entry = entry_at(repository, root, tip, &path)?;
-        if let Some((_, mode)) = base_entry
-            && !matches!(mode, REGULAR | 0o100_755 | 0o120_000)
-        {
+        if base_entry.is_some_and(|(_, mode)| mode != REGULAR) {
             return Err(error(
                 root,
                 RepositoryErrorKind::OccupiedItemPath,
-                "the definition path holds something that is not a file",
+                "the definition path holds something that is not a regular file",
             ));
         }
         let mut index = repository.index().map_err(|error| git_error(root, error))?;
@@ -769,66 +832,15 @@ impl RepositoryService {
                 "the definition file differs among the primary branch, the index and the working tree",
             ));
         }
-        // Step 4: the base. A regular file only.
-        let base = match base_entry {
-            Some((id, REGULAR)) => Some(
-                repository
-                    .find_blob(id)
-                    .map_err(|error| git_error(root, error))?
-                    .content()
-                    .to_vec(),
-            ),
-            Some(_) => {
-                return Err(error(
-                    root,
-                    RepositoryErrorKind::OccupiedItemPath,
-                    "the definition path holds something that is not a regular file",
-                ));
-            }
-            None => None,
+        // Steps 4 and 5: the base and the new bytes.
+        let plan = match self.plan_write(request, repository, root, path, &branch, &config, tip)? {
+            Planned::Write(plan) => plan,
+            unchanged @ Planned::Unchanged(_) => return Ok(unchanged),
         };
-        if let DefinitionWrite::AgentSave { observation, .. } = &request.write {
-            // An absent base is `path_not_found` before the observation is
-            // compared with it.
-            let Some(base) = &base else {
-                return Err(error(
-                    root,
-                    RepositoryErrorKind::PathNotFound,
-                    "the agent definition file is not there",
-                ));
-            };
-            if *observation != DefinitionDigest::of(base).to_hex() {
-                return Err(error(
-                    root,
-                    RepositoryErrorKind::ExternalChange,
-                    "the agent definition file changed since it was read",
-                ));
-            }
-        }
-        // Step 5: the new bytes.
-        let new_bytes = match apply_definition_write(base.as_deref(), &request.write) {
-            Ok(WriteResult::Bytes(bytes)) => bytes,
-            Ok(WriteResult::Unchanged) => {
-                let digest = base
-                    .as_deref()
-                    .map(DefinitionDigest::of)
-                    .expect("an unchanged write has a base");
-                return Ok(Planned::Unchanged(DefinitionWriteOutcome {
-                    path,
-                    name: name_of(&request.write),
-                    source: self.source_of(repository, &config),
-                    change: None,
-                    digest,
-                    approval: None,
-                    commit_oid: None,
-                    discovery_pending: false,
-                }));
-            }
-            Err(refused) => return Err(refusal(root, refused.code, refused.reason)),
-        };
+        let (path, new_bytes) = (&plan.path, &plan.new_bytes);
         // Step 6: the new file checked against the set with it in place; a
         // problem of the file that the base did not have refuses.
-        let new_tree = tree_with(repository, root, tip, &path, &new_bytes)?;
+        let new_tree = tree_with(repository, root, tip, path, new_bytes)?;
         let after = read_definition_tree(
             repository,
             &repository
@@ -838,8 +850,8 @@ impl RepositoryService {
         .map_err(|error| git_error(root, error))?;
         let before = read_definition_tree(repository, &commit_tree)
             .map_err(|error| git_error(root, error))?;
-        let mut known = problems_of(before.as_ref(), &path);
-        for problem in problems_of(after.as_ref(), &path) {
+        let mut known = problems_of(before.as_ref(), path);
+        for problem in problems_of(after.as_ref(), path) {
             match known.iter().position(|held| *held == problem) {
                 Some(position) => {
                     known.swap_remove(position);
@@ -861,17 +873,7 @@ impl RepositoryService {
                 }
             }
         }
-        Ok(Planned::Write(Plan {
-            root: root.to_owned(),
-            name: name_of(&request.write),
-            path,
-            branch_ref,
-            accepted: tip,
-            source: self.source_of(repository, &config),
-            base,
-            base_entry,
-            new_bytes,
-        }))
+        Ok(Planned::Write(plan))
     }
 
     fn source_of(
@@ -925,7 +927,7 @@ impl RepositoryService {
             Ok(commit) => commit,
             Err(error) if error.code() == ErrorCode::Modified => {
                 // W7: the primary moved since it was read; nothing was made.
-                let _ = self.discard_lifecycle(root, OPERATION, record);
+                self.discard_lifecycle(root, OPERATION, record)?;
                 return Err(self::error(
                     root,
                     RepositoryErrorKind::ExternalChange,
@@ -1133,7 +1135,9 @@ impl RepositoryService {
             // On the primary's first-parent line, not a merge's other side.
             let mut on_the_line = false;
             let mut at = tip;
-            for _ in 0..100_000 {
+            // The first-parent chain is finite and ends at the root, so the
+            // walk needs no bound of its own.
+            loop {
                 if at == found.id() {
                     on_the_line = true;
                     break;
@@ -1227,7 +1231,7 @@ impl RepositoryService {
             // written over.
             if let (Some(started), Some(held)) = (later_than, row.as_ref())
                 && held.by == ApprovedBy::Approve
-                && held.at.unix_timestamp() > started
+                && held.at.unix_timestamp() >= started
             {
                 return ApprovalByWrite::Waiting;
             }

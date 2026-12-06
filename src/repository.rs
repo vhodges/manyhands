@@ -535,7 +535,6 @@ pub struct RepositoryService {
     identity_lock_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Where the factory's approvals are kept, when the service has one:
     /// the library never reads the environment for it, nor creates it.
-    #[allow(dead_code)] // Read by the definition write step.
     factory_directory: Option<PathBuf>,
     /// What the request records read the time from.
     clock: Arc<dyn mutation::Clock>,

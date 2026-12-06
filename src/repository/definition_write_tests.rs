@@ -342,6 +342,33 @@ impl Fx {
             .unwrap()
     }
 
+    /// Commits `bytes` at `path` with `mode` (an executable, a link) on the
+    /// primary, and checks the tree out so that the working tree and the
+    /// index are clean.
+    fn commit_entry(&self, path: &str, bytes: &[u8], mode: git2::FileMode) {
+        let parent = self.repo.find_commit(self.tip()).unwrap();
+        let mut update = TreeUpdateBuilder::new();
+        update.upsert(path, self.repo.blob(bytes).unwrap(), mode);
+        let tree = update
+            .create_updated(&self.repo, &parent.tree().unwrap())
+            .unwrap();
+        let tree = self.repo.find_tree(tree).unwrap();
+        let sig = Signature::now("Fixture", "fixture@example.invalid").unwrap();
+        self.repo
+            .commit(
+                Some("refs/heads/main"),
+                &sig,
+                &sig,
+                "entry",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+        self.repo
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+    }
+
     fn blob_at(&self, commit: Oid, path: &str) -> Option<Vec<u8>> {
         let tree = self.repo.find_commit(commit).unwrap().tree().unwrap();
         let entry = tree.get_path(Path::new(path)).ok()?;
@@ -972,6 +999,33 @@ fn every_refusal_of_the_write_step() {
             ends: Ends::Refused(ResultCode::WorktreeNotClean),
         },
         Row {
+            label: "occupied: a committed executable at the path",
+            workflow: true,
+            arrange: |fx| {
+                fx.commit_entry(AGENT_A, b"#!/bin/sh\n", git2::FileMode::BlobExecutable);
+                add_agent("a")
+            },
+            ends: Ends::Refused(ResultCode::OccupiedPath),
+        },
+        Row {
+            label: "occupied: a committed symbolic link at the path",
+            workflow: true,
+            arrange: |fx| {
+                fx.commit_entry(AGENT_A, b"elsewhere", git2::FileMode::Link);
+                add_agent("a")
+            },
+            ends: Ends::Refused(ResultCode::OccupiedPath),
+        },
+        Row {
+            label: "occupied: a tree at the path",
+            workflow: true,
+            arrange: |fx| {
+                fx.commit_by_hand(".manyhands/factory/agents/a.md/inner", b"1\n");
+                add_agent("a")
+            },
+            ends: Ends::Refused(ResultCode::OccupiedPath),
+        },
+        Row {
             label: "agent save with a stale observation",
             workflow: true,
             arrange: |fx| {
@@ -1332,6 +1386,67 @@ fn every_required_outcome_of_a_stopped_write() {
                 assert_eq!(rows[0].2, digest(&base).to_hex(), "the base stays approved");
                 assert_eq!(rows[0].5, "approve");
                 assert_eq!(fx.standing(&request), AbandonableOperation::Completed);
+            }),
+        ),
+        (
+            "W4: the owner approved the base in the second the operation began: the retry leaves it too",
+            Box::new(|| {
+                let fx = Fx::new();
+                let base = made(None, &add_agent("a"));
+                fx.commit_by_hand(AGENT_A, &base);
+                fx.approve(AGENT_A, &base, ApprovedBy::Approve);
+                let request = fx.request(save_agent("a", &base, body("New.\n")));
+                let new = made(Some(&base), &request.write);
+                fx.stop_at(FailurePoint::AfterDefinitionApproval, &request);
+                assert_eq!(fx.store_rows()[0].2, digest(&new).to_hex());
+                // `factory approve` of the published base, later than the
+                // operation began.
+                fx.store()
+                    .approve(
+                        &fx.source(),
+                        AGENT_A,
+                        &base,
+                        digest(&base),
+                        PriorState::Approved(digest(&new)),
+                        ApprovedBy::Approve,
+                        OffsetDateTime::from_unix_timestamp(NOW).unwrap(),
+                    )
+                    .unwrap();
+                let outcome = fx.again().write_definition(request.clone()).unwrap();
+                assert_eq!(outcome.approval, Some(ApprovalByWrite::Waiting));
+                let rows = fx.store_rows();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].2, digest(&base).to_hex(), "the base stays approved");
+                assert_eq!(rows[0].5, "approve");
+                assert_eq!(fx.standing(&request), AbandonableOperation::Completed);
+            }),
+        ),
+        (
+            "an already_applied answer is given again as it was",
+            Box::new(|| {
+                let fx = Fx::new();
+                fx.commit_by_hand(AGENT_A, &made(None, &add_agent("a")));
+                let request = fx.request(add_agent("a"));
+                let first = fx.service.write_definition(request.clone()).unwrap();
+                assert_eq!(first.change, None);
+                let again = fx.again().write_definition(request.clone()).unwrap();
+                assert_eq!(again, first);
+                assert_eq!(fx.pending_operations(), 0);
+            }),
+        ),
+        (
+            "a finished write whose commit is gone answers a definite error, naming no operation",
+            Box::new(|| {
+                let fx = Fx::new();
+                let request = fx.request(add_agent("a"));
+                fx.service.write_definition(request.clone()).unwrap();
+                fx.repo
+                    .reference("refs/heads/main", request.accepted_at, true, "reset")
+                    .unwrap();
+                let error = fx.again().write_definition(request.clone()).unwrap_err();
+                assert_eq!(error.kind, RepositoryErrorKind::ExternalChange, "{error}");
+                assert!(error.blocker().is_none());
+                assert_eq!(fx.pending_operations(), 0);
             }),
         ),
         (
@@ -1728,6 +1843,9 @@ fn a_write_over_a_waiting_file_approves_nothing() {
         NotAFile,
         /// The workflow approved, then its removal approved.
         WorkflowRemoved,
+        /// A factory directory the service is configured with that is not
+        /// on disk.
+        DirectoryAbsent,
     }
     struct Row {
         label: &'static str,
@@ -1834,6 +1952,16 @@ fn a_write_over_a_waiting_file_approves_nothing() {
             records: false,
         },
         Row {
+            label: "a configured factory directory that is not on disk is not applicable",
+            url: true,
+            factory: true,
+            base: false,
+            queue: false,
+            store: Store::DirectoryAbsent,
+            approval: ApprovalByWrite::NotApplicable,
+            records: false,
+        },
+        Row {
             label: "a workflow whose removal was approved waits",
             url: true,
             factory: true,
@@ -1876,6 +2004,9 @@ fn a_write_over_a_waiting_file_approves_nothing() {
                         Store::NewApproved => fx.approve(path, &new, ApprovedBy::Approve),
                         Store::NotAFile => {
                             fs::create_dir(fx.factory.path().join("store.sqlite3")).unwrap();
+                        }
+                        Store::DirectoryAbsent => {
+                            fs::remove_dir_all(fx.factory.path()).unwrap();
                         }
                         Store::WorkflowRemoved => {
                             let base = base.as_deref().unwrap();
