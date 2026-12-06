@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-r0fxr (`01M91AM397WJBTKNPQ4TMS3ZZ5`), branch `manyhands/ticket/01M91AM397WJBTKNPQ4TMS3ZZ5`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 04 design](../plans/2026-12-05-wave-07-cycle-04-factory-definitions-design.md). Plan: [Cycle 04 implementation plan](../plans/2026-12-05-wave-07-cycle-04-factory-definitions-implementation.md).
 
-Status: **approved** by the owner on 2026-12-05, at revision 4, without a further review round (decision 16). Revision 4 has not been independently reviewed (see the revision history). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 6's design checkpoint and the final review. Implementation: **review-ready** (2026-12-06): Tasks 0 to 11 and 12a, each reviewed; a whole-branch review on Opus 5.5 and one fix wave; the local gates passed (A11); amended from execution (Known Limits, Explicit Exclusions, decisions 17 and 18); see the execution ledger. Not merged.
+Status: **approved** by the owner on 2026-12-05, at revision 4, without a further review round (decision 16). Revision 4 has not been independently reviewed (see the revision history). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 6's design checkpoint and the final review. Implementation: **review-ready** (2026-12-06): Tasks 0 to 11 and 12a, each reviewed; a whole-branch review on Opus 5.5 and one fix wave; the local gates passed (A11); amended from execution (Known Limits, Explicit Exclusions, decisions 17 to 20); see the execution ledger. Not merged.
 
 Revision history:
 
@@ -27,7 +27,7 @@ This is the fourth Cycle of Wave 07. A repository opts into the factory by commi
 Authorities, in order:
 
 1. The [Implementation Queues RFC](../RFC/implementation-queues.md), approved 2026-12-04 and merged as `032c2ffc`: decisions 9, 10 and 16; sections "Definitions", "The factory directory" (the store's approvals), "The dispatcher" (a hub in pull-request mode), "The approval check" (step 5), "Safety rails, notices and operating commands" (the command table), "Registry and index" (the store is its own file) and "Testing".
-2. The [Implementation Queues PRD](../PRD/implementation-queues.md), 0.2, approved 2026-12-04: `MH-WORKFLOW-001`, `MH-AGENT-001`, `MH-AGENT-002`, `MH-AGENT-003`, `MH-FIELD-005`, `MH-FACTORY-001`, `MH-OPS-001` (viewing a queue, listing agents, approving a waiting definition) and `MH-TRUST-003` (these commands work on every platform).
+2. The [Implementation Queues PRD](../PRD/implementation-queues.md), 0.2, approved 2026-12-04 (0.3 at review-ready, decision 19): `MH-WORKFLOW-001`, `MH-AGENT-001`, `MH-AGENT-002`, `MH-AGENT-003`, `MH-FIELD-005`, `MH-FACTORY-001`, `MH-OPS-001` (viewing a queue, listing agents, approving a waiting definition) and `MH-TRUST-003` (these commands work on every platform).
 3. This Cycle's Product-Owner Decisions, below.
 4. AGENTS.md, including its Testing Strategy and local test gate.
 5. The [CLI contract](../RFC/cli-contract.md) and the [canonical content schema](../RFC/canonical-content-and-comment-schema.md), each amended by this Cycle (design D-1 and D-2).
@@ -172,6 +172,8 @@ K-16. **Platforms.** Every command of this Cycle works on every platform Manyhan
 16. **Approval** (2026-12-05). The owner approved the Cycle document, design and plan at revision 4, without a further review round; approved the named edits to existing tests, E-1 to E-26; chose subagent-driven execution; and authorized implementation.
 17. **R-17's wiring, by this Cycle** (2026-12-06). Cycle 02 closed first (`bab19a6e`), so the owner re-approved the wiring of `declared_queue_names` into the ticket sheet's Queue suggestions as Task 12a, done and reviewed before review-ready.
 18. **The post-merge rerun** (2026-12-06). After merging Cycle 02, only `--lib`, `--bins` and `--test drafts` run again; every other fast-tier target and `mutation_remote` stand on their runs at `67a6ccb6` and `030ef721`. Rejected: the whole fast tier again.
+19. **The PRD's version** (2026-12-06). The PRD's three amendment notes from execution (Task 11) change acceptance criteria, so its own rule asks for a new version: this Cycle makes it 0.3, with a changelog entry, before closing. Rejected: leaving the version to the owner or a follow-up.
+20. **Format characters in definitions** (2026-12-06). Refusing Unicode format characters (category Cf) in definitions, so that such an agent never runs, stays an obligation for Cycle 06, before agents run (Explicit Exclusions); no ticket now. Rejected: a ticket now.
 
 ## Known Limits
 
@@ -220,3 +222,4 @@ None. The owner answered fifteen on 2026-12-05 (decisions 1 to 15) and approved 
 | Final whole-branch review (Opus) | Ready with fixes: 0 Critical, 1 Important (Unicode format characters hid content in diffs and prompt bodies), 6 Minor | ruling | One fix wave (rulings 12-1 to 12-3); scoped re-review: all addressed, three documentation Minors left to the review-ready commit | Execution ledger |
 | Gates at review-ready | AGENTS.md's local gates (A11) | settled | Passed, with one real failure fixed by a named edit (E-30, ruling 12-4) and the known scheduler flakes | Execution ledger, Gate runs |
 | Task 12a (Sonnet 5.5), review (Sonnet 5.5) | R-17's wiring after Cycle 02 closed first | decision | Done (decision 17), design checkpoint first (rulings 12-6 to 12-8); spec ✅, approved, 3 Minor parked | Execution ledger |
+| Review-ready comment, owner questions | The PRD's version after its amendment notes; format characters in definitions | decision | Decisions 19 and 20: PRD 0.3 with a changelog entry (`53901f19`); refusing format characters left to Cycle 06 | Ticket comment `01M9688J1VR1HGSNDEMST4MBB5` |
