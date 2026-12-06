@@ -1,0 +1,35 @@
+{
+  "code": "ok",
+  "command": "agent save",
+  "data": {
+    "approval": "not_applicable",
+    "change": "changed",
+    "digest": "b55d3502455d40d84fb1a71d22dd742297f51614b57bc388ea194e5cf01cce9f",
+    "name": "a",
+    "path": ".manyhands/factory/agents/a.md",
+    "source": null,
+    "type": "definition_write"
+  },
+  "effects": {
+    "checkpoint": "committed",
+    "cleanup": "not_requested",
+    "commit_oid": "<commit>",
+    "discovery": "current",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "written"
+  },
+  "message": "The request completed.",
+  "operation_id": "<operation>",
+  "outcome": "success",
+  "recovery": [],
+  "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FX2",
+  "schema_version": 1,
+  "scope": {
+    "branch": "main",
+    "item_id": null,
+    "remote": null,
+    "repository": "<root>",
+    "worktree": null
+  }
+}

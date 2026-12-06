@@ -2791,6 +2791,251 @@
         ],
         "repository": "required",
         "summary": "Resolve a local synchronization's conflict with a source for each path."
+      },
+      {
+        "available": true,
+        "command": "agent add",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a new agent definition to the primary branch."
+      },
+      {
+        "available": true,
+        "command": "agent save",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a change to an agent definition on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "queue add",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a new queue to the workflow on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "queue save",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a change to a queue of the workflow on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "agent list",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "agent show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "required",
+        "summary": "Show one agent definition at the primary branch, with the observation agent save takes."
+      },
+      {
+        "available": true,
+        "command": "agent check",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "Check the factory's definition files at the primary branch and report every problem and the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "queue list",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "List the queues the workflows declare or open tickets name, over every registered repository."
+      },
+      {
+        "available": true,
+        "command": "queue show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Show a queue's open tickets from every registered repository in ready order, with its owners."
+      },
+      {
+        "available": true,
+        "command": "factory approve",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--digest",
+            "required": false,
+            "summary": "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+            "value": "digest"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest."
       }
     ]
   },

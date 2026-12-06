@@ -254,6 +254,51 @@ pub(super) fn field(value: &str) -> String {
     escaped
 }
 
+/// `field`, and also the Unicode format characters (category Cf: tag
+/// characters, zero-width and bidirectional controls, the soft hyphen, the
+/// byte order mark), escaped as `\u{..}`. They are not controls, yet they
+/// hide text from an operator who reads a diff or a prompt to approve it, so
+/// the renderers of definition content use this and not `field`.
+pub(super) fn definition_field(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() || is_format(character) {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
+}
+
+/// Whether `character` is in Unicode's general category Cf.
+fn is_format(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
 fn human_failure<T>(envelope: &Envelope<T>, extra: Option<&str>) -> Output {
     let mut stderr = format!(
         "error: {}\ncode: {}\n",

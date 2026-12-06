@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 agent check",
+  "description": "Every problem of the definition set at the root's local primary branch, and the root's governance. It answers ok whatever the set holds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "valid",
+    "problems",
+    "governance"
+  ],
+  "properties": {
+    "valid": {
+      "description": "True when the set's workflow is valid and no set-level problem invalidates it, or when the set has no definition file; an agent file with problems is invalid on its own and does not make the set invalid. False for a root that could not be read.",
+      "type": "boolean"
+    },
+    "problems": {
+      "description": "The workflow's, each agent's in path order, the set's own, and the unmatched_url problems of the root's own workflow.",
+      "type": "array",
+      "items": {
+        "$ref": "definition_problem.schema.json"
+      }
+    },
+    "governance": {
+      "$ref": "governance.schema.json"
+    }
+  }
+}

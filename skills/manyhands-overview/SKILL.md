@@ -23,7 +23,7 @@ Read [concepts](references/concepts.md) for the model behind these lines.
 
 1. Run `manyhands-cli --version` and compare it with the minimum above. If it is older, tell the person before doing anything else. A newer CLI is never a warning.
 2. Trust `manyhands-cli <resource> <verb> --help` and the JSON input schemas over this skill. The schemas (`schemas/input/v1/`) are in the Manyhands source tree and may be absent from an installed copy; then use the field tables and examples in the skills, and rerun a failed command without `--json`, because human output names the missing or unknown field. If any of these disagrees with a skill, follow it and say so.
-3. Know the repository's main checkout root. Pass it as `--repo` on every repository command (the `key` and `id` verbs, `host list`, `host inspect`, `request show`, `request cancel` and `repo list` take none). A linked worktree path is refused for writes.
+3. Know the repository's main checkout root. Pass it as `--repo` on every repository command (the `key` and `id` verbs, `host list`, `host inspect`, `request show`, `request cancel`, `repo list`, `queue list`, `queue show` and `factory approve` take none: they work over every registration of a data directory, and `--repo` is a usage error). A linked worktree path is refused for writes.
 
 ## The rules that matter most
 
