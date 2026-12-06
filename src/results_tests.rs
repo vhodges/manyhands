@@ -427,6 +427,44 @@ fn read_success_serializes_every_field_with_nulls_for_absent_values() {
     );
 }
 
+/// A read can answer `already_applied` (`factory approve --digest`): the code
+/// is a no-op, with its data and no effect, and `read_answer` takes `ok` the
+/// same way `read_success` does.
+#[test]
+fn a_read_answer_carries_already_applied_with_its_data() {
+    let envelope = Envelope::read_answer(
+        "factory approve",
+        Scope::default(),
+        ResultCode::AlreadyApplied,
+        json!({"waiting": []}),
+    );
+    let value = serde_json::to_value(&envelope).unwrap();
+    assert_eq!(value["outcome"], "noop");
+    assert_eq!(value["code"], "already_applied");
+    assert_eq!(value["message"], ResultCode::AlreadyApplied.message());
+    assert_eq!(value["data"], json!({"waiting": []}));
+    assert_eq!(
+        value["effects"],
+        serde_json::to_value(Effects::not_requested()).unwrap()
+    );
+    assert_eq!(value["recovery"], json!([]));
+    assert_eq!(
+        serde_json::to_value(Envelope::read_answer(
+            "factory approve",
+            Scope::default(),
+            ResultCode::Ok,
+            json!({}),
+        ))
+        .unwrap(),
+        serde_json::to_value(Envelope::read_success(
+            "factory approve",
+            Scope::default(),
+            json!({}),
+        ))
+        .unwrap()
+    );
+}
+
 #[test]
 fn envelope_fields_serialize_in_the_rfc_order() {
     let envelope = Envelope::<Value>::failure(

@@ -691,3 +691,86 @@ fn approved_coverage_reads_odd_sources_and_refuses_corrupt_rows() {
         Err(FactoryStoreError::Corrupt(_))
     ));
 }
+
+/// `factory approve --digest` answers `already_applied` when the store holds
+/// the digest: an approved file's, or an approved removal's token, under any
+/// source and path; a store without the approvals table, or without the
+/// digest, holds none.
+#[test]
+fn the_store_says_whether_it_holds_a_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        !FactoryStore::open_existing(dir.path())
+            .unwrap()
+            .is_some_and(|store| store.holds_digest(&digest("a\n")).unwrap())
+    );
+    let store = created(dir.path());
+    let source = source();
+    assert!(!store.holds_digest(&digest("a\n")).unwrap());
+    approve(&store, &source, AGENT, "a\n");
+    assert!(store.holds_digest(&digest("a\n")).unwrap());
+    // One version per file: the digest of the replaced content is gone.
+    approve(&store, &source, AGENT, "b\n");
+    assert!(!store.holds_digest(&digest("a\n")).unwrap());
+    assert!(store.holds_digest(&digest("b\n")).unwrap());
+    // A removal's token is held once the removal is approved.
+    approve(&store, &source, WORKFLOW_PATH, HEAD);
+    let token = DefinitionDigest::removal(&source, WORKFLOW_PATH, &digest(HEAD));
+    assert!(!store.holds_digest(&token).unwrap());
+    store
+        .approve_all(&[ApprovalEntry::removal(
+            &source,
+            WORKFLOW_PATH,
+            &digest(HEAD),
+            ApprovedBy::Approve,
+            at(),
+        )])
+        .unwrap();
+    assert!(store.holds_digest(&token).unwrap());
+}
+
+/// A waiting file carries the row it was read against, so that approving it
+/// expects exactly that row: none, an approved version (a change, or a
+/// removal of the workflow), or an approved removal (the file added again).
+#[test]
+fn a_waiting_file_carries_the_row_it_was_read_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let source = source();
+    let prior = |files: &[DefinitionFile]| -> Vec<PriorState> {
+        waiting(Some(&store), &source, files)
+            .unwrap()
+            .iter()
+            .map(|entry| entry.prior)
+            .collect()
+    };
+
+    assert_eq!(prior(&[file(AGENT, "a\n")]), vec![PriorState::Absent]);
+    approve(&store, &source, AGENT, "a\n");
+    assert_eq!(
+        prior(&[file(AGENT, "b\n")]),
+        vec![PriorState::Approved(digest("a\n"))]
+    );
+
+    approve(&store, &source, WORKFLOW_PATH, HEAD);
+    assert_eq!(
+        prior(&[]),
+        vec![PriorState::Approved(digest(HEAD))],
+        "the removal of the approved workflow"
+    );
+    store
+        .approve_all(&[ApprovalEntry::removal(
+            &source,
+            WORKFLOW_PATH,
+            &digest(HEAD),
+            ApprovedBy::Approve,
+            at(),
+        )])
+        .unwrap();
+    let token = DefinitionDigest::removal(&source, WORKFLOW_PATH, &digest(HEAD));
+    assert_eq!(
+        prior(&[file(WORKFLOW_PATH, HEAD)]),
+        vec![PriorState::Removed(token)],
+        "the workflow present again after its removal was approved"
+    );
+}

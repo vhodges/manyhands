@@ -120,6 +120,26 @@ impl<T> Envelope<T> {
         )
     }
 
+    /// A completed read that answers with `code` and its data: `ok`, or
+    /// `already_applied` for a read that finds what it was asked to do done
+    /// (`factory approve --digest`). The outcome and message come from `code`.
+    pub fn read_answer(
+        command: impl Into<String>,
+        scope: Scope,
+        code: ResultCode,
+        data: T,
+    ) -> Self {
+        debug_assert!(
+            matches!(code, ResultCode::Ok | ResultCode::AlreadyApplied),
+            "a read answers ok or already_applied with data"
+        );
+        let mut answer = Self::read(command.into(), scope, code, Some(data), Vec::new());
+        // As a mutation's: a code with no failure class is `noop` for
+        // `already_applied` and `success` otherwise.
+        answer.outcome = Outcome::of_mutation(false, code, &answer.effects, false);
+        answer
+    }
+
     /// A read that returned no data. The outcome and message come from
     /// `code`, which must not be `ResultCode::Ok`.
     pub fn failure(

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 waiting definition file",
+  "description": "One waiting file: a source, a path and a digest, with the registrations whose published sets hold it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source",
+    "path",
+    "digest",
+    "approved_digest",
+    "change",
+    "diff",
+    "roots"
+  ],
+  "properties": {
+    "source": {
+      "description": "The normalised URL (host, optional port, path) approvals are keyed by.",
+      "type": "string"
+    },
+    "path": {
+      "description": "The definition file's path in the repository.",
+      "type": "string"
+    },
+    "digest": {
+      "description": "What `--digest` takes: the file's BLAKE3 digest, 64 lowercase hexadecimal characters. For a removal, its token: the BLAKE3 hash of the removal, the source, the path and the approved digest.",
+      "type": "string"
+    },
+    "approved_digest": {
+      "description": "The digest of the approved version the file differs from; null for a file that has none.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "change": {
+      "description": "added: no approved version (or its removal is approved). changed: it differs from its approved version. removed: the approved workflow.toml is no longer at the published tip.",
+      "type": "string",
+      "enum": [
+        "added",
+        "changed",
+        "removed"
+      ]
+    },
+    "diff": {
+      "description": "The unified diff, three lines of context, from the approved content (empty when there is none) to the published tip's; for a removal, to empty.",
+      "type": "string"
+    },
+    "roots": {
+      "description": "The registrations whose published sets hold this version, by root.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

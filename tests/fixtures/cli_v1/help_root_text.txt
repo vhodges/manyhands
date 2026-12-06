@@ -20,6 +20,7 @@ Commands:
   context    
   agent      
   queue      
+  factory    
 
 Options:
       --json             Write a JSON result.
@@ -122,5 +123,6 @@ Command catalog:
   agent check  Check the factory's definition files at the primary branch and report every problem and the repository's governance. Available now.
   queue list  List the queues the workflows declare or open tickets name, over every registered repository. Available now.
   queue show  Show a queue's open tickets from every registered repository in ready order, with its owners. Available now.
+  factory approve  List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.

@@ -128,6 +128,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             // ... and its reads of the queues.
             "queue list",
             "queue show",
+            // ... and the owner's approval of what waits.
+            "factory approve",
         ],
     ),
 ];
@@ -172,6 +174,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("id", "new")
                         | ("request", "show" | "cancel")
                         | ("queue", "list" | "show")
+                        | ("factory", "approve")
                 );
                 assert_eq!(
                     command.repo,

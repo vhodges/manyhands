@@ -1,3 +1,4 @@
+use super::approve::{FactoryApproveDto, WaitingFileDto};
 use super::render::{Human, field};
 use manyhands::forge;
 use manyhands::repository::{
@@ -902,6 +903,52 @@ pub fn queue_show(data: &QueueShowDto) -> Human {
         ));
     }
     unreadable_registrations(&mut output, &data.unreadable);
+    output
+}
+
+/// One waiting or approved file: its change, digest, source, path and
+/// roots on a line, then its diff line by line, each escaped, so that no
+/// control character of a file reaches the terminal (ruling 0-2).
+fn approval_entry(output: &mut Human, label: &str, entry: &WaitingFileDto) {
+    output.stdout.push_str(&format!(
+        "{label}  {}  {}  {}  {}  roots={}\n",
+        entry.change,
+        entry.digest,
+        field(&entry.source),
+        field(&entry.path),
+        joined(&entry.roots),
+    ));
+    for line in entry.diff.lines() {
+        output.stdout.push_str(&format!("  {}\n", field(line)));
+    }
+}
+
+pub fn factory_approve(data: &FactoryApproveDto) -> Human {
+    let mut output = text(format!(
+        "factory directory  {}  exists={}\n",
+        optional(data.factory_directory.path.as_deref()),
+        data.factory_directory.exists
+    ));
+    for entry in &data.approved {
+        approval_entry(&mut output, "approved", entry);
+    }
+    for entry in &data.waiting {
+        approval_entry(&mut output, "waiting", entry);
+    }
+    for unread in &data.unread {
+        output.stdout.push_str(&format!(
+            "unread  {}  reason={}  code={}\n",
+            field(&unread.root),
+            unread.reason,
+            unread.code.unwrap_or("-"),
+        ));
+    }
+    if !data.waiting.is_empty() {
+        output.notes.push(
+            "Approve what is waiting with factory approve --digest <digest>, after reading its diff."
+                .to_owned(),
+        );
+    }
     output
 }
 

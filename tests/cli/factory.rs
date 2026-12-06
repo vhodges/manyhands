@@ -1472,3 +1472,613 @@ fn queue_show_refuses_an_invalid_name() {
         assert_eq!(cli::json(&refused)["code"], "usage_error");
     }
 }
+
+// ---- `factory approve` (K-14) ----
+
+use manyhands::factory::{ApprovedBy, DefinitionDigest, FactoryStore, RepositoryUrl};
+
+/// Registers `repository` in the registry of the data directory `data`.
+fn register_in(data: &std::path::Path, repository: &support::TestRepository) {
+    manyhands::repository::RepositoryService::open_at(data)
+        .unwrap()
+        .enable(manyhands::repository::EnableRepositoryRequest {
+            root: repository.root.clone(),
+            primary_branch: "main".to_owned(),
+            identity: None,
+            operation_id: manyhands::repository::OperationId::new(),
+        })
+        .unwrap();
+}
+
+/// Commits `put` (a path and its text) and removes `remove`, on the primary
+/// of `repository`, `at` seconds after the epoch the fixtures use; the
+/// publication remote's tracking ref follows when `track` is set.
+fn commit_changes(
+    repository: &support::TestRepository,
+    put: &[(&str, &str)],
+    remove: &[&str],
+    at: i64,
+    track: bool,
+) {
+    for (path, text) in put {
+        items::write(&repository.root, path, text);
+    }
+    let mut index = repository.repository.index().unwrap();
+    index.read(true).unwrap();
+    for (path, _) in put {
+        index.add_path(std::path::Path::new(path)).unwrap();
+    }
+    for path in remove {
+        index.remove_path(std::path::Path::new(path)).unwrap();
+        fs::remove_file(repository.root.join(path)).unwrap();
+    }
+    index.write().unwrap();
+    let tree = repository
+        .repository
+        .find_tree(index.write_tree().unwrap())
+        .unwrap();
+    let parent = repository
+        .repository
+        .head()
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    let signature = git2::Signature::new(
+        "Manyhands Test",
+        "manyhands-test@example.invalid",
+        &git2::Time::new(items::COMMITTED_AT + at, 0),
+    )
+    .unwrap();
+    let commit = repository
+        .repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "fixture",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
+    if track {
+        repository
+            .repository
+            .reference("refs/remotes/origin/main", commit, true, "fixture")
+            .unwrap();
+    }
+}
+
+fn factory_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["factory", "approve"];
+    args.extend_from_slice(extra);
+    args.push("--json");
+    args
+}
+
+/// `factory approve` in JSON mode, with the data checked against its schema
+/// when the answer carries any.
+fn factory_run(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    checked(
+        &factory_args(extra),
+        env,
+        &[],
+        status,
+        code,
+        (status == 0).then_some("factory_approve.schema.json"),
+    )
+}
+
+fn entry<'a>(list: &'a [Value], path: &str) -> &'a Value {
+    list.iter()
+        .find(|entry| entry["path"] == path)
+        .unwrap_or_else(|| panic!("no entry for {path} in {list:?}"))
+}
+
+/// A factory directory with a registry of its own, holding one registered
+/// clone, its publication remote's tracking ref at a hand-written tip that
+/// commits a workflow and an agent. The CLI's own data directory is another.
+struct Approvals {
+    factory: tempfile::TempDir,
+    hub: support::TestRepository,
+    env: CliEnv,
+    _own: tempfile::TempDir,
+}
+
+const APPROVED_AGENT: &str =
+    "---\nharness: claude\ntake:\n  - queue: [build]\n---\nBe \x1b[31mred\x1b[0m.\n";
+
+impl Approvals {
+    fn new() -> Self {
+        let hub = support::born_repository();
+        support::commit_tracked_configuration(&hub, PUBLISHING_CONFIGURATION);
+        hub.repository.remote("origin", URL).unwrap();
+        let factory = tempfile::tempdir().unwrap();
+        register_in(&factory.path().join("data"), &hub);
+        commit_changes(
+            &hub,
+            &[(WORKFLOW_PATH, WORKFLOW), (AGENT_PATH, APPROVED_AGENT)],
+            &[],
+            1,
+            true,
+        );
+        let own = tempfile::tempdir().unwrap();
+        let env = CliEnv::new(own.path().to_owned())
+            .with_factory_dir(fs::canonicalize(factory.path()).unwrap());
+        Self {
+            factory,
+            hub,
+            env,
+            _own: own,
+        }
+    }
+
+    fn source(&self) -> RepositoryUrl {
+        RepositoryUrl::parse(URL).unwrap()
+    }
+
+    fn list(&self) -> Value {
+        factory_run(&self.env, &[], 0, "ok")
+    }
+
+    fn approve(&self, digest: &str, status: i32, code: &str) -> Value {
+        factory_run(&self.env, &["--digest", digest], status, code)
+    }
+
+    /// What the store holds for `path`.
+    fn row(&self, path: &str) -> Option<manyhands::factory::Approval> {
+        FactoryStore::open_existing(self.factory.path())
+            .unwrap()?
+            .approved(&self.source(), path)
+            .unwrap()
+    }
+
+    /// A golden with the factory directory and the clone as placeholders.
+    fn golden(&self, name: &str, value: &Value) {
+        let factory = fs::canonicalize(self.factory.path()).unwrap();
+        let hub = fs::canonicalize(&self.hub.root).unwrap();
+        cli::assert_cli_golden(
+            name,
+            value,
+            &[
+                (factory.to_str().unwrap(), "<factory>"),
+                (hub.to_str().unwrap(), "<hub>"),
+            ],
+        );
+    }
+}
+
+fn waiting_of(value: &Value) -> Vec<Value> {
+    value["data"]["waiting"].as_array().unwrap().clone()
+}
+
+/// Each file waiting at the published tip is listed once, with its change
+/// and a diff from empty; a clone with no published primary is `unread` and
+/// its approvals are not offered as removals; the diff's control characters
+/// are escaped in human output (ruling 0-2).
+#[test]
+fn factory_approve_lists_each_waiting_file_with_its_diff() {
+    let a = Approvals::new();
+    // A second clone, with a different source whose workflow is approved,
+    // and no published primary.
+    let unpublished = support::born_repository();
+    support::commit_tracked_configuration(&unpublished, PUBLISHING_CONFIGURATION);
+    unpublished
+        .repository
+        .remote("origin", "ssh://git@example.com/org/unpublished.git")
+        .unwrap();
+    register_in(&a.factory.path().join("data"), &unpublished);
+    let other = RepositoryUrl::parse("ssh://git@example.com/org/unpublished.git").unwrap();
+    FactoryStore::open_or_create(a.factory.path())
+        .unwrap()
+        .approve(
+            &other,
+            WORKFLOW_PATH,
+            WORKFLOW.as_bytes(),
+            DefinitionDigest::of(WORKFLOW.as_bytes()),
+            manyhands::factory::PriorState::Absent,
+            ApprovedBy::Write,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+
+    let json = a.list();
+    let waiting = waiting_of(&json);
+    assert_eq!(waiting.len(), 2, "{json}");
+    for (path, text) in [(WORKFLOW_PATH, WORKFLOW), (AGENT_PATH, APPROVED_AGENT)] {
+        let found = entry(&waiting, path);
+        assert_eq!(found["change"], "added", "{json}");
+        assert_eq!(found["approved_digest"], Value::Null, "{json}");
+        assert_eq!(found["source"], a.source().as_str(), "{json}");
+        assert_eq!(
+            found["digest"],
+            DefinitionDigest::of(text.as_bytes()).to_hex(),
+            "{json}"
+        );
+        assert_eq!(found["roots"], json!([canonical(&a.hub.root)]), "{json}");
+        let diff = found["diff"].as_str().unwrap();
+        assert!(diff.contains(&format!("+++ b/{path}\n")), "{diff}");
+        // From empty: every content line is an addition, none a removal.
+        for line in text.lines() {
+            assert!(
+                diff.lines().any(|added| added == format!("+{line}")),
+                "{diff}"
+            );
+        }
+        assert!(
+            !diff
+                .lines()
+                .any(|line| line.starts_with('-') && !line.starts_with("---")),
+            "{diff}"
+        );
+    }
+    // The unpublished clone is unread, and its approved workflow is not a
+    // removal.
+    assert_eq!(
+        json["data"]["unread"],
+        json!([{
+            "root": canonical(&unpublished.root),
+            "reason": "no_published_primary",
+            "code": null,
+        }]),
+        "{json}"
+    );
+    assert_eq!(
+        json["data"]["factory_directory"],
+        json!({"path": canonical(a.factory.path()), "exists": true}),
+        "{json}"
+    );
+    assert_eq!(json["data"]["approved"], json!([]), "{json}");
+    // The golden has its roots in a fixed order.
+    let mut golden = json.clone();
+    golden["data"]["unread"][0]["root"] = json!("<unpublished>");
+    let factory = canonical(a.factory.path());
+    let hub = canonical(&a.hub.root);
+    cli::assert_cli_golden(
+        "factory_approve_list",
+        &golden,
+        &[(factory.as_str(), "<factory>"), (hub.as_str(), "<hub>")],
+    );
+
+    // Human output: each diff line on its line, escaped.
+    let shown = run(&["factory", "approve"], &a.env, &[]);
+    assert_eq!(shown.status, 0, "{}", cli::stderr(&shown));
+    let text = cli::stdout(&shown);
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert!(text.contains("+Be \\u{1b}[31mred\\u{1b}[0m."), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.contains("+++ b/") && line.contains(AGENT_PATH)),
+        "{text}"
+    );
+    let unpublished_root = canonical(&unpublished.root);
+    cli::assert_cli_text_golden(
+        "factory_approve_list_text",
+        text,
+        &[
+            (factory.as_str(), "<factory>"),
+            (hub.as_str(), "<hub>"),
+            (unpublished_root.as_str(), "<unpublished>"),
+        ],
+    );
+}
+
+/// Approving a digest approves what waits under it and nothing else; the
+/// same digest again is `already_applied`, also once the tracking ref moved;
+/// a digest nothing holds, or that is not 64 lowercase hexadecimal
+/// characters, is `invalid_input`; an approved workflow the tip no longer
+/// holds, its whole factory directory deleted, is listed as a removal that
+/// its own token approves and a retry of it is `already_applied`.
+#[test]
+fn factory_approve_by_digest_and_its_refusals() {
+    let a = Approvals::new();
+    let listed = waiting_of(&a.list());
+    let workflow = entry(&listed, WORKFLOW_PATH)["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let agent = entry(&listed, AGENT_PATH)["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let approved = a.approve(&workflow, 0, "ok");
+    assert_eq!(approved["outcome"], "success", "{approved}");
+    let done = approved["data"]["approved"].as_array().unwrap();
+    assert_eq!(done.len(), 1, "{approved}");
+    assert_eq!(done[0]["path"], WORKFLOW_PATH, "{approved}");
+    assert_eq!(done[0]["digest"], workflow.as_str(), "{approved}");
+    let remaining = waiting_of(&approved);
+    assert_eq!(remaining.len(), 1, "{approved}");
+    assert_eq!(remaining[0]["path"], AGENT_PATH, "{approved}");
+    a.golden("factory_approve", &approved);
+    // The store holds the approved content, as approved by the owner.
+    let row = a.row(WORKFLOW_PATH).expect("the workflow is approved");
+    assert_eq!(row.digest.to_hex(), workflow);
+    assert_eq!(row.content, WORKFLOW.as_bytes());
+    assert_eq!(row.by, ApprovedBy::Approve);
+    assert!(!row.removed);
+    assert!(a.row(AGENT_PATH).is_none(), "the agent still waits");
+    let listed = waiting_of(&a.list());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["path"], AGENT_PATH);
+
+    // Again: nothing to do, and said so.
+    let again = a.approve(&workflow, 0, "already_applied");
+    assert_eq!(again["outcome"], "noop", "{again}");
+    assert_eq!(again["data"]["approved"], json!([]), "{again}");
+    // The tracking ref moves to a newer workflow: the old digest is still
+    // applied, and the newer version waits as a change from the approved one.
+    let newer = format!("{WORKFLOW}\n[[queue]]\nname = \"test\"\nowner = \"Bob <b@x.io>\"\n");
+    commit_changes(&a.hub, &[(WORKFLOW_PATH, &newer)], &[], 2, true);
+    a.approve(&workflow, 0, "already_applied");
+    let listed = waiting_of(&a.list());
+    let changed = entry(&listed, WORKFLOW_PATH);
+    assert_eq!(changed["change"], "changed", "{listed:?}");
+    assert_eq!(changed["approved_digest"], workflow.as_str(), "{listed:?}");
+    assert!(
+        changed["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+name = \"test\"\n"),
+        "{listed:?}"
+    );
+
+    // Refusals: a digest nothing holds, and every malformed one.
+    for bad in [
+        "a".repeat(64),
+        agent.to_uppercase(),
+        agent[..63].to_owned(),
+        format!("{agent}0"),
+        "xyz".to_owned(),
+        String::new(),
+    ] {
+        let refused = a.approve(&bad, 2, "invalid_input");
+        assert_eq!(refused["data"], Value::Null, "{bad}: {refused}");
+    }
+    assert!(a.row(AGENT_PATH).is_none(), "a refusal approves nothing");
+
+    // Approve the newer workflow, then delete the whole factory directory at
+    // the tip: the approved workflow is listed as a removal.
+    let newer_digest = changed["digest"].as_str().unwrap().to_owned();
+    a.approve(&newer_digest, 0, "ok");
+    commit_changes(&a.hub, &[], &[WORKFLOW_PATH, AGENT_PATH], 3, true);
+    let listed = waiting_of(&a.list());
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let removed = &listed[0];
+    let token = DefinitionDigest::removal(
+        &a.source(),
+        WORKFLOW_PATH,
+        &DefinitionDigest::from_hex(&newer_digest).unwrap(),
+    )
+    .to_hex();
+    assert_eq!(removed["change"], "removed", "{listed:?}");
+    assert_eq!(removed["digest"], token.as_str(), "{listed:?}");
+    assert_eq!(
+        removed["approved_digest"],
+        newer_digest.as_str(),
+        "{listed:?}"
+    );
+    assert!(
+        removed["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-name = \"test\"\n"),
+        "{listed:?}"
+    );
+    // The token approves the removal: a row that is kept.
+    let done = a.approve(&token, 0, "ok");
+    assert_eq!(done["data"]["approved"][0]["change"], "removed", "{done}");
+    let row = a.row(WORKFLOW_PATH).expect("the removal is a row");
+    assert!(row.removed);
+    assert_eq!(row.digest.to_hex(), token);
+    assert!(row.content.is_empty());
+    assert_eq!(waiting_of(&a.list()), Vec::<Value>::new());
+    a.approve(&token, 0, "already_applied");
+}
+
+/// With no factory directory the listing answers `ok` with `exists` false
+/// and `--digest` answers `path_not_found`; neither creates the directory or
+/// its `data`; a directory that is there with no registry is not filled in.
+#[test]
+fn factory_approve_without_a_factory_directory_creates_nothing() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let listed = factory_run(&env, &[], 0, "ok");
+    assert_eq!(
+        listed["data"]["factory_directory"],
+        json!({"path": absent.to_str().unwrap(), "exists": false}),
+        "{listed}"
+    );
+    assert_eq!(listed["data"]["waiting"], json!([]));
+    assert_eq!(listed["data"]["unread"], json!([]));
+    let refused = factory_run(&env, &["--digest", &"a".repeat(64)], 2, "path_not_found");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert!(!absent.exists(), "the directory was created");
+    assert!(!absent.join("data").exists());
+
+    // The directory exists and is empty: nothing is created in it either.
+    fs::create_dir(&absent).unwrap();
+    let listed = factory_run(&env, &[], 0, "ok");
+    assert_eq!(
+        listed["data"]["factory_directory"]["exists"], true,
+        "{listed}"
+    );
+    assert_eq!(listed["data"]["waiting"], json!([]));
+    factory_run(&env, &["--digest", &"a".repeat(64)], 2, "invalid_input");
+    assert_eq!(fs::read_dir(&absent).unwrap().count(), 0);
+}
+
+/// A definition write through the binary approves what it wrote when the
+/// file it replaced was the approved version or absent; the next listing
+/// does not show it. A hand commit that changes the file, then a save, is
+/// `waiting`: the file is listed as changed.
+#[test]
+fn a_write_approves_what_it_wrote() {
+    let factory = tempfile::tempdir().unwrap();
+    let mut world = World::publishing();
+    world.fixture.env = CliEnv::new(world.fixture.env.data.clone())
+        .with_factory_dir(fs::canonicalize(factory.path()).unwrap());
+    register_in(&factory.path().join("data"), &world.fixture.repo);
+    world.publish_tip();
+
+    let added = world.write(
+        ("agent", "add"),
+        REQUESTS[0],
+        &agent("Review it.\n"),
+        0,
+        "ok",
+    );
+    assert_eq!(added["data"]["approval"], "recorded", "{added}");
+    world.publish_tip();
+    let listed = factory_run(&world.fixture.env, &[], 0, "ok");
+    let paths: Vec<Value> = waiting_of(&listed)
+        .iter()
+        .map(|entry| entry["path"].clone())
+        .collect();
+    assert_eq!(paths, vec![json!(WORKFLOW_PATH)], "{listed}");
+
+    // A hand commit changes the agent file, then a save changes it again.
+    let by_hand = agent_file("take:\n  - queue: [build]\n", "By hand.\n");
+    world.commit_files(&[(AGENT_PATH.to_owned(), &by_hand)], 2);
+    let observation = DefinitionDigest::of(by_hand.as_bytes()).to_hex();
+    let saved = world.write(
+        ("agent", "save"),
+        REQUESTS[1],
+        &json!({"name": "reviewer", "observation": observation, "body": "Saved.\n"}),
+        0,
+        "ok",
+    );
+    assert_eq!(saved["data"]["approval"], "waiting", "{saved}");
+    world.publish_tip();
+    let listed = waiting_of(&factory_run(&world.fixture.env, &[], 0, "ok"));
+    let changed = entry(&listed, AGENT_PATH);
+    assert_eq!(changed["change"], "changed", "{listed:?}");
+    let diff = changed["diff"].as_str().unwrap();
+    // From the approved version, the write's: the hand commit between is in
+    // the change, not in the diff's old side.
+    assert!(
+        diff.contains("-Review it.\n") && diff.contains("+Saved.\n"),
+        "{diff}"
+    );
+}
+
+/// Every file under `directory` by its path, with its bytes; a directory
+/// that is not there holds none. `skip` names a top-level entry to leave out.
+fn tree_bytes(directory: &std::path::Path, skip: &str) -> BTreeMap<String, Vec<u8>> {
+    fn walk(
+        base: &std::path::Path,
+        at: &std::path::Path,
+        skip: &str,
+        out: &mut BTreeMap<String, Vec<u8>>,
+    ) {
+        let Ok(entries) = fs::read_dir(at) else {
+            return;
+        };
+        for found in entries {
+            let found = found.unwrap();
+            let path = found.path();
+            let name = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            if name == skip {
+                continue;
+            }
+            if path.is_dir() {
+                walk(base, &path, skip, out);
+            } else {
+                out.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(directory, directory, skip, &mut out);
+    out
+}
+
+/// What a repository holds that a read must not change: its references, its
+/// index and its working tree.
+type RepositoryState = (BTreeMap<String, String>, Vec<u8>, BTreeMap<String, Vec<u8>>);
+
+fn repository_state(repository: &support::TestRepository) -> RepositoryState {
+    let references = repository
+        .repository
+        .references()
+        .unwrap()
+        .map(|reference| {
+            let reference = reference.unwrap();
+            let target = reference
+                .target()
+                .map(|oid| oid.to_string())
+                .or_else(|| reference.symbolic_target().map(str::to_owned))
+                .unwrap();
+            (reference.name().unwrap().to_owned(), target)
+        })
+        .collect();
+    (
+        references,
+        fs::read(repository.repository.path().join("index")).unwrap(),
+        tree_bytes(&repository.root, ".git"),
+    )
+}
+
+/// The six reads of the definitions (R-27) leave the registry, the
+/// repository's references, index and working tree, and the factory
+/// directory byte for byte as they were.
+#[test]
+fn the_reads_change_nothing() {
+    let factory = tempfile::tempdir().unwrap();
+    let mut world = World::publishing();
+    world.fixture.env = CliEnv::new(world.fixture.env.data.clone())
+        .with_factory_dir(fs::canonicalize(factory.path()).unwrap());
+    register_in(&factory.path().join("data"), &world.fixture.repo);
+    // An agent, approved by its write, and a tracking ref: the factory
+    // directory holds a registry and a store.
+    world.write(
+        ("agent", "add"),
+        REQUESTS[0],
+        &agent("Review it.\n"),
+        0,
+        "ok",
+    );
+    world.publish_tip();
+    let reads: [Vec<&str>; 6] = [
+        vec!["agent", "list", "--repo", world.root()],
+        vec![
+            "agent",
+            "show",
+            "--repo",
+            world.root(),
+            "--name",
+            "reviewer",
+        ],
+        vec!["agent", "check", "--repo", world.root()],
+        vec!["queue", "list"],
+        vec!["queue", "show", "--name", "build"],
+        vec!["factory", "approve"],
+    ];
+    let state = |world: &World| {
+        (
+            tree_bytes(world.fixture.data.path(), ""),
+            tree_bytes(factory.path(), ""),
+            repository_state(&world.fixture.repo),
+        )
+    };
+    let run_all = |world: &World| {
+        for args in &reads {
+            let mut args = args.clone();
+            args.push("--json");
+            let answered = run(&args, &world.fixture.env, &[]);
+            assert_eq!(answered.status, 0, "{args:?}: {}", cli::stdout(&answered));
+        }
+    };
+    // Once to let the first open of each registry do what opening does.
+    run_all(&world);
+    let before = state(&world);
+    assert!(!before.1.is_empty(), "the factory directory holds files");
+    run_all(&world);
+    assert!(state(&world) == before, "a read changed what it must not");
+}

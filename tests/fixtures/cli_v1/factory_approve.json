@@ -1,0 +1,59 @@
+{
+  "code": "ok",
+  "command": "factory approve",
+  "data": {
+    "approved": [
+      {
+        "approved_digest": null,
+        "change": "added",
+        "diff": "diff --git a/.manyhands/factory/workflow.toml b/.manyhands/factory/workflow.toml\nindex e69de29..6a729e7 100644\n--- a/.manyhands/factory/workflow.toml\n+++ b/.manyhands/factory/workflow.toml\n@@ -0,0 +1,8 @@\n+# The factory's workflow.\n+statuses = [\"open\", \"review\"] # what a ticket can be\n+approval = \"review\"\n+\n+# Who owns what.\n+[[queue]]\n+name = \"build\"\n+owner = \"Alice <a@x.io>\" # the builder\n",
+        "digest": "6711150635dbb6492ea9750deca1a0e462cbbee1ea49bd1c7bd1f5ab7880b29b",
+        "path": ".manyhands/factory/workflow.toml",
+        "roots": [
+          "<hub>"
+        ],
+        "source": "example.com/org/root"
+      }
+    ],
+    "factory_directory": {
+      "exists": true,
+      "path": "<factory>"
+    },
+    "unread": [],
+    "waiting": [
+      {
+        "approved_digest": null,
+        "change": "added",
+        "diff": "diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md\nindex e69de29..62a3971 100644\n--- a/.manyhands/factory/agents/reviewer.md\n+++ b/.manyhands/factory/agents/reviewer.md\n@@ -0,0 +1,6 @@\n+---\n+harness: claude\n+take:\n+  - queue: [build]\n+---\n+Be \u001b[31mred\u001b[0m.\n",
+        "digest": "d336b3f3e43bd07027a23d6a2b2100c991bb2f1e9aa166ce043ca87c8c61f21b",
+        "path": ".manyhands/factory/agents/reviewer.md",
+        "roots": [
+          "<hub>"
+        ],
+        "source": "example.com/org/root"
+      }
+    ]
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}

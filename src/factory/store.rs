@@ -213,6 +213,9 @@ pub struct WaitingFile {
     pub approved: Option<DefinitionDigest>,
     pub change: WaitingChange,
     pub diff: String,
+    /// The row the file was read against, which approving it expects to
+    /// replace.
+    pub prior: PriorState,
 }
 
 /// The factory's store over `<dir>/store.sqlite3`.
@@ -372,6 +375,19 @@ impl FactoryStore {
         Ok(())
     }
 
+    /// Whether any row, of any source and path, holds `digest`: an approved
+    /// file's digest or an approved removal's token.
+    pub fn holds_digest(&self, digest: &DefinitionDigest) -> Result<bool, FactoryStoreError> {
+        if !self.has_approvals()? {
+            return Ok(false);
+        }
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM definition_approvals WHERE digest = ?1)",
+            params![digest.to_hex()],
+            |row| row.get(0),
+        )?)
+    }
+
     fn has_approvals(&self) -> Result<bool, FactoryStoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master
@@ -521,14 +537,21 @@ pub fn waiting(
         let (Some(bytes), Some(digest)) = (&file.bytes, file.digest) else {
             continue;
         };
-        let (change, approved, old): (_, _, &[u8]) = match approvals.get(&file.path) {
+        let (change, approved, old, prior): (_, _, &[u8], _) = match approvals.get(&file.path) {
             Some(approval) if !approval.removed && approval.digest == digest => continue,
             Some(approval) if !approval.removed => (
                 WaitingChange::Changed,
                 Some(approval.digest),
                 &approval.content,
+                PriorState::Approved(approval.digest),
             ),
-            _ => (WaitingChange::Added, None, &[]),
+            Some(approval) => (
+                WaitingChange::Added,
+                None,
+                &[],
+                PriorState::Removed(approval.digest),
+            ),
+            None => (WaitingChange::Added, None, &[], PriorState::Absent),
         };
         waiting.push(WaitingFile {
             source: source.clone(),
@@ -537,6 +560,7 @@ pub fn waiting(
             approved,
             change,
             diff: unified_diff(&file.path, old, bytes)?,
+            prior,
         });
     }
     if let Some(approval) = approvals
@@ -551,6 +575,7 @@ pub fn waiting(
             approved: Some(approval.digest),
             change: WaitingChange::Removed,
             diff: unified_diff(WORKFLOW_PATH, &approval.content, &[])?,
+            prior: PriorState::Approved(approval.digest),
         });
     }
     Ok(waiting)

@@ -3021,6 +3021,21 @@
         ],
         "repository": "refused",
         "summary": "Show a queue's open tickets from every registered repository in ready order, with its owners."
+      },
+      {
+        "available": true,
+        "command": "factory approve",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--digest",
+            "required": false,
+            "summary": "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+            "value": "digest"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest."
       }
     ]
   },

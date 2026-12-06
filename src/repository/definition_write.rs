@@ -463,6 +463,12 @@ impl RepositoryService {
         self
     }
 
+    /// The directory the service keeps the factory's approvals in, when it
+    /// was given one.
+    pub fn factory_directory(&self) -> Option<&Path> {
+        self.factory_directory.as_deref()
+    }
+
     /// Commits the one definition file `request.write` edits to the primary
     /// branch, journalled so that the same request sent again finishes it.
     pub fn write_definition(

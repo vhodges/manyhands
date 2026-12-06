@@ -100,6 +100,12 @@ const NAME: OptionSpec = option(
     true,
     "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
 );
+const DIGEST: OptionSpec = option(
+    "--digest",
+    Some("digest"),
+    false,
+    "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1462,6 +1468,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "approve",
+        summary: "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[DIGEST],
         kind: Kind::Read,
     },
 ];

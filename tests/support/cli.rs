@@ -460,8 +460,11 @@ pub const CLI_CASES: &[&str] = &[
     "agent_check",
     "queue_list",
     "queue_show",
+    "factory_approve_list",
+    "factory_approve",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
+    "factory_approve_list_text",
     "context_cleanup_blocked_text",
     "poll_once_retirement_stopped_text",
     "context_observe_local_text",

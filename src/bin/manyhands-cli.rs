@@ -10,6 +10,8 @@ use manyhands::{
 #[path = "manyhands-cli/admin.rs"]
 mod admin;
 
+#[path = "manyhands-cli/approve.rs"]
+mod approve;
 #[path = "manyhands-cli/authoring.rs"]
 mod authoring;
 
@@ -89,10 +91,13 @@ impl startup::Startup for RealStartup {
 
     fn open_service(&mut self) -> Result<RepositoryService, ReadError> {
         let cwd = std::env::current_dir().map_err(|_| ReadError::new(ResultCode::InternalError))?;
+        let factory = startup::factory_directory(std::env::var_os("MANYHANDS_FACTORY_DIR"), &cwd)?
+            .or_else(manyhands::factory::default_factory_directory);
         match startup::data_directory(std::env::var_os("MANYHANDS_DATA_DIR"), &cwd)? {
             Some(path) => RepositoryService::open_at(&path),
             None => RepositoryService::open_default(),
         }
+        .map(|service| service.with_factory_directory(factory))
         .map_err(ReadError::from)
     }
 }

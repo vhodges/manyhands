@@ -461,6 +461,8 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("remote resolve-history", 2, "`remote resolve-history`"),
     ("conflict resolve", 2, "`conflict resolve`"),
     ("context resolve-local", 2, "`context resolve-local`"),
+    // Decision 8: the owner reads the diff, then the person approves.
+    ("factory approve", 2, "`factory approve --digest`"),
 ];
 
 #[test]
@@ -476,7 +478,10 @@ fn every_mutation_sits_in_one_autonomy_column() {
     let catalog = catalog();
     let classified: BTreeSet<&str> = AUTONOMY.iter().map(|(verb, _, _)| *verb).collect();
     for (verb, entry) in &catalog {
-        if verb == "request cancel" || options(entry).contains("--prepare") {
+        if verb == "request cancel"
+            || verb == "factory approve"
+            || options(entry).contains("--prepare")
+        {
             assert!(
                 classified.contains(verb.as_str()),
                 "{verb} changes state and is in no autonomy column: classify it in autonomy.md and AUTONOMY"
