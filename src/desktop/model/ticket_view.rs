@@ -11,7 +11,7 @@ use manyhands::repository::{ClosureFilter, ReadinessFilter, ReadinessState};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
-    tickets::{Lifecycle, SortColumn, TicketQuery, TicketRow},
+    tickets::{FieldChoice, Lifecycle, SortColumn, TicketQuery, TicketRow},
     unreadable::unreadable_tooltip,
 };
 
@@ -64,8 +64,8 @@ pub(crate) struct TicketView {
     pub rows: Vec<TicketRow>,
     /// `None` with nothing to count: no rows read, or none kept.
     pub counts: Option<SegmentCounts>,
-    /// Conforming tickets the text matches that the lifecycle and
-    /// readiness choices leave out.
+    /// Conforming tickets the text matches that the lifecycle, readiness
+    /// and field choices leave out.
     pub elsewhere: usize,
     /// Rows drawn.
     pub listed: usize,
@@ -116,7 +116,10 @@ fn listed_under(row: &TicketRow, query: &TicketQuery) -> bool {
                 ReadinessFilter::Blocked => ReadinessState::Blocked,
             })
     });
-    lifecycle && readiness
+    lifecycle
+        && readiness
+        && query.queue.admits(row.queue.as_deref())
+        && query.assignee.admits(row.assignee.as_deref())
 }
 
 /// The text a column sorts by; nothing for a value that is not there.
@@ -210,6 +213,29 @@ pub(crate) fn derive(rows: Option<&[TicketRow]>, query: &TicketQuery) -> TicketV
         needs_fixing,
         unreadable: unreadable_count,
     }
+}
+
+/// The values a menu offers: the distinct values of the conforming rows,
+/// whatever their lifecycle, sorted, and the chosen one when no row has it,
+/// so it can be unchosen (R-9). A nonconforming entry and an unreadable
+/// file offer nothing: they have no fields.
+pub(crate) fn filter_values(
+    rows: Option<&[TicketRow]>,
+    value: fn(&TicketRow) -> Option<&str>,
+    chosen: &FieldChoice,
+) -> Vec<String> {
+    let mut values: Vec<String> = rows
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| row.id.is_some() && row.unreadable.is_none())
+        .filter_map(|row| value(row).map(str::to_owned))
+        .collect();
+    if let FieldChoice::Value(chosen) = chosen {
+        values.push(chosen.clone());
+    }
+    values.sort();
+    values.dedup();
+    values
 }
 
 /// The one conforming ticket the text matches under any lifecycle and

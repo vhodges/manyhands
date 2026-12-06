@@ -22,6 +22,9 @@ fn ticket(title: &str, status: &str, deps: &[&str], body: &str) -> DraftFields {
         status: status.to_owned(),
         project: None,
         team: Some("core".to_owned()),
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: deps.iter().map(|dep| (*dep).to_owned()).collect(),
         parent: None,
         body: body.to_owned(),
@@ -144,6 +147,9 @@ fn the_comparison_has_a_row_per_field_with_three_values() {
             "Status",
             "Project",
             "Team",
+            "Queue",
+            "Priority",
+            "Assignee",
             "Dependencies",
             "Parent",
             "Body"
@@ -166,4 +172,65 @@ fn the_comparison_has_a_row_per_field_with_three_values() {
     assert_eq!(row("Project").2, "none");
     assert_eq!(row("Body").1, change_label(Change::None));
     assert_eq!(DRAFT_BEGAN, "When the draft began");
+}
+
+/// The three new fields show their text, or "none" when absent, in the
+/// draft's, the item's and the base's columns.
+#[test]
+fn the_comparison_shows_the_text_of_queue_priority_and_assignee() {
+    let with = |queue: Option<&str>, priority: Option<&str>, assignee: Option<&str>| {
+        let DraftFields::Ticket {
+            title,
+            ticket_type,
+            status,
+            project,
+            team,
+            deps,
+            parent,
+            body,
+            ..
+        } = ticket("A", "open", &[], "Body")
+        else {
+            unreachable!("ticket builds a ticket");
+        };
+        DraftFields::Ticket {
+            title,
+            ticket_type,
+            status,
+            project,
+            team,
+            queue: queue.map(str::to_owned),
+            priority: priority.map(str::to_owned),
+            assignee: assignee.map(str::to_owned),
+            deps,
+            parent,
+            body,
+        }
+    };
+    let base = with(None, None, None);
+    let theirs = with(None, Some("2"), None);
+    let mine = with(Some("implementation"), None, Some("Ada"));
+    let comparison = compare(&base, &theirs, &mine);
+    let view = DraftComparisonView::new(&comparison, &base, &theirs, &mine);
+    let rows: Vec<(String, String, String, String)> = view
+        .rows()
+        .map(|row| {
+            (
+                row.field.to_owned(),
+                row.mine.clone(),
+                row.theirs.clone(),
+                row.base.clone(),
+            )
+        })
+        .collect();
+    let row = |field: &str| rows.iter().find(|row| row.0 == field).unwrap().clone();
+    let said = |field: &str, mine: &str, theirs: &str| {
+        assert_eq!(
+            row(field),
+            (field.into(), mine.into(), theirs.into(), "none".into())
+        );
+    };
+    said("Queue", "implementation", "none");
+    said("Priority", "none", "2");
+    said("Assignee", "Ada", "none");
 }

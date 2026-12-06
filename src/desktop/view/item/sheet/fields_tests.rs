@@ -22,8 +22,8 @@ use manyhands::repository::ClosureState;
 use super::*;
 use crate::desktop::{
     model::edit::fields::{
-        DOCUMENT_NEEDS_TITLE, Field, TICKET_NEEDS_STATUS, TICKET_NEEDS_TITLE, TICKET_NEEDS_TYPE,
-        value,
+        ASSIGNEE_NOT_VALID, DOCUMENT_NEEDS_TITLE, FILE_VALUE_NOT_VALID, Field, PRIORITY_NOT_VALID,
+        TICKET_NEEDS_STATUS, TICKET_NEEDS_TITLE, TICKET_NEEDS_TYPE, value,
     },
     test_support::drafts::{Actor, second_actor},
     view::{item::sheet::NOT_CLOSED, tickets::LIFECYCLE_OPEN},
@@ -129,6 +129,30 @@ fn empty_it(shell: &Shell, cx: &mut TestAppContext) {
 /// it held, and closes the sheet.
 fn set(shell: &Shell, chip: ChipField, typed: &str, cx: &mut TestAppContext) {
     open_sheet(shell, chip, cx);
+    empty_it(shell, cx);
+    if !typed.is_empty() {
+        type_in(shell, typed, cx);
+    }
+    shell.keys("escape", cx);
+}
+
+/// Focuses the control of `field`, which the open sheet has made, and draws
+/// the frame that paints it. A test that is not about a chip reaches
+/// Queue, Priority and Assignee from All details.
+fn focus_control(shell: &Shell, field: Field, cx: &mut TestAppContext) {
+    let control = input(shell, field, cx).expect("the control is made");
+    shell.frame(cx, |window, cx| {
+        control.update(cx, |input, cx| input.focus(window, cx))
+    });
+    shell.frame(cx, |_, _| ());
+    assert!(control_focused(shell, field, cx), "{field:?} holds focus");
+}
+
+/// Opens the sheet from All details, puts `typed` in the control of `field`
+/// in place of what it held, and closes the sheet.
+fn set_field(shell: &Shell, field: Field, typed: &str, cx: &mut TestAppContext) {
+    open_sheet(shell, ChipField::All, cx);
+    focus_control(shell, field, cx);
     empty_it(shell, cx);
     if !typed.is_empty() {
         type_in(shell, typed, cx);
@@ -452,6 +476,57 @@ async fn a_chip_opens_the_sheet_focused_on_its_control(cx: &mut TestAppContext) 
     }
 }
 
+/// While editing, the Queue, Priority and Assignee chips open the sheet on
+/// their controls, by click and by keyboard, and the Worker chip on its
+/// row, which has no control.
+#[gpui_kit::test]
+async fn each_field_chip_opens_the_details_on_its_control_while_editing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            TICKET,
+            "Fielded",
+            &format!("queue: triage\npriority: 2\nassignee: Ada <ada@example.com>\n{WORKER_LINES}"),
+        );
+    });
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    let controls = [
+        (ChipField::Queue, Field::Queue),
+        (ChipField::Priority, Field::Priority),
+        (ChipField::Assignee, Field::Assignee),
+    ];
+    for (chip, field) in controls {
+        open_sheet(&shell, chip, cx);
+        assert!(
+            control_focused(&shell, field, cx),
+            "{chip:?} focuses {field:?}"
+        );
+        shell.keys("escape", cx);
+        assert!(holds_focus(&shell, chip.id(), cx), "back to {chip:?}");
+    }
+    open_sheet(&shell, ChipField::Worker, cx);
+    assert!(holds_focus(&shell, "sheet-worker", cx));
+    shell.keys("escape", cx);
+
+    for (chip, field) in controls {
+        shell.keys("secondary-3", cx);
+        let mut presses = 0;
+        while !holds_focus(&shell, chip.id(), cx) {
+            presses += 1;
+            assert!(presses < 40, "Tab never reached {chip:?}");
+            shell.keys("tab", cx);
+        }
+        shell.press("enter", cx);
+        shell.frame(cx, |_, _| ());
+        assert!(has_sheet(&shell, cx));
+        assert!(control_focused(&shell, field, cx), "{chip:?} by keyboard");
+        shell.keys("escape", cx);
+    }
+    assert!(!dirty(&shell, cx));
+}
+
 /// R-57: Type, Status, Project and Team suggest the distinct values on the
 /// tickets the desktop loaded for the repository (the ticket list, open
 /// tickets by default), never one on a ticket it did not load; typing
@@ -738,7 +813,7 @@ async fn an_empty_required_field_shows_its_message_and_save_is_disabled(cx: &mut
 
 /// Decision 14: while editing, the ticket's ID, short code, closure and
 /// other keys are shown as they were and none of them takes typing: every
-/// stop the sheet's Tab reaches after the five controls is typed and
+/// stop the sheet's Tab reaches after the eight controls is typed and
 /// pasted into, and the session stays clean.
 #[gpui_kit::test]
 async fn id_short_code_closure_and_every_other_key_are_not_editable(cx: &mut TestAppContext) {
@@ -754,10 +829,13 @@ async fn id_short_code_closure_and_every_other_key_are_not_editable(cx: &mut Tes
     open(&shell, ticket(&root, TICKET), cx);
     edit(&shell, cx).await;
     let base = meta(&shell, cx);
-    open_sheet(&shell, ChipField::Team, cx);
-    assert!(control_focused(&shell, Field::Team, cx));
-    for field in [Field::Title, Field::Type, Field::Status, Field::Project] {
-        assert!(input(&shell, field, cx).is_some(), "{field:?} is a control");
+    open_sheet(&shell, ChipField::All, cx);
+    focus_control(&shell, Field::Assignee, cx);
+    for field in Field::of(&base) {
+        assert!(
+            input(&shell, *field, cx).is_some(),
+            "{field:?} is a control"
+        );
     }
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("pasted".to_owned()));
     let mut stops = 0;
@@ -944,6 +1022,194 @@ async fn an_emptied_project_is_saved_as_absent(cx: &mut TestAppContext) {
     assert!(file.starts_with("---\n") && file.contains("title: Absent\n"));
     assert!(!file.contains("project:"), "no project key");
     assert!(!file.contains("team:"), "no team key");
+}
+
+/// The worker record a ticket is committed with, as its front matter
+/// lines.
+const WORKER_LINES: &str =
+    "worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n";
+
+/// Queue, Priority and Assignee are set and cleared through the sheet: a
+/// valid value is committed (a priority as an integer), emptied it leaves
+/// no key, and the worker record the sheet only shows is in the file
+/// unchanged after each save, with no control of its own.
+#[gpui_kit::test]
+async fn each_new_field_is_set_and_cleared_through_the_sheet(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, TICKET, "Fields", WORKER_LINES);
+    });
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    for (field, typed, line, key) in [
+        (Field::Queue, "triage", "queue: triage\n", "queue:"),
+        (Field::Priority, "3", "priority: 3\n", "priority:"),
+        (
+            Field::Assignee,
+            "Ada Lovelace <ada@example.com>",
+            "assignee: Ada Lovelace <ada@example.com>\n",
+            "assignee:",
+        ),
+    ] {
+        set_field(&shell, field, typed, cx);
+        let request = save(&shell, cx).await;
+        assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok), "{field:?}");
+        let branch = shown(&shell, &root, TICKET)
+            .context
+            .branch
+            .clone()
+            .expect("its own branch");
+        let file = committed(&root, &branch, TICKET);
+        assert!(file.contains(line), "{field:?} is committed: {file}");
+        assert!(
+            file.contains("worker: Grace Hopper <grace@example.com>\n")
+                && file.contains("worker_since: 2026-12-05T10:00:00Z"),
+            "{field:?}: the worker record is kept: {file}"
+        );
+
+        set_field(&shell, field, "", cx);
+        let request = save(&shell, cx).await;
+        assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok), "{field:?}");
+        let file = committed(&root, &branch, TICKET);
+        assert!(!file.contains(key), "{field:?} is cleared: {file}");
+        assert!(
+            file.contains("worker: Grace Hopper <grace@example.com>\n")
+                && file.contains("worker_since: 2026-12-05T10:00:00Z"),
+            "{field:?}: the worker record is kept: {file}"
+        );
+    }
+    // Shown while editing, the worker record is no control.
+    open_sheet(&shell, ChipField::All, cx);
+    assert!(shell.present("item-worker", cx));
+    assert!(shell.present("item-worker-since", cx));
+    assert!(!shell.present("sheet-worker-input", cx));
+    assert!(!shell.present("sheet-worker-since-input", cx));
+}
+
+/// A Priority that is not one whole number and an Assignee that is not an
+/// identity say so under their control, as an empty required field does,
+/// and block every save: Save is disabled with the message as its reason,
+/// and the header's Save, `secondary-s` in the tab and in the sheet, and the
+/// close dialog's Save send nothing. A fixed value unblocks it.
+#[gpui_kit::test]
+async fn an_invalid_priority_or_assignee_blocks_the_save(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, TICKET, "Invalid", "");
+    });
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    let blocked = |shell: &Shell, cx: &mut TestAppContext| {
+        pane(shell, cx).read_with(cx, |pane, cx| pane.save_blocked(cx))
+    };
+    let branch = |shell: &Shell| shown(shell, &root, TICKET).context.branch.clone();
+    for (field, bad, message, id, good) in [
+        (
+            Field::Priority,
+            "01",
+            PRIORITY_NOT_VALID,
+            "sheet-priority-required",
+            "7",
+        ),
+        (
+            Field::Assignee,
+            "Ada",
+            ASSIGNEE_NOT_VALID,
+            "sheet-assignee-required",
+            "Ada Lovelace <ada@example.com>",
+        ),
+    ] {
+        let file = branch(&shell).map(|branch| committed(&root, &branch, TICKET));
+        open_sheet(&shell, ChipField::All, cx);
+        assert!(!shell.present(id, cx), "{field:?}: nothing to say yet");
+        focus_control(&shell, field, cx);
+        type_in(&shell, bad, cx);
+        assert_eq!(shell.label(id, cx).as_deref(), Some(message), "{field:?}");
+        assert_eq!(blocked(&shell, cx), Some(message), "{field:?}: Save");
+        let before_saves = saves(&shell, cx).len();
+        // `secondary-s` inside the sheet.
+        shell.keys("secondary-s", cx);
+        assert_eq!(
+            saves(&shell, cx).len(),
+            before_saves,
+            "{field:?}: sheet key"
+        );
+        assert_eq!(
+            shell.label("toolbar-status", cx).as_deref(),
+            Some(message),
+            "{field:?}: the sheet's key says why"
+        );
+        shell.keys("escape", cx);
+        // The header's Save, and `secondary-s` in the tab.
+        shell.click("item-save", cx);
+        assert_eq!(saves(&shell, cx).len(), before_saves, "{field:?}: Save");
+        shell.keys("secondary-s", cx);
+        assert_eq!(saves(&shell, cx).len(), before_saves, "{field:?}: tab key");
+        assert_eq!(
+            shell.label("toolbar-status", cx).as_deref(),
+            Some(message),
+            "{field:?}: the tab's key says why"
+        );
+        // The close dialog's Save.
+        shell.keys("secondary-w", cx);
+        assert_eq!(
+            shell.label("close-draft-save-state", cx).as_deref(),
+            Some(message),
+            "{field:?}: the close dialog says why"
+        );
+        shell.click("close-draft-save-button", cx);
+        assert_eq!(saves(&shell, cx).len(), before_saves, "{field:?}: dialog");
+        shell.click("close-draft-cancel-button", cx);
+        assert_eq!(
+            branch(&shell).map(|branch| committed(&root, &branch, TICKET)),
+            file,
+            "{field:?}: the committed file is unchanged"
+        );
+        // Fixed, nothing is said and Save is offered.
+        open_sheet(&shell, ChipField::All, cx);
+        focus_control(&shell, field, cx);
+        empty_it(&shell, cx);
+        type_in(&shell, good, cx);
+        assert!(!shell.present(id, cx), "{field:?}: fixed");
+        assert_eq!(blocked(&shell, cx), None, "{field:?}: Save is offered");
+        shell.keys("escape", cx);
+        set_field(&shell, field, "", cx);
+        assert!(!dirty(&shell, cx), "{field:?}: put back");
+    }
+}
+
+/// A save that sent a priority leaves the session's base verified: the
+/// session holds the save's observation, so a later save of another field
+/// is sent against it and committed.
+#[gpui_kit::test]
+async fn a_saved_priority_leaves_the_base_verified(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(root, TICKET, "Verified", "");
+    });
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    set_field(&shell, Field::Priority, "5", cx);
+    let request = save(&shell, cx).await;
+    assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok));
+    let saved = shown(&shell, &root, TICKET);
+    assert!(saved.observation.is_some());
+    let observation = pane(&shell, cx).read_with(cx, |pane, _| {
+        pane.edit_session().unwrap().base().observation.clone()
+    });
+    assert_eq!(observation, saved.observation, "the base holds it");
+
+    set(&shell, ChipField::All, "Retitled", cx);
+    let request = save(&shell, cx).await;
+    assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok));
+    let branch = shown(&shell, &root, TICKET)
+        .context
+        .branch
+        .clone()
+        .expect("its own branch");
+    let file = committed(&root, &branch, TICKET);
+    assert!(file.contains("title: Retitled\n"), "{file}");
+    assert!(file.contains("priority: 5\n"), "{file}");
 }
 
 /// A save asked for while the first draft still begins is sent once it
@@ -1232,4 +1498,177 @@ async fn a_save_d2_sent_nothing_for_still_consults_the_gate(cx: &mut TestAppCont
     );
     assert_eq!(phase(&shell, cx), Phase::Editing, "the run ended");
     assert!(dirty(&shell, cx), "still dirty");
+}
+
+/// R-8 and R-13: a value the file holds and the library refused is shown as
+/// an empty row with a note, viewing and editing. Saving another field
+/// leaves it in the committed file, as the save writes it, and so does
+/// typing and emptying its field; a valid value typed and saved replaces it, and the note goes.
+#[gpui_kit::test]
+async fn a_files_invalid_value_is_shown_and_kept_until_replaced(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let tickets = [TICKET, OTHER, THIRD];
+    let (shell, root) = shell(cx, |fixture, root| {
+        for (id, line) in
+            tickets
+                .into_iter()
+                .zip(["queue: \"\"\n", "priority: \"1\"\n", "assignee: nobody\n"])
+        {
+            fixture.commit_ticket(root, id, "Invalid", line);
+        }
+    });
+    for (id, field, row, note, line, key, valid, valid_line) in [
+        (
+            TICKET,
+            Field::Queue,
+            "item-queue",
+            "sheet-queue-file-problem",
+            "queue: ''\n",
+            "queue:",
+            "triage",
+            "queue: triage\n",
+        ),
+        (
+            OTHER,
+            Field::Priority,
+            "item-priority",
+            "sheet-priority-file-problem",
+            "priority: '1'\n",
+            "priority:",
+            "3",
+            "priority: 3\n",
+        ),
+        (
+            THIRD,
+            Field::Assignee,
+            "item-assignee",
+            "sheet-assignee-file-problem",
+            "assignee: nobody\n",
+            "assignee:",
+            "Ada Lovelace <ada@example.com>",
+            "assignee: Ada Lovelace <ada@example.com>\n",
+        ),
+    ] {
+        open(&shell, ticket(&root, id), cx);
+        // Viewing: the row is empty, with the note.
+        open_sheet(&shell, ChipField::All, cx);
+        assert!(!shell.present(row, cx), "{field:?}: viewing, no value");
+        assert_eq!(
+            shell.label(note, cx).as_deref(),
+            Some(FILE_VALUE_NOT_VALID),
+            "{field:?}: viewing"
+        );
+        shell.keys("escape", cx);
+        edit(&shell, cx).await;
+        open_sheet(&shell, ChipField::All, cx);
+        assert_eq!(holds(&shell, field, cx), "", "{field:?}: editing");
+        assert_eq!(
+            shell.label(note, cx).as_deref(),
+            Some(FILE_VALUE_NOT_VALID),
+            "{field:?}: editing"
+        );
+        shell.keys("escape", cx);
+
+        // Typing and emptying the field again, then saving another field,
+        // leaves the file's value where it was.
+        set_field(&shell, field, "x", cx);
+        set_field(&shell, field, "", cx);
+        assert!(!dirty(&shell, cx), "{field:?}: emptied again sends nothing");
+        set_field(&shell, Field::Title, "Retitled", cx);
+        let request = save(&shell, cx).await;
+        assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok), "{field:?}");
+        let branch = shown(&shell, &root, id)
+            .context
+            .branch
+            .clone()
+            .expect("its own branch");
+        let file = committed(&root, &branch, id);
+        assert!(file.contains("title: Retitled"), "{field:?}: {file}");
+        assert!(file.contains(line), "{field:?} is kept: {file}");
+
+        // A valid value typed and saved replaces it.
+        set_field(&shell, field, valid, cx);
+        let request = save(&shell, cx).await;
+        assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok), "{field:?}");
+        let file = committed(&root, &branch, id);
+        assert!(file.contains(valid_line), "{field:?} is replaced: {file}");
+        assert_eq!(file.matches(key).count(), 1, "{field:?}: one key: {file}");
+        open_sheet(&shell, ChipField::All, cx);
+        assert!(!shell.present(note, cx), "{field:?}: the note goes");
+        shell.keys("escape", cx);
+    }
+}
+
+/// R-6: Queue suggests the open tickets' queues, Assignee the assignees and
+/// closers of every loaded ticket, closed ones included, but never a person
+/// who only commented: agents comment under their own identities.
+#[gpui_kit::test]
+async fn queue_and_assignee_suggestions_come_from_loaded_tickets(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const COMMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FH1";
+    let (shell, root) = shell(cx, |fixture, root| {
+        for (id, title, extra) in [
+            (
+                TICKET,
+                "Main",
+                "queue: alpha\nassignee: Ada Lovelace <ada@example.com>\n",
+            ),
+            (
+                OTHER,
+                "Other",
+                "queue: beta\nassignee: Grace Hopper <grace@example.com>\n",
+            ),
+            (
+                THIRD,
+                "Third",
+                "queue: gamma\nassignee: worker-1 <noreply@manyhands.invalid>\n",
+            ),
+            (
+                DEP_A,
+                "Gone",
+                "queue: old\nclosed_at: 2026-09-30T12:34:56Z\n\
+                 closed_by: Alan Turing <alan@example.com>\n",
+            ),
+        ] {
+            fixture.commit_ticket(root, id, title, extra);
+        }
+        fixture.commit_comment(
+            root,
+            TICKET,
+            COMMENT,
+            None,
+            "2026-09-30T12:00:01Z",
+            "created_by: Implementer <implementer@example.com>\n",
+        );
+    });
+    shell.select(&root, cx);
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    open_sheet(&shell, ChipField::All, cx);
+    focus_control(&shell, Field::Queue, cx);
+    assert_eq!(
+        shell.rows("sheet-queue-suggestion", cx),
+        ["beta", "gamma"],
+        "the open tickets' queues but its own"
+    );
+    focus_control(&shell, Field::Assignee, cx);
+    assert_eq!(
+        shell.rows("sheet-assignee-suggestion", cx),
+        [
+            "Alan Turing <alan@example.com>",
+            "Grace Hopper <grace@example.com>"
+        ],
+        "assignees and the closer, but not the worker, the comment's author or its own"
+    );
+    shell.click(("sheet-assignee-suggestion", 0usize), cx);
+    shell.frame(cx, |_, _| ());
+    assert_eq!(
+        holds(&shell, Field::Assignee, cx),
+        "Alan Turing <alan@example.com>"
+    );
+    focus_control(&shell, Field::Queue, cx);
+    shell.click(("sheet-queue-suggestion", 1usize), cx);
+    shell.frame(cx, |_, _| ());
+    assert_eq!(holds(&shell, Field::Queue, cx), "gamma");
+    assert!(dirty(&shell, cx));
 }
