@@ -2,7 +2,25 @@ use std::ffi::OsString;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
+use manyhands::canonical::metadata::{MetadataKind, is_never_unknown};
+use manyhands::repository::MetadataMatch;
+
 use super::catalog::{self, Availability, CommandSpec, Kind};
+
+/// Reads one `--metadata` text: the key is what comes before the first `=`,
+/// the value what follows it, and no `=` asks for presence.
+pub fn metadata_match(text: &str) -> MetadataMatch {
+    match text.split_once('=') {
+        Some((key, value)) => MetadataMatch {
+            key: key.to_owned(),
+            value: Some(value.to_owned()),
+        },
+        None => MetadataMatch {
+            key: text.to_owned(),
+            value: None,
+        },
+    }
+}
 
 #[derive(Debug)]
 pub struct Invocation {
@@ -77,7 +95,13 @@ fn verb_command(spec: &CommandSpec) -> Command {
                 let name = option.name.strip_prefix("--").expect("catalog long option");
                 let mut arg = Arg::new(name).long(name).help(option.summary);
                 if let Some(value) = option.value {
-                    arg = arg.value_name(value).action(ArgAction::Set);
+                    // `Append` does not take the root's `args_override_self`.
+                    let action = if option.repeatable {
+                        ArgAction::Append
+                    } else {
+                        ArgAction::Set
+                    };
+                    arg = arg.value_name(value).action(action);
                 } else {
                     arg = arg.action(ArgAction::SetTrue);
                 }
@@ -86,6 +110,9 @@ fn verb_command(spec: &CommandSpec) -> Command {
                     "closure" => arg
                         .value_parser(["open", "closed", "closing", "all"])
                         .default_value("all"),
+                    "order" => arg
+                        .value_parser(["changed", "priority"])
+                        .default_value("changed"),
                     "direction" => arg
                         .value_parser(["down", "up", "both"])
                         .default_value("down"),
@@ -215,8 +242,39 @@ fn validate(command: &CommandSpec, args: &ArgMatches) -> Result<(), String> {
         ("ticket", "check") if !args.contains_id("deps") && !args.contains_id("parent") => {
             return Err("ticket check needs --deps or --parent.".to_owned());
         }
-        ("ticket", "list") if args.get_flag("ready") && args.get_flag("blocked") => {
-            return Err("--ready conflicts with --blocked.".to_owned());
+        ("ticket" | "document", "list" | "ready" | "blocked" | "plan") => {
+            let kind = if command.resource == "ticket" {
+                MetadataKind::Ticket
+            } else {
+                MetadataKind::Document
+            };
+            for text in args
+                .try_get_many::<String>("metadata")
+                .ok()
+                .flatten()
+                .into_iter()
+                .flatten()
+            {
+                let wanted = metadata_match(text);
+                if wanted.key.is_empty() {
+                    return Err("--metadata needs a key.".to_owned());
+                }
+                if is_never_unknown(kind, &wanted.key) {
+                    return Err(format!(
+                        "--metadata {:?} names a key a {} never holds as metadata.",
+                        wanted.key, command.resource
+                    ));
+                }
+            }
+            if command.resource == "ticket" {
+                ticket_field_filters(args)?;
+            }
+            if (command.resource, command.verb) == ("ticket", "list")
+                && args.get_flag("ready")
+                && args.get_flag("blocked")
+            {
+                return Err("--ready conflicts with --blocked.".to_owned());
+            }
         }
         ("host", "inspect" | "observe") => {
             if let Some(text) = args.get_one::<String>("authority") {
@@ -226,6 +284,47 @@ fn validate(command: &CommandSpec, args: &ArgMatches) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// The rules of the field filters of a ticket verb that has them.
+fn ticket_field_filters(args: &ArgMatches) -> Result<(), String> {
+    let given = |name: &str| {
+        args.try_get_many::<String>(name)
+            .is_ok_and(|values| values.is_some())
+    };
+    let set = |name: &str| args.try_get_one::<bool>(name).ok().flatten().copied() == Some(true);
+    for text in args
+        .try_get_many::<String>("priority")
+        .ok()
+        .flatten()
+        .into_iter()
+        .flatten()
+    {
+        if priority_text(text).is_none() {
+            return Err(
+                "--priority needs a whole number from 0 to 2147483647, written in digits."
+                    .to_owned(),
+            );
+        }
+    }
+    if given("queue") && set("no-queue") {
+        return Err("--queue conflicts with --no-queue.".to_owned());
+    }
+    if given("assignee") && set("no-assignee") {
+        return Err("--assignee conflicts with --no-assignee.".to_owned());
+    }
+    Ok(())
+}
+
+/// A priority as typed: one to ten ASCII digits, at most `PRIORITY_MAX`. The
+/// text is checked, not parsed by `u32::from_str`, which takes a leading `+`.
+pub fn priority_text(text: &str) -> Option<u32> {
+    if text.is_empty() || text.len() > 10 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>()
+        .ok()
+        .filter(|priority| *priority <= manyhands::canonical::PRIORITY_MAX)
 }
 
 /// Rules checked by startup after the mode is known. Errors hold usage detail

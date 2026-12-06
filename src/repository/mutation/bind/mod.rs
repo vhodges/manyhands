@@ -9,14 +9,15 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    canonical,
+    canonical::{self, metadata::MetadataPatch},
     results::{Effects, RecoveryAction, ResultCode, Scope, absolute_path_string},
 };
 
 use super::{
     super::{
         AuthoringKind, Blocker, ExpectedPathObservation, OperationFamily, OperationId, ReadError,
-        RepositoryError, RepositoryService, ResolvedRepository,
+        RelationshipWrite, RepositoryError, RepositoryService, ResolvedRepository,
+        TicketFieldsWrite,
         recovery::{FinalKind, JournalRow, PendingOperation, RecordedStep},
     },
     command::Command,
@@ -27,7 +28,7 @@ use super::{
         PreviewEffect,
     },
     evidence::{PathEvidence, Position},
-    identity::{IntentDigestBuilder, RequestId, ScopeKey},
+    identity::{FieldValue, IntentDigestBuilder, RequestId, ScopeKey},
     observe::ObservationDigest,
     outcome,
     progress::Session,
@@ -874,6 +875,59 @@ pub(crate) trait OneTransaction {
     ) -> Result<Answer, ReadError>;
 }
 
+/// The metadata patch as a field of a request's digest: after the command's
+/// other fields, and only when the patch is not empty, so a request without
+/// metadata digests exactly as it did before the patch existed (R-2).
+pub(crate) fn metadata_field(
+    builder: IntentDigestBuilder,
+    metadata: &MetadataPatch,
+) -> IntentDigestBuilder {
+    if metadata.is_empty() {
+        return builder;
+    }
+    builder.field("metadata", FieldValue::Text(&metadata.digest_text()))
+}
+
+/// The ticket fields as fields of a request's digest: after `metadata`, each
+/// only when the request carries it (`Clear` as null, `Set` as text, the
+/// priority as its decimal text), so a request with none of them digests
+/// exactly as it did before they existed (R-8).
+pub(crate) fn fields_field(
+    mut builder: IntentDigestBuilder,
+    fields: &TicketFieldsWrite,
+) -> IntentDigestBuilder {
+    let priority = match &fields.priority {
+        RelationshipWrite::Set(priority) => Some(priority.to_string()),
+        RelationshipWrite::Unchanged | RelationshipWrite::Clear => None,
+    };
+    let entries = [
+        ("queue", text_write(&fields.queue)),
+        (
+            "priority",
+            match &fields.priority {
+                RelationshipWrite::Unchanged => None,
+                RelationshipWrite::Clear => Some(FieldValue::Null),
+                RelationshipWrite::Set(_) => priority.as_deref().map(FieldValue::Text),
+            },
+        ),
+        ("assignee", text_write(&fields.assignee)),
+    ];
+    for (key, value) in entries {
+        if let Some(value) = value {
+            builder = builder.field(key, value);
+        }
+    }
+    builder
+}
+
+fn text_write(write: &RelationshipWrite<String>) -> Option<FieldValue<'_>> {
+    match write {
+        RelationshipWrite::Unchanged => None,
+        RelationshipWrite::Clear => Some(FieldValue::Null),
+        RelationshipWrite::Set(text) => Some(FieldValue::Text(text)),
+    }
+}
+
 pub(crate) trait Binding {
     fn admission_root(&self) -> Option<&Path> {
         None
@@ -1190,7 +1244,7 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
         Some(Command::FolderCreate) => Recorded::nothing(),
         // A work context is shown by no effect. The row says whether part
         // of it was made with the operation not yet ended.
-        Some(Command::ContextPrepare) => Recorded {
+        Some(Command::ContextPrepare | Command::ContextMaterialize) => Recorded {
             effects: Effects::not_requested(),
             local_change: context::changed_and_unfinished(journal.as_ref()),
         },

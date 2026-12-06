@@ -309,6 +309,10 @@ Amended 2026-10-30 by C4 (decisions 3, 7 and 11):
   pushed commit is the one the caller saw. The next item synchronization
   integrates primary as usual.
 
+### Publication off
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): a registration made with `repo enable --local-only` has publication off. This is not the same as "no publication remote". A repository with publication on and no publication remote is unconfigured: item synchronization answers `publication_remote_required`, and a direct close or promote integrates locally with publication pending, to be published by a later deliberate synchronization. A registration with publication off is a deliberate choice that nothing is published from this clone: the setting is a registry setting that no commit holds, and it is checked before the configuration, the remote or the key is looked at. Every command that would reach the publication remote or reserve its row (item and primary synchronization, republish, history resolution, conflict resolution, `poll once`, host approval and replacement, remote selection, context retirement and cleanup, ticket closure and its withdrawal, and document promotion) answers `publication_off` before it writes anything, so no remote operation row, endpoint configuration, attempt or reservation is made, and no request is recorded. The refusal does not depend on the clone's remotes: the configuration may name a remote the clone lacks, which is why a worker's clone can be enabled local-only. Local work is unchanged: items, comments and checkpoints are written to their context branches and the primary as before, a comment's publication is `not_requested` and is never pending, and `context materialize` makes the worktree of a branch that exists locally. Closing a ticket and promoting a document are refused too, as is `context cleanup`: this tool's lifecycle commands integrate a context and publish the primary, and none of them runs in such a registration. To change the setting, remove the registration and enable it again; publication off is not a trust boundary, and a request accepted while the registration was on and sent again after it was made off is refused, with nothing run. See the [CLI contract's publication gate](cli-contract.md#publication-gate).
+
 ### Dedicated Local-Primary Into Context Synchronization
 
 **Amendment, 2026-10-27:** the [closure-recovery library gate](../Cycles/wave-03-closure-recovery-gate.md)
@@ -485,7 +489,7 @@ and only then remove the local worktree and local and remote context branches.
 Ticket closure writes its schema-defined closure metadata before integration.
 Document promotion does not close the document. If no publication remote exists,
 the local merge and cleanup complete and the primary result is marked publish
-pending for later deliberate primary synchronization.
+pending for later deliberate primary synchronization. That is a registration with publication on and no remote; a registration with publication off (see [Publication off](#publication-off)) refuses closure, promotion and cleanup with `publication_off` before any step, and neither completes locally.
 
 A successful primary publication followed by remote context-branch deletion
 failure is a partial success. The local worktree and local context branch remain

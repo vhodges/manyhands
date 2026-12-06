@@ -1,6 +1,7 @@
 use std::fs;
 
 use git2::{Config, Repository, Signature, Time, WorktreeAddOptions};
+use manyhands::canonical::metadata::{MetadataChange, MetadataPatch};
 #[cfg(unix)]
 use manyhands::repository::OwnedPathBoundary;
 use manyhands::repository::{
@@ -10,6 +11,9 @@ use manyhands::repository::{
     EnableRepositoryRequest, ExpectedPathObservation, ExternalChangeExpectation, FailurePoint,
     LocalCheckpoint, RepositoryErrorKind, RepositoryOperation, RepositoryService,
     SaveDocumentRequest, SaveOutcome, SaveTicketRequest, SubmitCommentRequest, TicketDraft,
+};
+use manyhands::repository::{
+    DocumentWriteOptions, RelationshipWrite, TicketFieldsWrite, TicketWriteOptions,
 };
 use manyhands::repository::{OperationNextAction, PendingStanding};
 
@@ -4032,6 +4036,313 @@ fn ticket_edit_preserves_unknown_closure_and_exact_body() {
             .join(".manyhands/worktrees")
             .join(support::ticket_id().to_string())
             .exists()
+    );
+}
+
+/// A metadata change that sets `key` to `value`.
+fn metadata_set(key: &str, value: serde_json::Value) -> (String, MetadataChange) {
+    (key.to_owned(), MetadataChange::Set(value))
+}
+
+/// The ticket fixture with `extra` front matter lines before its known keys.
+fn ticket_with_front_matter(extra: &str) -> String {
+    support::ticket_source().replacen("---\n", &format!("---\n{extra}"), 1)
+}
+
+#[test]
+fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = ticket_with_front_matter("wave: 1\nx: gone\ncycle: c3\n");
+    source.push_str("Exact body\n");
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &source,
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                {
+                    let mut request = ticket_request(
+                        &fixture.root,
+                        ContextIntent::Edit,
+                        "Fixture ticket",
+                        "Exact body\n",
+                    );
+                    request.draft.ticket_type = "task".to_owned();
+                    request.draft.project = None;
+                    request.draft.team = None;
+                    request
+                },
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("wave", serde_json::json!(2)),
+                            ("x".to_owned(), MetadataChange::Remove),
+                            metadata_set("component", serde_json::json!("parser")),
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nwave: 2\ncycle: c3\ncomponent: parser\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+    assert_eq!(fs::read_to_string(ticket_path(&context)).unwrap(), expected);
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, ticket_relative_path()),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn ticket_fields_keep_their_place_and_new_ones_follow() {
+    // A save of the fixture ticket, whose file has the `extra` front matter
+    // lines, that writes `options`; the file as it is saved.
+    let save_from = |extra: &str, options: TicketWriteOptions| {
+        let fixture = support::born_repository();
+        let mut source = ticket_with_front_matter(extra);
+        source.push_str("Exact body\n");
+        commit_source(
+            &fixture,
+            &ticket_relative_path().display().to_string(),
+            &source,
+        );
+        let enabled = support::enabled_repository(&fixture);
+        clean_configuration_index(&fixture);
+        let (context, _) = saved_checkpoint(
+            enabled
+                .service
+                .save_ticket_with(
+                    {
+                        let mut request = ticket_request(
+                            &fixture.root,
+                            ContextIntent::Edit,
+                            "Fixture ticket",
+                            "Exact body\n",
+                        );
+                        request.draft.ticket_type = "task".to_owned();
+                        request.draft.project = None;
+                        request.draft.team = None;
+                        request
+                    },
+                    options,
+                )
+                .unwrap(),
+        );
+        fs::read_to_string(ticket_path(&context)).unwrap()
+    };
+    // The same, for the file that has `wave`, `priority` and `cycle`, and a
+    // request that writes only `fields`.
+    let save = |fields: TicketFieldsWrite| {
+        save_from(
+            "wave: '07'\npriority: 3\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields,
+                ..Default::default()
+            },
+        )
+    };
+    let tail = "id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+
+    // `priority` keeps its place, `queue` follows `cycle`, and a field that
+    // is not written stays out.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("implementation".to_owned()),
+            priority: RelationshipWrite::Set(1),
+            assignee: RelationshipWrite::Unchanged,
+        }),
+        format!("---\nwave: '07'\npriority: 1\ncycle: '01'\nqueue: implementation\n{tail}")
+    );
+    // A clear removes the line and leaves the rest.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            priority: RelationshipWrite::Clear,
+            ..Default::default()
+        }),
+        format!("---\nwave: '07'\ncycle: '01'\n{tail}")
+    );
+    // Queue, priority and assignee follow one another, in that order.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("review".to_owned()),
+            priority: RelationshipWrite::Unchanged,
+            assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+        }),
+        format!(
+            "---\nwave: '07'\npriority: 3\ncycle: '01'\nqueue: review\nassignee: Ada Lovelace <ada@example.com>\n{tail}"
+        )
+    );
+    // A file with none of the three, saved setting all three and a new
+    // `metadata` key: the project-defined keys it has, then queue, priority
+    // and assignee, then the metadata key, all before Manyhands' own keys.
+    assert_eq!(
+        save_from(
+            "wave: '07'\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields: TicketFieldsWrite {
+                    queue: RelationshipWrite::Set("review".to_owned()),
+                    priority: RelationshipWrite::Set(2),
+                    assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+                },
+                metadata: MetadataPatch {
+                    entries: vec![metadata_set("component", serde_json::json!("parser"))],
+                },
+                ..Default::default()
+            },
+        ),
+        format!(
+            "---\nwave: '07'\ncycle: '01'\nqueue: review\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\ncomponent: parser\n{tail}"
+        )
+    );
+}
+
+#[test]
+fn a_metadata_value_64_deep_reads_back() {
+    let fixture = support::born_repository();
+    commit_source(
+        &fixture,
+        &ticket_relative_path().display().to_string(),
+        &support::ticket_source(),
+    );
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    // A list nested 64 deep, counting the value itself as 1.
+    let mut deep = serde_json::json!("leaf");
+    for _ in 0..64 {
+        deep = serde_json::Value::Array(vec![deep]);
+    }
+
+    let mut request = ticket_request(&fixture.root, ContextIntent::Edit, "Fixture ticket", "");
+    request.draft.ticket_type = "task".to_owned();
+    request.draft.project = None;
+    request.draft.team = None;
+    saved_checkpoint(
+        enabled
+            .service
+            .save_ticket_with(
+                request,
+                TicketWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![metadata_set("deep", deep.clone())],
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+    );
+
+    let repo = enabled.service.resolve_repository(&fixture.root).unwrap();
+    let shown = enabled
+        .service
+        .show_item(&repo, &support::ticket_id())
+        .unwrap();
+    assert_eq!(shown.unknown_metadata.get("deep"), Some(&deep));
+    assert!(
+        shown.problems.iter().all(
+            |problem| problem.code != manyhands::results::ProblemCode::MetadataNotRepresentable
+        ),
+        "{:?}",
+        shown.problems
+    );
+}
+
+#[test]
+fn document_metadata_patch_sets_changes_and_removes_keys_in_place() {
+    let fixture = support::born_repository();
+    let mut source = support::document_source().replacen(
+        "---\n",
+        "---\ndate: 2026-01-01\nauthor: ada\nstatus: draft\n",
+        1,
+    );
+    source.push_str("Exact body\n");
+    commit_source(&fixture, "docs/edit.md", &source);
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Edit,
+                    Some("docs/edit.md"),
+                    "docs/edit.md",
+                    "Fixture document",
+                    "Exact body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("published")),
+                            ("author".to_owned(), MetadataChange::Remove),
+                            metadata_set("topic", serde_json::json!("api")),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\ndate: 2026-01-01\nstatus: published\ntopic: api\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: Fixture document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nExact body\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/edit.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/edit.md"),
+        Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn document_create_writes_its_metadata() {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+
+    let (context, commit_oid) = saved_checkpoint(
+        enabled
+            .service
+            .save_document_with(
+                document_request(
+                    &fixture.root,
+                    ContextIntent::Create,
+                    None,
+                    "docs/new.md",
+                    "New document",
+                    "Body\n",
+                ),
+                DocumentWriteOptions {
+                    metadata: MetadataPatch {
+                        entries: vec![
+                            metadata_set("status", serde_json::json!("draft")),
+                            metadata_set("tags", serde_json::json!(["a", "b"])),
+                        ],
+                    },
+                },
+            )
+            .unwrap(),
+    );
+
+    let expected = "---\nstatus: draft\ntags:\n- a\n- b\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: New document\nmanyhands_managed: true\nmanyhands_kind: document\n---\nBody\n";
+    assert_eq!(
+        fs::read_to_string(context.worktree.join("docs/new.md")).unwrap(),
+        expected
+    );
+    let repository = Repository::open(&context.worktree).unwrap();
+    assert_eq!(
+        support::commit_tree_path(&repository, commit_oid, "docs/new.md"),
+        Some(expected.as_bytes().to_vec())
     );
 }
 

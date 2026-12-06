@@ -19,7 +19,7 @@ use crate::{
     canonical,
     repository::{
         ConfigurationInspection, DirtyContexts, IdentityConfigProvider, IdentityInspection,
-        RemoteInfo, RepositoryError, RepositoryIdentityConfig, RepositoryOperation,
+        Publication, RemoteInfo, RepositoryError, RepositoryIdentityConfig, RepositoryOperation,
         RepositoryService, RootCheckout, SuppliedIdentityConfig, bridges::identity::local_initials,
         read_configuration_guarded, remote_info_for, resolve_identity, root_checkout,
         setup::complete,
@@ -326,7 +326,8 @@ impl RepositoryService {
                         configuration.integration,
                         configuration.forge_kind,
                         configuration.forge_web_url,
-                        configuration.forge_pull_request_url
+                        configuration.forge_pull_request_url,
+                        repositories.publication
                    FROM repositories
                    LEFT JOIN configuration_observations AS configuration
                      ON configuration.repository_id = repositories.id
@@ -341,6 +342,7 @@ impl RepositoryService {
                     let state: Option<String> = row.get(6)?;
                     let invalid_code: Option<String> = row.get(9)?;
                     let registration = row.get::<_, i64>(10)?;
+                    let publication: String = row.get(15)?;
                     let any_dirty = DirtyContexts::read(connection, registration)?.any();
                     Ok((
                         RepositorySummaryDto {
@@ -372,6 +374,11 @@ impl RepositoryService {
                                 any_dirty,
                             ),
                             problem_count: 0,
+                            // The column's CHECK admits only these two.
+                            publication: match publication.as_str() {
+                                "off" => Publication::Off,
+                                _ => Publication::On,
+                            },
                         },
                         ResolvedRepository::registered(registration, root.into()),
                     ))
@@ -506,6 +513,12 @@ impl RepositoryService {
                     target_id: None,
                 }));
         }
+        // The registry's own setting, which only a registration has.
+        let publication = if registered {
+            self.registration_publication(Path::new(&root))?
+        } else {
+            None
+        };
         Ok(RepositoryInspectionDto {
             selected_path,
             root,
@@ -524,6 +537,7 @@ impl RepositoryService {
             configuration,
             setup,
             operations,
+            publication,
         })
     }
 

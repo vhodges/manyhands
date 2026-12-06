@@ -112,6 +112,8 @@ fn create(f: &Fixture, id: &str) -> Mutation {
         deps: Vec::new(),
         parent: None,
         initials: Some("tt".to_owned()),
+        metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -137,6 +139,8 @@ fn save(f: &Fixture, title: &str) -> Mutation {
         deps: RelationshipWrite::Unchanged,
         parent: RelationshipWrite::Unchanged,
         observation,
+        metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 

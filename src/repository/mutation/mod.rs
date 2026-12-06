@@ -45,9 +45,19 @@ use super::{
 mod bind;
 // Private shared-domain authority input, not a new mutation/DTO/CLI binding.
 pub(crate) use bind::Accepted;
+// An `Accepted` is built by hand only in the library's tests, which reach it
+// from outside this module (the poll's refusal of an off registration).
+#[cfg(test)]
+pub(crate) use evidence::Position;
+// A comment's recorded effects, which a library test of the comment reads
+// from outside this module.
+#[cfg(test)]
+pub(crate) use bind::comment::recorded_effects as comment_recorded_effects;
 pub(crate) mod command;
 mod confirm;
 mod context;
+#[cfg(test)]
+mod digest_compat_tests;
 mod dto;
 mod evidence;
 mod execute;
@@ -56,6 +66,7 @@ pub(super) mod local_control;
 mod observe;
 mod outcome;
 mod progress;
+mod publication_gate;
 mod records;
 mod reenter;
 mod replay;
@@ -80,7 +91,7 @@ use bind::{
     cleanup::ContextCleanupBinding,
     comment::CommentAddBinding,
     conflict::ConflictResolveBinding,
-    context::{ContextPrepareBinding, ContextReleaseBinding},
+    context::{ContextMaterializeBinding, ContextPrepareBinding, ContextReleaseBinding},
     document::DocumentBinding,
     folder::FolderCreateBinding,
     host::HostBinding,
@@ -108,7 +119,9 @@ pub use bind::{
     cleanup::ContextCleanupInput,
     comment::CommentAddInput,
     conflict::{ConflictResolutionInput, ConflictResolveInput},
-    context::{ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput},
+    context::{
+        ContextMaterializeInput, ContextPrepareInput, ContextPrepareIntent, ContextReleaseInput,
+    },
     document::{DocumentCreateInput, DocumentMoveInput, DocumentSaveInput},
     folder::FolderCreateInput,
     host::{HostApproveInput, HostReplaceInput},
@@ -713,6 +726,7 @@ pub enum Mutation {
     DocumentRepair(DocumentRepairInput),
     TicketRepair(TicketRepairInput),
     ContextPrepare(ContextPrepareInput),
+    ContextMaterialize(ContextMaterializeInput),
     ContextRelease(ContextReleaseInput),
     ContextRetire(ContextRetireInput),
     ContextCleanup(ContextCleanupInput),
@@ -774,6 +788,7 @@ impl Mutation {
             Self::DocumentRepair(_) => Command::DocumentRepair,
             Self::TicketRepair(_) => Command::TicketRepair,
             Self::ContextPrepare(_) => Command::ContextPrepare,
+            Self::ContextMaterialize(_) => Command::ContextMaterialize,
             Self::ContextRelease(_) => Command::ContextRelease,
             Self::ContextRetire(_) => Command::ContextRetire,
             Self::ContextCleanup(_) => Command::ContextCleanup,
@@ -854,6 +869,7 @@ impl Mutation {
             | Self::OperationResume(_)
             | Self::FolderCreate(_)
             | Self::ContextPrepare(_)
+            | Self::ContextMaterialize(_)
             | Self::ContextRelease(_)
             | Self::ContextRetire(_) => None,
         }
@@ -900,6 +916,7 @@ impl Mutation {
             Self::DocumentRepair(input) => Box::new(RepairBinding::from(input)),
             Self::TicketRepair(input) => Box::new(RepairBinding::from(input)),
             Self::ContextPrepare(input) => Box::new(ContextPrepareBinding::from(input)),
+            Self::ContextMaterialize(input) => Box::new(ContextMaterializeBinding::from(input)),
             Self::ContextRelease(input) => Box::new(ContextReleaseBinding::from(input)),
             Self::ContextRetire(input) => Box::new(ContextRetireBinding::from(input)),
             Self::DocumentPromote(input) => Box::new(LifecycleBinding::from(input)),

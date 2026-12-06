@@ -375,6 +375,8 @@ impl World {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation: observation.to_owned(),
+            metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -392,6 +394,8 @@ impl World {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -486,6 +490,15 @@ impl World {
 
     pub fn document_branch(id: &str) -> String {
         format!("manyhands/document/{id}")
+    }
+
+    /// A ticket's editing branch as Git makes it: at primary's head, with
+    /// no worktree.
+    pub fn git_branch(&self, id: &str) -> git2::Oid {
+        let repository = git2::Repository::open(&self.root).unwrap();
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        repository.branch(&Self::branch(id), &head, false).unwrap();
+        head.id()
     }
 
     pub fn primary_head(&self) -> git2::Oid {
@@ -762,6 +775,7 @@ impl World {
             id: items::item_id(id),
             path: PathBuf::from(path),
             draft: Self::document_draft(),
+            metadata: Default::default(),
         })
     }
 
@@ -771,6 +785,7 @@ impl World {
             id: items::item_id(id),
             draft: Self::document_draft(),
             observation: Some(observation.to_owned()),
+            metadata: Default::default(),
         }
     }
 

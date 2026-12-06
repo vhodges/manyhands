@@ -35,6 +35,8 @@ pub struct OptionSpec {
     pub value: Option<&'static str>,
     pub required: bool,
     pub summary: &'static str,
+    /// The option may be given more than once, and each value counts.
+    pub repeatable: bool,
 }
 
 #[derive(Debug)]
@@ -73,6 +75,15 @@ const fn option(
         value,
         required,
         summary,
+        repeatable: false,
+    }
+}
+
+/// `spec`, given more than once.
+const fn repeatable(spec: OptionSpec) -> OptionSpec {
+    OptionSpec {
+        repeatable: true,
+        ..spec
     }
 }
 
@@ -126,19 +137,66 @@ pub const CONFIRM: OptionSpec = option(
     false,
     "Execute with a prepared confirmation ULID.",
 );
-const STATUS: OptionSpec = option(
+const STATUS: OptionSpec = repeatable(option(
     "--status",
     Some("text"),
     false,
-    "Filter by exact status text.",
-);
-const TYPE: OptionSpec = option("--type", Some("text"), false, "Filter by exact type text.");
-const PROJECT: OptionSpec = option(
+    "Filter by exact status text; repeatable; any of.",
+));
+const TYPE: OptionSpec = repeatable(option(
+    "--type",
+    Some("text"),
+    false,
+    "Filter by exact type text; repeatable; any of.",
+));
+const PROJECT: OptionSpec = repeatable(option(
     "--project",
     Some("text"),
     false,
-    "Filter by exact project text.",
+    "Filter by exact project text; repeatable; any of.",
+));
+const TEAM: OptionSpec = repeatable(option(
+    "--team",
+    Some("text"),
+    false,
+    "Filter by exact team text; repeatable; any of.",
+));
+const QUEUE: OptionSpec = repeatable(option(
+    "--queue",
+    Some("text"),
+    false,
+    "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+));
+const NO_QUEUE: OptionSpec = option(
+    "--no-queue",
+    None,
+    false,
+    "Only tickets with no queue; conflicts with --queue.",
 );
+const ASSIGNEE: OptionSpec = repeatable(option(
+    "--assignee",
+    Some("text"),
+    false,
+    "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+));
+const NO_ASSIGNEE: OptionSpec = option(
+    "--no-assignee",
+    None,
+    false,
+    "Only tickets with no assignee; conflicts with --assignee.",
+);
+const PRIORITY: OptionSpec = repeatable(option(
+    "--priority",
+    Some("number"),
+    false,
+    "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+));
+const METADATA: OptionSpec = repeatable(option(
+    "--metadata",
+    Some("key[=value]"),
+    false,
+    "Filter by an extra front-matter field; repeatable; all must match.",
+));
 const SLUG: OptionSpec = option(
     "--slug",
     Some("code"),
@@ -164,12 +222,31 @@ const SHOW: &[OptionSpec] = &[
         "Context worktree path; requires --path.",
     ),
 ];
-const FILTER: &[OptionSpec] = &[REPO, STATUS, TYPE, PROJECT];
+const FILTER: &[OptionSpec] = &[
+    REPO,
+    STATUS,
+    TYPE,
+    PROJECT,
+    TEAM,
+    QUEUE,
+    NO_QUEUE,
+    ASSIGNEE,
+    NO_ASSIGNEE,
+    PRIORITY,
+    METADATA,
+];
 const TICKET_LIST: &[OptionSpec] = &[
     REPO,
     STATUS,
     TYPE,
     PROJECT,
+    TEAM,
+    QUEUE,
+    NO_QUEUE,
+    ASSIGNEE,
+    NO_ASSIGNEE,
+    PRIORITY,
+    METADATA,
     option(
         "--closure",
         Some("open|closed|closing|all"),
@@ -188,6 +265,12 @@ const TICKET_LIST: &[OptionSpec] = &[
         None,
         false,
         "Only blocked tickets; conflicts with --ready.",
+    ),
+    option(
+        "--order",
+        Some("changed|priority"),
+        false,
+        "Order the list by latest change, or by priority and then ID (default: changed).",
     ),
 ];
 const DEPS: &[OptionSpec] = &[
@@ -264,6 +347,25 @@ const MUTATION_INPUT: &[OptionSpec] = &[
     CONFIRM,
 ];
 
+/// What `repo enable` takes: the mutation's input options and the one flag
+/// that registers with publication off.
+const REPO_ENABLE: &[OptionSpec] = &[
+    REPO,
+    OptionSpec {
+        required: true,
+        ..INPUT
+    },
+    REQUEST_ID,
+    PREPARE,
+    CONFIRM,
+    option(
+        "--local-only",
+        None,
+        false,
+        "Register with publication off: nothing is published, synchronized or polled.",
+    ),
+];
+
 /// The approved command catalog, ordered by delivering Cycle.
 pub const COMMANDS: &[CommandSpec] = &[
     available(
@@ -316,7 +418,13 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Host or bracketed IPv6 address, with optional port (default: 22).",
         )],
     ),
-    available("document", "list", "List documents.", Required, &[REPO]),
+    available(
+        "document",
+        "list",
+        "List documents.",
+        Required,
+        &[REPO, METADATA],
+    ),
     available(
         "document",
         "show",
@@ -443,7 +551,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Enable Manyhands in a repository.",
         availability: Availability::Available("C2"),
         repo: Some(Required),
-        options: MUTATION_INPUT,
+        options: REPO_ENABLE,
         kind: Kind::Mutation {
             confirmed: true,
             input: InputRule::Required,
@@ -1166,6 +1274,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             PREPARE,
             CONFIRM,
         ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "materialize",
+        summary: "Create an item's worktree from its existing local branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
         kind: Kind::Mutation {
             confirmed: false,
             input: InputRule::Refused,

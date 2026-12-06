@@ -23,7 +23,7 @@ use git2::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use time::OffsetDateTime;
 
-use crate::canonical;
+use crate::canonical::{self, metadata::MetadataPatch};
 
 mod activity;
 mod basis;
@@ -37,6 +37,7 @@ pub use closure::{
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };
 mod comment_publication;
+mod context_materialize;
 mod context_release;
 mod context_retirement;
 pub use context_release::{ContextReleaseOutcome, ReleaseContextRequest};
@@ -53,6 +54,8 @@ mod command_index_tests;
 mod comment_publication_tests;
 #[cfg(test)]
 mod context_index_tests;
+#[cfg(test)]
+mod context_materialize_tests;
 mod discovery;
 #[cfg(test)]
 mod git_fixtures;
@@ -74,6 +77,8 @@ mod native_resolution;
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
 mod promotion;
+mod publication;
+pub use publication::Publication;
 mod pull_request_links;
 mod read;
 mod recovery;
@@ -239,6 +244,8 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 /// the form the file holds them: `deps` sorted by ID text with each ID
 /// once, `parent` one string, and neither key for a clear or an empty list.
 /// A key that is replaced keeps its place and a new one follows the others.
+/// The ticket fields (`queue`, `priority`, `assignee`) follow `deps`, and
+/// the metadata patch is applied last of all.
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
@@ -257,11 +264,44 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
             unknown.insert("parent".into(), parent.to_string().into());
         }
     }
-    let dependencies = match options.deps {
-        RelationshipWrite::Unchanged => return,
-        RelationshipWrite::Clear => Vec::new(),
-        RelationshipWrite::Set(dependencies) => dependencies,
-    };
+    match options.deps {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => write_dependencies(unknown, Vec::new()),
+        RelationshipWrite::Set(dependencies) => write_dependencies(unknown, dependencies),
+    }
+    write_field(unknown, "queue", options.fields.queue, |queue| queue.into());
+    write_field(unknown, "priority", options.fields.priority, |priority| {
+        serde_yaml::Value::Number(priority.into())
+    });
+    write_field(unknown, "assignee", options.fields.assignee, |assignee| {
+        assignee.into()
+    });
+    options.metadata.apply(unknown);
+}
+
+/// Writes one of the ticket fields: `Set` inserts the key (a key already
+/// there keeps its place, a new one is appended), `Clear` removes it and
+/// `Unchanged` leaves whatever the file has, valid or not.
+fn write_field<T>(
+    unknown: &mut serde_yaml::Mapping,
+    key: &str,
+    write: RelationshipWrite<T>,
+    value: impl FnOnce(T) -> serde_yaml::Value,
+) {
+    match write {
+        RelationshipWrite::Unchanged => {}
+        RelationshipWrite::Clear => {
+            unknown.shift_remove(key);
+        }
+        RelationshipWrite::Set(set) => {
+            unknown.insert(key.into(), value(set));
+        }
+    }
+}
+
+/// Writes `deps` sorted by ID text with each ID once, or no key for an
+/// empty list.
+fn write_dependencies(unknown: &mut serde_yaml::Mapping, dependencies: Vec<canonical::ItemId>) {
     let mut dependencies: Vec<String> = dependencies.iter().map(ToString::to_string).collect();
     dependencies.sort();
     dependencies.dedup();
@@ -286,6 +326,18 @@ fn repair_intent_error(operation: RepositoryOperation, root: &Path) -> Repositor
     )
 }
 
+/// The error of a save that was given the intent of a materialization: a
+/// worktree is made on an existing branch by `context materialize`, which
+/// writes no item.
+fn materialize_intent_error(operation: RepositoryOperation, root: &Path) -> RepositoryError {
+    RepositoryError::new(
+        operation,
+        Some(root.to_owned()),
+        RepositoryErrorKind::OperationMismatch,
+        "a context is materialized by context materialize, not by a save",
+    )
+}
+
 /// Refuses a save that was given the intent of a repair, before its
 /// operation begins.
 fn refuse_repair_intent(
@@ -296,6 +348,7 @@ fn refuse_repair_intent(
     match intent {
         ContextIntent::Create | ContextIntent::Edit => Ok(()),
         ContextIntent::Repair => Err(repair_intent_error(operation, root)),
+        ContextIntent::Materialize => Err(materialize_intent_error(operation, root)),
     }
 }
 
@@ -309,6 +362,9 @@ fn refuse_repair_intent(
 /// A branch record that holds the ticket (R-17) is asked first, in either
 /// mode, from the registry: `recovery_required` naming the record. A direct
 /// record is no hold, and its closure is the guard's.
+///
+/// A materialization (`ContextIntent::Materialize`) is asked too, for either
+/// kind of item, and has its own checks: see `context_materialize`.
 fn refuse_closed_ticket(
     service: &RepositoryService,
     repository: &Repository,
@@ -317,9 +373,11 @@ fn refuse_closed_ticket(
     target: &AuthoringTarget,
     record: RecoveryRecord,
 ) -> Result<(), RepositoryError> {
+    let materialize = matches!(target.intent, ContextIntent::Materialize);
     if !record.is_new
-        || !matches!(target.kind, AuthoringKind::Ticket)
-        || !matches!(target.intent, ContextIntent::Edit)
+        || (!materialize
+            && (!matches!(target.kind, AuthoringKind::Ticket)
+                || !matches!(target.intent, ContextIntent::Edit)))
     {
         return Ok(());
     }
@@ -327,6 +385,19 @@ fn refuse_closed_ticket(
     else {
         return Ok(());
     };
+    // A materialization has holds and a guard of its own, for either kind
+    // of item, and they come before any check of the context (R-29).
+    if materialize {
+        return context_materialize::refuse_unmaterializable(
+            service,
+            repository,
+            root,
+            operation,
+            target,
+            &configuration.primary_branch,
+            configuration.integration(),
+        );
+    }
     // A branch record that holds the ticket (R-17) refuses before the guard
     // below, which reads only the primary and so finds a closing ticket
     // open. A direct record is no hold here: its closure is the guard's.
@@ -780,6 +851,11 @@ pub enum ContextIntent {
     /// requires, nor be an item's there, as an edit requires: the file
     /// that will hold it is on primary and is not yet an item.
     Repair,
+    /// The context of an item whose branch exists locally and whose
+    /// worktree does not: the worktree is made on the branch as it is
+    /// (`context materialize`). The item need not be on primary, and a
+    /// branch that is not there is not made.
+    Materialize,
 }
 
 #[derive(Clone)]
@@ -839,7 +915,8 @@ pub struct SaveTicketRequest {
     pub expected_path: ExpectedPathObservation,
 }
 
-/// What a ticket save does with one relationship key.
+/// What a ticket save does with one key it writes into its front-matter
+/// mapping.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum RelationshipWrite<T> {
     /// The key is carried through as the file has it.
@@ -878,6 +955,36 @@ pub struct TicketWriteOptions {
     /// did. Otherwise what the retry would write differs from the file by
     /// its `slug`, and the retry is refused as an external change.
     pub slug: Option<String>,
+    /// The project-defined front-matter keys to set or remove, applied after
+    /// the relationship options. An empty patch leaves them alone. The patch
+    /// is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `slug`, or
+    /// a value nested too deeply.
+    pub metadata: MetadataPatch,
+    /// `queue`, `priority` and `assignee`, written after the relationship
+    /// options and before the metadata patch. The default leaves all three
+    /// as the file has them. The values are written as they are given; the
+    /// mutation layer checks them against the forms `canonical` defines.
+    pub fields: TicketFieldsWrite,
+}
+
+/// What a ticket create or save does with `queue`, `priority` and
+/// `assignee`. The default leaves all three as the file has them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TicketFieldsWrite {
+    pub queue: RelationshipWrite<String>,
+    pub priority: RelationshipWrite<u32>,
+    pub assignee: RelationshipWrite<String>,
+}
+
+/// What a document write adds to the file beside its title and body. The
+/// default changes nothing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DocumentWriteOptions {
+    /// The project-defined front-matter keys to set or remove. An empty
+    /// patch leaves them alone.
+    pub metadata: MetadataPatch,
 }
 
 impl TicketWriteOptions {
@@ -1399,6 +1506,10 @@ pub enum RepositoryErrorKind {
     Sqlite,
     Git,
     InjectedFailure,
+    /// An enable asked for a publication setting other than the one the
+    /// registration already holds. Last, so that every cast of the kinds to
+    /// numbers keeps its values.
+    PublicationSettingDiffers,
 }
 
 #[doc(hidden)]
@@ -2567,7 +2678,10 @@ impl RepositoryService {
             validate_context_worktree(
                 &repository,
                 &context,
-                matches!(target.intent, ContextIntent::Edit),
+                matches!(
+                    target.intent,
+                    ContextIntent::Edit | ContextIntent::Materialize
+                ),
                 operation,
             )?;
             return Ok(ContextProvisionOutcome::Reused(context));
@@ -2579,6 +2693,19 @@ impl RepositoryService {
                 RepositoryErrorKind::MissingAuthoringTarget,
                 "the requested item is not a valid canonical item in the primary repository",
             ));
+        }
+        // A materialization makes its worktree on a branch that is there
+        // and conforms, and makes nothing else: it is checked before the
+        // base of the worktrees is.
+        if matches!(target.intent, ContextIntent::Materialize) {
+            context_materialize::require_conforming_branch(
+                &repository,
+                &root,
+                &branch,
+                context.kind,
+                &context.item_id,
+                operation,
+            )?;
         }
         ensure_authoring_worktree_base(&root, operation)?;
 
@@ -2606,6 +2733,16 @@ impl RepositoryService {
                 branch.into_reference()
             }
             Err(error) if error.code() == git2::ErrorCode::NotFound => {
+                // A materialization never cuts a branch: one that went since
+                // it was checked is as missing as one that never was.
+                if matches!(target.intent, ContextIntent::Materialize) {
+                    return Err(RepositoryError::new(
+                        operation,
+                        Some(root),
+                        RepositoryErrorKind::MissingAuthoringTarget,
+                        "the item has no local branch",
+                    ));
+                }
                 let head = repository
                     .head()
                     .and_then(|head| head.peel_to_commit())
@@ -2805,7 +2942,20 @@ impl RepositoryService {
         &self,
         request: SaveDocumentRequest,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, None)
+        self.save_document_with(request, DocumentWriteOptions::default())
+    }
+
+    /// `save_document` with what the caller adds to the document's file.
+    /// The metadata patch is applied as given and must already have passed
+    /// `MetadataPatch::check` (the mutation layer checks it): a direct
+    /// library caller could otherwise write an owned key such as `title`,
+    /// or a value nested too deeply.
+    pub fn save_document_with(
+        &self,
+        request: SaveDocumentRequest,
+        options: DocumentWriteOptions,
+    ) -> Result<SaveOutcome, RepositoryError> {
+        self.save_document_with_effective_config(request, None, options)
     }
 
     #[doc(hidden)]
@@ -2814,13 +2964,18 @@ impl RepositoryService {
         request: SaveDocumentRequest,
         effective_config: &Config,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_document_with_effective_config(request, Some(effective_config))
+        self.save_document_with_effective_config(
+            request,
+            Some(effective_config),
+            DocumentWriteOptions::default(),
+        )
     }
 
     fn save_document_with_effective_config(
         &self,
         request: SaveDocumentRequest,
         effective_config: Option<&Config>,
+        options: DocumentWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveDocument;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -2953,12 +3108,16 @@ impl RepositoryService {
                         "new documents cannot have a source path",
                     ));
                 }
-                (ContextIntent::Create, None) => canonical::Document {
-                    id: context.item_id.clone(),
-                    title: request.draft.title,
-                    body: request.draft.body,
-                    unknown: serde_yaml::Mapping::new(),
-                },
+                (ContextIntent::Create, None) => {
+                    let mut unknown = serde_yaml::Mapping::new();
+                    options.metadata.apply(&mut unknown);
+                    canonical::Document {
+                        id: context.item_id.clone(),
+                        title: request.draft.title,
+                        body: request.draft.body,
+                        unknown,
+                    }
+                }
                 (ContextIntent::Edit, None) => {
                     return Err(authoring_error(
                         operation,
@@ -2970,6 +3129,9 @@ impl RepositoryService {
                 // Refused before the operation began.
                 (ContextIntent::Repair, _) => {
                     return Err(repair_intent_error(operation, &context.root));
+                }
+                (ContextIntent::Materialize, _) => {
+                    return Err(materialize_intent_error(operation, &context.root));
                 }
                 (ContextIntent::Edit, Some(source)) => {
                     let expected_source =
@@ -3017,6 +3179,7 @@ impl RepositoryService {
                     }
                     document.title = request.draft.title;
                     document.body = request.draft.body;
+                    options.metadata.apply(&mut document.unknown);
                     document
                 }
             };
@@ -3445,6 +3608,9 @@ impl RepositoryService {
                 ContextIntent::Repair => {
                     return Err(repair_intent_error(operation, &context.root));
                 }
+                ContextIntent::Materialize => {
+                    return Err(materialize_intent_error(operation, &context.root));
+                }
             };
             let serialized =
                 canonical::serialize_item(&canonical::CanonicalItem::Ticket(ticket.clone()))
@@ -3594,7 +3760,14 @@ impl RepositoryService {
         request: SubmitCommentRequest,
         effective_config: Option<&Config>,
     ) -> Result<LocalCommentCheckpointOutcome, RepositoryError> {
-        self.checkpoint_comment_locally_with(request, effective_config, None, false, &mut false)
+        self.checkpoint_comment_locally_with(
+            request,
+            &MetadataPatch::default(),
+            effective_config,
+            None,
+            false,
+            &mut false,
+        )
     }
 
     /// `checkpoint_comment_locally`, which calls this with no author and
@@ -3626,6 +3799,7 @@ impl RepositoryService {
     pub(crate) fn checkpoint_comment_locally_with(
         &self,
         request: SubmitCommentRequest,
+        metadata: &MetadataPatch,
         effective_config: Option<&Config>,
         author: Option<comment_publication::CommentAuthor>,
         release_unwritten: bool,
@@ -3830,6 +4004,9 @@ impl RepositoryService {
             {
                 return Err(comment_publication::recovery_error());
             }
+            // The keys a new comment holds besides its own, which a file a
+            // retry finds must hold exactly.
+            let intended_unknown = comment_publication::intended_unknown(metadata);
             let mut comment = if exists {
                 let canonical::CanonicalItem::Comment(comment) =
                     read_owned_item(&context.worktree, &path, operation, &context.root)?
@@ -3845,7 +4022,7 @@ impl RepositoryService {
                     || comment.item_id != context.item_id
                     || comment.parent_id != request.parent_id
                     || comment.body != request.body
-                    || !comment.unknown.is_empty()
+                    || comment.unknown != intended_unknown
                 {
                     return Err(authoring_error(
                         operation,
@@ -3873,7 +4050,7 @@ impl RepositoryService {
                     },
                     created_by: None,
                     body: request.body.clone(),
-                    unknown: serde_yaml::Mapping::new(),
+                    unknown: intended_unknown.clone(),
                 }
             };
             let creation_time = comment.created_at.unix_timestamp_nanos().to_string();
@@ -4039,8 +4216,11 @@ impl RepositoryService {
                     .clone()
                     .ok_or_else(comment_publication::recovery_error)?;
                 binding.checkpoint_oid = Some(oid);
-                let (receipt, time) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.body))?;
+                let (receipt, time) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.body, &intended_unknown)),
+                )?;
                 self.store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)?;
                 binding.created_at = Some(time);
                 binding.receipt_recorded = true;
@@ -4229,6 +4409,7 @@ impl RepositoryService {
         repository: &Repository,
         root: &Path,
         operation: RepositoryOperation,
+        publication: Publication,
     ) -> Result<(), RepositoryError> {
         self.check_failure(FailurePoint::BeforeRegistryWrite, operation, root)?;
         if let Some(hook) = self
@@ -4246,7 +4427,7 @@ impl RepositoryService {
         {
             hook();
         }
-        reconcile_registration(self, repository, root)?;
+        reconcile_registration(self, repository, root, operation, publication)?;
         if operation == RepositoryOperation::SetPublicationRemote {
             let plan = match read_configuration(root)? {
                 ConfigurationInspection::Valid(config) => config
@@ -4267,6 +4448,32 @@ impl RepositoryService {
             })?;
         }
         Ok(())
+    }
+
+    /// Refuses a registration of `root` that holds the other publication
+    /// setting than `requested`, with `PublicationSettingDiffers`. A root that
+    /// is not registered holds none. It reads the registry afresh, and is
+    /// called with the repository's lease held, so that two enables racing
+    /// for one root cannot both go on with a setting neither compared (R-5).
+    pub(crate) fn require_publication_setting(
+        &self,
+        root: &Path,
+        operation: RepositoryOperation,
+        requested: Publication,
+    ) -> Result<(), RepositoryError> {
+        let key = registry_root_key(root, operation)?;
+        let _cache_guard = cache_read_guard(&self.registry_path, root, operation)?;
+        let connection = self
+            .open_migrated_registry(operation)
+            .map_err(|error| error.for_operation(operation, root))?;
+        let stored = publication::of(&connection, key)
+            .map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
+        match stored {
+            Some(stored) if stored != requested => Err(publication_setting_differs(
+                operation, root, stored, requested,
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn begin_lifecycle(
@@ -5615,7 +5822,7 @@ impl RepositoryService {
         request: EnableRepositoryRequest,
         slug_prefix: Option<&str>,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
-        self.enable_direct_with(request, slug_prefix, None, None)
+        self.enable_direct_with(request, slug_prefix, None, None, Publication::On)
     }
 
     /// `enable_with_slug_prefix`, writing `remote` and `forge` to the
@@ -5632,6 +5839,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
         self.require_index_available(RepositoryOperation::Enable, Some(&request.root))?;
         self.enable_with_identity_provider(
@@ -5639,6 +5847,7 @@ impl RepositoryService {
             slug_prefix,
             remote,
             forge,
+            publication,
             &mut RepositoryIdentityConfig,
         )
     }
@@ -6071,7 +6280,7 @@ impl RepositoryService {
             // update, or come from a version that made none. The checks above
             // showed the file matches HEAD and the entry only lags behind it.
             publish_configuration_index(&repository, &root, operation)?;
-            self.reconcile_registration(&repository, &root, operation)
+            self.reconcile_registration(&repository, &root, operation, Publication::On)
                 .map_err(|error| registry_refresh_pending(operation, &root, error))?;
             if !record.is_pending
                 && (record.completed_step == Some(LocalStep::PublicationCommitted)
@@ -6204,7 +6413,7 @@ impl RepositoryService {
             &root,
         )?;
         publish_configuration_index(&repository, &root, operation)?;
-        match self.reconcile_registration(&repository, &root, operation) {
+        match self.reconcile_registration(&repository, &root, operation, Publication::On) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
                     &root,
@@ -6581,6 +6790,7 @@ impl RepositoryService {
             None,
             None,
             None,
+            Publication::On,
             &mut SuppliedIdentityConfig { effective_config },
         )
     }
@@ -6591,6 +6801,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
         identity_config: &mut impl IdentityConfigProvider,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
         self.require_index_available(RepositoryOperation::Enable, Some(&request.root))?;
@@ -6629,6 +6840,7 @@ impl RepositoryService {
             slug_prefix,
             remote,
             forge,
+            publication,
             identity_config,
             repository,
             root.clone(),
@@ -6646,6 +6858,7 @@ impl RepositoryService {
         slug_prefix: Option<&str>,
         remote: Option<&str>,
         forge: Option<&canonical::ForgeSetting>,
+        publication: Publication,
         identity_config: &mut impl IdentityConfigProvider,
         repository: Repository,
         root: PathBuf,
@@ -6653,6 +6866,17 @@ impl RepositoryService {
         record: RecoveryRecord,
         effects: &CallEffects,
     ) -> Result<EnableRepositoryOutcome, RepositoryError> {
+        // Under the lease: a registration made by another enable since the
+        // request was checked has the setting it has, and this request goes
+        // no further with the other one (R-5).
+        match self.require_publication_setting(&root, RepositoryOperation::Enable, publication) {
+            Err(error) if error.kind == RepositoryErrorKind::PublicationSettingDiffers => {
+                return Err(error);
+            }
+            // A registry that cannot be read here does not stop the commit:
+            // the registration's write transaction compares again (R-5, R-6).
+            _ => {}
+        }
         let requested_config = canonical_configuration_with(
             &request.primary_branch,
             slug_prefix,
@@ -6759,7 +6983,10 @@ impl RepositoryService {
                         "the configured short code prefix differs from the requested prefix",
                     ));
                 }
+                // A registration with publication off is made whatever the
+                // remote is: nothing is published to it (R-4).
                 if let Some(remote) = config.publication_remote
+                    && publication == Publication::On
                     && !publication_remote_eligible(&repository, &root, &remote)?
                 {
                     return Err(RepositoryError::new(
@@ -6815,7 +7042,12 @@ impl RepositoryService {
                     RepositoryOperation::Enable,
                 )
                 .is_err_and(|error| error.kind == RepositoryErrorKind::RepositoryNotRegistered);
-                self.reconcile_registration(&repository, &root, RepositoryOperation::Enable)?;
+                self.reconcile_registration(
+                    &repository,
+                    &root,
+                    RepositoryOperation::Enable,
+                    publication,
+                )?;
                 if record.is_pending || newly_registered {
                     let commit_oid = repository
                         .head()
@@ -7012,7 +7244,12 @@ impl RepositoryService {
             record,
             LocalStep::InitializationCommitted,
         )?;
-        match self.reconcile_registration(&repository, &root, RepositoryOperation::Enable) {
+        match self.reconcile_registration(
+            &repository,
+            &root,
+            RepositoryOperation::Enable,
+            publication,
+        ) {
             Ok(()) => {
                 if self.handoff_post_authoritative(
                     &root,
@@ -8526,11 +8763,12 @@ fn persist_context(
     let context_id = transaction.last_insert_rowid();
     for item in &observed.items {
         transaction.execute(
-            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug],
+            "INSERT INTO discovered_items (context_id, item_id, kind, canonical_path, title, ticket_type, status, project, team, closed_at, activity_at, activity_source, closed_by, unknown_metadata, slug, queue, priority, assignee, worker, worker_since) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![context_id, item.id.to_string(), authoring_kind_name(item.kind), item.path.to_str(), item.title, item.ticket_type, item.status, item.project, item.team, item.closed_at.map(OffsetDateTime::unix_timestamp), item.activity_at.unix_timestamp(), activity_source_name(item.activity_source), item.closed_by, item.unknown_metadata.to_stored(), item.relationships.slug, item.fields.queue, item.fields.priority, item.fields.assignee, item.fields.worker.as_ref().map(|record| &record.worker), item.fields.worker.as_ref().map(|record| record.since.unix_timestamp())],
         ).map_err(|error| RepositoryError::sqlite(error).for_operation(operation, root))?;
         let item_row = transaction.last_insert_rowid();
         persist_relationships(transaction, item_row, &item.relationships, root)?;
+        persist_field_problems(transaction, item_row, &item.fields, root)?;
         persist_comments(transaction, item_row, &item.comments, None, root)?;
     }
     // Nothing is deleted here: the folders of the context's earlier
@@ -8637,6 +8875,28 @@ fn persist_relationships(
     Ok(())
 }
 
+/// Stores a ticket's ignored field values under the item row just inserted
+/// for it, after its relationship problems, with no detail.
+fn persist_field_problems(
+    transaction: &rusqlite::Transaction<'_>,
+    item_row: i64,
+    fields: &canonical::TicketFields,
+    root: &Path,
+) -> Result<(), RepositoryError> {
+    for problem in &fields.problems {
+        transaction
+            .execute(
+                "INSERT INTO item_problems (item_id, code, detail) VALUES (?1, ?2, NULL)",
+                params![item_row, field_problem_code_name(*problem)],
+            )
+            .map_err(|error| {
+                RepositoryError::sqlite(error)
+                    .for_operation(RepositoryOperation::RefreshRepository, root)
+            })?;
+    }
+    Ok(())
+}
+
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8686,6 +8946,16 @@ fn relationship_problem_code_name(code: canonical::RelationshipProblemCode) -> &
         canonical::RelationshipProblemCode::SelfReference => "relationship-self-reference",
         canonical::RelationshipProblemCode::DuplicateDependency => "duplicate-dependency",
         canonical::RelationshipProblemCode::InvalidSlug => "invalid-slug",
+    }
+}
+
+/// The code string the index stores for an ignored field value.
+fn field_problem_code_name(code: canonical::FieldProblemCode) -> &'static str {
+    match code {
+        canonical::FieldProblemCode::InvalidQueue => "invalid-queue",
+        canonical::FieldProblemCode::InvalidPriority => "invalid-priority",
+        canonical::FieldProblemCode::InvalidAssignee => "invalid-assignee",
+        canonical::FieldProblemCode::InvalidWorker => "invalid-worker",
     }
 }
 
@@ -13814,10 +14084,32 @@ fn registry_refresh_pending(
     }
 }
 
+/// The refusal of a request for the other publication setting than the
+/// registration holds.
+fn publication_setting_differs(
+    operation: RepositoryOperation,
+    root: &Path,
+    stored: Publication,
+    requested: Publication,
+) -> RepositoryError {
+    RepositoryError::new(
+        operation,
+        Some(root.to_owned()),
+        RepositoryErrorKind::PublicationSettingDiffers,
+        format!(
+            "the registration has publication {}, and the request asks for {}",
+            stored.as_str(),
+            requested.as_str()
+        ),
+    )
+}
+
 fn reconcile_registration(
     service: &RepositoryService,
     repository: &Repository,
     root: &Path,
+    operation: RepositoryOperation,
+    publication: Publication,
 ) -> Result<(), RepositoryError> {
     let config_blob_oid = committed_configuration_blob_oid(repository, root)?;
     let enabled_at = SystemTime::now()
@@ -13842,10 +14134,16 @@ fn reconcile_registration(
     let inserted = transaction
         .execute(
             "INSERT INTO repositories (
-                root_path, enabled_at, accessibility, config_blob_oid, refresh_required
-            ) VALUES (?1, ?2, 'accessible', ?3, 1)
+                root_path, enabled_at, accessibility, config_blob_oid, refresh_required,
+                publication
+            ) VALUES (?1, ?2, 'accessible', ?3, 1, ?4)
             ON CONFLICT(root_path) DO NOTHING",
-            (&root_path, enabled_at, config_blob_oid.to_string()),
+            (
+                &root_path,
+                enabled_at,
+                config_blob_oid.to_string(),
+                publication.as_str(),
+            ),
         )
         .map_err(|error| {
             RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
@@ -13860,6 +14158,23 @@ fn reconcile_registration(
             .map_err(|error| {
                 RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
             })?;
+        // An enable compares the setting in this transaction, which the check
+        // before its commit may not have been able to read (R-5, R-6). Other
+        // operations carry `On` and leave the setting as it is. The refusal
+        // drops the transaction uncommitted.
+        if operation == RepositoryOperation::Enable {
+            let stored = publication::of(&transaction, root_path).map_err(|error| {
+                RepositoryError::sqlite(error).for_operation(RepositoryOperation::Enable, root)
+            })?;
+            if let Some(stored) = stored.filter(|stored| *stored != publication) {
+                return Err(publication_setting_differs(
+                    RepositoryOperation::Enable,
+                    root,
+                    stored,
+                    publication,
+                ));
+            }
+        }
         transaction
             .execute(
                 "UPDATE repositories
@@ -14258,6 +14573,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Publication::On,
                 &mut provider,
             )
             .unwrap();

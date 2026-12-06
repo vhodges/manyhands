@@ -243,6 +243,9 @@ pub(super) struct ObservedItem {
     /// A ticket's short code, parent and dependencies, and which of their
     /// values were ignored. Empty for a document.
     pub(super) relationships: canonical::TicketRelationships,
+    /// A ticket's queue, priority, assignee and worker record, and which of
+    /// their values were ignored. Empty for a document.
+    pub(super) fields: canonical::TicketFields,
     pub(super) comments: Vec<ObservedCommentThread>,
     pub(super) activity_at: OffsetDateTime,
     pub(super) activity_source: super::DiscoveryActivitySource,
@@ -279,11 +282,14 @@ impl UnknownMetadata {
         }
     }
 
-    /// A ticket's, without the relationship keys: those are read as fields
-    /// of their own and are not unknown to Manyhands.
+    /// A ticket's, without the relationship and field keys: those are read
+    /// as fields of their own and are not unknown to Manyhands.
     pub(super) fn from_ticket(ticket: &canonical::Ticket) -> Self {
         let mut unknown = ticket.unknown.clone();
-        for key in canonical::RELATIONSHIP_KEYS {
+        for key in canonical::RELATIONSHIP_KEYS
+            .into_iter()
+            .chain(canonical::FIELD_KEYS)
+        {
             unknown.shift_remove(key);
         }
         Self::from_yaml(&unknown)
@@ -325,7 +331,7 @@ impl UnknownMetadata {
 /// JSON text reads back only to its parser's own limit, which the two
 /// objects the column wraps the values in count against. This is well under
 /// both, so whatever is stored reads back.
-pub(super) const MAX_UNKNOWN_METADATA_DEPTH: usize = 64;
+pub(super) const MAX_UNKNOWN_METADATA_DEPTH: usize = canonical::metadata::MAX_METADATA_DEPTH;
 
 /// `value` as JSON, or `null` with `not_representable` set where it has no
 /// JSON form. `depth` is how deep `value` is nested if it is a sequence or
@@ -1262,6 +1268,7 @@ fn observe_items(
                     None,
                     UnknownMetadata::from_yaml(&document.unknown),
                     canonical::TicketRelationships::default(),
+                    canonical::TicketFields::default(),
                 )),
                 canonical::CanonicalItem::Ticket(ticket) if ticket.id == *id => Some((
                     AuthoringKind::Ticket,
@@ -1274,6 +1281,7 @@ fn observe_items(
                     ticket.closed_by.clone(),
                     UnknownMetadata::from_ticket(ticket),
                     canonical::ticket_relationships(ticket),
+                    canonical::ticket_fields(ticket),
                 )),
                 _ => None,
             })?;
@@ -1311,6 +1319,7 @@ fn observe_items(
                 closed_by: metadata.7,
                 unknown_metadata: metadata.8,
                 relationships: metadata.9,
+                fields: metadata.10,
                 comments,
                 activity_at,
                 activity_source,
@@ -2758,7 +2767,45 @@ pub(super) fn migrate_registry(connection: &mut Connection) -> Result<(), Reposi
     migrate_pull_request_mode(connection)?;
     migrate_repository_setup(connection)?;
     migrate_pull_request_links(connection)?;
-    migrate_item_merges(connection)
+    migrate_item_merges(connection)?;
+    migrate_repository_publication(connection)
+}
+
+/// Adds `repositories.publication`, the registration's publication setting,
+/// when the table lacks it. Every row that exists reads `on`.
+///
+/// There is no marker: nothing here is done once, so the column itself is
+/// what is checked, and a registry that lost it (a table made again by a
+/// build that did not know it) gets it back. A registry that has the column
+/// is only read. One that lacks it is migrated in a transaction that takes
+/// the write lock before it looks again, as `migrate_pull_request_mode` does.
+fn migrate_repository_publication(connection: &mut Connection) -> Result<(), RepositoryError> {
+    if has_repository_publication(connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(RepositoryError::sqlite)?;
+    if !has_repository_publication(&transaction)? {
+        transaction
+            .execute_batch(
+                "ALTER TABLE repositories ADD COLUMN publication TEXT NOT NULL DEFAULT 'on'
+                 CHECK (publication IN ('on', 'off'))",
+            )
+            .map_err(RepositoryError::sqlite)?;
+    }
+    transaction.commit().map_err(RepositoryError::sqlite)
+}
+
+fn has_repository_publication(connection: &Connection) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('repositories')
+                            WHERE name = 'publication')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(RepositoryError::sqlite)
 }
 
 /// The marker of the pull-request mode migration's one-time marks.
@@ -3097,13 +3144,18 @@ fn item_merges_state(connection: &Connection) -> Result<ItemMergesState, Reposit
 }
 
 /// The columns the item reads need: who closed a ticket, an item's unknown
-/// front matter, when a registration was last refreshed, and a ticket's
-/// short code.
-const ITEM_READ_COLUMNS: [(&str, &str, &str); 4] = [
+/// front matter, when a registration was last refreshed, a ticket's short
+/// code, and its queue, priority, assignee and worker record.
+const ITEM_READ_COLUMNS: [(&str, &str, &str); 9] = [
     ("discovered_items", "closed_by", "TEXT"),
     ("discovered_items", "unknown_metadata", "TEXT"),
     ("repositories", "refreshed_at", "INTEGER"),
     ("discovered_items", "slug", "TEXT"),
+    ("discovered_items", "queue", "TEXT"),
+    ("discovered_items", "priority", "INTEGER"),
+    ("discovered_items", "assignee", "TEXT"),
+    ("discovered_items", "worker", "TEXT"),
+    ("discovered_items", "worker_since", "INTEGER"),
 ];
 
 /// The tables and indexes the relationship reads need, each by its kind and
@@ -3987,6 +4039,71 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         );
     }
 
+    // A registry from the build before the publication setting has no such
+    // column on `repositories`. The migration adds it, every row reads `on`, a
+    // second migration leaves the columns as they are, and the CHECK refuses
+    // any other value. No marker: the column itself is what is checked.
+    #[test]
+    fn repository_publication_migration_adds_the_column_once() {
+        let (_service, _root, _directory, data) = refreshed_pull_request_repository();
+        let path = data.path().join(crate::repository::REGISTRY_FILE);
+        let mut connection = open_registry(&path, &mut |_| {}).unwrap();
+        if column_names(&connection, "repositories")
+            .iter()
+            .any(|name| name == "publication")
+        {
+            connection
+                .execute_batch("ALTER TABLE repositories DROP COLUMN publication")
+                .unwrap();
+        }
+        assert!(
+            !column_names(&connection, "repositories")
+                .iter()
+                .any(|name| name == "publication")
+        );
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM repositories", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let markers = |connection: &Connection| -> i64 {
+            connection
+                .query_row("SELECT COUNT(*) FROM registry_migrations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let marked = markers(&connection);
+
+        migrate_registry(&mut connection).unwrap();
+        let columns = column_names(&connection, "repositories");
+        assert_eq!(
+            columns.iter().filter(|name| *name == "publication").count(),
+            1
+        );
+        let values: Vec<String> = connection
+            .prepare("SELECT publication FROM repositories")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(values, ["on"]);
+        assert_eq!(markers(&connection), marked);
+
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(column_names(&connection, "repositories"), columns);
+        assert_eq!(markers(&connection), marked);
+
+        connection
+            .execute("UPDATE repositories SET publication = 'off'", [])
+            .unwrap();
+        assert!(
+            connection
+                .execute("UPDATE repositories SET publication = 'maybe'", [])
+                .is_err()
+        );
+    }
+
     // A registry from the build before the pull-request mode gains the mode
     // and forge columns, null until the next refresh fills them, and the
     // operation's mode, direct for every row it already holds and fixed once
@@ -4506,7 +4623,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     }
 
     // An index written when the item read columns existed and the
-    // relationship column, tables and indexes did not.
+    // relationship column, the ticket field columns, and the tables and
+    // indexes did not.
     #[test]
     fn an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked() {
         let directory = tempfile::tempdir().unwrap();
@@ -4522,7 +4640,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .unwrap();
         assert_eq!(
             missing_item_read_schema(&connection).unwrap().len(),
-            1 + ITEM_READ_OBJECTS.len()
+            ITEM_READ_ADDITIONS - 3
         );
 
         migrate_item_read_schema(&mut connection).unwrap();

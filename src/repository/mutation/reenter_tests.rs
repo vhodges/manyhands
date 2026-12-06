@@ -89,6 +89,8 @@ fn a_ticket_create() -> Box<dyn Binding> {
         deps: Vec::new(),
         parent: None,
         initials: None,
+        metadata: Default::default(),
+        fields: Default::default(),
     })
     .into_binding()
 }
@@ -101,6 +103,8 @@ fn a_ticket_save() -> Box<dyn Binding> {
         deps: crate::repository::RelationshipWrite::Unchanged,
         parent: crate::repository::RelationshipWrite::Unchanged,
         observation: String::new(),
+        metadata: Default::default(),
+        fields: Default::default(),
     })
     .into_binding()
 }

@@ -243,6 +243,8 @@ impl Fixture {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation,
+            metadata: Default::default(),
+            fields: Default::default(),
         }
     }
 
@@ -260,6 +262,8 @@ impl Fixture {
                 deps: Vec::new(),
                 parent: None,
                 initials: None,
+                metadata: Default::default(),
+                fields: Default::default(),
             }),
         )
     }

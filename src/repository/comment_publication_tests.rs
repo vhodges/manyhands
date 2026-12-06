@@ -2138,6 +2138,8 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             deps: Vec::new(),
             parent: None,
             initials: None,
+            metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(created.code, crate::results::ResultCode::Ok, "{created:?}");
@@ -2156,6 +2158,7 @@ fn a_new_authoring_row_records_request_host_pid_item_and_comment() {
             parent_id: None,
             body: "An attributed comment.\n".into(),
             created_by: None,
+            metadata: Default::default(),
         }),
     );
     let Some(MutationDataDto::Comment(data)) = added.data.as_ref() else {
@@ -2683,5 +2686,553 @@ fn a_reused_comment_binding_corrupted_after_open_is_refused() {
             ("target", refused, refused),
             ("hand-off", refused, refused),
         ]
+    );
+}
+
+/// A forged checkpoint of `binding`'s comment: a commit with the given
+/// parent and message, adding one file at `path` that holds a comment whose
+/// keys besides its own are `unknown`. Only objects are written, no ref.
+fn forged_checkpoint(
+    f: &Fixture,
+    binding: &recovery::CommentBinding,
+    body: &str,
+    unknown: serde_yaml::Mapping,
+    parent: git2::Oid,
+    message: &str,
+    path: &Path,
+) -> git2::Oid {
+    let repository = Repository::open(&f.context.worktree).unwrap();
+    let source =
+        canonical::serialize_item(&canonical::CanonicalItem::Comment(canonical::Comment {
+            id: binding.comment_id.clone(),
+            item_id: binding.item_id.clone(),
+            parent_id: binding.parent_id.clone(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            created_by: Some("Fixture <fixture@example.invalid>".into()),
+            body: body.to_owned(),
+            unknown,
+        }))
+        .unwrap();
+    let parent = repository.find_commit(parent).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    index.read_tree(&parent.tree().unwrap()).unwrap();
+    let blob = repository.blob(source.as_bytes()).unwrap();
+    index
+        .add(&git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: blob,
+            flags: 0,
+            flags_extended: 0,
+            path: path.to_str().unwrap().as_bytes().to_vec(),
+        })
+        .unwrap();
+    let tree = repository
+        .find_tree(index.write_tree_to(&repository).unwrap())
+        .unwrap();
+    let signature = repository.signature().unwrap();
+    repository
+        .commit(None, &signature, &signature, message, &tree, &[&parent])
+        .unwrap()
+}
+
+fn reviewed(value: bool) -> serde_yaml::Mapping {
+    let mut unknown = serde_yaml::Mapping::new();
+    unknown.insert("reviewed".into(), value.into());
+    unknown
+}
+
+/// A comment submitted with no remote: its binding, and the root the
+/// registry knows it under.
+fn submitted(f: &Fixture) -> (recovery::CommentBinding, PathBuf, PublishCommentRequest) {
+    let request = f.request();
+    let (receipt, _, _) = saved(
+        f.service
+            .submit_comment(request.clone(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    let root = f.root.path().canonicalize().unwrap();
+    let mut binding = f
+        .service
+        .read_comment_binding(&root, receipt.operation_id)
+        .unwrap()
+        .unwrap();
+    // The forged commits carry their own creation time.
+    binding.created_at = None;
+    binding.receipt_recorded = false;
+    (binding, root, request)
+}
+
+#[test]
+fn checkpoint_comment_accepts_extra_keys_and_still_pins_the_commit() {
+    let f = Fixture::new();
+    let (binding, _, request) = submitted(&f);
+    let repository = Repository::open(&f.context.worktree).unwrap();
+    let path = PathBuf::from(format!(
+        ".manyhands/comments/{}/{}.md",
+        binding.item_id, binding.comment_id
+    ));
+    let message = format!("Checkpoint comment {}", binding.comment_id);
+    let body = request.comment.body.as_str();
+    let pre = binding.pre_checkpoint_oid;
+    let elsewhere = PathBuf::from(format!(
+        ".manyhands/comments/{}/{}.md",
+        binding.item_id,
+        canonical::ItemId::generate()
+    ));
+    let cases: [(&str, git2::Oid, bool); 5] = [
+        (
+            "extra keys",
+            forged_checkpoint(&f, &binding, body, reviewed(true), pre, &message, &path),
+            true,
+        ),
+        (
+            "no extra keys",
+            forged_checkpoint(
+                &f,
+                &binding,
+                body,
+                serde_yaml::Mapping::new(),
+                pre,
+                &message,
+                &path,
+            ),
+            true,
+        ),
+        (
+            "a wrong message",
+            forged_checkpoint(&f, &binding, body, reviewed(true), pre, "Checkpoint", &path),
+            false,
+        ),
+        (
+            "a wrong parent",
+            {
+                // The real checkpoint is a commit that is not the one the
+                // binding recorded as the parent.
+                let real = repository.head().unwrap().target().unwrap();
+                forged_checkpoint(&f, &binding, body, reviewed(true), real, &message, &path)
+            },
+            false,
+        ),
+        (
+            "a file at another path",
+            forged_checkpoint(
+                &f,
+                &binding,
+                body,
+                reviewed(true),
+                pre,
+                &message,
+                &elsewhere,
+            ),
+            false,
+        ),
+    ];
+    for (what, oid, accepted) in cases {
+        let proved = comment_publication::checkpoint_comment(&repository, oid, &binding, &path);
+        assert_eq!(proved.is_ok(), accepted, "{what}: {proved:?}");
+        if accepted {
+            let expected = if what == "extra keys" {
+                reviewed(true)
+            } else {
+                serde_yaml::Mapping::new()
+            };
+            assert_eq!(proved.unwrap().unknown, expected, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_receipt_with_a_request_compares_the_extra_keys() {
+    let f = Fixture::new();
+    let (binding, root, request) = submitted(&f);
+    let path = PathBuf::from(format!(
+        ".manyhands/comments/{}/{}.md",
+        binding.item_id, binding.comment_id
+    ));
+    let message = format!("Checkpoint comment {}", binding.comment_id);
+    let body = request.comment.body.as_str();
+    let intended = reviewed(true);
+    for (what, held, with_request, proved) in [
+        ("the patch's value, with a request", true, true, true),
+        ("another value, with a request", false, true, false),
+        ("the patch's value, with none", true, false, true),
+        ("another value, with none", false, false, true),
+    ] {
+        let oid = forged_checkpoint(
+            &f,
+            &binding,
+            body,
+            reviewed(held),
+            binding.pre_checkpoint_oid,
+            &message,
+            &path,
+        );
+        let mut binding = binding.clone();
+        binding.checkpoint_oid = Some(oid);
+        let result = f.service.prove_comment_receipt(
+            &root,
+            &binding,
+            with_request.then_some((body, &intended)),
+        );
+        match (proved, result) {
+            (true, Ok((receipt, _))) => assert_eq!(receipt.checkpoint_oid, oid, "{what}"),
+            (false, Err(error)) => {
+                assert_eq!(error.kind, RepositoryErrorKind::OccupiedItemPath, "{what}")
+            }
+            (proved, result) => panic!("{what}: expected proved {proved}, got {result:?}"),
+        }
+    }
+}
+
+/// Design Part C and PG6, PG10: in a registration with publication off a
+/// comment is saved and nothing is pending. `synchronize_comment_receipt`
+/// answers `NotRequested` from the child's authority alone, before its
+/// containment check and before the configuration is read, so a comment whose
+/// context moved still does; the boundary answers `ok` with `not_requested`
+/// and no pending reason, writes no remote row and lists nothing once its
+/// hand-off is done, replays to the same answer, and shows `not_requested` in
+/// its recorded effects; and a resume of it is refused with `publication_off`
+/// (Part B item 5), writing nothing.
+#[test]
+fn a_comment_in_an_off_registration_is_not_requested() {
+    use crate::results::{PublicationEffect, ResultCode};
+    let remote_rows = |f: &Fixture| -> i64 {
+        f.db()
+            .query_row("SELECT COUNT(*) FROM remote_operation_records", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let make_off = |f: &Fixture| {
+        f.db()
+            .execute("UPDATE repositories SET publication = 'off'", [])
+            .unwrap();
+    };
+    let retry = |f: &Fixture, operation_id: OperationId| {
+        saved(
+            f.service
+                .retry_comment_publication(
+                    RetryCommentPublicationRequest {
+                        root: f.root.path().into(),
+                        operation_id,
+                        approval: None,
+                        confirmed_identity: None,
+                        restart: false,
+                    },
+                    &mut SessionCredentials::new(NoPrompt),
+                )
+                .unwrap(),
+        )
+        .1
+    };
+
+    // The library: the state, and the retry's.
+    let f = Fixture::new();
+    make_off(&f);
+    let (receipt, publication, indexing) = saved(
+        f.service
+            .submit_comment(f.request(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    assert!(
+        matches!(publication, CommentPublicationState::NotRequested),
+        "{publication:?}"
+    );
+    assert!(!indexing.local_pending && !indexing.remote_pending);
+    assert!(matches!(
+        retry(&f, receipt.operation_id),
+        CommentPublicationState::NotRequested
+    ));
+    assert_eq!(remote_rows(&f), 0);
+    // The binding stays: it is the comment's local replay record.
+    let bindings: i64 = f
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM comment_publication_bindings",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bindings, 1);
+
+    // The boundary.
+    let root: PathBuf = f.root.path().into();
+    let run = |request_id: RequestId, mutation: Mutation| {
+        f.service.execute(
+            MutationCall {
+                request_id,
+                confirmation: None,
+                mutation,
+            },
+            &mut SessionCredentials::new(NoPrompt),
+            &mut NoProgress,
+            &CancellationToken::new(),
+        )
+    };
+    let request = RequestId::new();
+    // The same request is the same comment: its ID is fixed once.
+    let comment_id = canonical::ItemId::generate();
+    let again = || {
+        Mutation::CommentAdd(CommentAddInput {
+            root: root.clone(),
+            kind: AuthoringKind::Document,
+            id: f.item.clone(),
+            comment_id: comment_id.clone(),
+            parent_id: None,
+            body: "A local comment.\n".into(),
+            created_by: None,
+            metadata: Default::default(),
+        })
+    };
+    let added = run(request, again());
+    assert_eq!(added.code, ResultCode::Ok, "{added:?}");
+    assert_eq!(added.effects.publication, PublicationEffect::NotRequested);
+    assert_eq!(
+        added.effects.checkpoint,
+        crate::results::CheckpointEffect::Committed
+    );
+    let Some(MutationDataDto::Comment(data)) = added.data.as_ref() else {
+        panic!("a comment's data: {added:?}");
+    };
+    assert_eq!(data.publication, PublicationEffect::NotRequested);
+    assert_eq!(data.pending_reason, None);
+    assert_eq!(remote_rows(&f), 0);
+    // The comment's own index hand-off is done, so nothing is listed.
+    let repository = f.service.resolve_repository(f.root.path()).unwrap();
+    assert!(
+        f.service
+            .list_operations(&repository)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    // The same request again is the same answer.
+    assert_eq!(run(request, again()), added);
+
+    // What an unsettled request shows of it.
+    let operation = OperationId::parse(added.operation_id.as_deref().unwrap()).unwrap();
+    let accepted = mutation::Accepted {
+        request_id: RequestId::new(),
+        attempt: 1,
+        scope: mutation::request_store::ScopeKey::for_repository(f.root.path()).unwrap(),
+        family: Some(OperationFamily::Local),
+        operation_id: operation,
+        position: mutation::Position {
+            base_ref: None,
+            base_oid: None,
+        },
+        expected: None,
+    };
+    let shown = mutation::comment_recorded_effects(&f.service, &accepted);
+    assert_eq!(
+        shown.checkpoint,
+        crate::results::CheckpointEffect::Committed
+    );
+    assert_eq!(shown.publication, PublicationEffect::NotRequested);
+
+    // PG6: a resume of it is refused, and writes nothing.
+    let requests = |f: &Fixture| -> i64 {
+        f.db()
+            .query_row("SELECT COUNT(*) FROM request_records", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = requests(&f);
+    let resumed = run(
+        RequestId::new(),
+        Mutation::OperationResume(OperationResumeInput {
+            root: root.clone(),
+            operation_id: operation,
+        }),
+    );
+    assert_eq!(resumed.code, ResultCode::PublicationOff, "{resumed:?}");
+    assert!(resumed.data.is_none(), "{resumed:?}");
+    assert_eq!(resumed.effects, crate::results::Effects::not_requested());
+    assert_eq!(requests(&f), before);
+    assert_eq!(remote_rows(&f), 0);
+
+    // PG10: a comment whose context moved before its publication step is
+    // still not requested: the containment check is not reached. In a
+    // registration with publication on it is the same move that is refused.
+    let f = Fixture::new();
+    let (moved, _, _) = saved(
+        f.service
+            .submit_comment(f.request(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    let repository = Repository::open(&f.context.worktree).unwrap();
+    let parent = repository
+        .find_commit(moved.checkpoint_oid)
+        .unwrap()
+        .parent_id(0)
+        .unwrap();
+    repository
+        .find_reference(&format!("refs/heads/{}", moved.context_branch))
+        .unwrap()
+        .set_target(parent, "move the context")
+        .unwrap();
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    assert!(matches!(
+        retry(&f, moved.operation_id),
+        CommentPublicationState::Pending {
+            reason: CommentPublicationPendingReason::Synchronization(_)
+        }
+    ));
+    make_off(&f);
+    assert!(matches!(
+        retry(&f, moved.operation_id),
+        CommentPublicationState::NotRequested
+    ));
+    assert_eq!(remote_rows(&f), 0);
+}
+
+/// Part B items 5 and 7, Part F (R-11, R-12), and the final review's I-1: a
+/// check outside the mutation boundary that cannot read the setting refuses
+/// rather than reading it as on. The read fails here by a stored value the
+/// library does not know, which fails the setting's own read and nothing
+/// else: a held cache lease would fail every later read of the request as
+/// well, and so would hide a check that failed open. A publication remote is
+/// configured, so a check that let the request through would synchronize,
+/// poll and reserve a remote row. The comment's publication step does not
+/// call the remote, the poll refuses with a repository error and the
+/// eligibility answers `Err`, and no remote table changes.
+#[test]
+fn a_setting_that_cannot_be_read_refuses_the_checks_outside_the_boundary() {
+    use crate::repository::{
+        CancellationToken,
+        lifecycle::CancellationProbe,
+        remote::{PollPublicationRemoteRequest, RemotePollError, RemotePollInvocation},
+    };
+    let remote_tables = |f: &Fixture| -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+        let db = f.db();
+        let names = db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'remote\\_%' ESCAPE '\\' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(names.iter().any(|name| name == "remote_operation_records"));
+        assert!(names.iter().any(|name| name == "remote_polling_state"));
+        names
+            .into_iter()
+            .map(|name| {
+                let mut statement = db.prepare(&format!("SELECT * FROM {name}")).unwrap();
+                let width = statement.column_count();
+                let rows = statement
+                    .query_map([], |row| {
+                        (0..width)
+                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                (name, rows)
+            })
+            .collect()
+    };
+
+    let f = Fixture::new();
+    f.configure_remote();
+    f.db()
+        .execute("UPDATE repositories SET publication = 'off'", [])
+        .unwrap();
+    // The comment is saved while the setting can be read: not requested.
+    let (receipt, publication, _) = saved(
+        f.service
+            .submit_comment(f.request(), &mut SessionCredentials::new(NoPrompt))
+            .unwrap(),
+    );
+    assert!(
+        matches!(publication, CommentPublicationState::NotRequested),
+        "{publication:?}"
+    );
+    let before = remote_tables(&f);
+
+    // The setting can no longer be read: the column's CHECK is set aside to
+    // store a value it refuses.
+    let db = f.db();
+    db.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    db.execute("UPDATE repositories SET publication = 'maybe'", [])
+        .unwrap();
+    assert!(f.service.registration_publication(f.root.path()).is_err());
+
+    // The comment's publication step: the remote is never asked, and the
+    // comment is left pending for recovery.
+    let mut asked = 0;
+    let mut indexing = CommentIndexingState::default();
+    let state = f.service.synchronize_comment_receipt(
+        &receipt,
+        None,
+        None,
+        false,
+        &mut |_| {
+            asked += 1;
+            None
+        },
+        &mut indexing,
+    );
+    let mut failed = Vec::new();
+    if asked != 0 {
+        failed.push(format!("the comment synchronized: {state:?}"));
+    }
+    if !matches!(
+        state,
+        CommentPublicationState::Pending {
+            reason: CommentPublicationPendingReason::Synchronization(_)
+        }
+    ) {
+        failed.push(format!("the comment's state: {state:?}"));
+    }
+
+    // The poll, by the entry that reads the setting first: a repository
+    // error, whatever the invocation.
+    let request = |invocation| PollPublicationRemoteRequest {
+        root: f.root.path().into(),
+        operation_id: OperationId::new(),
+        invocation,
+        approval: None,
+        restart: false,
+    };
+    let mut session = SessionCredentials::new(NoPrompt);
+    for invocation in [
+        RemotePollInvocation::Explicit,
+        RemotePollInvocation::Automatic,
+    ] {
+        let probe = CancellationProbe::new(CancellationToken::new(), RequestId::new());
+        let polled =
+            f.service
+                .poll_publication_remote_observed(request(invocation), &mut session, probe);
+        if !matches!(
+            &polled,
+            Err(RemotePollError::Repository(error))
+                if error.kind == RepositoryErrorKind::RecoveryRequired
+        ) {
+            failed.push(format!("poll {invocation:?}: {polled:?}"));
+        }
+    }
+    let eligibility = f.service.automatic_poll_eligibility(f.root.path());
+    if !matches!(
+        &eligibility,
+        Err(error) if error.kind == RepositoryErrorKind::RecoveryRequired
+    ) {
+        failed.push(format!("eligibility: {eligibility:?}"));
+    }
+    if remote_tables(&f) != before {
+        failed.push("a remote table changed".to_owned());
+    }
+    assert!(
+        failed.is_empty(),
+        "checks that let the request through: {failed:#?}"
     );
 }

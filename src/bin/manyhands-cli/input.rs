@@ -7,6 +7,14 @@ use serde::{
     de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 
+use manyhands::canonical::{
+    is_valid_priority,
+    metadata::{
+        MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
+    },
+};
+use manyhands::repository::RelationshipWrite;
+
 use super::render;
 
 pub struct InputObject {
@@ -42,6 +50,18 @@ pub enum InputError {
         field: &'static str,
         allowed: &'static [&'static str],
     },
+    /// A string that is not in the form its field takes, such as a `queue`
+    /// that is empty. Names the field and the form, never the value.
+    InvalidForm {
+        field: &'static str,
+        form: &'static str,
+    },
+    /// A `metadata` member the library's check refuses: the key, never the
+    /// value, and why.
+    Metadata {
+        key: String,
+        reason: &'static str,
+    },
 }
 
 impl InputError {
@@ -71,6 +91,39 @@ impl InputError {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::InvalidForm { field, form } => {
+                format!(
+                    "Input field {} must be {}.",
+                    render::field(field),
+                    render::field(form)
+                )
+            }
+            Self::Metadata { key, reason } => format!(
+                "Input field {} is refused: {reason}.",
+                render::field(&format!("metadata.{key}"))
+            ),
+        }
+    }
+}
+
+impl InputError {
+    /// The refusal of a `metadata` entry. An associated function, not a
+    /// `From` impl, which would leave `?` over a closure's error ambiguous.
+    fn metadata(problem: MetadataProblem) -> Self {
+        let reason = match problem.refusal {
+            MetadataRefusal::InvalidKey => {
+                "a key must not be empty or hold a control character or ="
+            }
+            MetadataRefusal::OwnedKey => "Manyhands owns this key",
+            MetadataRefusal::RepeatedKey => "the key is named twice",
+            MetadataRefusal::RemoveOnCreate => "a create cannot remove a key",
+            MetadataRefusal::NullSet => "a null value removes the key",
+            MetadataRefusal::TooDeep => "the value is nested too deeply",
+            MetadataRefusal::DoesNotReadBack => "the value does not read back as written",
+        };
+        Self::Metadata {
+            key: problem.key,
+            reason,
         }
     }
 }
@@ -204,6 +257,41 @@ impl InputObject {
         }
     }
 
+    /// An optional priority: a JSON number that reads as a whole number from
+    /// 0 to `PRIORITY_MAX`. `null` is a type error, as for any optional field.
+    pub fn optional_priority(&self, field: &'static str) -> Result<Option<u32>, InputError> {
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Number(number)) => number
+                .as_u64()
+                .filter(|value| is_valid_priority(*value))
+                .and_then(|value| u32::try_from(value).ok())
+                .map(Some)
+                .ok_or(InputError::WrongType {
+                    field,
+                    expected: PRIORITY_TYPE,
+                }),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: PRIORITY_TYPE,
+            }),
+        }
+    }
+
+    /// A priority a save patches: a missing field leaves it, `null` removes
+    /// it and a number sets it.
+    pub fn tristate_priority(
+        &self,
+        field: &'static str,
+    ) -> Result<RelationshipWrite<u32>, InputError> {
+        if matches!(self.fields.get(field), Some(Json::Null)) {
+            return Ok(RelationshipWrite::Clear);
+        }
+        Ok(self
+            .optional_priority(field)?
+            .map_or(RelationshipWrite::Unchanged, RelationshipWrite::Set))
+    }
+
     pub fn optional_object(&self, field: &'static str) -> Result<Option<InputObject>, InputError> {
         match self.fields.get(field) {
             None => Ok(None),
@@ -215,6 +303,41 @@ impl InputObject {
                 expected: "an object",
             }),
         }
+    }
+
+    /// The optional `metadata` object as a patch, one entry per member in
+    /// key order: a value sets the key and `null` removes it. Absent and `{}`
+    /// are both the empty patch; anything but an object, `null` included,
+    /// is `WrongType`. The library's own check runs here, so that a refused
+    /// key is named in human output before anything is read or written.
+    pub fn metadata(
+        &self,
+        kind: MetadataKind,
+        verb: MetadataVerb,
+    ) -> Result<MetadataPatch, InputError> {
+        let patch = match self.fields.get("metadata") {
+            None => return Ok(MetadataPatch::default()),
+            Some(Json::Object(members)) => MetadataPatch {
+                entries: members
+                    .iter()
+                    .map(|(key, value)| {
+                        let change = match value {
+                            Json::Null => MetadataChange::Remove,
+                            value => MetadataChange::Set(value.to_value()),
+                        };
+                        (key.clone(), change)
+                    })
+                    .collect(),
+            },
+            Some(_) => {
+                return Err(InputError::WrongType {
+                    field: "metadata",
+                    expected: "an object",
+                });
+            }
+        };
+        patch.check(kind, verb).map_err(InputError::metadata)?;
+        Ok(patch)
     }
 
     /// An optional object that may be null: the outer `None` is a field that
@@ -274,6 +397,8 @@ impl InputObject {
     }
 }
 
+const PRIORITY_TYPE: &str = "a whole number from 0 to 2147483647";
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn schema_name(resource: &str, verb: &str) -> String {
     format!("{resource}_{}.schema.json", verb.replace('-', "_"))
@@ -283,11 +408,29 @@ pub fn schema_name(resource: &str, verb: &str) -> String {
 #[derive(Clone)]
 enum Json {
     Null,
-    Bool(#[allow(dead_code)] bool),
+    Bool(bool),
     Number(serde_json::Number),
     String(String),
     Array(Vec<Json>),
     Object(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn to_value(&self) -> serde_json::Value {
+        match self {
+            Self::Null => serde_json::Value::Null,
+            Self::Bool(value) => serde_json::Value::Bool(*value),
+            Self::Number(value) => serde_json::Value::Number(value.clone()),
+            Self::String(value) => serde_json::Value::String(value.clone()),
+            Self::Array(values) => values.iter().map(Self::to_value).collect(),
+            Self::Object(members) => serde_json::Value::Object(
+                members
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.to_value()))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Json {

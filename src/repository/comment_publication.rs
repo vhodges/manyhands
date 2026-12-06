@@ -93,6 +93,9 @@ pub enum CommentPublicationState {
     Pending {
         reason: CommentPublicationPendingReason,
     },
+    /// The registration's publication is off: the comment is saved and
+    /// nothing is pending, since nothing was asked of the remote.
+    NotRequested,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CommentIndexingState {
@@ -300,8 +303,30 @@ impl RepositoryService {
         release_unwritten: bool,
         synchronize: &mut Synchronizer<'_>,
     ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
+        self.submit_comment_with_metadata(
+            request,
+            &MetadataPatch::default(),
+            author,
+            restart,
+            release_unwritten,
+            synchronize,
+        )
+    }
+
+    /// `submit_comment_with` that also writes `metadata`, the project-defined
+    /// front-matter keys of the new comment.
+    pub(crate) fn submit_comment_with_metadata(
+        &self,
+        request: PublishCommentRequest,
+        metadata: &MetadataPatch,
+        author: Option<CommentAuthor>,
+        restart: bool,
+        release_unwritten: bool,
+        synchronize: &mut Synchronizer<'_>,
+    ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
         self.publish_comment_with_config(
             request,
+            metadata,
             None,
             author,
             restart,
@@ -319,6 +344,7 @@ impl RepositoryService {
     ) -> Result<CommentSubmissionOutcome, CommentSubmissionError> {
         self.publish_comment_with_config(
             request,
+            &MetadataPatch::default(),
             Some(effective_config),
             None,
             false,
@@ -327,9 +353,11 @@ impl RepositoryService {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn publish_comment_with_config(
         &self,
         request: PublishCommentRequest,
+        metadata: &MetadataPatch,
         config: Option<&Config>,
         author: Option<CommentAuthor>,
         restart: bool,
@@ -344,11 +372,14 @@ impl RepositoryService {
                 &request.comment.target.root,
                 RepositoryOperation::SubmitComment,
             )?;
+            let intended = intended_unknown(metadata);
             if let Some(binding) = self.read_comment_binding(&root, id)? {
                 binding.matches_request(&request.comment)?;
-                if let Ok((receipt, time)) =
-                    self.prove_comment_receipt(&root, &binding, Some(&request.comment.body))
-                {
+                if let Ok((receipt, time)) = self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.comment.body, &intended)),
+                ) {
                     let persistence_pending = self
                         .store_comment_receipt(&root, &binding, receipt.checkpoint_oid, &time)
                         .is_err();
@@ -371,9 +402,10 @@ impl RepositoryService {
             // The public path goes on through the function it always
             // called (fact 73); only the binding asks for its semantics,
             // or gives an author.
-            let local = if release_unwritten || author.is_some() {
+            let local = if release_unwritten || author.is_some() || !metadata.is_empty() {
                 self.checkpoint_comment_locally_with(
                     request.comment.clone(),
+                    metadata,
                     config,
                     author,
                     release_unwritten,
@@ -410,7 +442,11 @@ impl RepositoryService {
             }
             let proved = match (recorded, binding.checkpoint_oid) {
                 (Some(time), Some(oid)) => Ok((binding_receipt(&root, &binding, oid), time)),
-                _ => self.prove_comment_receipt(&root, &binding, Some(&request.comment.body)),
+                _ => self.prove_comment_receipt(
+                    &root,
+                    &binding,
+                    Some((&request.comment.body, &intended)),
+                ),
             };
             let (receipt, time) = match proved {
                 Ok(value) => value,
@@ -640,7 +676,7 @@ impl RepositoryService {
         Ok(())
     }
 
-    fn synchronize_comment_receipt(
+    pub(super) fn synchronize_comment_receipt(
         &self,
         receipt: &CommentReceipt,
         approval: Option<HostApproval>,
@@ -655,6 +691,21 @@ impl RepositoryService {
             Ok(child) => child,
             Err(_) => return pending(SynchronizationError::RecoveryRequired),
         };
+        // Publication is off for the registration: nothing is asked of the
+        // remote, and nothing is pending. This is answered before the
+        // containment check and before the configuration is read, so a
+        // comment whose context has moved, or whose configuration names a
+        // remote the clone lacks, is not requested all the same (design
+        // Part C; PG10). A child that has a remote row is its own authority.
+        // A setting that cannot be read is not read as on: the comment stays
+        // saved and pending, and nothing is asked of the remote.
+        if child.is_none() {
+            match self.registration_publication(&receipt.root) {
+                Ok(Some(Publication::Off)) => return CommentPublicationState::NotRequested,
+                Ok(Some(Publication::On) | None) => {}
+                Err(_) => return pending(SynchronizationError::RecoveryRequired),
+            }
+        }
         let terminal = child == Some(true);
         // This check permits unrelated dirty work but refuses a moved context or
         // missing/replaced canonical blob, including local-only pending replay.
@@ -716,7 +767,7 @@ impl RepositoryService {
         &self,
         root: &Path,
         binding: &recovery::CommentBinding,
-        body: Option<&str>,
+        request: Option<(&str, &serde_yaml::Mapping)>,
     ) -> Result<(CommentReceipt, String), RepositoryError> {
         #[cfg(test)]
         RECEIPT_PROOFS.with(|proofs| proofs.set(proofs.get() + 1));
@@ -748,13 +799,25 @@ impl RepositoryService {
             candidate
         };
         let comment = checkpoint_comment(&repository, oid, binding, &path)?;
-        if body.is_some_and(|body| body != comment.body) {
-            return Err(RepositoryError::new(
-                RepositoryOperation::SubmitComment,
-                None,
-                RepositoryErrorKind::OccupiedItemPath,
-                "submitted body differs from the original checkpoint",
-            ));
+        if let Some((body, unknown)) = request {
+            if body != comment.body {
+                return Err(RepositoryError::new(
+                    RepositoryOperation::SubmitComment,
+                    None,
+                    RepositoryErrorKind::OccupiedItemPath,
+                    "submitted body differs from the original checkpoint",
+                ));
+            }
+            // Extra keys are compared as the body is: a checkpoint that
+            // holds others than the request's patch is not this request's.
+            if *unknown != comment.unknown {
+                return Err(RepositoryError::new(
+                    RepositoryOperation::SubmitComment,
+                    None,
+                    RepositoryErrorKind::OccupiedItemPath,
+                    "submitted metadata differs from the original checkpoint",
+                ));
+            }
         }
         let time = comment.created_at.unix_timestamp_nanos().to_string();
         if binding
@@ -831,6 +894,14 @@ impl RepositoryService {
     }
 }
 
+/// The keys a new comment holds besides its own: the patch applied to an
+/// empty mapping.
+pub(super) fn intended_unknown(metadata: &MetadataPatch) -> serde_yaml::Mapping {
+    let mut unknown = serde_yaml::Mapping::new();
+    metadata.apply(&mut unknown);
+    unknown
+}
+
 /// A receiptless retry is rare and must also notice an unreachable original
 /// checkpoint. Reachable-history-only search would authorize a replacement
 /// after an external reset. No object is written and no body digest is retained.
@@ -889,7 +960,7 @@ fn binding_receipt(
     }
 }
 
-fn checkpoint_comment(
+pub(super) fn checkpoint_comment(
     repository: &Repository,
     oid: git2::Oid,
     binding: &recovery::CommentBinding,
@@ -929,8 +1000,7 @@ fn checkpoint_comment(
         canonical::CanonicalItem::Comment(comment)
             if comment.id == binding.comment_id
                 && comment.item_id == binding.item_id
-                && comment.parent_id == binding.parent_id
-                && comment.unknown.is_empty() =>
+                && comment.parent_id == binding.parent_id =>
         {
             Ok(comment)
         }

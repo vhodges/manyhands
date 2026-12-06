@@ -62,9 +62,9 @@ use crate::{
 use super::{
     super::{
         super::{
-            AuthoringKind, Blocker, ClosureAction, OperationFamily, OperationId, ReadError,
-            RefreshRepositoryRequest, RepositoryErrorKind, RepositoryOperation, RepositoryService,
-            SynchronizationTarget, closure, keys, promotion,
+            AuthoringKind, Blocker, ClosureAction, OperationFamily, OperationId, Publication,
+            ReadError, RefreshRepositoryRequest, RepositoryErrorKind, RepositoryOperation,
+            RepositoryService, SynchronizationTarget, closure, keys, promotion,
             promotion::lifecycle::{LifecycleRecord, ParentStep},
             recovery::{self, FinalKind, JournalRow, LocalStanding, PendingOperation},
             remote::{self, state::ResolutionAttemptPhase},
@@ -1701,6 +1701,34 @@ impl Binding for OperationResumeBinding {
         let (scope, found) = self.observe(call.service)?;
         if let Some(answer) = Self::refusal(&found) {
             return Err(answer);
+        }
+        // What it names is known only now, and only a lifecycle record, a
+        // comment or a synchronization is taken up through the remote: in a
+        // registration with publication off that is refused before anything
+        // is recorded (R-10). A hand-off, a local row and a key operation
+        // are resumed as ever.
+        if matches!(
+            found,
+            Named::Synchronization(_)
+                | Named::Comment {
+                    comment: _,
+                    synchronization: _,
+                    target: _,
+                }
+                | Named::Lifecycle {
+                    command: _,
+                    item_id: _,
+                }
+        ) {
+            match call.service.registration_publication(&self.root) {
+                Ok(Some(Publication::Off)) => {
+                    return Err(Answer::stopped(ResultCode::PublicationOff));
+                }
+                Ok(Some(Publication::On) | None) => {}
+                // The setting is not known: nothing is taken up through the
+                // remote, and nothing is recorded.
+                Err(error) => return Err(Answer::of_read(&error)),
+            }
         }
         if let Some(answer) = self.held(call.service, Path::new(scope.as_str()), &found) {
             return Err(answer);

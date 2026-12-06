@@ -13,19 +13,20 @@ use std::{
 use manyhands::{
     repository::{
         ChangeSource, ClosureFilter, ClosureState, FailurePoint, IndexState, ItemContextKind,
-        ItemDto, ItemDtoKind, ItemListDto, ReadError, ReadinessFilter, ReadinessReasonCode,
-        ReadinessState, RefreshOutcome, RefreshRepositoryRequest, RepositoryErrorKind,
-        RepositoryService, TicketFilter,
+        ItemDto, ItemDtoKind, ItemListDto, MetadataMatch, PresenceFilter, ReadError,
+        ReadinessFilter, ReadinessReasonCode, ReadinessState, RefreshOutcome,
+        RefreshRepositoryRequest, RepositoryErrorKind, RepositoryService, TicketFieldsDto,
+        TicketFilter,
     },
     results::{Envelope, Outcome, ProblemCode, ResultCode},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::items::{
-    CLOSURE, DOCUMENT_A, DOCUMENT_B, DOCUMENT_C, TICKET_A, TICKET_B, TICKET_C, commit,
-    context_worktree, create_document_context, degraded_service, document_source, index, item_id,
-    never_refreshed_repository, rebuild, rebuild_as, refresh, refresh_as, refresh_completely,
-    ticket_path, ticket_source, ticket_source_with, write,
+    CLOSURE, DOCUMENT_A, DOCUMENT_B, DOCUMENT_C, TICKET_A, TICKET_ABSENT, TICKET_B, TICKET_C,
+    commit, context_worktree, create_document_context, degraded_service, document_source, index,
+    item_id, never_refreshed_repository, rebuild, rebuild_as, refresh, refresh_as,
+    refresh_completely, ticket_path, ticket_source, ticket_source_with, write,
 };
 
 #[path = "read_items/local_sync.rs"]
@@ -652,6 +653,7 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         ids
     };
     let text = |value: &str| Some(value.to_owned());
+    let texts = |value: &str| vec![value.to_owned()];
 
     assert_eq!(TicketFilter::default().closure, ClosureFilter::All);
     assert_eq!(
@@ -661,70 +663,70 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
     for (filter, expected) in [
         (
             TicketFilter {
-                status: text("open"),
+                status: texts("open"),
                 ..Default::default()
             },
             vec![TICKET_A, TICKET_C],
         ),
         (
             TicketFilter {
-                status: text("closed"),
+                status: texts("closed"),
                 ..Default::default()
             },
             vec![TICKET_B],
         ),
         (
             TicketFilter {
-                status: text("Open"),
+                status: texts("Open"),
                 ..Default::default()
             },
             vec![],
         ),
         (
             TicketFilter {
-                status: text("ope"),
+                status: texts("ope"),
                 ..Default::default()
             },
             vec![],
         ),
         (
             TicketFilter {
-                ticket_type: text("task"),
+                ticket_type: texts("task"),
                 ..Default::default()
             },
             vec![TICKET_A, TICKET_C],
         ),
         (
             TicketFilter {
-                ticket_type: text("bug"),
+                ticket_type: texts("bug"),
                 ..Default::default()
             },
             vec![TICKET_B],
         ),
         (
             TicketFilter {
-                ticket_type: text("Bug"),
+                ticket_type: texts("Bug"),
                 ..Default::default()
             },
             vec![],
         ),
         (
             TicketFilter {
-                project: text("alpha"),
+                project: texts("alpha"),
                 ..Default::default()
             },
             vec![TICKET_A],
         ),
         (
             TicketFilter {
-                project: text("Alpha"),
+                project: texts("Alpha"),
                 ..Default::default()
             },
             vec![TICKET_B],
         ),
         (
             TicketFilter {
-                project: text("beta"),
+                project: texts("beta"),
                 ..Default::default()
             },
             vec![],
@@ -755,7 +757,7 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         // Filters combine.
         (
             TicketFilter {
-                status: text("open"),
+                status: texts("open"),
                 closure: ClosureFilter::Closed,
                 ..Default::default()
             },
@@ -763,8 +765,8 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         ),
         (
             TicketFilter {
-                ticket_type: text("task"),
-                project: text("alpha"),
+                ticket_type: texts("task"),
+                project: texts("alpha"),
                 closure: ClosureFilter::Open,
                 ..Default::default()
             },
@@ -772,7 +774,7 @@ fn ticket_filters_match_exactly_and_closure_follows_lifecycle_metadata() {
         ),
         (
             TicketFilter {
-                status: text("closed"),
+                status: texts("closed"),
                 closure: ClosureFilter::Closed,
                 ..Default::default()
             },
@@ -968,8 +970,9 @@ fn lists_carry_closed_by_and_unknown_metadata_and_open_no_item_file() {
     );
     assert_eq!(
         Value::Object(ticket.unknown_metadata.clone()),
-        json!({"labels": ["one", "two"], "priority": 2})
+        json!({"labels": ["one", "two"]})
     );
+    assert_eq!(ticket.fields.priority, Some(2));
     assert_eq!(ids(closed), [Some(TICKET_A)]);
 
     // With nothing left to read, the lists are what they were.
@@ -1322,17 +1325,34 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
     }
 
     let text = |value: &str| Some(value.to_owned());
+    let texts = |value: &str| vec![value.to_owned()];
     for filter in [
         TicketFilter {
-            status: text("absent"),
+            status: texts("absent"),
             ..Default::default()
         },
         TicketFilter {
-            ticket_type: text("absent"),
+            ticket_type: texts("absent"),
             ..Default::default()
         },
         TicketFilter {
-            project: text("absent"),
+            project: texts("absent"),
+            ..Default::default()
+        },
+        TicketFilter {
+            team: texts("absent"),
+            ..Default::default()
+        },
+        TicketFilter {
+            queue: PresenceFilter::AnyOf(texts("absent")),
+            ..Default::default()
+        },
+        TicketFilter {
+            assignee: PresenceFilter::AnyOf(texts("absent")),
+            ..Default::default()
+        },
+        TicketFilter {
+            priority: vec![2147483647],
             ..Default::default()
         },
         TicketFilter {
@@ -1340,12 +1360,17 @@ fn nonconforming_files_are_listed_with_null_ids_and_survive_every_filter() {
             ..Default::default()
         },
         TicketFilter {
-            status: text("absent"),
-            ticket_type: text("absent"),
-            project: text("absent"),
+            status: texts("absent"),
+            ticket_type: texts("absent"),
+            project: texts("absent"),
+            team: texts("absent"),
+            queue: PresenceFilter::AnyOf(texts("absent")),
+            assignee: PresenceFilter::AnyOf(texts("absent")),
+            priority: vec![2147483647],
             closure: ClosureFilter::Closed,
             slug: text("absent"),
             readiness: Some(ReadinessFilter::Ready),
+            metadata: Vec::new(),
         },
     ] {
         let filtered = service.list_tickets(&repo, &filter).unwrap();
@@ -3708,6 +3733,144 @@ fn a_dependency_on_a_document_is_left_out_and_reported_when_read() {
     assert_git_transport_uninitialized();
 }
 
+/// A ticket's front matter with a valid value of each field.
+const GOOD_FIELDS: &str = "queue: backend\npriority: 3\n\
+    assignee: Ada Lovelace <ada@example.invalid>\n\
+    worker: Grace Hopper <grace@example.invalid>\n\
+    worker_since: 2026-10-01T08:09:10Z\n";
+
+fn good_fields() -> TicketFieldsDto {
+    TicketFieldsDto {
+        queue: Some("backend".to_owned()),
+        priority: Some(3),
+        assignee: Some("Ada Lovelace <ada@example.invalid>".to_owned()),
+        worker: Some("Grace Hopper <grace@example.invalid>".to_owned()),
+        worker_since: Some("2026-10-01T08:09:10Z".to_owned()),
+    }
+}
+
+#[test]
+fn a_bad_field_value_is_a_problem_on_a_readable_ticket() {
+    let (fixture, enabled) = enabled();
+    let root = &fixture.root;
+    // The document holds the five keys, which mean nothing on a document.
+    write(
+        root,
+        "docs/a.md",
+        &document_source(
+            DOCUMENT_A,
+            "D",
+            "queue: backend\npriority: 3\nassignee: nobody\nworker: nobody\n\
+             worker_since: soon\n",
+        ),
+    );
+    // A has one bad value of each of the four kinds; C has a bad priority
+    // and a dependency on a document, which only a read can tell; B has a
+    // good value of each.
+    write(
+        root,
+        &ticket_path(TICKET_A),
+        &ticket_source(
+            TICKET_A,
+            "A",
+            "queue: \"\"\npriority: \"1\"\nassignee: nobody\n\
+             worker: Ada Lovelace <ada@example.invalid>\nother: kept\n",
+        ),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_C),
+        &ticket_source(
+            TICKET_C,
+            "C",
+            &format!("priority: \"1\"\ndeps: [{DOCUMENT_A}]\n"),
+        ),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_B),
+        &ticket_source(TICKET_B, "B", GOOD_FIELDS),
+    );
+    refresh_completely(&enabled.service, root);
+    let repo = enabled.service.resolve_repository(root).unwrap();
+
+    let listed = all_tickets(&enabled.service, &repo);
+    let shown_a = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_A))
+        .unwrap();
+    let shown_b = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_B))
+        .unwrap();
+    let shown_c = enabled
+        .service
+        .show_item(&repo, &item_id(TICKET_C))
+        .unwrap();
+
+    let field_problems = [
+        ProblemCode::InvalidQueue,
+        ProblemCode::InvalidPriority,
+        ProblemCode::InvalidAssignee,
+        ProblemCode::InvalidWorker,
+    ];
+    for item in [ticket(&listed, TICKET_A), &shown_a] {
+        // The ticket is still read, whole.
+        assert_eq!(item.id.as_deref(), Some(TICKET_A));
+        assert_eq!(item.title.as_deref(), Some("A"));
+        assert_eq!(item.unknown_metadata.get("other"), Some(&json!("kept")));
+        // An invalid value is null, from the index row as from the file.
+        assert_eq!(item.fields, TicketFieldsDto::default());
+        assert_eq!(codes(item), field_problems);
+        assert!(
+            item.problems
+                .iter()
+                .all(|problem| problem.target_id.is_none())
+        );
+    }
+    // The order is the stored problems, the field problems, then the ones
+    // the read computes, in a list and in a complete read alike.
+    for item in [ticket(&listed, TICKET_C), &shown_c] {
+        assert_eq!(
+            codes(item),
+            [
+                ProblemCode::InvalidPriority,
+                ProblemCode::RelationshipNotATicket
+            ]
+        );
+    }
+    // B's values read as written, `worker_since` as `closed_at` is, from
+    // the index row and from the file, with nothing wrong with them.
+    for item in [ticket(&listed, TICKET_B), &shown_b] {
+        assert_eq!(item.fields, good_fields());
+        assert_eq!(codes(item), []);
+    }
+    // None of the five keys is unknown metadata, whatever its value was.
+    for item in listed.items.iter().chain([&shown_a, &shown_b, &shown_c]) {
+        for key in ["queue", "priority", "assignee", "worker", "worker_since"] {
+            assert!(!item.unknown_metadata.contains_key(key), "{key}");
+        }
+    }
+    // A document keeps them as unknown metadata, with no field and no
+    // problem.
+    let documents = enabled.service.list_documents(&repo).unwrap();
+    let document = &documents.items[0];
+    let shown_document = enabled
+        .service
+        .show_item(&repo, &item_id(DOCUMENT_A))
+        .unwrap();
+    for item in [document, &shown_document] {
+        assert_eq!(item.fields, TicketFieldsDto::default());
+        assert_eq!(codes(item), []);
+        assert_eq!(item.unknown_metadata.len(), 5);
+    }
+    // A complete read does not take the index for behind because of them.
+    assert_eq!(shown_a.index.state, IndexState::Current);
+    assert_eq!(shown_b.index.state, IndexState::Current);
+    assert_eq!(shown_c.index.state, IndexState::Current);
+    assert_git_transport_uninitialized();
+}
+
 #[test]
 fn removing_a_dependency_and_refreshing_removes_its_edge() {
     let (fixture, enabled) = enabled();
@@ -3764,6 +3927,8 @@ fn removing_a_dependency_and_refreshing_removes_its_edge() {
     assert_git_transport_uninitialized();
 }
 
+const FIELD_COLUMNS: [&str; 5] = ["queue", "priority", "assignee", "worker", "worker_since"];
+
 const RELATIONSHIP_OBJECTS: [(&str, &str); 4] = [
     ("index", "item_problems_item_id_idx"),
     ("index", "discovered_items_slug"),
@@ -3812,17 +3977,39 @@ fn an_index_from_before_relationships_gains_them_is_marked_and_reads_as_stale() 
                 .enable(support::enable_request(&fixture.root))
                 .unwrap();
             write_related_items(&fixture.root);
+        }
+        // B, in the first repository only, holds a value of each field.
+        write(
+            &first.root,
+            &ticket_path(TICKET_B),
+            &ticket_source(TICKET_B, "B", &format!("{CLOSURE}{GOOD_FIELDS}")),
+        );
+        for fixture in [&first, &second] {
             refresh_completely(&service, &fixture.root);
         }
     }
     assert_eq!(refresh_required(data.path()), [false, false]);
     let refreshed_before = refreshed_at(data.path());
     remove_relationship_schema(data.path());
+    // A build from before the fields has none of their columns either.
+    let connection = index(data.path());
+    for column in FIELD_COLUMNS {
+        connection
+            .execute_batch(&format!(
+                "ALTER TABLE discovered_items DROP COLUMN {column}"
+            ))
+            .unwrap();
+        assert!(!columns(&connection, "discovered_items").contains(&column.to_owned()));
+    }
+    drop(connection);
 
     let service = RepositoryService::open_at(data.path()).unwrap();
 
     let connection = index(data.path());
     assert!(columns(&connection, "discovered_items").contains(&"slug".to_owned()));
+    for column in FIELD_COLUMNS {
+        assert!(columns(&connection, "discovered_items").contains(&column.to_owned()));
+    }
     let objects = schema_objects(&connection);
     for (kind, name) in RELATIONSHIP_OBJECTS {
         assert!(
@@ -3851,12 +4038,17 @@ fn an_index_from_before_relationships_gains_them_is_marked_and_reads_as_stale() 
             (&item.slug, &item.parent, item.deps.len()),
             (&None, &None, 0)
         );
+        // Nor does it hold a field value, whatever the file says.
+        assert_eq!(item.fields, TicketFieldsDto::default());
     }
     // A complete read uses the file, so it has what the index lacks.
     let shown = service.show_item(&repo, &item_id(TICKET_A)).unwrap();
     assert_eq!(shown.index.state, IndexState::Stale);
     assert_eq!(shown.slug.as_deref(), Some(SLUG));
     assert_eq!(shown.deps.len(), 3);
+    let shown_b = service.show_item(&repo, &item_id(TICKET_B)).unwrap();
+    assert_eq!(shown_b.index.state, IndexState::Stale);
+    assert_eq!(shown_b.fields, good_fields());
 
     // Migrating again changes nothing: the schema is the same, and a
     // registration refreshed since is not marked a second time.
@@ -3875,6 +4067,12 @@ fn an_index_from_before_relationships_gains_them_is_marked_and_reads_as_stale() 
     assert_eq!(tickets.index.state, IndexState::Current);
     assert_eq!(ticket(&tickets, TICKET_A).slug.as_deref(), Some(SLUG));
     assert_eq!(ticket(&tickets, TICKET_A).deps.len(), 3);
+    // And B has the values its file holds.
+    assert_eq!(ticket(&tickets, TICKET_B).fields, good_fields());
+    assert_eq!(
+        ticket(&tickets, TICKET_A).fields,
+        TicketFieldsDto::default()
+    );
     assert_git_transport_uninitialized();
 }
 
@@ -4225,6 +4423,37 @@ fn a_stored_relationship_row_that_discovery_could_not_have_written_fails_the_rea
         format!(
             "INSERT INTO item_problems (item_id, code) VALUES ({}, 'invalid-slug')",
             item(DOCUMENT_A)
+        ),
+        // A field value no file could give: a priority above the largest
+        // or below zero, a queue, an assignee and a worker that fail their
+        // form, a worker without its time and the time without a worker, a
+        // time that cannot be printed, and any of them on a document.
+        format!("UPDATE discovered_items SET priority = 2147483648 WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET priority = -1 WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET queue = '' WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET queue = 'a\nb' WHERE item_id = '{TICKET_B}'"),
+        format!("UPDATE discovered_items SET assignee = 'nobody' WHERE item_id = '{TICKET_B}'"),
+        format!(
+            "UPDATE discovered_items SET worker = 'nobody', worker_since = 0 \
+             WHERE item_id = '{TICKET_B}'"
+        ),
+        format!(
+            "UPDATE discovered_items SET worker = 'Ada Lovelace <ada@example.invalid>' \
+             WHERE item_id = '{TICKET_B}'"
+        ),
+        format!("UPDATE discovered_items SET worker_since = 0 WHERE item_id = '{TICKET_B}'"),
+        format!(
+            "UPDATE discovered_items SET worker = 'Ada Lovelace <ada@example.invalid>', \
+             worker_since = 9000000000000000 WHERE item_id = '{TICKET_B}'"
+        ),
+        format!("UPDATE discovered_items SET queue = 'backend' WHERE item_id = '{DOCUMENT_A}'"),
+        format!("UPDATE discovered_items SET priority = 1 WHERE item_id = '{DOCUMENT_A}'"),
+        // A field problem about another item, and a well-formed ID is no
+        // excuse.
+        format!(
+            "INSERT INTO item_problems (item_id, code, detail) \
+             VALUES ({}, 'invalid-queue', '{TICKET_C}')",
+            item(TICKET_B)
         ),
     ] {
         let (listed, shown) = read(&change);
@@ -6664,4 +6893,206 @@ fn a_closed_ticket_s_link_is_no_longer_offered() {
     assert_eq!(open.closure.as_ref().unwrap().state, ClosureState::Open);
     assert_eq!(open.pull_request, Some(given_link(TICKET_B)));
     assert_git_transport_uninitialized();
+}
+
+fn metadata_match(key: &str, value: Option<&str>) -> MetadataMatch {
+    MetadataMatch {
+        key: key.to_owned(),
+        value: value.map(str::to_owned),
+    }
+}
+
+#[test]
+fn lists_filter_by_metadata() {
+    let (fixture, enabled) = enabled();
+    let root = &fixture.root;
+    let service = &enabled.service;
+    // A ready and a blocked ticket in one area, a ready one in another, one
+    // with no metadata, and a file that is no ticket at all.
+    write(
+        root,
+        &ticket_path(TICKET_A),
+        &ticket_source(TICKET_A, "A", "area: core\nlabels: [x, 7]\n"),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_B),
+        &ticket_source(TICKET_B, "B", &format!("area: core\ndeps: [{TICKET_A}]\n")),
+    );
+    write(
+        root,
+        &ticket_path(TICKET_C),
+        &ticket_source(TICKET_C, "C", "area: ui\nlabels: [y]\n"),
+    );
+    let malformed = format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\n{SENTINEL}: 1\n{SENTINEL}: 2\n---\nBroken.\n"
+    );
+    write(root, &ticket_path(TICKET_ABSENT), &malformed);
+    write(
+        root,
+        "docs/a.md",
+        &document_source(DOCUMENT_A, "A", "audience: internal\nreviewed: true\n"),
+    );
+    write(
+        root,
+        "docs/b.md",
+        &document_source(DOCUMENT_B, "B", "audience: public\nreviewed: true\n"),
+    );
+    write(root, "docs/c.md", &document_source(DOCUMENT_C, "C", ""));
+    write(
+        root,
+        MARKER_PATH,
+        "---\nmanyhands_managed: true\n---\nOnly a marker.\n",
+    );
+    refresh_completely(service, root);
+    let repo = service.resolve_repository(root).unwrap();
+    let with = |metadata: Vec<MetadataMatch>, readiness: Option<ReadinessFilter>| TicketFilter {
+        readiness,
+        metadata,
+        ..Default::default()
+    };
+    let area = |value: &str| vec![metadata_match("area", Some(value))];
+    let listed = |list: &ItemListDto| {
+        let mut ids: Vec<Option<String>> = list.items.iter().map(|item| item.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    let some = |ids: &[&str]| -> Vec<Option<String>> {
+        let mut ids: Vec<Option<String>> = ids.iter().map(|id| Some((*id).to_owned())).collect();
+        ids.sort();
+        ids
+    };
+
+    // list_tickets: the matching tickets, and the nonconforming entry whatever
+    // the filter.
+    let tickets = |metadata| service.list_tickets(&repo, &with(metadata, None)).unwrap();
+    assert_eq!(
+        listed(&tickets(area("core"))),
+        with_entry(&some(&[TICKET_A, TICKET_B]))
+    );
+    assert_eq!(listed(&tickets(area("ui"))), with_entry(&some(&[TICKET_C])));
+    assert_eq!(
+        listed(&tickets(vec![metadata_match("area", None)])),
+        with_entry(&some(&[TICKET_A, TICKET_B, TICKET_C]))
+    );
+    // A list element, a number in a list, and two matches that must both hold.
+    assert_eq!(
+        listed(&tickets(vec![metadata_match("labels", Some("7"))])),
+        with_entry(&some(&[TICKET_A]))
+    );
+    assert_eq!(
+        listed(&tickets(vec![
+            metadata_match("area", Some("core")),
+            metadata_match("labels", Some("x")),
+        ])),
+        with_entry(&some(&[TICKET_A]))
+    );
+    assert_eq!(
+        listed(&tickets(vec![
+            metadata_match("area", Some("ui")),
+            metadata_match("labels", Some("x")),
+        ])),
+        with_entry(&[])
+    );
+    // Exact and case-sensitive.
+    assert_eq!(listed(&tickets(area("Core"))), with_entry(&[]));
+    assert_eq!(listed(&tickets(area("missing"))), with_entry(&[]));
+
+    // Ready and blocked.
+    let ready = service
+        .ticket_readiness(&repo, &with(area("core"), Some(ReadinessFilter::Ready)))
+        .unwrap();
+    assert_eq!(ids(&ready), [Some(TICKET_A)]);
+    let blocked = service
+        .ticket_readiness(&repo, &with(area("core"), Some(ReadinessFilter::Blocked)))
+        .unwrap();
+    assert_eq!(ids(&blocked), [Some(TICKET_B)]);
+    let ready_ui = service
+        .ticket_readiness(&repo, &with(area("ui"), Some(ReadinessFilter::Ready)))
+        .unwrap();
+    assert_eq!(ids(&ready_ui), [Some(TICKET_C)]);
+
+    // The plan keeps the batch numbers of the whole plan.
+    let plan = service
+        .ticket_plan(&repo, &with(area("core"), None))
+        .unwrap();
+    let batches: Vec<(u64, Vec<&str>)> = plan
+        .batches
+        .iter()
+        .map(|batch| {
+            (
+                batch.batch,
+                batch
+                    .items
+                    .iter()
+                    .filter_map(|item| item.id.as_deref())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(batches, [(1, vec![TICKET_A]), (2, vec![TICKET_B])]);
+    let plan_ui = service.ticket_plan(&repo, &with(area("ui"), None)).unwrap();
+    let batches: Vec<(u64, Vec<&str>)> = plan_ui
+        .batches
+        .iter()
+        .map(|batch| {
+            (
+                batch.batch,
+                batch
+                    .items
+                    .iter()
+                    .filter_map(|item| item.id.as_deref())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(batches, [(1, vec![TICKET_C])]);
+
+    // Documents: the matching ones, and the nonconforming entries, listed
+    // whatever the filter.
+    let documents = |metadata: Vec<MetadataMatch>| {
+        let list = service.list_documents_matching(&repo, &metadata).unwrap();
+        list.items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        documents(vec![metadata_match("audience", Some("internal"))]),
+        [Some(DOCUMENT_A.to_owned()), None]
+    );
+    assert_eq!(
+        documents(vec![metadata_match("reviewed", Some("true"))]),
+        [
+            Some(DOCUMENT_A.to_owned()),
+            Some(DOCUMENT_B.to_owned()),
+            None
+        ]
+    );
+    assert_eq!(
+        documents(vec![
+            metadata_match("reviewed", None),
+            metadata_match("audience", Some("public")),
+        ]),
+        [Some(DOCUMENT_B.to_owned()), None]
+    );
+    assert_eq!(
+        documents(vec![metadata_match("audience", Some("none"))]),
+        [None]
+    );
+    // list_documents, and no match, are every document.
+    assert_eq!(
+        service.list_documents(&repo).unwrap(),
+        service.list_documents_matching(&repo, &[]).unwrap()
+    );
+    assert_eq!(service.list_documents(&repo).unwrap().items.len(), 4);
+    assert_git_transport_uninitialized();
+}
+
+/// What a list filtered to `ids` is: those, and the nonconforming entry.
+fn with_entry(ids: &[Option<String>]) -> Vec<Option<String>> {
+    let mut all = ids.to_vec();
+    all.push(None);
+    all.sort();
+    all
 }

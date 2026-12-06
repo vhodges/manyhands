@@ -415,6 +415,7 @@ fn second_actor_child() {
                 body: shown.body.unwrap_or_default(),
             },
             observation: shown.observation,
+            metadata: Default::default(),
         }),
         Some(ticket_type) => Mutation::TicketSave(TicketSaveInput {
             root: root.clone(),
@@ -430,6 +431,8 @@ fn second_actor_child() {
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
             observation: shown.observation.unwrap(),
+            metadata: Default::default(),
+            fields: Default::default(),
         }),
     };
     let saved = service.execute(
