@@ -94,6 +94,18 @@ const REPO: OptionSpec = option(
     "Repository path, relative to the invocation directory.",
 );
 const ID: OptionSpec = option("--id", Some("ULID"), true, "Canonical item ULID.");
+const NAME: OptionSpec = option(
+    "--name",
+    Some("name"),
+    true,
+    "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+);
+const DIGEST: OptionSpec = option(
+    "--digest",
+    Some("digest"),
+    false,
+    "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1364,6 +1376,108 @@ pub const COMMANDS: &[CommandSpec] = &[
             confirmed: false,
             input: InputRule::Required,
         },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "add",
+        summary: "Commit a new agent definition to the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "save",
+        summary: "Commit a change to an agent definition on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "add",
+        summary: "Commit a new queue to the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "save",
+        summary: "Commit a change to a queue of the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "list",
+        summary: "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "show",
+        summary: "Show one agent definition at the primary branch, with the observation agent save takes.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "check",
+        summary: "Check the factory's definition files at the primary branch and report every problem and the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "list",
+        summary: "List the queues the workflows declare or open tickets name, over every registered repository.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "show",
+        summary: "Show a queue's open tickets from every registered repository in ready order, with its owners.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "approve",
+        summary: "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[DIGEST],
+        kind: Kind::Read,
     },
 ];
 

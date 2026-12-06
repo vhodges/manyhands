@@ -30,6 +30,8 @@
 //!   Queue or Assignee: the values on the tickets the workspace's ticket
 //!   list loaded for this tab's repository, with the item's own as read,
 //!   given to the tab each frame the sheet is open (`take_loaded_tickets`).
+//!   A Queue also suggests the queue names the repository's workflows
+//!   declare, which no ticket need have (Cycle 04, R-17).
 //!   An assignee is suggested from every loaded ticket's assignee and
 //!   closer, never from a comment's author (R-6). A suggestion chosen is
 //!   the field's value; any typed value is kept.
@@ -401,6 +403,13 @@ impl ItemPane {
         let rows: Vec<_> = rows.into_iter().flatten().collect();
         let mut suggestions = Suggestions::of_open_rows(rows.iter().copied());
         suggestions.add_identities(rows.iter().copied());
+        // The queues the repository's workflows declare, which no ticket
+        // need have (Cycle 04, R-17).
+        if tickets.repo().map(String::as_str) == Some(self.repo()) {
+            for name in tickets.declared_queues() {
+                suggestions.add(Field::Queue, Some(name));
+            }
+        }
         if let Some(item) = self.model.item().rows() {
             suggestions.add(Field::Type, item.ticket_type.as_deref());
             suggestions.add(Field::Status, item.status.as_deref());

@@ -157,6 +157,30 @@ fn directory_unset_empty_absolute_and_relative() {
     );
 }
 
+/// `MANYHANDS_FACTORY_DIR` is resolved as `MANYHANDS_DATA_DIR` is (design
+/// Part C): absent is `None`, empty is `invalid_path`, a relative path joins
+/// the working directory and an absolute one is kept as it is.
+#[test]
+fn factory_directory_resolves_like_the_data_directory() {
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(factory_directory(None, &cwd).unwrap(), None);
+    assert_eq!(
+        factory_directory(Some(OsString::new()), &cwd)
+            .unwrap_err()
+            .code(),
+        ResultCode::InvalidPath
+    );
+    let absolute = cwd.join("factory/../unchanged");
+    assert_eq!(
+        factory_directory(Some(absolute.clone().into_os_string()), &cwd).unwrap(),
+        Some(absolute)
+    );
+    assert_eq!(
+        factory_directory(Some("relative factory".into()), &cwd).unwrap(),
+        Some(cwd.join("relative factory"))
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn directory_preserves_non_utf8_os_paths() {
