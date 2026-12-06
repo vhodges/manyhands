@@ -7,7 +7,7 @@ wave: '07'
 id: 01M91AKXWABH7V40A19JQ0ZV8E
 title: 'Wave 07 Cycle 02: Desktop: edit and filter queue, priority and assignee'
 type: cycle
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
