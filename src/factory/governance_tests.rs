@@ -21,6 +21,7 @@ fn reg(root: &str, url_text: Option<&str>, set: Set) -> RegisteredSet {
         url: url_text.map(url),
         pull_request: false,
         tip_exists: set.is_ok(),
+        has_configuration: true,
         set,
     }
 }
@@ -28,6 +29,16 @@ fn reg(root: &str, url_text: Option<&str>, set: Set) -> RegisteredSet {
 fn in_pull_request_mode(mut registered: RegisteredSet) -> RegisteredSet {
     registered.pull_request = true;
     registered
+}
+
+/// A registration with a pending enable setup: no configuration, no URL,
+/// no set.
+fn pending_enable(root: &str) -> RegisteredSet {
+    RegisteredSet {
+        has_configuration: false,
+        tip_exists: false,
+        ..reg(root, None, Ok(None))
+    }
 }
 
 fn workflow_file(text: &str) -> DefinitionFile {
@@ -547,6 +558,20 @@ fn rows() -> Vec<Row> {
         )
         .approved(hub_approved())
         .incomplete(),
+        row(
+            "approved: a pending enable setup is neither unreadable nor in the way",
+            vec![
+                reg("/hub", hub_url, serving(&[B], "x")),
+                pending_enable("/p"),
+                reg("/b", b_url, Ok(None)),
+            ],
+            vec![
+                ("/hub", G, vec!["/hub"]),
+                ("/p", N, vec![]),
+                ("/b", G, vec!["/hub"]),
+            ],
+        )
+        .approved(hub_approved()),
     ]
 }
 
@@ -555,7 +580,7 @@ fn rows() -> Vec<Row> {
 fn unreadable_code(registered: &RegisteredSet, approvals_read: bool) -> Option<ResultCode> {
     match &registered.set {
         Err(code) => Some(*code),
-        Ok(_) if approvals_read && registered.url.is_none() => {
+        Ok(_) if approvals_read && registered.has_configuration && registered.url.is_none() => {
             Some(ResultCode::PublicationRemoteRequired)
         }
         Ok(_) => None,

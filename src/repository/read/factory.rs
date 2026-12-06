@@ -63,6 +63,7 @@ fn registered_set(registration: &RepositorySummaryDto, tip: DefinitionTip) -> Re
             url: None,
             pull_request: false,
             tip_exists: false,
+            has_configuration: false,
             set: Ok(None),
         };
     }
@@ -76,6 +77,7 @@ fn registered_set(registration: &RepositorySummaryDto, tip: DefinitionTip) -> Re
             url: read.url,
             pull_request: read.pull_request,
             tip_exists: read.tip_exists,
+            has_configuration: true,
             set: Ok(read.set),
         },
         Err(code) => RegisteredSet {
@@ -83,6 +85,7 @@ fn registered_set(registration: &RepositorySummaryDto, tip: DefinitionTip) -> Re
             url: None,
             pull_request: false,
             tip_exists: false,
+            has_configuration: true,
             set: Err(code),
         },
     }

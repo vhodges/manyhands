@@ -442,4 +442,11 @@ fn definition_sets_read_each_registration_at_its_tip() {
     ]);
     assert_eq!(world.read(DefinitionTip::Local), expected_local);
     assert_eq!(world.read(DefinitionTip::Published), expected_published);
+    // Only a pending enable setup has no configuration.
+    for tip in [DefinitionTip::Local, DefinitionTip::Published] {
+        for registered in world.service.definition_sets(tip).unwrap() {
+            let pending = registered.root == world.root("enable_pending");
+            assert_eq!(registered.has_configuration, !pending, "{registered:?}");
+        }
+    }
 }

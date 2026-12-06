@@ -17,13 +17,16 @@ use crate::results::ResultCode;
 /// workflow or an agent): `Ok(Some(set))` with no file in it is no set.
 /// `tip_exists` says whether the tip itself existed, so a registration with
 /// no published primary is told apart from one whose tip holds no factory
-/// directory.
+/// directory. `has_configuration` is false for a registration with a pending
+/// enable setup, which has none: it is no hub and cannot be served, and the
+/// rule that a registration without a URL is unreadable does not reach it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisteredSet {
     pub root: PathBuf,
     pub url: Option<RepositoryUrl>,
     pub pull_request: bool,
     pub tip_exists: bool,
+    pub has_configuration: bool,
     pub set: Result<Option<DefinitionSet>, ResultCode>,
 }
 
@@ -145,7 +148,7 @@ pub fn governance(sets: &[RegisteredSet], approved: Option<&ApprovedCoverage>) -
     // matched against them: it is unreadable (decision 9).
     let unreadable_code = |registered: &RegisteredSet| match &registered.set {
         Err(code) => Some(*code),
-        Ok(_) if approved.is_some() && registered.url.is_none() => {
+        Ok(_) if approved.is_some() && registered.has_configuration && registered.url.is_none() => {
             Some(ResultCode::PublicationRemoteRequired)
         }
         Ok(_) => None,
