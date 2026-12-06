@@ -36,10 +36,15 @@ Execution: subagent-driven; implementers are the `cycle-implementer` agent (Sonn
 
 ## Rulings made in execution
 
+- X-1 (Task 1): `#[allow(clippy::large_enum_variant)]`, with a comment, on `DraftFields` and `FileFields`, which the three fields made large. The repository allows this lint the same way elsewhere (`src/drafts/store.rs:85`, `:100`; `model/drafts/rows.rs:46`; `closure/mod.rs:366`); boxing would change a public type with about 120 literals. Cost if wrong: one larger enum.
+
 ## Test edits applied
+
+- Task 1: E-1 (the `DraftFields::Ticket` sites of Task 0's list, `src/repository/context_retirement/acceptance_tests.rs` included; compile only), E-2 to E-8 and E-10, as the design words them.
 
 ## Task log
 
 - Task 0: complete. Ledger started; references, E-1 sites, sweep and test paths checked; ticket `in_progress`.
+- Task 1: complete (commits `30932d4..92d1b49`, review clean). The draft's three fields, `drafts::priority_of`, draft file version 2 with the version 1 migration from the base's source, the comparison's eleven fields, export, the review and the draft comparison. Tests, each red first (a compile red for the drafts target; a runtime red of the migration test with the migration stubbed off; stub reds for 8 of 9 library tests and the desktop tests), then green: `--test drafts` `format::{golden_files_decode_and_encode_to_the_same_bytes, a_newer_version_is_reported_with_its_number, version_1_files_are_read_and_written_as_version_2, a_version_1_ticket_draft_takes_its_fields_from_its_base_source, a_version_1_file_is_kept_until_its_holder_writes_it}`, `access::damaged_and_newer_files_survive_the_store_byte_for_byte`; nine `--lib drafts::…_tests` tests; seven desktop tests (review, draft comparison, drafts page, restore), two of them added beyond the brief (`base_as_read_normalizes_queue_priority_and_assignee_as_it_does_project`, `the_comparison_shows_the_text_of_queue_priority_and_assignee`). Static gates clean. Task review (Opus): approved, 0 Critical, 0 Important, 3 Minor. Deferred: M1 the `..` that `save_intent` and `create_intent` now end in, to Task 3, which binds the three; M2 a ten-digit priority above `u32::MAX` in `a_priority_is_written_one_way` (handled, untested); M3 `model/drafts/rows_tests.rs:215` still uses version 2 as its newer number (no file; optional renumbering). M2 and M3 go to the final review.
 
 ## Gate runs
