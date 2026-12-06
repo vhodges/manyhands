@@ -7,14 +7,19 @@
 
 use std::time::{Duration, Instant};
 
-use manyhands::drafts::{
-    BaseContext, ContextKind, DraftBase, DraftError, DraftErrorKind, DraftFields, DraftStore,
-    DraftTarget, ItemKind, Retired, Written,
+use manyhands::{
+    drafts::{
+        BaseContext, ContextKind, DraftBase, DraftError, DraftErrorKind, DraftFields, DraftStore,
+        DraftTarget, ItemKind, Retired, Written,
+    },
+    repository::ItemDtoKind,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
-use super::{DraftSession, IDLE, MAX_UNFLUSHED, PendingWrite, RecoveryState};
+use super::{
+    DraftSession, IDLE, MAX_UNFLUSHED, PendingWrite, RecoveryState, create::shown_new_item,
+};
 
 const TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FG0";
 
@@ -441,4 +446,42 @@ fn a_failed_store_again_keeps_its_text_error_and_moved_base() {
     ));
     session.edit(fields("later"), t0);
     assert!(session.flush_due().is_some());
+}
+
+/// A never-created ticket's tab shows the queue, priority and assignee
+/// its draft holds; a priority that is not a number is not shown.
+#[test]
+fn a_new_ticket_shows_its_queue_priority_and_assignee() {
+    let ticket = |priority: &str| DraftFields::Ticket {
+        title: "T".to_owned(),
+        ticket_type: "task".to_owned(),
+        status: "open".to_owned(),
+        project: None,
+        team: None,
+        queue: Some("q".to_owned()),
+        priority: Some(priority.to_owned()),
+        assignee: Some("ada".to_owned()),
+        deps: Vec::new(),
+        parent: None,
+        body: String::new(),
+    };
+    let draft_base = base("T");
+    let id = TICKET.parse().unwrap();
+    let shown = |priority: &str| {
+        shown_new_item(
+            ItemDtoKind::Ticket,
+            &id,
+            &draft_base,
+            &ticket(priority),
+            false,
+        )
+        .fields
+    };
+    let two = shown("2");
+    assert_eq!(
+        (two.queue.as_deref(), two.priority, two.assignee.as_deref()),
+        (Some("q"), Some(2), Some("ada"))
+    );
+    assert_eq!((two.worker, two.worker_since), (None, None));
+    assert_eq!(shown("x").priority, None);
 }

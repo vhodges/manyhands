@@ -14,6 +14,7 @@ use manyhands::{
     canonical::ItemId,
     drafts::{
         BaseContext, ContextKind, DraftBase, DraftFields, DraftTarget, ItemKind, is_new_item_base,
+        priority_of,
     },
     repository::{
         ClosureDto, ClosureState, IndexState, IndexStateDto, ItemContextDto, ItemContextKind,
@@ -22,7 +23,7 @@ use manyhands::{
     results::ResultCode,
 };
 
-use super::save::base_after_save;
+use super::save::{base_after_save, fields_write};
 use crate::desktop::services::requests::Intent;
 
 /// A new ticket's type until its dialog's Type says otherwise (decision 3).
@@ -112,13 +113,16 @@ pub(crate) fn shown_new_item(
     created: bool,
 ) -> ItemDto {
     let named = |value: &str| (!value.is_empty()).then(|| value.to_owned());
-    let (title, ticket_type, status, project, team) = match fields {
+    let (title, ticket_type, status, project, team, shown_fields) = match fields {
         DraftFields::Ticket {
             title,
             ticket_type,
             status,
             project,
             team,
+            queue,
+            priority,
+            assignee,
             ..
         } => (
             named(title),
@@ -126,9 +130,23 @@ pub(crate) fn shown_new_item(
             named(status),
             project.clone(),
             team.clone(),
+            TicketFieldsDto {
+                queue: queue.clone(),
+                priority: priority.as_deref().and_then(priority_of),
+                assignee: assignee.clone(),
+                worker: None,
+                worker_since: None,
+            },
         ),
-        DraftFields::Document { title, .. } => (named(title), None, None, None, None),
-        DraftFields::Comment { .. } => (None, None, None, None, None),
+        DraftFields::Document { title, .. } => (
+            named(title),
+            None,
+            None,
+            None,
+            None,
+            TicketFieldsDto::default(),
+        ),
+        DraftFields::Comment { .. } => (None, None, None, None, None, TicketFieldsDto::default()),
     };
     let context = &base.context;
     ItemDto {
@@ -140,7 +158,7 @@ pub(crate) fn shown_new_item(
         status,
         project,
         team,
-        fields: TicketFieldsDto::default(),
+        fields: shown_fields,
         closure: (kind == ItemDtoKind::Ticket).then_some(ClosureDto {
             state: ClosureState::Open,
             closed_at: None,
@@ -213,10 +231,12 @@ pub(crate) fn create_intent(
                 status,
                 project,
                 team,
+                queue: _,
+                priority: _,
+                assignee: _,
                 deps,
                 parent,
                 body,
-                ..
             },
         ) => Some(Intent::TicketCreate {
             root,
@@ -229,6 +249,7 @@ pub(crate) fn create_intent(
             body: body.clone(),
             deps: deps.clone(),
             parent: parent.clone(),
+            fields: fields_write(fields, None)?,
         }),
         _ => None,
     }

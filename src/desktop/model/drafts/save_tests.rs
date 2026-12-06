@@ -9,12 +9,15 @@ use manyhands::{
     drafts::{BaseContext, ContextKind, DraftBase, DraftFields, DraftTarget, ItemKind},
     repository::{
         IndexState, IndexStateDto, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind,
-        RelationshipWrite, TicketFieldsDto,
+        RelationshipWrite, TicketFieldsDto, TicketFieldsWrite,
     },
     results::{CheckpointEffect, Outcome, ResultCode},
 };
 
-use super::{SaveVerdict, base_after_save, deps_write, parent_write, save_intent, save_verdict};
+use super::{
+    SaveVerdict, base_after_save, deps_write, fields_write, parent_write, save_intent, save_verdict,
+};
+use crate::desktop::model::drafts::create::{create_intent, new_item_draft};
 use crate::desktop::services::requests::Intent;
 
 const ITEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FG0";
@@ -221,6 +224,7 @@ fn a_ticket_save_carries_its_fields_its_observation_and_its_relationship_writes(
         body,
         deps,
         parent,
+        fields,
         observation,
     }) = save_intent(&target(ItemKind::Ticket), &mine, &base)
     else {
@@ -241,6 +245,7 @@ fn a_ticket_save_carries_its_fields_its_observation_and_its_relationship_writes(
     );
     assert_eq!(deps, RelationshipWrite::Unchanged);
     assert_eq!(parent, RelationshipWrite::Clear);
+    assert_eq!(fields, TicketFieldsWrite::default());
     assert_eq!(observation, "before");
 }
 
@@ -295,4 +300,162 @@ fn no_save_is_built_without_an_observation_or_for_mismatched_fields() {
         body: "Hi".to_owned(),
     };
     assert!(save_intent(&comment, &body, &verified).is_none());
+}
+
+/// A ticket draft whose queue, priority and assignee are as given.
+fn with_fields(queue: Option<&str>, priority: Option<&str>, assignee: Option<&str>) -> DraftFields {
+    let DraftFields::Ticket {
+        title,
+        ticket_type,
+        status,
+        project,
+        team,
+        deps,
+        parent,
+        body,
+        ..
+    } = ticket(&[], None)
+    else {
+        unreachable!("a ticket");
+    };
+    DraftFields::Ticket {
+        title,
+        ticket_type,
+        status,
+        project,
+        team,
+        queue: queue.map(str::to_owned),
+        priority: priority.map(str::to_owned),
+        assignee: assignee.map(str::to_owned),
+        deps,
+        parent,
+        body,
+    }
+}
+
+/// The queue, priority and assignee writes of a save over `base`, or of a
+/// create when it is `None`; `Option` is the whole answer, `None` when a
+/// value to be set fails its check (R-7).
+#[test]
+fn fields_write_sends_only_what_changed() {
+    use RelationshipWrite::{Clear, Set, Unchanged};
+    let write = |queue, priority, assignee| TicketFieldsWrite {
+        queue,
+        priority,
+        assignee,
+    };
+    let abc = |queue, priority, assignee| with_fields(queue, priority, assignee);
+    let cases: Vec<(
+        &str,
+        DraftFields,
+        Option<DraftFields>,
+        Option<TicketFieldsWrite>,
+    )> = vec![
+        (
+            "equal",
+            abc(Some("q"), Some("3"), Some("ada")),
+            Some(abc(Some("q"), Some("3"), Some("ada"))),
+            Some(write(Unchanged, Unchanged, Unchanged)),
+        ),
+        (
+            "queue changed",
+            abc(Some("q2"), Some("3"), Some("ada")),
+            Some(abc(Some("q"), Some("3"), Some("ada"))),
+            Some(write(Set("q2".to_owned()), Unchanged, Unchanged)),
+        ),
+        (
+            "assignee emptied",
+            abc(Some("q"), Some("3"), None),
+            Some(abc(Some("q"), Some("3"), Some("ada"))),
+            Some(write(Unchanged, Unchanged, Clear)),
+        ),
+        (
+            "priority 3 to 4",
+            abc(Some("q"), Some("4"), Some("ada")),
+            Some(abc(Some("q"), Some("3"), Some("ada"))),
+            Some(write(Unchanged, Set(4), Unchanged)),
+        ),
+        (
+            "both none, as for a file's invalid value",
+            abc(None, None, None),
+            Some(abc(None, None, None)),
+            Some(write(Unchanged, Unchanged, Unchanged)),
+        ),
+        (
+            "a create with queue and priority",
+            abc(Some("q"), Some("2"), None),
+            None,
+            Some(write(Set("q".to_owned()), Set(2), Unchanged)),
+        ),
+        (
+            "a create with none",
+            abc(None, None, None),
+            None,
+            Some(TicketFieldsWrite::default()),
+        ),
+        (
+            "a priority that is not a number",
+            abc(None, Some("x"), None),
+            Some(abc(None, None, None)),
+            None,
+        ),
+        (
+            "a queue with a tab",
+            abc(Some("a\tb"), None, None),
+            None,
+            None,
+        ),
+        (
+            "an assignee that is a name",
+            abc(None, None, Some("Ada")),
+            None,
+            None,
+        ),
+        (
+            "a document's fields",
+            document("T", "B"),
+            Some(document("T", "B")),
+            Some(TicketFieldsWrite::default()),
+        ),
+    ];
+    for (name, mine, base, expected) in cases {
+        assert!(fields_write(&mine, base.as_ref()) == expected, "{name}");
+    }
+}
+
+/// A ticket's save and its create carry the fields write.
+#[test]
+fn a_ticket_save_and_create_carry_their_fields_write() {
+    let base = base(with_fields(None, None, None));
+    let mine = with_fields(Some("q"), None, None);
+    let Some(Intent::TicketSave { fields, .. }) =
+        save_intent(&target(ItemKind::Ticket), &mine, &base)
+    else {
+        panic!("a ticket save");
+    };
+    assert_eq!(
+        fields,
+        TicketFieldsWrite {
+            queue: RelationshipWrite::Set("q".to_owned()),
+            priority: RelationshipWrite::Unchanged,
+            assignee: RelationshipWrite::Unchanged,
+        }
+    );
+
+    let created = with_fields(None, Some("2"), None);
+    let id = ITEM.parse().unwrap();
+    let (new_target, new_base) = new_item_draft(
+        "/repo",
+        Some("main".to_owned()),
+        ItemKind::Ticket,
+        id,
+        "docs/a.md".to_owned(),
+        &created,
+    );
+    let Some(Intent::TicketCreate { fields, .. }) = create_intent(&new_target, &created, &new_base)
+    else {
+        panic!("a ticket create");
+    };
+    assert_eq!(fields.priority, RelationshipWrite::Set(2));
+    assert_eq!(fields.queue, RelationshipWrite::Unchanged);
 }
