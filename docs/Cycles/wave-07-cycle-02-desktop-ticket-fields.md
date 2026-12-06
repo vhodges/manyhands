@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-s86v0 (`01M91AKXWABH7V40A19JQ0ZV8E`), branch `manyhands/ticket/01M91AKXWABH7V40A19JQ0ZV8E`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 02 design](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md). Plan: [Cycle 02 implementation plan](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-implementation.md).
 
-Status: **draft**, 2026-12-05, revision 4. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revision 4 applies the last and has not been independently reviewed.
+Status: **draft**, 2026-12-05, revision 5. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revisions 4 and 5 have not been independently reviewed.
 
 Revision history:
 
@@ -18,6 +18,7 @@ Revision history:
 - Revision 3: its findings. The two Important ones: a draft written before this build, of a ticket that already had a queue, opened a review that called the queue the item's change (now migrated from the draft's own source, design R-2); and the hand-off of the definitions' queues to Cycle 04 could leave it to neither (now one rule for both Cycles, checked just before each close, R-12).
 - Revision 3 (Cycle document `aff97001`, design `acb2613f`, plan `e4ecd62c`) had a scoped re-review of its changes, with an adversarial look at the migration (0 Blocking, 1 Important, 8 Minor).
 - Revision 4: its findings. The Important one: the documents disagreed on when the wiring runs if Cycle 04 is found merged before the close check (now: at any check, R-12). Not independently reviewed.
+- Revision 5 (from revision 4: Cycle document `155fcf8a`, design `7e9b20d5`, plan `278621a3`): the owner's decision 6 on the rulings named for their eye, which removes comments' authors from the assignee suggestions. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -49,7 +50,7 @@ Authorities, in order:
 1. **The sheet's rows:** Queue, Priority and Assignee, viewed and edited as Project and Team are, for an existing ticket and a new one; Worker and Worker since read-only when the ticket has a worker record; a note where the file's value is invalid.
 2. **Checks before a save:** a priority's and an assignee's form, and a queue's, with Save blocked and the reason given, as for an empty required field.
 3. **Writes:** a save sends only the fields that changed; a create sends those that have a value.
-4. **Suggestions:** queues from loaded tickets; identities from loaded tickets' assignees and closers and from the ticket's comments; and queues from the repository's definitions if Cycle 04 lands first.
+4. **Suggestions:** queues from loaded tickets; identities from loaded tickets' assignees and closers; and queues from the repository's definitions if Cycle 04 lands first.
 5. **Chips** (decision 1): Queue, Priority, Assignee and Worker, when present.
 6. **The list's filters** (decision 2): queue and assignee, one choice each.
 7. **Drafts:** the three fields in the draft, its file at version 2 with version 1 still read, and the comparison, review, restore and export carrying them.
@@ -72,7 +73,7 @@ Authorities, in order:
 ## Departures From The RFC And Earlier Cycles
 
 - The RFC's "queues from the definitions the repository has": only if Cycle 04 lands first (Exclusions, K-1).
-- The RFC's "comments' authors": the authors of the comments of the ticket being edited, the one comment list the sheet has (design R-6, K-3); and no identity at `manyhands.invalid`, which RFC decision 12 says is never a person.
+- The RFC's "comments' authors": not a source of assignee suggestions. Agents comment under their own identities, set when Manyhands is initialized for the agent, so a comment's author may be an agent, and an assignee is a person (`MH-FIELD-003`; decision 6). Assignees and closers remain: only a person sets an assignee, agents never change `closed_by` (RFC "Ticket fields", the guard), and the dispatcher closes as `Manyhands Factory <noreply@manyhands.invalid>` (RFC decision 12), which is left out with every identity at `manyhands.invalid`.
 - The RFC's and the ticket's "Priority is a number field": a text field that accepts only a whole number (decision 4).
 - `MH-FIELD-005`'s "can filter tickets by the three fields" and "equality and 'any of' on queue … and assignee", and `MH-FIELD-002`'s "Lists of tickets can be filtered and ordered by priority", with RFC decision 21's "everywhere": the desktop list filters by one queue and one assignee and does not order or filter by priority (decisions 2 and 3, K-2); the CLI does all of these.
 - The D3 Cycle's decision 14, "**Other front-matter keys stay read-only.** A document's status, date and author, and a ticket's other fields, are shown exactly as written in the chips and the sheet, never edited" (`docs/Cycles/wave-03-desktop-03-rich-text-and-source-authoring.md:615`; the D3 design `:1872-1873`), and the D3 design's R-57, suggestions are "the distinct values on the tickets the desktop has loaded": the three become named, editable fields, and identities are also suggested from the ticket's comments. Both are amended (design D-2).
@@ -87,7 +88,7 @@ Authorities, in order:
 
 3. **Writes.** A save sends each of the three only when its value differs from the value it was read with: a changed value is set, an emptied one removed. A field left as it was is not sent, so the file keeps its value, valid or not, and nothing is corrected (`MH-FIELD-005`); emptying a field whose file value is invalid sends nothing either (K-9). A create sends each of the three that has a value. The worker record is never sent and survives every save. A saved priority reads back as typed, so the tab's next save needs no review.
 
-4. **Suggestions.** Queue suggests the distinct queues of the open and closing tickets loaded for the repository, and the ticket's own; and, if Cycle 04 landed first, the queues the repository's definitions declare. Assignee suggests the distinct identities among the loaded tickets' assignees, the closers of loaded tickets, the ticket's own assignee, and the authors of the comments loaded for the ticket, each only if it is an identity and not at `manyhands.invalid`. They show, filter and fill the field as Project's suggestions do. Priority has none.
+4. **Suggestions.** Queue suggests the distinct queues of the open and closing tickets loaded for the repository, and the ticket's own; and, if Cycle 04 landed first, the queues the repository's definitions declare. Assignee suggests the distinct identities among the loaded tickets' assignees, the closers of loaded tickets and the ticket's own assignee, each only if it is an identity and not at `manyhands.invalid`; never a comment's author (decision 6). They show, filter and fill the field as Project's suggestions do. Priority has none.
 
 5. **Chips** (decision 1). The header shows a Queue, Priority, Assignee and Worker chip, after Team, each only when present; Assignee and Worker show the identity's name. Each opens the details with its row focused, as Project's does.
 
@@ -108,7 +109,7 @@ Authorities, in order:
 | A1 | 1 | A view test of a ticket with the three and a worker record (the rows' values, Worker and Worker since read-only), one without (no Worker or Worker since row); a table over the three of a file's invalid value (empty, the note) | planned |
 | A2 | 2 | A model table of the priority's form (`0`, `7`, `2147483647` valid; `01`, `+1`, `-1`, ` 1`, `1.0`, `2147483648`, `abc` not) and of the messages and the gate's reason; a view test where an invalid priority and an invalid assignee each block Save, `secondary-s` and the close dialog's Save with their message, and nothing is written | planned |
 | A3 | 3 | A model table of the writes (unchanged, changed, emptied, an invalid value left alone, a create with and without values); view tests that set and clear each field through the sheet and find it in the committed file with the worker record intact, that keep a file's invalid value through a save of another field, and that create a ticket with the three; a saved priority leaves the base verified | planned |
-| A4 | 4 | A model table of the suggestions (open tickets' queues; every ticket's assignee and closer; an invalid closer and a `manyhands.invalid` address left out); a view test of the offers under Queue and Assignee, a comment's author among them; if Cycle 04 landed first, a definition's queue among the offers | planned |
+| A4 | 4 | A model table of the suggestions (open tickets' queues; every ticket's assignee and closer; an invalid closer and a `manyhands.invalid` address left out); a view test of the offers under Queue and Assignee, a comment's author not among them; if Cycle 04 landed first, a definition's queue among the offers | planned |
 | A5 | 5 | Header tests: the four chips when present, none when absent, each opening the details on its row | planned |
 | A6 | 6 | A model table of the list's derivation with the two choices (exact value, No queue and Unassigned admitting an invalid value, nonconforming entries passing, the other-filters count); `narrowed`; the menu values keeping a chosen value no ticket has; a view test choosing each menu's value, and Clear filters and Show all resetting both | planned |
 | A7 | 7 | Library tests: the priority parser; a ticket draft with the three round-trips; the new version 2 golden files round-trip; each version 1 file decodes and encodes as version 2; a version 1 ticket draft takes the three from its base's source; in the store, a version 1 file kept byte for byte until its holder writes it as version 2; a version 3 file is newer and survives the store; the comparison's eleven fields; export with a valid and an invalid priority. A model test of the review with the three (a field only the item changed kept as the item has it, and nothing sent for it). A view test that restores a draft holding the three as typed, an invalid priority among them, with Save blocked and its draft section listing them; and a version 1 draft of a ticket that has a queue, restored with no review and the queue shown | planned |
@@ -126,12 +127,13 @@ Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked 
 3. **The list's order stays.** The desktop list gains no priority column, sort or filter; a known limit (K-2). Chosen over a Priority sort bringing RFC decision 21 to the desktop, which changes the list's columns and the tests that pin them, outside the RFC's "Desktop" section.
 4. **Priority is a text field.** The same control as the other rows, refusing anything but a whole number. Chosen over the Kit's number input with step buttons, which needs rules for stepping from empty and at the limits.
 5. **Managed documents.** The Cycle document, the design and the plan are authored as Manyhands managed documents and published with `item sync`, so the owner reviews them in the desktop; the execution ledger stays on the ticket branch (the owner's standing instruction of 2026-11-25).
+6. **The rulings named for the owner's eye are approved, with comments' authors removed from the assignee suggestions.** R-4 (a priority's one written form), R-8 (an invalid file value shown empty with a note) and R-13 (emptying such a field does not remove it) stand as written. On R-6 the owner's caveat: agents comment on tickets under their own identities, set when Manyhands is initialized for the agent, so suggesting comments' authors would offer agents as assignees, against the rule that an assignee is a person. Assignee therefore suggests from loaded tickets' assignees and closers only (design R-6). Chosen over keeping comments' authors behind a filter on `manyhands.invalid`, which an agent's own identity need not match.
 
 ## Known Limits
 
 - K-1: Queues from the repository's definitions are suggested once the later of this Cycle and Cycle 04 lands; until then, only loaded tickets' queues are (Exclusions).
 - K-2: The desktop list neither orders nor filters by priority, and filters by one queue and one assignee (decisions 2 and 3). `ticket ready`, `ticket list --order priority` and the CLI's repeatable flags do the rest.
-- K-3: Identities are suggested from the comments of the ticket being edited only. An identity known only from another ticket's comments is not offered until it is assigned to, or closes, a loaded ticket (design R-6).
+- K-3: Identities are suggested from loaded tickets' assignees and closers only (decision 6). A person who has only commented, or whom no loaded ticket names, is not offered until they are assigned to, or close, a loaded ticket; their identity can still be typed.
 - K-4: Every draft this build writes is version 2. An older build lists it as saved by a newer Manyhands and offers only to export it as it is or discard it. A draft written before is read by both until this build writes it again.
 - K-5: An invalid value in the file shows as empty with a note, since the library reads it as absent (design R-8); the item's source view shows the raw value.
 - K-6: The sheet refuses a priority with a leading zero, such as `07`, which `--priority` accepts (design R-4).
@@ -141,12 +143,11 @@ Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked 
 
 ## Open Questions
 
-Asked with the approval; the documents are written to the recommended answers:
+Asked with the approval; the documents are written to the recommended answers. The rulings named for the owner's eye are answered (decision 6).
 
-1. Whether assignee suggestions leave out identities at `manyhands.invalid` (recommended: yes, RFC decision 12).
-2. Whether the rulings named for the owner's eye stand as written: R-4 (a priority's one written form), R-6 (comments' authors from the edited ticket), R-8 (an invalid file value shown empty with a note) and R-13 (K-9).
-3. Whether the conflict view names the five keys in this Cycle (recommended: yes, one named edit).
-4. Whether, under the test-edit approval, Task 0's further compile-only edits and version renumberings are applied and logged without a stop (recommended: yes; an edit that weakens an assertion still stops).
+1. Whether assignee suggestions leave out identities at `manyhands.invalid` (recommended: yes, RFC decision 12; after decision 6 this covers the dispatcher as a closer).
+2. Whether the conflict view names the five keys in this Cycle (recommended: yes, one named edit).
+3. Whether, under the test-edit approval, Task 0's further compile-only edits and version renumberings are applied and logged without a stop (recommended: yes; an edit that weakens an assertion still stops).
 
 ## Review Record
 
@@ -160,18 +161,19 @@ Asked with the approval; the documents are written to the recommended answers:
 | Planning | Every "newer format" test uses version 2 | ruling | They move to version 3 (design E-3 to E-6) | `tests/drafts/format.rs:32-38`; `tests/drafts/access.rs:126-150`; `view/drafts_tests.rs:165` |
 | Planning | A save is confirmed by reading back exactly the submitted fields | ruling | A priority has one written form (design R-4, K-6) | `model/drafts/save.rs:44-64` |
 | Planning | The library reads an invalid value as absent | ruling | Shown empty with a note; never sent unless changed (design R-8, Part C) | `src/repository/read/dto.rs:570-573`; PRD `MH-FIELD-005` |
-| Planning | The sheet has no comment list but the ticket's own | ruling | Comments' authors are the ticket's (design R-6, K-3) | `model/item.rs:200-207` |
+| Planning | The sheet has no comment list but the ticket's own | ruling | Comments' authors are the ticket's (design R-6, K-3); superseded by decision 6 | `model/item.rs:200-207` |
 | Planning | vh-j39te shares the draft-file version change | settled | Whichever lands second takes the next version; a note at approval | the ticket; the Wave 07 document's Related tickets |
 | Review round 1, source and feasibility | Revision 1 of the three documents | review | 1 Blocking (an E-1 site in `src/repository/context_retirement/acceptance_tests.rs`, outside the plan's paths), 6 Important, 9 Minor; each checked against the source; all applied in revision 2 | ticket comment `01M949CBBQV428X17MBNDFDKFW`; design E-1, E-10, E-11, Part A item 2, R-2, K-8 |
 | Review round 1, contract and consistency | Revision 1 of the three documents | review | 3 Blocking (Cycle 04 landing first, the restore test, the review's handling of the three), 12 Important, 16 Minor; each checked against its authority; all applied in revision 2, four as open questions | ticket comment `01M949CBBQV428X17MBNDFDKFW`; design Parts G and I, E-12, E-13, D-3, D-5; Departures |
 | Review round 1 | Cycle 04 may land first | settled | This Cycle then wires `declared_queue_names` (design Part I, R-12), as the ticket and Cycle 04's R-17 say | the ticket's Scope; Cycle 04 design `01M945PG5NWN0HHTX3QEBZ5SES` |
 | Review round 1 | One priority parser for the library's export and the desktop | ruling | `drafts::priority_of` in the library (design Part A item 2) | AGENTS.md, Structure; `src/lib.rs:4` |
 | Review round 1 | The factory's identities among the suggestions | open question 1 | Left out, as recommended | RFC decision 12 |
-| Review round 1 | An invalid file value cannot be removed by emptying the field | open question 2 | A known limit (K-9, R-13) | design Part C item 2 |
+| Review round 1 | An invalid file value cannot be removed by emptying the field | decision | A known limit (K-9, R-13), approved (decision 6) | design Part C item 2 |
 | Review round 1 | A version 1 draft of a ticket that gained a field opens the review | ruling | Superseded by round 2's row below | `src/drafts/compare.rs:252-290`; `model/review.rs:218-306` |
 | Review round 2, scoped re-review with an adversarial angle | Revision 2 of the three documents | review | 0 Blocking, 2 Important, 10 Minor; each checked against the source; all applied in revision 3, not independently reviewed | ticket comment `01M949CBBQV428X17MBNDFDKFW` |
 | Review round 2 | A version 1 draft of a ticket that already had a queue: listed current, then a review calling the queue the item's change, where Mine removes it | ruling | Migrated in memory from the draft's base source at decode, the D2 rule's "migrated in memory" (design Part A item 5, R-2); K-8 keeps only drafts with no readable source | `model/edit.rs:94-109`; `src/drafts/compare.rs:262-290`; `src/canonical.rs:518` |
 | Review round 2 | Each Cycle checked for the other at a different point, so neither might wire the definitions' queues | settled | One rule: whichever closes second, checked immediately before each close (R-12); Cycle 04's session matched it | Cycle 04 design R-17; the two sessions, 2026-12-05 |
 | Review round 3, scoped re-review of revision 3 | Revision 3's changes, the migration attacked | review | 0 Blocking, 1 Important (when the wiring runs if Cycle 04 is found merged early), 8 Minor; each checked against the source; all applied in revision 4, not independently reviewed | ticket comment `01M949CBBQV428X17MBNDFDKFW` |
 | Review round 3 | A version 1 draft with no readable base source against the D2 design's R7 | ruling | Readable with the three absent, not a failed migration (Departures, K-8) | D2 design `:160-166`; `src/drafts/compare.rs:206-208` |
-| Review round 1 | The conflict view shows `priority` raw | open question 3 | Named, as recommended (design Part G, E-12) | `model/conflict/names.rs:15-16`; `names_tests.rs:21` |
+| Review round 1 | The conflict view shows `priority` raw | open question 2 | Named, as recommended (design Part G, E-12) | `model/conflict/names.rs:15-16`; `names_tests.rs:21` |
+| Owner, rulings for their eye | R-4, R-6, R-8, R-13 | decision | Approved; comments' authors removed from the assignee suggestions, since agents comment under their own identities (decision 6) | Owner, 2026-12-05 |
