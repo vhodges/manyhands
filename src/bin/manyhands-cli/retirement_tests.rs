@@ -122,3 +122,38 @@ fn removal_flags_are_evidence_not_an_all_removed_claim() {
         );
     }
 }
+
+#[test]
+fn materialize_answer_names_the_worktree_and_whether_it_was_created() {
+    use manyhands::repository::ContextMutationDto;
+    use manyhands::results::{Effects, ResultCode, Scope};
+    for created in [true, false] {
+        let mut envelope = Envelope::classified_mutation(
+            "context materialize",
+            Scope::default(),
+            false,
+            ResultCode::Ok,
+            Effects::not_requested(),
+            created,
+        );
+        envelope.data = Some(MutationDataDto::Context(ContextMutationDto {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FX0".into(),
+            kind: "ticket".into(),
+            branch: "manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FX0".into(),
+            worktree: "/repo/.manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FX0".into(),
+            created,
+        }));
+        let out = materialized(&envelope, false);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(&format!(
+                "context: kind=ticket item=01ARZ3NDEKTSV4RRFFQ69G5FX0 branch=manyhands/ticket/01ARZ3NDEKTSV4RRFFQ69G5FX0 worktree=/repo/.manyhands/worktrees/01ARZ3NDEKTSV4RRFFQ69G5FX0 created={created}\n"
+            )),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Worktree:"),
+            "the generic field list is replaced: {text}"
+        );
+    }
+}

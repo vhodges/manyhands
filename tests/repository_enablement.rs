@@ -663,6 +663,7 @@ fn registry_creates_repository_and_discovery_metadata_schema() {
             ("config_blob_oid".to_owned(), "TEXT".to_owned(), 0, 0),
             ("refresh_required".to_owned(), "INTEGER".to_owned(), 1, 0),
             ("refreshed_at".to_owned(), "INTEGER".to_owned(), 0, 0),
+            ("publication".to_owned(), "TEXT".to_owned(), 1, 0),
         ]
     );
     assert!(root_path_is_unique);
@@ -4336,6 +4337,7 @@ fn a_pull_request_enable_without_a_key_leaves_a_recorded_setup() {
             parent: None,
             initials: None,
             metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(created.code, ResultCode::SetupPending);

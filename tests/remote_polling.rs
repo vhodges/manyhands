@@ -1765,6 +1765,9 @@ fn policy_case(reason: PollIneligibility) -> Result<(), FixtureError> {
             false,
             Some(time::OffsetDateTime::now_utc().unix_timestamp() + 60),
         ),
+        PollIneligibility::PublicationOff => {
+            unreachable!("publication is a registration's setting, not a polling policy")
+        }
     };
     fixed(db.execute("UPDATE remote_polling_state SET enabled=?1,paused=?2,recovery_suspended=?3,next_eligible_at=?4,latest_outcome='completed'",rusqlite::params![enabled,paused,suspended,next]))?;
     let before = fixed(p.b.service.remote_snapshot(&p.b.root))?;
@@ -1843,6 +1846,9 @@ fn whole_review_invalid_auto(reason: PollIneligibility) -> Result<(), FixtureErr
             PollIneligibility::Paused => (true, true, false),
             PollIneligibility::RecoverySuspended => (true, false, true),
             PollIneligibility::NotDue => (true, false, false),
+            PollIneligibility::PublicationOff => {
+                unreachable!("publication is a registration's setting, not a polling policy")
+            }
         };
         fixed(db.execute("UPDATE remote_polling_state SET enabled=?1,paused=?2,recovery_suspended=?3,next_eligible_at=?4,automatic_backoff_seconds=120,latest_outcome='completed',latest_attempt_at=123", rusqlite::params![enabled,paused,suspended,next]))?;
         let before = fixed(p.b.service.remote_snapshot(&p.b.root))?;

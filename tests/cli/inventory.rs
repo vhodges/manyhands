@@ -98,6 +98,7 @@ const NO_INPUT: &[&str] = &[
     "context observe-local",
     "context show-local",
     "context retire",
+    "context materialize",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
@@ -346,6 +347,7 @@ const DATA: &[(&str, &[&str])] = &[
         "context retire",
         &["context_retirement_mutation", "synchronization_mutation"],
     ),
+    ("context materialize", &["context_mutation"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -461,7 +463,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 47);
+    assert_eq!(mutating.len(), 48);
 }
 
 #[test]
@@ -479,7 +481,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 84);
+    assert_eq!(catalogued.len(), 85);
 }
 
 #[test]
