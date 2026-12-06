@@ -123,6 +123,7 @@ pub(crate) fn save_intent(
                 deps,
                 parent,
                 body,
+                ..
             },
             DraftFields::Ticket {
                 deps: base_deps,

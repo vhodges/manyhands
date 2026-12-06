@@ -31,7 +31,8 @@ pub(crate) const DEFAULT_TYPE: &str = "task";
 pub(crate) const DEFAULT_STATUS: &str = "open";
 
 /// A new ticket's fields: `title` and `ticket_type`, the status `open`, no
-/// project, team, dependency or parent, and an empty body.
+/// project, team, queue, priority, assignee, dependency or parent, and an
+/// empty body.
 pub(crate) fn ticket_fields(title: &str, ticket_type: &str) -> DraftFields {
     DraftFields::Ticket {
         title: title.to_owned(),
@@ -39,6 +40,9 @@ pub(crate) fn ticket_fields(title: &str, ticket_type: &str) -> DraftFields {
         status: DEFAULT_STATUS.to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: String::new(),
@@ -212,6 +216,7 @@ pub(crate) fn create_intent(
                 deps,
                 parent,
                 body,
+                ..
             },
         ) => Some(Intent::TicketCreate {
             root,
