@@ -137,8 +137,8 @@ fn set(shell: &Shell, chip: ChipField, typed: &str, cx: &mut TestAppContext) {
 }
 
 /// Focuses the control of `field`, which the open sheet has made, and draws
-/// the frame that paints it. Queue, Priority and Assignee have no chip
-/// until Task 5, so a test reaches them from All details.
+/// the frame that paints it. A test that is not about a chip reaches
+/// Queue, Priority and Assignee from All details.
 fn focus_control(shell: &Shell, field: Field, cx: &mut TestAppContext) {
     let control = input(shell, field, cx).expect("the control is made");
     shell.frame(cx, |window, cx| {
@@ -474,6 +474,57 @@ async fn a_chip_opens_the_sheet_focused_on_its_control(cx: &mut TestAppContext) 
         assert!(holds_focus(&shell, row, cx), "{chip:?} focuses {row}");
         shell.keys("escape", cx);
     }
+}
+
+/// While editing, the Queue, Priority and Assignee chips open the sheet on
+/// their controls, by click and by keyboard, and the Worker chip on its
+/// row, which has no control.
+#[gpui_kit::test]
+async fn each_field_chip_opens_the_details_on_its_control_while_editing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            TICKET,
+            "Fielded",
+            &format!("queue: triage\npriority: 2\nassignee: Ada <ada@example.com>\n{WORKER_LINES}"),
+        );
+    });
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    let controls = [
+        (ChipField::Queue, Field::Queue),
+        (ChipField::Priority, Field::Priority),
+        (ChipField::Assignee, Field::Assignee),
+    ];
+    for (chip, field) in controls {
+        open_sheet(&shell, chip, cx);
+        assert!(
+            control_focused(&shell, field, cx),
+            "{chip:?} focuses {field:?}"
+        );
+        shell.keys("escape", cx);
+        assert!(holds_focus(&shell, chip.id(), cx), "back to {chip:?}");
+    }
+    open_sheet(&shell, ChipField::Worker, cx);
+    assert!(holds_focus(&shell, "sheet-worker", cx));
+    shell.keys("escape", cx);
+
+    for (chip, field) in controls {
+        shell.keys("secondary-3", cx);
+        let mut presses = 0;
+        while !holds_focus(&shell, chip.id(), cx) {
+            presses += 1;
+            assert!(presses < 40, "Tab never reached {chip:?}");
+            shell.keys("tab", cx);
+        }
+        shell.press("enter", cx);
+        shell.frame(cx, |_, _| ());
+        assert!(has_sheet(&shell, cx));
+        assert!(control_focused(&shell, field, cx), "{chip:?} by keyboard");
+        shell.keys("escape", cx);
+    }
+    assert!(!dirty(&shell, cx));
 }
 
 /// R-57: Type, Status, Project and Team suggest the distinct values on the

@@ -3,7 +3,8 @@
 //! workspace opens the sheet from it (`sheet::open_details`).
 //!
 //! A ticket shows Type, Status (tinted for known values), Project, Team,
-//! Parent by its short code, and Waiting on while it is blocked. A
+//! Queue, Priority, Assignee and Worker (the last two by name, each only
+//! when the ticket has it), Parent by its short code, and Waiting on while it is blocked. A
 //! document shows Status, Author and Date, each only when its key holds a
 //! string (fact 58), and Updated, relative to `changed_at`. Both end with
 //! All details. An item read by path has none.
@@ -22,6 +23,7 @@ use super::ItemPane;
 use crate::desktop::{
     assets::icon_path,
     model::{
+        discussion::display_name,
         relationships::Relationships,
         status::{Tint, tint},
     },
@@ -270,6 +272,20 @@ pub(crate) fn chips(
             }
             if let Some(value) = item.team.clone() {
                 chips.push(Chip::new(ChipField::Team, value));
+            }
+            if let Some(queue) = item.fields.queue.clone() {
+                chips.push(Chip::new(ChipField::Queue, queue));
+            }
+            if let Some(priority) = item.fields.priority {
+                chips.push(Chip::new(ChipField::Priority, priority.to_string()));
+            }
+            if let Some(assignee) = &item.fields.assignee {
+                let name = display_name(Some(assignee.as_str()));
+                chips.push(Chip::new(ChipField::Assignee, name));
+            }
+            if let Some(worker) = &item.fields.worker {
+                let name = display_name(Some(worker.as_str()));
+                chips.push(Chip::new(ChipField::Worker, name));
             }
             if let Some(parent) = &item.parent {
                 let named = relationships.and_then(Relationships::parent_row);

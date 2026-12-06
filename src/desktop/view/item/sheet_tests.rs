@@ -244,6 +244,48 @@ fn each_chip_and_all_details_open_the_sheet_and_focus_its_field(cx: &mut TestApp
     }
 }
 
+/// Queue, Priority, Assignee and Worker, whose chips show once the ticket
+/// has them, open the sheet on their own rows, by click and by keyboard.
+#[gpui_kit::test]
+fn each_field_chip_opens_the_details_on_its_row(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            MAIN,
+            "Main",
+            "queue: implementation\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\n\
+             worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n",
+        );
+    });
+    open(&shell, ticket(&root, MAIN), cx);
+    let chips = [
+        (ChipField::Queue, "sheet-queue"),
+        (ChipField::Priority, "sheet-priority"),
+        (ChipField::Assignee, "sheet-assignee"),
+        (ChipField::Worker, "sheet-worker"),
+    ];
+    for (field, row) in chips {
+        shell.click(field.id(), cx);
+        assert!(has_sheet(&shell, cx), "{field:?} opens the sheet");
+        assert_eq!(
+            shell.label("sheet-heading", cx).as_deref(),
+            Some(TICKET_DETAILS)
+        );
+        assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
+        shell.keys("escape", cx);
+    }
+
+    // By keyboard: Tab to each chip, then Enter.
+    for (field, row) in chips {
+        shell.keys("secondary-3", cx);
+        tab_to(&shell, field.id(), cx);
+        shell.press("enter", cx);
+        assert!(has_sheet(&shell, cx), "{field:?} opens the sheet");
+        assert!(focused(&shell, row, cx), "{field:?} focuses {row}");
+        shell.keys("escape", cx);
+    }
+}
+
 /// While viewing, the sheet says so in its first line and its footer, and
 /// nothing typed, deleted, cut or pasted into a focused field changes it,
 /// the header or the repository.
