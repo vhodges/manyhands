@@ -1,0 +1,96 @@
+{
+  "code": "ok",
+  "command": "queue show",
+  "data": {
+    "name": "build",
+    "repositories": [
+      {
+        "declared": false,
+        "open": 1,
+        "owners": [],
+        "root": "<other>"
+      },
+      {
+        "declared": true,
+        "open": 3,
+        "owners": [
+          "Alice <a@x.io>"
+        ],
+        "root": "<repository>"
+      }
+    ],
+    "tickets": [
+      {
+        "assignee": null,
+        "closing": false,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC1",
+        "priority": 1,
+        "readiness": "ready",
+        "root": "<other>",
+        "slug": null,
+        "status": "open",
+        "title": "One there \u001b[31m",
+        "worker": null
+      },
+      {
+        "assignee": null,
+        "closing": false,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC3",
+        "priority": 1,
+        "readiness": "ready",
+        "root": "<repository>",
+        "slug": null,
+        "status": "open",
+        "title": "One here",
+        "worker": null
+      },
+      {
+        "assignee": null,
+        "closing": false,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC2",
+        "priority": 2,
+        "readiness": "ready",
+        "root": "<repository>",
+        "slug": null,
+        "status": "open",
+        "title": "Two",
+        "worker": null
+      },
+      {
+        "assignee": null,
+        "closing": false,
+        "id": "01ARZ3NDEKTSV4RRFFQ69G5FC0",
+        "priority": null,
+        "readiness": "ready",
+        "root": "<repository>",
+        "slug": null,
+        "status": "open",
+        "title": "None",
+        "worker": null
+      }
+    ],
+    "unreadable": []
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}
