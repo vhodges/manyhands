@@ -41,11 +41,11 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 ### Cycle 02, vh-s86v0: Desktop: edit and filter queue, priority and assignee
 
-- [ ] Queue, Priority and Assignee rows with suggestions; Worker and Since read-only
-- [ ] Queue and assignee filters in the ticket list
-- [ ] Drafts carry the fields (the draft-file version change shared with vh-j39te)
-- [ ] The owner's on-screen check
-- [ ] Reviewed and closed
+- [x] Queue, Priority and Assignee rows with suggestions; Worker and Since read-only
+- [x] Queue and assignee filters in the ticket list
+- [x] Drafts carry the fields (the draft-file version change shared with vh-j39te)
+- [x] The owner's on-screen check
+- [x] Reviewed and closed (merged 2026-12-06 at `bab19a6e`)
 
 ### Cycle 03, vh-fz92n: Local-only registrations
 

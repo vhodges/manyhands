@@ -684,7 +684,7 @@ mod tests {
     fn finished_shares_and_saves_are_heard() {
         use crate::desktop::services::requests::{CommentBody, DesktopRequest, Lane, RequestState};
         use manyhands::{
-            repository::{AuthoringKind, RelationshipWrite},
+            repository::{AuthoringKind, RelationshipWrite, TicketFieldsWrite},
             results::{CheckpointEffect, Effects, IntegrationEffect, PublicationEffect},
         };
 
@@ -873,6 +873,7 @@ mod tests {
                     body: "B".to_owned(),
                     deps: RelationshipWrite::Unchanged,
                     parent: RelationshipWrite::Unchanged,
+                    fields: TicketFieldsWrite::default(),
                     observation: "o".to_owned(),
                 },
                 kinds(TargetKind::Ticket),
@@ -903,6 +904,7 @@ mod tests {
                     body: "B".to_owned(),
                     deps: Vec::new(),
                     parent: None,
+                    fields: TicketFieldsWrite::default(),
                 },
                 kinds(TargetKind::Ticket),
                 true,
@@ -1865,7 +1867,7 @@ mod tests {
     #[test]
     fn a_request_of_an_item_is_heard_as_touching_it() {
         use crate::desktop::services::requests::{CommentBody, DesktopRequest, Lane, RequestState};
-        use manyhands::repository::{ItemDtoKind, RelationshipWrite};
+        use manyhands::repository::{ItemDtoKind, RelationshipWrite, TicketFieldsWrite};
 
         let item: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FG0".parse().unwrap();
         let root = PathBuf::from("/r");
@@ -1918,6 +1920,7 @@ mod tests {
                     body: "B".to_owned(),
                     deps: RelationshipWrite::Unchanged,
                     parent: RelationshipWrite::Unchanged,
+                    fields: TicketFieldsWrite::default(),
                     observation: "o".to_owned(),
                 },
                 true,
