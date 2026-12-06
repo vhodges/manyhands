@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-s86v0 (`01M91AKXWABH7V40A19JQ0ZV8E`), branch `manyhands/ticket/01M91AKXWABH7V40A19JQ0ZV8E`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 02 design](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md). Plan: [Cycle 02 implementation plan](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-implementation.md).
 
-Status: **draft**, 2026-12-05, revision 5. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revisions 4 and 5 have not been independently reviewed.
+Status: **draft**, 2026-12-05, revision 6. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revisions 4 to 6 have not been independently reviewed.
 
 Revision history:
 
@@ -19,6 +19,7 @@ Revision history:
 - Revision 3 (Cycle document `aff97001`, design `acb2613f`, plan `e4ecd62c`) had a scoped re-review of its changes, with an adversarial look at the migration (0 Blocking, 1 Important, 8 Minor).
 - Revision 4: its findings. The Important one: the documents disagreed on when the wiring runs if Cycle 04 is found merged before the close check (now: at any check, R-12). Not independently reviewed.
 - Revision 5 (from revision 4: Cycle document `155fcf8a`, design `7e9b20d5`, plan `278621a3`): the owner's decision 6 on the rulings named for their eye, which removes comments' authors from the assignee suggestions. Not independently reviewed.
+- Revision 6 (from revision 5, `90d7fe15`): the Required Contract's clauses made one numbered list, so the desktop numbers them; formatting only.
 
 ## Purpose And Authority
 
@@ -83,23 +84,14 @@ Authorities, in order:
 ## Required Contract
 
 1. **Rows.** A ticket's details show Queue, Priority and Assignee after Team, each with its value, or as Project and Team show an absent one. Worker and Worker since (the RFC's "Since", named as the CLI's `show` names it) follow, read-only, only while the ticket has a worker record: the worker's identity, and the time as the library gives it. While a ticket is edited, its own or a new one, Queue, Priority and Assignee are text fields as Project and Team are; Worker and Worker since stay read-only. Where the file holds an invalid queue, priority or assignee, the field shows empty and says "The file's value is not valid; see Problems." until a value is typed; the Problems section lists the problem as today.
-
 2. **Checks.** A field's text is kept exactly as typed, and an emptied field is absent. A queue must hold no control character. A priority must be `0` or a whole number written without a sign, space or leading zero, at most 2147483647. An assignee must be an identity, `Name <address>`, by Cycle 01's rule. A value that fails shows its message under the field, with the field marked as an empty required field is, and blocks every save the way an empty required field does: Save is disabled with the message as its reason, and the shortcut and the close dialog's Save refuse with it. The messages are the design's (Part B item 3).
-
 3. **Writes.** A save sends each of the three only when its value differs from the value it was read with: a changed value is set, an emptied one removed. A field left as it was is not sent, so the file keeps its value, valid or not, and nothing is corrected (`MH-FIELD-005`); emptying a field whose file value is invalid sends nothing either (K-9). A create sends each of the three that has a value. The worker record is never sent and survives every save. A saved priority reads back as typed, so the tab's next save needs no review.
-
 4. **Suggestions.** Queue suggests the distinct queues of the open and closing tickets loaded for the repository, and the ticket's own; and, if Cycle 04 landed first, the queues the repository's definitions declare. Assignee suggests the distinct identities among the loaded tickets' assignees, the closers of loaded tickets and the ticket's own assignee, each only if it is an identity and not at `manyhands.invalid`; never a comment's author (decision 6). They show, filter and fill the field as Project's suggestions do. Priority has none.
-
 5. **Chips** (decision 1). The header shows a Queue, Priority, Assignee and Worker chip, after Team, each only when present; Assignee and Worker show the identity's name. Each opens the details with its row focused, as Project's does.
-
 6. **Filters** (decision 2). After Readiness the list's filter bar has a Queue menu (Any queue, each queue, No queue) and an Assignee menu (Anyone, each identity, Unassigned), one choice each, offering the values of every loaded ticket whatever its lifecycle, and the chosen value while it is chosen. A ticket is listed when its value equals the choice exactly; No queue and Unassigned list those without one, an invalid value included. They act as Readiness does: the lifecycle counts ignore them, "more tickets match with other filters" counts what they leave out, Clear filters and Show all reset them, nonconforming and unreadable entries pass them, and they are not kept across restarts. Each button says its choice as Readiness's does.
-
 7. **Drafts.** A draft holds the three fields as typed. Draft files are version 2 and hold them; a version 1 file is read with the three taken from the file it was based on, as the build that wrote it left them, and is written as version 2 at its next write; a version 1 or 2 file that cannot be read stays as it is, listed unreadable; a version 3 or later file is listed as saved by a newer Manyhands and kept byte for byte. Restore brings back the three as typed. The comparison and the review list Queue, Priority and Assignee after Team, and the review keeps a field only the item changed as the item has it. Export writes them, a valid priority as a number.
-
 8. **Nothing else changes.** A ticket without the three fields and without a worker record shows, edits, saves and lists as before, apart from three empty rows in its details and two menus in the filter bar. A document's details, edits and saves are unchanged; every draft, a document's or a comment's too, is written as version 2 (K-4). The list's columns, sorts and order do not change.
-
 9. **Conflicts.** The conflict view names `queue`, `priority`, `assignee`, `worker` and `worker_since` as Queue, Priority, Assignee, Worker and Worker since.
-
 10. **Documents.** The desktop RFC, the D3 design, the D2 design and the D5b design say what clauses 1 to 9 say, and the Implementation Queues RFC's "Desktop" section notes where the desktop differs from it (design D-1 to D-3, D-5 and D-6). The Wave 07 document's Cycle 02 boxes are ticked through `manyhands-documents` after the close, with the owner's go-ahead.
 
 ## Acceptance And Exit Evidence
