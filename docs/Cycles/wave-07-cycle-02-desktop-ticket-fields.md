@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-s86v0 (`01M91AKXWABH7V40A19JQ0ZV8E`), branch `manyhands/ticket/01M91AKXWABH7V40A19JQ0ZV8E`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 02 design](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md). Plan: [Cycle 02 implementation plan](../plans/2026-12-05-wave-07-cycle-02-desktop-ticket-fields-implementation.md).
 
-Status: **draft**, 2026-12-05, revision 6. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revisions 4 to 6 have not been independently reviewed.
+Status: **approved**, 2026-12-05 (decision 7): revision 6, with the approval's edits in revision 7. Revision 1 had two independent reviews, and revisions 2 and 3 a scoped re-review each; revisions 4 to 7 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the final review. Implementation: authorized, 2026-12-05.
 
 Revision history:
 
@@ -20,6 +20,8 @@ Revision history:
 - Revision 4: its findings. The Important one: the documents disagreed on when the wiring runs if Cycle 04 is found merged before the close check (now: at any check, R-12). Not independently reviewed.
 - Revision 5 (from revision 4: Cycle document `155fcf8a`, design `7e9b20d5`, plan `278621a3`): the owner's decision 6 on the rulings named for their eye, which removes comments' authors from the assignee suggestions. Not independently reviewed.
 - Revision 6 (from revision 5, `90d7fe15`): the Required Contract's clauses made one numbered list, so the desktop numbers them; formatting only.
+- Revision 6 (Cycle document `1c284e92`, design `e4e18c48`, plan `2d10205f`) was approved by the owner (decision 7).
+- Revision 7: the approval's edits only: decision 7, the status lines, the Open Questions, and the notes left on other tickets. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -112,7 +114,7 @@ Authorities, in order:
 
 ## Product-Owner Decisions
 
-Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting.
+Decisions 1 to 7 are of 2026-12-05. Decisions 1 to 4 answer the questions asked on the outline presented in chat before drafting; decision 6 answers the rulings named for the owner's eye; decision 7 is the approval.
 
 1. **Chips when present.** Queue, Priority, Assignee and Worker chips show in the ticket's header when the ticket has the field, following `MH-FIELD-001`'s "shown wherever its other fields are". Chosen over rows in the details only, the RFC's "Desktop" section as written, which shows who is assigned or working only once the details are open.
 2. **One choice per filter.** Each menu chooses one value, or none, like Readiness. Chosen over checkable "any of" menus matching the CLI's repeatable flags, which add menu state and labels for a case the desktop does not need yet.
@@ -120,6 +122,7 @@ Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked 
 4. **Priority is a text field.** The same control as the other rows, refusing anything but a whole number. Chosen over the Kit's number input with step buttons, which needs rules for stepping from empty and at the limits.
 5. **Managed documents.** The Cycle document, the design and the plan are authored as Manyhands managed documents and published with `item sync`, so the owner reviews them in the desktop; the execution ledger stays on the ticket branch (the owner's standing instruction of 2026-11-25).
 6. **The rulings named for the owner's eye are approved, with comments' authors removed from the assignee suggestions.** R-4 (a priority's one written form), R-8 (an invalid file value shown empty with a note) and R-13 (emptying such a field does not remove it) stand as written. On R-6 the owner's caveat: agents comment on tickets under their own identities, set when Manyhands is initialized for the agent, so suggesting comments' authors would offer agents as assignees, against the rule that an assignee is a person. Assignee therefore suggests from loaded tickets' assignees and closers only (design R-6). Chosen over keeping comments' authors behind a filter on `manyhands.invalid`, which an agent's own identity need not match.
+7. **The documents are approved and implementation is authorized**, as recommended: revision 6 (Cycle document `1c284e92`, design `e4e18c48`, plan `2d10205f`); the open questions answered as recommended (identities at `manyhands.invalid` left out of the assignee suggestions; the conflict view names the five keys in this Cycle; Task 0's further compile-only edits and version renumberings applied and logged without a stop, an edit that weakens an assertion still stopping); the named test edits E-1 to E-13; and subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the final review. This Cycle's implementation starts before Cycle 04's.
 
 ## Known Limits
 
@@ -135,11 +138,7 @@ Decisions 1 to 5 are of 2026-12-05. Decisions 1 to 4 answer the questions asked 
 
 ## Open Questions
 
-Asked with the approval; the documents are written to the recommended answers. The rulings named for the owner's eye are answered (decision 6).
-
-1. Whether assignee suggestions leave out identities at `manyhands.invalid` (recommended: yes, RFC decision 12; after decision 6 this covers the dispatcher as a closer).
-2. Whether the conflict view names the five keys in this Cycle (recommended: yes, one named edit).
-3. Whether, under the test-edit approval, Task 0's further compile-only edits and version renumberings are applied and logged without a stop (recommended: yes; an edit that weakens an assertion still stops).
+None at this revision. The three open questions of revision 6 are answered as recommended (decision 7).
 
 ## Review Record
 
@@ -169,3 +168,4 @@ Asked with the approval; the documents are written to the recommended answers. T
 | Review round 3 | A version 1 draft with no readable base source against the D2 design's R7 | ruling | Readable with the three absent, not a failed migration (Departures, K-8) | D2 design `:160-166`; `src/drafts/compare.rs:206-208` |
 | Review round 1 | The conflict view shows `priority` raw | open question 2 | Named, as recommended (design Part G, E-12) | `model/conflict/names.rs:15-16`; `names_tests.rs:21` |
 | Owner, rulings for their eye | R-4, R-6, R-8, R-13 | decision | Approved; comments' authors removed from the assignee suggestions, since agents comment under their own identities (decision 6) | Owner, 2026-12-05 |
+| Approval | Revision 6, its rulings, the named edits and the execution method | decision | Approved as recommended (decision 7); revision 7's edits not independently reviewed | Owner, 2026-12-05 |
