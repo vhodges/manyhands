@@ -5,15 +5,17 @@ use crate::results::{Envelope, ResultCode};
 
 use super::{
     super::{
-        RepositoryService,
+        Publication, RepositoryService,
         recovery::{FinalKind, JournalRow},
     },
     bind::{Accepted, Answer, Binding, EndedWithoutCheckpoint, Ran, Standing},
+    command::PublicationGate,
     confirm,
     dto::MutationDataDto,
     progress::Session,
     records::RequestRecord,
     reply::{Reply, RequestIdentity},
+    setup_gate,
 };
 
 /// How a call that re-enters an accepted record takes it, decided from the
@@ -70,13 +72,18 @@ impl RepositoryService {
     /// 1. The operation's journal row is read here, as it is before this
     ///    call. A row that cannot be read answers the call and leaves the
     ///    record as it is.
-    /// 2. When the row is final, completed, owes no work and never
+    /// 2. For a command the publication gate refuses, the registration's
+    ///    setting is read: off answers `publication_off` and runs nothing
+    ///    (a record with no operation row is deleted, one an earlier
+    ///    attempt left a row for stays accepted), and a setting that cannot
+    ///    be read answers with the read's error and keeps the record.
+    /// 3. When the row is final, completed, owes no work and never
     ///    reached a checkpoint, and the binding says such a row did
     ///    nothing, the record is released and `None` is returned: the
     ///    next look finds no record and runs the call as a new request.
     ///    A binding that says the row tells it nothing goes on as for any
     ///    other final row.
-    /// 3. The binding sets up its domain call and reads what the
+    /// 4. The binding sets up its domain call and reads what the
     ///    repository shows of the request since the recorded position.
     ///    What cannot be read answers the call and leaves the record as
     ///    it is. The binding may answer here with no domain call: the
@@ -84,10 +91,10 @@ impl RepositoryService {
     ///    and whose own commit is in range, and answers
     ///    `external_change` when someone else has committed other
     ///    content to the path since.
-    /// 4. Otherwise the domain operation is called under the recorded
+    /// 5. Otherwise the domain operation is called under the recorded
     ///    operation ID and expectation. This is the only way the work is
     ///    continued: only the domain completes its row and its hand-off.
-    /// 5. What is reported comes from the evidence read before and after
+    /// 6. What is reported comes from the evidence read before and after
     ///    that call, and the record is settled as a first call's is.
     pub(super) fn reenter(
         &self,
@@ -121,6 +128,32 @@ impl RepositoryService {
                 return Some(self.settled(&Reply { binding, identity }, &accepted, ran));
             }
         };
+        // A request accepted while its registration published, sent again
+        // after the root was registered with publication off (decision 10):
+        // nothing runs. With no operation row the record is deleted and the
+        // next send meets the first call's gate; a row an earlier attempt
+        // left keeps it accepted (R-32). A setting that cannot be read
+        // answers as the other reads here do and keeps the record.
+        if binding.command().publication_gate() == PublicationGate::Refused
+            && let Some(root) = setup_gate::root_of(binding.place())
+        {
+            let refused = match self.registration_publication(root) {
+                Ok(Some(Publication::Off)) => Some(Ran {
+                    answer: Answer::stopped(ResultCode::PublicationOff),
+                    standing: Standing::NotRun {
+                        journal: journal.clone(),
+                    },
+                }),
+                Ok(Some(Publication::On) | None) => None,
+                Err(error) => Some(Ran {
+                    answer: Answer::of_read(&error),
+                    standing: Standing::Stopped { journal: None },
+                }),
+            };
+            if let Some(ran) = refused {
+                return Some(self.settled(&Reply { binding, identity }, &accepted, ran));
+            }
+        }
         let moved = match Reentry::of(&journal, binding.ended_without_checkpoint()) {
             // The operation ended before its checkpoint: it stopped or was
             // refused with nothing in flight. Had that answer not been

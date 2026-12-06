@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 
 use super::command::Command;
 use crate::{
-    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily},
+    repository::{IdentityDto, ItemDtoKind, OperationAction, OperationFamily, Publication},
     results::{Effects, Outcome, PublicationEffect, ResultCode, Scope, contract_enum},
 };
 
@@ -271,6 +271,10 @@ pub struct RepositoryPreviewDto {
     /// The short code prefix the configuration will hold. Null when the
     /// request supplies none: the configuration then holds no prefix.
     pub slug_prefix: Option<String>,
+    /// The publication setting the registration will have: `off` for
+    /// `repo enable --local-only`, null for every other request, which
+    /// leaves the registration's setting as it is or makes it `on`.
+    pub publication: Option<Publication>,
 }
 
 /// The forge a setup's configuration names: the `[forge]` table. Every key
@@ -2253,7 +2257,8 @@ pub struct CommentMutationDto {
     /// The synchronization that publishes the comment: the ID it is
     /// inspected, resolved and resumed by.
     pub synchronization_id: String,
-    /// As the result's effects say, and never `not_requested`.
+    /// As the result's effects say: `not_requested` when the registration's
+    /// publication is off.
     pub publication: PublicationEffect,
     /// Set exactly when the publication is pending.
     pub pending_reason: Option<CommentPendingReason>,
@@ -3607,7 +3612,9 @@ impl MutationDataDto {
             Command::ContextRetire => {
                 ContextRetirementMutationDto::from_stored(stored).map(Self::ContextRetirement)
             }
-            Command::ContextPrepare => ContextMutationDto::from_stored(stored).map(Self::Context),
+            Command::ContextPrepare | Command::ContextMaterialize => {
+                ContextMutationDto::from_stored(stored).map(Self::Context)
+            }
             // A cleanup's data, finished or stopped.
             Command::ContextCleanup => ContextCleanupMutationDto::from_stored(stored)
                 .map(|data| Self::ContextCleanup(Box::new(data))),

@@ -1344,6 +1344,7 @@ fn a_save_and_a_refresh_succeed_on_a_repository_whose_preview_is_outstanding() {
             parent: None,
             initials: Some("ab".to_owned()),
             metadata: Default::default(),
+            fields: Default::default(),
         }),
     );
     assert_eq!(saved.outcome, Outcome::Success, "{}", saved.message);
@@ -2427,6 +2428,7 @@ fn killed_enable(root: &Path) -> Mutation {
         publication_remote: None,
         integration: None,
         forge: None,
+        local_only: false,
     })
 }
 
@@ -2587,6 +2589,7 @@ fn of_two_requests_racing_for_one_confirmation_one_is_confirmation_used() {
                 publication_remote: None,
                 integration: None,
                 forge: None,
+                local_only: false,
             }),
         );
         assert_eq!(enabled.code, ResultCode::Ok, "{}", enabled.message);

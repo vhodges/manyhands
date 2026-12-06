@@ -49,9 +49,10 @@ use super::{
         super::{
             CommitIdentity, ConfigurationInspection, CreateRepositoryRequest,
             EnableRepositoryOutcome, EnableRepositoryRequest, INITIALIZATION_MESSAGE,
-            OperationFamily, RepositoryErrorKind, RepositoryOperation, RepositoryService,
-            WorktreeState, canonical_configuration_with, canonical_repository_root,
-            checked_out_branch, publication_remote_eligible, read_configuration_for,
+            OperationFamily, Publication, RepositoryErrorKind, RepositoryOperation,
+            RepositoryService, WorktreeState, canonical_configuration_with,
+            canonical_repository_root, checked_out_branch, publication_remote_eligible,
+            read_configuration_for,
             recovery::{FinalKind, JournalRow, LocalStep, PendingOperation},
             resolve_identity,
             setup::{
@@ -113,6 +114,9 @@ pub struct RepoEnableInput {
     pub integration: Option<Integration>,
     /// The `[forge]` setting the configuration is to hold.
     pub forge: Option<ForgeSetting>,
+    /// Register the repository with publication off: nothing is
+    /// published, synchronized or polled for it.
+    pub local_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +134,8 @@ pub(crate) struct RepoBinding {
     publication_remote: Option<String>,
     integration: Option<Integration>,
     forge: Option<ForgeSetting>,
+    /// Whether the registration is to have publication off.
+    local_only: bool,
     /// The identity the domain call is given, which it writes to the
     /// repository's own configuration: the one supplied, and for a create
     /// that supplies none, the one found outside any repository. Set
@@ -170,6 +176,7 @@ impl From<RepoCreateInput> for RepoBinding {
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
             acting: None,
             route: Some(Route::Direct),
         }
@@ -186,6 +193,7 @@ impl From<RepoEnableInput> for RepoBinding {
             publication_remote,
             integration,
             forge,
+            local_only,
         } = input;
         Self {
             verb: Verb::Enable,
@@ -196,6 +204,7 @@ impl From<RepoEnableInput> for RepoBinding {
             publication_remote,
             integration,
             forge,
+            local_only,
             acting: None,
             route: None,
         }
@@ -243,8 +252,10 @@ enum State {
         head: Head,
         worktree: WorktreeState,
         configuration: ConfigurationInspection,
-        /// Whether this data directory's registry holds the root.
-        registered: bool,
+        /// The publication setting of the registration this data
+        /// directory's registry holds for the root, `None` when it holds
+        /// none.
+        registered: Option<Publication>,
         /// Whether the publication remote a valid configuration names
         /// can be published to from this clone. True when it names none,
         /// or there is no valid configuration.
@@ -468,11 +479,14 @@ fn registered(discovered: bool) -> Answer {
     }
 }
 
-/// Whether the registry of `service`'s data directory holds `root`.
-fn is_registered(service: &RepositoryService, root: &Path) -> Result<bool, Answer> {
+/// The publication setting of the registration the registry of `service`'s
+/// data directory holds for `root`, `None` when it holds none.
+fn registered_publication(
+    service: &RepositoryService,
+    root: &Path,
+) -> Result<Option<Publication>, Answer> {
     service
-        .registration(root)
-        .map(|registration| registration.is_some())
+        .registration_publication(root)
         .map_err(|error| Answer::of_read(&error))
 }
 
@@ -519,6 +533,15 @@ impl RepoBinding {
         .ok()
     }
 
+    /// The setting the request asks the registration to have.
+    fn requested_publication(&self) -> Publication {
+        if self.local_only {
+            Publication::Off
+        } else {
+            Publication::On
+        }
+    }
+
     /// Whether the request supplies a publication remote, a mode or a forge.
     /// None of them is for a create, and a request that supplies none has
     /// the digests and the answers it always had.
@@ -559,6 +582,10 @@ impl RepoBinding {
     /// The route the observation gives: a pull-request setup when the
     /// repository has no configuration and the intent is pull request.
     fn route_of(&self, observed: &Observed) -> Route {
+        // Publication off never sets up pull-request mode (R-4).
+        if self.local_only {
+            return Route::Direct;
+        }
         match (&observed.state, &observed.intent) {
             (
                 State::Enable {
@@ -689,8 +716,11 @@ impl RepoBinding {
         };
         let worktree = worktree_state(&repository, &root).map_err(refused)?;
         let configuration = read_configuration_for(&root, operation).map_err(refused)?;
-        let registered = is_registered(service, &root)?;
+        let registered = registered_publication(service, &root)?;
         let remote_eligible = match &configuration {
+            // A request for publication off registers a configured clone
+            // whatever its remote, which nothing is published to (R-4).
+            ConfigurationInspection::Valid(_) if self.local_only => true,
             ConfigurationInspection::Valid(config) => match &config.publication_remote {
                 Some(remote) => {
                     publication_remote_eligible(&repository, &root, remote).map_err(refused)?
@@ -783,7 +813,7 @@ impl RepoBinding {
                         .absent("commit")
                         .absent("primary"),
                 };
-                observation
+                let observation = observation
                     .text(
                         "worktree",
                         match worktree {
@@ -802,7 +832,10 @@ impl RepoBinding {
                     )
                     // A registration made by another between the preview
                     // and the request changes what the request would do.
-                    .text("registered", if *registered { "yes" } else { "no" })
+                    .text(
+                        "registered",
+                        if registered.is_some() { "yes" } else { "no" },
+                    )
                     .text(
                         "publication_remote",
                         if *remote_eligible {
@@ -810,7 +843,18 @@ impl RepoBinding {
                         } else {
                             "ineligible"
                         },
+                    );
+                // The setting is covered only when it is in play, so that
+                // an ordinary request's digest is the one it was (R-3): the
+                // request sets it, or the registration is off.
+                if self.local_only || *registered == Some(Publication::Off) {
+                    observation.text(
+                        "publication",
+                        registered.unwrap_or(self.requested_publication()).as_str(),
                     )
+                } else {
+                    observation
+                }
             }
         };
         // What a request that supplies a remote, a mode or a forge adds to
@@ -938,7 +982,10 @@ impl RepoBinding {
         is_repository_root(root)
             && read_configuration_for(root, self.operation())
                 .is_ok_and(|configuration| self.is_as_requested(&configuration))
-            && is_registered(service, root).unwrap_or(false)
+            // Registered, with the setting the request asks for: a root
+            // that holds the other one is not the end state of this request.
+            && registered_publication(service, root).ok().flatten()
+                == Some(self.requested_publication())
     }
 
     /// Whether what was observed is a repository enabled as requested
@@ -952,7 +999,7 @@ impl RepoBinding {
                 configuration,
                 registered,
                 remote_eligible: _,
-            } => !registered && self.is_as_requested(configuration),
+            } => registered.is_none() && self.is_as_requested(configuration),
             State::Create { target: _ } => false,
         }
     }
@@ -983,6 +1030,15 @@ impl RepoBinding {
                 registered,
                 remote_eligible,
             } => {
+                // A registered root holds its setting before anything else
+                // about it is looked at, whatever its configuration is, so
+                // that an off registration never reaches the setup route
+                // and one with a remote that is missing is refused for its
+                // setting (R-23). The same setting goes on to the checks
+                // below.
+                if registered.is_some_and(|setting| setting != self.requested_publication()) {
+                    return stopped(ResultCode::InvalidInput);
+                }
                 let on_primary = match head {
                     Head::Unborn {
                         name: _,
@@ -1013,6 +1069,18 @@ impl RepoBinding {
                 }
                 match configuration {
                     ConfigurationInspection::Missing => {
+                        // A pull-request mode, named or by the forge's
+                        // default, is not one publication off can set up
+                        // (R-4).
+                        if self.local_only
+                            && observed.intent.as_ref().is_some_and(|intent| {
+                                intent.intended.as_ref().is_ok_and(|intended| {
+                                    intended.integration == Integration::PullRequest
+                                })
+                            })
+                        {
+                            return stopped(ResultCode::InvalidInput);
+                        }
                         // The remote is one this clone can publish to, and
                         // the intent is one that can be written.
                         if let Some(intent) = &observed.intent {
@@ -1043,7 +1111,7 @@ impl RepoBinding {
                         if !remote_eligible {
                             return stopped(ResultCode::InvalidRemote);
                         }
-                        if *registered {
+                        if registered.is_some() {
                             return Err(enabled(None));
                         }
                         return Ok(());
@@ -1176,6 +1244,7 @@ impl RepoBinding {
                 prefix,
                 self.publication_remote.as_deref(),
                 self.forge.as_ref(),
+                self.requested_publication(),
             )
         } else {
             service.create_and_enable_with_slug_prefix(
@@ -1505,6 +1574,7 @@ impl Binding for RepoBinding {
             publication_remote,
             integration,
             forge,
+            local_only,
             // Worked out from the input and what is observed.
             acting: _,
             route: _,
@@ -1547,6 +1617,10 @@ impl Binding for RepoBinding {
                     "forge_pull_request_url",
                     optional(forge.pull_request_url.as_ref()),
                 );
+        }
+        // A field of the request only when it is set, as the others are.
+        if *local_only {
+            builder = builder.field("local_only", FieldValue::Flag(true));
         }
         builder
     }
@@ -1812,6 +1886,7 @@ impl Confirmed for RepoBinding {
                         written_locally: false,
                     },
                     slug_prefix: self.slug_prefix.clone(),
+                    publication: self.local_only.then_some(Publication::Off),
                 }),
             });
         }
@@ -1904,6 +1979,7 @@ impl Confirmed for RepoBinding {
                     written_locally,
                 },
                 slug_prefix: self.slug_prefix.clone(),
+                publication: self.local_only.then_some(Publication::Off),
             }),
         })
     }

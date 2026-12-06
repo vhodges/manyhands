@@ -93,6 +93,9 @@ pub enum CommentPublicationState {
     Pending {
         reason: CommentPublicationPendingReason,
     },
+    /// The registration's publication is off: the comment is saved and
+    /// nothing is pending, since nothing was asked of the remote.
+    NotRequested,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CommentIndexingState {
@@ -673,7 +676,7 @@ impl RepositoryService {
         Ok(())
     }
 
-    fn synchronize_comment_receipt(
+    pub(super) fn synchronize_comment_receipt(
         &self,
         receipt: &CommentReceipt,
         approval: Option<HostApproval>,
@@ -688,6 +691,21 @@ impl RepositoryService {
             Ok(child) => child,
             Err(_) => return pending(SynchronizationError::RecoveryRequired),
         };
+        // Publication is off for the registration: nothing is asked of the
+        // remote, and nothing is pending. This is answered before the
+        // containment check and before the configuration is read, so a
+        // comment whose context has moved, or whose configuration names a
+        // remote the clone lacks, is not requested all the same (design
+        // Part C; PG10). A child that has a remote row is its own authority.
+        // A setting that cannot be read is not read as on: the comment stays
+        // saved and pending, and nothing is asked of the remote.
+        if child.is_none() {
+            match self.registration_publication(&receipt.root) {
+                Ok(Some(Publication::Off)) => return CommentPublicationState::NotRequested,
+                Ok(Some(Publication::On) | None) => {}
+                Err(_) => return pending(SynchronizationError::RecoveryRequired),
+            }
+        }
         let terminal = child == Some(true);
         // This check permits unrelated dirty work but refuses a moved context or
         // missing/replaced canonical blob, including local-only pending replay.

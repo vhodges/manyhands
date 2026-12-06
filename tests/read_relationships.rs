@@ -888,7 +888,7 @@ fn filters_choose_which_tickets_are_returned_and_never_which_are_ready() {
     let repo = enabled.service.resolve_repository(root).unwrap();
     let service = &enabled.service;
     let of = |project: &str, readiness| TicketFilter {
-        project: Some(project.to_owned()),
+        project: vec![project.to_owned()],
         readiness,
         ..Default::default()
     };
@@ -920,8 +920,8 @@ fn filters_choose_which_tickets_are_returned_and_never_which_are_ready() {
     );
     // The other list filters apply as they do to the ticket list.
     let triage = readiness(&TicketFilter {
-        status: Some("triage".to_owned()),
-        ticket_type: Some("bug".to_owned()),
+        status: vec!["triage".to_owned()],
+        ticket_type: vec!["bug".to_owned()],
         ..Default::default()
     });
     assert_eq!(ids(&triage), [TICKET_D]);
@@ -955,7 +955,7 @@ fn filters_choose_which_tickets_are_returned_and_never_which_are_ready() {
         .ticket_plan(
             &repo,
             &TicketFilter {
-                ticket_type: Some("bug".to_owned()),
+                ticket_type: vec!["bug".to_owned()],
                 ..Default::default()
             },
         )
@@ -1550,18 +1550,21 @@ fn relationship_reads_are_in_the_ticket_list_ordering_unless_they_define_their_o
     let service = &enabled.service;
 
     // Each ticket was committed ten seconds after the one before, so the
-    // list ordering, latest change first, is the reverse of ID order.
+    // list ordering, latest change first, is the reverse of ID order. Ready
+    // and blocked tickets go by priority and then ID, and none has a
+    // priority, so they are in ID order, oldest first; children keep the
+    // list ordering.
     assert_eq!(
         ids(&service
             .ticket_readiness(&repo, &TicketFilter::default())
             .unwrap()),
         [
-            RELATED_G, RELATED_F, RELATED_E, RELATED_D, RELATED_C, RELATED_B
+            RELATED_B, RELATED_C, RELATED_D, RELATED_E, RELATED_F, RELATED_G
         ]
     );
     assert_eq!(
         ids(&blocked(service, &repo)),
-        [RELATED_G, RELATED_F, RELATED_E, RELATED_D, RELATED_C]
+        [RELATED_C, RELATED_D, RELATED_E, RELATED_F, RELATED_G]
     );
     assert_eq!(
         ids(&service.ticket_children(&repo, &item_id(RELATED_B)).unwrap()),
@@ -1629,6 +1632,113 @@ fn relationship_reads_are_in_the_ticket_list_ordering_unless_they_define_their_o
     // Every read gives the same answer every time.
     assert!(plan == self::plan(service, &repo));
     assert!(cycles == service.ticket_cycles(&repo).unwrap());
+    assert_git_transport_uninitialized();
+}
+
+/// Four tickets with no dependencies, A to D, and four that each wait for A,
+/// W1 to W4, all in ID order. Each set was committed in ID order, ten seconds
+/// apart, so latest change first is the reverse of it. `priorities` are
+/// written into the tickets that have one.
+fn priority_repository(
+    priorities: &[(&str, u32)],
+) -> (support::TestRepository, support::EnabledRepository) {
+    let (fixture, enabled) = enabled();
+    let held_up = deps(&[TICKET_A]);
+    let tickets = [
+        (TICKET_A, String::new()),
+        (TICKET_B, String::new()),
+        (TICKET_C, String::new()),
+        (TICKET_D, String::new()),
+        (WAITING_1, held_up.clone()),
+        (WAITING_2, held_up.clone()),
+        (WAITING_3, held_up.clone()),
+        (WAITING_4, held_up),
+    ];
+    for ((id, extra), seconds) in tickets
+        .iter()
+        .zip((support::items::COMMITTED_AT..).step_by(10))
+    {
+        let priority = priorities
+            .iter()
+            .find(|(priority_id, _)| priority_id == id)
+            .map(|(_, priority)| format!("priority: {priority}\n"))
+            .unwrap_or_default();
+        let path = ticket_path(id);
+        write(
+            &fixture.root,
+            &path,
+            &ticket_source(id, id, &format!("{extra}{priority}")),
+        );
+        support::items::commit(&fixture, &[&path], seconds);
+    }
+    refresh_completely(&enabled.service, &fixture.root);
+    (fixture, enabled)
+}
+
+const WAITING_1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FW1";
+const WAITING_2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FW2";
+const WAITING_3: &str = "01ARZ3NDEKTSV4RRFFQ69G5FW3";
+const WAITING_4: &str = "01ARZ3NDEKTSV4RRFFQ69G5FW4";
+
+#[test]
+fn ready_blocked_and_plan_batches_go_by_priority_then_id() {
+    // Without a priority, ready and blocked tickets go by ID, oldest first,
+    // whatever their change times, and a plan batch goes by ID as before.
+    let (fixture, enabled) = priority_repository(&[]);
+    let service = &enabled.service;
+    let repo = service.resolve_repository(&fixture.root).unwrap();
+    assert_eq!(
+        ids(&ready(service, &repo)),
+        [TICKET_A, TICKET_B, TICKET_C, TICKET_D]
+    );
+    assert_eq!(
+        ids(&blocked(service, &repo)),
+        [WAITING_1, WAITING_2, WAITING_3, WAITING_4]
+    );
+    let plain = plan(service, &repo);
+    assert_eq!(
+        batches(&plain),
+        [
+            (1, vec![TICKET_A, TICKET_B, TICKET_C, TICKET_D]),
+            (2, vec![WAITING_1, WAITING_2, WAITING_3, WAITING_4]),
+        ]
+    );
+
+    // With priorities, those with one come first, smallest first, then the
+    // rest by ID. Batch numbers and the critical path are as they were.
+    let (fixture, enabled) =
+        priority_repository(&[(TICKET_C, 0), (TICKET_A, 5), (WAITING_3, 0), (WAITING_1, 5)]);
+    let service = &enabled.service;
+    let repo = service.resolve_repository(&fixture.root).unwrap();
+    assert_eq!(
+        ids(&ready(service, &repo)),
+        [TICKET_C, TICKET_A, TICKET_B, TICKET_D]
+    );
+    assert_eq!(
+        ids(&blocked(service, &repo)),
+        [WAITING_3, WAITING_1, WAITING_2, WAITING_4]
+    );
+    let ordered = plan(service, &repo);
+    assert_eq!(
+        batches(&ordered),
+        [
+            (1, vec![TICKET_C, TICKET_A, TICKET_B, TICKET_D]),
+            (2, vec![WAITING_3, WAITING_1, WAITING_2, WAITING_4]),
+        ]
+    );
+    assert!(ordered.unplannable.is_empty());
+    assert_eq!(
+        ids(&service.ticket_critical_path(&repo).unwrap()),
+        [TICKET_A, WAITING_1]
+    );
+    // The ticket list keeps its own order, latest change first, whatever
+    // the priorities.
+    assert_eq!(
+        ids(&all_tickets(service, &repo)),
+        [
+            WAITING_4, WAITING_3, WAITING_2, WAITING_1, TICKET_D, TICKET_C, TICKET_B, TICKET_A
+        ]
+    );
     assert_git_transport_uninitialized();
 }
 
