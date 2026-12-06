@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Cycle document: [Wave 07 Cycle 05](../Cycles/wave-07-cycle-05-guard-and-approval-check.md). Plan: [implementation plan](2026-12-06-wave-07-cycle-05-guard-and-approval-check-implementation.md). Ticket: vh-j4qek (`01M91AM5Y32PZEESZFJ7P4NAG4`).
 
-Status: **draft**, revision 4, not independently reviewed. Revision 2 applied the three reviews of revision 1 and the owner's decisions 5 to 7; revision 3 the scoped re-review and the adversarial round of revision 2; revision 4 the third review (Cycle document, revision history).
+Status: **approved**, 2026-12-06 (Cycle document decision 8): revision 4 (`ae934ab0`), with the approval's edits in revision 5 (the status). Revisions 4 and 5 have not been independently reviewed; the design checkpoints of plan Tasks 3 and 7, the security review and the final review come later. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for the checkpoints, the security review and the final review. Revision 2 applied the three reviews of revision 1 and the owner's decisions 5 to 7; revision 3 the scoped re-review and the adversarial round of revision 2; revision 4 the third review (Cycle document, revision history).
 
 ## Intent And Approval Boundary
 
