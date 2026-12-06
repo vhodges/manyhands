@@ -18,7 +18,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ### vh-z9tge: Implementation queues: PRD and RFC for the agent factory
 
-- [x] PRD approved and promoted (main `7c016c73`; 0.2 at `2bb450ec`)
+- [x] PRD approved and promoted (main `7c016c73`; 0.2 at `2bb450ec`; 0.3, Cycle 04's amendments, at `f0ad4531`)
 - [x] MVP PRD 0.9 changelog entry (main `1b026249`)
 - [x] RFC approved and promoted (main `032c2ffc`), with the owner's answers to its three open questions (decisions 19 to 21)
 - [x] Wave document and Cycle tickets filed
@@ -57,11 +57,11 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 ### Cycle 04, vh-r0fxr: Factory definitions, agent and queue commands, and definition approval
 
-- [ ] `workflow.toml` and `agents/<name>.md` parsed and validated from the published primary
-- [ ] Definition sets, hubs and conflicts
-- [ ] `agent` and `queue` commands
-- [ ] Definition approval by digest, and `factory approve`
-- [ ] Reviewed and closed
+- [x] `workflow.toml` and `agents/<name>.md` parsed and validated from the published primary
+- [x] Definition sets, hubs and conflicts
+- [x] `agent` and `queue` commands
+- [x] Definition approval by digest, and `factory approve`
+- [x] Reviewed and closed (merged 2026-12-06 at `f0ad4531`)
 
 ### Cycle 05, vh-j4qek: The guard and the approval check
 

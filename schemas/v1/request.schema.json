@@ -123,7 +123,8 @@
             "cancelled",
             "already_applied",
             "already_closing",
-            "publication_off"
+            "publication_off",
+            "pull_request_mode"
           ]
         },
         "message": {

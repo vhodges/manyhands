@@ -1462,3 +1462,103 @@ fn an_off_registration_says_so() {
     assert!(!inspect(Some(Publication::On)).contains("Publication:"));
     assert!(!inspect(None).contains("Publication:"));
 }
+
+/// `factory approve`'s diff prints line by line with every control character
+/// escaped, a carriage return before a newline included (a change of a line's
+/// ending is not a pair of identical lines), and `already_applied` says so.
+#[test]
+fn factory_approve_escapes_each_diff_line_and_says_when_nothing_is_to_do() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "@@ -1 +1 @@\n-a\n+a\r\n+\u{1b}[31m\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    assert!(!listed.contains("Already approved"), "{listed}");
+    assert!(
+        !listed.contains('\r') && !listed.contains('\u{1b}'),
+        "{listed:?}"
+    );
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  @@ -1 +1 @@", "  -a", "  +a\\r", "  +\\u{1b}[31m"],
+        "{listed}"
+    );
+    let applied = factory_approve(&data, ResultCode::AlreadyApplied).stdout;
+    assert!(
+        applied
+            .lines()
+            .any(|line| line == "Already approved: nothing to do."),
+        "{applied}"
+    );
+}
+
+/// A Unicode format character (a tag character, a right-to-left override)
+/// is not a control character, yet it hides text from the operator who
+/// reads a diff or a prompt, so the definition renderers print it escaped.
+#[test]
+fn definition_text_escapes_format_characters_in_the_approve_diff() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "+a\u{e0041}b\n+c\u{202e}d\n+caf\u{e9}\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  +a\\u{e0041}b", "  +c\\u{202e}d", "  +café"],
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn definition_text_escapes_format_characters_in_the_agent_show_body() {
+    let data = AgentShowDto {
+        name: "worker".into(),
+        harness: Some("claude".into()),
+        model: None,
+        may_set: None,
+        take: None,
+        body: Some("do a\u{e0041}b\nthen c\u{202e}d\n".into()),
+        digest: None,
+        observation: None,
+        published: None,
+        valid: true,
+        problems: Vec::new(),
+    };
+    let shown = agent_show(&data).stdout;
+    assert!(
+        shown.contains("\n  do a\\u{e0041}b\n  then c\\u{202e}d\n"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.contains('\u{e0041}') && !shown.contains('\u{202e}'),
+        "{shown:?}"
+    );
+}

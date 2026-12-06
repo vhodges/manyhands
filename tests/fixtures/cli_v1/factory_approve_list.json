@@ -1,0 +1,64 @@
+{
+  "code": "ok",
+  "command": "factory approve",
+  "data": {
+    "approved": [],
+    "factory_directory": {
+      "exists": true,
+      "path": "<factory>"
+    },
+    "unread": [
+      {
+        "code": null,
+        "reason": "no_published_primary",
+        "root": "<unpublished>"
+      }
+    ],
+    "waiting": [
+      {
+        "approved_digest": null,
+        "change": "added",
+        "diff": "diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md\nindex e69de29..bf5d6a9 100644\n--- a/.manyhands/factory/agents/reviewer.md\n+++ b/.manyhands/factory/agents/reviewer.md\n@@ -0,0 +1,6 @@\n+---\n+harness: claude\n+take:\n+  - queue: [build]\n+---\n+Be \u001b[31mred\u001b[0m.\u0000 after a NUL.\n",
+        "digest": "ede38066efaeedee0643b803a81b92cd1f849354bae0c9a104f5d4fd4c1f4331",
+        "path": ".manyhands/factory/agents/reviewer.md",
+        "roots": [
+          "<hub>"
+        ],
+        "source": "example.com/org/root"
+      },
+      {
+        "approved_digest": null,
+        "change": "added",
+        "diff": "diff --git a/.manyhands/factory/workflow.toml b/.manyhands/factory/workflow.toml\nindex e69de29..6a729e7 100644\n--- a/.manyhands/factory/workflow.toml\n+++ b/.manyhands/factory/workflow.toml\n@@ -0,0 +1,8 @@\n+# The factory's workflow.\n+statuses = [\"open\", \"review\"] # what a ticket can be\n+approval = \"review\"\n+\n+# Who owns what.\n+[[queue]]\n+name = \"build\"\n+owner = \"Alice <a@x.io>\" # the builder\n",
+        "digest": "6711150635dbb6492ea9750deca1a0e462cbbee1ea49bd1c7bd1f5ab7880b29b",
+        "path": ".manyhands/factory/workflow.toml",
+        "roots": [
+          "<hub>"
+        ],
+        "source": "example.com/org/root"
+      }
+    ]
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}

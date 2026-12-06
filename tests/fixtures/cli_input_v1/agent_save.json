@@ -1,0 +1,1 @@
+{"name":"reviewer","observation":"replace-with-agent-show-digest","model":null,"may_set":null,"take":[{"queue":["build"],"changed_since":"builder"}],"body":"Review the ticket again.\n"}

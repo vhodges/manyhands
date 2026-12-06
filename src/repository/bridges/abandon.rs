@@ -156,6 +156,11 @@ pub struct OperationRemains {
     /// `true` and may have made no commit: the step is recorded before
     /// the commit is attempted. `paths` says which: with no commit made
     /// the comment's file is among them.
+    ///
+    /// A definition write that stopped at `definition_intent` reads `true`
+    /// the same way, and `paths` says which: with its commit made the
+    /// path whose index entry or file lags it is among them, and with no
+    /// commit made none is.
     pub committed: bool,
     /// The request whose record holds the operation and is not finished:
     /// the one an abandon releases.
@@ -232,6 +237,9 @@ enum Writes {
     Item,
     /// The configuration file, in the primary worktree.
     Configuration,
+    /// The one definition file the row's target names, in the primary
+    /// worktree.
+    Definition,
     /// No file of any worktree.
     Nothing,
 }
@@ -251,6 +259,9 @@ fn writes(operation: RepositoryOperation) -> Writes {
         RepositoryOperation::CreateAndEnable
         | RepositoryOperation::Enable
         | RepositoryOperation::SetPublicationRemote => Writes::Configuration,
+        // The write commits from Git objects, then brings the index entry
+        // and the file of its one path up to the commit.
+        RepositoryOperation::WriteDefinition => Writes::Definition,
         // A remote is Git configuration, a registration and the index
         // are Manyhands' own, and the rest begin no row.
         RepositoryOperation::AddRemote
@@ -389,6 +400,17 @@ fn remains(root: &Path, row: &LocalRow, owner: Option<String>) -> OperationRemai
             } else {
                 // No repository: the creation stopped before it made one.
                 (None, None, Vec::new(), true)
+            }
+        }
+        Some(Writes::Definition) => {
+            // The path the row was begun with: the file whose index entry
+            // or working-tree copy may lag the commit.
+            match row.target.as_deref().filter(|_| root.join(".git").exists()) {
+                Some(path) => {
+                    let (paths, complete) = differing_paths(root, Path::new(""), Some(path));
+                    (None, Some(".".to_owned()), paths, complete)
+                }
+                None => (None, None, Vec::new(), false),
             }
         }
         Some(Writes::Nothing) => (None, None, Vec::new(), true),
