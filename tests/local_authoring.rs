@@ -1150,7 +1150,7 @@ fn assert_context_prepared_with_entry_folders(subdirectory: &str, prefix: &str) 
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
-    create_entry_folders(&fixture.root.join(subdirectory), prefix, 1025);
+    create_entry_folders(&fixture.root.join(subdirectory), prefix, 1_025);
 
     let result = enabled.service.prepare_context(target(
         &fixture.root,

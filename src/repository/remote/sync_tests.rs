@@ -1371,19 +1371,30 @@ fn a_worktree_beyond_the_traversal_bound_is_reported_as_invalid_path() {
         kind: AuthoringKind::Ticket,
         item_id,
     };
-    // The check passes on the materialized context as it is.
+    // The check passes on the materialized context as it is, and with
+    // 1,025 entries, which were once past the bound.
+    inspected_target(&service, root.path(), "main", &target).unwrap();
+    let comments = context.worktree.join(".manyhands/comments");
+    for entry in 0..1_025 {
+        fs::create_dir_all(comments.join(format!("entry-{entry}"))).unwrap();
+    }
     inspected_target(&service, root.path(), "main", &target).unwrap();
     // A folder inside a comment folder breaks MAX_MANAGED_DIRECTORY_DEPTH.
-    fs::create_dir_all(context.worktree.join(".manyhands/comments/folder/nested")).unwrap();
+    fs::create_dir_all(comments.join("entry-0/nested")).unwrap();
     let Err(SynchronizationError::Repository(error)) =
         inspected_target(&service, root.path(), "main", &target)
     else {
         panic!("the traversal bound's own error");
     };
     assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
-    // Another refusal of the check is still an item that is not materialized.
-    fs::remove_dir_all(context.worktree.join(".manyhands/comments/folder")).unwrap();
-    fs::write(context.worktree.join(".git"), b"gitdir: /nonexistent\n").unwrap();
+    // The error is of the repository, not of the worktree it walked.
+    assert_eq!(error.root.as_deref(), Some(root.path()));
+    // Another refusal of the worktree check, reached through the check
+    // itself, is still an item that is not materialized: the ticket the
+    // worktree is for is not in it.
+    fs::remove_dir_all(&comments).unwrap();
+    let tickets = context.worktree.join(".manyhands/tickets");
+    fs::remove_dir_all(&tickets).unwrap();
     assert!(matches!(
         inspected_target(&service, root.path(), "main", &target),
         Err(SynchronizationError::TargetNotMaterialized)

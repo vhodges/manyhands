@@ -5240,8 +5240,8 @@ fn a_folder_made_while_a_refresh_observes_makes_the_refresh_try_again() {
 }
 
 // Discovery reads at most 100,000 entries under `docs`
-// (MAX_DOCUMENT_DIRECTORY_ENTRIES) and goes sixteen directories deep. Past either it stops, stores where, and the list
-// says it is not whole.
+// (MAX_DOCUMENT_DIRECTORY_ENTRIES) and goes sixteen directories deep. Past
+// either it stops, stores where, and the list says it is not whole.
 #[test]
 fn the_folder_list_is_not_complete_when_discovery_met_a_limit() {
     let (fixture, enabled) = enabled();

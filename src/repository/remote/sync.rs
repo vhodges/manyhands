@@ -624,11 +624,11 @@ fn checked_target(
         if filesystem {
             validate_context_worktree(&repository, &context, true, operation).map_err(|error| {
                 // A worktree beyond the traversal's bound is not an item that
-                // is not materialized; the bound's own error says what to remove.
-                if is_traversal_limit_error(&error) {
-                    SynchronizationError::Repository(error)
-                } else {
-                    SynchronizationError::TargetNotMaterialized
+                // is not materialized: the bound's own error is answered, as
+                // `invalid_path`, instead of `item_not_found`.
+                match traversal_limit_error_at(error, root) {
+                    Some(error) => SynchronizationError::Repository(error),
+                    None => SynchronizationError::TargetNotMaterialized,
                 }
             })?;
         } else {

@@ -11795,15 +11795,26 @@ fn managed_traversal_limit_error(root: &Path, operation: RepositoryOperation) ->
     )
 }
 
-/// Whether `error` is one of the two canonical source traversal's own
-/// bounds, entries or depth, and not another `InvalidPath`.
-fn is_traversal_limit_error(error: &RepositoryError) -> bool {
-    error.kind == RepositoryErrorKind::InvalidPath
+/// `error` told of `root`, when it is one of the canonical source
+/// traversal's own bounds, entries or depth, and not another `InvalidPath`.
+/// The traversal walks a worktree, whose path no error carries, so the
+/// error is rebuilt with the repository's root: same operation, kind and
+/// message.
+fn traversal_limit_error_at(error: RepositoryError, root: &Path) -> Option<RepositoryError> {
+    let is_limit = error.kind == RepositoryErrorKind::InvalidPath
         && [
             MANAGED_TRAVERSAL_LIMIT_MESSAGE,
             DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
         ]
-        .contains(&error.message.as_str())
+        .contains(&error.message.as_str());
+    is_limit.then(|| {
+        RepositoryError::new(
+            error.operation,
+            Some(root.to_owned()),
+            error.kind,
+            error.message,
+        )
+    })
 }
 
 fn collect_document_sources(
