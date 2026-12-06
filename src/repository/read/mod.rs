@@ -38,6 +38,7 @@ mod admin;
 mod comments;
 mod credentials;
 mod dto;
+mod factory;
 mod graph;
 mod items;
 mod local_sync;
@@ -63,6 +64,7 @@ pub use dto::{
     RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
     TicketFieldsDto, UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
 };
+pub use factory::DefinitionTip;
 pub use items::{
     ClosureFilter, MetadataMatch, PresenceFilter, ProposedRelationships, ReadinessFilter,
     TicketFilter, TicketOrder,

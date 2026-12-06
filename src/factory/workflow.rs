@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
-use super::{DefinitionProblem, DefinitionProblemCode as Code};
+use super::{DefinitionProblem, DefinitionProblemCode as Code, RepositoryUrl};
 use crate::canonical::{is_valid_identity, is_valid_queue};
 
 /// The keys a workflow may have at its top level.
@@ -257,20 +257,6 @@ fn reserved_fields(table: &Table, found: &mut Collector<'_>) -> Vec<String> {
     fields
 }
 
-/// The text `host[:port]/path` two `serves` URLs are compared by: the form
-/// governance gives a URL (the user dropped, the host lowercased, port 22
-/// dropped, slashes and one `.git` trimmed, the path's case kept).
-fn comparable_url(text: &str) -> Option<String> {
-    if text.chars().any(char::is_control) {
-        return None;
-    }
-    let location = crate::forge::parse(text)?;
-    Some(match location.port.filter(|port| *port != 22) {
-        Some(port) => format!("{}:{port}/{}", location.host, location.path),
-        None => format!("{}/{}", location.host, location.path),
-    })
-}
-
 fn serves(table: &Table, found: &mut Collector<'_>) -> Vec<String> {
     let mut serves = Vec::new();
     let Some(items) = table
@@ -286,7 +272,7 @@ fn serves(table: &Table, found: &mut Collector<'_>) -> Vec<String> {
             found.add(Code::InvalidValue, key);
             continue;
         };
-        match comparable_url(text) {
+        match RepositoryUrl::parse(text) {
             None => found.add(Code::InvalidUrl, key),
             Some(url) => {
                 if seen.insert(url) {
