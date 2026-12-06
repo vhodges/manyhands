@@ -932,13 +932,13 @@ contract_enum!(
 );
 
 contract_enum!(
-    /// What an operation does. The local store records the first fifteen,
+    /// What an operation does. The local store records the first eighteen,
     /// the remote store the next five and the key-material store the last
     /// two; a local synchronization is reported under its remote name.
     /// `release_context` removes an item's work context that holds no work
     /// of its own. `repair_item` is a repair of a nonconforming file: the
     /// corrected source written and committed in the editing context of its
-    /// item.
+    /// item. `write_definition` commits one definition file to the primary.
     OperationAction {
         CreateAndEnable => "create_and_enable",
         Enable => "enable",
@@ -957,6 +957,7 @@ contract_enum!(
         SubmitComment => "submit_comment",
         RepairItem => "repair_item",
         ContextSyncLocal => "context_sync_local",
+        WriteDefinition => "write_definition",
         Poll => "poll",
         SynchronizeContext => "synchronize_context",
         SynchronizePrimary => "synchronize_primary",

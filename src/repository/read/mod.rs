@@ -306,6 +306,8 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         // The closed-ticket guard (C5). No read writes, but the code is
         // the same wherever the kind is met.
         RepositoryErrorKind::TicketClosed => ResultCode::TicketClosed,
+        // Only a definition write meets it.
+        RepositoryErrorKind::PathNotFound => ResultCode::InternalError,
         // A backend failure. Its text stays in the source.
         RepositoryErrorKind::Io | RepositoryErrorKind::Sqlite | RepositoryErrorKind::Git => {
             ResultCode::InternalError

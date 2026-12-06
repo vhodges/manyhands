@@ -1898,6 +1898,12 @@ local_steps! {
     PublicationConfigurationWritten => "publication_configuration_written";
     /// The publication remote's configuration was committed.
     PublicationCommitted => "publication_committed";
+    /// A definition write's intent is recorded: from here its commit may
+    /// exist, and only Git says whether it does.
+    DefinitionIntent => "definition_intent";
+    /// A definition write's commit is made and its approval answered; its
+    /// index entry and working-tree file are still to bring up to it.
+    DefinitionCommitted => "definition_committed";
     /// A new repository was initialized.
     RepositoryInitialized => "repository_initialized";
     /// The Manyhands configuration file was written.
@@ -1946,6 +1952,11 @@ impl LocalStep {
             // it does exist.
             | Self::CommentCheckpointIntent
             | Self::CommentRegistrationPending
+            // A definition write's intent is the same: its commit may
+            // exist, and Git says whether it does; its committed step is
+            // its commit made.
+            | Self::DefinitionIntent
+            | Self::DefinitionCommitted
             // A recorded setup is the point a re-entered setup request
             // takes up as recorded.
             | Self::SetupRecorded
@@ -1985,7 +1996,9 @@ impl LocalStep {
     /// only its worktree: its branch is still to delete, which a refresh
     /// does not do.
     fn is_authoritative(self) -> bool {
-        (self.is_checkpoint() && self != Self::CommentCheckpointIntent)
+        (self.is_checkpoint()
+            && self != Self::CommentCheckpointIntent
+            && self != Self::DefinitionIntent)
             || self == Self::RemoteChanged
             || self == Self::ContextBranchReleased
             || self == Self::ContextRetirementAbsent
@@ -2007,6 +2020,10 @@ impl LocalStep {
             | Self::AuthoritativeObserved
             | Self::RemoteChanged
             | Self::PublicationCommitted
+            // A definition write's retry finds its own commit from Git and
+            // goes on from either step.
+            | Self::DefinitionIntent
+            | Self::DefinitionCommitted
             // Enablement repairs an index write interrupted between its
             // configuration commit and recording InitializationCommitted.
             | Self::ConfigurationWritten
@@ -3797,6 +3814,7 @@ pub(super) fn action_name(operation: RepositoryOperation) -> &'static str {
         RepositoryOperation::SubmitComment => "submit_comment",
         RepositoryOperation::RepairItem => "repair_item",
         RepositoryOperation::ContextSyncLocal => "context_sync_local",
+        RepositoryOperation::WriteDefinition => "write_definition",
         // No row is begun under the name of any of these: they have no
         // operation ID, or, as a folder's creation does, they begin the
         // row of the refresh that follows. Each is named, so that an
@@ -3837,6 +3855,7 @@ fn operation_from_name(action: &str) -> Option<RepositoryOperation> {
         "submit_comment" => Some(RepositoryOperation::SubmitComment),
         "repair_item" => Some(RepositoryOperation::RepairItem),
         "context_sync_local" => Some(RepositoryOperation::ContextSyncLocal),
+        "write_definition" => Some(RepositoryOperation::WriteDefinition),
         _ => None,
     }
 }
@@ -4233,6 +4252,8 @@ mod abandoned_row_tests {
                 "remote_changed",
                 "publication_configuration_written",
                 "publication_committed",
+                "definition_intent",
+                "definition_committed",
                 "repository_initialized",
                 "configuration_written",
                 "initialization_committed",

@@ -77,6 +77,9 @@ pub(crate) fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         // The domain guard of a closed ticket (C5); the bindings refuse
         // earlier with the same code.
         RepositoryErrorKind::TicketClosed => ResultCode::TicketClosed,
+        // A definition write of a file, a queue or a workflow that is not
+        // there.
+        RepositoryErrorKind::PathNotFound => ResultCode::PathNotFound,
         // The boundary allocates operation IDs, so a mismatch is its own
         // fault.
         RepositoryErrorKind::OperationMismatch => ResultCode::InternalError,

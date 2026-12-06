@@ -45,7 +45,13 @@ pub use context_retirement::{
     ContextRetirementOutcome, ContextRetirementReport, ReenterContextRetirementRequest,
     RetireContextRequest, RetirementAbandonMetadata, RetirementDisposition, RetirementRemoval,
 };
+pub use definition_write::{
+    ApprovalByWrite, DefinitionChange, DefinitionWriteOutcome, DefinitionWriteRequest,
+};
 mod coordination;
+mod definition_write;
+#[cfg(test)]
+mod definition_write_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
@@ -527,6 +533,10 @@ pub struct RepositoryService {
     /// What a test runs in `set_local_identity` while it holds the lock
     /// on the repository's configuration file.
     identity_lock_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Where the factory's approvals are kept, when the service has one:
+    /// the library never reads the environment for it, nor creates it.
+    #[allow(dead_code)] // Read by the definition write step.
+    factory_directory: Option<PathBuf>,
     /// What the request records read the time from.
     clock: Arc<dyn mutation::Clock>,
     /// The context trees `validate_context_tree` accepted, so that one it
@@ -751,6 +761,9 @@ pub enum LifecycleLeasePhase {
     /// A ticket repair holds the lease and its row is begun, before it asks
     /// anything of the item.
     RepairBegun,
+    /// A definition write holds the lease with its intent journalled, and
+    /// has made nothing in the repository yet.
+    DefinitionWriteBeforeCommit,
 }
 
 /// The message of the commit enablement makes.
@@ -1323,6 +1336,14 @@ pub enum FailurePoint {
     /// `set_publication_remote`, after the commit and the step that records
     /// it, before the Git index is brought up to it.
     AfterPublicationConfigurationCommit,
+    /// A definition write, after its intent is journalled and before it
+    /// has made anything in the repository.
+    AfterDefinitionIntent,
+    /// A definition write, after its commit and before its approval.
+    AfterDefinitionCommit,
+    /// A definition write, after its approval and before the step that
+    /// records the write committed.
+    AfterDefinitionApproval,
     BeforeContextBranchCreation,
     AfterContextBranchBeforeWorktreeGitFailure,
     BeforeWorktreeCreation,
@@ -1448,6 +1469,9 @@ pub enum RepositoryOperation {
     CreateFolder,
     RepairItem,
     ContextSyncLocal,
+    /// `agent add`, `agent save`, `queue add` and `queue save`: one
+    /// definition file committed to the primary.
+    WriteDefinition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1501,6 +1525,9 @@ pub enum RepositoryErrorKind {
     /// A new write to a ticket that its primary or context branch tip
     /// holds with closure fields (C5).
     TicketClosed,
+    /// A definition write named a file, a queue or a workflow that is not
+    /// there.
+    PathNotFound,
     RollbackIncomplete,
     Io,
     Sqlite,
@@ -4742,6 +4769,10 @@ impl RepositoryService {
             | LocalStep::RemoteChanged
             | LocalStep::PublicationConfigurationWritten
             | LocalStep::PublicationCommitted
+            // A definition write records its intent before its commit and
+            // its committed step after it.
+            | LocalStep::DefinitionIntent
+            | LocalStep::DefinitionCommitted
             | LocalStep::RepositoryInitialized
             | LocalStep::ConfigurationWritten
             | LocalStep::InitializationCommitted
@@ -5791,6 +5822,7 @@ impl RepositoryService {
             request_hook: Mutex::new(None),
             acceptance_hook: Mutex::new(None),
             identity_lock_hook: Mutex::new(None),
+            factory_directory: None,
             clock: Arc::new(mutation::SystemClock),
             context_tree_validations: Mutex::new(ContextTreeValidations::default()),
             process_probe: Arc::new(liveness::SystemProbe),
