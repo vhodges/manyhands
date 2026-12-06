@@ -13,18 +13,24 @@ use crate::results::ResultCode;
 ///
 /// `set` is `Ok(None)` for a registration with no set at that tip (a pending
 /// enable setup is one), and `Err(code)` when the registration could not be
-/// read.
+/// read. A set exists only when the tip holds a definition file (the
+/// workflow or an agent): `Ok(Some(set))` with no file in it is no set.
+/// `tip_exists` says whether the tip itself existed, so a registration with
+/// no published primary is told apart from one whose tip holds no factory
+/// directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisteredSet {
     pub root: PathBuf,
     pub url: Option<RepositoryUrl>,
     pub pull_request: bool,
+    pub tip_exists: bool,
     pub set: Result<Option<DefinitionSet>, ResultCode>,
 }
 
-/// For each source URL with approvals in the store, the `serves` of its
-/// approved workflow (none when it has approvals but no approved workflow).
-/// The store fills it; governance reads it.
+/// For each source URL whose approved `workflow.toml` is in the store (a
+/// removal is not one), the `serves` of that workflow. A URL with agent
+/// approvals alone is not in it and is no source. The store fills it;
+/// governance reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApprovedCoverage {
     sources: BTreeMap<RepositoryUrl, Vec<RepositoryUrl>>,
@@ -35,14 +41,14 @@ impl ApprovedCoverage {
         Self::default()
     }
 
-    /// Records that `source` has approvals, and the `serves` of its approved
-    /// workflow. Recording a source again replaces its `serves`.
+    /// Records the `serves` of `source`'s approved workflow. Recording a
+    /// source again replaces its `serves`.
     pub fn insert(&mut self, source: RepositoryUrl, serves: Vec<RepositoryUrl>) {
         self.sources.insert(source, serves);
     }
 
-    /// Whether `source` has approvals.
-    pub fn has_approvals(&self, source: &RepositoryUrl) -> bool {
+    /// Whether `source` has an approved workflow.
+    pub fn has_workflow(&self, source: &RepositoryUrl) -> bool {
         self.sources.contains_key(source)
     }
 
@@ -94,12 +100,13 @@ pub struct RepositoryGovernance {
 
 /// The governance of every registration of one data directory, in the order
 /// given. `unreadable` lists the unreadable roots; `problems` hold the
-/// `unmatched_url` problems of the workflows read.
+/// `unmatched_url` problems of the workflows read, each with the root that
+/// names its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Governance {
     pub repositories: Vec<RepositoryGovernance>,
     pub unreadable: Vec<PathBuf>,
-    pub problems: Vec<DefinitionProblem>,
+    pub problems: Vec<(PathBuf, DefinitionProblem)>,
 }
 
 /// The repository a registration belongs to: registrations with one URL are
@@ -134,52 +141,83 @@ pub fn governance(sets: &[RegisteredSet], approved: Option<&ApprovedCoverage>) -
         None => Repository::Alone(index),
     };
 
-    // Step 2: sources, and which registrations merge into one.
+    // Where approvals are read, a registration with no URL cannot be
+    // matched against them: it is unreadable (decision 9).
+    let unreadable_code = |registered: &RegisteredSet| match &registered.set {
+        Err(code) => Some(*code),
+        Ok(_) if approved.is_some() && registered.url.is_none() => {
+            Some(ResultCode::PublicationRemoteRequired)
+        }
+        Ok(_) => None,
+    };
+
+    // Step 2: sources, and which registrations merge into one. A set exists
+    // only when the tip holds a definition file.
     let mut sources: Vec<Source<'_>> = Vec::new();
     let mut merged: HashMap<MergeKey, usize> = HashMap::new();
+    // The first source of each URL that has a set.
+    let mut first_with_set: HashMap<&RepositoryUrl, usize> = HashMap::new();
+    let mut approval_only: Vec<(usize, &RepositoryUrl)> = Vec::new();
     for (index, registered) in sets.iter().enumerate() {
+        if unreadable_code(registered).is_some() {
+            continue;
+        }
         let set = match &registered.set {
-            Err(_) => continue,
-            Ok(Some(set)) => Some(set),
-            Ok(None) => {
-                let has_approvals = match (approved, &registered.url) {
-                    (Some(approved), Some(url)) => approved.has_approvals(url),
-                    _ => false,
-                };
-                if !has_approvals {
-                    continue;
+            Ok(Some(set)) if !set.files.is_empty() => set,
+            _ => {
+                // No set: a source only by the approved workflow of its URL.
+                if let (Some(approved), Some(url)) = (approved, &registered.url)
+                    && approved.has_workflow(url)
+                {
+                    approval_only.push((index, url));
                 }
-                None
+                continue;
             }
         };
+        // A file that was not read has no digest to compare: it never merges.
         let key = registered.url.as_ref().and_then(|url| {
-            // A file that was not read has no digest to compare: it never merges.
-            let files = match set {
-                Some(set) => set
-                    .files
-                    .iter()
-                    .map(|file| Some((file.path.clone(), file.digest?)))
-                    .collect::<Option<Vec<_>>>()?,
-                None => Vec::new(),
-            };
+            let files = set
+                .files
+                .iter()
+                .map(|file| Some((file.path.clone(), file.digest?)))
+                .collect::<Option<Vec<_>>>()?;
             Some((url.clone(), files))
         });
-        match key {
-            Some(key) => match merged.get(&key) {
-                Some(&source) => sources[source].members.push(index),
-                None => {
+        let source = match key.as_ref().and_then(|key| merged.get(key)) {
+            Some(&source) => {
+                sources[source].members.push(index);
+                source
+            }
+            None => {
+                if let Some(key) = key {
                     merged.insert(key, sources.len());
-                    sources.push(Source {
-                        members: vec![index],
-                        set,
-                    });
                 }
-            },
-            None => sources.push(Source {
-                members: vec![index],
-                set,
-            }),
+                sources.push(Source {
+                    members: vec![index],
+                    set: Some(set),
+                });
+                sources.len() - 1
+            }
+        };
+        if let Some(url) = &registered.url {
+            first_with_set.entry(url).or_insert(source);
         }
+    }
+    // A registration with approvals and no set joins its URL's source when
+    // another registration of the URL has a set; otherwise those of a URL
+    // are one source that covers by the approved `serves`.
+    for (index, url) in approval_only {
+        let source = match first_with_set.get(url) {
+            Some(&source) => source,
+            None => *merged.entry((url.clone(), Vec::new())).or_insert_with(|| {
+                sources.push(Source {
+                    members: Vec::new(),
+                    set: None,
+                });
+                sources.len() - 1
+            }),
+        };
+        sources[source].members.push(index);
     }
     // A source is named by its first root in byte order.
     let named = |source: &Source<'_>| -> PathBuf {
@@ -205,7 +243,7 @@ pub fn governance(sets: &[RegisteredSet], approved: Option<&ApprovedCoverage>) -
     let mut problems = Vec::new();
     let coverage: Vec<BTreeSet<Repository>> = sources
         .iter()
-        .map(|(_, source)| {
+        .map(|(name, source)| {
             let mut covered = BTreeSet::from([repository(source.members[0])]);
             let direct = source
                 .members
@@ -214,11 +252,14 @@ pub fn governance(sets: &[RegisteredSet], approved: Option<&ApprovedCoverage>) -
             if let Some(set) = source.set {
                 for (index, url) in tip_serves(set) {
                     if !registered_urls.contains(&url) {
-                        problems.push(DefinitionProblem {
-                            path: WORKFLOW_PATH.to_owned(),
-                            code: DefinitionProblemCode::UnmatchedUrl,
-                            key: Some(format!("serves[{index}]")),
-                        });
+                        problems.push((
+                            name.clone(),
+                            DefinitionProblem {
+                                path: WORKFLOW_PATH.to_owned(),
+                                code: DefinitionProblemCode::UnmatchedUrl,
+                                key: Some(format!("serves[{index}]")),
+                            },
+                        ));
                     }
                     if direct {
                         covered.insert(Repository::Url(url));
@@ -235,16 +276,16 @@ pub fn governance(sets: &[RegisteredSet], approved: Option<&ApprovedCoverage>) -
     // Steps 4 and 5: the state of each registration, and completeness.
     let unreadable: Vec<PathBuf> = sets
         .iter()
-        .filter(|registered| registered.set.is_err())
+        .filter(|registered| unreadable_code(registered).is_some())
         .map(|registered| registered.root.clone())
         .collect();
     let repositories = sets
         .iter()
         .enumerate()
         .map(|(index, registered)| {
-            let (state, covering, code) = match &registered.set {
-                Err(code) => (GovernanceState::Unreadable, Vec::new(), Some(*code)),
-                Ok(_) => {
+            let (state, covering, code) = match unreadable_code(registered) {
+                Some(code) => (GovernanceState::Unreadable, Vec::new(), Some(code)),
+                None => {
                     let wanted = repository(index);
                     let covering: Vec<PathBuf> = sources
                         .iter()

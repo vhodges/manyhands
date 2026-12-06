@@ -20,6 +20,7 @@ fn reg(root: &str, url_text: Option<&str>, set: Set) -> RegisteredSet {
         root: PathBuf::from(root),
         url: url_text.map(url),
         pull_request: false,
+        tip_exists: set.is_ok(),
         set,
     }
 }
@@ -117,15 +118,34 @@ fn malformed(tag: &str) -> Set {
     }))
 }
 
-/// A set with no workflow (agents only).
+/// A set with agent files and no workflow.
 fn without_workflow() -> Set {
+    let agent = b"---\nharness: claude\n---\nWork.\n";
+    Ok(Some(DefinitionSet {
+        workflow: None,
+        files: vec![DefinitionFile {
+            path: ".manyhands/factory/agents/a.md".into(),
+            bytes: Some(agent.to_vec()),
+            digest: Some(DefinitionDigest::of(agent)),
+        }],
+        agents: vec![],
+        problems: vec![DefinitionProblem {
+            path: ".manyhands/factory/agents".into(),
+            code: DefinitionProblemCode::WorkflowMissing,
+            key: None,
+        }],
+    }))
+}
+
+/// A factory directory with no definition file: only a path that is not one.
+fn readme_only() -> Set {
     Ok(Some(DefinitionSet {
         workflow: None,
         files: vec![],
         agents: vec![],
         problems: vec![DefinitionProblem {
-            path: ".manyhands/factory/agents".into(),
-            code: DefinitionProblemCode::WorkflowMissing,
+            path: ".manyhands/factory/README.md".into(),
+            code: DefinitionProblemCode::UnexpectedPath,
             key: None,
         }],
     }))
@@ -154,7 +174,8 @@ struct Row {
     approved: Option<ApprovedCoverage>,
     expected: Vec<(&'static str, GovernanceState, Vec<&'static str>)>,
     complete: bool,
-    unmatched: Vec<&'static str>,
+    /// The unmatched-url problems: the key and the root naming the source.
+    unmatched: Vec<(&'static str, &'static str)>,
 }
 
 fn row(
@@ -183,8 +204,8 @@ impl Row {
         self
     }
 
-    fn unmatched(mut self, keys: &[&'static str]) -> Self {
-        self.unmatched = keys.to_vec();
+    fn unmatched(mut self, problems: &[(&'static str, &'static str)]) -> Self {
+        self.unmatched = problems.to_vec();
         self
     }
 }
@@ -286,7 +307,7 @@ fn rows() -> Vec<Row> {
             ],
             vec![("/hub", G, vec!["/hub"]), ("/b", G, vec!["/hub"])],
         )
-        .unmatched(&["serves[1]"]),
+        .unmatched(&[("/hub", "serves[1]")]),
         row(
             "an unmatched url is found in an invalid workflow that parses",
             vec![
@@ -295,7 +316,7 @@ fn rows() -> Vec<Row> {
             ],
             vec![("/hub", G, vec!["/hub"]), ("/b", G, vec!["/hub"])],
         )
-        .unmatched(&["serves[0]"]),
+        .unmatched(&[("/hub", "serves[0]")]),
         row(
             "two registrations of a served repository are both covered by the hub",
             vec![
@@ -450,17 +471,11 @@ fn rows() -> Vec<Row> {
         )
         .approved(approvals(&[(OTHER, &[B])])),
         row(
-            "approved: a registration without a set whose url has no approvals is no source",
+            "approved: a url with agent approvals only (no approved workflow) and no set is no source",
             vec![reg("/hub", hub_url, Ok(None)), reg("/b", b_url, Ok(None))],
             vec![("/hub", N, vec![]), ("/b", N, vec![])],
         )
         .approved(approvals(&[(OTHER, &[B])])),
-        row(
-            "approved: approvals without an approved workflow make a source that covers itself",
-            vec![reg("/hub", hub_url, Ok(None))],
-            vec![("/hub", G, vec!["/hub"])],
-        )
-        .approved(approvals(&[(HUB, &[])])),
         row(
             "approved: a hub whose tip adds C covers C at once and keeps B",
             vec![
@@ -475,7 +490,76 @@ fn rows() -> Vec<Row> {
             ],
         )
         .approved(hub_approved()),
+        row(
+            "a factory directory with no definition file is no set, so a hub governs it",
+            vec![
+                reg("/hub", hub_url, serving(&[B], "x")),
+                reg("/b", b_url, readme_only()),
+            ],
+            vec![("/hub", G, vec!["/hub"]), ("/b", G, vec!["/hub"])],
+        ),
+        row(
+            "a factory directory with no definition file governs nothing without a hub",
+            vec![reg("/b", b_url, readme_only())],
+            vec![("/b", N, vec![])],
+        ),
+        row(
+            "approved: a hub whose factory directory holds no definition file keeps covering",
+            vec![
+                reg("/hub", hub_url, readme_only()),
+                reg("/b", b_url, Ok(None)),
+            ],
+            vec![("/hub", G, vec!["/hub"]), ("/b", G, vec!["/hub"])],
+        )
+        .approved(hub_approved()),
+        row(
+            "approved: a fetched and a never-fetched clone of a hub are one source",
+            vec![
+                reg("/hub2", hub_url, serving(&[B], "x")),
+                reg("/hub1", hub_url, Ok(None)),
+                reg("/b", b_url, Ok(None)),
+            ],
+            vec![
+                ("/hub2", G, vec!["/hub1"]),
+                ("/hub1", G, vec!["/hub1"]),
+                ("/b", G, vec!["/hub1"]),
+            ],
+        )
+        .approved(hub_approved()),
+        row(
+            "approved: two clones of a hub with no set are one source",
+            vec![
+                reg("/hub2", hub_url, Ok(None)),
+                reg("/hub1", hub_url, Ok(None)),
+                reg("/b", b_url, Ok(None)),
+            ],
+            vec![
+                ("/hub2", G, vec!["/hub1"]),
+                ("/hub1", G, vec!["/hub1"]),
+                ("/b", G, vec!["/hub1"]),
+            ],
+        )
+        .approved(hub_approved()),
+        row(
+            "approved: a registration without a url is unreadable and the rest incomplete",
+            vec![reg("/n", None, own("x")), reg("/b", b_url, own("y"))],
+            vec![("/n", U, vec![]), ("/b", G, vec!["/b"])],
+        )
+        .approved(hub_approved())
+        .incomplete(),
     ]
+}
+
+/// Why a registration is unreadable: its own failure, or, where approvals
+/// are read, having no URL.
+fn unreadable_code(registered: &RegisteredSet, approvals_read: bool) -> Option<ResultCode> {
+    match &registered.set {
+        Err(code) => Some(*code),
+        Ok(_) if approvals_read && registered.url.is_none() => {
+            Some(ResultCode::PublicationRemoteRequired)
+        }
+        Ok(_) => None,
+    }
 }
 
 #[test]
@@ -509,7 +593,7 @@ fn every_coverage_row_governs_as_designed() {
                     (*root).to_owned(),
                     *state,
                     sources.iter().map(|source| (*source).to_owned()).collect(),
-                    registered.set.as_ref().err().copied(),
+                    unreadable_code(registered, row.approved.is_some()),
                     row.complete,
                 )
             })
@@ -520,7 +604,7 @@ fn every_coverage_row_governs_as_designed() {
         let unreadable: Vec<_> = row
             .sets
             .iter()
-            .filter(|registered| registered.set.is_err())
+            .filter(|registered| unreadable_code(registered, row.approved.is_some()).is_some())
             .map(|registered| registered.root.clone())
             .collect();
         if result.unreadable != unreadable {
@@ -532,7 +616,12 @@ fn every_coverage_row_governs_as_designed() {
         let problems: Vec<_> = row
             .unmatched
             .iter()
-            .map(|key| problem(DefinitionProblemCode::UnmatchedUrl, Some(key)))
+            .map(|(root, key)| {
+                (
+                    PathBuf::from(root),
+                    problem(DefinitionProblemCode::UnmatchedUrl, Some(key)),
+                )
+            })
             .collect();
         if result.problems != problems {
             wrong.push(format!(

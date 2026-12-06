@@ -190,6 +190,18 @@ impl World {
         tx.commit().unwrap();
     }
 
+    /// The kind of the setup `repo list` shows for `name`, if any.
+    fn listed_setup_kind(&self, name: &str) -> Option<String> {
+        let root = self.root(name);
+        let listed = self.service.list_repositories().unwrap();
+        let item = listed
+            .items
+            .iter()
+            .find(|item| item.root == root.to_str().unwrap())
+            .unwrap();
+        item.setup.as_ref().map(|setup| setup.kind.clone())
+    }
+
     /// Each registration by name, as `definition_sets` reads it at `tip`.
     fn read(&self, tip: DefinitionTip) -> BTreeMap<&'static str, Read> {
         let sets = self.service.definition_sets(tip).unwrap();
@@ -208,12 +220,14 @@ impl World {
     }
 }
 
-/// What a registration reads as: its URL text, its mode, and its set as the
+/// What a registration reads as: its URL text, its mode, whether its tip
+/// existed, and its set as the
 /// `serves` of its workflow (`Some` when it has a set).
 #[derive(Debug, PartialEq, Eq)]
 struct Read {
     url: Option<String>,
     pull_request: bool,
+    tip_exists: bool,
     set: Result<Option<Vec<String>>, ResultCode>,
 }
 
@@ -222,6 +236,7 @@ impl Read {
         Self {
             url: registered.url.as_ref().map(|url| url.as_str().to_owned()),
             pull_request: registered.pull_request,
+            tip_exists: registered.tip_exists,
             set: registered.set.clone().map(|set| {
                 set.map(|set| match set.workflow {
                     Some(Ok(workflow)) => workflow.serves,
@@ -232,10 +247,16 @@ impl Read {
     }
 }
 
-fn read(url: Option<&str>, pull_request: bool, set: Result<Option<&str>, ResultCode>) -> Read {
+fn read(
+    url: Option<&str>,
+    pull_request: bool,
+    tip_exists: bool,
+    set: Result<Option<&str>, ResultCode>,
+) -> Read {
     Read {
         url: url.map(String::from),
         pull_request,
+        tip_exists,
         set: set.map(|set| set.map(|serves| vec![serves.to_owned()])),
     }
 }
@@ -323,38 +344,101 @@ fn definition_sets_read_each_registration_at_its_tip() {
     world.set_pending("enable_pending", SetupKind::Enable);
     world.register("change_pending", remote, Some(workflow("h:local")));
     world.set_pending("change_pending", SetupKind::Change);
-    // A registration without a set at all.
+    // A registration without a set at all, never published.
     world.register("empty", remote, None);
+    // A published tip that holds no factory directory: the tip exists.
+    world.register("published_empty", remote, None);
+    world.publish("published_empty", &[("other.txt", b"x\n")]);
+    // A published configuration in pull-request mode that names a remote
+    // the clone lacks: the URL is still the local configuration's remote's.
+    world.register("pull_request_lacking", remote, Some(workflow("h:local")));
+    world.publish(
+        "pull_request_lacking",
+        &[
+            (
+                CONFIG_PATH,
+                PULL_REQUEST_CONFIGURATION
+                    .replace("origin", "upstream")
+                    .as_bytes(),
+            ),
+            (WORKFLOW_PATH, &workflow("h:published")),
+        ],
+    );
+    // A configuration at the local primary that names another primary than
+    // the index holds.
+    world.register("mismatch", remote, Some(workflow("h:local")));
+    write(
+        world.repository("mismatch"),
+        CONFIG_PATH,
+        b"format_version = 1\nprimary_branch = \"release\"\n",
+    );
+    commit(world.repository("mismatch"));
+    assert_eq!(
+        world.listed_setup_kind("enable_pending").as_deref(),
+        Some("enable")
+    );
+    assert_eq!(
+        world.listed_setup_kind("change_pending").as_deref(),
+        Some("change")
+    );
+    assert_eq!(world.listed_setup_kind("both"), None);
 
     let inaccessible = ResultCode::RepositoryInaccessible;
     let invalid = ResultCode::InvalidConfiguration;
     let fixture = Some("127.0.0.1:1/repository");
     let one = Some("example.com/org/one");
     let expected_local: BTreeMap<&str, Read> = BTreeMap::from([
-        ("both", read(one, false, Ok(Some("h:local")))),
-        ("unpublished", read(fixture, false, Ok(Some("h:local")))),
-        ("lacking", read(None, false, Ok(Some("h:local")))),
-        ("unparsable", read(None, false, Ok(Some("h:local")))),
-        ("gone", read(None, false, Err(inaccessible))),
-        ("bad_local", read(None, false, Err(invalid))),
-        ("bad_published", read(fixture, false, Ok(Some("h:local")))),
-        ("pull_request", read(fixture, false, Ok(Some("h:local")))),
-        ("enable_pending", read(None, false, Ok(None))),
-        ("change_pending", read(fixture, false, Ok(Some("h:local")))),
-        ("empty", read(fixture, false, Ok(None))),
+        ("both", read(one, false, true, Ok(Some("h:local")))),
+        (
+            "unpublished",
+            read(fixture, false, true, Ok(Some("h:local"))),
+        ),
+        ("lacking", read(None, false, true, Ok(Some("h:local")))),
+        ("unparsable", read(None, false, true, Ok(Some("h:local")))),
+        ("gone", read(None, false, false, Err(inaccessible))),
+        ("bad_local", read(None, false, false, Err(invalid))),
+        (
+            "bad_published",
+            read(fixture, false, true, Ok(Some("h:local"))),
+        ),
+        (
+            "pull_request",
+            read(fixture, false, true, Ok(Some("h:local"))),
+        ),
+        ("enable_pending", read(None, false, false, Ok(None))),
+        (
+            "change_pending",
+            read(fixture, false, true, Ok(Some("h:local"))),
+        ),
+        ("empty", read(fixture, false, true, Ok(None))),
+        ("published_empty", read(fixture, false, true, Ok(None))),
+        (
+            "pull_request_lacking",
+            read(fixture, false, true, Ok(Some("h:local"))),
+        ),
+        ("mismatch", read(None, false, false, Err(invalid))),
     ]);
     let expected_published: BTreeMap<&str, Read> = BTreeMap::from([
-        ("both", read(one, false, Ok(Some("h:published")))),
-        ("unpublished", read(fixture, false, Ok(None))),
-        ("lacking", read(None, false, Ok(None))),
-        ("unparsable", read(None, false, Ok(None))),
-        ("gone", read(None, false, Err(inaccessible))),
-        ("bad_local", read(None, false, Err(invalid))),
-        ("bad_published", read(None, false, Err(invalid))),
-        ("pull_request", read(fixture, true, Ok(Some("h:published")))),
-        ("enable_pending", read(None, false, Ok(None))),
-        ("change_pending", read(fixture, false, Ok(None))),
-        ("empty", read(fixture, false, Ok(None))),
+        ("both", read(one, false, true, Ok(Some("h:published")))),
+        ("unpublished", read(fixture, false, false, Ok(None))),
+        ("lacking", read(None, false, false, Ok(None))),
+        ("unparsable", read(None, false, false, Ok(None))),
+        ("gone", read(None, false, false, Err(inaccessible))),
+        ("bad_local", read(None, false, false, Err(invalid))),
+        ("bad_published", read(None, false, false, Err(invalid))),
+        (
+            "pull_request",
+            read(fixture, true, true, Ok(Some("h:published"))),
+        ),
+        ("enable_pending", read(None, false, false, Ok(None))),
+        ("change_pending", read(fixture, false, false, Ok(None))),
+        ("empty", read(fixture, false, false, Ok(None))),
+        ("published_empty", read(fixture, false, true, Ok(None))),
+        (
+            "pull_request_lacking",
+            read(fixture, true, true, Ok(Some("h:published"))),
+        ),
+        ("mismatch", read(None, false, false, Err(invalid))),
     ]);
     assert_eq!(world.read(DefinitionTip::Local), expected_local);
     assert_eq!(world.read(DefinitionTip::Published), expected_published);

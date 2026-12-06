@@ -8,7 +8,7 @@ use super::{ReadError, RepositorySummaryDto};
 use crate::{
     canonical::{self, Integration, RepositoryConfig},
     factory::{DefinitionSet, RegisteredSet, RepositoryUrl, read_definition_set},
-    repository::{RepositoryService, remote::RemoteRefPlan},
+    repository::{RepositoryService, remote::RemoteRefPlan, setup::record::SetupKind},
     results::ResultCode,
 };
 
@@ -47,6 +47,7 @@ impl RepositoryService {
 struct TipRead {
     url: Option<RepositoryUrl>,
     pull_request: bool,
+    tip_exists: bool,
     set: Option<DefinitionSet>,
 }
 
@@ -55,12 +56,13 @@ fn registered_set(registration: &RepositorySummaryDto, tip: DefinitionTip) -> Re
     let pending_enable = registration
         .setup
         .as_ref()
-        .is_some_and(|setup| setup.kind == "enable");
+        .is_some_and(|setup| setup.kind == SetupKind::Enable.as_str());
     if pending_enable {
         return RegisteredSet {
             root,
             url: None,
             pull_request: false,
+            tip_exists: false,
             set: Ok(None),
         };
     }
@@ -73,12 +75,14 @@ fn registered_set(registration: &RepositorySummaryDto, tip: DefinitionTip) -> Re
             root,
             url: read.url,
             pull_request: read.pull_request,
+            tip_exists: read.tip_exists,
             set: Ok(read.set),
         },
         Err(code) => RegisteredSet {
             root,
             url: None,
             pull_request: false,
+            tip_exists: false,
             set: Err(code),
         },
     }
@@ -92,6 +96,15 @@ fn read_tip(root: &Path, primary: Option<&str>, tip: DefinitionTip) -> Result<Ti
     let local = commit_at(&repository, &format!("refs/heads/{primary}"))?
         .ok_or(ResultCode::InvalidConfiguration)?;
     let local_configuration = configuration_at(&repository, local)?;
+    // The index's primary must be the one the configuration committed there
+    // names.
+    if local_configuration.primary_branch != primary {
+        return Err(ResultCode::InvalidConfiguration);
+    }
+    // The URL is the fetch URL of the remote the local primary's
+    // configuration names, for either tip; the tip's configuration gives only
+    // the mode.
+    let url = remote_url(&repository, &local_configuration);
     let (commit, configuration) = match tip {
         DefinitionTip::Local => (local, local_configuration),
         DefinitionTip::Published => {
@@ -108,12 +121,13 @@ fn read_tip(root: &Path, primary: Option<&str>, tip: DefinitionTip) -> Result<Ti
             };
             match published {
                 Some(commit) => (commit, configuration_at(&repository, commit)?),
-                // Nothing published: no set, and the local configuration's
-                // URL and mode are the best known.
+                // Nothing published: no tip and no set, and the local
+                // configuration's mode is the best known.
                 None => {
                     return Ok(TipRead {
-                        url: remote_url(&repository, &local_configuration),
+                        url,
                         pull_request: local_configuration.integration() == Integration::PullRequest,
+                        tip_exists: false,
                         set: None,
                     });
                 }
@@ -122,8 +136,9 @@ fn read_tip(root: &Path, primary: Option<&str>, tip: DefinitionTip) -> Result<Ti
     };
     let set = read_definition_set(&repository, commit).map_err(|_| ResultCode::InternalError)?;
     Ok(TipRead {
-        url: remote_url(&repository, &configuration),
+        url,
         pull_request: configuration.integration() == Integration::PullRequest,
+        tip_exists: true,
         set,
     })
 }
