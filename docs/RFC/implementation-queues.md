@@ -268,10 +268,11 @@ The ticket details gain Queue, Priority and Assignee rows, edited like Project a
 Amended 2026-12-05 by Wave 07 Cycle 02 (vh-s86v0, `01M91AKXWABH7V40A19JQ0ZV8E`): the desktop differs from the above in these ways:
 1. The header shows Queue, Priority, Assignee and Worker as chips when the ticket has them, as well as the details' rows. The details name the worker's time "Worker since".
 2. The list's queue and assignee filters each choose one value, or none, with No queue and Unassigned for the tickets without one, where the command line's flags repeat.
-3. The list has no priority column, order or filter; the command line has them.
+3. The list has no priority order or filter; the command line has both.
 4. Priority is a text field that accepts only a whole number written without a sign, space or leading zero, and refuses anything else with a message, where this section says a number field.
 5. Identities are suggested from loaded tickets' assignees and closers only, not from comments' authors: agents comment under their own identities, and an assignee is a person. Identities at `manyhands.invalid` are left out.
 6. Queues from the repository's definitions join the suggestions when the later of Cycles 02 and 04 lands; until then Queue suggests the queues of the loaded tickets.
+7. The drafts store carries the three fields in draft-file version 2, which this Cycle introduces, so the draft-file version change that vh-j39te needs is a later one, version 3, for its own keys.
 
 ## Registry and index
 
