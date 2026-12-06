@@ -22,11 +22,17 @@
 //!   (`edit::save_view::save_blocked`). A Queue, Priority or Assignee the
 //!   library would refuse is said and bordered the same way, and blocks
 //!   every save as well.
-//! - **Suggestions** (R-57) under a focused Type, Status, Project or Team:
-//!   the values on the tickets the workspace's ticket list loaded for this
-//!   tab's repository, with the item's own as read, given to the tab each
-//!   frame the sheet is open (`take_loaded_tickets`). A suggestion chosen
-//!   is the field's value; any typed value is kept.
+//! - **The file's invalid value.** A Queue, Priority or Assignee the file
+//!   holds and the library refused reads as absent; its row is empty and
+//!   says so, viewing or editing, until a value is typed (R-8). Emptying
+//!   the field again keeps the file's value (R-13).
+//! - **Suggestions** (R-57) under a focused Type, Status, Project, Team,
+//!   Queue or Assignee: the values on the tickets the workspace's ticket
+//!   list loaded for this tab's repository, with the item's own as read,
+//!   given to the tab each frame the sheet is open (`take_loaded_tickets`).
+//!   An assignee is suggested from every loaded ticket's assignee and
+//!   closer, never from a comment's author (R-6). A suggestion chosen is
+//!   the field's value; any typed value is kept.
 //! - **Saving.** `secondary-s` inside the sheet, which renders in Root's
 //!   layer outside the tab, saves the tab; during the review it does
 //!   nothing (R-74).
@@ -47,13 +53,15 @@ use gpui_kit::{
     div, px,
 };
 
+use manyhands::{repository::ItemDto, results::ProblemCode};
+
 use super::{LABEL_SIZE, Row};
 use crate::desktop::{
     keys::Save,
     model::{
         edit::{
             Phase,
-            fields::{self, Field, Suggestions},
+            fields::{self, FILE_VALUE_NOT_VALID, Field, Suggestions},
         },
         tickets::Tickets,
     },
@@ -111,6 +119,18 @@ fn ids(field: Field) -> (&'static str, &'static str, Option<&'static str>) {
             "sheet-assignee-required",
             Some("sheet-assignee-suggestion"),
         ),
+    }
+}
+
+/// The problem the library gives a Queue, Priority or Assignee it refused,
+/// and the element ID of the note that says so in the row (R-8). The other
+/// fields have none.
+fn file_problem(field: Field) -> Option<(ProblemCode, &'static str)> {
+    match field {
+        Field::Queue => Some((ProblemCode::InvalidQueue, "sheet-queue-file-problem")),
+        Field::Priority => Some((ProblemCode::InvalidPriority, "sheet-priority-file-problem")),
+        Field::Assignee => Some((ProblemCode::InvalidAssignee, "sheet-assignee-file-problem")),
+        _ => None,
     }
 }
 
@@ -277,6 +297,7 @@ impl ItemPane {
         &self,
         row: Row,
         field: Field,
+        item: &ItemDto,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -289,6 +310,10 @@ impl ItemPane {
         let danger = cx.theme().danger;
         let message =
             fields::required_message(meta, field).or_else(|| fields::invalid_message(meta, field));
+        // The file's own refused value, while the control holds nothing.
+        let file_note = fields::value(meta, field)
+            .filter(|typed| typed.is_empty())
+            .and_then(|_| self.file_problem_note(field, item));
         let label = h_flex()
             .gap(px(2.))
             .text_size(px(LABEL_SIZE))
@@ -342,9 +367,21 @@ impl ItemPane {
             .children(
                 message.map(|message| text(required_id, message).text_xs().text_color(danger)),
             )
+            .children(file_note)
             .children(suggestions)
             .child(self.sheet_scroll.marker_within(&control.holder));
         Some(element.into_any_element())
+    }
+
+    /// The note under `field`'s empty value when `item`, as read, holds the
+    /// problem the library gave a value it refused: the file's value is not
+    /// valid, and the Problems section names it (R-8).
+    pub(super) fn file_problem_note(&self, field: Field, item: &ItemDto) -> Option<AnyElement> {
+        let (code, id) = file_problem(field)?;
+        item.problems
+            .iter()
+            .any(|problem| problem.code == code)
+            .then(|| text(id, FILE_VALUE_NOT_VALID).text_xs().into_any_element())
     }
 
     /// The tickets the workspace has loaded, given as each frame with the
@@ -360,12 +397,16 @@ impl ItemPane {
             .list()
             .rows()
             .filter(|_| tickets.repo().map(String::as_str) == Some(self.repo()));
-        let mut suggestions = Suggestions::of_open_rows(rows.into_iter().flatten());
+        let rows: Vec<_> = rows.into_iter().flatten().collect();
+        let mut suggestions = Suggestions::of_open_rows(rows.iter().copied());
+        suggestions.add_identities(rows.iter().copied());
         if let Some(item) = self.model.item().rows() {
             suggestions.add(Field::Type, item.ticket_type.as_deref());
             suggestions.add(Field::Status, item.status.as_deref());
             suggestions.add(Field::Project, item.project.as_deref());
             suggestions.add(Field::Team, item.team.as_deref());
+            suggestions.add(Field::Queue, item.fields.queue.as_deref());
+            suggestions.add(Field::Assignee, item.fields.assignee.as_deref());
         }
         self.fields.suggestions = suggestions;
     }

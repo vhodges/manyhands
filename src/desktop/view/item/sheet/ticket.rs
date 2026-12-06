@@ -219,13 +219,15 @@ impl ItemPane {
         ] {
             // While editing, a control; else read only, the session's value
             // during the review (R-74).
-            if let Some(control) = self.control_row(row, field, window, cx) {
+            if let Some(control) = self.control_row(row, field, item, window, cx) {
                 rows.push(control);
                 continue;
             }
             let shown = self.named_value(field, read.as_ref());
             let focus = focus(self, chip);
-            rows.push(self.row(row, value(id, shown.as_ref()), Some(&focus), window, cx));
+            // An empty value the library refused says so (R-8).
+            let value = value(id, shown.as_ref()).or_else(|| self.file_problem_note(field, item));
+            rows.push(self.row(row, value, Some(&focus), window, cx));
         }
         // The worker record is the library's, shown as it gives it and
         // never edited, while editing too (R-10).

@@ -42,6 +42,9 @@ pub(crate) const PRIORITY_NOT_VALID: &str =
     "A priority is a whole number from 0 to 2147483647, with no sign, space or leading zero.";
 pub(crate) const ASSIGNEE_NOT_VALID: &str =
     "An assignee is a name and an email address, as in Ada Lovelace <ada@example.com>.";
+/// The note under a Queue, Priority or Assignee the file holds but the
+/// library refused, which the row shows empty (R-8).
+pub(crate) const FILE_VALUE_NOT_VALID: &str = "The file's value is not valid; see Problems.";
 
 /// The address host of the factory's and the workers' commits, which is
 /// never a person's (RFC decision 12).
@@ -238,6 +241,16 @@ impl Suggestions {
         }
         if let Some(values) = self.values_mut(field) {
             values.insert(value.to_owned());
+        }
+    }
+
+    /// Adds every row's assignee and closer, whatever its lifecycle: a
+    /// closer is on a closed ticket. `add` keeps only people's identities
+    /// (R-6).
+    pub(crate) fn add_identities<'a>(&mut self, rows: impl IntoIterator<Item = &'a TicketRow>) {
+        for row in rows {
+            self.add(Field::Assignee, row.assignee.as_deref());
+            self.add(Field::Assignee, row.closed_by.as_deref());
         }
     }
 

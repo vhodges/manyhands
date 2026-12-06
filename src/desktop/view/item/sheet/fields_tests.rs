@@ -22,8 +22,8 @@ use manyhands::repository::ClosureState;
 use super::*;
 use crate::desktop::{
     model::edit::fields::{
-        ASSIGNEE_NOT_VALID, DOCUMENT_NEEDS_TITLE, Field, PRIORITY_NOT_VALID, TICKET_NEEDS_STATUS,
-        TICKET_NEEDS_TITLE, TICKET_NEEDS_TYPE, value,
+        ASSIGNEE_NOT_VALID, DOCUMENT_NEEDS_TITLE, FILE_VALUE_NOT_VALID, Field, PRIORITY_NOT_VALID,
+        TICKET_NEEDS_STATUS, TICKET_NEEDS_TITLE, TICKET_NEEDS_TYPE, value,
     },
     test_support::drafts::{Actor, second_actor},
     view::{item::sheet::NOT_CLOSED, tickets::LIFECYCLE_OPEN},
@@ -1447,4 +1447,177 @@ async fn a_save_d2_sent_nothing_for_still_consults_the_gate(cx: &mut TestAppCont
     );
     assert_eq!(phase(&shell, cx), Phase::Editing, "the run ended");
     assert!(dirty(&shell, cx), "still dirty");
+}
+
+/// R-8 and R-13: a value the file holds and the library refused is shown as
+/// an empty row with a note, viewing and editing. Saving another field
+/// leaves it in the committed file, as the save writes it, and so does
+/// typing and emptying its field; a valid value typed and saved replaces it, and the note goes.
+#[gpui_kit::test]
+async fn a_files_invalid_value_is_shown_and_kept_until_replaced(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let tickets = [TICKET, OTHER, THIRD];
+    let (shell, root) = shell(cx, |fixture, root| {
+        for (id, line) in
+            tickets
+                .into_iter()
+                .zip(["queue: \"\"\n", "priority: \"1\"\n", "assignee: nobody\n"])
+        {
+            fixture.commit_ticket(root, id, "Invalid", line);
+        }
+    });
+    for (id, field, row, note, line, key, valid, valid_line) in [
+        (
+            TICKET,
+            Field::Queue,
+            "item-queue",
+            "sheet-queue-file-problem",
+            "queue: ''\n",
+            "queue:",
+            "triage",
+            "queue: triage\n",
+        ),
+        (
+            OTHER,
+            Field::Priority,
+            "item-priority",
+            "sheet-priority-file-problem",
+            "priority: '1'\n",
+            "priority:",
+            "3",
+            "priority: 3\n",
+        ),
+        (
+            THIRD,
+            Field::Assignee,
+            "item-assignee",
+            "sheet-assignee-file-problem",
+            "assignee: nobody\n",
+            "assignee:",
+            "Ada Lovelace <ada@example.com>",
+            "assignee: Ada Lovelace <ada@example.com>\n",
+        ),
+    ] {
+        open(&shell, ticket(&root, id), cx);
+        // Viewing: the row is empty, with the note.
+        open_sheet(&shell, ChipField::All, cx);
+        assert!(!shell.present(row, cx), "{field:?}: viewing, no value");
+        assert_eq!(
+            shell.label(note, cx).as_deref(),
+            Some(FILE_VALUE_NOT_VALID),
+            "{field:?}: viewing"
+        );
+        shell.keys("escape", cx);
+        edit(&shell, cx).await;
+        open_sheet(&shell, ChipField::All, cx);
+        assert_eq!(holds(&shell, field, cx), "", "{field:?}: editing");
+        assert_eq!(
+            shell.label(note, cx).as_deref(),
+            Some(FILE_VALUE_NOT_VALID),
+            "{field:?}: editing"
+        );
+        shell.keys("escape", cx);
+
+        // Typing and emptying the field again, then saving another field,
+        // leaves the file's value where it was.
+        set_field(&shell, field, "x", cx);
+        set_field(&shell, field, "", cx);
+        assert!(!dirty(&shell, cx), "{field:?}: emptied again sends nothing");
+        set_field(&shell, Field::Title, "Retitled", cx);
+        let request = save(&shell, cx).await;
+        assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok), "{field:?}");
+        let branch = shown(&shell, &root, id)
+            .context
+            .branch
+            .clone()
+            .expect("its own branch");
+        let file = committed(&root, &branch, id);
+        assert!(file.contains("title: Retitled"), "{field:?}: {file}");
+        assert!(file.contains(line), "{field:?} is kept: {file}");
+
+        // A valid value typed and saved replaces it.
+        set_field(&shell, field, valid, cx);
+        let request = save(&shell, cx).await;
+        assert_eq!(code(&shell, request, cx), Some(ResultCode::Ok), "{field:?}");
+        let file = committed(&root, &branch, id);
+        assert!(file.contains(valid_line), "{field:?} is replaced: {file}");
+        assert_eq!(file.matches(key).count(), 1, "{field:?}: one key: {file}");
+        open_sheet(&shell, ChipField::All, cx);
+        assert!(!shell.present(note, cx), "{field:?}: the note goes");
+        shell.keys("escape", cx);
+    }
+}
+
+/// R-6: Queue suggests the open tickets' queues, Assignee the assignees and
+/// closers of every loaded ticket, closed ones included, but never a person
+/// who only commented: agents comment under their own identities.
+#[gpui_kit::test]
+async fn queue_and_assignee_suggestions_come_from_loaded_tickets(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    const COMMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FH1";
+    let (shell, root) = shell(cx, |fixture, root| {
+        for (id, title, extra) in [
+            (
+                TICKET,
+                "Main",
+                "queue: alpha\nassignee: Ada Lovelace <ada@example.com>\n",
+            ),
+            (
+                OTHER,
+                "Other",
+                "queue: beta\nassignee: Grace Hopper <grace@example.com>\n",
+            ),
+            (
+                THIRD,
+                "Third",
+                "queue: gamma\nassignee: worker-1 <noreply@manyhands.invalid>\n",
+            ),
+            (
+                DEP_A,
+                "Gone",
+                "queue: old\nclosed_at: 2026-09-30T12:34:56Z\n\
+                 closed_by: Alan Turing <alan@example.com>\n",
+            ),
+        ] {
+            fixture.commit_ticket(root, id, title, extra);
+        }
+        fixture.commit_comment(
+            root,
+            TICKET,
+            COMMENT,
+            None,
+            "2026-09-30T12:00:01Z",
+            "created_by: Implementer <implementer@example.com>\n",
+        );
+    });
+    shell.select(&root, cx);
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    open_sheet(&shell, ChipField::All, cx);
+    focus_control(&shell, Field::Queue, cx);
+    assert_eq!(
+        shell.rows("sheet-queue-suggestion", cx),
+        ["beta", "gamma"],
+        "the open tickets' queues but its own"
+    );
+    focus_control(&shell, Field::Assignee, cx);
+    assert_eq!(
+        shell.rows("sheet-assignee-suggestion", cx),
+        [
+            "Alan Turing <alan@example.com>",
+            "Grace Hopper <grace@example.com>"
+        ],
+        "assignees and the closer, but not the worker, the comment's author or its own"
+    );
+    shell.click(("sheet-assignee-suggestion", 0usize), cx);
+    shell.frame(cx, |_, _| ());
+    assert_eq!(
+        holds(&shell, Field::Assignee, cx),
+        "Alan Turing <alan@example.com>"
+    );
+    focus_control(&shell, Field::Queue, cx);
+    shell.click(("sheet-queue-suggestion", 1usize), cx);
+    shell.frame(cx, |_, _| ());
+    assert_eq!(holds(&shell, Field::Queue, cx), "gamma");
+    assert!(dirty(&shell, cx));
 }

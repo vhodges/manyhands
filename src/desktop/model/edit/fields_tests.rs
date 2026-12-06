@@ -161,3 +161,90 @@ fn queues_are_suggested_from_open_tickets() {
     assert!(Field::Queue.suggested() && Field::Assignee.suggested());
     assert!(!Field::Priority.suggested());
 }
+
+/// A row of a ticket in `state` with `assignee` and, when closed, `closer`.
+fn person_row(state: ClosureState, assignee: Option<&str>, closer: Option<&str>) -> TicketRow {
+    let item = ItemDto {
+        id: Some("01ARZ3NDEKTSV4RRFFQ69G5FE0".to_owned()),
+        kind: ItemDtoKind::Ticket,
+        path: ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FE0/ticket.md".to_owned(),
+        title: Some("A ticket".to_owned()),
+        slug: None,
+        ticket_type: Some("task".to_owned()),
+        status: Some("open".to_owned()),
+        project: None,
+        team: None,
+        fields: TicketFieldsDto {
+            assignee: assignee.map(str::to_owned),
+            ..TicketFieldsDto::default()
+        },
+        parent: None,
+        deps: Vec::new(),
+        readiness: None,
+        pull_request: None,
+        closure: Some(ClosureDto {
+            state,
+            closed_at: None,
+            closed_by: closer.map(str::to_owned),
+            merged_at: None,
+            publication: None,
+        }),
+        context: ItemContextDto {
+            kind: ItemContextKind::Primary,
+            branch: Some("main".to_owned()),
+            worktree: "/work/a".to_owned(),
+            head_oid: None,
+        },
+        observation: None,
+        body: None,
+        source: None,
+        merged_at: None,
+        unknown_metadata: serde_json::Map::new(),
+        changed_at: None,
+        change_source: None,
+        problems: Vec::new(),
+        index: IndexStateDto {
+            state: IndexState::Current,
+            refreshed_at: None,
+        },
+    };
+    TicketRow::from_item(&item)
+}
+
+/// Identities are suggested from every ticket's assignee and closer,
+/// whatever its lifecycle, and only a person's is (R-6).
+#[test]
+fn identities_are_suggested_from_every_ticket() {
+    let rows = [
+        person_row(
+            ClosureState::Open,
+            Some("Grace Hopper <grace@example.com>"),
+            None,
+        ),
+        person_row(
+            ClosureState::Closed,
+            Some("Ada Lovelace <ada@example.com>"),
+            Some("Manyhands"),
+        ),
+        person_row(
+            ClosureState::Closed,
+            None,
+            Some("Alan Turing <alan@example.com>"),
+        ),
+        person_row(
+            ClosureState::Closed,
+            None,
+            Some("worker-1 <noreply@manyhands.invalid>"),
+        ),
+    ];
+    let mut suggestions = Suggestions::default();
+    suggestions.add_identities(&rows);
+    assert_eq!(
+        suggestions.offered(Field::Assignee, ""),
+        [
+            "Ada Lovelace <ada@example.com>",
+            "Alan Turing <alan@example.com>",
+            "Grace Hopper <grace@example.com>",
+        ]
+    );
+}

@@ -237,6 +237,10 @@ pub(crate) struct TicketRow {
     pub team: Option<String>,
     /// Its queue, which the details sheet suggests as it does its project.
     pub queue: Option<String>,
+    /// Its assignee, as the file gives it, and the identity that closed it,
+    /// which the details sheet suggests as people (R-6).
+    pub assignee: Option<String>,
+    pub closed_by: Option<String>,
     /// `None` for a nonconforming entry, which has no closure.
     pub lifecycle: Option<Lifecycle>,
     pub changed_at: Option<String>,
@@ -274,6 +278,11 @@ impl TicketRow {
             project: item.project.clone(),
             team: item.team.clone(),
             queue: item.fields.queue.clone(),
+            assignee: item.fields.assignee.clone(),
+            closed_by: item
+                .closure
+                .as_ref()
+                .and_then(|closure| closure.closed_by.clone()),
             lifecycle: item
                 .closure
                 .as_ref()
@@ -305,6 +314,8 @@ impl TicketRow {
             project: None,
             team: None,
             queue: None,
+            assignee: None,
+            closed_by: None,
             lifecycle: None,
             changed_at: None,
             nonconforming: None,
