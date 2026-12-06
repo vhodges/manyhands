@@ -8,6 +8,7 @@ use std::fs;
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use manyhands::repository::{
     AuthoringKind, LeaseKind, OperationId, RelationshipWrite, RepositoryListDto, RepositoryService,
+    TicketFieldsWrite,
 };
 
 use super::{
@@ -295,6 +296,7 @@ async fn rows_and_list_states(cx: &mut TestAppContext) {
         body: String::new(),
         deps: RelationshipWrite::Unchanged,
         parent: RelationshipWrite::Unchanged,
+        fields: TicketFieldsWrite::default(),
         observation: String::new(),
     };
     finish(&shell, save, cx).await;

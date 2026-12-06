@@ -2,11 +2,12 @@
 //! for the details sheet on its field, by emitting `OpenDetails`; the
 //! workspace opens the sheet from it (`sheet::open_details`).
 //!
-//! A ticket shows Type, Status (tinted for known values), Project, Team,
-//! Parent by its short code, and Waiting on while it is blocked. A
-//! document shows Status, Author and Date, each only when its key holds a
-//! string (fact 58), and Updated, relative to `changed_at`. Both end with
-//! All details. An item read by path has none.
+//! A ticket shows, each only when the ticket has it, Type, Status (tinted
+//! for known values), Project, Team, Queue, Priority, Assignee and Worker
+//! (the last two by name), Parent by its short code, and Waiting on while
+//! it is blocked. A document shows Status, Author and Date, each only when
+//! its key holds a string (fact 58), and Updated, relative to
+//! `changed_at`. Both end with All details. An item read by path has none.
 
 use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
@@ -22,6 +23,7 @@ use super::ItemPane;
 use crate::desktop::{
     assets::icon_path,
     model::{
+        discussion::display_name,
         relationships::Relationships,
         status::{Tint, tint},
     },
@@ -43,6 +45,10 @@ pub(crate) enum ChipField {
     Status,
     Project,
     Team,
+    Queue,
+    Priority,
+    Assignee,
+    Worker,
     Parent,
     WaitingOn,
     Author,
@@ -53,11 +59,15 @@ pub(crate) enum ChipField {
 
 impl ChipField {
     /// Every field, in the order the pane keeps their focus.
-    pub(crate) const FIELDS: [Self; 10] = [
+    pub(crate) const FIELDS: [Self; 14] = [
         Self::Type,
         Self::Status,
         Self::Project,
         Self::Team,
+        Self::Queue,
+        Self::Priority,
+        Self::Assignee,
+        Self::Worker,
         Self::Parent,
         Self::WaitingOn,
         Self::Author,
@@ -73,6 +83,10 @@ impl ChipField {
             Self::Status => "Status",
             Self::Project => "Project",
             Self::Team => "Team",
+            Self::Queue => "Queue",
+            Self::Priority => "Priority",
+            Self::Assignee => "Assignee",
+            Self::Worker => "Worker",
             Self::Parent => "Parent",
             Self::WaitingOn => "Waiting on",
             Self::Author => "Author",
@@ -89,6 +103,10 @@ impl ChipField {
             Self::Status => "chip-status",
             Self::Project => "chip-project",
             Self::Team => "chip-team",
+            Self::Queue => "chip-queue",
+            Self::Priority => "chip-priority",
+            Self::Assignee => "chip-assignee",
+            Self::Worker => "chip-worker",
             Self::Parent => "chip-parent",
             Self::WaitingOn => "chip-waiting-on",
             Self::Author => "chip-author",
@@ -254,6 +272,20 @@ pub(crate) fn chips(
             }
             if let Some(value) = item.team.clone() {
                 chips.push(Chip::new(ChipField::Team, value));
+            }
+            if let Some(queue) = item.fields.queue.clone() {
+                chips.push(Chip::new(ChipField::Queue, queue));
+            }
+            if let Some(priority) = item.fields.priority {
+                chips.push(Chip::new(ChipField::Priority, priority.to_string()));
+            }
+            if let Some(assignee) = &item.fields.assignee {
+                let name = display_name(Some(assignee.as_str()));
+                chips.push(Chip::new(ChipField::Assignee, name));
+            }
+            if let Some(worker) = &item.fields.worker {
+                let name = display_name(Some(worker.as_str()));
+                chips.push(Chip::new(ChipField::Worker, name));
             }
             if let Some(parent) = &item.parent {
                 let named = relationships.and_then(Relationships::parent_row);

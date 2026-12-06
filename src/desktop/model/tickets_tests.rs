@@ -12,8 +12,8 @@ use manyhands::{
 };
 
 use super::{
-    DEPENDENCY_CYCLE, INCOMPLETE, Lifecycle, OPEN_DEPENDENCY, SortColumn, TicketQuery, TicketRow,
-    TicketSort, Tickets, UNRESOLVED_DEPENDENCY, blocked_reasons, read_filter,
+    DEPENDENCY_CYCLE, FieldChoice, INCOMPLETE, Lifecycle, OPEN_DEPENDENCY, SortColumn, TicketQuery,
+    TicketRow, TicketSort, Tickets, UNRESOLVED_DEPENDENCY, blocked_reasons, read_filter,
 };
 use crate::desktop::{
     model::{
@@ -42,9 +42,10 @@ fn the_default_query_lists_open_tickets() {
     assert_eq!(read_filter(), TicketFilter::default());
 }
 
-/// Text or a readiness narrows the list; a lifecycle or the sort does not.
+/// Text, a readiness or a field choice narrows the list; a lifecycle or
+/// the sort does not.
 #[test]
-fn only_text_or_readiness_narrows_the_query() {
+fn text_readiness_or_a_field_choice_narrows_the_query() {
     for (name, query, narrowed) in [
         ("the default", TicketQuery::default(), false),
         ("blank text", text(" \t"), false),
@@ -52,6 +53,22 @@ fn only_text_or_readiness_narrows_the_query() {
         (
             "Ready",
             TicketQuery::default().with_readiness(Some(ReadinessFilter::Ready)),
+            true,
+        ),
+        (
+            "a queue",
+            TicketQuery {
+                queue: FieldChoice::Value("alpha".to_owned()),
+                ..TicketQuery::default()
+            },
+            true,
+        ),
+        (
+            "no assignee",
+            TicketQuery {
+                assignee: FieldChoice::Absent,
+                ..TicketQuery::default()
+            },
             true,
         ),
         (

@@ -6,7 +6,7 @@
 
 use manyhands::drafts::{BaseContext, Change, ContextKind, DraftBase, DraftFields, Field};
 
-use super::{BodyChoice, Choice, Review};
+use super::{BodyChoice, Choice, Review, base_as_read};
 
 fn ticket(title: &str, status: &str, body: &str) -> DraftFields {
     DraftFields::Ticket {
@@ -15,9 +15,44 @@ fn ticket(title: &str, status: &str, body: &str) -> DraftFields {
         status: status.to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: body.to_owned(),
+    }
+}
+
+/// `fields`, a ticket, with its queue, priority and assignee as given.
+fn with_three(fields: DraftFields, three: [Option<&str>; 3]) -> DraftFields {
+    let DraftFields::Ticket {
+        title,
+        ticket_type,
+        status,
+        project,
+        team,
+        deps,
+        parent,
+        body,
+        ..
+    } = fields
+    else {
+        panic!("a ticket");
+    };
+    let [queue, priority, assignee] = three.map(|value| value.map(str::to_owned));
+    DraftFields::Ticket {
+        title,
+        ticket_type,
+        status,
+        project,
+        team,
+        queue,
+        priority,
+        assignee,
+        deps,
+        parent,
+        body,
     }
 }
 
@@ -164,4 +199,79 @@ fn review_a_body_with_a_default_has_its_result_from_the_start() {
     assert!(review.ready());
     let chosen = review.chosen().expect("ready");
     assert!(chosen == document("Theirs", "Base body.\nmine"));
+}
+
+/// The queue, priority and assignee are fields of the review like Project:
+/// a value only theirs set defaults to theirs, and the choices give it, so
+/// that the result's field is the new base's and a save sends nothing for
+/// it (Part C).
+#[test]
+fn the_review_carries_queue_priority_and_assignee() {
+    let ada = "Ada Lovelace <ada@example.com>";
+    for (field, value, theirs_three) in [
+        (
+            Field::Queue,
+            "implementation",
+            [Some("implementation"), None, None],
+        ),
+        (Field::Priority, "2", [None, Some("2"), None]),
+        (Field::Assignee, ada, [None, None, Some(ada)]),
+    ] {
+        let base = ticket("Same", "open", "Body\n");
+        let theirs_fields = with_three(ticket("Same", "open", "Body\n"), theirs_three);
+        let mine = ticket("Same", "open", "Body\n");
+        let review = Review::new(base, read(theirs_fields.clone()), mine);
+        let at = row(&review, field);
+        assert_eq!(review.rows()[at].1, Change::Theirs, "{field:?}");
+        assert_eq!(review.choice(at), Some(Choice::Theirs), "{field:?}");
+        assert!(review.ready(), "{field:?}: no choice is waited for");
+        let chosen = review.chosen().expect("ready");
+        assert!(
+            chosen == theirs_fields,
+            "{field:?} {value}: the result's field is the new base's"
+        );
+        assert!(
+            review.theirs().fields == chosen,
+            "{field:?}: the result equals the new base"
+        );
+    }
+    // The three are the rows of the comparison, after Team.
+    let review = Review::new(
+        ticket("Same", "open", "Body\n"),
+        read(ticket("Same", "open", "Body\n")),
+        ticket("Same", "open", "Body\n"),
+    );
+    let order: Vec<Field> = review.rows().iter().map(|(field, _)| *field).collect();
+    assert_eq!(
+        order[4..8],
+        [Field::Team, Field::Queue, Field::Priority, Field::Assignee]
+    );
+}
+
+/// A base as the file has it takes the read's normalized value for each of
+/// the three that equals the raw read's, as Project does, so only a change
+/// of the item reads as theirs; a field the person's base changed from the
+/// raw read stays.
+#[test]
+fn base_as_read_normalizes_queue_priority_and_assignee_as_it_does_project() {
+    let base = with_three(
+        ticket("T", "open", "B"),
+        [Some("raw-queue"), Some("1"), Some("kept")],
+    );
+    let raw = with_three(
+        ticket("T", "open", "B"),
+        [Some("raw-queue"), Some("1"), Some("different")],
+    );
+    let theirs = with_three(
+        ticket("T", "open", "B"),
+        [Some("read-queue"), Some("2"), Some("read-assignee")],
+    );
+    let normalized = base_as_read(&base, &raw, &theirs);
+    assert!(
+        normalized
+            == with_three(
+                ticket("T", "open", "B"),
+                [Some("read-queue"), Some("2"), Some("kept")],
+            )
+    );
 }
