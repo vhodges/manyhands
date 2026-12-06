@@ -204,4 +204,5 @@ Named in execution, at Task 12 (ruling 12-4):
 ## Review and closure
 
 - Review-ready, 2026-12-06: `origin/main` `ac23210e` is in the branch (merged at `7d2b57f3`); `git merge-tree --write-tree HEAD origin/main` clean after a fresh fetch. The final review (Task 12 Step 2), its fix wave and scoped re-review, and Task 12a's review are recorded above. Owner questions are in the review-ready comment: the PRD's three amendment notes without a version bump or changelog entry (Task 11), and refusing format characters (Cf) in definitions, an obligation for Cycle 06 (ruling 12-1).
+- Owner answers to the review-ready questions, 2026-12-06 (Cycle document decisions 19 and 20): the PRD becomes 0.3 with a changelog entry in this Cycle (commit `53901f19`); refusing format characters in definitions stays an obligation for Cycle 06, with no ticket now.
 - Awaiting the owner's review. Closure (`ticket close` from the main checkout, after the peer session is told), the Wave 07 document's boxes, promotion of the three Cycle documents and the native Build each need their own go-ahead.
