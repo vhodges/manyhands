@@ -5,16 +5,19 @@
 //! [`DefinitionProblem`] with its dotted location, not only the first.
 
 mod agent;
+mod diff;
 mod digest;
 mod governance;
 mod problems;
 mod prompt;
 mod read;
+mod store;
 mod take;
 mod url;
 mod workflow;
 
 pub use agent::{AgentDefinition, AgentEntry, parse_agent};
+pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceState, RegisteredSet, RepositoryGovernance, governance,
@@ -25,12 +28,29 @@ pub use read::{
     AGENTS_DIRECTORY, DefinitionFile, DefinitionSet, FACTORY_DIRECTORY, WORKFLOW_PATH,
     read_definition_set,
 };
+pub use store::{
+    Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, WaitingChange,
+    WaitingFile, approved_coverage, waiting,
+};
 pub use take::TakeAlternative;
 pub use url::RepositoryUrl;
 pub use workflow::{Action, QueueDefinition, Workflow, parse_workflow};
 
+/// Where the factory's store and data live when nothing says otherwise:
+/// `manyhands-factory` under the platform's local data directory. The
+/// library never creates it.
+pub fn default_factory_directory() -> Option<std::path::PathBuf> {
+    Some(
+        directories::BaseDirs::new()?
+            .data_local_dir()
+            .join("manyhands-factory"),
+    )
+}
+
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod diff_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
@@ -39,6 +59,8 @@ mod problems_tests;
 mod prompt_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod url_tests;
 #[cfg(test)]

@@ -25,6 +25,12 @@ impl RepositoryUrl {
         ))
     }
 
+    /// A URL read back from its own text, as [`RepositoryUrl::as_str`] gave it
+    /// to a store.
+    pub(super) fn from_normalised(text: String) -> RepositoryUrl {
+        RepositoryUrl(text)
+    }
+
     /// The text `host[:port]/path`.
     pub fn as_str(&self) -> &str {
         &self.0
