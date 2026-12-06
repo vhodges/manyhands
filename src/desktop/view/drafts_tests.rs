@@ -140,6 +140,9 @@ pub(super) fn ticket_fields(title: &str, body: &str) -> DraftFields {
         status: "open".to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: body.to_owned(),
@@ -162,7 +165,7 @@ fn stray(fixture: &Fixture, bytes: Option<&[u8]>) -> (DraftId, PathBuf) {
 /// What a readable row offers once its item is read, Restore aside.
 const REFUSED: [&str; 3] = ["inspect", "export", "discard"];
 
-const NEWER: &[u8] = br#"{"format": "manyhands-draft", "version": 2, "id": "kept as it is"}"#;
+const NEWER: &[u8] = br#"{"format": "manyhands-draft", "version": 3, "id": "kept as it is"}"#;
 
 /// Every target state and every unreadable reason, one row each, with its
 /// text and exactly the actions the restore policy allows.
