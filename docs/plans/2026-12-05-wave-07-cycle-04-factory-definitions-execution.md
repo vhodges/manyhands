@@ -84,6 +84,16 @@ The owner approved the three documents at revision 4 on 2026-12-05 without a fur
 - Review (Opus): spec ✅; 1 Important (the `take` digest text followed serde_json's `preserve_order`, on only in desktop and all-features builds, so one request had two digests across builds), 6 Minor. Fix round 1, `455af090`: objects sorted before the digest, with a test pinning the text; `ends` requires an absent journal row, so a completed row is never finished as refused; schema and audit wording; kept refusals resent and compared; `ALL` for the two data enumerations. Scoped re-review: addressed.
 - Deferred minors: `identity_required`'s request is not resent and compared; a record state asserted only as not finished; a request recorded by an all-features build before `455af090` would answer `request_mismatch` on a retry (nothing released recorded one).
 
+### Task 8
+
+- Commit `25ac85b8`: `agent list`, `agent show`, `agent check` (`RepositoryService` reads and `C5` CLI verbs, `agent show` with a `NAME` option), `published_blob` with the registration's publication setting, closed schemas (`actions` as `{status, action}` pairs, `take` as closed objects, `metadata` as `{key, value}` pairs), escaped human output; named edits E-1, E-3, E-5 (89 to 92), E-6, E-7, E-8, E-9, E-10 (82 to 85) and the taxonomy rows. Tests red first, green by exact name: six `cli` `factory::` tests (published true, false and null; no checkout, a dirty tree and pull-request mode (decision 10); an observation `agent save` accepts; `agent check` naming every problem and answering `ok`; a repository without definitions; an escaped prompt) and three library tests.
+- Review (Sonnet): spec ✅, approved, 6 Minor, deferred: `agent check` of a factory directory holding only stray paths reports no `unexpected_path` (to fix in the final wave, K-1); `agent show` computes more than it needs; `metadata` values shown as text (the schema's "spelling" sentence to reword); `agent list`'s workflow problems omit `unmatched_url`; design Part B to name `Governance.sources` (ruling 8-1).
+
+### Task 9
+
+- Commit `dfe2996c`: `queue list` and `queue show --name` over every registration of the data directory in use (`--repo` refused), ready order across repositories, owners per repository from the covering workflows, unreadable registrations listed with their codes; the library read `declared_queue_names`. Cycle 02 had not merged at the task's start, so no desktop wiring (scope item 7 and the close-second rule). Named edits E-1, E-2, E-3, E-5 (92 to 94), E-6, E-7, E-8, E-9, E-10 (85 to 87), the taxonomy rows; the shared `NAME` option's summary now names an agent's or a queue's name. Tests red first: the library queue-names test and four `cli` tests.
+- Review (Sonnet): spec ✅, approved, 5 Minor, deferred: no closing or blocked ticket in the ready-order test; a missing readiness falls back to ready; an unpinned `code` string (as `governance` has); the reworded `agent show --name` help; the contract's "every C5 verb requires `--repo`" (Task 11, D-1).
+
 ## Rulings made in execution
 
 - Ruling 0-1: the plan's exact-name paths use the source's modules: `catalog::tests` (not `catalog_tests`), `results::tests`, `repository::read::status::tests`, `repository::mutation::outcome::tests`, `repository::recovery::abandoned_row_tests` (the step-name pin), and `desktop::model::activity::tests::states::copy::state_copy_table` under `--bin manyhands` — what the code declares — cost if wrong: a run of zero tests, which the plan's rule catches.
@@ -132,6 +142,8 @@ The owner approved the three documents at revision 4 on 2026-12-05 without a fur
 - Ruling 7-1: `change` describes the file the write touched, so `queue add` to an existing `workflow.toml` is `changed` — design Part D's data names the file — cost: none.
 - Ruling 7-2: a new lease phase `DefinitionWriteBegun` lets the boundary test change the mode before the first run reads anything — the existing hook ran after the intent — cost: none.
 - Ruling 7-3: the refusals that finish a request are a list in the binding (`refuses_for_good`), applied only when the journal row is absent (fix round 1), as ruling 6-12 requires — cost: none.
+
+- Ruling 8-1: `Governance` gains a public `sources` list, each source's name and members, so `agent list`'s `covers` names every registration a set governs or contests; design Part B is amended at review-ready — cost: none.
 
 ## Test edits applied
 
