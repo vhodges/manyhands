@@ -15,11 +15,11 @@ approval = \"review\"
 # the queues
 [[queue]]
 name = \"a\"
-owner = \"alice\" # keep me
+owner = \"Alice <a@x.io>\" # keep me
 
 [[queue]]
 name = \"b\"
-owner = \"bob\"
+owner = \"Bob <b@x.io>\"
 
 [actions]
 open = \"notify\"
@@ -64,6 +64,30 @@ fn agent_add(
         take,
         body: BODY.into(),
     })
+}
+
+/// An `agent add` of a valid agent under `name`.
+fn named(name: &str) -> DefinitionWrite {
+    DefinitionWrite::AgentAdd(AgentFields {
+        name: name.into(),
+        harness: "claude".into(),
+        model: None,
+        may_set: None,
+        take: vec![queue_take(&["q"])],
+        body: BODY.into(),
+    })
+}
+
+/// One alternative whose `metadata` names the key `a` twice.
+fn twice() -> TakeInput {
+    let pair = |value| MetadataPair {
+        key: "a".into(),
+        value: MetadataValue::Integer(value),
+    };
+    TakeInput {
+        metadata: Some(vec![pair(1), pair(2)]),
+        ..TakeInput::default()
+    }
 }
 
 fn queue_take(queues: &[&str]) -> TakeInput {
@@ -185,113 +209,191 @@ fn rows() -> Vec<Row> {
         row(
             "queue add: after the last table, the rest byte for byte",
             Some(WORKFLOW),
-            queue_add("c", "carol"),
+            queue_add("c", "Carol <c@x.io>"),
             Expect::Bytes(
                 "statuses = [\"open\", \"review\"] # the statuses\n\
-approval = \"review\"\n\n# the queues\n[[queue]]\nname = \"a\"\nowner = \"alice\" # keep me\n\n\
-[[queue]]\nname = \"b\"\nowner = \"bob\"\n\n[[queue]]\nname = \"c\"\nowner = \"carol\"\n\n\
+approval = \"review\"\n\n# the queues\n[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\" # keep me\n\n\
+[[queue]]\nname = \"b\"\nowner = \"Bob <b@x.io>\"\n\n[[queue]]\nname = \"c\"\nowner = \"Carol <c@x.io>\"\n\n\
 [actions]\nopen = \"notify\"\n",
             ),
         ),
         row(
             "queue add: CRLF file, last line without a line ending",
-            Some("[[queue]]\r\nname = \"a\"\r\nowner = \"alice\""),
-            queue_add("c", "ca\"rol"),
+            Some("[[queue]]\r\nname = \"a\"\r\nowner = \"Alice <a@x.io>\""),
+            queue_add("c", "Ca\"rol <c@x.io>"),
             Expect::Bytes(
-                "[[queue]]\r\nname = \"a\"\r\nowner = \"alice\"\r\n\r\n[[queue]]\r\nname = \"c\"\r\nowner = 'ca\"rol'\r\n",
+                "[[queue]]\r\nname = \"a\"\r\nowner = \"Alice <a@x.io>\"\r\n\r\n[[queue]]\r\nname = \"c\"\r\nowner = 'Ca\"rol <c@x.io>'\r\n",
             ),
         ),
         row(
             "queue save: a table without an owner gets one after its last line",
-            Some("[[queue]]\nname = \"a\"\n\n[[queue]]\nname = \"b\"\nowner = \"bob\"\n"),
-            queue_save("a", "zed"),
+            Some("[[queue]]\nname = \"a\"\n\n[[queue]]\nname = \"b\"\nowner = \"Bob <b@x.io>\"\n"),
+            queue_save("a", "Zed <z@x.io>"),
             Expect::Bytes(
-                "[[queue]]\nname = \"a\"\nowner = \"zed\"\n\n[[queue]]\nname = \"b\"\nowner = \"bob\"\n",
+                "[[queue]]\nname = \"a\"\nowner = \"Zed <z@x.io>\"\n\n[[queue]]\nname = \"b\"\nowner = \"Bob <b@x.io>\"\n",
             ),
+        ),
+        row(
+            "queue add: an empty workflow, no leading blank line",
+            Some(""),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Bytes("[[queue]]\nname = \"c\"\nowner = \"Carol <c@x.io>\"\n"),
+        ),
+        row(
+            "queue add: LF file, last line without a line ending",
+            Some("[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\""),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Bytes(
+                "[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\n\n[[queue]]\nname = \"c\"\nowner = \"Carol <c@x.io>\"\n",
+            ),
+        ),
+        row(
+            "queue add: a multi-line value in the last queue",
+            Some("[[queue]]\nname = \"a\"\nowner = \"\"\"\nAlice <a@x.io>\"\"\"\n"),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Bytes(
+                "[[queue]]\nname = \"a\"\nowner = \"\"\"\nAlice <a@x.io>\"\"\"\n\n[[queue]]\nname = \"c\"\nowner = \"Carol <c@x.io>\"\n",
+            ),
+        ),
+        row(
+            "queue save: a multi-line value in the last queue",
+            Some("[[queue]]\nname = \"a\"\nowner = \"\"\"\nAlice <a@x.io>\"\"\"\n# end\n"),
+            queue_save("a", "Zed <z@x.io>"),
+            Expect::Bytes("[[queue]]\nname = \"a\"\nowner = \"Zed <z@x.io>\"\n# end\n"),
+        ),
+        row(
+            "queue add: a comment line after the last owner stays below the new table",
+            Some("[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\n# the end\n"),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Bytes(
+                "[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\n\n[[queue]]\nname = \"c\"\nowner = \"Carol <c@x.io>\"\n# the end\n",
+            ),
+        ),
+        row(
+            "queue add: an empty last queue table",
+            Some("[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\n\n[[queue]]\n"),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "queue add: a queue table with a sub-table",
+            Some("[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\n[queue.extra]\nx = 1\n"),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "queue add: a queue table with an array of tables",
+            Some("[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\n[[queue.extra]]\nx = 1\n"),
+            queue_add("c", "Carol <c@x.io>"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "queue save: a queue table with another key",
+            Some("[[queue]]\nname = \"a\"\nowner = \"Alice <a@x.io>\"\nnote = \"x\"\n"),
+            queue_save("a", "Zed <z@x.io>"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "queue add: an empty queue name",
+            Some(WORKFLOW),
+            queue_add("", "Carol <c@x.io>"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "queue add: an owner that is not an identity",
+            Some(WORKFLOW),
+            queue_add("c", "carol"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "queue save: an owner that is not an identity",
+            Some(WORKFLOW),
+            queue_save("a", "zed"),
+            Expect::Refused(ResultCode::InvalidInput),
         ),
         row(
             "queue add: a workflow with no queue gets its first",
             Some("statuses = [\"open\"]\napproval = \"open\"\n"),
-            queue_add("c", "carol"),
+            queue_add("c", "Carol <c@x.io>"),
             Expect::Bytes(
-                "statuses = [\"open\"]\napproval = \"open\"\n\n[[queue]]\nname = \"c\"\nowner = \"carol\"\n",
+                "statuses = [\"open\"]\napproval = \"open\"\n\n[[queue]]\nname = \"c\"\nowner = \"Carol <c@x.io>\"\n",
             ),
         ),
         row(
             "queue add: same name and owner",
             Some(WORKFLOW),
-            queue_add("b", "bob"),
+            queue_add("b", "Bob <b@x.io>"),
             Expect::Unchanged,
         ),
         row(
             "queue add: same name, another owner",
             Some(WORKFLOW),
-            queue_add("b", "carol"),
+            queue_add("b", "Carol <c@x.io>"),
             Expect::Refused(ResultCode::OccupiedPath),
         ),
         row(
             "queue add: queues as an inline array",
-            Some("queue = [{name = \"a\", owner = \"alice\"}]\n"),
-            queue_add("c", "carol"),
+            Some("queue = [{name = \"a\", owner = \"Alice <a@x.io>\"}]\n"),
+            queue_add("c", "Carol <c@x.io>"),
             Expect::Refused(ResultCode::InvalidInput),
         ),
         row(
             "queue add: queue as a plain table",
             Some("[queue]\nname = \"a\"\n"),
-            queue_add("c", "carol"),
+            queue_add("c", "Carol <c@x.io>"),
             Expect::Refused(ResultCode::InvalidInput),
         ),
         row(
             "queue add: not TOML",
             Some("statuses = [\n"),
-            queue_add("c", "carol"),
+            queue_add("c", "Carol <c@x.io>"),
             Expect::Refused(ResultCode::InvalidInput),
         ),
         row(
             "queue add: no workflow",
             None,
-            queue_add("c", "carol"),
+            queue_add("c", "Carol <c@x.io>"),
             Expect::Refused(ResultCode::PathNotFound),
         ),
         // queue save
         row(
             "queue save: one owner, its trailing comment kept",
             Some(WORKFLOW),
-            queue_save("a", "zed"),
+            queue_save("a", "Zed <z@x.io>"),
             Expect::Bytes(
                 "statuses = [\"open\", \"review\"] # the statuses\n\
-approval = \"review\"\n\n# the queues\n[[queue]]\nname = \"a\"\nowner = \"zed\" # keep me\n\n\
-[[queue]]\nname = \"b\"\nowner = \"bob\"\n\n[actions]\nopen = \"notify\"\n",
+approval = \"review\"\n\n# the queues\n[[queue]]\nname = \"a\"\nowner = \"Zed <z@x.io>\" # keep me\n\n\
+[[queue]]\nname = \"b\"\nowner = \"Bob <b@x.io>\"\n\n[actions]\nopen = \"notify\"\n",
             ),
         ),
         row(
             "queue save: CRLF lines stay",
-            Some("[[queue]]\r\nname = \"a\"\r\nowner = \"alice\"  # c\r\n"),
-            queue_save("a", "zed"),
-            Expect::Bytes("[[queue]]\r\nname = \"a\"\r\nowner = \"zed\"  # c\r\n"),
+            Some("[[queue]]\r\nname = \"a\"\r\nowner = \"Alice <a@x.io>\"  # c\r\n"),
+            queue_save("a", "Zed <z@x.io>"),
+            Expect::Bytes("[[queue]]\r\nname = \"a\"\r\nowner = \"Zed <z@x.io>\"  # c\r\n"),
         ),
         row(
             "queue save: same owner",
             Some(WORKFLOW),
-            queue_save("a", "alice"),
+            queue_save("a", "Alice <a@x.io>"),
             Expect::Unchanged,
         ),
         row(
             "queue save: absent queue",
             Some(WORKFLOW),
-            queue_save("nope", "zed"),
+            queue_save("nope", "Zed <z@x.io>"),
             Expect::Refused(ResultCode::PathNotFound),
         ),
         row(
             "queue save: queues as an inline array",
-            Some("queue = [{name = \"a\", owner = \"alice\"}]\n"),
-            queue_save("a", "zed"),
+            Some("queue = [{name = \"a\", owner = \"Alice <a@x.io>\"}]\n"),
+            queue_save("a", "Zed <z@x.io>"),
             Expect::Refused(ResultCode::InvalidInput),
         ),
         row(
             "queue save: no workflow",
             None,
-            queue_save("a", "zed"),
+            queue_save("a", "Zed <z@x.io>"),
             Expect::Refused(ResultCode::PathNotFound),
         ),
         // agent add
@@ -347,6 +449,40 @@ Work on {ticket}.
             Expect::Bytes(
                 "---\nharness: claude\ntake:\n- queue:\n  - q\n---\nWork on {ticket}.\n\n  Indented, no trailing newline",
             ),
+        ),
+        row(
+            "agent add: a name that climbs out of agents",
+            None,
+            named("../x"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent add: a name with a slash",
+            None,
+            named("a/b"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent add: a name in capitals",
+            None,
+            named("A"),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent add: an empty name",
+            None,
+            named(""),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent save: a name that climbs out of agents",
+            Some(AGENT_BASE),
+            DefinitionWrite::AgentSave {
+                name: "../x".into(),
+                observation: "x".into(),
+                patch: AgentPatch::default(),
+            },
+            Expect::Refused(ResultCode::InvalidInput),
         ),
         row(
             "agent add: the same file again",
@@ -436,6 +572,33 @@ Work on {ticket}.
             Expect::Bytes("---\nharness: codex\ntake:\n- queue:\n  - q\n---\nBody\r\nlines\r\n"),
         ),
         row(
+            "agent save: a key a save would drop",
+            Some("---\nharness: claude\nmanyhands_managed: true\ntake:\n- queue: [q]\n---\nb\n"),
+            agent_save(AgentPatch::default()),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent save: a key that is not text",
+            Some("---\nharness: claude\n1: x\ntake:\n- queue: [q]\n---\nb\n"),
+            agent_save(AgentPatch::default()),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent add: a metadata key twice",
+            None,
+            agent_add(None, None, vec![twice()]),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
+            "agent save: a metadata key twice",
+            Some(AGENT_BASE),
+            agent_save(AgentPatch {
+                take: Some(vec![queue_take(&["q"]), twice()]),
+                ..AgentPatch::default()
+            }),
+            Expect::Refused(ResultCode::InvalidInput),
+        ),
+        row(
             "agent save: no file",
             None,
             agent_save(AgentPatch::default()),
@@ -494,8 +657,11 @@ fn every_write_produces_its_bytes_or_refusal() {
     let mut failures = Vec::new();
     for row in rows() {
         let label = row.label;
-        if definition_path(&row.write) != row.path {
-            failures.push(format!("{label}: path {}", definition_path(&row.write)));
+        match definition_path(&row.write) {
+            Ok(path) if path == row.path => {}
+            Err(refusal) if matches!(row.expect, Expect::Refused(code) if code == refusal.code) => {
+            }
+            other => failures.push(format!("{label}: path {other:?}")),
         }
         let got = apply_definition_write(row.base.map(str::as_bytes), &row.write);
         match (&row.expect, got) {

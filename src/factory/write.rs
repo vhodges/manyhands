@@ -10,8 +10,9 @@
 use serde_yaml::{Mapping, Value};
 use toml_edit::{ImDocument, Item, Table};
 
-use super::agent::split_front_matter;
+use super::agent::{is_valid_name, split_front_matter};
 use super::read::{AGENTS_DIRECTORY, WORKFLOW_PATH};
+use crate::canonical::{is_valid_identity, is_valid_queue};
 use crate::results::ResultCode;
 
 /// One of the four definition writes.
@@ -112,15 +113,54 @@ fn refuse<T>(code: ResultCode, reason: &'static str) -> Result<T, DefinitionWrit
     Err(DefinitionWriteRefusal { code, reason })
 }
 
-/// The repository path of the file `write` edits.
-pub fn definition_path(write: &DefinitionWrite) -> String {
+/// The repository path of the file `write` edits; `invalid_input` for an
+/// agent whose name is not a valid agent name (it would name another path).
+pub fn definition_path(write: &DefinitionWrite) -> Result<String, DefinitionWriteRefusal> {
     match write {
         DefinitionWrite::AgentAdd(AgentFields { name, .. })
-        | DefinitionWrite::AgentSave { name, .. } => format!("{AGENTS_DIRECTORY}/{name}.md"),
+        | DefinitionWrite::AgentSave { name, .. } => {
+            if is_valid_name(name) {
+                Ok(format!("{AGENTS_DIRECTORY}/{name}.md"))
+            } else {
+                refuse(ResultCode::InvalidInput, "the agent's name is not valid")
+            }
+        }
         DefinitionWrite::QueueAdd { .. } | DefinitionWrite::QueueSave { .. } => {
-            WORKFLOW_PATH.to_owned()
+            Ok(WORKFLOW_PATH.to_owned())
         }
     }
+}
+
+/// The checks of the write's own form, before any base is looked at: the
+/// names and the owner are valid, and no `metadata` condition names a key
+/// twice (a mapping would keep one of them silently).
+fn check_form(write: &DefinitionWrite) -> Result<(), DefinitionWriteRefusal> {
+    definition_path(write)?;
+    let take = match write {
+        DefinitionWrite::AgentAdd(fields) => Some(fields.take.as_slice()),
+        DefinitionWrite::AgentSave { patch, .. } => patch.take.as_deref(),
+        DefinitionWrite::QueueAdd { name, owner } | DefinitionWrite::QueueSave { name, owner } => {
+            if !is_valid_queue(name) {
+                return refuse(ResultCode::InvalidInput, "the queue's name is not valid");
+            }
+            if !is_valid_identity(owner) {
+                return refuse(ResultCode::InvalidInput, "the owner is not an identity");
+            }
+            None
+        }
+    };
+    for alternative in take.unwrap_or_default() {
+        let mut keys = std::collections::BTreeSet::new();
+        for pair in alternative.metadata.iter().flatten() {
+            if !keys.insert(pair.key.as_str()) {
+                return refuse(
+                    ResultCode::InvalidInput,
+                    "a metadata condition names a key twice",
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The new bytes of the file `write` edits, from its current bytes `base`
@@ -128,12 +168,13 @@ pub fn definition_path(write: &DefinitionWrite) -> String {
 ///
 /// `Unchanged` when the bytes would not change. Refusals: `occupied_path`
 /// (an add of something that is there, differently), `path_not_found` (a
-/// save of something that is not there) and `invalid_input` (a base this
-/// function cannot edit).
+/// save of something that is not there) and `invalid_input` (a write that
+/// is not well formed, or a base this function cannot edit).
 pub fn apply_definition_write(
     base: Option<&[u8]>,
     write: &DefinitionWrite,
 ) -> Result<WriteResult, DefinitionWriteRefusal> {
+    check_form(write)?;
     match write {
         DefinitionWrite::AgentAdd(fields) => {
             let bytes = agent_file(
@@ -193,9 +234,13 @@ fn changed(base: &[u8], bytes: Vec<u8>) -> WriteResult {
 
 // ---- agents -------------------------------------------------------------
 
+/// The keys of an agent's front matter, in the order they are written.
+const AGENT_KEYS: [&str; 4] = ["harness", "model", "may_set", "take"];
+
 /// Applies `patch` to the agent file `base`, in canonical form. The members
-/// the patch leaves alone keep what the file has, as written; the keys the
-/// file does not allow are dropped.
+/// the patch leaves alone keep what the file has, as written; a file with a
+/// key other than the four is refused, since a save would drop it (comments
+/// are the one thing a save loses, design R-24).
 fn save_agent(base: &[u8], patch: &AgentPatch) -> Result<Vec<u8>, DefinitionWriteRefusal> {
     let invalid = |reason| refuse(ResultCode::InvalidInput, reason);
     let Ok(text) = std::str::from_utf8(base) else {
@@ -207,6 +252,12 @@ fn save_agent(base: &[u8], patch: &AgentPatch) -> Result<Vec<u8>, DefinitionWrit
     let Ok(Value::Mapping(mapping)) = serde_yaml::from_str::<Value>(front) else {
         return invalid("the agent file's front matter is not a mapping");
     };
+    if mapping
+        .keys()
+        .any(|key| !key.as_str().is_some_and(|key| AGENT_KEYS.contains(&key)))
+    {
+        return invalid("the agent file's front matter has a key a save would drop");
+    }
     let harness = match &patch.harness {
         Some(harness) => Some(Value::String(harness.clone())),
         None => mapping.get("harness").cloned(),
@@ -366,7 +417,22 @@ fn queue_tables<'a>(
 ) -> Result<Vec<&'a Table>, DefinitionWriteRefusal> {
     match document.get("queue") {
         None => Ok(Vec::new()),
-        Some(Item::ArrayOfTables(tables)) => Ok(tables.iter().collect()),
+        Some(Item::ArrayOfTables(tables)) => {
+            let plain = tables.iter().all(|table| {
+                table.get("name").is_some_and(Item::is_str)
+                    && table
+                        .iter()
+                        .all(|(key, item)| matches!(key, "name" | "owner") && item.is_value())
+            });
+            if plain {
+                Ok(tables.iter().collect())
+            } else {
+                refuse(
+                    ResultCode::InvalidInput,
+                    "a [[queue]] table has no name, or has more than a name and an owner",
+                )
+            }
+        }
         Some(_) => refuse(
             ResultCode::InvalidInput,
             "the workflow's queues are not [[queue]] tables",
@@ -409,7 +475,7 @@ fn insert_after_line(text: &str, offset: usize, lines: &[String]) -> String {
     let eol = line_ending(text);
     let at = after_line(text, offset);
     let mut out = String::from(&text[..at]);
-    if !out.ends_with('\n') {
+    if !out.is_empty() && !out.ends_with('\n') {
         out.push_str(eol);
     }
     for line in lines {
@@ -429,12 +495,19 @@ fn append_queue(
     name: &str,
     owner: &str,
 ) -> String {
-    let lines = [
-        String::new(),
-        "[[queue]]".to_owned(),
-        format!("name = {}", quoted(name)),
-        format!("owner = {}", quoted(owner)),
-    ];
+    let separator = if text.is_empty() {
+        None
+    } else {
+        Some(String::new())
+    };
+    let lines: Vec<String> = separator
+        .into_iter()
+        .chain([
+            "[[queue]]".to_owned(),
+            format!("name = {}", quoted(name)),
+            format!("owner = {}", quoted(owner)),
+        ])
+        .collect();
     let end = if has_queues {
         document
             .get("queue")

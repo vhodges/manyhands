@@ -100,7 +100,7 @@ fn agent_name(path: &str) -> &str {
 }
 
 /// `^[a-z][a-z0-9-]{0,63}$`: an agent's name or a harness's (design R-4).
-fn is_valid_name(text: &str) -> bool {
+pub(super) fn is_valid_name(text: &str) -> bool {
     let mut characters = text.chars();
     text.len() <= NAME_LIMIT
         && characters.next().is_some_and(|c| c.is_ascii_lowercase())
