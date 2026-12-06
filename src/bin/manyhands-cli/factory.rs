@@ -1,23 +1,73 @@
 //! The factory's definition writes: `agent add`, `agent save`, `queue add` and
 //! `queue save`. Each reads one JSON input object, closed at every level
 //! (an unknown member is refused, nested ones included), and hands it to the
-//! boundary; the generic mutation renderer prints the answer.
+//! boundary; the generic mutation renderer prints the answer. The reads,
+//! `agent list`, `agent show` and `agent check`, take no input and read the
+//! definition files at the root's primary branch.
 
 use std::path::PathBuf;
 
 use clap::ArgMatches;
 use manyhands::factory::{AgentFields, AgentPatch, MetadataPair, TakeInput};
 use manyhands::repository::{
-    AgentAddInput, AgentSaveInput, Mutation, QueueAddInput, QueueSaveInput, RepositoryService,
+    AgentAddInput, AgentCheckDto, AgentListDto, AgentSaveInput, AgentShowDto, Mutation,
+    QueueAddInput, QueueSaveInput, ReadError, RepositoryService,
 };
+use manyhands::results::{Envelope, ResultCode};
 
 use crate::{
     admin,
     catalog::CommandSpec,
+    dispatch::{read_output, resolve},
+    human,
     input::{InputError, InputObject, ListChange, Tristate},
     mutate::{self, Session},
     render::Output,
 };
+
+/// `agent list`: the definition files, workflow and agents at the root's
+/// primary branch, whatever is checked out.
+pub fn agent_list(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let answer = || -> Result<Envelope<AgentListDto>, ReadError> {
+        let repo = resolve(service, args)?;
+        Ok(Envelope::read_success(
+            "agent list",
+            repo.scope(),
+            service.agent_list(&repo)?,
+        ))
+    };
+    read_output("agent list", session.json, answer(), human::agent_list)
+}
+
+/// `agent show`: one agent, with the observation `agent save` takes.
+pub fn agent_show(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let answer = || -> Result<Envelope<AgentShowDto>, ReadError> {
+        let repo = resolve(service, args)?;
+        let name = args
+            .get_one::<String>("name")
+            .ok_or_else(|| ReadError::new(ResultCode::InternalError))?;
+        Ok(Envelope::read_success(
+            "agent show",
+            repo.scope(),
+            service.agent_show(&repo, name)?,
+        ))
+    };
+    read_output("agent show", session.json, answer(), human::agent_show)
+}
+
+/// `agent check`: every problem of the set and the root's governance; it
+/// answers `ok` whatever the set holds.
+pub fn agent_check(service: &RepositoryService, session: &Session, args: &ArgMatches) -> Output {
+    let answer = || -> Result<Envelope<AgentCheckDto>, ReadError> {
+        let repo = resolve(service, args)?;
+        Ok(Envelope::read_success(
+            "agent check",
+            repo.scope(),
+            service.agent_check(&repo)?,
+        ))
+    };
+    read_output("agent check", session.json, answer(), human::agent_check)
+}
 
 pub fn agent_add(
     service: &RepositoryService,

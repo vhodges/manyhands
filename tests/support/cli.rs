@@ -455,6 +455,9 @@ pub const CLI_CASES: &[&str] = &[
     "context_cleanup_preview",
     "context_cleanup_blocked",
     "context_cleanup_ok_no_remote",
+    "agent_list",
+    "agent_show",
+    "agent_check",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
     "context_cleanup_blocked_text",
@@ -553,6 +556,7 @@ pub const CLI_TEXT_CASES: &[&str] = &[
     "ticket_close_prepare_primary_missing_text",
     "ticket_close_prepare_primary_ahead_text",
     "ticket_close_prepare_remote_unknown_text",
+    "agent_list_text",
 ];
 pub const CLI_REPOSITORY_VALUES: &[&str] = &["required", "refused"];
 

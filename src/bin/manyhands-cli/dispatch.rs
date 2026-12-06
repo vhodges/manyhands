@@ -637,6 +637,9 @@ pub fn dispatch(
         "agent save" => return crate::factory::agent_save(service, session, command, args),
         "queue add" => return crate::factory::queue_add(service, session, command, args),
         "queue save" => return crate::factory::queue_save(service, session, command, args),
+        "agent list" => return crate::factory::agent_list(service, session, args),
+        "agent show" => return crate::factory::agent_show(service, session, args),
+        "agent check" => return crate::factory::agent_check(service, session, args),
         "item sync" => return crate::collaboration::item_sync(service, session, command, args),
         "item republish" => {
             return crate::collaboration::item_republish(service, session, command, args);

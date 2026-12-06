@@ -731,6 +731,7 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let envelope = golden::ENVELOPE_SCHEMA;
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
+    use manyhands::factory::{Action, DefinitionProblemCode, GovernanceState};
     use manyhands::repository::{
         ApprovalByWrite, ContextCleanupMutationType, ContextCleanupPending,
         ContextCleanupPreviewType, ContextCleanupRemoteBranch, LifecycleBlocker,
@@ -814,6 +815,30 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "definition_write.schema.json",
             "approval",
             ApprovalByWrite::ALL.map(ApprovalByWrite::as_str).to_vec(),
+        ),
+        (
+            "definition_problem.schema.json",
+            "code",
+            DefinitionProblemCode::ALL
+                .map(DefinitionProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "governance.schema.json",
+            "state",
+            GovernanceState::ALL.map(GovernanceState::as_str).to_vec(),
+        ),
+        (
+            "agent_list.schema.json",
+            "covers.items.state",
+            [GovernanceState::Governed, GovernanceState::Conflict]
+                .map(GovernanceState::as_str)
+                .to_vec(),
+        ),
+        (
+            "agent_list.schema.json",
+            "workflow.actions.items.action",
+            Action::ALL.map(Action::as_str).to_vec(),
         ),
         (
             "setup_mutation.schema.json",

@@ -121,6 +121,10 @@ const DESIGN: &[(&str, &[&str])] = &[
             "agent save",
             "queue add",
             "queue save",
+            // ... and its reads of the definition files.
+            "agent list",
+            "agent show",
+            "agent check",
         ],
     ),
 ];

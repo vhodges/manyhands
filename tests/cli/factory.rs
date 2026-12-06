@@ -1,12 +1,17 @@
-//! The definition writes through the real binary: `agent add`, `agent save`,
-//! `queue add` and `queue save` (Wave 07 Cycle 04, K-8 and K-9).
+//! The definition writes and reads through the real binary: `agent add`,
+//! `agent save`, `queue add` and `queue save` (Wave 07 Cycle 04, K-8 and K-9),
+//! and `agent list`, `agent show` and `agent check` (K-11).
 
-use std::fs;
+use std::{collections::BTreeMap, fs};
 
 use serde_json::{Value, json};
 
-use super::mutation::{Fixture, checked};
-use crate::support::{self, cli::CliEnv, items};
+use super::mutation::{Fixture, checked, golden, run};
+use crate::support::{
+    self,
+    cli::{self, CliEnv},
+    items,
+};
 
 const WORKFLOW: &str = "\
 # The factory's workflow.
@@ -461,4 +466,625 @@ fn queue_add_keeps_the_workflow_s_comments() {
     assert!(latest.contains("# what a ticket can be\n"), "{latest}");
     assert!(latest.contains("owner = \"Carol <c@x.io>\""), "{latest}");
     assert!(!latest.contains("Alice"), "{latest}");
+}
+
+const PUBLISHING_CONFIGURATION: &str =
+    "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n";
+const URL: &str = "ssh://git@example.com/org/root.git";
+
+fn agent_file(take: &str, body: &str) -> String {
+    format!("---\nharness: claude\n{take}---\n{body}")
+}
+
+fn agent_path(name: &str) -> String {
+    format!(".manyhands/factory/agents/{name}.md")
+}
+
+impl World {
+    /// A world whose committed configuration names the publication remote
+    /// `origin`, which the clone has, so that a tracking ref can be written.
+    fn publishing() -> Self {
+        let world = Self::new();
+        support::commit_tracked_configuration(&world.fixture.repo, PUBLISHING_CONFIGURATION);
+        world.fixture.repo.repository.remote("origin", URL).unwrap();
+        world
+    }
+
+    /// Commits each of `files` (a path and its text) to the checked-out
+    /// primary, `at` seconds after the epoch the fixtures use.
+    fn commit_files(&self, files: &[(String, &str)], at: i64) {
+        for (path, text) in files {
+            items::write(&self.fixture.repo.root, path, text);
+        }
+        let paths: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        items::commit(&self.fixture.repo, &paths, items::COMMITTED_AT + at);
+    }
+
+    /// `refs/remotes/origin/main` at the primary's tip.
+    fn publish_tip(&self) {
+        self.fixture
+            .repo
+            .repository
+            .reference("refs/remotes/origin/main", self.head(), true, "fixture")
+            .unwrap();
+    }
+
+    /// One read, JSON mode, `ok`, its data checked against `schema`.
+    fn read(&self, verb: &str, extra: &[&str], schema: &str) -> Value {
+        let mut args = vec!["agent", verb, "--repo", self.root()];
+        args.extend_from_slice(extra);
+        args.push("--json");
+        checked(&args, &self.fixture.env, &[], 0, "ok", Some(schema))
+    }
+
+    fn list(&self) -> Value {
+        self.read("list", &[], "agent_list.schema.json")
+    }
+
+    /// What `agent list` says of each file's `published`, by path.
+    fn published(&self) -> BTreeMap<String, Value> {
+        self.list()["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().unwrap().to_owned(),
+                    file["published"].clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+fn published(rows: &[(&str, Value)]) -> BTreeMap<String, Value> {
+    rows.iter()
+        .map(|(path, value)| ((*path).to_owned(), value.clone()))
+        .collect()
+}
+
+/// Each file's `published` (decision 3, K-11): true while its blob is the
+/// published primary's, false once it changed or when it is not there, and
+/// null when there is nothing to compare with: no tracking ref, publication
+/// off, or no publication remote.
+#[test]
+fn agent_list_marks_each_file_published() {
+    let world = World::publishing();
+    let a = agent_path("a");
+    let b = agent_path("b");
+    let c = agent_path("c");
+    let d = agent_path("d");
+    let take = "take:\n  - queue: [build]\n";
+    // The workflow has actions, which the list gives as pairs.
+    world.commit_files(
+        &[(
+            WORKFLOW_PATH.to_owned(),
+            &format!("{WORKFLOW}\n[actions]\nopen = \"close\"\nreview = \"notify\"\n"),
+        )],
+        1,
+    );
+    world.commit_files(
+        &[
+            (a.clone(), &agent_file(take, "Work.\n")),
+            (b.clone(), &agent_file(take, "Work.\n")),
+        ],
+        1,
+    );
+
+    // A remote never fetched: nothing to compare with.
+    let nothing = published(&[
+        (WORKFLOW_PATH, Value::Null),
+        (&a, Value::Null),
+        (&b, Value::Null),
+    ]);
+    assert_eq!(world.published(), nothing);
+
+    // Every file as published.
+    world.publish_tip();
+    let all = published(&[
+        (WORKFLOW_PATH, json!(true)),
+        (&a, json!(true)),
+        (&b, json!(true)),
+    ]);
+    assert_eq!(world.published(), all);
+
+    // `b` changed after the ref was written; `c` is not there; `d` is
+    // invalid and not there either.
+    world.commit_files(&[(b.clone(), &agent_file(take, "Work harder.\n"))], 2);
+    world.commit_files(
+        &[
+            (c.clone(), &agent_file(take, "More.\n")),
+            (d.clone(), &agent_file("", "Broken.\n")),
+        ],
+        3,
+    );
+    let mixed = published(&[
+        (WORKFLOW_PATH, json!(true)),
+        (&a, json!(true)),
+        (&b, json!(false)),
+        (&c, json!(false)),
+        (&d, json!(false)),
+    ]);
+    assert_eq!(world.published(), mixed);
+
+    // The golden of the list, JSON and human, in this state.
+    let list = world.list();
+    assert_eq!(
+        list["data"]["workflow"]["actions"],
+        json!([{"status": "open", "action": "close"}, {"status": "review", "action": "notify"}]),
+        "{list}"
+    );
+    let files = list["data"]["files"].as_array().unwrap();
+    let broken = files
+        .iter()
+        .find(|file| file["path"] == d.as_str())
+        .unwrap();
+    assert_eq!(broken["problems"][0]["code"], "missing_key", "{list}");
+    assert_eq!(broken["problems"][0]["key"], "take", "{list}");
+    assert!(broken["digest"].is_string());
+    let root = world.fixture.repo.root.clone();
+    golden("agent_list", &list, &root);
+    let human = run(
+        &["agent", "list", "--repo", world.root()],
+        &world.fixture.env,
+        &[],
+    );
+    assert_eq!(human.status, 0);
+    cli::assert_cli_text_golden(
+        "agent_list_text",
+        &cli::run_text(&human),
+        &[(
+            fs::canonicalize(&root).unwrap().to_str().unwrap(),
+            "<repository>",
+        )],
+    );
+
+    // Publication off: the setting of the registration, not the file's.
+    world.publish_tip();
+    items::index(world.fixture.data.path())
+        .execute("UPDATE repositories SET publication = 'off'", [])
+        .unwrap();
+    assert_eq!(world.published(), nothing_in(&mixed));
+
+    // A repository with no publication remote at all.
+    let local = World::new();
+    local.commit_files(&[(a.clone(), &agent_file(take, "Work.\n"))], 1);
+    assert_eq!(
+        local.published(),
+        published(&[(WORKFLOW_PATH, Value::Null), (&a, Value::Null)])
+    );
+}
+
+/// `rows` with every value null.
+fn nothing_in(rows: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    rows.keys()
+        .map(|path| (path.clone(), Value::Null))
+        .collect()
+}
+
+/// What a repository holds, as a read could change it: its refs, its status
+/// and the text of its definition files in the working tree.
+/// Its refs, its status entries and the text of its definition files.
+type State = (Vec<(String, git2::Oid)>, Vec<(String, u32)>, Vec<String>);
+
+fn state_of(world: &World) -> State {
+    let repository = &world.fixture.repo.repository;
+    let refs = repository
+        .references()
+        .unwrap()
+        .map(|reference| {
+            let reference = reference.unwrap();
+            (
+                reference.name().unwrap().to_owned(),
+                reference.target().unwrap_or_else(git2::Oid::zero),
+            )
+        })
+        .collect();
+    let statuses = repository
+        .statuses(None)
+        .unwrap()
+        .iter()
+        .map(|entry| (entry.path().unwrap().to_owned(), entry.status().bits()))
+        .collect();
+    let files = [WORKFLOW_PATH, AGENT_PATH]
+        .iter()
+        .map(|path| fs::read_to_string(world.fixture.repo.root.join(path)).unwrap_or_default())
+        .collect();
+    (refs, statuses, files)
+}
+
+/// Decision 10: the reads need no checkout, a clean tree or any mode. Each
+/// row reads the primary branch as it is committed, and changes nothing.
+#[test]
+fn the_agent_reads_need_no_checkout_and_work_in_any_mode() {
+    struct Row {
+        label: &'static str,
+        arrange: fn(&World),
+        /// The agents the primary branch holds once arranged.
+        agents: &'static [&'static str],
+    }
+    let rows = [
+        Row {
+            label: "the root is on another branch, and the primary has moved on",
+            arrange: |world| {
+                let repository = &world.fixture.repo.repository;
+                // The branch `other` is where the primary was before the
+                // agent `late` was committed to it.
+                let before = repository.head().unwrap().peel_to_commit().unwrap();
+                repository.branch("other", &before, false).unwrap();
+                world.commit_files(
+                    &[(
+                        agent_path("late"),
+                        &agent_file("take:\n  - queue: [x]\n", "Late.\n"),
+                    )],
+                    5,
+                );
+                repository.set_head("refs/heads/other").unwrap();
+            },
+            agents: &["late", "reviewer"],
+        },
+        Row {
+            label: "the working tree is dirty",
+            arrange: |world| {
+                let root = &world.fixture.repo.root;
+                items::write(root, WORKFLOW_PATH, "this is not a workflow");
+                items::write(root, AGENT_PATH, "---\nnot an agent\n");
+                items::write(root, "untracked.txt", "x\n");
+            },
+            agents: &["reviewer"],
+        },
+        Row {
+            label: "the repository works by pull requests",
+            arrange: |world| {
+                support::commit_tracked_configuration(
+                    &world.fixture.repo,
+                    PULL_REQUEST_CONFIGURATION,
+                );
+            },
+            agents: &["reviewer"],
+        },
+    ];
+    for row in rows {
+        let world = World::new();
+        world.commit_files(
+            &[(
+                AGENT_PATH.to_owned(),
+                &agent_file("take:\n  - queue: [build]\n", "Review it.\n"),
+            )],
+            1,
+        );
+        (row.arrange)(&world);
+        let before = state_of(&world);
+
+        let list = world.list();
+        let names: Vec<_> = list["data"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|agent| agent["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, row.agents, "{}: {list}", row.label);
+        assert_eq!(
+            list["data"]["workflow"]["approval"], "review",
+            "{}",
+            row.label
+        );
+        let shown = world.read("show", &["--name", "reviewer"], "agent_show.schema.json");
+        assert_eq!(shown["data"]["valid"], true, "{}: {shown}", row.label);
+        let checked = world.read("check", &[], "agent_check.schema.json");
+        assert_eq!(checked["data"]["valid"], true, "{}: {checked}", row.label);
+
+        assert_eq!(
+            state_of(&world),
+            before,
+            "{}: the reads changed nothing",
+            row.label
+        );
+    }
+}
+
+/// `agent show` gives the file as it is committed, and its observation is
+/// what `agent save` accepts: the save lands, and the show after it says the
+/// new file.
+#[test]
+fn agent_show_gives_an_observation_agent_save_accepts() {
+    let world = World::new();
+    world.write(
+        ("agent", "add"),
+        REQUESTS[0],
+        &json!({
+            "name": "reviewer",
+            "harness": "claude",
+            "model": "opus",
+            "may_set": ["open"],
+            "take": [
+                {"queue": ["build"], "metadata": [{"key": "wave", "value": "07"}], "priority": [1, 2]},
+                {"status": ["open"], "no_assignee": true, "person_commented_since": true, "changed_since": "reviewer"}
+            ],
+            "body": "Review {ticket}.\nSecond line.\n",
+        }),
+        0,
+        "ok",
+    );
+    let shown = world.read("show", &["--name", "reviewer"], "agent_show.schema.json");
+    let data = &shown["data"];
+    assert_eq!(data["harness"], "claude", "{shown}");
+    assert_eq!(data["model"], "opus", "{shown}");
+    assert_eq!(data["may_set"], json!(["open"]), "{shown}");
+    assert_eq!(data["body"], "Review {ticket}.\nSecond line.\n", "{shown}");
+    assert_eq!(data["published"], Value::Null, "{shown}");
+    assert_eq!(data["valid"], true, "{shown}");
+    assert_eq!(data["problems"], json!([]), "{shown}");
+    assert_eq!(
+        data["take"][0],
+        json!({
+            "queue": ["build"], "status": null, "type": null, "project": null,
+            "team": null, "assignee": null, "no_assignee": null, "priority": [1, 2],
+            "metadata": [{"key": "wave", "value": "07"}],
+            "person_commented_since": null, "changed_since": null
+        }),
+        "{shown}"
+    );
+    assert_eq!(data["take"][1]["no_assignee"], true, "{shown}");
+    assert_eq!(data["take"][1]["changed_since"], "reviewer", "{shown}");
+    // The digest is the file's: what the write reported, and the observation
+    // is its text.
+    let digest = data["digest"].as_str().unwrap().to_owned();
+    assert_eq!(data["observation"], digest.as_str(), "{shown}");
+    let committed = world.committed(world.head(), AGENT_PATH).unwrap();
+    assert_eq!(digest, blake3::hash(&committed).to_hex().to_string());
+    golden("agent_show", &shown, &world.fixture.repo.root);
+
+    let saved = world.write(
+        ("agent", "save"),
+        REQUESTS[1],
+        &json!({"name": "reviewer", "observation": digest, "body": "Again.\n"}),
+        0,
+        "ok",
+    );
+    assert_eq!(saved["data"]["change"], "changed", "{saved}");
+    let again = world.read("show", &["--name", "reviewer"], "agent_show.schema.json");
+    assert_eq!(again["data"]["body"], "Again.\n", "{again}");
+    assert_ne!(again["data"]["digest"], digest.as_str(), "{again}");
+    // The old observation is not accepted any more.
+    let refused = world.write(
+        ("agent", "save"),
+        REQUESTS[2],
+        &json!({"name": "reviewer", "observation": digest, "body": "Once more.\n"}),
+        3,
+        "external_change",
+    );
+    assert!(refused["data"].is_null(), "{refused}");
+    // An agent the set does not have is path_not_found.
+    let missing = checked(
+        &[
+            "agent",
+            "show",
+            "--repo",
+            world.root(),
+            "--name",
+            "nobody",
+            "--json",
+        ],
+        &world.fixture.env,
+        &[],
+        2,
+        "path_not_found",
+        None,
+    );
+    assert!(missing["data"].is_null(), "{missing}");
+}
+
+/// `agent check` answers `ok` whatever the set holds, names every problem,
+/// and says what governs the root: here a second registration of the data
+/// directory serves the root's URL, so the root is contested.
+#[test]
+fn agent_check_names_every_problem_and_answers_ok() {
+    let world = World::publishing();
+    // An invalid workflow (its approval is no status) and two agents that
+    // are invalid in themselves, one by a missing key and one by an
+    // unknown status.
+    world.commit_files(
+        &[
+            (
+                WORKFLOW_PATH.to_owned(),
+                "statuses = [\"open\"]\napproval = \"gone\"\nserves = [\"ssh://git@example.com/org/nowhere.git\"]\n",
+            ),
+            (agent_path("one"), &agent_file("", "One.\n")),
+            (
+                agent_path("two"),
+                &agent_file("take:\n  - status: [nope]\n", "Two.\n"),
+            ),
+            (".manyhands/factory/notes.txt".to_owned(), "x\n"),
+        ],
+        1,
+    );
+    let checked = world.read("check", &[], "agent_check.schema.json");
+    let data = &checked["data"];
+    assert_eq!(data["valid"], false, "{checked}");
+    let problems: Vec<(String, String, Value)> = data["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|problem| {
+            (
+                problem["path"].as_str().unwrap().to_owned(),
+                problem["code"].as_str().unwrap().to_owned(),
+                problem["key"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            (
+                WORKFLOW_PATH.into(),
+                "unknown_status".into(),
+                json!("approval")
+            ),
+            (agent_path("one"), "missing_key".into(), json!("take")),
+            // The workflow does not parse, so `two` is not checked against it.
+            (
+                ".manyhands/factory/notes.txt".into(),
+                "unexpected_path".into(),
+                Value::Null
+            ),
+            // The workflow still serves what it names, and nothing is there.
+            (
+                WORKFLOW_PATH.into(),
+                "unmatched_url".into(),
+                json!("serves[0]")
+            ),
+        ],
+        "{checked}"
+    );
+    assert_eq!(data["governance"]["state"], "governed", "{checked}");
+
+    // A hub of the same data directory serving this URL contests the root.
+    let hub = support::born_repository();
+    support::commit_tracked_configuration(&hub, PUBLISHING_CONFIGURATION);
+    hub.repository
+        .remote("origin", "ssh://git@example.com/org/hub.git")
+        .unwrap();
+    items::write(
+        &hub.root,
+        WORKFLOW_PATH,
+        &format!("statuses = [\"open\"]\napproval = \"open\"\nserves = [\"{URL}\"]\n"),
+    );
+    items::commit(&hub, &[WORKFLOW_PATH], items::COMMITTED_AT);
+    manyhands::repository::RepositoryService::open_at(world.fixture.data.path())
+        .unwrap()
+        .enable(manyhands::repository::EnableRepositoryRequest {
+            root: hub.root.clone(),
+            primary_branch: "main".to_owned(),
+            identity: None,
+            operation_id: manyhands::repository::OperationId::new(),
+        })
+        .unwrap();
+    let contested = world.read("check", &[], "agent_check.schema.json");
+    let governance = &contested["data"]["governance"];
+    assert_eq!(governance["state"], "conflict", "{contested}");
+    assert_eq!(governance["complete"], true, "{contested}");
+    let mut sources: Vec<String> = governance["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| source.as_str().unwrap().to_owned())
+        .collect();
+    sources.sort();
+    let mut both = vec![
+        fs::canonicalize(&world.fixture.repo.root)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        fs::canonicalize(&hub.root)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+    ];
+    both.sort();
+    assert_eq!(sources, both, "{contested}");
+    golden_with_hub(
+        "agent_check",
+        &contested,
+        &world.fixture.repo.root,
+        &hub.root,
+    );
+    // The root's list says what it contests: itself, with the hub.
+    let list = world.list();
+    assert_eq!(list["data"]["covers"][0]["state"], "conflict", "{list}");
+}
+
+/// The golden of a read that names a second repository: both roots are
+/// placeholders, in the order of their paths so that the temporary
+/// directories' names do not decide it.
+fn golden_with_hub(name: &str, value: &Value, root: &std::path::Path, hub: &std::path::Path) {
+    let mut text = serde_json::to_value(value).unwrap();
+    let root = fs::canonicalize(root).unwrap().to_str().unwrap().to_owned();
+    let hub = fs::canonicalize(hub).unwrap().to_str().unwrap().to_owned();
+    if let Some(sources) = text["data"]["governance"]["sources"].as_array_mut() {
+        sources.sort_by_key(|source| source == hub.as_str());
+    }
+    cli::assert_cli_golden(
+        name,
+        &text,
+        &[(root.as_str(), "<repository>"), (hub.as_str(), "<hub>")],
+    );
+}
+
+#[test]
+fn a_repository_without_definitions_lists_nothing() {
+    // A registered repository whose primary commits a configuration and no
+    // factory directory.
+    let bare = Fixture::new();
+    support::commit_tracked_configuration(&bare.repo, &support::config_source());
+    let root = bare.repo.root.to_str().unwrap();
+    let read = |verb: &str, extra: &[&str], status, code, schema| {
+        let mut args = vec!["agent", verb, "--repo", root];
+        args.extend_from_slice(extra);
+        args.push("--json");
+        checked(&args, &bare.env, &[], status, code, schema)
+    };
+    let list = read("list", &[], 0, "ok", Some("agent_list.schema.json"));
+    let data = &list["data"];
+    assert_eq!(data["files"], json!([]), "{list}");
+    assert_eq!(data["workflow"], Value::Null, "{list}");
+    assert_eq!(data["agents"], json!([]), "{list}");
+    assert_eq!(data["covers"], json!([]), "{list}");
+    assert_eq!(data["governance"]["state"], "none", "{list}");
+    assert_eq!(data["governance"]["complete"], true, "{list}");
+    let check = read("check", &[], 0, "ok", Some("agent_check.schema.json"));
+    assert_eq!(check["data"]["valid"], true, "{check}");
+    assert_eq!(check["data"]["problems"], json!([]), "{check}");
+    read("show", &["--name", "any"], 2, "path_not_found", None);
+}
+
+/// Human output prints a prompt's control characters escaped, line by line:
+/// an escape sequence in a body never reaches the terminal.
+#[test]
+fn a_prompt_s_control_characters_are_escaped() {
+    let world = World::new();
+    world.commit_files(
+        &[(
+            AGENT_PATH.to_owned(),
+            &agent_file(
+                "take:\n  - queue: [build]\n",
+                "Be \x1b[31mred\x1b[0m.\r\nSecond\tline \u{7}.\n",
+            ),
+        )],
+        1,
+    );
+    let shown = run(
+        &[
+            "agent",
+            "show",
+            "--repo",
+            world.root(),
+            "--name",
+            "reviewer",
+        ],
+        &world.fixture.env,
+        &[],
+    );
+    assert_eq!(shown.status, 0);
+    let text = cli::stdout(&shown);
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert!(!text.contains('\u{7}') && !text.contains('\r') && !text.contains('\t'));
+    assert!(text.contains("Be \\u{1b}[31mred\\u{1b}[0m.\\r"), "{text}");
+    assert!(text.contains("Second\\tline \\u{7}."), "{text}");
+    // Line by line: the body's two lines are two lines of output.
+    let body: Vec<&str> = text
+        .lines()
+        .skip_while(|line| *line != "Body:")
+        .skip(1)
+        .collect();
+    assert_eq!(body.len(), 2, "{text}");
+    // The JSON keeps the bytes, escaped as JSON escapes them.
+    let json = world.read("show", &["--name", "reviewer"], "agent_show.schema.json");
+    assert_eq!(
+        json["data"]["body"],
+        "Be \u{1b}[31mred\u{1b}[0m.\r\nSecond\tline \u{7}.\n"
+    );
 }

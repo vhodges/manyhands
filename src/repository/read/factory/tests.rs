@@ -12,8 +12,8 @@ use crate::{
     canonical::{CONFIG_PATH, ItemId},
     factory::{RegisteredSet, WORKFLOW_PATH},
     repository::{
-        AddRemoteRequest, EnableRepositoryRequest, OperationId, REGISTRY_FILE, RepositoryService,
-        SetPublicationRemoteRequest,
+        AddRemoteRequest, EnableRepositoryRequest, OperationId, Publication, REGISTRY_FILE,
+        RepositoryService, SetPublicationRemoteRequest,
         mutation::RequestId,
         open_registry,
         setup::record::{self, SetupKind, SetupRecord},
@@ -449,4 +449,264 @@ fn definition_sets_read_each_registration_at_its_tip() {
             assert_eq!(registered.has_configuration, !pending, "{registered:?}");
         }
     }
+}
+
+fn agent_file(body: &str) -> Vec<u8> {
+    format!("---\nharness: claude\ntake:\n  - queue: [build]\n---\n{body}").into_bytes()
+}
+
+fn resolved(world: &World, name: &str) -> super::ResolvedRepository {
+    world.service.resolve_repository(&world.root(name)).unwrap()
+}
+
+fn text(world: &World, name: &str) -> String {
+    world.root(name).to_str().unwrap().to_owned()
+}
+
+const AGENT_PATH: &str = ".manyhands/factory/agents/a.md";
+
+/// Each file's `published` as `published_blob` marks it: the same blob as at
+/// the published primary is true; a changed blob and one that is not there
+/// are false; publication off, no publication remote and a remote never
+/// fetched give none (decision 3, K-11).
+#[test]
+fn published_blob_marks_a_file_by_the_published_primary() {
+    let mut world = World::new();
+    let remote = Some(REMOTE);
+    world.register("equal", remote, Some(workflow("h:one")));
+    let tip = world.repository("equal").refname_to_id("refs/heads/main");
+    world
+        .repository("equal")
+        .reference("refs/remotes/origin/main", tip.unwrap(), true, "fixture")
+        .unwrap();
+    world.register("changed", remote, Some(workflow("h:one")));
+    world.publish("changed", &[(WORKFLOW_PATH, &workflow("h:two"))]);
+    // The published primary is the commit before the workflow was added.
+    world.register("absent", remote, Some(workflow("h:one")));
+    let tip = world.repository("absent").refname_to_id("refs/heads/main");
+    let before = world
+        .repository("absent")
+        .find_commit(tip.unwrap())
+        .unwrap()
+        .parent_id(0)
+        .unwrap();
+    world
+        .repository("absent")
+        .reference("refs/remotes/origin/main", before, true, "fixture")
+        .unwrap();
+    world.register("never_fetched", remote, Some(workflow("h:one")));
+    world.register("no_remote", None, Some(workflow("h:one")));
+    // A tracking ref that is there for a remote the configuration does not
+    // name is not the published primary.
+    world.publish("no_remote", &[(WORKFLOW_PATH, &workflow("h:one"))]);
+
+    let rows = [
+        ("equal", Publication::On, Some(true)),
+        ("equal", Publication::Off, None),
+        ("changed", Publication::On, Some(false)),
+        ("absent", Publication::On, Some(false)),
+        ("never_fetched", Publication::On, None),
+        ("no_remote", Publication::On, None),
+    ];
+    for (name, publication, expected) in rows {
+        let repository = world.repository(name);
+        let local = repository.refname_to_id("refs/heads/main").unwrap();
+        let configuration = super::configuration_at(repository, local).unwrap();
+        assert_eq!(
+            super::published_blob(repository, &configuration, publication, WORKFLOW_PATH),
+            expected,
+            "{name} with publication {publication:?}"
+        );
+    }
+}
+
+/// The reads over several registrations: `covers` names the registrations
+/// the root's set governs or contests, every member of a source that another
+/// root names; an unmatched `serves` URL is the root's own problem; an
+/// unreadable registration makes every judgement incomplete; and a set that
+/// is invalid is still an `ok` answer.
+#[test]
+fn the_agent_reads_give_covers_governance_and_every_problem() {
+    let mut world = World::new();
+    let target = "ssh://git@example.com/org/target.git";
+    let nowhere = "ssh://git@example.com/org/nowhere.git";
+    world.register("target", Some(target), None);
+    // Two clones of one hub with the same files are one source; a second
+    // hub with other files serves the target too.
+    let hub_url = "ssh://git@example.com/org/hub.git";
+    let hub = format!(
+        "statuses = [\"open\"]\napproval = \"open\"\nserves = [\"{target}\", \"{nowhere}\"]\n"
+    )
+    .into_bytes();
+    world.register("hub_b", Some(hub_url), Some(hub.clone()));
+    world.register("hub_a", Some(hub_url), Some(hub));
+    world.register(
+        "rival",
+        Some("ssh://git@example.com/org/rival.git"),
+        Some(workflow(target)),
+    );
+    write(
+        world.repository("hub_a"),
+        AGENT_PATH,
+        &agent_file("Work.\n"),
+    );
+    commit(world.repository("hub_a"));
+    write(
+        world.repository("hub_b"),
+        AGENT_PATH,
+        &agent_file("Work.\n"),
+    );
+    commit(world.repository("hub_b"));
+
+    // The hubs' source is named by the first of their roots in byte order
+    // (the temporary names are random), and holds both: both are covered by
+    // it, and so is the target, which the rival contests.
+    let first = text(&world, "hub_a").min(text(&world, "hub_b"));
+    let listed = world
+        .service
+        .agent_list(&resolved(&world, "hub_b"))
+        .unwrap();
+    let covers: Vec<_> = listed
+        .covers
+        .iter()
+        .map(|covered| (covered.root.clone(), covered.state))
+        .collect();
+    let mut expected = vec![
+        (text(&world, "hub_a"), "governed"),
+        (text(&world, "hub_b"), "governed"),
+        (text(&world, "target"), "conflict"),
+    ];
+    expected.sort();
+    let mut covers = covers;
+    covers.sort();
+    assert_eq!(covers, expected);
+    assert_eq!(listed.governance.root, text(&world, "hub_b"));
+    assert_eq!(listed.governance.state, "governed");
+    assert_eq!(listed.governance.sources, [first]);
+    assert!(listed.governance.complete);
+    assert!(listed.governance.unreadable.is_empty());
+
+    // The rival covers its own repository and contests the target.
+    let rival = world
+        .service
+        .agent_list(&resolved(&world, "rival"))
+        .unwrap();
+    let mut covers: Vec<_> = rival
+        .covers
+        .iter()
+        .map(|covered| (covered.root.clone(), covered.state))
+        .collect();
+    covers.sort();
+    let mut expected = vec![
+        (text(&world, "rival"), "governed"),
+        (text(&world, "target"), "conflict"),
+    ];
+    expected.sort();
+    assert_eq!(covers, expected);
+
+    // A registration with no set covers nothing.
+    let target_list = world
+        .service
+        .agent_list(&resolved(&world, "target"))
+        .unwrap();
+    assert!(target_list.files.is_empty() && target_list.covers.is_empty());
+    assert!(target_list.workflow.is_none() && target_list.agents.is_empty());
+    assert_eq!(target_list.governance.state, "conflict");
+
+    // The unmatched URL is the hub's problem, in `agent check`.
+    let checked = world
+        .service
+        .agent_check(&resolved(&world, "hub_a"))
+        .unwrap();
+    assert!(checked.valid);
+    let problems: Vec<_> = checked
+        .problems
+        .iter()
+        .map(|problem| (problem.path.as_str(), problem.code, problem.key.as_deref()))
+        .collect();
+    assert_eq!(
+        problems,
+        [(WORKFLOW_PATH, "unmatched_url", Some("serves[1]"))]
+    );
+    // And not the rival's, whose source is another.
+    let rival = world
+        .service
+        .agent_check(&resolved(&world, "rival"))
+        .unwrap();
+    assert!(rival.valid && rival.problems.is_empty());
+
+    // An invalid agent is a problem of its file and does not make the set
+    // invalid; an invalid workflow does.
+    write(
+        world.repository("rival"),
+        AGENT_PATH,
+        b"---\nharness: claude\n---\nWork.\n",
+    );
+    commit(world.repository("rival"));
+    let rival = world
+        .service
+        .agent_check(&resolved(&world, "rival"))
+        .unwrap();
+    let problems: Vec<_> = rival
+        .problems
+        .iter()
+        .map(|problem| (problem.path.as_str(), problem.code, problem.key.as_deref()))
+        .collect();
+    assert_eq!(problems, [(AGENT_PATH, "missing_key", Some("take"))]);
+    assert!(rival.valid);
+    write(world.repository("rival"), WORKFLOW_PATH, b"not = [toml\n");
+    commit(world.repository("rival"));
+    let rival = world
+        .service
+        .agent_check(&resolved(&world, "rival"))
+        .unwrap();
+    assert!(!rival.valid);
+    let list = world
+        .service
+        .agent_list(&resolved(&world, "rival"))
+        .unwrap();
+    assert!(list.workflow.is_none());
+    let files: Vec<_> = list
+        .files
+        .iter()
+        .map(|file| {
+            (
+                file.path.as_str(),
+                file.problems.iter().map(|p| p.code).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (AGENT_PATH, vec!["missing_key"]),
+            (WORKFLOW_PATH, vec!["malformed_toml"])
+        ]
+    );
+
+    // One registration that cannot be read makes every judgement incomplete,
+    // and answers its own `agent show` with its code and the others' `ok`.
+    world.register("gone", Some(REMOTE), Some(workflow(target)));
+    let gone = world
+        .service
+        .resolve_repository(&world.root("gone"))
+        .unwrap();
+    fs::remove_dir_all(world.root("gone")).unwrap();
+    let checked = world
+        .service
+        .agent_check(&resolved(&world, "hub_a"))
+        .unwrap();
+    assert!(!checked.governance.complete);
+    assert_eq!(checked.governance.unreadable, [text(&world, "gone")]);
+    let own = world.service.agent_check(&gone).unwrap();
+    assert!(!own.valid);
+    assert_eq!(own.governance.state, "unreadable");
+    assert_eq!(
+        own.governance.code,
+        Some(ResultCode::RepositoryInaccessible)
+    );
+    assert_eq!(
+        world.service.agent_show(&gone, "a").err().map(|e| e.code()),
+        Some(ResultCode::RepositoryInaccessible)
+    );
 }

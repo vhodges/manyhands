@@ -1,11 +1,12 @@
 use super::render::{Human, field};
 use manyhands::forge;
 use manyhands::repository::{
-    CommentListDto, CycleListDto, DependencyTreeDto, DependencyTreeNodeDto, DocumentFolderListDto,
-    HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto, ItemDtoKind, ItemListDto,
-    KeyDto, KeyListDto, NewIdDto, OperationDto, OperationListDto, PlanDto, PollingStatusDto,
-    ProblemDto, PublicKeyDto, Publication, RemoteDto, RemoteListDto, RepositoryInspectionDto,
-    RepositoryListDto, RepositorySetupDto,
+    AgentCheckDto, AgentListDto, AgentShowDto, CommentListDto, CycleListDto,
+    DefinitionGovernanceDto, DefinitionProblemDto, DependencyTreeDto, DependencyTreeNodeDto,
+    DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityDto, IndexStatusDto, ItemDto,
+    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, NewIdDto, OperationDto, OperationListDto,
+    PlanDto, PollingStatusDto, ProblemDto, PublicKeyDto, Publication, RemoteDto, RemoteListDto,
+    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, TakeAlternativeDto,
 };
 
 fn text(stdout: String) -> Human {
@@ -634,6 +635,203 @@ pub fn ticket_plan(data: &PlanDto) -> Human {
     }
     index_note(&mut output, data.index.state.as_str());
     incomplete(&mut output, data.complete);
+    output
+}
+
+/// A list as one escaped, comma-separated text, `-` for none.
+fn joined(values: &[String]) -> String {
+    if values.is_empty() {
+        "-".to_owned()
+    } else {
+        values
+            .iter()
+            .map(|value| field(value))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn flag(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "-",
+    }
+}
+
+fn problem_line(indent: &str, problem: &DefinitionProblemDto) -> String {
+    format!(
+        "{indent}problem  {}  {}  {}\n",
+        field(&problem.path),
+        problem.code,
+        optional(problem.key.as_deref())
+    )
+}
+
+fn governance_lines(governance: &DefinitionGovernanceDto) -> String {
+    let mut lines = format!(
+        "governance  {}  complete={}  sources={}",
+        governance.state,
+        governance.complete,
+        joined(&governance.sources)
+    );
+    if let Some(code) = governance.code {
+        lines.push_str(&format!("  code={}", code.as_str()));
+    }
+    lines.push('\n');
+    if !governance.unreadable.is_empty() {
+        lines.push_str(&format!("unreadable  {}\n", joined(&governance.unreadable)));
+    }
+    lines
+}
+
+pub fn agent_list(data: &AgentListDto) -> Human {
+    let mut output = text(String::new());
+    for file in &data.files {
+        output.stdout.push_str(&format!(
+            "file  {}  digest={}  published={}  problems={}\n",
+            field(&file.path),
+            optional(file.digest.as_deref()),
+            flag(file.published),
+            file.problems.len()
+        ));
+        for problem in &file.problems {
+            output.stdout.push_str(&problem_line("  ", problem));
+        }
+    }
+    if let Some(workflow) = &data.workflow {
+        output.stdout.push_str(&format!(
+            "workflow  statuses={}  approval={}  reserved_statuses={}  reserved_fields={}  serves={}\n",
+            joined(&workflow.statuses),
+            field(&workflow.approval),
+            joined(&workflow.reserved_statuses),
+            joined(&workflow.reserved_fields),
+            joined(&workflow.serves)
+        ));
+        for queue in &workflow.queues {
+            output.stdout.push_str(&format!(
+                "queue  {}  owner={}\n",
+                field(&queue.name),
+                field(&queue.owner)
+            ));
+        }
+        for action in &workflow.actions {
+            output.stdout.push_str(&format!(
+                "action  {}  {}\n",
+                field(&action.status),
+                action.action
+            ));
+        }
+    }
+    for agent in &data.agents {
+        output.stdout.push_str(&format!(
+            "agent  {}  harness={}  model={}  valid={}\n",
+            field(&agent.name),
+            optional(agent.harness.as_deref()),
+            optional(agent.model.as_deref()),
+            agent.valid
+        ));
+    }
+    output.stdout.push_str(&governance_lines(&data.governance));
+    for covered in &data.covers {
+        output.stdout.push_str(&format!(
+            "covers  {}  {}\n",
+            field(&covered.root),
+            covered.state
+        ));
+    }
+    governance_note(&mut output, &data.governance);
+    output
+}
+
+/// A judgement made while a registration could not be read says so.
+fn governance_note(output: &mut Human, governance: &DefinitionGovernanceDto) {
+    if !governance.complete {
+        output
+            .notes
+            .push("Governance is incomplete: a registration could not be read.".to_owned());
+    }
+}
+
+/// One alternative's stated conditions, as `name=value` words.
+fn take_words(alternative: &TakeAlternativeDto) -> String {
+    let mut words = Vec::new();
+    let mut list = |name: &str, values: &Option<Vec<String>>| {
+        if let Some(values) = values {
+            words.push(format!("{name}={}", joined(values)));
+        }
+    };
+    list("queue", &alternative.queue);
+    list("status", &alternative.status);
+    list("type", &alternative.ticket_type);
+    list("project", &alternative.project);
+    list("team", &alternative.team);
+    list("assignee", &alternative.assignee);
+    if alternative.no_assignee == Some(true) {
+        words.push("no_assignee=true".to_owned());
+    }
+    if let Some(priority) = &alternative.priority {
+        let priority: Vec<String> = priority.iter().map(u32::to_string).collect();
+        words.push(format!("priority={}", priority.join(",")));
+    }
+    if let Some(metadata) = &alternative.metadata {
+        let pairs: Vec<String> = metadata
+            .iter()
+            .map(|pair| format!("{}={}", field(&pair.key), field(&pair.value)))
+            .collect();
+        words.push(format!("metadata={}", pairs.join(",")));
+    }
+    if alternative.person_commented_since == Some(true) {
+        words.push("person_commented_since=true".to_owned());
+    }
+    if let Some(agent) = &alternative.changed_since {
+        words.push(format!("changed_since={}", field(agent)));
+    }
+    words.join("  ")
+}
+
+pub fn agent_show(data: &AgentShowDto) -> Human {
+    let mut output = text(format!(
+        "Name: {}\nHarness: {}\nModel: {}\nMay set: {}\nDigest: {}\nObservation: {}\nPublished: {}\nValid: {}\n",
+        field(&data.name),
+        optional(data.harness.as_deref()),
+        optional(data.model.as_deref()),
+        data.may_set
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), joined),
+        optional(data.digest.as_deref()),
+        optional(data.observation.as_deref()),
+        flag(data.published),
+        data.valid
+    ));
+    for (index, alternative) in data.take.iter().flatten().enumerate() {
+        output.stdout.push_str(&format!(
+            "Take {}: {}\n",
+            index + 1,
+            take_words(alternative)
+        ));
+    }
+    for problem in &data.problems {
+        output.stdout.push_str(&problem_line("", problem));
+    }
+    if let Some(body) = &data.body {
+        output.stdout.push_str("Body:\n");
+        // Line by line, so that no control character in the prompt reaches
+        // the terminal and the lines stay lines.
+        for line in body.strip_suffix('\n').unwrap_or(body).split('\n') {
+            output.stdout.push_str(&format!("  {}\n", field(line)));
+        }
+    }
+    output
+}
+
+pub fn agent_check(data: &AgentCheckDto) -> Human {
+    let mut output = text(format!("valid  {}\n", data.valid));
+    for problem in &data.problems {
+        output.stdout.push_str(&problem_line("", problem));
+    }
+    output.stdout.push_str(&governance_lines(&data.governance));
+    governance_note(&mut output, &data.governance);
     output
 }
 

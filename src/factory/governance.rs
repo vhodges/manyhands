@@ -101,15 +101,27 @@ pub struct RepositoryGovernance {
     pub complete: bool,
 }
 
+/// A source and the registrations it holds: `name` is its first root in byte
+/// order, the one `RepositoryGovernance::sources` names it by, and `members`
+/// are every root whose set (or approved coverage) it is, in the order the
+/// registrations were given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceSource {
+    pub name: PathBuf,
+    pub members: Vec<PathBuf>,
+}
+
 /// The governance of every registration of one data directory, in the order
 /// given. `unreadable` lists the unreadable roots; `problems` hold the
 /// `unmatched_url` problems of the workflows read, each with the root that
-/// names its source.
+/// names its source; `sources` lists the sources by name, in byte order, with
+/// their members, so a read can tell which source a registration belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Governance {
     pub repositories: Vec<RepositoryGovernance>,
     pub unreadable: Vec<PathBuf>,
     pub problems: Vec<(PathBuf, DefinitionProblem)>,
+    pub sources: Vec<GovernanceSource>,
 }
 
 /// The repository a registration belongs to: registrations with one URL are
@@ -313,10 +325,22 @@ pub fn governance(sets: &[RegisteredSet], approved: Option<&ApprovedCoverage>) -
             }
         })
         .collect();
+    let sources = sources
+        .iter()
+        .map(|(name, source)| GovernanceSource {
+            name: name.clone(),
+            members: source
+                .members
+                .iter()
+                .map(|&member| sets[member].root.clone())
+                .collect(),
+        })
+        .collect();
     Governance {
         repositories,
         unreadable,
         problems,
+        sources,
     }
 }
 

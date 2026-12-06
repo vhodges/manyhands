@@ -1,14 +1,25 @@
 //! Every registration's definition set, read at a tip (design Part B).
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use git2::{ErrorCode, Oid, Repository};
 
-use super::{ReadError, RepositorySummaryDto};
+use super::{
+    AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, CoveredRegistrationDto,
+    DefinitionFileDto, DefinitionGovernanceDto, DefinitionProblemDto, MetadataConditionDto,
+    PresenceFilter, ReadError, RepositorySummaryDto, ResolvedRepository, TakeAlternativeDto,
+    WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
+};
 use crate::{
     canonical::{self, Integration, RepositoryConfig},
-    factory::{DefinitionSet, RegisteredSet, RepositoryUrl, read_definition_set},
-    repository::{RepositoryService, remote::RemoteRefPlan, setup::record::SetupKind},
+    factory::{
+        AgentEntry, DefinitionProblem, DefinitionSet, Governance, GovernanceState, RegisteredSet,
+        RepositoryUrl, TakeAlternative, WORKFLOW_PATH, agent_body, governance, read_definition_set,
+    },
+    repository::{Publication, RepositoryService, remote::RemoteRefPlan, setup::record::SetupKind},
     results::ResultCode,
 };
 
@@ -41,6 +52,383 @@ impl RepositoryService {
             .map(|registration| registered_set(registration, tip))
             .collect())
     }
+}
+
+impl RepositoryService {
+    /// The definition set at the root's local primary, each file marked
+    /// published or not, with the repository's governance in the data
+    /// directory in use and the registrations the set governs or contests
+    /// (design Part E).
+    ///
+    /// It reads refs, so it needs neither the primary checked out nor a clean
+    /// working tree, and it refuses in no mode (decision 10).
+    pub fn agent_list(&self, repo: &ResolvedRepository) -> Result<AgentListDto, ReadError> {
+        let read = self.root_definitions(repo)?;
+        let set = read.set();
+        Ok(AgentListDto {
+            files: set.map_or_else(Vec::new, |set| {
+                set.files
+                    .iter()
+                    .map(|file| DefinitionFileDto {
+                        path: file.path.clone(),
+                        digest: file.digest.map(|digest| digest.to_hex()),
+                        published: read.published(&file.path),
+                        problems: problems_of_file(set, &file.path)
+                            .iter()
+                            .map(problem_dto)
+                            .collect(),
+                    })
+                    .collect()
+            }),
+            workflow: set
+                .and_then(|set| set.workflow.as_ref())
+                .and_then(|workflow| workflow.as_ref().ok())
+                .map(|workflow| WorkflowSummaryDto {
+                    statuses: workflow.statuses.clone(),
+                    approval: workflow.approval.clone(),
+                    reserved_statuses: workflow.reserved_statuses.clone(),
+                    reserved_fields: workflow.reserved_fields.clone(),
+                    serves: workflow
+                        .serves
+                        .iter()
+                        .map(|text| {
+                            RepositoryUrl::parse(text)
+                                .map_or_else(|| text.clone(), |url| url.as_str().to_owned())
+                        })
+                        .collect(),
+                    queues: workflow
+                        .queues
+                        .iter()
+                        .map(|queue| WorkflowQueueDto {
+                            name: queue.name.clone(),
+                            owner: queue.owner.clone(),
+                        })
+                        .collect(),
+                    actions: workflow
+                        .actions
+                        .iter()
+                        .map(|(status, action)| WorkflowActionDto {
+                            status: status.clone(),
+                            action: action.as_str(),
+                        })
+                        .collect(),
+                }),
+            agents: set.map_or_else(Vec::new, |set| {
+                set.agents
+                    .iter()
+                    .map(|entry| AgentSummaryDto {
+                        name: entry.name.clone(),
+                        harness: entry.parsed.as_ref().ok().map(|a| a.harness.clone()),
+                        model: entry.parsed.as_ref().ok().and_then(|a| a.model.clone()),
+                        valid: entry.is_valid(),
+                    })
+                    .collect()
+            }),
+            governance: read.governance_dto(),
+            covers: read.covers(),
+        })
+    }
+
+    /// One agent: its parsed definition, its body and the observation
+    /// `agent save` takes. An agent the set does not have is
+    /// `path_not_found`; a root that could not be read gives its own code.
+    pub fn agent_show(
+        &self,
+        repo: &ResolvedRepository,
+        name: &str,
+    ) -> Result<AgentShowDto, ReadError> {
+        let read = self.root_definitions(repo)?;
+        let set = match &read.sets[read.index].set {
+            Err(code) => return Err(repo.failure(ReadError::new(*code))),
+            Ok(set) => set.as_ref(),
+        };
+        let (set, entry) = set
+            .and_then(|set| Some((set, set.agents.iter().find(|entry| entry.name == name)?)))
+            .ok_or_else(|| repo.failure(ReadError::new(ResultCode::PathNotFound)))?;
+        let file = set.files.iter().find(|file| file.path == entry.path);
+        let parsed = entry.parsed.as_ref().ok();
+        let digest = file
+            .and_then(|file| file.digest)
+            .map(|digest| digest.to_hex());
+        Ok(AgentShowDto {
+            name: entry.name.clone(),
+            harness: parsed.map(|agent| agent.harness.clone()),
+            model: parsed.and_then(|agent| agent.model.clone()),
+            may_set: parsed.map(|agent| agent.may_set.clone()),
+            take: parsed.map(|agent| agent.take.iter().map(take_dto).collect()),
+            body: file
+                .and_then(|file| file.bytes.as_deref())
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(agent_body)
+                .map(str::to_owned),
+            observation: digest.clone(),
+            digest,
+            published: read.published(&entry.path),
+            valid: entry.is_valid(),
+            problems: problems_of_file(set, &entry.path)
+                .iter()
+                .map(problem_dto)
+                .collect(),
+        })
+    }
+
+    /// Every problem of the set at the root's local primary, whether the set
+    /// is valid, and the root's governance. It answers whatever the set
+    /// holds.
+    pub fn agent_check(&self, repo: &ResolvedRepository) -> Result<AgentCheckDto, ReadError> {
+        let read = self.root_definitions(repo)?;
+        let set = read.set();
+        let mut problems: Vec<DefinitionProblem> = set.map_or_else(Vec::new, set_problems);
+        // A `serves` URL no registration has belongs to the workflow of the
+        // source the root is in.
+        if let Some(source) = read.source() {
+            problems.extend(
+                read.governance
+                    .problems
+                    .iter()
+                    .filter(|(name, _)| *name == source.name)
+                    .map(|(_, problem)| problem.clone()),
+            );
+        }
+        Ok(AgentCheckDto {
+            // A set with no definition file is nothing to be invalid; a root
+            // that could not be read is not valid.
+            valid: match &read.sets[read.index].set {
+                Err(_) => false,
+                Ok(_) => set.is_none_or(DefinitionSet::is_valid),
+            },
+            problems: problems.iter().map(problem_dto).collect(),
+            governance: read.governance_dto(),
+        })
+    }
+
+    /// The root's registration among every registration of the data
+    /// directory, its set at the local primary, which of its files are
+    /// published, and the governance judged from the tips.
+    fn root_definitions(&self, repo: &ResolvedRepository) -> Result<RootDefinitions, ReadError> {
+        let listed = self.list_repositories().map_err(|e| repo.failure(e))?;
+        let index = listed
+            .items
+            .iter()
+            .position(|item| Path::new(&item.root) == repo.root())
+            .ok_or_else(|| repo.failure(ReadError::new(ResultCode::RepositoryNotRegistered)))?;
+        let sets: Vec<RegisteredSet> = listed
+            .items
+            .iter()
+            .map(|registration| registered_set(registration, DefinitionTip::Local))
+            .collect();
+        let governance = governance(&sets, None);
+        let mut published = BTreeMap::new();
+        if let Ok(Some(set)) = &sets[index].set {
+            let repository = repo.open()?;
+            let primary = listed.items[index]
+                .configuration
+                .primary_branch
+                .as_deref()
+                .ok_or_else(|| repo.failure(ReadError::new(ResultCode::InvalidConfiguration)))?;
+            let local = commit_at(&repository, &format!("refs/heads/{primary}"))
+                .and_then(|commit| commit.ok_or(ResultCode::InvalidConfiguration))
+                .map_err(|code| repo.failure(ReadError::new(code)))?;
+            let configuration = configuration_at(&repository, local)
+                .map_err(|code| repo.failure(ReadError::new(code)))?;
+            for file in &set.files {
+                published.insert(
+                    file.path.clone(),
+                    published_blob(
+                        &repository,
+                        &configuration,
+                        listed.items[index].publication,
+                        &file.path,
+                    ),
+                );
+            }
+        }
+        Ok(RootDefinitions {
+            sets,
+            index,
+            governance,
+            published,
+        })
+    }
+}
+
+/// What the definition reads share about the root they read.
+struct RootDefinitions {
+    /// Every registration of the data directory, by root.
+    sets: Vec<RegisteredSet>,
+    /// The root's place in `sets`.
+    index: usize,
+    governance: Governance,
+    /// Whether each of the root's files is published, by path.
+    published: BTreeMap<String, Option<bool>>,
+}
+
+impl RootDefinitions {
+    /// The root's set, when it has one: a tip with no definition file is none.
+    fn set(&self) -> Option<&DefinitionSet> {
+        match &self.sets[self.index].set {
+            Ok(Some(set)) if !set.files.is_empty() => Some(set),
+            _ => None,
+        }
+    }
+
+    fn published(&self, path: &str) -> Option<bool> {
+        self.published.get(path).copied().flatten()
+    }
+
+    /// The source the root belongs to, when it is in one.
+    fn source(&self) -> Option<&crate::factory::GovernanceSource> {
+        let root = &self.sets[self.index].root;
+        self.governance
+            .sources
+            .iter()
+            .find(|source| source.members.contains(root))
+    }
+
+    fn governance_dto(&self) -> DefinitionGovernanceDto {
+        let own = &self.governance.repositories[self.index];
+        DefinitionGovernanceDto {
+            root: path_text(&own.root),
+            state: own.state.as_str(),
+            sources: own.sources.iter().map(|root| path_text(root)).collect(),
+            code: own.code,
+            complete: own.complete,
+            unreadable: self
+                .governance
+                .unreadable
+                .iter()
+                .map(|root| path_text(root))
+                .collect(),
+        }
+    }
+
+    /// The registrations the root's source covers, in the registry's order:
+    /// those it alone covers are governed, those another source covers too
+    /// are contested.
+    fn covers(&self) -> Vec<CoveredRegistrationDto> {
+        let Some(source) = self.source() else {
+            return Vec::new();
+        };
+        self.governance
+            .repositories
+            .iter()
+            .filter(|covered| {
+                matches!(
+                    covered.state,
+                    GovernanceState::Governed | GovernanceState::Conflict
+                ) && covered.sources.contains(&source.name)
+            })
+            .map(|covered| CoveredRegistrationDto {
+                root: path_text(&covered.root),
+                state: covered.state.as_str(),
+            })
+            .collect()
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn problem_dto(problem: &DefinitionProblem) -> DefinitionProblemDto {
+    DefinitionProblemDto {
+        path: problem.path.clone(),
+        code: problem.code.as_str(),
+        key: problem.key.clone(),
+    }
+}
+
+/// The problems of the file at `path`: the workflow's, or the agent's.
+fn problems_of_file(set: &DefinitionSet, path: &str) -> Vec<DefinitionProblem> {
+    if path == WORKFLOW_PATH {
+        return match &set.workflow {
+            Some(Err(problems)) => problems.clone(),
+            _ => Vec::new(),
+        };
+    }
+    set.agents
+        .iter()
+        .find(|entry| entry.path == path)
+        .map_or_else(Vec::new, agent_problems)
+}
+
+fn agent_problems(entry: &AgentEntry) -> Vec<DefinitionProblem> {
+    entry.parsed.as_ref().err().cloned().unwrap_or_default()
+}
+
+/// Every problem of the set: the workflow's, each agent's in path order, and
+/// the set's own.
+fn set_problems(set: &DefinitionSet) -> Vec<DefinitionProblem> {
+    let mut problems = problems_of_file(set, WORKFLOW_PATH);
+    for entry in &set.agents {
+        problems.extend(agent_problems(entry));
+    }
+    problems.extend(set.problems.iter().cloned());
+    problems
+}
+
+/// One alternative as the input of `agent add` spells it. A condition the
+/// alternative does not state is `null`; the readiness every alternative has
+/// is not a member.
+fn take_dto(alternative: &TakeAlternative) -> TakeAlternativeDto {
+    let filter = &alternative.filter;
+    let list = |values: &[String]| (!values.is_empty()).then(|| values.to_vec());
+    let present = |presence: &PresenceFilter| match presence {
+        PresenceFilter::AnyOf(values) => Some(values.clone()),
+        PresenceFilter::Any | PresenceFilter::Absent => None,
+    };
+    TakeAlternativeDto {
+        queue: present(&filter.queue),
+        status: list(&filter.status),
+        ticket_type: list(&filter.ticket_type),
+        project: list(&filter.project),
+        team: list(&filter.team),
+        assignee: present(&filter.assignee),
+        no_assignee: matches!(filter.assignee, PresenceFilter::Absent).then_some(true),
+        priority: (!filter.priority.is_empty()).then(|| filter.priority.clone()),
+        metadata: (!filter.metadata.is_empty()).then(|| {
+            filter
+                .metadata
+                .iter()
+                .map(|pair| MetadataConditionDto {
+                    key: pair.key.clone(),
+                    value: pair.value.clone().unwrap_or_default(),
+                })
+                .collect()
+        }),
+        person_commented_since: alternative.person_commented_since.then_some(true),
+        changed_since: alternative.changed_since.clone(),
+    }
+}
+
+/// Whether the blob of `path` at the local primary is the blob of `path` at
+/// the published primary, the tracking ref of the configuration's publication
+/// remote (decision 3, K-11): `Some(true)` when they are the same,
+/// `Some(false)` when they differ or the published primary has no such file,
+/// and `None` when the registration has publication off, there is no
+/// publication remote, the tracking ref was never fetched, or the local
+/// primary has no such file.
+pub(crate) fn published_blob(
+    repository: &Repository,
+    config: &RepositoryConfig,
+    publication: Publication,
+    path: &str,
+) -> Option<bool> {
+    if publication == Publication::Off {
+        return None;
+    }
+    let remote = config.publication_remote.as_deref()?;
+    let plan = RemoteRefPlan::from_configuration(remote, &config.primary_branch).ok()?;
+    let published = commit_at(repository, plan.primary().tracking_ref()).ok()??;
+    let local = commit_at(repository, &format!("refs/heads/{}", config.primary_branch)).ok()??;
+    let local = blob_at(repository, local, path)?;
+    Some(blob_at(repository, published, path) == Some(local))
+}
+
+/// The object `path` names in the tree of `commit`.
+fn blob_at(repository: &Repository, commit: Oid, path: &str) -> Option<Oid> {
+    let tree = repository.find_commit(commit).ok()?.tree().ok()?;
+    Some(tree.get_path(Path::new(path)).ok()?.id())
 }
 
 /// What one registration's tip holds.

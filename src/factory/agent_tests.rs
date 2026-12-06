@@ -1,8 +1,8 @@
 use super::agent::agent_entries;
 use super::read_tests::{REGULAR, commit};
 use super::{
-    AGENTS_DIRECTORY, AgentDefinition, AgentEntry, DefinitionProblem, Workflow, parse_agent,
-    parse_workflow, read_definition_set,
+    AGENTS_DIRECTORY, AgentDefinition, AgentEntry, DefinitionProblem, Workflow, agent_body,
+    parse_agent, parse_workflow, read_definition_set,
 };
 use crate::repository::{
     ClosureFilter, MetadataMatch, PresenceFilter, ReadinessFilter, TicketFilter,
@@ -830,4 +830,27 @@ fn agents_are_not_checked_against_a_workflow_that_does_not_parse() {
             .all(|p| p.code.as_str() == "unexpected_path")
     );
     assert!(!set.is_valid());
+}
+
+/// The body is what follows the closing line of the front matter, byte for
+/// byte, as the parser reads it (the text `agent show` prints and `agent save`
+/// replaces); text with no front matter has none.
+#[test]
+fn an_agent_body_is_what_follows_its_front_matter() {
+    for (text, expected) in [
+        ("---\nharness: claude\n---\nWork.\n", Some("Work.\n")),
+        (
+            "---\r\nharness: claude\r\n---\r\nWork.\r\n",
+            Some("Work.\r\n"),
+        ),
+        (
+            "---\nharness: claude\n---\n\n\x1b[31mred\n",
+            Some("\n\x1b[31mred\n"),
+        ),
+        ("---\nharness: claude\n---", Some("")),
+        ("Work.\n", None),
+        ("---\nharness: claude\n", None),
+    ] {
+        assert_eq!(agent_body(text), expected, "{text:?}");
+    }
 }

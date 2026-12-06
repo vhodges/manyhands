@@ -657,3 +657,35 @@ fn every_coverage_row_governs_as_designed() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Each source is listed by name with every member, so a read can tell which
+/// source a registration belongs to when the source is named by another root.
+#[test]
+fn governance_lists_each_source_with_its_members() {
+    let paths = |roots: &[&str]| roots.iter().map(PathBuf::from).collect::<Vec<_>>();
+    // Two clones of one URL with the same files are one source named by the
+    // first root in byte order though `/b` came first; a third with other
+    // files and a registration with no URL are sources of their own; a
+    // registration with no set is none.
+    let sets = [
+        reg("/b", Some("h:o/hub"), serving(&["h:o/a"], "same")),
+        reg("/a", Some("h:o/hub"), serving(&["h:o/a"], "same")),
+        reg("/c", Some("h:o/hub"), serving(&["h:o/a"], "other")),
+        reg("/d", None, own("d")),
+        reg("/e", Some("h:o/e"), Ok(None)),
+    ];
+    let result = governance(&sets, None);
+    let listed: Vec<_> = result
+        .sources
+        .iter()
+        .map(|source| (source.name.clone(), source.members.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (PathBuf::from("/a"), paths(&["/b", "/a"])),
+            (PathBuf::from("/c"), paths(&["/c"])),
+            (PathBuf::from("/d"), paths(&["/d"])),
+        ]
+    );
+}

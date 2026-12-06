@@ -93,6 +93,13 @@ pub(super) fn agent_entries(
     entries
 }
 
+/// The prompt body of the agent file `text`: everything after its front
+/// matter's closing line, as the parser reads it. `None` when the text has no
+/// front matter to split at.
+pub fn agent_body(text: &str) -> Option<&str> {
+    split_front_matter(text).ok().map(|(_, body)| body)
+}
+
 /// The file stem of an agent file's path.
 fn agent_name(path: &str) -> &str {
     let file = path.rsplit('/').next().unwrap_or(path);

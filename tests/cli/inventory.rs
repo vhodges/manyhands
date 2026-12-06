@@ -99,6 +99,10 @@ const NO_INPUT: &[&str] = &[
     "context show-local",
     "context retire",
     "context materialize",
+    // Wave 07 Cycle 04's reads of the definition files.
+    "agent list",
+    "agent show",
+    "agent check",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
@@ -353,6 +357,10 @@ const DATA: &[(&str, &[&str])] = &[
     ("agent save", &["blocked", "definition_write"]),
     ("queue add", &["blocked", "definition_write"]),
     ("queue save", &["blocked", "definition_write"]),
+    // ... and its reads of the definition files.
+    ("agent list", &["agent_list"]),
+    ("agent show", &["agent_show"]),
+    ("agent check", &["agent_check"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -486,7 +494,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 89);
+    assert_eq!(catalogued.len(), 92);
 }
 
 #[test]

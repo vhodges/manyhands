@@ -17,11 +17,12 @@ mod url;
 mod workflow;
 mod write;
 
-pub use agent::{AgentDefinition, AgentEntry, parse_agent};
+pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use governance::{
-    ApprovedCoverage, Governance, GovernanceState, RegisteredSet, RepositoryGovernance, governance,
+    ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
+    RepositoryGovernance, governance,
 };
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};

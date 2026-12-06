@@ -32,6 +32,17 @@ pub enum Action {
 }
 
 impl Action {
+    /// Every action, in the order the workflow's documentation gives them.
+    pub const ALL: [Action; 2] = [Action::Close, Action::Notify];
+
+    /// The published text, as the workflow file spells it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::Notify => "notify",
+        }
+    }
+
     fn parse(text: &str) -> Option<Self> {
         match text {
             "close" => Some(Self::Close),

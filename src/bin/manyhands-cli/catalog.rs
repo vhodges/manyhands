@@ -94,6 +94,12 @@ const REPO: OptionSpec = option(
     "Repository path, relative to the invocation directory.",
 );
 const ID: OptionSpec = option("--id", Some("ULID"), true, "Canonical item ULID.");
+const NAME: OptionSpec = option(
+    "--name",
+    Some("name"),
+    true,
+    "The agent's name: the stem of its file under .manyhands/factory/agents/.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1412,6 +1418,33 @@ pub const COMMANDS: &[CommandSpec] = &[
             confirmed: false,
             input: InputRule::Required,
         },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "list",
+        summary: "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "show",
+        summary: "Show one agent definition at the primary branch, with the observation agent save takes.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "check",
+        summary: "Check the factory's definition files at the primary branch and report every problem and the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
     },
 ];
 

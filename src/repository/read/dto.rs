@@ -1322,3 +1322,158 @@ impl RelationshipRejectionDto {
         ResultCode::InvalidRelationship,
     ];
 }
+
+// The factory's definition reads (Wave 07 Cycle 04, K-11): `agent list`,
+// `agent show` and `agent check`. Every object is closed and every member is
+// always present; an absent value is `null`.
+
+/// One fault in a definition file: the code of the closed enumeration, the
+/// file's path and the dotted location in it, `null` for the whole file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionProblemDto {
+    pub path: String,
+    pub code: &'static str,
+    pub key: Option<String>,
+}
+
+/// What governs a registration in the data directory in use, judged from the
+/// tips alone (no approvals are read): its state, the sources that cover it
+/// (each named by its first root), the code of an unreadable registration,
+/// whether the judgement is complete, and the roots of the data directory
+/// that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionGovernanceDto {
+    pub root: String,
+    pub state: &'static str,
+    pub sources: Vec<String>,
+    pub code: Option<ResultCode>,
+    pub complete: bool,
+    pub unreadable: Vec<String>,
+}
+
+/// A registration the root's definition set governs or contests: `governed`
+/// when the set alone covers it, `conflict` when another source does too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CoveredRegistrationDto {
+    pub root: String,
+    pub state: &'static str,
+}
+
+/// A definition file at the local primary. `published` is whether the file's
+/// blob there equals its blob at the published primary: `false` when it
+/// differs or is absent there, `null` when there is no published primary to
+/// compare with (publication off, no publication remote, or a remote that
+/// was never fetched).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionFileDto {
+    pub path: String,
+    pub digest: Option<String>,
+    pub published: Option<bool>,
+    pub problems: Vec<DefinitionProblemDto>,
+}
+
+/// A `[[queue]]` table of the workflow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowQueueDto {
+    pub name: String,
+    pub owner: String,
+}
+
+/// What a status's action is, as a pair so that the object stays closed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowActionDto {
+    pub status: String,
+    pub action: &'static str,
+}
+
+/// A workflow that parses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowSummaryDto {
+    pub statuses: Vec<String>,
+    pub approval: String,
+    pub reserved_statuses: Vec<String>,
+    pub reserved_fields: Vec<String>,
+    /// The URLs the workflow serves, normalised.
+    pub serves: Vec<String>,
+    pub queues: Vec<WorkflowQueueDto>,
+    /// By status, in status order.
+    pub actions: Vec<WorkflowActionDto>,
+}
+
+/// One agent file of the set. `harness` and `model` are `null` for an agent
+/// that did not parse (and `model` for one that names none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentSummaryDto {
+    pub name: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub valid: bool,
+}
+
+/// What `agent list` reports: the definition set at the root's local
+/// primary, whatever is checked out, with the repository's governance and
+/// the registrations the set governs or contests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentListDto {
+    pub files: Vec<DefinitionFileDto>,
+    pub workflow: Option<WorkflowSummaryDto>,
+    pub agents: Vec<AgentSummaryDto>,
+    pub governance: DefinitionGovernanceDto,
+    pub covers: Vec<CoveredRegistrationDto>,
+}
+
+/// One `{key, value}` pair of a `metadata` condition. The value is text, as
+/// a condition compares it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MetadataConditionDto {
+    pub key: String,
+    pub value: String,
+}
+
+/// One alternative of an agent's `take`, as the input of `agent add` spells
+/// it: each condition the alternative states is a list or a flag, and one it
+/// does not state is `null`. Every alternative takes ready tickets only, so
+/// `readiness` is not a member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TakeAlternativeDto {
+    pub queue: Option<Vec<String>>,
+    pub status: Option<Vec<String>>,
+    #[serde(rename = "type")]
+    pub ticket_type: Option<Vec<String>>,
+    pub project: Option<Vec<String>>,
+    pub team: Option<Vec<String>>,
+    pub assignee: Option<Vec<String>>,
+    pub no_assignee: Option<bool>,
+    pub priority: Option<Vec<u32>>,
+    pub metadata: Option<Vec<MetadataConditionDto>>,
+    pub person_commented_since: Option<bool>,
+    pub changed_since: Option<String>,
+}
+
+/// What `agent show` reports of one agent. `observation` is what `agent save`
+/// takes to prove the file is the one that was read. An agent that did not
+/// parse has no `harness`, `model`, `may_set` or `take`; one whose file could
+/// not be read has no `body`, `digest` or `observation`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentShowDto {
+    pub name: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub may_set: Option<Vec<String>>,
+    pub take: Option<Vec<TakeAlternativeDto>>,
+    pub body: Option<String>,
+    pub digest: Option<String>,
+    pub observation: Option<String>,
+    pub published: Option<bool>,
+    pub valid: bool,
+    pub problems: Vec<DefinitionProblemDto>,
+}
+
+/// What `agent check` reports: whether the set is valid, every problem of
+/// it, and the root's governance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentCheckDto {
+    pub valid: bool,
+    pub problems: Vec<DefinitionProblemDto>,
+    pub governance: DefinitionGovernanceDto,
+}
