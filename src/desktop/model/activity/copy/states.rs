@@ -330,7 +330,7 @@ pub(crate) fn retire_note_title(name: &str) -> String {
 
 /// S9's words for each action the library lists (R-32). `{primary}` is the
 /// repository's main branch.
-const ACTION_WORDS: [(OperationAction, &str); 24] = [
+const ACTION_WORDS: [(OperationAction, &str); 25] = [
     (OperationAction::CreateAndEnable, "Adding a repository"),
     (OperationAction::Enable, "Adding a repository"),
     (OperationAction::RemoveRegistration, "Removing a repository"),
@@ -360,6 +360,7 @@ const ACTION_WORDS: [(OperationAction, &str); 24] = [
         OperationAction::ContextSyncLocal,
         "Repairing a copy on this computer",
     ),
+    (OperationAction::WriteDefinition, "Saving a definition"),
     (OperationAction::Poll, "Checking for updates"),
     (OperationAction::SynchronizeContext, "Sharing"),
     (OperationAction::SynchronizePrimary, "Sharing {primary}"),

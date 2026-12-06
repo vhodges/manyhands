@@ -98,6 +98,9 @@ pub(crate) enum ReadKind {
     Documents,
     Folders,
     Tickets,
+    /// `declared_queue_names`, read beside the tickets for the queues the
+    /// repository's workflows declare (Cycle 04, R-17).
+    DeclaredQueues,
     Item,
     Comments,
     Dependencies,
