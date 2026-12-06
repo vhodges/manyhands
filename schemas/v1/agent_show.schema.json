@@ -63,7 +63,7 @@
           "person_commented_since",
           "changed_since"
         ],
-        "description": "One way a ticket may be taken, in the spelling of the input of agent add: each condition the alternative states, null for one it does not. Every alternative takes ready tickets only, so readiness is not a member.",
+        "description": "One way a ticket may be taken, in the spelling of the input of agent add: each condition the alternative states, null for one it does not, except that a metadata value is shown as text (a number or a boolean the file holds reads back as the text 5 or true), as a condition compares it, so a take echoed into agent save writes the text. Every alternative takes ready tickets only, so readiness is not a member.",
         "properties": {
           "queue": {
             "type": [
