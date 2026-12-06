@@ -1,17 +1,21 @@
-//! Draft types and the version 1 file format.
+//! Draft types and the draft file format, version 2. Version 1 files are
+//! still read.
 //!
 //! Types that hold draft text derive no `Debug`.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, path::Path, str::FromStr};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use crate::canonical::ItemId;
+use crate::canonical::{CanonicalItem, ItemId, parse_item, ticket_fields};
 
 const FORMAT: &str = "manyhands-draft";
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
+/// The oldest version `decode` reads. Its ticket drafts have no queue,
+/// priority or assignee: they are migrated in memory from the base's source.
+const FIRST_VERSION: u64 = 1;
 
 /// The identity of one draft, and the name of its file.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -65,6 +69,9 @@ pub struct DraftTarget {
     pub comment: Option<CommentTarget>,
 }
 
+// The ticket's fields are the draft's, held by value as the type's public
+// shape; a draft holds one set of fields at a time.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq)]
 pub enum DraftFields {
     Document {
@@ -77,6 +84,13 @@ pub enum DraftFields {
         status: String,
         project: Option<String>,
         team: Option<String>,
+        /// The text as typed, `None` when empty.
+        queue: Option<String>,
+        /// The text as typed, not a number, `None` when empty. A valid
+        /// priority is what [`priority_of`](super::priority_of) reads.
+        priority: Option<String>,
+        /// The text as typed, `None` when empty.
+        assignee: Option<String>,
         deps: Vec<String>,
         parent: Option<String>,
         body: String,
@@ -166,6 +180,9 @@ fn fields_value(fields: &DraftFields) -> Value {
             status,
             project,
             team,
+            queue,
+            priority,
+            assignee,
             deps,
             parent,
             body,
@@ -176,6 +193,9 @@ fn fields_value(fields: &DraftFields) -> Value {
             ("status", json!(status)),
             ("project", json!(project)),
             ("team", json!(team)),
+            ("queue", json!(queue)),
+            ("priority", json!(priority)),
+            ("assignee", json!(assignee)),
             ("deps", json!(deps)),
             ("parent", json!(parent)),
             ("body", json!(body)),
@@ -235,7 +255,7 @@ fn base_value(base: &DraftBase) -> Value {
     ])
 }
 
-/// Encodes a draft as its version 1 file: pretty JSON with every object's
+/// Encodes a draft as its version 2 file: pretty JSON with every object's
 /// keys sorted, and a trailing newline.
 #[doc(hidden)]
 pub fn encode(draft: &Draft) -> Vec<u8> {
@@ -312,6 +332,8 @@ enum FileContextKind {
     Active,
 }
 
+// As `DraftFields`, which it is read into.
+#[allow(clippy::large_enum_variant)]
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum FileFields {
@@ -326,6 +348,10 @@ enum FileFields {
         status: String,
         project: Option<String>,
         team: Option<String>,
+        // Absent in version 1, and read as `None`.
+        queue: Option<String>,
+        priority: Option<String>,
+        assignee: Option<String>,
         deps: Vec<String>,
         parent: Option<String>,
         body: String,
@@ -360,6 +386,9 @@ impl From<FileFields> for DraftFields {
                 status,
                 project,
                 team,
+                queue,
+                priority,
+                assignee,
                 deps,
                 parent,
                 body,
@@ -369,6 +398,9 @@ impl From<FileFields> for DraftFields {
                 status,
                 project,
                 team,
+                queue,
+                priority,
+                assignee,
                 deps,
                 parent,
                 body,
@@ -422,8 +454,9 @@ fn draft_from_file(file: FileDraft) -> Result<Draft, UnreadableReason> {
 }
 
 /// Decodes a draft file. It reads `format` and `version` first; a version
-/// above 1 is `NewerFormat`, and anything else that cannot be read in full
-/// is `Damaged`. It never touches the file.
+/// above 2 is `NewerFormat`, and anything else that cannot be read in full
+/// is `Damaged`. Version 1 is read too and migrated in memory. It never
+/// touches the file.
 #[doc(hidden)]
 pub fn decode(bytes: &[u8]) -> Result<Draft, UnreadableReason> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| UnreadableReason::Damaged)?;
@@ -437,9 +470,50 @@ pub fn decode(bytes: &[u8]) -> Result<Draft, UnreadableReason> {
     if version > VERSION {
         return Err(UnreadableReason::NewerFormat { version });
     }
-    if version != VERSION {
+    if !(FIRST_VERSION..=VERSION).contains(&version) {
         return Err(UnreadableReason::Damaged);
     }
     let file: FileDraft = serde_json::from_value(value).map_err(|_| UnreadableReason::Damaged)?;
-    draft_from_file(file)
+    let mut draft = draft_from_file(file)?;
+    if version == FIRST_VERSION {
+        migrate_first_version(&mut draft);
+    }
+    Ok(draft)
+}
+
+/// Migrates a version 1 ticket draft in memory. A build that wrote version
+/// 1 kept a ticket's queue, priority and assignee in its file without
+/// recording them, and could not change them, so the base's source gives
+/// them for the base and for the current alike. A source that is not a
+/// whole ticket, or none, leaves them absent: that is not a failed
+/// migration. Nothing is written; the draft's next write is version 2.
+fn migrate_first_version(draft: &mut Draft) {
+    let Some(base) = &mut draft.base else {
+        return;
+    };
+    let Some(source) = &base.source else {
+        return;
+    };
+    let Ok(CanonicalItem::Ticket(ticket)) = parse_item(Path::new(&base.path), source) else {
+        return;
+    };
+    let read = ticket_fields(&ticket);
+    let (queue, priority, assignee) = (
+        read.queue,
+        read.priority.map(|priority| priority.to_string()),
+        read.assignee,
+    );
+    for fields in [&mut base.fields, &mut draft.current] {
+        if let DraftFields::Ticket {
+            queue: held_queue,
+            priority: held_priority,
+            assignee: held_assignee,
+            ..
+        } = fields
+        {
+            held_queue.clone_from(&queue);
+            held_priority.clone_from(&priority);
+            held_assignee.clone_from(&assignee);
+        }
+    }
 }
