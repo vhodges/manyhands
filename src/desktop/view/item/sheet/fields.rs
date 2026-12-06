@@ -94,6 +94,17 @@ fn ids(field: Field) -> (&'static str, &'static str, Option<&'static str>) {
             "sheet-team-required",
             Some("sheet-team-suggestion"),
         ),
+        Field::Queue => (
+            "sheet-queue-input",
+            "sheet-queue-required",
+            Some("sheet-queue-suggestion"),
+        ),
+        Field::Priority => ("sheet-priority-input", "sheet-priority-required", None),
+        Field::Assignee => (
+            "sheet-assignee-input",
+            "sheet-assignee-required",
+            Some("sheet-assignee-suggestion"),
+        ),
     }
 }
 
