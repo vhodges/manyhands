@@ -1,5 +1,5 @@
 use super::approve::{FactoryApproveDto, WaitingFileDto};
-use super::render::{Human, field};
+use super::render::{Human, definition_field, field};
 use manyhands::forge;
 use manyhands::repository::{
     AgentCheckDto, AgentListDto, AgentShowDto, CommentListDto, CycleListDto,
@@ -21,6 +21,11 @@ fn text(stdout: String) -> Human {
 
 fn optional(value: Option<&str>) -> String {
     field(value.unwrap_or("-"))
+}
+
+/// `optional`, escaping format characters too (definition content).
+fn definition_optional(value: Option<&str>) -> String {
+    definition_field(value.unwrap_or("-"))
 }
 
 fn count(value: Option<u64>) -> String {
@@ -648,7 +653,7 @@ fn joined(values: &[String]) -> String {
     } else {
         values
             .iter()
-            .map(|value| field(value))
+            .map(|value| definition_field(value))
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -665,9 +670,9 @@ fn flag(value: Option<bool>) -> &'static str {
 fn problem_line(indent: &str, problem: &DefinitionProblemDto) -> String {
     format!(
         "{indent}problem  {}  {}  {}\n",
-        field(&problem.path),
+        definition_field(&problem.path),
         problem.code,
-        optional(problem.key.as_deref())
+        definition_optional(problem.key.as_deref())
     )
 }
 
@@ -693,8 +698,8 @@ pub fn agent_list(data: &AgentListDto) -> Human {
     for file in &data.files {
         output.stdout.push_str(&format!(
             "file  {}  digest={}  published={}  problems={}\n",
-            field(&file.path),
-            optional(file.digest.as_deref()),
+            definition_field(&file.path),
+            definition_optional(file.digest.as_deref()),
             flag(file.published),
             file.problems.len()
         ));
@@ -706,7 +711,7 @@ pub fn agent_list(data: &AgentListDto) -> Human {
         output.stdout.push_str(&format!(
             "workflow  statuses={}  approval={}  reserved_statuses={}  reserved_fields={}  serves={}\n",
             joined(&workflow.statuses),
-            field(&workflow.approval),
+            definition_field(&workflow.approval),
             joined(&workflow.reserved_statuses),
             joined(&workflow.reserved_fields),
             joined(&workflow.serves)
@@ -714,14 +719,14 @@ pub fn agent_list(data: &AgentListDto) -> Human {
         for queue in &workflow.queues {
             output.stdout.push_str(&format!(
                 "queue  {}  owner={}\n",
-                field(&queue.name),
-                field(&queue.owner)
+                definition_field(&queue.name),
+                definition_field(&queue.owner)
             ));
         }
         for action in &workflow.actions {
             output.stdout.push_str(&format!(
                 "action  {}  {}\n",
-                field(&action.status),
+                definition_field(&action.status),
                 action.action
             ));
         }
@@ -729,9 +734,9 @@ pub fn agent_list(data: &AgentListDto) -> Human {
     for agent in &data.agents {
         output.stdout.push_str(&format!(
             "agent  {}  harness={}  model={}  valid={}\n",
-            field(&agent.name),
-            optional(agent.harness.as_deref()),
-            optional(agent.model.as_deref()),
+            definition_field(&agent.name),
+            definition_optional(agent.harness.as_deref()),
+            definition_optional(agent.model.as_deref()),
             agent.valid
         ));
     }
@@ -739,7 +744,7 @@ pub fn agent_list(data: &AgentListDto) -> Human {
     for covered in &data.covers {
         output.stdout.push_str(&format!(
             "covers  {}  {}\n",
-            field(&covered.root),
+            definition_field(&covered.root),
             covered.state
         ));
     }
@@ -780,7 +785,13 @@ fn take_words(alternative: &TakeAlternativeDto) -> String {
     if let Some(metadata) = &alternative.metadata {
         let pairs: Vec<String> = metadata
             .iter()
-            .map(|pair| format!("{}={}", field(&pair.key), field(&pair.value)))
+            .map(|pair| {
+                format!(
+                    "{}={}",
+                    definition_field(&pair.key),
+                    definition_field(&pair.value)
+                )
+            })
             .collect();
         words.push(format!("metadata={}", pairs.join(",")));
     }
@@ -788,7 +799,7 @@ fn take_words(alternative: &TakeAlternativeDto) -> String {
         words.push("person_commented_since=true".to_owned());
     }
     if let Some(agent) = &alternative.changed_since {
-        words.push(format!("changed_since={}", field(agent)));
+        words.push(format!("changed_since={}", definition_field(agent)));
     }
     words.join("  ")
 }
@@ -796,14 +807,14 @@ fn take_words(alternative: &TakeAlternativeDto) -> String {
 pub fn agent_show(data: &AgentShowDto) -> Human {
     let mut output = text(format!(
         "Name: {}\nHarness: {}\nModel: {}\nMay set: {}\nDigest: {}\nObservation: {}\nPublished: {}\nValid: {}\n",
-        field(&data.name),
-        optional(data.harness.as_deref()),
-        optional(data.model.as_deref()),
+        definition_field(&data.name),
+        definition_optional(data.harness.as_deref()),
+        definition_optional(data.model.as_deref()),
         data.may_set
             .as_deref()
             .map_or_else(|| "-".to_owned(), joined),
-        optional(data.digest.as_deref()),
-        optional(data.observation.as_deref()),
+        definition_optional(data.digest.as_deref()),
+        definition_optional(data.observation.as_deref()),
         flag(data.published),
         data.valid
     ));
@@ -822,7 +833,9 @@ pub fn agent_show(data: &AgentShowDto) -> Human {
         // Line by line, so that no control character in the prompt reaches
         // the terminal and the lines stay lines.
         for line in body.strip_suffix('\n').unwrap_or(body).split('\n') {
-            output.stdout.push_str(&format!("  {}\n", field(line)));
+            output
+                .stdout
+                .push_str(&format!("  {}\n", definition_field(line)));
         }
     }
     output
@@ -843,7 +856,7 @@ pub fn agent_check(data: &AgentCheckDto) -> Human {
 fn queue_repository_line(entry: &QueueRepositoryDto) -> String {
     format!(
         "  {}  declared={}  owners={}  open={}\n",
-        field(&entry.root),
+        definition_field(&entry.root),
         entry.declared,
         joined(&entry.owners),
         entry.open
@@ -856,7 +869,7 @@ fn unreadable_registrations(output: &mut Human, unreadable: &[UnreadableRegistra
     for registration in unreadable {
         output.stdout.push_str(&format!(
             "unreadable  {}  code={}\n",
-            field(&registration.root),
+            definition_field(&registration.root),
             registration.code.as_str()
         ));
     }
@@ -872,7 +885,7 @@ pub fn queue_list(data: &QueueListDto) -> Human {
     for queue in &data.queues {
         output
             .stdout
-            .push_str(&format!("queue  {}\n", field(&queue.name)));
+            .push_str(&format!("queue  {}\n", definition_field(&queue.name)));
         for entry in &queue.repositories {
             output.stdout.push_str(&queue_repository_line(entry));
         }
@@ -882,25 +895,25 @@ pub fn queue_list(data: &QueueListDto) -> Human {
 }
 
 pub fn queue_show(data: &QueueShowDto) -> Human {
-    let mut output = text(format!("queue  {}\n", field(&data.name)));
+    let mut output = text(format!("queue  {}\n", definition_field(&data.name)));
     for entry in &data.repositories {
         output.stdout.push_str(&queue_repository_line(entry));
     }
     for ticket in &data.tickets {
         output.stdout.push_str(&format!(
             "ticket  {}  {}  {}  {}  priority={}  assignee={}  worker={}  closing={}  {}  {}\n",
-            field(&ticket.id),
-            optional(ticket.slug.as_deref()),
-            optional(ticket.status.as_deref()),
+            definition_field(&ticket.id),
+            definition_optional(ticket.slug.as_deref()),
+            definition_optional(ticket.status.as_deref()),
             ticket.readiness.as_str(),
             ticket
                 .priority
                 .map_or_else(|| "-".to_owned(), |priority| priority.to_string()),
-            optional(ticket.assignee.as_deref()),
-            optional(ticket.worker.as_deref()),
+            definition_optional(ticket.assignee.as_deref()),
+            definition_optional(ticket.worker.as_deref()),
             ticket.closing,
-            field(&ticket.root),
-            optional(ticket.title.as_deref()),
+            definition_field(&ticket.root),
+            definition_optional(ticket.title.as_deref()),
         ));
     }
     unreadable_registrations(&mut output, &data.unreadable);
@@ -915,21 +928,23 @@ fn approval_entry(output: &mut Human, label: &str, entry: &WaitingFileDto) {
         "{label}  {}  {}  {}  {}  roots={}\n",
         entry.change,
         entry.digest,
-        field(&entry.source),
-        field(&entry.path),
+        definition_field(&entry.source),
+        definition_field(&entry.path),
         joined(&entry.roots),
     ));
     // Split at the newline only, so a carriage return reaches `field` and
     // prints escaped: a change to a line's ending is not an identical pair.
     for line in entry.diff.split_terminator('\n') {
-        output.stdout.push_str(&format!("  {}\n", field(line)));
+        output
+            .stdout
+            .push_str(&format!("  {}\n", definition_field(line)));
     }
 }
 
 pub fn factory_approve(data: &FactoryApproveDto, code: ResultCode) -> Human {
     let mut output = text(format!(
         "factory directory  {}  exists={}\n",
-        optional(data.factory_directory.path.as_deref()),
+        definition_optional(data.factory_directory.path.as_deref()),
         data.factory_directory.exists
     ));
     if code == ResultCode::AlreadyApplied {
@@ -944,7 +959,7 @@ pub fn factory_approve(data: &FactoryApproveDto, code: ResultCode) -> Human {
     for unread in &data.unread {
         output.stdout.push_str(&format!(
             "unread  {}  reason={}  code={}\n",
-            field(&unread.root),
+            definition_field(&unread.root),
             unread.reason,
             unread.code.unwrap_or("-"),
         ));
