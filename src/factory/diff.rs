@@ -13,6 +13,9 @@ use git2::{DiffOptions, Patch};
 pub fn unified_diff(path: &str, old: &[u8], new: &[u8]) -> Result<String, git2::Error> {
     let mut options = DiffOptions::new();
     options.context_lines(3);
+    // A NUL byte is valid UTF-8; without this Git calls the buffer binary and
+    // prints no lines, and an approval would be of content never shown.
+    options.force_text(true);
     let mut patch = Patch::from_buffers(
         old,
         Some(path.as_ref()),

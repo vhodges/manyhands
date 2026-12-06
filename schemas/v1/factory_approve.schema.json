@@ -34,7 +34,7 @@
       }
     },
     "waiting": {
-      "description": "The files that still wait, by source, path and digest, in the order of the registrations' roots.",
+      "description": "The files that still wait, by source, path and digest, in the order of the registrations' roots. A workflow.toml is listed as removed only when no readable registration of its URL holds it.",
       "type": "array",
       "items": {
         "$ref": "factory_waiting_file.schema.json"
@@ -57,8 +57,14 @@
             "type": "string"
           },
           "reason": {
-            "description": "no_published_primary: it has none, or no tracking ref for it. no_url: it has no URL to key approvals by. setup_pending: its setup is still pending. unreadable: its set or configuration could not be read, with the code.",
-            "type": "string"
+            "description": "no_published_primary: it has none, or no tracking ref for it. no_url: it has no URL to key approvals by. setup_pending: its setup is still pending. unreadable: its set or configuration could not be read, with the code. A registration that is unread offers no removal of its source's approvals.",
+            "type": "string",
+            "enum": [
+              "no_published_primary",
+              "no_url",
+              "setup_pending",
+              "unreadable"
+            ]
           },
           "code": {
             "description": "The result code an unreadable registration failed with; null for the other reasons.",

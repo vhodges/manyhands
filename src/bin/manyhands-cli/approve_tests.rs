@@ -244,3 +244,127 @@ fn a_row_changed_after_the_listing_is_external_change_and_approves_nothing() {
     }
     assert_eq!(approved.data.unwrap().approved.len(), 2);
 }
+
+/// A row of the table: its label, the registrations, and the entries (the
+/// change and the roots) the listing gives.
+type Row<'a> = (&'a str, Vec<RegisteredSet>, Vec<(&'a str, Vec<&'a str>)>);
+
+/// A clone whose published tip lacks the workflow removes nothing a readable
+/// clone of the same URL still holds (ruling 10-1): the file is `removed`
+/// only when no readable registration of the URL holds it, and then once,
+/// with every root that lacks it.
+#[test]
+fn a_removal_is_listed_only_when_no_readable_clone_of_the_url_holds_the_file() {
+    let source = "host:org/hub";
+    let empty = |root: &str| {
+        let mut clone = clone(root, source, &[]);
+        clone.set = Ok(None);
+        clone
+    };
+    let unreadable = |root: &str| {
+        let mut clone = clone(root, source, &[]);
+        clone.set = Err(ResultCode::InvalidConfiguration);
+        clone
+    };
+    let mut kept = clone("/x", source, &[]);
+    // A file held with no bytes (one the reader could not take) still holds
+    // the path.
+    kept.set = Ok(Some(DefinitionSet {
+        workflow: None,
+        files: vec![DefinitionFile {
+            path: WORKFLOW.to_owned(),
+            bytes: None,
+            digest: None,
+        }],
+        agents: Vec::new(),
+        problems: Vec::new(),
+    }));
+    let rows: Vec<Row> = vec![
+        (
+            "a clone holds the approved version, one lacks it",
+            vec![
+                clone("/x", source, &[(WORKFLOW, "approved\n")]),
+                empty("/y"),
+            ],
+            vec![],
+        ),
+        (
+            "a clone holds another version, one lacks it",
+            vec![clone("/x", source, &[(WORKFLOW, "newer\n")]), empty("/y")],
+            vec![("Changed", vec!["/x"])],
+        ),
+        (
+            "a clone holds a file with no bytes, one lacks it",
+            vec![kept, empty("/y")],
+            vec![],
+        ),
+        (
+            "both lack it",
+            vec![empty("/x"), empty("/y")],
+            vec![("Removed", vec!["/x", "/y"])],
+        ),
+        (
+            "an unreadable clone does not hold it",
+            vec![unreadable("/x"), empty("/y")],
+            vec![("Removed", vec!["/y"])],
+        ),
+    ];
+    for (label, sets, expected) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FactoryStore::open_or_create(dir.path()).unwrap();
+        approve(&store, source, WORKFLOW, "approved\n");
+        let found = listing(&sets, Some(&store)).unwrap();
+        let rows: Vec<(String, Vec<String>)> = found
+            .waiting
+            .iter()
+            .map(|entry| (format!("{:?}", entry.file.change), entry.roots.clone()))
+            .collect();
+        let expected: Vec<(String, Vec<String>)> = expected
+            .into_iter()
+            .map(|(change, roots)| {
+                (
+                    change.to_owned(),
+                    roots.into_iter().map(str::to_owned).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, expected, "{label}");
+    }
+}
+
+/// One digest waiting in two sources, whose rows differ (none, and another
+/// version), is approved with each source's own prior row: a prior shared
+/// between them would be a conflict, and nothing would be approved.
+#[test]
+fn one_digest_in_two_sources_is_approved_against_each_source_s_own_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FactoryStore::open_or_create(dir.path()).unwrap();
+    approve(&store, "host:org/second", WORKFLOW, "old\n");
+    let sets = [
+        clone("/a", "host:org/first", &[(WORKFLOW, "new\n")]),
+        clone("/b", "host:org/second", &[(WORKFLOW, "new\n")]),
+    ];
+    let approved = answer(
+        &sets,
+        Some(dir.path()),
+        true,
+        Some(digest("new\n")),
+        now(),
+        || {},
+    )
+    .unwrap();
+    assert_eq!(approved.code, ResultCode::Ok);
+    assert_eq!(approved.data.unwrap().approved.len(), 2);
+    let store = FactoryStore::open_existing(dir.path()).unwrap().unwrap();
+    for source in ["host:org/first", "host:org/second"] {
+        assert_eq!(
+            store
+                .approved(&url(source), WORKFLOW)
+                .unwrap()
+                .unwrap()
+                .digest,
+            digest("new\n"),
+            "{source}"
+        );
+    }
+}

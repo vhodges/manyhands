@@ -10,6 +10,7 @@ use manyhands::repository::{
     QueueRepositoryDto, QueueShowDto, RemoteDto, RemoteListDto, RepositoryInspectionDto,
     RepositoryListDto, RepositorySetupDto, TakeAlternativeDto, UnreadableRegistrationDto,
 };
+use manyhands::results::ResultCode;
 
 fn text(stdout: String) -> Human {
     Human {
@@ -918,17 +919,22 @@ fn approval_entry(output: &mut Human, label: &str, entry: &WaitingFileDto) {
         field(&entry.path),
         joined(&entry.roots),
     ));
-    for line in entry.diff.lines() {
+    // Split at the newline only, so a carriage return reaches `field` and
+    // prints escaped: a change to a line's ending is not an identical pair.
+    for line in entry.diff.split_terminator('\n') {
         output.stdout.push_str(&format!("  {}\n", field(line)));
     }
 }
 
-pub fn factory_approve(data: &FactoryApproveDto) -> Human {
+pub fn factory_approve(data: &FactoryApproveDto, code: ResultCode) -> Human {
     let mut output = text(format!(
         "factory directory  {}  exists={}\n",
         optional(data.factory_directory.path.as_deref()),
         data.factory_directory.exists
     ));
+    if code == ResultCode::AlreadyApplied {
+        output.stdout.push_str("Already approved: nothing to do.\n");
+    }
     for entry in &data.approved {
         approval_entry(&mut output, "approved", entry);
     }

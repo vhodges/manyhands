@@ -1462,3 +1462,46 @@ fn an_off_registration_says_so() {
     assert!(!inspect(Some(Publication::On)).contains("Publication:"));
     assert!(!inspect(None).contains("Publication:"));
 }
+
+/// `factory approve`'s diff prints line by line with every control character
+/// escaped, a carriage return before a newline included (a change of a line's
+/// ending is not a pair of identical lines), and `already_applied` says so.
+#[test]
+fn factory_approve_escapes_each_diff_line_and_says_when_nothing_is_to_do() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "@@ -1 +1 @@\n-a\n+a\r\n+\u{1b}[31m\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    assert!(!listed.contains("Already approved"), "{listed}");
+    assert!(
+        !listed.contains('\r') && !listed.contains('\u{1b}'),
+        "{listed:?}"
+    );
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  @@ -1 +1 @@", "  -a", "  +a\\r", "  +\\u{1b}[31m"],
+        "{listed}"
+    );
+    let applied = factory_approve(&data, ResultCode::AlreadyApplied).stdout;
+    assert!(
+        applied
+            .lines()
+            .any(|line| line == "Already approved: nothing to do."),
+        "{applied}"
+    );
+}

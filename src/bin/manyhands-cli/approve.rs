@@ -8,13 +8,13 @@
 //! when it is not. It is catalogued as a read, as `request cancel` is, and
 //! keeps no request record.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use clap::ArgMatches;
 use manyhands::{
     factory::{
         ApprovalEntry, ApprovedBy, DefinitionDigest, FactoryStore, FactoryStoreError,
-        RegisteredSet, WaitingChange, WaitingFile, waiting,
+        RegisteredSet, RepositoryUrl, UnreadReason, WaitingChange, WaitingFile, waiting,
     },
     repository::{DefinitionTip, ReadError, RepositoryService},
     results::{Envelope, ResultCode, Scope},
@@ -22,31 +22,11 @@ use manyhands::{
 use serde::Serialize;
 use time::OffsetDateTime;
 
-use crate::{dispatch::read_output, human, mutate::Session, render::Output};
-
-/// Why a registration's published tip was not read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UnreadReason {
-    /// It has no published primary, or no tracking ref for it.
-    NoPublishedPrimary,
-    /// It has no URL to key approvals by.
-    NoUrl,
-    /// Its setup is still pending, so it has no configuration.
-    SetupPending,
-    /// Its set or configuration could not be read.
-    Unreadable,
-}
-
-impl UnreadReason {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::NoPublishedPrimary => "no_published_primary",
-            Self::NoUrl => "no_url",
-            Self::SetupPending => "setup_pending",
-            Self::Unreadable => "unreadable",
-        }
-    }
-}
+use crate::{
+    human,
+    mutate::Session,
+    render::{Output, envelope_output, failure_output},
+};
 
 /// One waiting `(source, path, digest)` with the registrations whose sets
 /// hold it and the bytes an approval would store.
@@ -88,6 +68,23 @@ fn listing(
 ) -> Result<Listing, FactoryStoreError> {
     let mut found: Vec<Entry> = Vec::new();
     let mut unread = Vec::new();
+    // The files each source's readable registrations hold at their published
+    // tips, even one with no bytes: a registration that lacks the workflow
+    // does not remove what another clone of the same URL still holds
+    // (ruling 10-1).
+    let mut held: BTreeSet<(&RepositoryUrl, &str)> = BTreeSet::new();
+    for registered in sets {
+        if let (Ok(set), true, Some(url), true) = (
+            &registered.set,
+            registered.has_configuration,
+            &registered.url,
+            registered.tip_exists,
+        ) {
+            for file in set.iter().flat_map(|set| &set.files) {
+                held.insert((url, file.path.as_str()));
+            }
+        }
+    }
     for registered in sets {
         let root = registered.root.to_string_lossy().into_owned();
         let mut skip = |reason, code| {
@@ -118,6 +115,9 @@ fn listing(
         }
         let files = set.as_ref().map_or(&[][..], |set| &set.files[..]);
         for file in waiting(store, url, files)? {
+            if file.change == WaitingChange::Removed && held.contains(&(url, file.path.as_str())) {
+                continue;
+            }
             if let Some(entry) = found.iter_mut().find(|entry| {
                 entry.file.source == file.source
                     && entry.file.path == file.path
@@ -381,12 +381,15 @@ pub fn factory_approve(
             || {},
         )
     };
-    read_output(
-        "factory approve",
-        session.json,
-        compute(),
-        human::factory_approve,
-    )
+    match compute() {
+        Ok(envelope) => {
+            let code = envelope.code;
+            envelope_output(session.json, &envelope, |data| {
+                human::factory_approve(data, code)
+            })
+        }
+        Err(error) => failure_output(session.json, &error.to_envelope("factory approve"), None),
+    }
 }
 
 #[cfg(test)]

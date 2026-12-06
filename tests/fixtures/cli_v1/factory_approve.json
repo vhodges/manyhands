@@ -24,8 +24,8 @@
       {
         "approved_digest": null,
         "change": "added",
-        "diff": "diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md\nindex e69de29..62a3971 100644\n--- a/.manyhands/factory/agents/reviewer.md\n+++ b/.manyhands/factory/agents/reviewer.md\n@@ -0,0 +1,6 @@\n+---\n+harness: claude\n+take:\n+  - queue: [build]\n+---\n+Be \u001b[31mred\u001b[0m.\n",
-        "digest": "d336b3f3e43bd07027a23d6a2b2100c991bb2f1e9aa166ce043ca87c8c61f21b",
+        "diff": "diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md\nindex e69de29..bf5d6a9 100644\n--- a/.manyhands/factory/agents/reviewer.md\n+++ b/.manyhands/factory/agents/reviewer.md\n@@ -0,0 +1,6 @@\n+---\n+harness: claude\n+take:\n+  - queue: [build]\n+---\n+Be \u001b[31mred\u001b[0m.\u0000 after a NUL.\n",
+        "digest": "ede38066efaeedee0643b803a81b92cd1f849354bae0c9a104f5d4fd4c1f4331",
         "path": ".manyhands/factory/agents/reviewer.md",
         "roots": [
           "<hub>"

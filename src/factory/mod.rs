@@ -31,7 +31,7 @@ pub use read::{
     read_definition_set, read_definition_tree,
 };
 pub use store::{
-    Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState,
+    Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
     WaitingChange, WaitingFile, approved_coverage, waiting,
 };
 pub use take::TakeAlternative;

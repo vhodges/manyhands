@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, fs};
 
+use manyhands::factory::{ApprovedBy, DefinitionDigest, FactoryStore, RepositoryUrl};
 use serde_json::{Value, json};
 
 use super::mutation::{Fixture, checked, golden, run};
@@ -1475,8 +1476,6 @@ fn queue_show_refuses_an_invalid_name() {
 
 // ---- `factory approve` (K-14) ----
 
-use manyhands::factory::{ApprovedBy, DefinitionDigest, FactoryStore, RepositoryUrl};
-
 /// Registers `repository` in the registry of the data directory `data`.
 fn register_in(data: &std::path::Path, repository: &support::TestRepository) {
     manyhands::repository::RepositoryService::open_at(data)
@@ -1585,7 +1584,7 @@ struct Approvals {
 }
 
 const APPROVED_AGENT: &str =
-    "---\nharness: claude\ntake:\n  - queue: [build]\n---\nBe \x1b[31mred\x1b[0m.\n";
+    "---\nharness: claude\ntake:\n  - queue: [build]\n---\nBe \x1b[31mred\x1b[0m.\0 after a NUL.\n";
 
 impl Approvals {
     fn new() -> Self {
@@ -1711,6 +1710,14 @@ fn factory_approve_lists_each_waiting_file_with_its_diff() {
             "{diff}"
         );
     }
+    // A NUL byte in the file does not hide its lines behind "Binary files".
+    let diff = entry(&waiting, AGENT_PATH)["diff"].as_str().unwrap();
+    assert!(!diff.contains("Binary files"), "{diff:?}");
+    assert!(
+        diff.lines()
+            .any(|line| line == "+Be \u{1b}[31mred\u{1b}[0m.\0 after a NUL."),
+        "{diff:?}"
+    );
     // The unpublished clone is unread, and its approved workflow is not a
     // removal.
     assert_eq!(
@@ -1743,8 +1750,12 @@ fn factory_approve_lists_each_waiting_file_with_its_diff() {
     let shown = run(&["factory", "approve"], &a.env, &[]);
     assert_eq!(shown.status, 0, "{}", cli::stderr(&shown));
     let text = cli::stdout(&shown);
-    assert!(!text.contains('\x1b'), "{text:?}");
-    assert!(text.contains("+Be \\u{1b}[31mred\\u{1b}[0m."), "{text}");
+    assert!(!text.contains('\x1b') && !text.contains('\0'), "{text:?}");
+    assert!(!text.contains("Binary files"), "{text}");
+    assert!(
+        text.contains("+Be \\u{1b}[31mred\\u{1b}[0m.\\u{0} after a NUL."),
+        "{text}"
+    );
     assert!(
         text.lines()
             .any(|line| line.contains("+++ b/") && line.contains(AGENT_PATH)),
@@ -2060,10 +2071,20 @@ fn the_reads_change_nothing() {
         vec!["queue", "show", "--name", "build"],
         vec!["factory", "approve"],
     ];
+    // A read-only SQLite connection leaves the write-ahead log's index
+    // (`-shm`) and an empty log (`-wal`) behind when it closes: neither holds
+    // data, so they are left out, and every other file, a log with content
+    // included, is compared byte for byte.
+    let without_sidecars = |mut files: BTreeMap<String, Vec<u8>>| {
+        files.retain(|path, bytes| {
+            !(path.ends_with("-shm") || (path.ends_with("-wal") && bytes.is_empty()))
+        });
+        files
+    };
     let state = |world: &World| {
         (
-            tree_bytes(world.fixture.data.path(), ""),
-            tree_bytes(factory.path(), ""),
+            without_sidecars(tree_bytes(world.fixture.data.path(), "")),
+            without_sidecars(tree_bytes(factory.path(), "")),
             repository_state(&world.fixture.repo),
         )
     };
@@ -2075,10 +2096,25 @@ fn the_reads_change_nothing() {
             assert_eq!(answered.status, 0, "{args:?}: {}", cli::stdout(&answered));
         }
     };
-    // Once to let the first open of each registry do what opening does.
-    run_all(&world);
+    // The factory directory's registry and store exist by now: nothing is
+    // left for a first read to create, so both runs are compared with the
+    // state before the first.
     let before = state(&world);
-    assert!(!before.1.is_empty(), "the factory directory holds files");
+    assert!(
+        before.1.contains_key("data/manyhands.sqlite3") && before.1.contains_key("store.sqlite3"),
+        "the factory directory holds its registry and store: {:?}",
+        before.1.keys()
+    );
     run_all(&world);
-    assert!(state(&world) == before, "a read changed what it must not");
+    run_all(&world);
+    let after = state(&world);
+    for (label, was, is) in [
+        ("data", &before.0, &after.0),
+        ("factory", &before.1, &after.1),
+    ] {
+        for path in was.keys().chain(is.keys()) {
+            assert_eq!(was.get(path), is.get(path), "{label}: {path} changed");
+        }
+    }
+    assert!(after == before, "a read changed what it must not");
 }

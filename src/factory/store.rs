@@ -203,6 +203,39 @@ impl WaitingChange {
     }
 }
 
+/// Why `factory approve` did not read a registration's published tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadReason {
+    /// It has no published primary, or no tracking ref for it.
+    NoPublishedPrimary,
+    /// It has no URL to key approvals by.
+    NoUrl,
+    /// Its setup is still pending, so it has no configuration.
+    SetupPending,
+    /// Its set or configuration could not be read.
+    Unreadable,
+}
+
+impl UnreadReason {
+    /// Every reason, in the order the contract lists them.
+    pub const ALL: [UnreadReason; 4] = [
+        Self::NoPublishedPrimary,
+        Self::NoUrl,
+        Self::SetupPending,
+        Self::Unreadable,
+    ];
+
+    /// The published snake-case text.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoPublishedPrimary => "no_published_primary",
+            Self::NoUrl => "no_url",
+            Self::SetupPending => "setup_pending",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
 /// One file waiting for approval at a tip. For a removal, `digest` is the
 /// removal's token and `diff` runs to empty.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -34,7 +34,7 @@
       ]
     },
     "change": {
-      "description": "added: no approved version (or its removal is approved). changed: it differs from its approved version. removed: the approved workflow.toml is no longer at the published tip.",
+      "description": "added: no approved version (or its removal is approved). changed: it differs from its approved version. removed: the approved workflow.toml is no longer at any readable registration's published tip of the URL (no readable registration of it holds the file).",
       "type": "string",
       "enum": [
         "added",

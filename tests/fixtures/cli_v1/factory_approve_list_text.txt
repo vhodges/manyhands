@@ -1,7 +1,7 @@
 factory directory  <factory>  exists=true
-waiting  added  d336b3f3e43bd07027a23d6a2b2100c991bb2f1e9aa166ce043ca87c8c61f21b  example.com/org/root  .manyhands/factory/agents/reviewer.md  roots=<hub>
+waiting  added  ede38066efaeedee0643b803a81b92cd1f849354bae0c9a104f5d4fd4c1f4331  example.com/org/root  .manyhands/factory/agents/reviewer.md  roots=<hub>
   diff --git a/.manyhands/factory/agents/reviewer.md b/.manyhands/factory/agents/reviewer.md
-  index e69de29..62a3971 100644
+  index e69de29..bf5d6a9 100644
   --- a/.manyhands/factory/agents/reviewer.md
   +++ b/.manyhands/factory/agents/reviewer.md
   @@ -0,0 +1,6 @@
@@ -10,7 +10,7 @@ waiting  added  d336b3f3e43bd07027a23d6a2b2100c991bb2f1e9aa166ce043ca87c8c61f21b
   +take:
   +  - queue: [build]
   +---
-  +Be \u{1b}[31mred\u{1b}[0m.
+  +Be \u{1b}[31mred\u{1b}[0m.\u{0} after a NUL.
 waiting  added  6711150635dbb6492ea9750deca1a0e462cbbee1ea49bd1c7bd1f5ab7880b29b  example.com/org/root  .manyhands/factory/workflow.toml  roots=<hub>
   diff --git a/.manyhands/factory/workflow.toml b/.manyhands/factory/workflow.toml
   index e69de29..6a729e7 100644
