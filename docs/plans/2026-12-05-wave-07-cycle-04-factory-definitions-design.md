@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Cycle document: [Wave 07 Cycle 04](../Cycles/wave-07-cycle-04-factory-definitions.md). Plan: [implementation plan](2026-12-05-wave-07-cycle-04-factory-definitions-implementation.md). Ticket: vh-r0fxr (`01M91AM397WJBTKNPQ4TMS3ZZ5`).
 
-Status: **draft**, revision 4, not independently reviewed. Revision 2 applied the two reviews of revision 1 and the owner's decisions 8 to 11; revision 3 the scoped re-review and the adversarial round of revision 2 and decisions 12 and 13; revision 4 the round-3 re-review and decisions 14 and 15. A third round found blockers in the write's recovery again, so revision 4 states it as required outcomes only (Part D) and leaves its mechanism to Task 6's design checkpoint (Cycle document, Review Record).
+Status: **approved** by the owner on 2026-12-05, at revision 4 (Cycle document decision 16), not independently reviewed. Revision 2 applied the two reviews of revision 1 and the owner's decisions 8 to 11; revision 3 the scoped re-review and the adversarial round of revision 2 and decisions 12 and 13; revision 4 the round-3 re-review and decisions 14 and 15. A third round found blockers in the write's recovery again, so revision 4 states it as required outcomes only (Part D) and leaves its mechanism to Task 6's design checkpoint (Cycle document, Review Record).
 
 ## Intent And Approval Boundary
 
