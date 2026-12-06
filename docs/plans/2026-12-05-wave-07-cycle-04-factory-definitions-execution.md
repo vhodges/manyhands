@@ -106,6 +106,15 @@ The owner approved the three documents at revision 4 on 2026-12-05 without a fur
 - Review (Sonnet): 3 Important (dates; the removal token described in an older form; approved coverage attributed to `factory approve`, which reads none: it is library behaviour for Cycle 06's dispatcher), 4 Minor; fix round 1 addressed six; scoped re-review: all addressed, no false claim found.
 - For the owner at review-ready: the PRD gained three amendment notes without a version bump or changelog entry, which its own rule requires for changes to acceptance criteria.
 
+### Task 12
+
+- Step 1: `origin/main` was `bf58dbc1`, unchanged since Task 0; `git merge-tree --write-tree HEAD origin/main` clean.
+- Step 2, final whole-branch review (Opus 5.5) over `bf58dbc1..5d99c5f6` with the 29 deferred minors: Ready with fixes, 0 Critical, 1 Important (Unicode format characters, category Cf, such as tag characters and bidirectional controls, printed raw in `factory approve`'s diff and `agent show`'s body, so content could be approved unseen), 6 Minor. It found no approval, governance or write path that loses coverage, writes elsewhere or records unseen content beyond that. One fix wave (Sonnet 5.5): commits `b2a784d4`, `f81e82da`, `93d8393a`, `67a6ccb6`, findings 1 to 6 (rulings 12-1, 12-2); finding 7 is a known limit. The new drive-letter rule made this Cycle's own fixture host `h:` read as a drive, so about 39 lines of its governance and read tests use `hub:` (no assertion weakened; not pre-existing tests). Scoped re-review (Opus 5.5): all six addressed, the Cf table equal to Unicode 16.0's General_Category=Cf (170 code points), three documentation Minors (ruling 12-3).
+- Step 3, gates: see Gate runs. The fast tier found the Table B model behind ruling 6-4 (E-30, commit `030ef721`, ruling 12-4) and the four known scheduler load flakes.
+- Cycle 02 (vh-s86v0) closed first, at `bab19a6e`, under the close-second rule, so R-17's wiring fell to this Cycle. `origin/main` (`ac23210e`: Cycle 02 and four documents-only promotions) merged cleanly at `7d2b57f3`. Task 12a (owner decision 17, Sonnet 5.5): commit `de4668f9`, an own `ReadKind::DeclaredQueues` read with every ticket read under its stamp, the names kept in `Tickets` by the rows' rules, and `take_loaded_tickets` adding them under the rows' repository guard; design checkpoint reviewed first (rulings 12-6 to 12-8); a view test and a model table, red then green; review (Sonnet 5.5): spec ✅, approved, 3 Minor parked.
+- Post-merge rerun (owner decision 18) at `de4668f9`: `--lib`, `--bins` and `--test drafts`; three scheduler load flakes, each green alone by exact name. See Gate runs.
+- Step 4, review-ready documentation: commit `4200178e`, the contract's escaping and drive-letter wording (ruling 12-3) and the desktop RFC's Queue suggestions (Task 12a); `--test cli inventory::` (6 passed) and `--test cli recovery_tables::` (5 passed), which read the contract, green. Not independently reviewed.
+
 ## Rulings made in execution
 
 - Ruling 0-1: the plan's exact-name paths use the source's modules: `catalog::tests` (not `catalog_tests`), `results::tests`, `repository::read::status::tests`, `repository::mutation::outcome::tests`, `repository::recovery::abandoned_row_tests` (the step-name pin), and `desktop::model::activity::tests::states::copy::state_copy_table` under `--bin manyhands` — what the code declares — cost if wrong: a run of zero tests, which the plan's rule catches.
@@ -162,6 +171,15 @@ The owner approved the three documents at revision 4 on 2026-12-05 without a fur
 - Ruling 10-3: `the_reads_change_nothing` ignores SQLite's `-shm` file and an empty `-wal`, which a read-only open leaves and which hold no data; every other byte is compared — cost: none.
 - Ruling 11-1: Cycle 04's amendment paragraphs carry the date they were written in execution, 2026-12-06 — cost: none.
 
+- Ruling 12-1: the factory's human renderers (`factory approve`'s diff, `agent show`'s body and every definition value printed) escape Unicode format characters (category Cf) as well as controls, through a helper built on `field`; `field` itself and other commands' output are unchanged, so no existing golden moves; making such characters a definition problem is an obligation for Cycle 06, before agents run — cost: other commands still print Cf characters raw, as before.
+- Ruling 12-2: one fix wave takes the final review's findings 1 to 6 (4: a one-letter host in the scp form is a Windows drive, not a URL; 5: the contract says `--digest` compares against its own re-read listing; 6: the `Unchanged` retry branch answers `unrecognised`); finding 7, a finished request whose stored answer was lost and whose commit is gone having its record deleted, is a known limit beside 6-6's — cost: none.
+- Ruling 12-3: no second fix wave, per the final-review rule; the re-review's two contract wordings (format-character escaping; a one-letter scp host is a drive) go into the review-ready documentation, not independently reviewed; `url.rs`'s comment examples that still use one-letter hosts are a deferred minor — cost: none.
+- Ruling 12-4: named edit E-30, the Table B model learns `definition_committed`; the code follows ruling 6-4 and decision 14, so the model, not the code, was behind — cost if wrong: a definition write at its committed step stops holding other items' saves during its hand-off, which ruling 6-4 already accepted.
+- Ruling 12-5: `table_b_row_of` has no other caller, so E-30's exact-name pass is its rerun evidence, with no whole `--lib` rerun for it alone; the merge of Cycle 02 reruns `--lib` anyway (decision 18) — cost: none.
+- Ruling 12-6: in Task 12a, any failed read of the declared queue names (`Err`, busy included) empties the held names, as Cycle 02's design Part I words it; a stale stamp changes nothing — cost: names briefly absent after a transient failure, until the next ticket read.
+- Ruling 12-7: the names have their own `ReadKind`, not folded into the ticket read, so the ticket list is not delayed behind a read over every registration — cost: one more background read per ticket load.
+- Ruling 12-8: Task 12a's fixture gives the repository a remote URL, as the library test does, and changes no library rule — cost: none; what a repository with no remote is offered follows K-7 and was not observed.
+
 ## Test edits applied
 
 Named at Task 0 under the owner's test-edit approval, beyond E-1 to E-26:
@@ -170,6 +188,19 @@ Named at Task 0 under the owner's test-edit approval, beyond E-1 to E-26:
 - E-28 (Task 6): `src/repository/read/status_tests.rs:84` (`ALL[17..]` to `ALL[18..]`), :313 (`ALL[..17]` to `ALL[..18]`) and the operation list near :226 gain `write_definition`, with E-26.
 - E-29 (Task 7): the seven total matches over `MutationDataDto` in test support, `tests/support/mutation.rs` (six functions) and `tests/support/repair.rs:333`, gain the `DefinitionWrite` arm (ruling 0-5).
 
+Named in execution, at Task 12 (ruling 12-4):
+
+- E-30 (Task 12): `src/repository/recovery_scope_tests.rs`, `table_b_row_of`'s committed-step list gains `"definition_committed"` beside `"publication_committed"`, so the test's Table B model agrees with ruling 6-4 (commit `030ef721`; `repository::recovery::scope_tests::holds_agrees_with_table_b` red, then green).
+
 ## Gate runs
 
+- Static gates, whole tree, at `67a6ccb6` (Task 12 Step 3): `cargo check --all-features --locked`, `cargo fmt --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`, all clean. Run again by Task 12a's implementer at `de4668f9`, after the merge of `origin/main`: all clean. Only documentation changed after that.
+- Fast tier at `67a6ccb6`: AGENTS.md's command with `--no-fail-fast`, 13:19Z to 15:19Z (7159 s), 30 targets: 6896 passed, 5 failed, 1 ignored. `repository::recovery::scope_tests::holds_agrees_with_table_b` failed on the test's Table B model (E-30, commit `030ef721`, red then green by exact name, ruling 12-5). The other four were the desktop scheduler's load flakes, each green alone by exact name (5.4 s, 8.9 s, 0.7 s, 12.8 s).
+- SSH tier: `mutation_remote`, the one target AGENTS.md's table selects (the branch touches `src/repository/mutation/` and no other listed path), at `030ef721`, 15:25Z to 16:17Z (3122 s): 811 passed.
+- After the merge of `origin/main` `ac23210e` (Cycle 02) and Task 12a, owner decision 18: `cargo test --all-features --locked --lib --bins --test drafts --no-fail-fast -- --skip repository::local_sync::` at `de4668f9`, 16:27Z to 17:56Z (5317 s): `--lib` 2113 passed; `--bin manyhands` 2096 passed, 3 failed; `--bin manyhands-cli` 355 passed; `drafts` 51 passed. The three failures were scheduler load flakes (`check_now_failure_becomes_attention`, `unlock_after_cancelled_prompt`, `user_job_waits_for_retirement`), each green alone by exact name (5.43 s, 0.90 s, 8.82 s). No other target reran: the merge changed only desktop and drafts code, and Task 12a only desktop code.
+- Not run: the full `cargo test` suite and native CI, which run after merge (the native Build only with the owner's approval).
+
 ## Review and closure
+
+- Review-ready, 2026-12-06: `origin/main` `ac23210e` is in the branch (merged at `7d2b57f3`); `git merge-tree --write-tree HEAD origin/main` clean after a fresh fetch. The final review (Task 12 Step 2), its fix wave and scoped re-review, and Task 12a's review are recorded above. Owner questions are in the review-ready comment: the PRD's three amendment notes without a version bump or changelog entry (Task 11), and refusing format characters (Cf) in definitions, an obligation for Cycle 06 (ruling 12-1).
+- Awaiting the owner's review. Closure (`ticket close` from the main checkout, after the peer session is told), the Wave 07 document's boxes, promotion of the three Cycle documents and the native Build each need their own go-ahead.
