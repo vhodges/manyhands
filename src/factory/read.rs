@@ -5,6 +5,7 @@ use std::path::Path;
 
 use git2::{ErrorCode, ObjectType, Repository, Tree, TreeEntry};
 
+use super::agent::{AgentEntry, agent_entries};
 use super::workflow::{Workflow, parse_workflow};
 use super::{DefinitionDigest, DefinitionProblem, DefinitionProblemCode};
 
@@ -37,14 +38,29 @@ pub struct DefinitionFile {
 /// `workflow` is `None` when the tip has no `workflow.toml`, and holds the
 /// file's problems when it could not be read or does not parse. `files`
 /// lists the definition files (the workflow and each `agents/<name>.md`) by
-/// path. `problems` hold the paths that are not definitions
-/// (`unexpected_path`) and the problems of agent files that could not be
-/// read; the workflow's own problems are in `workflow`.
+/// path. `agents` holds one entry for each agent file, by path, with every
+/// problem of that file (its read problems included). `problems` hold the
+/// set-level problems: paths that are not definitions (`unexpected_path`)
+/// and `workflow_missing`; the workflow's own problems are in `workflow`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefinitionSet {
     pub workflow: Option<Result<Workflow, Vec<DefinitionProblem>>>,
     pub files: Vec<DefinitionFile>,
+    pub agents: Vec<AgentEntry>,
     pub problems: Vec<DefinitionProblem>,
+}
+
+impl DefinitionSet {
+    /// A set is valid when its workflow is: an invalid agent is invalid on
+    /// its own and does not stop the others (see [`AgentEntry::is_valid`]).
+    /// A set with no workflow, whether or not it has agents, is not valid.
+    pub fn is_valid(&self) -> bool {
+        matches!(self.workflow, Some(Ok(_)))
+            && !self
+                .problems
+                .iter()
+                .any(|problem| problem.code.invalidates())
+    }
 }
 
 /// Reads the set at `tip`, a commit of `repository`, or `None` when its tree
@@ -69,6 +85,7 @@ pub fn read_definition_set(
         files: Vec::new(),
         problems: Vec::new(),
         workflow: None,
+        agent_sources: Vec::new(),
     };
     for entry in factory.iter() {
         let name = entry_name(&entry);
@@ -87,14 +104,29 @@ pub fn read_definition_set(
 
     let Reader {
         mut files,
-        problems,
+        mut problems,
         workflow,
+        agent_sources,
         ..
     } = reader;
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    let parsed = match &workflow {
+        Some(Ok(workflow)) => Some(workflow),
+        _ => None,
+    };
+    // Agents with nothing to be checked against, and nothing to run under.
+    if workflow.is_none() && !agent_sources.is_empty() {
+        problems.push(DefinitionProblem {
+            path: AGENTS_DIRECTORY.to_owned(),
+            code: DefinitionProblemCode::WorkflowMissing,
+            key: None,
+        });
+    }
+    let agents = agent_entries(parsed, agent_sources);
     Ok(Some(DefinitionSet {
         workflow,
         files,
+        agents,
         problems,
     }))
 }
@@ -104,6 +136,9 @@ struct Reader<'a> {
     files: Vec<DefinitionFile>,
     problems: Vec<DefinitionProblem>,
     workflow: Option<Result<Workflow, Vec<DefinitionProblem>>>,
+    /// Each agent file's path, with its text or the problem that kept it
+    /// from being read.
+    agent_sources: Vec<(String, Result<String, DefinitionProblem>)>,
 }
 
 impl Reader<'_> {
@@ -148,6 +183,9 @@ impl Reader<'_> {
                 Ok(text) => {
                     if workflow {
                         parsed = Some(parse_workflow(path, text));
+                    } else {
+                        self.agent_sources
+                            .push((path.to_owned(), Ok(text.to_owned())));
                     }
                     file.digest = Some(DefinitionDigest::of(blob.content()));
                     file.bytes = Some(blob.content().to_vec());
@@ -164,7 +202,7 @@ impl Reader<'_> {
             if workflow {
                 parsed = Some(Err(vec![problem]));
             } else {
-                self.problems.push(problem);
+                self.agent_sources.push((path.to_owned(), Err(problem)));
             }
         }
         if workflow {

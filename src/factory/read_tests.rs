@@ -3,14 +3,16 @@ use std::collections::BTreeMap;
 use git2::{Oid, Repository, Signature, Time};
 use tempfile::TempDir;
 
-use super::{DefinitionDigest, DefinitionSet, read_definition_set};
+use super::{DefinitionDigest, DefinitionProblem, DefinitionSet, read_definition_set};
 
-const REGULAR: i32 = 0o100644;
+pub(super) const REGULAR: i32 = 0o100644;
 const EXECUTABLE: i32 = 0o100755;
 const SYMLINK: i32 = 0o120000;
 const WORKFLOW: &str = ".manyhands/factory/workflow.toml";
 const GOOD: &[u8] = b"statuses = [\"open\"]\napproval = \"open\"\n";
 const LIMIT: usize = 256 * 1024;
+/// A valid agent file.
+const AGENT: &[u8] = b"---\nharness: claude\ntake:\n  - queue: [q]\n---\nWork.\n";
 
 type Entry<'a> = (&'a str, i32, Vec<u8>);
 type Node<'a> = (Vec<&'a str>, i32, &'a [u8]);
@@ -44,7 +46,7 @@ fn tree(repository: &Repository, entries: &[Node<'_>]) -> Oid {
 }
 
 /// A repository with one commit holding `entries`, and that commit.
-fn commit(entries: &[Entry<'_>]) -> (TempDir, Repository, Oid) {
+pub(super) fn commit(entries: &[Entry<'_>]) -> (TempDir, Repository, Oid) {
     let directory = TempDir::new().unwrap();
     let repository = Repository::init(directory.path()).unwrap();
     let parts: Vec<_> = entries
@@ -62,16 +64,28 @@ fn commit(entries: &[Entry<'_>]) -> (TempDir, Repository, Oid) {
     (directory, repository, oid)
 }
 
-/// Every problem of the set, the workflow's included, as `(path, code)`.
+/// Every problem of the set (the workflow's, the set's, then each agent's),
+/// as `(path, code)`.
 fn problems(set: &DefinitionSet) -> Vec<(String, &'static str)> {
+    all_problems(set)
+        .into_iter()
+        .map(|problem| (problem.path.clone(), problem.code.as_str()))
+        .collect()
+}
+
+fn all_problems(set: &DefinitionSet) -> Vec<&DefinitionProblem> {
     let workflow = match &set.workflow {
         Some(Err(problems)) => problems.as_slice(),
         _ => &[],
     };
+    let agents = set
+        .agents
+        .iter()
+        .filter_map(|agent| agent.parsed.as_ref().err());
     workflow
         .iter()
         .chain(&set.problems)
-        .map(|problem| (problem.path.clone(), problem.code.as_str()))
+        .chain(agents.flatten())
         .collect()
 }
 
@@ -91,7 +105,9 @@ fn a_tip_without_a_factory_directory_has_no_set() {
 #[test]
 fn only_regular_utf8_files_within_the_limit_are_read() {
     let large = vec![b'a'; LIMIT + 1];
-    let at_limit = vec![b'a'; LIMIT];
+    // A valid agent of exactly the limit's size.
+    let mut at_limit = AGENT.to_vec();
+    at_limit.resize(LIMIT, b'a');
     let rows: Vec<Row<'_>> = vec![
         (
             "a regular workflow",
@@ -112,19 +128,25 @@ fn only_regular_utf8_files_within_the_limit_are_read() {
                 SYMLINK,
                 b"../b.md".to_vec(),
             )],
-            vec![(".manyhands/factory/agents/a.md", "not_regular")],
+            vec![
+                (".manyhands/factory/agents", "workflow_missing"),
+                (".manyhands/factory/agents/a.md", "not_regular"),
+            ],
             vec![(".manyhands/factory/agents/a.md", false)],
         ),
         (
             "an agent over the limit",
             vec![(".manyhands/factory/agents/b.md", REGULAR, large)],
-            vec![(".manyhands/factory/agents/b.md", "too_large")],
+            vec![
+                (".manyhands/factory/agents", "workflow_missing"),
+                (".manyhands/factory/agents/b.md", "too_large"),
+            ],
             vec![(".manyhands/factory/agents/b.md", false)],
         ),
         (
             "an agent at the limit",
             vec![(".manyhands/factory/agents/b.md", REGULAR, at_limit)],
-            vec![],
+            vec![(".manyhands/factory/agents", "workflow_missing")],
             vec![(".manyhands/factory/agents/b.md", true)],
         ),
         (
@@ -163,8 +185,8 @@ fn only_regular_utf8_files_within_the_limit_are_read() {
             "agents, the workflow and a stray file, in path order",
             vec![
                 (WORKFLOW, REGULAR, GOOD.to_vec()),
-                (".manyhands/factory/agents/b.md", REGULAR, b"b".to_vec()),
-                (".manyhands/factory/agents/a.md", REGULAR, b"a".to_vec()),
+                (".manyhands/factory/agents/b.md", REGULAR, AGENT.to_vec()),
+                (".manyhands/factory/agents/a.md", REGULAR, AGENT.to_vec()),
                 (".manyhands/factory/notes.txt", REGULAR, b"x".to_vec()),
             ],
             vec![(".manyhands/factory/notes.txt", "unexpected_path")],
@@ -195,10 +217,14 @@ fn only_regular_utf8_files_within_the_limit_are_read() {
             })
             .collect();
         assert_eq!(files, expected_files, "{label}: files");
-        for problem in set.problems.iter().chain(match &set.workflow {
-            Some(Err(problems)) => problems.iter(),
-            _ => [].iter(),
-        }) {
+        // An agent file's problems are on its entry; the set holds only its own.
+        for problem in &set.problems {
+            assert!(
+                ["unexpected_path", "workflow_missing"].contains(&problem.code.as_str()),
+                "{label}: {problem:?}"
+            );
+        }
+        for problem in all_problems(&set) {
             // Only a path that is not a definition leaves its file valid.
             assert_eq!(
                 problem.code.invalidates(),

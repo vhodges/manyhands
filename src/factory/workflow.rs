@@ -85,13 +85,14 @@ impl Workflow {
     }
 }
 
-struct Collector<'a> {
-    path: &'a str,
-    problems: Vec<DefinitionProblem>,
+/// The problems of one file, as they are found.
+pub(super) struct Collector<'a> {
+    pub(super) path: &'a str,
+    pub(super) problems: Vec<DefinitionProblem>,
 }
 
 impl Collector<'_> {
-    fn add(&mut self, code: Code, key: impl Into<Option<String>>) {
+    pub(super) fn add(&mut self, code: Code, key: impl Into<Option<String>>) {
         self.problems.push(DefinitionProblem {
             path: self.path.to_owned(),
             code,
