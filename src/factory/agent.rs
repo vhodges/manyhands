@@ -108,7 +108,7 @@ fn is_valid_name(text: &str) -> bool {
 }
 
 /// Why an agent file has no front matter to read.
-enum FrontMatterFault {
+pub(super) enum FrontMatterFault {
     Missing,
     Unterminated,
 }
@@ -116,7 +116,7 @@ enum FrontMatterFault {
 /// Splits `source` as `canonical`'s `split_front_matter` does (design R-1):
 /// `---` and a newline at byte zero, up to a line that is `---`, with CRLF
 /// accepted. A copy, since that one is private and reports item problems.
-fn split_front_matter(source: &str) -> Result<(&str, &str), FrontMatterFault> {
+pub(super) fn split_front_matter(source: &str) -> Result<(&str, &str), FrontMatterFault> {
     let content_start = if source.starts_with("---\n") {
         4
     } else if source.starts_with("---\r\n") {

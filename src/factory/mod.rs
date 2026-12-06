@@ -15,6 +15,7 @@ mod store;
 mod take;
 mod url;
 mod workflow;
+mod write;
 
 pub use agent::{AgentDefinition, AgentEntry, parse_agent};
 pub use diff::unified_diff;
@@ -35,6 +36,10 @@ pub use store::{
 pub use take::TakeAlternative;
 pub use url::RepositoryUrl;
 pub use workflow::{Action, QueueDefinition, Workflow, parse_workflow};
+pub use write::{
+    AgentFields, AgentPatch, DefinitionWrite, DefinitionWriteRefusal, MetadataPair, MetadataValue,
+    TakeInput, WriteResult, apply_definition_write, definition_path,
+};
 
 /// Where the factory's store and data live when nothing says otherwise:
 /// `manyhands-factory` under the platform's local data directory. The
@@ -65,3 +70,5 @@ mod store_tests;
 mod url_tests;
 #[cfg(test)]
 mod workflow_tests;
+#[cfg(test)]
+mod write_tests;
