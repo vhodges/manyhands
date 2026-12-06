@@ -14,9 +14,9 @@ manyhands_kind: document
 
 **Tech Stack:** Rust, GPUI through `gpui_kit::*`, the desktop's test shell and fixtures, serde for the draft file.
 
-**Spec:** [Cycle 02 design](2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md) (revision 4), under the [Cycle document](../Cycles/wave-07-cycle-02-desktop-ticket-fields.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
+**Spec:** [Cycle 02 design](2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md) (revision 5), under the [Cycle document](../Cycles/wave-07-cycle-02-desktop-ticket-fields.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, 2026-12-05, revision 4. Revision 1 (`9f0d292b`) had two independent reviews, and revisions 2 (`3921a043`) and 3 (`e4ecd62c`) a scoped re-review each; revision 4 applies the last and has not been independently reviewed.
+Status: **draft**, 2026-12-05, revision 5. Revision 1 (`9f0d292b`) had two independent reviews, and revisions 2 (`3921a043`) and 3 (`e4ecd62c`) a scoped re-review each; revisions 4 (`278621a3`) and 5, the owner's decision 6, have not been independently reviewed.
 
 ## Global Constraints
 
@@ -43,7 +43,7 @@ Status: **draft**, 2026-12-05, revision 4. Revision 1 (`9f0d292b`) had two indep
 
 **Every new check fails first.** Each new test or assertion is run red once, before its code or against a deliberate stub, and the red run is recorded in the ledger.
 
-**Test edits.** Only the design's named edits E-1 to E-13, and those Task 0's sweep finds, logged as E-14 onwards with their reason. Under the owner's answer to the Cycle document's open question 4, a compile-only edit or a version renumbering is applied and logged; an edit that removes, weakens or reverses an assertion's intent stops for the owner.
+**Test edits.** Only the design's named edits E-1 to E-13, and those Task 0's sweep finds, logged as E-14 onwards with their reason. Under the owner's answer to the Cycle document's open question 3, a compile-only edit or a version renumbering is applied and logged; an edit that removes, weakens or reverses an assertion's intent stops for the owner.
 
 **Intermediate commits.** Every commit compiles and passes the static gates: a field or variant is added in the task that first uses it from production code (a field with no reader fails `clippy -D warnings`), and an enum's exhaustive matches get their arms in the task that adds the variant.
 
@@ -191,7 +191,7 @@ Desktop paths are under `src/desktop/`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `model/edit/fields_tests.rs`: `identities_are_suggested_from_every_ticket`: `add_identities` over rows built with `TicketRow::from_item` (an assignee on an open item, an assignee on a closed item, a closer, a closer `Manyhands` that is not an identity, and a closer `worker-1 <noreply@manyhands.invalid>`) offers the three people's identities, sorted, for Assignee.
-  - `view/item/sheet/fields_tests.rs`: `a_files_invalid_value_is_shown_and_kept_until_replaced`, a table over Queue (`queue: ""`), Priority (`priority: "1"`) and Assignee (`assignee: nobody`): the row is empty and its note says `FILE_VALUE_NOT_VALID`; editing the Title and saving leaves the value in the committed file; emptying the field again sends nothing for it (K-9); typing a valid value and saving replaces it and the note goes. `queue_and_assignee_suggestions_come_from_tickets_and_comments`: loaded tickets with queues and assignees, a closed ticket with a closer, and a comment on the edited ticket by `Grace Hopper <grace@example.com>`: focus in Queue offers the open tickets' queues; focus in Assignee offers the assignees, the closer and the comment's author; choosing one fills the field.
+  - `view/item/sheet/fields_tests.rs`: `a_files_invalid_value_is_shown_and_kept_until_replaced`, a table over Queue (`queue: ""`), Priority (`priority: "1"`) and Assignee (`assignee: nobody`): the row is empty and its note says `FILE_VALUE_NOT_VALID`; editing the Title and saving leaves the value in the committed file; emptying the field again sends nothing for it (K-9); typing a valid value and saving replaces it and the note goes. `queue_and_assignee_suggestions_come_from_loaded_tickets`: loaded tickets with queues and assignees, a closed ticket with a closer, and a comment on the edited ticket by an agent's identity, `Implementer <implementer@example.com>`: focus in Queue offers the open tickets' queues; focus in Assignee offers the assignees and the closer, and not the comment's author; choosing one fills the field.
   - `view/item/draft_tests.rs`: `a_restored_draft_brings_back_the_three_as_typed`, copying `restore_attaches_the_draft_and_writes_nothing_to_the_repository`: store a ticket draft whose current fields hold queue `implementation`, priority `01` and an assignee; restore: `draft-field` lists "Queue: implementation" and "Priority: 01"; Continue editing: the sheet's three controls hold them exactly, Priority shows `PRIORITY_NOT_VALID`, and Save is disabled. `a_version_1_draft_of_a_ticket_with_a_queue_restores_without_a_review`: a ticket committed with `queue: implementation`; a draft of it created through `fixture.draft_store().create(…)` (as `test_support/drafts.rs:31-67` does) whose file is then rewritten as version 1 without the three keys; restore and Continue editing: no review opens, and the Queue control holds `implementation`.
 - [ ] **Step 2: Run each red.**
 - [ ] **Step 3: Implement** design Part D items 4 to 6 and Part B items 5 (`add_identities`) and 6: the note, `take_loaded_tickets`' new sources, `TicketRow.assignee` and `.closed_by` (`None` in `unreadable`).
