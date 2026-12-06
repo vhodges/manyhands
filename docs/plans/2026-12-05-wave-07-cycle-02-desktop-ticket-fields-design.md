@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-s86v0 (`01M91AKXWABH7V40A19JQ0ZV8E`). Cycle document: [Wave 07 Cycle 02](../Cycles/wave-07-cycle-02-desktop-ticket-fields.md). Plan: [Cycle 02 implementation plan](2026-12-05-wave-07-cycle-02-desktop-ticket-fields-implementation.md).
 
-Status: **draft**, 2026-12-05, revision 5. Revision 1 (`e71255bb`) had two independent reviews, revision 2 (`e6481aa6`) a scoped re-review with an adversarial angle, and revision 3 (`acb2613f`) a scoped re-review of its changes; revisions 4 (`7e9b20d5`) and 5, the owner's decision 6, have not been independently reviewed (Cycle document, Review Record).
+Status: **approved**, 2026-12-05 (Cycle document decision 7): revision 5 (`e4e18c48`), with the approval's edits in revision 6 (the status). Revision 1 (`e71255bb`) had two independent reviews, revision 2 (`e6481aa6`) a scoped re-review with an adversarial angle, and revision 3 (`acb2613f`) a scoped re-review of its changes; revisions 4 to 6 have not been independently reviewed (Cycle document, Review Record). Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for the final review.
 
 ## Intent And Approval Boundary
 
