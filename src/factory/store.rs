@@ -31,6 +31,12 @@ pub enum FactoryStoreError {
     Sqlite(rusqlite::Error),
     /// A row holds a value the store never writes.
     Corrupt(String),
+    /// Git could not make the diff of a waiting file.
+    Diff(git2::Error),
+    /// A row no longer holds what an approval expected; nothing was written.
+    Conflict {
+        path: String,
+    },
 }
 
 impl fmt::Display for FactoryStoreError {
@@ -39,6 +45,10 @@ impl fmt::Display for FactoryStoreError {
             Self::Io(error) => write!(formatter, "factory store file: {error}"),
             Self::Sqlite(error) => write!(formatter, "factory store: {error}"),
             Self::Corrupt(what) => write!(formatter, "factory store holds {what}"),
+            Self::Diff(error) => write!(formatter, "factory store: diff: {error}"),
+            Self::Conflict { path } => {
+                write!(formatter, "factory store: {path} changed since it was read")
+            }
         }
     }
 }
@@ -51,12 +61,9 @@ impl From<std::io::Error> for FactoryStoreError {
     }
 }
 
-impl ApprovedBy {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Write => "write",
-            Self::Approve => "approve",
-        }
+impl From<git2::Error> for FactoryStoreError {
+    fn from(error: git2::Error) -> Self {
+        Self::Diff(error)
     }
 }
 
@@ -75,6 +82,15 @@ pub enum ApprovedBy {
     Approve,
 }
 
+impl ApprovedBy {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Write => "write",
+            Self::Approve => "approve",
+        }
+    }
+}
+
 /// The approved version of one file of one source, or an approved removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
@@ -87,41 +103,58 @@ pub struct Approval {
     pub removed: bool,
 }
 
-/// One approval to write: the file's approved version, or its removal.
+/// What an approval expects the file's row to hold when it is written, so
+/// that an approval reviewed against one stored version cannot overwrite a
+/// concurrent change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriorState {
+    /// No row.
+    Absent,
+    /// A row of an approved file with this digest.
+    Approved(DefinitionDigest),
+    /// A row of an approved removal with this token.
+    Removed(DefinitionDigest),
+}
+
+/// One approval to write: the file's approved version, or its removal. Each
+/// carries the row it expects to replace ([`PriorState`]).
 #[derive(Clone, Debug)]
 pub struct ApprovalEntry<'a> {
-    pub source: &'a RepositoryUrl,
-    pub path: &'a str,
-    pub digest: DefinitionDigest,
-    pub content: &'a [u8],
-    pub by: ApprovedBy,
-    pub at: OffsetDateTime,
-    pub removed: bool,
+    source: &'a RepositoryUrl,
+    path: &'a str,
+    digest: DefinitionDigest,
+    content: &'a [u8],
+    by: ApprovedBy,
+    at: OffsetDateTime,
+    removed: bool,
+    expected: PriorState,
 }
 
 impl<'a> ApprovalEntry<'a> {
-    /// The approval of `content`, whose digest is `digest`.
+    /// The approval of `content`; its digest is the BLAKE3 hash of it.
     pub fn file(
         source: &'a RepositoryUrl,
         path: &'a str,
-        digest: DefinitionDigest,
         content: &'a [u8],
+        expected: PriorState,
         by: ApprovedBy,
         at: OffsetDateTime,
     ) -> Self {
         Self {
             source,
             path,
-            digest,
+            digest: DefinitionDigest::of(content),
             content,
             by,
             at,
             removed: false,
+            expected,
         }
     }
 
     /// The approval of the removal of a file whose approved digest is
-    /// `approved`: the removal's token as digest, no content.
+    /// `approved`: the removal's token as digest, no content. It expects the
+    /// row to still hold that approved digest.
     pub fn removal(
         source: &'a RepositoryUrl,
         path: &'a str,
@@ -137,6 +170,7 @@ impl<'a> ApprovalEntry<'a> {
             by,
             at,
             removed: true,
+            expected: PriorState::Approved(*approved),
         }
     }
 }
@@ -255,25 +289,49 @@ impl FactoryStore {
         row.map(Row::into_approval).transpose()
     }
 
-    /// Approves one version of one file, replacing its row.
+    /// Approves `content` as the one version of `path` of `source`, replacing
+    /// its row when the row holds `expected`; its digest is that of `content`.
     pub fn approve(
         &self,
         source: &RepositoryUrl,
         path: &str,
-        digest: &DefinitionDigest,
         content: &[u8],
+        expected: PriorState,
         by: ApprovedBy,
         at: OffsetDateTime,
     ) -> Result<(), FactoryStoreError> {
-        self.approve_all(&[ApprovalEntry::file(source, path, *digest, content, by, at)])
+        self.approve_all(&[ApprovalEntry::file(source, path, content, expected, by, at)])
     }
 
     /// Approves every entry in one transaction: all are written or none.
-    /// A store without the approvals table has none to write to and fails.
+    /// Each entry's expected row is checked inside the transaction, in order,
+    /// against the rows as the earlier entries leave them; a mismatch is
+    /// [`FactoryStoreError::Conflict`] and writes nothing. A store without
+    /// the approvals table has none to write to and fails.
     pub fn approve_all(&self, entries: &[ApprovalEntry<'_>]) -> Result<(), FactoryStoreError> {
         let transaction =
             Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         for entry in entries {
+            let held = transaction
+                .query_row(
+                    "SELECT digest, removed FROM definition_approvals
+                     WHERE source = ?1 AND path = ?2",
+                    params![entry.source.as_str(), entry.path],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+                )
+                .optional()?;
+            let matches = match (entry.expected, &held) {
+                (PriorState::Absent, None) => true,
+                (PriorState::Approved(digest), Some((text, false)))
+                | (PriorState::Removed(digest), Some((text, true))) => *text == digest.to_hex(),
+                _ => false,
+            };
+            if !matches {
+                // Dropping the transaction rolls every earlier entry back.
+                return Err(FactoryStoreError::Conflict {
+                    path: entry.path.to_owned(),
+                });
+            }
             transaction.execute(
                 "INSERT OR REPLACE INTO definition_approvals
                     (source, path, digest, content, approved_at, approved_by, removed)
@@ -352,6 +410,12 @@ impl Row {
     fn into_approval(self) -> Result<Approval, FactoryStoreError> {
         let digest = DefinitionDigest::from_hex(&self.digest)
             .ok_or_else(|| FactoryStoreError::Corrupt(format!("the digest {:?}", self.digest)))?;
+        if !self.removed && DefinitionDigest::of(&self.content) != digest {
+            return Err(FactoryStoreError::Corrupt(format!(
+                "the digest {:?}, which is not that of its content",
+                self.digest
+            )));
+        }
         let at = OffsetDateTime::parse(&self.at, &Rfc3339)
             .map_err(|_| FactoryStoreError::Corrupt(format!("the time {:?}", self.at)))?;
         let by = match self.by.as_str() {
@@ -454,7 +518,7 @@ pub fn waiting(
             digest,
             approved,
             change,
-            diff: unified_diff(&file.path, old, bytes),
+            diff: unified_diff(&file.path, old, bytes)?,
         });
     }
     if let Some(approval) = approvals
@@ -468,7 +532,7 @@ pub fn waiting(
             digest: DefinitionDigest::removal(source, WORKFLOW_PATH, &approval.digest),
             approved: Some(approval.digest),
             change: WaitingChange::Removed,
-            diff: unified_diff(WORKFLOW_PATH, &approval.content, &[]),
+            diff: unified_diff(WORKFLOW_PATH, &approval.content, &[])?,
         });
     }
     Ok(waiting)

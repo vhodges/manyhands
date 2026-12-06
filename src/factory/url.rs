@@ -28,6 +28,10 @@ impl RepositoryUrl {
     /// A URL read back from its own text, as [`RepositoryUrl::as_str`] gave it
     /// to a store.
     pub(super) fn from_normalised(text: String) -> RepositoryUrl {
+        debug_assert!(
+            RepositoryUrl::parse(&format!("ssh://{text}")).is_some_and(|url| url.0 == text),
+            "{text:?} is not a normalised repository URL"
+        );
         RepositoryUrl(text)
     }
 

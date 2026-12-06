@@ -4,7 +4,9 @@ use std::path::Path;
 use rusqlite::Connection;
 use time::OffsetDateTime;
 
-use super::store::{ApprovalEntry, ApprovedBy, FactoryStore, WaitingChange, waiting};
+use super::store::{
+    ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, WaitingChange, waiting,
+};
 use super::{DefinitionDigest, DefinitionFile, RepositoryUrl, WORKFLOW_PATH, approved_coverage};
 
 const AGENT: &str = ".manyhands/factory/agents/a.md";
@@ -30,13 +32,22 @@ fn digest(text: &str) -> DefinitionDigest {
     DefinitionDigest::of(text.as_bytes())
 }
 
+/// The state a row holds now, as an approval of it would expect.
+fn prior(store: &FactoryStore, source: &RepositoryUrl, path: &str) -> PriorState {
+    match store.approved(source, path).unwrap() {
+        None => PriorState::Absent,
+        Some(row) if row.removed => PriorState::Removed(row.digest),
+        Some(row) => PriorState::Approved(row.digest),
+    }
+}
+
 fn approve(store: &FactoryStore, source: &RepositoryUrl, path: &str, text: &str) {
     store
         .approve(
             source,
             path,
-            &digest(text),
             text.as_bytes(),
+            prior(store, source, path),
             ApprovedBy::Approve,
             at(),
         )
@@ -304,8 +315,8 @@ fn a_batch_of_approvals_is_one_transaction() {
     let first = ApprovalEntry::file(
         &source,
         AGENT,
-        digest("x\n"),
         b"x\n",
+        PriorState::Absent,
         ApprovedBy::Write,
         at(),
     );
@@ -317,8 +328,8 @@ fn a_batch_of_approvals_is_one_transaction() {
     let second = ApprovalEntry::file(
         &source,
         "bad",
-        digest("y\n"),
         b"y\n",
+        PriorState::Absent,
         ApprovedBy::Write,
         at(),
     );
@@ -384,4 +395,169 @@ fn approved_coverage_reads_each_approved_workflow_s_serves() {
     assert_eq!(coverage.serves(&invalid), [url("host:org/one")]);
     assert!(coverage.has_workflow(&not_toml));
     assert!(coverage.serves(&not_toml).is_empty());
+}
+
+/// A stored row whose digest is not the BLAKE3 hash of its content never
+/// reports those bytes as approved; a removal's row holds a token instead.
+#[test]
+fn a_row_whose_digest_is_not_its_content_s_is_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let source = source();
+    let connection = Connection::open(dir.path().join("store.sqlite3")).unwrap();
+    let insert = |path: &str, digest: DefinitionDigest, content: &[u8], removed: bool| {
+        connection
+            .execute(
+                "INSERT INTO definition_approvals
+                    (source, path, digest, content, approved_at, approved_by, removed)
+                 VALUES (?1, ?2, ?3, ?4, '2027-01-15T08:00:00Z', 'approve', ?5)",
+                rusqlite::params![source.as_str(), path, digest.to_hex(), content, removed],
+            )
+            .unwrap();
+    };
+    insert(AGENT, digest("a\n"), b"b\n", false);
+    insert(
+        ".manyhands/factory/agents/ok.md",
+        digest("c\n"),
+        b"c\n",
+        false,
+    );
+    insert(
+        ".manyhands/factory/agents/gone.md",
+        DefinitionDigest::removal(&source, "x", &digest("c\n")),
+        b"",
+        true,
+    );
+
+    assert!(matches!(
+        store.approved(&source, AGENT),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
+    assert!(matches!(
+        waiting(Some(&store), &source, &[file(AGENT, "b\n")]),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
+    assert!(
+        store
+            .approved(&source, ".manyhands/factory/agents/ok.md")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .approved(&source, ".manyhands/factory/agents/gone.md")
+            .unwrap()
+            .unwrap()
+            .removed
+    );
+}
+
+/// Each approval checks the row it expects inside the transaction: a batch
+/// with one failing expectation writes nothing, and a removal reviewed against
+/// a version that has since changed is a conflict.
+#[test]
+fn an_approval_expects_the_row_it_was_reviewed_against() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let source = source();
+    let other = ".manyhands/factory/agents/b.md";
+    let conflict = |result: Result<(), FactoryStoreError>, path: &str| match result {
+        Err(FactoryStoreError::Conflict { path: found }) => assert_eq!(found, path),
+        other => panic!("expected a conflict at {path}, got {other:?}"),
+    };
+
+    // The second entry's expectation fails: the first is not written.
+    let first = ApprovalEntry::file(
+        &source,
+        AGENT,
+        b"x\n",
+        PriorState::Absent,
+        ApprovedBy::Write,
+        at(),
+    );
+    let stale = ApprovalEntry::file(
+        &source,
+        other,
+        b"y\n",
+        PriorState::Approved(digest("old\n")),
+        ApprovedBy::Write,
+        at(),
+    );
+    conflict(store.approve_all(&[first.clone(), stale]), other);
+    assert!(store.approved(&source, AGENT).unwrap().is_none());
+    assert!(store.approved(&source, other).unwrap().is_none());
+
+    // A row that exists is not "absent"; one that is absent is not "approved".
+    approve(&store, &source, AGENT, "x\n");
+    conflict(store.approve_all(&[first]), AGENT);
+    conflict(
+        store.approve(
+            &source,
+            other,
+            b"y\n",
+            PriorState::Approved(digest("x\n")),
+            ApprovedBy::Approve,
+            at(),
+        ),
+        other,
+    );
+    // The right digest is not enough when the other kind of row is there.
+    conflict(
+        store.approve(
+            &source,
+            AGENT,
+            b"z\n",
+            PriorState::Removed(digest("x\n")),
+            ApprovedBy::Approve,
+            at(),
+        ),
+        AGENT,
+    );
+    assert_eq!(
+        store.approved(&source, AGENT).unwrap().unwrap().digest,
+        digest("x\n")
+    );
+
+    // A removal reviewed against "x" while the row moved on to "y".
+    approve(&store, &source, AGENT, "y\n");
+    let removal = ApprovalEntry::removal(&source, AGENT, &digest("x\n"), ApprovedBy::Approve, at());
+    conflict(store.approve_all(&[removal]), AGENT);
+    let row = store.approved(&source, AGENT).unwrap().unwrap();
+    assert!(!row.removed);
+    assert_eq!(row.digest, digest("y\n"));
+
+    // Against the row it holds, the removal is written; a second removal of
+    // the same version now finds a removal row and conflicts.
+    let removal = ApprovalEntry::removal(&source, AGENT, &digest("y\n"), ApprovedBy::Approve, at());
+    store.approve_all(std::slice::from_ref(&removal)).unwrap();
+    assert!(store.approved(&source, AGENT).unwrap().unwrap().removed);
+    conflict(store.approve_all(&[removal]), AGENT);
+    // And a file approved over the removal row names its token.
+    let token = DefinitionDigest::removal(&source, AGENT, &digest("y\n"));
+    store
+        .approve(
+            &source,
+            AGENT,
+            b"w\n",
+            PriorState::Removed(token),
+            ApprovedBy::Approve,
+            at(),
+        )
+        .unwrap();
+    assert_eq!(
+        store.approved(&source, AGENT).unwrap().unwrap().digest,
+        digest("w\n")
+    );
+}
+
+/// A file whose diff Git cannot make is an error, not a waiting file shown
+/// with no diff.
+#[test]
+fn a_failed_diff_fails_waiting() {
+    let source = source();
+    let files = [file("agents/a\0.md", "x\n")];
+    assert!(matches!(
+        waiting(None, &source, &files),
+        Err(FactoryStoreError::Diff(_))
+    ));
 }

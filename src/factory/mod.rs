@@ -29,8 +29,8 @@ pub use read::{
     read_definition_set,
 };
 pub use store::{
-    Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, WaitingChange,
-    WaitingFile, approved_coverage, waiting,
+    Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState,
+    WaitingChange, WaitingFile, approved_coverage, waiting,
 };
 pub use take::TakeAlternative;
 pub use url::RepositoryUrl;
