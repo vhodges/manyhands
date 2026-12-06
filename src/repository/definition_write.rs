@@ -700,13 +700,12 @@ impl RepositoryService {
                 let plan =
                     match self.plan_from_accepted(&request, &repository, &root, path, &branch)? {
                         Planned::Write(plan) => plan,
-                        // The first run reached its intent with bytes to write.
+                        // The first run reached its intent with bytes to
+                        // write; the writer's output has changed since, so
+                        // the row is not recognised: name it and offer
+                        // abandon.
                         Planned::Unchanged(_) => {
-                            return Err(error(
-                                &root,
-                                RepositoryErrorKind::ExternalChange,
-                                "the definition file already is what the write makes it",
-                            ));
+                            return Err(self.unrecognised(&root, &request));
                         }
                     };
                 let tip = repository
