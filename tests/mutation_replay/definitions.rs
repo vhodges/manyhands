@@ -335,3 +335,43 @@ fn a_write_the_repository_moved_under_is_refused_and_kept() {
         assert_eq!(world.execute(REQUEST_1, write(&world)), refused, "{label}");
     }
 }
+
+/// A write whose index hand-off is owed keeps its record. When another call
+/// completes the hand-off, the write stands: sent again with another branch
+/// checked out, the request is not finished with `wrong_branch` as a refused
+/// write is, since its commit is in the primary.
+#[test]
+fn a_write_whose_hand_off_another_call_finished_is_not_finished_as_refused() {
+    let mut world = world();
+    world.service =
+        FailOnce::at(FailurePoint::BeforeIndexTransactionCommit).open_service(world.data.path());
+    let write = |world: &World| world.agent_add("b", "Work on it.\n");
+    let owed = world.execute(REQUEST_1, write(&world));
+    assert_eq!(owed.code, ResultCode::DiscoveryPending, "{owed:?}");
+    let commit = world.primary_head();
+    let operation = world.record(REQUEST_1).unwrap().operations[0].operation_id;
+    world.reopen();
+    // Another call finishes the owed hand-off.
+    let resumed = world.execute(
+        REQUEST_2,
+        Mutation::OperationResume(OperationResumeInput {
+            root: world.root.clone(),
+            operation_id: operation,
+        }),
+    );
+    assert_eq!(resumed.outcome, Outcome::Success, "{resumed:?}");
+    assert_eq!(world.pending_journal_rows(), 0);
+    // The primary is not checked out when the request is sent again.
+    let repository = git2::Repository::open(&world.root).unwrap();
+    let head = repository.head().unwrap().peel_to_commit().unwrap();
+    repository.branch("other", &head, false).unwrap();
+    repository.set_head("refs/heads/other").unwrap();
+    let again = world.execute(REQUEST_1, write(&world));
+    assert_eq!(again.code, ResultCode::WrongBranch, "{again:?}");
+    assert_eq!(world.primary_head(), commit);
+    assert_ne!(
+        world.record(REQUEST_1).map(|record| record.state),
+        Some(RequestState::Finished),
+        "the write stands: its record is not finished with the refusal"
+    );
+}

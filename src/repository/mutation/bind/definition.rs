@@ -297,7 +297,11 @@ fn take_text(take: &[TakeInput]) -> String {
             Value::Object(object)
         })
         .collect();
-    Value::Array(alternatives).to_string()
+    let mut text = Value::Array(alternatives);
+    // `preserve_order` is turned on by another dependency in some builds:
+    // the digest must not depend on which.
+    text.sort_all_objects();
+    text.to_string()
 }
 
 impl DefinitionWriteBinding {
@@ -369,10 +373,11 @@ impl DefinitionWriteBinding {
         let journal = accepted.journal_row(service);
         let committed = committed_and_unfinished(journal.as_ref());
         // The domain discards its row before it answers a refusal that ends
-        // the operation, so nothing is in flight; a row that is, or that
-        // cannot be read, leaves the record to be continued.
-        let ends =
-            refuses_for_good(error.kind) && journal.as_ref().is_some_and(|row| !row.in_flight());
+        // the operation; a row that is in flight, or that cannot be read,
+        // leaves the record to be continued.
+        // Only a row the domain discarded reads as absent: a completed one is
+        // a write that was made, and its record is not finished with a refusal.
+        let ends = refuses_for_good(error.kind) && matches!(journal, Some(JournalRow::Absent));
         Ran {
             answer: Answer {
                 local_change: committed,
@@ -579,3 +584,7 @@ impl Binding for DefinitionWriteBinding {
 pub(crate) fn recorded(journal: Option<&JournalRow>) -> (Effects, bool) {
     (Effects::not_requested(), committed_and_unfinished(journal))
 }
+
+#[cfg(test)]
+#[path = "definition_tests.rs"]
+mod tests;

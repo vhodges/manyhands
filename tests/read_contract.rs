@@ -808,21 +808,12 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
         (
             "definition_write.schema.json",
             "change",
-            [DefinitionChange::Added, DefinitionChange::Changed]
-                .map(DefinitionChange::as_str)
-                .to_vec(),
+            DefinitionChange::ALL.map(DefinitionChange::as_str).to_vec(),
         ),
         (
             "definition_write.schema.json",
             "approval",
-            [
-                ApprovalByWrite::Recorded,
-                ApprovalByWrite::Waiting,
-                ApprovalByWrite::Unrecorded,
-                ApprovalByWrite::NotApplicable,
-            ]
-            .map(ApprovalByWrite::as_str)
-            .to_vec(),
+            ApprovalByWrite::ALL.map(ApprovalByWrite::as_str).to_vec(),
         ),
         (
             "setup_mutation.schema.json",

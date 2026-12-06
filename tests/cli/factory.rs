@@ -278,6 +278,11 @@ fn every_write_refusal_answers_its_code() {
             "{}: the request record",
             row.label
         );
+        // A record that is kept answers the same request again as it was.
+        if row.recorded {
+            let again = world.write(row.verb, REQUESTS[0], &(row.input)(), row.exit, row.code);
+            assert_eq!(again, answered, "{}: the answer again", row.label);
+        }
     }
 }
 
@@ -305,6 +310,8 @@ fn a_write_without_an_identity_answers_identity_required() {
     );
     assert_eq!(refused["outcome"], "blocked", "{refused}");
     assert_eq!(world.head(), head);
+    // The request was accepted, and its refusal is kept (K-8).
+    assert_eq!(world.requests(), 1);
 }
 
 /// A registration enabled with `--local-only` publishes nothing, so a write,

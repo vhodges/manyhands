@@ -70,6 +70,9 @@ pub enum DefinitionChange {
 }
 
 impl DefinitionChange {
+    /// Every value, in the contract's order.
+    pub const ALL: [Self; 2] = [Self::Added, Self::Changed];
+
     /// The published text.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -93,6 +96,14 @@ pub enum ApprovalByWrite {
 }
 
 impl ApprovalByWrite {
+    /// Every value, in the contract's order.
+    pub const ALL: [Self; 4] = [
+        Self::Recorded,
+        Self::Waiting,
+        Self::Unrecorded,
+        Self::NotApplicable,
+    ];
+
     /// The published text.
     pub const fn as_str(self) -> &'static str {
         match self {

@@ -1360,16 +1360,15 @@ impl DefinitionWriteMutationDto {
         };
         let change = nullable("change")?;
         let approval = nullable("approval")?;
-        if change
-            .as_deref()
-            .is_some_and(|change| !matches!(change, "added" | "changed"))
-            || approval.as_deref().is_some_and(|approval| {
-                !matches!(
-                    approval,
-                    "recorded" | "waiting" | "unrecorded" | "not_applicable"
-                )
-            })
-        {
+        if change.as_deref().is_some_and(|change| {
+            !crate::repository::DefinitionChange::ALL
+                .iter()
+                .any(|known| known.as_str() == change)
+        }) || approval.as_deref().is_some_and(|approval| {
+            !crate::repository::ApprovalByWrite::ALL
+                .iter()
+                .any(|known| known.as_str() == approval)
+        }) {
             return None;
         }
         Some(Self {

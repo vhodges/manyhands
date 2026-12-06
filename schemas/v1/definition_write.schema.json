@@ -24,7 +24,7 @@
       "type": ["string", "null"]
     },
     "change": {
-      "description": "added when the file or the queue was not there, changed when it was. Null for a write that changed nothing.",
+      "description": "added when the file was not there, changed when it was (a new queue in a workflow that exists changes the workflow file). Null for a write that changed nothing.",
       "type": ["string", "null"],
       "enum": ["added", "changed", null]
     },

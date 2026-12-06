@@ -616,7 +616,8 @@ Variant names marked *planned* follow the design and may be settled by the task
 that binds them. Groups **S**, **M**, **P**, **R**, **U**, **C**, **I**, **T** and
 **Y** are the [C4 refresh's](#c4-signatures-inputs-and-result-set-key). Each row is
 an upper bound, not a promise that a fixture can force the path. C5 adds no
-`ResultCode`.
+`ResultCode`; the one that joined later is `pull_request_mode`, added by Wave 07
+Cycle 04 for the four definition writes below.
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |
