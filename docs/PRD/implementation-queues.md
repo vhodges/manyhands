@@ -6,15 +6,23 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Approved by the owner, 2026-12-04, version 0.2 included.
+**Status:** Approved by the owner, 2026-12-04, version 0.2 included. Version 0.3's amendments were approved with Wave 07 Cycle 04's design on 2026-12-05, and the version on 2026-12-06.
 
-**Version:** 0.2
+**Version:** 0.3
 
 **Owner:** The product owner maintains this document. Requirement IDs are stable once published; changes to intent or acceptance criteria require an updated version and changelog entry.
 
 **Sources:** the [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04 (its decision record, decisions 1 to 15, is the authority for this PRD), and the design ticket vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`), which records the owner's later decisions on how this PRD and its RFC are organised.
 
 ## Changelog
+
+### 0.3 - 2026-12-06
+
+- Wave 07 Cycle 04 (vh-r0fxr) amended three requirements, from its design's D-4. Each has a dated note under it.
+- `MH-AGENT-001`: a set's `serves` is stated once, in its workflow, and not for each agent; a set with agent files and no workflow is invalid.
+- `MH-AGENT-002`: narrowed, by the Cycle document's decision 2. A definition written through the CLI is approved by the write only when the file it replaced was absent or was the approved version, so a write never approves a pulled change nobody reviewed.
+- `MH-AGENT-003`: a repository that two sets cover pauses every agent for it, and not only an agent whose name both sets define.
+- Approved by the owner: the amendments with the Cycle's design, 2026-12-05; this version, 2026-12-06.
 
 ### 0.2 - 2026-12-04
 
