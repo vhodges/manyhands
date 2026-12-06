@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-r0fxr (`01M91AM397WJBTKNPQ4TMS3ZZ5`), branch `manyhands/ticket/01M91AM397WJBTKNPQ4TMS3ZZ5`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 04 design](../plans/2026-12-05-wave-07-cycle-04-factory-definitions-design.md). Plan: [Cycle 04 implementation plan](../plans/2026-12-05-wave-07-cycle-04-factory-definitions-implementation.md).
 
-Status: **draft**, revision 4, not independently reviewed (see the revision history).
+Status: **approved** by the owner on 2026-12-05, at revision 4, without a further review round (decision 16). Revision 4 has not been independently reviewed (see the revision history). Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 6's design checkpoint and the final review.
 
 Revision history:
 
@@ -18,6 +18,7 @@ Revision history:
 - Revision 3: a scoped re-review (0 Blocking, 6 Important, 12 Minor) and an adversarial round (1 Blocking, 7 Important, 9 Minor) of revision 2, and the owner's decisions 12 and 13. The adversarial round's blocker was in the write's recovery, which revision 2 had modelled on `remote select`; revision 3 states it as required outcomes (design Part D, W1 to W9), and plan Task 6 is test-first with a design checkpoint. The closing rule shared with Cycle 02 gained its hold line.
 - Revision 3 (Cycle document `ddbb6981`, design `c1fa3dc8`, plan `5ccfcc51`).
 - Revision 4: a round-3 scoped re-review with an adversarial lens (1 Blocking, 9 Important, 7 Minor) and the owner's decisions 14 and 15. The third round again found a blocker in the write's recovery (the operation journal cannot hold what revision 3 said it journals), so revision 4 stops rewriting that mechanism: design Part D states the recovery as required outcomes W1 to W10, the mechanism is decided at plan Task 6's design checkpoint, test-first, and no registry migration is allowed (design R-47). Not independently reviewed.
+- Revision 4 (Cycle document `20eebdbe`, design `bd0ad754`, plan `e04a9556`) was approved by the owner on 2026-12-05, with the named test edits E-1 to E-26, subagent-driven execution and authorization to implement (decision 16). This approval edit changes only the status lines, this history, decision 16 and the Review Record.
 
 ## Purpose And Authority
 
@@ -167,6 +168,7 @@ K-16. **Platforms.** Every command of this Cycle works on every platform Manyhan
 13. **Coverage only grows without approval** (2026-12-05). Where approvals are read, a hub's approved `serves` counts together with its current one, and a deleted or unparsable hub workflow keeps its approved coverage until `factory approve` accepts the removal; the repository stays paused meanwhile. The `agent` reads show the current coverage. Rejected: failing closed only on an unparsable workflow, and letting removals take effect at once.
 14. **A stopped write is finished by sending the same request again** (2026-12-05). `operation resume` answers `original_request_required`, as for every other local write; no new resume path. Narrows decision 12's option, whose core is unchanged.
 15. **A hub that turns pull-request keeps its approved coverage** (2026-12-05), where approvals are read: the repositories it served stay paused until it returns to direct mode or the operator unregisters it, and Cycle 06 says why. Rejected: the RFC's "serves none" at once.
+16. **Approval** (2026-12-05). The owner approved the Cycle document, design and plan at revision 4, without a further review round; approved the named edits to existing tests, E-1 to E-26; chose subagent-driven execution; and authorized implementation.
 
 ## Known Limits
 
@@ -183,7 +185,7 @@ K-16. **Platforms.** Every command of this Cycle works on every platform Manyhan
 
 ## Open Questions
 
-None. The owner answered fifteen on 2026-12-05 (decisions 1 to 15).
+None. The owner answered fifteen on 2026-12-05 (decisions 1 to 15) and approved the Cycle (decision 16).
 
 ## Review Record
 
@@ -204,3 +206,4 @@ None. The owner answered fifteen on 2026-12-05 (decisions 1 to 15).
 | Review of revision 2, scoped re-review | 0 Blocking, 6 Important (re-entry not as `remote select`'s; `operation resume`; re-entry's approval answer; the C5 union's codes; the RFC's empty `reserved_statuses`; `actions` as an open object), 12 Minor | settled and ruling | All applied (design R-25, R-32, R-37, R-38, R-46; E-11, E-14, E-26) | Findings checked against the source |
 | Review of revision 2, adversarial | 1 Blocking (a stopped write cannot finish), 7 Important (one HEAD for base and parent; approval under the lease; re-entry's answer; which configuration; line-ending conversion; a symbolic-link parent; coverage removed by a pulled change), 9 Minor | decision, settled and ruling | Decisions 12 and 13; design Part D's required outcomes; R-16, R-20, R-31, R-39 to R-45 | Findings checked against the source |
 | Round-3 re-review of revision 3 | 1 Blocking (the operation journal cannot hold what the write journalled), 9 Important (a moved HEAD after the commit, the branch on re-entry, the one-path checkout, `operation resume`, tests needing the boundary, a hub's deleted factory directory, a hub turning pull-request, removal entries, the mode check under the lease), 7 Minor | decision, settled and ruling | Decisions 14 and 15; the write's recovery stated as required outcomes W1 to W10, its mechanism left to Task 6's checkpoint with no registry migration; the rest applied | Findings checked against the source |
+| Owner's approval | The three documents at revision 4, the named edits E-1 to E-26, the execution method | decision | Approved; subagent-driven; implementation authorized (decision 16) | Owner, 2026-12-05 |
