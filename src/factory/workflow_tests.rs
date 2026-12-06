@@ -205,6 +205,18 @@ fn every_workflow_row_parses_or_names_its_problem() {
             vec![("duplicate_value", Some("queue[1].name"))],
         ),
         (
+            "queue name repeated after an invalid owner",
+            format!(
+                "{HEAD}{}{}",
+                queue("\"a\"", "\"nobody\""),
+                queue("\"a\"", &format!("\"{OWNER}\"")),
+            ),
+            vec![
+                ("invalid_identity", Some("queue[0].owner")),
+                ("duplicate_value", Some("queue[1].name")),
+            ],
+        ),
+        (
             "queue owner missing",
             format!("{HEAD}[[queue]]\nname = \"a\"\n"),
             vec![("missing_key", Some("queue[0].owner"))],

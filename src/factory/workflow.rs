@@ -301,6 +301,8 @@ fn serves(table: &Table, found: &mut Collector<'_>) -> Vec<String> {
 
 fn queues(table: &Table, found: &mut Collector<'_>) -> Vec<QueueDefinition> {
     let mut queues: Vec<QueueDefinition> = Vec::new();
+    // Every valid name seen, whether or not its table is otherwise valid.
+    let mut names: BTreeSet<&str> = BTreeSet::new();
     let Some(items) = table
         .get("queue")
         .and_then(|value| list(value, "queue", found))
@@ -329,7 +331,7 @@ fn queues(table: &Table, found: &mut Collector<'_>) -> Vec<QueueDefinition> {
                     found.add(Code::InvalidQueue, name_key);
                     None
                 }
-                Some(text) if queues.iter().any(|queue| queue.name == text) => {
+                Some(text) if !names.insert(text) => {
                     found.add(Code::DuplicateValue, name_key);
                     None
                 }

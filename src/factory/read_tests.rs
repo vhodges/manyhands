@@ -134,6 +134,12 @@ fn only_regular_utf8_files_within_the_limit_are_read() {
             vec![(WORKFLOW, false)],
         ),
         (
+            "a workflow that does not parse",
+            vec![(WORKFLOW, REGULAR, b"statuses = [\n".to_vec())],
+            vec![(WORKFLOW, "malformed_toml")],
+            vec![(WORKFLOW, true)],
+        ),
+        (
             "paths that are not definitions",
             vec![
                 (".manyhands/factory/notes.txt", REGULAR, b"x".to_vec()),

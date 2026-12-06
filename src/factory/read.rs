@@ -68,7 +68,7 @@ pub fn read_definition_set(
         repository,
         files: Vec::new(),
         problems: Vec::new(),
-        workflow_problems: Vec::new(),
+        workflow: None,
     };
     for entry in factory.iter() {
         let name = entry_name(&entry);
@@ -88,20 +88,10 @@ pub fn read_definition_set(
     let Reader {
         mut files,
         problems,
-        workflow_problems,
+        workflow,
         ..
     } = reader;
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let workflow = files
-        .iter()
-        .find(|file| file.path == WORKFLOW_PATH)
-        .map(|file| match &file.bytes {
-            Some(bytes) => parse_workflow(
-                WORKFLOW_PATH,
-                std::str::from_utf8(bytes).expect("read bytes are UTF-8"),
-            ),
-            None => Err(workflow_problems),
-        });
     Ok(Some(DefinitionSet {
         workflow,
         files,
@@ -113,7 +103,7 @@ struct Reader<'a> {
     repository: &'a Repository,
     files: Vec<DefinitionFile>,
     problems: Vec<DefinitionProblem>,
-    workflow_problems: Vec<DefinitionProblem>,
+    workflow: Option<Result<Workflow, Vec<DefinitionProblem>>>,
 }
 
 impl Reader<'_> {
@@ -144,19 +134,25 @@ impl Reader<'_> {
             bytes: None,
             digest: None,
         };
+        let mut parsed = None;
         let refusal = if entry.kind() != Some(ObjectType::Blob) || entry.filemode() != REGULAR_FILE
         {
             Some(DefinitionProblemCode::NotRegular)
+        } else if self.repository.odb()?.read_header(entry.id())?.0 > SIZE_LIMIT {
+            // The size is in the object's header: a large blob is never loaded.
+            Some(DefinitionProblemCode::TooLarge)
         } else {
             let blob = self.repository.find_blob(entry.id())?;
-            if blob.size() > SIZE_LIMIT {
-                Some(DefinitionProblemCode::TooLarge)
-            } else if std::str::from_utf8(blob.content()).is_err() {
-                Some(DefinitionProblemCode::NotUtf8)
-            } else {
-                file.digest = Some(DefinitionDigest::of(blob.content()));
-                file.bytes = Some(blob.content().to_vec());
-                None
+            match std::str::from_utf8(blob.content()) {
+                Err(_) => Some(DefinitionProblemCode::NotUtf8),
+                Ok(text) => {
+                    if workflow {
+                        parsed = Some(parse_workflow(path, text));
+                    }
+                    file.digest = Some(DefinitionDigest::of(blob.content()));
+                    file.bytes = Some(blob.content().to_vec());
+                    None
+                }
             }
         };
         if let Some(code) = refusal {
@@ -166,10 +162,13 @@ impl Reader<'_> {
                 key: None,
             };
             if workflow {
-                self.workflow_problems.push(problem);
+                parsed = Some(Err(vec![problem]));
             } else {
                 self.problems.push(problem);
             }
+        }
+        if workflow {
+            self.workflow = parsed;
         }
         self.files.push(file);
         Ok(())
