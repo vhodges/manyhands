@@ -134,7 +134,7 @@ fn damaged_and_newer_files_survive_the_store_byte_for_byte() {
     let truncated = DraftId::generate();
     let ticket = fixture("v1-ticket.json");
     let files = [
-        (newer, fixture("v2-ticket.json")),
+        (newer, fixture("v3-ticket.json")),
         (damaged, b"not json".to_vec()),
         (truncated, ticket[..40].to_vec()),
     ];
@@ -143,7 +143,7 @@ fn damaged_and_newer_files_survive_the_store_byte_for_byte() {
     }
     assert_eq!(
         reason_of(&store, newer),
-        UnreadableReason::NewerFormat { version: 2 }
+        UnreadableReason::NewerFormat { version: 3 }
     );
     assert_eq!(reason_of(&store, damaged), UnreadableReason::Damaged);
     assert_eq!(reason_of(&store, truncated), UnreadableReason::Damaged);

@@ -13,10 +13,13 @@ use crate::desktop::{
     model::{
         navigation::{OpenTarget, Pane},
         ticket_view::{CLOSED_LINE, NEEDS_FIXING_PILL, NEEDS_FIXING_TYPE, ticket_tooltip},
-        tickets::blocked_reasons,
+        tickets::{FieldChoice, blocked_reasons},
     },
     test_support::fixtures::Fixture,
-    view::harness::{Shell, key},
+    view::{
+        dock::tests::support::act,
+        harness::{Shell, key},
+    },
 };
 
 const SAYS_CLOSED: &str = "01ARZ3NDEKTSV4RRFFQ69G5FC0";
@@ -1352,6 +1355,137 @@ async fn list_states_act_and_a_reload_keeps_the_rows(cx: &mut TestAppContext) {
     assert!(list_focused(&shell, cx), "Rebuild focuses the list");
     gate.release();
     shell.until_ended(rebuild[0], cx).await;
+}
+
+const ADA: &str = "Ada Lovelace <ada@example.invalid>";
+const BO: &str = "Bo Peep <bo@example.invalid>";
+
+/// Chooses the `index`th item (from 0) of the menu of the button `id`: a
+/// click opens it, Down moves to the item and Enter chooses it.
+fn choose_item(shell: &Shell, id: &'static str, index: usize, cx: &mut TestAppContext) {
+    shell.click(id, cx);
+    for _ in 0..=index {
+        shell.keys("down", cx);
+    }
+    shell.keys("enter", cx);
+}
+
+/// The Queue and Assignee menus choose one value each, or none, and name
+/// the choice on the button; Clear filters and Show all set both to any
+/// again.
+#[gpui_kit::test]
+fn the_queue_and_assignee_menus_choose_and_reset(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    let fields = |queue: Option<&str>, assignee: Option<&str>| {
+        let queue = queue
+            .map(|queue| format!("queue: {queue}\n"))
+            .unwrap_or_default();
+        let assignee = assignee
+            .map(|assignee| format!("assignee: {assignee}\n"))
+            .unwrap_or_default();
+        format!("{queue}{assignee}")
+    };
+    fixture.commit_ticket(&root, ALPHA, "Alpha", &fields(Some("triage"), Some(ADA)));
+    fixture.commit_ticket(&root, BETA, "Beta", &fields(Some("build"), Some(BO)));
+    fixture.commit_ticket(&root, GAMMA, "Gamma", &fields(Some("triage"), None));
+    fixture.commit_ticket(&root, DELTA, "Delta", &fields(None, None));
+    fixture.refresh(&root);
+    let shell = Shell::open(fixture, cx);
+    shell.click(("repo-row", 0usize), cx);
+    shell.use_list(Pane::Tickets, cx);
+
+    let seen = |shell: &Shell, cx: &mut TestAppContext| {
+        (
+            sorted(shell.rows("ticket-row", cx)),
+            shell.label("filter-queue", cx),
+            shell.label("filter-assignee", cx),
+        )
+    };
+    let wanted = |rows: &[&str], queue: &str, assignee: &str| {
+        (
+            rows.iter().map(|row| (*row).to_owned()).collect::<Vec<_>>(),
+            Some(queue.to_owned()),
+            Some(assignee.to_owned()),
+        )
+    };
+    let everything = ["Alpha", "Beta", "Delta", "Gamma"];
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&everything, "Queue: any", "Assignee: any")
+    );
+
+    // The queues, sorted, between Any queue and No queue.
+    choose_item(&shell, "filter-queue", 1, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&["Beta"], "Queue: build", "Assignee: any")
+    );
+    choose_item(&shell, "filter-queue", 2, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&["Alpha", "Gamma"], "Queue: triage", "Assignee: any")
+    );
+    choose_item(&shell, "filter-queue", 3, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&["Delta"], "Queue: none", "Assignee: any")
+    );
+
+    // Any queue, then an assignee by the whole identity.
+    choose_item(&shell, "filter-queue", 0, cx);
+    choose_item(&shell, "filter-assignee", 2, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&["Beta"], "Queue: any", &format!("Assignee: {BO}"))
+    );
+    choose_item(&shell, "filter-assignee", 3, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&["Delta", "Gamma"], "Queue: any", "Assignee: none")
+    );
+    // Both at once.
+    choose_item(&shell, "filter-queue", 2, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&["Gamma"], "Queue: triage", "Assignee: none")
+    );
+
+    // Clear filters, as the empty list's control does it.
+    act(&shell, cx, |workspace, window, cx| {
+        workspace.clear_filters(window, cx)
+    });
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&everything, "Queue: any", "Assignee: any")
+    );
+    let query = |shell: &Shell, cx: &mut TestAppContext| {
+        shell
+            .workspace
+            .read_with(cx, |workspace, _| workspace.tickets().query().clone())
+    };
+    assert_eq!(query(&shell, cx).queue, FieldChoice::Any);
+    assert_eq!(query(&shell, cx).assignee, FieldChoice::Any);
+
+    // Show all, as the hint's control does it.
+    choose_item(&shell, "filter-queue", 1, cx);
+    choose_item(&shell, "filter-assignee", 1, cx);
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&[], "Queue: build", &format!("Assignee: {ADA}"))
+    );
+    act(&shell, cx, |workspace, window, cx| {
+        workspace.show_all(window, cx)
+    });
+    assert_eq!(
+        seen(&shell, cx),
+        wanted(&everything, "Queue: any", "Assignee: any")
+    );
+    let query = query(&shell, cx);
+    assert_eq!(
+        (query.queue, query.assignee, query.closure),
+        (FieldChoice::Any, FieldChoice::Any, ClosureFilter::All)
+    );
 }
 
 /// Draws frames until `done`, as `until_drawn` does, moving the executor's

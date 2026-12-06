@@ -289,8 +289,9 @@ impl ItemPane {
     }
 
     /// Whether the one gate stops the save now: a required field left
-    /// empty, or the relationships (`save_blocked`), ends it, saying why in
-    /// the toolbar, and the tab stays dirty.
+    /// empty, a value that is not valid, or the relationships
+    /// (`save_blocked`), ends it, saying why in the toolbar, and the tab
+    /// stays dirty.
     fn save_stopped(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(blocked) = self.save_blocked(cx) else {
             return false;

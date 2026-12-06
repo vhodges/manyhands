@@ -24,6 +24,17 @@ pub trait Startup {
 }
 
 pub fn data_directory(var: Option<OsString>, cwd: &Path) -> Result<Option<PathBuf>, ReadError> {
+    directory_variable(var, cwd)
+}
+
+/// `MANYHANDS_FACTORY_DIR`, resolved as `MANYHANDS_DATA_DIR` is: `None` when
+/// absent, `invalid_path` when empty, a relative path joined to the working
+/// directory. The caller uses the platform default for `None`.
+pub fn factory_directory(var: Option<OsString>, cwd: &Path) -> Result<Option<PathBuf>, ReadError> {
+    directory_variable(var, cwd)
+}
+
+fn directory_variable(var: Option<OsString>, cwd: &Path) -> Result<Option<PathBuf>, ReadError> {
     let Some(var) = var else { return Ok(None) };
     if var.is_empty() {
         return Err(ReadError::invalid_path());

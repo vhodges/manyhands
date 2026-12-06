@@ -16,7 +16,7 @@ use manyhands::{
     repository::{
         AuthoringKind, ConfirmationId, ContextPrepareIntent, InitialsChange, ItemDtoKind,
         MutationDataDto, OperationAction, OperationDto, OperationId, ProgressStage,
-        RelationshipWrite, RequestId, SharedKeyId, transport::SshAuthority,
+        RelationshipWrite, RequestId, SharedKeyId, TicketFieldsWrite, transport::SshAuthority,
     },
     results::{Effects, FailureClass, Outcome, RecoveryAction, RecoveryActionKind, ResultCode},
 };
@@ -262,6 +262,7 @@ pub(crate) enum Intent {
         body: String,
         deps: RelationshipWrite<Vec<String>>,
         parent: RelationshipWrite<String>,
+        fields: TicketFieldsWrite,
         observation: String,
     },
     /// Prepares the work context an edit or a new item is written in. No
@@ -319,6 +320,7 @@ pub(crate) enum Intent {
         body: String,
         deps: Vec<String>,
         parent: Option<String>,
+        fields: TicketFieldsWrite,
     },
     /// A document moved to another path.
     DocumentMove {
