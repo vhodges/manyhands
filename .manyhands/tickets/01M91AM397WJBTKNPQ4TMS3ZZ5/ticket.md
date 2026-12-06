@@ -7,7 +7,7 @@ wave: '07'
 id: 01M91AM397WJBTKNPQ4TMS3ZZ5
 title: 'Wave 07 Cycle 04: Factory definitions, agent and queue commands, and definition approval'
 type: cycle
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
