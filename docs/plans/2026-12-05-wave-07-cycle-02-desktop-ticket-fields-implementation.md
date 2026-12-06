@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 02 design](2026-12-05-wave-07-cycle-02-desktop-ticket-fields-design.md) (revision 5), under the [Cycle document](../Cycles/wave-07-cycle-02-desktop-ticket-fields.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, 2026-12-05, revision 5. Revision 1 (`9f0d292b`) had two independent reviews, and revisions 2 (`3921a043`) and 3 (`e4ecd62c`) a scoped re-review each; revisions 4 (`278621a3`) and 5, the owner's decision 6, have not been independently reviewed.
+Status: **approved**, 2026-12-05 (Cycle document decision 7): revision 5 (`2d10205f`), with the approval's edits in revision 6 (the status). Revision 1 (`9f0d292b`) had two independent reviews, and revisions 2 (`3921a043`) and 3 (`e4ecd62c`) a scoped re-review each; revisions 4 to 6 have not been independently reviewed. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for the final review.
 
 ## Global Constraints
 
