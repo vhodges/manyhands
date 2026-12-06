@@ -180,7 +180,13 @@ impl RepositoryService {
     pub fn agent_check(&self, repo: &ResolvedRepository) -> Result<AgentCheckDto, ReadError> {
         let read = self.root_definitions(repo)?;
         let set = read.set();
-        let mut problems: Vec<DefinitionProblem> = set.map_or_else(Vec::new, set_problems);
+        // The problems come from the set read at the tip even when it holds
+        // no definition file: a directory of stray paths is no set to be
+        // invalid, yet each stray path is still an `unexpected_path`.
+        let mut problems: Vec<DefinitionProblem> = match &read.sets[read.index].set {
+            Ok(Some(held)) => set_problems(held),
+            _ => Vec::new(),
+        };
         // A `serves` URL no registration has belongs to the workflow of the
         // source the root is in.
         if let Some(source) = read.source() {

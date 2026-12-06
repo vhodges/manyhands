@@ -1040,6 +1040,30 @@ fn a_repository_without_definitions_lists_nothing() {
     assert_eq!(check["data"]["valid"], true, "{check}");
     assert_eq!(check["data"]["problems"], json!([]), "{check}");
     read("show", &["--name", "any"], 2, "path_not_found", None);
+
+    // A factory directory holding only a stray path is no set, yet `agent
+    // check` still lists the path's `unexpected_path` and the root stays
+    // valid, since that problem invalidates nothing.
+    let stray = Fixture::new();
+    support::commit_tracked_configuration(&stray.repo, &support::config_source());
+    let readme = ".manyhands/factory/README.md";
+    items::write(&stray.repo.root, readme, "Notes.\n");
+    items::commit(&stray.repo, &[readme], items::COMMITTED_AT);
+    let stray_root = stray.repo.root.to_str().unwrap();
+    let check = checked(
+        &["agent", "check", "--repo", stray_root, "--json"],
+        &stray.env,
+        &[],
+        0,
+        "ok",
+        Some("agent_check.schema.json"),
+    );
+    assert_eq!(check["data"]["valid"], true, "{check}");
+    assert_eq!(
+        check["data"]["problems"],
+        json!([{ "path": readme, "code": "unexpected_path", "key": null }]),
+        "{check}"
+    );
 }
 
 /// Human output prints a prompt's control characters escaped, line by line:
