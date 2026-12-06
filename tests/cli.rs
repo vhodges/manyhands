@@ -48,6 +48,9 @@ mod documents;
 #[path = "cli/help.rs"]
 mod help;
 
+#[path = "cli/factory.rs"]
+mod factory;
+
 #[path = "cli/folders.rs"]
 mod folders;
 #[path = "cli/index.rs"]

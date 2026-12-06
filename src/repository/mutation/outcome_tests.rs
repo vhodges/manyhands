@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Every repository error kind and the code a mutation reports for it.
-const KINDS: [(RepositoryErrorKind, ResultCode); 42] = [
+const KINDS: [(RepositoryErrorKind, ResultCode); 43] = [
     (
         RepositoryErrorKind::InvalidSharedKeyMetadata,
         ResultCode::InvalidInput,
@@ -156,6 +156,10 @@ const KINDS: [(RepositoryErrorKind, ResultCode); 42] = [
         RepositoryErrorKind::PublicationSettingDiffers,
         ResultCode::InvalidInput,
     ),
+    (
+        RepositoryErrorKind::PullRequestMode,
+        ResultCode::PullRequestMode,
+    ),
 ];
 
 /// How many repository error kinds there are. The match has no wildcard
@@ -205,7 +209,8 @@ fn kind_count(kind: RepositoryErrorKind) -> usize {
         | Kind::Sqlite
         | Kind::Git
         | Kind::InjectedFailure
-        | Kind::PublicationSettingDiffers => 42,
+        | Kind::PublicationSettingDiffers
+        | Kind::PullRequestMode => 43,
     }
 }
 

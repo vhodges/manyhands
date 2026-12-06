@@ -68,6 +68,8 @@ pub(crate) fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         // The registration holds the other setting than the enable asked
         // for: the request is not one that can be carried out as sent.
         RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InvalidInput,
+        // A definition write in a repository that works by pull requests.
+        RepositoryErrorKind::PullRequestMode => ResultCode::PullRequestMode,
         RepositoryErrorKind::MissingAuthoringTarget => ResultCode::ItemNotFound,
         RepositoryErrorKind::OccupiedItemPath => ResultCode::OccupiedPath,
         // What `repair_item` refuses a repair for.
@@ -1003,6 +1005,9 @@ fn recovery(
         // Publication is off for the registration: nothing a caller does in
         // it changes that, and the skills say how the setting is changed.
         | ResultCode::PublicationOff
+        // The repository works by pull requests: nothing a caller does in a
+        // request changes that, and the mode is changed with `remote select`.
+        | ResultCode::PullRequestMode
         // The host presented another key than the one a host approval
         // names, and nothing was pinned. No action answers that: the
         // result's data holds the key the host presented, and whether

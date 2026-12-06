@@ -633,6 +633,10 @@ pub fn dispatch(
             return crate::authoring::ticket_slug_assign(service, session, command, args);
         }
         "comment add" => return crate::discussion::comment_add(service, session, command, args),
+        "agent add" => return crate::factory::agent_add(service, session, command, args),
+        "agent save" => return crate::factory::agent_save(service, session, command, args),
+        "queue add" => return crate::factory::queue_add(service, session, command, args),
+        "queue save" => return crate::factory::queue_save(service, session, command, args),
         "item sync" => return crate::collaboration::item_sync(service, session, command, args),
         "item republish" => {
             return crate::collaboration::item_republish(service, session, command, args);

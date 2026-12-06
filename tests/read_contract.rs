@@ -732,19 +732,20 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
     use manyhands::repository::{
-        ContextCleanupMutationType, ContextCleanupPending, ContextCleanupPreviewType,
-        ContextCleanupRemoteBranch, LifecycleBlocker, LifecycleCleanupPendingReason,
-        LifecycleCleanupState, LifecycleIntegrationKind, LifecycleMadeReadyState,
-        LifecycleMutationType, LifecyclePathChangeKind, LifecyclePlannedIntegration,
-        LifecyclePlannedPublication, LifecyclePublicationPendingReason, LifecyclePublicationState,
-        LifecycleRecording, LocalBranch, PollMadeReadyState, PollMutationCompletion,
-        PollTargetDisposition, Publication, PullRequestClosureAction,
-        PullRequestClosureMutationType, PullRequestClosurePreviewType,
-        PullRequestClosurePublication, PullRequestClosureRecording, PullRequestLinkDataType,
-        PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
+        ApprovalByWrite, ContextCleanupMutationType, ContextCleanupPending,
+        ContextCleanupPreviewType, ContextCleanupRemoteBranch, LifecycleBlocker,
+        LifecycleCleanupPendingReason, LifecycleCleanupState, LifecycleIntegrationKind,
+        LifecycleMadeReadyState, LifecycleMutationType, LifecyclePathChangeKind,
+        LifecyclePlannedIntegration, LifecyclePlannedPublication,
+        LifecyclePublicationPendingReason, LifecyclePublicationState, LifecycleRecording,
+        LocalBranch, PollMadeReadyState, PollMutationCompletion, PollTargetDisposition,
+        Publication, PullRequestClosureAction, PullRequestClosureMutationType,
+        PullRequestClosurePreviewType, PullRequestClosurePublication, PullRequestClosureRecording,
+        PullRequestLinkDataType, PullRequestPromotionMutationType, PullRequestPromotionPreviewType,
         PullRequestPromotionPublication, PullRequestPromotionSituation, RemoteBranch,
         SetupCancelType, SetupPollOutcome, SetupPollType,
     };
+    use manyhands::repository::{DefinitionChange, DefinitionWriteType};
     let mut enumerations = vec![
         (
             "repository_configuration.schema.json",
@@ -796,6 +797,32 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             [Integration::Direct, Integration::PullRequest]
                 .map(Integration::as_str)
                 .to_vec(),
+        ),
+        (
+            "definition_write.schema.json",
+            "type",
+            DefinitionWriteType::ALL
+                .map(DefinitionWriteType::as_str)
+                .to_vec(),
+        ),
+        (
+            "definition_write.schema.json",
+            "change",
+            [DefinitionChange::Added, DefinitionChange::Changed]
+                .map(DefinitionChange::as_str)
+                .to_vec(),
+        ),
+        (
+            "definition_write.schema.json",
+            "approval",
+            [
+                ApprovalByWrite::Recorded,
+                ApprovalByWrite::Waiting,
+                ApprovalByWrite::Unrecorded,
+                ApprovalByWrite::NotApplicable,
+            ]
+            .map(ApprovalByWrite::as_str)
+            .to_vec(),
         ),
         (
             "setup_mutation.schema.json",

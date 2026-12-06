@@ -347,6 +347,8 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         | RepositoryErrorKind::InjectedFailure => ResultCode::InternalError,
         // Only an enable meets it.
         RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InternalError,
+        // Only a definition write meets it.
+        RepositoryErrorKind::PullRequestMode => ResultCode::InternalError,
     }
 }
 

@@ -1365,6 +1365,54 @@ pub const COMMANDS: &[CommandSpec] = &[
             input: InputRule::Required,
         },
     },
+    CommandSpec {
+        resource: "agent",
+        verb: "add",
+        summary: "Commit a new agent definition to the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "save",
+        summary: "Commit a change to an agent definition on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "add",
+        summary: "Commit a new queue to the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "save",
+        summary: "Commit a change to a queue of the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
 ];
 
 pub fn find(resource: &str, verb: &str) -> Option<&'static CommandSpec> {

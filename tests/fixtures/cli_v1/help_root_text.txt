@@ -18,6 +18,8 @@ Commands:
   item       
   conflict   
   context    
+  agent      
+  queue      
 
 Options:
       --json             Write a JSON result.
@@ -111,5 +113,9 @@ Command catalog:
   context show-local  Show a local synchronization, or a conflict's sides with --token and --json. Available now.
   context sync-local  Bring primary into an item's context, locally. Available now.
   context resolve-local  Resolve a local synchronization's conflict with a source for each path. Available now.
+  agent add  Commit a new agent definition to the primary branch. Available now.
+  agent save  Commit a change to an agent definition on the primary branch. Available now.
+  queue add  Commit a new queue to the workflow on the primary branch. Available now.
+  queue save  Commit a change to a queue of the workflow on the primary branch. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.

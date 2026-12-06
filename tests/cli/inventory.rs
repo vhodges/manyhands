@@ -348,6 +348,11 @@ const DATA: &[(&str, &[&str])] = &[
         &["context_retirement_mutation", "synchronization_mutation"],
     ),
     ("context materialize", &["context_mutation"]),
+    // Wave 07 Cycle 04's definition writes.
+    ("agent add", &["blocked", "definition_write"]),
+    ("agent save", &["blocked", "definition_write"]),
+    ("queue add", &["blocked", "definition_write"]),
+    ("queue save", &["blocked", "definition_write"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -463,7 +468,7 @@ fn every_bound_mutation_is_a_catalogued_mutating_verb_less_the_two_exempt() {
     }
     let expected = set(bound.difference(&set(EXEMPT.iter().copied())).copied());
     assert_eq!(mutating, expected);
-    assert_eq!(mutating.len(), 48);
+    assert_eq!(mutating.len(), 52);
 }
 
 #[test]
@@ -481,7 +486,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 85);
+    assert_eq!(catalogued.len(), 89);
 }
 
 #[test]
@@ -568,7 +573,7 @@ fn every_input_taking_verb_has_one_schema_and_one_example_and_every_other_takes_
         schema::check(&schemas_directory, &format!("{file}.schema.json"), &example)
             .unwrap_or_else(|problem| panic!("{name}: {problem}"));
     }
-    assert_eq!(taking.len(), 24);
+    assert_eq!(taking.len(), 28);
 }
 
 /// Every golden envelope of the CLI and of the mutation boundary, by command.

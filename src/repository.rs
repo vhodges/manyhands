@@ -760,6 +760,9 @@ pub enum LifecycleLeasePhase {
     /// A ticket repair holds the lease and its row is begun, before it asks
     /// anything of the item.
     RepairBegun,
+    /// A definition write holds the lease with its row begun, before it
+    /// reads anything of the repository.
+    DefinitionWriteBegun,
     /// A definition write holds the lease with its intent journalled, and
     /// has made nothing in the repository yet.
     DefinitionWriteBeforeCommit,
@@ -1536,9 +1539,12 @@ pub enum RepositoryErrorKind {
     Git,
     InjectedFailure,
     /// An enable asked for a publication setting other than the one the
-    /// registration already holds. Last, so that every cast of the kinds to
-    /// numbers keeps its values.
+    /// registration already holds.
     PublicationSettingDiffers,
+    /// A definition write in a repository that works by pull requests: the
+    /// configuration committed on the primary says so. Last, so that every
+    /// cast of the kinds to numbers keeps its values.
+    PullRequestMode,
 }
 
 #[doc(hidden)]

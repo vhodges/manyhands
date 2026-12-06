@@ -22,6 +22,9 @@ pub struct CliEnv {
     current_dir: Option<PathBuf>,
     use_data_dir: bool,
     columns: Option<u16>,
+    /// The factory directory a test gives the CLI. None: a path that is not
+    /// there, so that no run reaches a real factory directory.
+    factory: Option<PathBuf>,
 }
 
 impl CliEnv {
@@ -32,6 +35,7 @@ impl CliEnv {
             current_dir: None,
             use_data_dir: true,
             columns: None,
+            factory: None,
         }
     }
 
@@ -47,6 +51,12 @@ impl CliEnv {
 
     pub fn with_columns(mut self, columns: u16) -> Self {
         self.columns = Some(columns);
+        self
+    }
+
+    /// The directory the CLI keeps the factory's approvals in.
+    pub fn with_factory_dir(mut self, directory: PathBuf) -> Self {
+        self.factory = Some(directory);
         self
     }
 }
@@ -89,6 +99,15 @@ pub fn cli_environment(command: &mut Command, env: &CliEnv) {
     if env.use_data_dir {
         command.env("MANYHANDS_DATA_DIR", &env.data);
     }
+    // The factory directory is never the developer's: by default it is a path
+    // under the environment's own directory that nothing creates.
+    command.env_remove("MANYHANDS_FACTORY_DIR");
+    command.env(
+        "MANYHANDS_FACTORY_DIR",
+        env.factory
+            .clone()
+            .unwrap_or_else(|| env.home.path().join("no-factory-directory")),
+    );
     if let Some(columns) = env.columns {
         command.env("COLUMNS", columns.to_string());
     }

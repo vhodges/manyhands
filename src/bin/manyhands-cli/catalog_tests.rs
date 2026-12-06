@@ -116,6 +116,11 @@ const DESIGN: &[(&str, &[&str])] = &[
             "context cleanup",
             // Wave 07 Cycle 03: the worktree of an existing local branch.
             "context materialize",
+            // Wave 07 Cycle 04: the factory's definition writes.
+            "agent add",
+            "agent save",
+            "queue add",
+            "queue save",
         ],
     ),
 ];

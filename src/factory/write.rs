@@ -163,6 +163,13 @@ fn check_form(write: &DefinitionWrite) -> Result<(), DefinitionWriteRefusal> {
     Ok(())
 }
 
+/// The checks of `write`'s own form, which need no base: the names and the
+/// owner are valid, and no `metadata` condition names a key twice. A refusal
+/// is `invalid_input`. Made before a request is accepted.
+pub fn check_definition_form(write: &DefinitionWrite) -> Result<(), DefinitionWriteRefusal> {
+    check_form(write)
+}
+
 /// The new bytes of the file `write` edits, from its current bytes `base`
 /// (`None` when it is absent).
 ///

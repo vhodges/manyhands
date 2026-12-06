@@ -1289,9 +1289,99 @@ pub enum MutationDataDto {
     /// Of a `repo setup-cancel`: what became of the setup's branches and
     /// registration (design Part H).
     SetupCancel(Box<SetupCancelDto>),
+    /// Of an `agent add`, `agent save`, `queue add` or `queue save` that
+    /// wrote, or found written, its definition file.
+    DefinitionWrite(DefinitionWriteMutationDto),
     /// Of a `busy` or `recovery_required` answer that names the operation
     /// in its way. It is never stored: a record keeps the command's own.
     Blocked(BlockedDto),
+}
+
+contract_enum!(
+    /// The tag of `DefinitionWriteMutationDto`: one value, so that the data
+    /// of a definition write is told apart by it alone.
+    DefinitionWriteType {
+        DefinitionWrite => "definition_write",
+    }
+);
+
+/// What `agent add`, `agent save`, `queue add` and `queue save` report: the
+/// definition file written, and what became of its approval (Cycle 04
+/// K-8, K-10). A write that changed nothing (`already_applied`) has a null
+/// `change` and a null `approval`; the commit is in the envelope's effects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionWriteMutationDto {
+    pub r#type: DefinitionWriteType,
+    /// The definition file's path in the repository.
+    pub path: String,
+    /// The agent's or the queue's name.
+    pub name: String,
+    /// The normalised URL the approval is keyed by. Null when the
+    /// repository has none.
+    pub source: Option<String>,
+    /// `added` or `changed`.
+    pub change: Option<String>,
+    /// The digest of the file as it stands after the write, as 64
+    /// lowercase hexadecimal digits.
+    pub digest: String,
+    /// `recorded`, `waiting`, `unrecorded` or `not_applicable`.
+    pub approval: Option<String>,
+}
+
+impl DefinitionWriteMutationDto {
+    /// The data of a write the domain made, or found made.
+    pub(crate) fn of(outcome: &crate::repository::DefinitionWriteOutcome) -> Self {
+        Self {
+            r#type: DefinitionWriteType::DefinitionWrite,
+            path: outcome.path.clone(),
+            name: outcome.name.clone(),
+            source: outcome.source.as_ref().map(|url| url.as_str().to_owned()),
+            change: outcome.change.map(|change| change.as_str().to_owned()),
+            digest: outcome.digest.to_hex(),
+            approval: outcome
+                .approval
+                .map(|approval| approval.as_str().to_owned()),
+        }
+    }
+
+    /// The data as a finished record stored it: a closed object of seven
+    /// keys, each of its shape.
+    pub(crate) fn from_stored(stored: &serde_json::Value) -> Option<Self> {
+        let object = stored.as_object()?;
+        if object.len() != 7 || stored.get("type")?.as_str()? != "definition_write" {
+            return None;
+        }
+        let text = |key: &str| Some(stored.get(key)?.as_str()?.to_owned());
+        let nullable = |key: &str| -> Option<Option<String>> {
+            match stored.get(key)? {
+                serde_json::Value::Null => Some(None),
+                value => Some(Some(value.as_str()?.to_owned())),
+            }
+        };
+        let change = nullable("change")?;
+        let approval = nullable("approval")?;
+        if change
+            .as_deref()
+            .is_some_and(|change| !matches!(change, "added" | "changed"))
+            || approval.as_deref().is_some_and(|approval| {
+                !matches!(
+                    approval,
+                    "recorded" | "waiting" | "unrecorded" | "not_applicable"
+                )
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            r#type: DefinitionWriteType::DefinitionWrite,
+            path: text("path")?,
+            name: text("name")?,
+            source: nullable("source")?,
+            change,
+            digest: text("digest")?,
+            approval,
+        })
+    }
 }
 
 contract_enum!(
@@ -3452,6 +3542,8 @@ impl MutationDataDto {
             | Self::Key(_)
             | Self::Operation(_)
             | Self::Identity(_)
+            // A definition is written to a local file: no host is named.
+            | Self::DefinitionWrite(_)
             // A host command is itself the approval: its results offer
             // none.
             | Self::Host(_)
@@ -3561,6 +3653,9 @@ impl MutationDataDto {
             }
             Command::RemoteAdd | Command::RemoteSelect | Command::RemoteRemove => {
                 RemoteMutationDto::from_stored(stored).map(Self::Remote)
+            }
+            Command::AgentAdd | Command::AgentSave | Command::QueueAdd | Command::QueueSave => {
+                DefinitionWriteMutationDto::from_stored(stored).map(Self::DefinitionWrite)
             }
             Command::KeyGenerate
             | Command::KeyImport

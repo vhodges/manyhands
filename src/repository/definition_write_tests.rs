@@ -746,6 +746,10 @@ fn the_commit_holds_only_the_written_path() {
     assert_eq!(files, before.files);
 }
 
+/// A configuration that works by pull requests.
+const PULL_REQUEST_CONFIGURATION: &[u8] =
+    b"format_version = 2\nintegration = \"pull_request\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n";
+
 #[test]
 fn every_refusal_of_the_write_step() {
     /// What a row ends in.
@@ -958,6 +962,25 @@ fn every_refusal_of_the_write_step() {
                 add_agent("a")
             },
             ends: Ends::Refused(ResultCode::InvalidConfiguration),
+        },
+        Row {
+            label: "the mode committed as pull_request at HEAD",
+            workflow: true,
+            arrange: |fx| {
+                fx.commit_by_hand(".manyhands/config.toml", PULL_REQUEST_CONFIGURATION);
+                add_agent("a")
+            },
+            ends: Ends::Refused(ResultCode::PullRequestMode),
+        },
+        Row {
+            label: "the mode committed as pull_request after acceptance",
+            workflow: true,
+            arrange: |fx| {
+                fx.accepted.set(Some(fx.tip()));
+                fx.commit_by_hand(".manyhands/config.toml", PULL_REQUEST_CONFIGURATION);
+                add_agent("a")
+            },
+            ends: Ends::Refused(ResultCode::PullRequestMode),
         },
         Row {
             label: "occupied: a parent that is a file in the index",

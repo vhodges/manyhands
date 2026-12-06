@@ -694,6 +694,8 @@ result_codes! {
         "The ticket's branch already holds a closure.";
     PublicationOff => "publication_off", Some(FailureClass::Blocked),
         "Publication is off for this registration.";
+    PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked),
+        "This repository works by pull requests; the command needs a direct repository.";
 }
 
 impl ResultCode {

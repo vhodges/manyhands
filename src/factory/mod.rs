@@ -38,7 +38,7 @@ pub use url::RepositoryUrl;
 pub use workflow::{Action, QueueDefinition, Workflow, parse_workflow};
 pub use write::{
     AgentFields, AgentPatch, DefinitionWrite, DefinitionWriteRefusal, MetadataPair, MetadataValue,
-    TakeInput, WriteResult, apply_definition_write, definition_path,
+    TakeInput, WriteResult, apply_definition_write, check_definition_form, definition_path,
 };
 
 /// Where the factory's store and data live when nothing says otherwise:

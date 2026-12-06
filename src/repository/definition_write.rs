@@ -653,6 +653,7 @@ impl RepositoryService {
         match record.completed_step {
             None => {
                 // Nothing has been written. Every refusal ends the row.
+                self.run_lifecycle_lease_hook(LifecycleLeasePhase::DefinitionWriteBegun);
                 let planned = self.first_run_plan(&request, &repository, &root, path);
                 let plan = match planned {
                     Ok(Planned::Write(plan)) => plan,
@@ -787,6 +788,16 @@ impl RepositoryService {
                 root,
                 RepositoryErrorKind::WrongCheckedOutBranch,
                 "the configured primary branch must be checked out to write a definition",
+            ));
+        }
+        // The mode may have changed since acceptance (design R-19): the
+        // binding read it before the lease, and a commit of it moves the tip,
+        // so it is answered here, before the tip is compared.
+        if config.integration() == canonical::Integration::PullRequest {
+            return Err(error(
+                root,
+                RepositoryErrorKind::PullRequestMode,
+                "this repository works by pull requests; a definition is written to a direct repository",
             ));
         }
         if tip != request.accepted_at {

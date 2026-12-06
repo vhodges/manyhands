@@ -31,7 +31,7 @@ const ENVELOPE_FIELDS: [&str; 11] = [
 /// order, then the mutation codes of the design's Result Mapping table,
 /// class by class in its order.
 /// The two CLI codes follow `invalid_input`.
-const DESIGN_CODES: [(&str, Option<FailureClass>); 76] = [
+const DESIGN_CODES: [(&str, Option<FailureClass>); 77] = [
     ("ok", None),
     ("invalid_path", Some(FailureClass::Input)),
     ("not_repository", Some(FailureClass::Input)),
@@ -108,6 +108,7 @@ const DESIGN_CODES: [(&str, Option<FailureClass>); 76] = [
     ("already_applied", None),
     ("already_closing", None),
     ("publication_off", Some(FailureClass::Blocked)),
+    ("pull_request_mode", Some(FailureClass::Blocked)),
 ];
 
 /// The codes a read returns, in its envelope or in its data.
@@ -235,6 +236,7 @@ fn result_code_messages_are_fixed() {
         "The request was already applied; nothing changed.",
         "The ticket's branch already holds a closure.",
         "Publication is off for this registration.",
+        "This repository works by pull requests; the command needs a direct repository.",
     ];
     let actual: Vec<_> = ResultCode::ALL.iter().map(|code| code.message()).collect();
     assert_eq!(actual, expected);
