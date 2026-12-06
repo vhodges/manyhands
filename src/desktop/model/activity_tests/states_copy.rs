@@ -141,6 +141,7 @@ fn state_copy_table() {
             OperationAction::ContextSyncLocal,
             "Repairing a copy on this computer",
         ),
+        (OperationAction::WriteDefinition, "Saving a definition"),
         (OperationAction::Poll, "Checking for updates"),
         (OperationAction::SynchronizeContext, "Sharing"),
         (OperationAction::SynchronizePrimary, "Sharing trunk"),

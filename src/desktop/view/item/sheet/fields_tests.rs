@@ -1672,3 +1672,56 @@ async fn queue_and_assignee_suggestions_come_from_loaded_tickets(cx: &mut TestAp
     assert_eq!(holds(&shell, Field::Queue, cx), "gamma");
     assert!(dirty(&shell, cx));
 }
+
+/// Cycle 04 R-17: Queue also suggests the queue names the repository's
+/// governing workflow declares, one of which no ticket has, beside the
+/// loaded tickets' queues; another repository's tickets list gives the
+/// sheet none of them.
+#[gpui_kit::test]
+async fn queues_the_definitions_declare_are_suggested_beside_the_tickets(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let root = fixture.create_repository("a");
+    // A workflow covers a repository by its remote, as the library has it.
+    fixture.add_remote(&root, "origin", "ssh://git@example.com/org/own.git");
+    let mut workflow = String::from("statuses = [\"open\"]\napproval = \"open\"\nserves = []\n");
+    for name in ["alpha", "declared", "zeta"] {
+        workflow.push_str(&format!(
+            "\n[[queue]]\nname = \"{name}\"\nowner = \"Ann <ann@example.com>\"\n"
+        ));
+    }
+    fixture.commit_file(
+        &root,
+        ".manyhands/factory/workflow.toml",
+        workflow.as_bytes(),
+    );
+    fixture.commit_ticket(&root, TICKET, "Main", "queue: alpha\n");
+    fixture.commit_ticket(&root, OTHER, "Other", "queue: beta\n");
+    let elsewhere = fixture.create_repository("b");
+    fixture.refresh(&root);
+    fixture.refresh(&elsewhere);
+    let shell = Shell::open(fixture, cx);
+    shell.select(&root, cx);
+    open(&shell, ticket(&root, TICKET), cx);
+    edit(&shell, cx).await;
+    open_sheet(&shell, ChipField::All, cx);
+    focus_control(&shell, Field::Queue, cx);
+    assert_eq!(
+        shell.rows("sheet-queue-suggestion", cx),
+        ["beta", "declared", "zeta"],
+        "the declared queues and the tickets', but its own"
+    );
+    shell.click(("sheet-queue-suggestion", 1usize), cx);
+    shell.frame(cx, |_, _| ());
+    assert_eq!(holds(&shell, Field::Queue, cx), "declared");
+    assert!(dirty(&shell, cx));
+    shell.keys("escape", cx);
+
+    // Once the list holds another repository's tickets, none of the names
+    // are offered to this tab: only the item's own queue.
+    shell.select(&elsewhere, cx);
+    open(&shell, ticket(&root, TICKET), cx);
+    open_sheet(&shell, ChipField::Queue, cx);
+    empty_it(&shell, cx);
+    assert_eq!(shell.rows("sheet-queue-suggestion", cx), ["alpha"]);
+}

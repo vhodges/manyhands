@@ -13,6 +13,7 @@ use manyhands::canonical::{
         MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
     },
 };
+use manyhands::factory::MetadataValue;
 use manyhands::repository::RelationshipWrite;
 
 use super::render;
@@ -380,6 +381,90 @@ impl InputObject {
                 })
                 .collect(),
             _ => Err(wrong_type()),
+        }
+    }
+
+    /// An optional array of objects, which may be empty. A value that is no
+    /// array and an element that is no object are each `WrongType`, which
+    /// names the field and never a value.
+    pub fn optional_object_array(
+        &self,
+        field: &'static str,
+    ) -> Result<Option<Vec<InputObject>>, InputError> {
+        let wrong_type = || InputError::WrongType {
+            field,
+            expected: "an array of objects",
+        };
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Json::Object(fields) => Ok(InputObject {
+                        fields: fields.clone(),
+                    }),
+                    _ => Err(wrong_type()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(wrong_type()),
+        }
+    }
+
+    pub fn optional_bool(&self, field: &'static str) -> Result<Option<bool>, InputError> {
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: "a boolean",
+            }),
+        }
+    }
+
+    /// An optional array of whole numbers, which may be negative: the
+    /// library judges the range.
+    pub fn optional_integer_list(
+        &self,
+        field: &'static str,
+    ) -> Result<Option<Vec<i64>>, InputError> {
+        let wrong_type = || InputError::WrongType {
+            field,
+            expected: "an array of whole numbers",
+        };
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Json::Number(number) => number.as_i64().ok_or_else(wrong_type),
+                    _ => Err(wrong_type()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(wrong_type()),
+        }
+    }
+
+    /// A required value that is a string, a whole number or a boolean.
+    pub fn scalar(&self, field: &'static str) -> Result<MetadataValue, InputError> {
+        match self.fields.get(field) {
+            None => Err(InputError::Missing(field)),
+            Some(Json::String(value)) => Ok(MetadataValue::Text(value.clone())),
+            Some(Json::Number(number)) => {
+                number
+                    .as_i64()
+                    .map(MetadataValue::Integer)
+                    .ok_or(InputError::WrongType {
+                        field,
+                        expected: "a string, a whole number or a boolean",
+                    })
+            }
+            Some(Json::Bool(value)) => Ok(MetadataValue::Boolean(*value)),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: "a string, a whole number or a boolean",
+            }),
         }
     }
 

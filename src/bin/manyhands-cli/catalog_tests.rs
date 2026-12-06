@@ -116,6 +116,20 @@ const DESIGN: &[(&str, &[&str])] = &[
             "context cleanup",
             // Wave 07 Cycle 03: the worktree of an existing local branch.
             "context materialize",
+            // Wave 07 Cycle 04: the factory's definition writes.
+            "agent add",
+            "agent save",
+            "queue add",
+            "queue save",
+            // ... and its reads of the definition files.
+            "agent list",
+            "agent show",
+            "agent check",
+            // ... and its reads of the queues.
+            "queue list",
+            "queue show",
+            // ... and the owner's approval of what waits.
+            "factory approve",
         ],
     ),
 ];
@@ -159,6 +173,8 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("host", "list" | "inspect")
                         | ("id", "new")
                         | ("request", "show" | "cancel")
+                        | ("queue", "list" | "show")
+                        | ("factory", "approve")
                 );
                 assert_eq!(
                     command.repo,
