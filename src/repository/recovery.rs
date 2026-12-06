@@ -1995,6 +1995,12 @@ impl LocalStep {
     /// retry does and a refresh does not. Nor a release that has removed
     /// only its worktree: its branch is still to delete, which a refresh
     /// does not do.
+    ///
+    /// Nor a definition write's intent, for the comment's reason. Its
+    /// committed step is authoritative by step, as `PublicationCommitted`
+    /// is; what keeps the row from being resumed before the hand-off begins
+    /// is its state (`definition_committed`), which is in neither
+    /// `HAND_OFF_STATES` nor `OWING_STATES`.
     fn is_authoritative(self) -> bool {
         (self.is_checkpoint()
             && self != Self::CommentCheckpointIntent

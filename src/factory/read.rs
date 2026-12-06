@@ -69,7 +69,15 @@ pub fn read_definition_set(
     repository: &Repository,
     tip: git2::Oid,
 ) -> Result<Option<DefinitionSet>, git2::Error> {
-    let root = repository.find_commit(tip)?.tree()?;
+    read_definition_tree(repository, &repository.find_commit(tip)?.tree()?)
+}
+
+/// Reads the set in `root`, the tree of a commit (or a tree built to be one),
+/// as [`read_definition_set`] reads it at a tip.
+pub fn read_definition_tree(
+    repository: &Repository,
+    root: &git2::Tree<'_>,
+) -> Result<Option<DefinitionSet>, git2::Error> {
     let entry = match root.get_path(Path::new(FACTORY_DIRECTORY)) {
         Ok(entry) => entry,
         Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),

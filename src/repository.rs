@@ -1344,6 +1344,9 @@ pub enum FailurePoint {
     /// A definition write, after its approval and before the step that
     /// records the write committed.
     AfterDefinitionApproval,
+    /// A definition write, after the step that records it committed and
+    /// before its index entry and file are brought up to the commit.
+    AfterDefinitionCommitted,
     BeforeContextBranchCreation,
     AfterContextBranchBeforeWorktreeGitFailure,
     BeforeWorktreeCreation,
