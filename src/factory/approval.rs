@@ -18,10 +18,10 @@ use serde_yaml::{Mapping, Value};
 use super::{
     history::{
         Bounds, HistoryProblem, Reader, Snapshot, StatusMemo, Version, check_repository,
-        is_ancestor, merge_base, reachable, snapshot, ticket_status,
+        is_ancestor, is_regular, merge_base, reachable, snapshot, ticket_status,
     },
     identity::{DISPATCHER_NAME, FACTORY_EMAIL, is_factory_address},
-    merge::{MergeProblem, is_regular, merge_snapshots},
+    merge::{MergeProblem, merge_snapshots},
     workflow::Workflow,
 };
 use crate::canonical::{CanonicalItem, ItemId, front_matter, parse_item};
@@ -491,11 +491,16 @@ enum Held {
 fn comparable(front: &Mapping) -> Option<BTreeMap<String, Held>> {
     let mut held = BTreeMap::new();
     for (key, value) in front {
-        if key.as_str().is_some_and(|key| FACTORY_KEYS.contains(&key)) || value.is_null() {
+        // Keys and values are matched as they are written: a YAML tag makes a
+        // different key or value (`!x status` is not `status`, `!x ~` is not a
+        // null), as the canonical parser keeps it as an unknown key.
+        if matches!(key, Value::String(name) if FACTORY_KEYS.contains(&name.as_str()))
+            || matches!(value, Value::Null)
+        {
             continue;
         }
-        let entry = match (key.as_str(), value) {
-            (Some("deps"), Value::Sequence(entries)) => {
+        let entry = match (key, value) {
+            (Value::String(name), Value::Sequence(entries)) if name == "deps" => {
                 if entries.is_empty() {
                     continue;
                 }

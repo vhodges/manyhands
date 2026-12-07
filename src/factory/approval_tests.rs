@@ -806,6 +806,26 @@ fn step_4_content() {
             h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
             void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
         }),
+        // A key or value with a YAML tag is a different one, not the plain
+        // key or null it wraps.
+        ("a tagged key named status added", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "!x status: x\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        ("a tagged key named deps with an empty value added", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "!x deps: []\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        ("a key with a tagged null value added", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "k: !payload ~\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
         ("the ticket file's mode changed", |h| {
             let b = h.base();
             h.mode = EXECUTABLE;

@@ -9,11 +9,17 @@
 
 use git2::{ObjectType, Oid};
 
-use super::history::{HistoryProblem, Merged, Reader, Snapshot, Version, merge_paths, unreadable};
+use super::history::{
+    HistoryProblem, Merged, Reader, Snapshot, Version, is_regular, merge_paths, unreadable,
+};
 
 /// The most a file may hold for the merge to read it (R-24): a larger file
 /// changed on both sides is a conflict.
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The version of `git_merge_file_input` the inputs are set up at
+/// (`GIT_MERGE_FILE_INPUT_VERSION` in libgit2's `merge.h`).
+const MERGE_FILE_INPUT_VERSION: u32 = 1;
 
 /// Why two snapshots do not merge.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,11 +34,6 @@ impl From<HistoryProblem> for MergeProblem {
     fn from(problem: HistoryProblem) -> MergeProblem {
         MergeProblem::History(problem)
     }
-}
-
-/// Whether `mode` is a regular file's, executable or not.
-pub(super) fn is_regular(mode: u32) -> bool {
-    matches!(mode, 0o100644 | 0o100755)
 }
 
 /// The merge of `ours` and `theirs` over `base`, path by path.
@@ -130,9 +131,10 @@ fn resolved_mode(base: u32, ours: u32, theirs: u32) -> Option<u32> {
 
 /// libgit2's three-way text merge of `ours` and `theirs` over `base`, with
 /// its default options: `Some` of the merged content when it is clean, `None`
-/// when it is not (a conflict, or binary input: a NUL byte in any of the
-/// three). It reads no attribute and runs no merge driver, and it needs no
-/// repository.
+/// when it is not (a conflict, or binary input: libgit2 reads an input as
+/// binary when a NUL byte is among its first 8,000 bytes, or when it is over
+/// about 1 GiB, and does not merge it). It reads no attribute and runs no
+/// merge driver, and it needs no repository.
 ///
 /// This is the Cycle's one `unsafe` block. `git2`'s `merge_file_from_index`
 /// reaches the same merge through index entries, and its `MergeFileResult`
@@ -161,19 +163,30 @@ pub(crate) fn file_merge(
     //   libgit2 defaults.
     // - `result` is a valid, zeroed out parameter that libgit2 fills, and the
     //   options pointer is null, which means the defaults.
-    // - On an error, libgit2 has released anything it allocated into `result`
-    //   itself, so `result` is not used or freed again (a second
-    //   `git_merge_file_result_free` would free it twice).
-    // - On success `result.ptr` is either null (libgit2 leaves it null for an
-    //   empty merged result, and for one that is not automergeable) or points
-    //   at `result.len` bytes libgit2 allocated and owns until
-    //   `git_merge_file_result_free`. A slice is built from it only when it
-    //   is not null and the result is clean, and is copied out before the
-    //   free; the result is freed once, on every path that reaches it.
+    // - After an error return, `result` is not used or freed. In libgit2
+    //   1.9.7 (`libgit2-sys` is pinned at `=0.18.8`) `git_merge_file` returns
+    //   from a failed argument assertion before it clears `result`, so it stays
+    //   our zeroed struct; `merge_file__binary` always returns 0; and
+    //   `merge_file__xdiff` clears `out` first and fails (a size over
+    //   `LONG_MAX`, `xdl_merge` below zero, a failed `git__strdup` of the
+    //   path) before it assigns `out->ptr`, then frees `out` itself at `done:`,
+    //   which frees two null pointers. So after an error `ptr` and `path` are
+    //   null: not freeing leaks nothing, and a second free would be a
+    //   harmless `free(NULL)`. Not freeing is the more robust choice: if a
+    //   later libgit2 assigned a field before failing, its own free would
+    //   leave that pointer dangling, and ours would free it twice.
+    // - On success `result.ptr` is null for an empty merged result (F-18,
+    //   F-25) and for input libgit2 reads as binary, which it does not merge
+    //   (`automergeable` is 0); an xdiff conflict is not automergeable either
+    //   but returns the text with conflict markers. Otherwise it points at
+    //   `result.len` bytes libgit2 allocated and owns until
+    //   `git_merge_file_result_free`. A slice is built from it only when it is
+    //   not null and the result is clean, and is copied out before the free;
+    //   the result is freed once, on every path that returns after a success.
     unsafe {
         let mut inputs: [libgit2_sys::git_merge_file_input; 3] = std::mem::zeroed();
         for (input, bytes) in inputs.iter_mut().zip([base, ours, theirs]) {
-            if libgit2_sys::git_merge_file_input_init(input, 1) < 0 {
+            if libgit2_sys::git_merge_file_input_init(input, MERGE_FILE_INPUT_VERSION) < 0 {
                 return Err(unreadable("libgit2 could not set up a file to merge"));
             }
             input.ptr = bytes.as_ptr().cast();

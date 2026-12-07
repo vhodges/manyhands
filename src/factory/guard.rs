@@ -21,7 +21,7 @@ use super::{
     agent::AgentDefinition,
     history::{
         Bounds, HistoryProblem, Merged, Reader, Snapshot, Version, Visit, check_repository,
-        is_ancestor, lookup, merge_base, merge_paths, reachable, snapshot, status_of,
+        is_ancestor, is_regular, lookup, merge_base, merge_paths, reachable, snapshot, status_of,
         ticket_front_matter, unreadable, visited,
     },
     identity::FactoryIdentity,
@@ -898,11 +898,6 @@ struct Statuses {
     front: Mapping,
 }
 
-/// Whether `mode` is a regular file's, executable or not.
-fn is_blob_mode(mode: u32) -> bool {
-    matches!(mode, 0o100644 | 0o100755)
-}
-
 /// Whether an ID's time, the milliseconds of its ULID, is within the run: from
 /// the run's start floored to the second to its end rounded up to the next
 /// (R-27).
@@ -1297,7 +1292,7 @@ impl Judging<'_, '_> {
             texts.insert(path.to_vec(), text);
         }
         for (path, version) in existing {
-            if !is_blob_mode(version.mode) {
+            if !is_regular(version.mode) {
                 continue;
             }
             match reader.blob(version.id, reader.item_bytes(), false) {
@@ -1372,7 +1367,7 @@ impl Judging<'_, '_> {
             {
                 return Err(refuse(GuardReason::PersonOnlyFile));
             }
-            let Some(version) = self.snapshots.t.get(path).filter(|v| is_blob_mode(v.mode)) else {
+            let Some(version) = self.snapshots.t.get(path).filter(|v| is_regular(v.mode)) else {
                 continue;
             };
             if !(path.starts_with(b"docs/") && path.ends_with(b".md")) {
@@ -1430,7 +1425,7 @@ impl Judging<'_, '_> {
     /// regular file within the document bound: a published file over it has
     /// none.
     fn document_id(&self, version: Version) -> Result<Option<ItemId>, GuardRefusal> {
-        if !is_blob_mode(version.mode) {
+        if !is_regular(version.mode) {
             return Ok(None);
         }
         match self
@@ -1928,7 +1923,7 @@ impl Judging<'_, '_> {
         let Some(version) = lookup(self.reader, oid, path.as_bytes()).map_err(history)? else {
             return Ok(());
         };
-        if is_blob_mode(version.mode) && self.memo.assigned.contains(&version.id) {
+        if is_regular(version.mode) && self.memo.assigned.contains(&version.id) {
             return Ok(());
         }
         let front = self.front_in(oid, path)?;
@@ -1954,7 +1949,7 @@ impl Judging<'_, '_> {
         let Some(version) = lookup(self.reader, oid, path.as_bytes()).map_err(history)? else {
             return Ok(());
         };
-        if is_blob_mode(version.mode) && self.memo.new_tickets.contains(&version.id) {
+        if is_regular(version.mode) && self.memo.new_tickets.contains(&version.id) {
             return Ok(());
         }
         let front = self.front_in(oid, path)?;

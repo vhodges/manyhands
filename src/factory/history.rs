@@ -1299,9 +1299,10 @@ pub(crate) fn ticket_front_matter(
     read_front_matter(reader, version).map(Some)
 }
 
-/// Whether a mode is a regular blob's for a ticket file: `100644` or
-/// `100755` (a status has no mode condition, K-17; P-3).
-fn is_regular(mode: u32) -> bool {
+/// Whether a mode is a regular blob's: `100644` or `100755` (a status has no
+/// mode condition, K-17; P-3). The one copy: the guard and the approval
+/// check's merge use it too.
+pub(crate) fn is_regular(mode: u32) -> bool {
     matches!(mode, 0o100644 | 0o100755)
 }
 
