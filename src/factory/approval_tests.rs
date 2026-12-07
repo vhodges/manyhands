@@ -748,6 +748,24 @@ fn step_4_content() {
                 Expected::Holds(a, ADA)
             },
         ),
+        ("parent: null added after A", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "parent: null\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            Expected::Holds(b.a, ADA)
+        }),
+        ("an empty deps added after A", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "deps: []\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            Expected::Holds(b.a, ADA)
+        }),
+        ("a null deps added after A", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "deps: ~\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            Expected::Holds(b.a, ADA)
+        }),
         ("an empty deps dropped by a save", |h| {
             let primary = h.primary;
             let o = h.person("O", &[primary], PASSED);
@@ -803,6 +821,15 @@ fn step_4_content() {
         ("a key added to the ticket", |h| {
             let b = h.base();
             let text = ticket_with(&h.ticket, READY, "customer: acme\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        // A null value equals an absent key only for `parent` (the canonical
+        // writer drops it, F-23) and the factory's keys; `deps` null, empty
+        // and absent are alike (decision 16).
+        ("a key with a null value added", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "\"x\": null\n");
             h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
             void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
         }),

@@ -440,8 +440,10 @@ const FACTORY_KEYS: [&str; 6] = [
 /// Whether the ticket's file differs only as the factory's own commits make
 /// it differ (K-19): the same mode on both and then equal versions; otherwise,
 /// when both blobs can be read and parse, the same raw front matter without
-/// [`FACTORY_KEYS`] and the same body. A null value, and an empty `deps`,
-/// read as an absent key, and `deps` is compared as a set (R-22, F-23).
+/// [`FACTORY_KEYS`] and the same body. A null `parent`, and a null or empty
+/// `deps`, read as an absent key, and `deps` is compared as a set (F-23,
+/// decision 16); any other key that is null on one side and absent on the
+/// other differs.
 fn ticket_files_match(
     reader: &Reader<'_>,
     ticket: &ItemId,
@@ -486,21 +488,33 @@ enum Held {
 }
 
 /// The raw front matter `front` as the comparison reads it: without
-/// [`FACTORY_KEYS`] and without null values and an empty `deps`, `deps` as a
-/// set; `None` when a value cannot be written as text.
+/// [`FACTORY_KEYS`], a null `parent`, and a null or empty `deps`; `deps` as a
+/// set; every other key as it is, a null included; `None` when a value cannot
+/// be written as text.
 fn comparable(front: &Mapping) -> Option<BTreeMap<String, Held>> {
     let mut held = BTreeMap::new();
     for (key, value) in front {
         // Keys and values are matched as they are written: a YAML tag makes a
         // different key or value (`!x status` is not `status`, `!x ~` is not a
-        // null), as the canonical parser keeps it as an unknown key.
-        if matches!(key, Value::String(name) if FACTORY_KEYS.contains(&name.as_str()))
-            || matches!(value, Value::Null)
+        // null), as the canonical parser keeps it as an unknown key. A null
+        // value equals an absent key only for `parent` (the canonical writer
+        // drops a null `parent`, F-23) and for `deps`, where a null and an
+        // empty one are alike too (decision 16); the factory's keys are not
+        // compared. Any other key that is null on one side differs.
+        let Value::String(name) = key else {
+            held.insert(
+                serde_yaml::to_string(key).ok()?,
+                Held::Value(serde_yaml::to_string(value).ok()?),
+            );
+            continue;
+        };
+        if FACTORY_KEYS.contains(&name.as_str())
+            || (matches!(value, Value::Null) && matches!(name.as_str(), "parent" | "deps"))
         {
             continue;
         }
-        let entry = match (key, value) {
-            (Value::String(name), Value::Sequence(entries)) if name == "deps" => {
+        let entry = match value {
+            Value::Sequence(entries) if name == "deps" => {
                 if entries.is_empty() {
                     continue;
                 }

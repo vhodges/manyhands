@@ -17,6 +17,13 @@ use super::history::{
 /// changed on both sides is a conflict.
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
+/// The most lines a file may have on any side for the merge to read it
+/// (Cycle 05 decision 15): libgit2's xdiff allocates for every line of each
+/// side and keeps both diff environments alive, so a 16 MiB file of one-byte
+/// lines would need several gigabytes. A file with more is a conflict, and
+/// libgit2 never sees it; at the cap the three sides need about 300 MB.
+const MAX_FILE_LINES: usize = 1_000_000;
+
 /// The version of `git_merge_file_input` the inputs are set up at
 /// (`GIT_MERGE_FILE_INPUT_VERSION` in libgit2's `merge.h`).
 const MERGE_FILE_INPUT_VERSION: u32 = 1;
@@ -104,17 +111,30 @@ fn both_changed(
                 return Ok(None);
             }
         }
-        let content = file_merge(
-            &reader.blob(base.id, MAX_FILE_BYTES, false)?,
-            &reader.blob(ours.id, MAX_FILE_BYTES, false)?,
-            &reader.blob(theirs.id, MAX_FILE_BYTES, false)?,
-        )?;
+        let (base, ours, theirs) = (
+            reader.blob(base.id, MAX_FILE_BYTES, false)?,
+            reader.blob(ours.id, MAX_FILE_BYTES, false)?,
+            reader.blob(theirs.id, MAX_FILE_BYTES, false)?,
+        );
+        if [&base, &ours, &theirs]
+            .iter()
+            .any(|content| lines(content) > MAX_FILE_LINES)
+        {
+            return Ok(None);
+        }
+        let content = file_merge(&base, &ours, &theirs)?;
         let Some(content) = content else {
             return Ok(None);
         };
         Oid::hash_object(ObjectType::Blob, &content).map_err(unreadable)?
     };
     Ok(Some(Version { id, mode }))
+}
+
+/// The lines of `content`: its `\n` bytes, and a last line without one.
+fn lines(content: &[u8]) -> usize {
+    let newlines = content.iter().filter(|byte| **byte == b'\n').count();
+    newlines + usize::from(content.last().is_some_and(|byte| *byte != b'\n'))
 }
 
 /// The mode a merge gives: the same on both sides, or the side that changed

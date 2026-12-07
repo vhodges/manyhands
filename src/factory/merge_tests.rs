@@ -193,6 +193,21 @@ fn big(first: u8, last: u8, extra: usize) -> Vec<u8> {
     content
 }
 
+/// `count` numbered lines, the first and the last replaced by `first` and
+/// `last` when given.
+fn numbered(count: usize, first: Option<&str>, last: Option<&str>) -> Vec<u8> {
+    let mut content = String::new();
+    for line in 0..count {
+        match (line, first, last) {
+            (0, Some(first), _) => content.push_str(first),
+            (line, _, Some(last)) if line == count - 1 => content.push_str(last),
+            _ => content.push_str(&line.to_string()),
+        }
+        content.push('\n');
+    }
+    content.into_bytes()
+}
+
 type Row = (&'static str, fn() -> Case);
 
 /// The file-by-file merge of three snapshots (design Part D, K-19).
@@ -312,6 +327,31 @@ fn the_file_by_file_merge() {
                 Expected::Conflict("big"),
             )
         }),
+        (
+            "a file of 1,000,000 lines changed on both sides in different lines merges",
+            || {
+                case(
+                    vec![regular("many", numbered(1_000_000, None, None))],
+                    vec![regular("many", numbered(1_000_000, Some("ours"), None))],
+                    vec![regular("many", numbered(1_000_000, None, Some("theirs")))],
+                    Expected::Merged(vec![regular(
+                        "many",
+                        numbered(1_000_000, Some("ours"), Some("theirs")),
+                    )]),
+                )
+            },
+        ),
+        (
+            "a file of 1,000,001 lines changed on both sides in different lines (decision 15)",
+            || {
+                case(
+                    vec![regular("many", numbered(1_000_001, None, None))],
+                    vec![regular("many", numbered(1_000_001, Some("ours"), None))],
+                    vec![regular("many", numbered(1_000_001, None, Some("theirs")))],
+                    Expected::Conflict("many"),
+                )
+            },
+        ),
         ("a file against a folder", || {
             case(
                 vec![],
