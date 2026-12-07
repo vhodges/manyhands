@@ -73,6 +73,32 @@ impl TicketSort {
     }
 }
 
+/// A choice of one value of a ticket field, as the list's Queue and
+/// Assignee menus make it (R-11): any, exactly one value, or none. It is
+/// not the library's `PresenceFilter`, which holds a list: the desktop
+/// filters its loaded rows itself and chooses one value. `Absent` admits
+/// what that filter's `Absent` does: a field read as absent, an invalid one
+/// included.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FieldChoice {
+    #[default]
+    Any,
+    Value(String),
+    Absent,
+}
+
+impl FieldChoice {
+    /// Whether a ticket whose field reads `value` is listed under the
+    /// choice. A value is compared exactly (Cycle 01 K-3).
+    pub(crate) fn admits(&self, value: Option<&str>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Value(wanted) => value == Some(wanted.as_str()),
+            Self::Absent => value.is_none(),
+        }
+    }
+}
+
 /// How the list is filtered and sorted. Nothing here is a read: the one
 /// read is `read_filter`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -81,6 +107,8 @@ pub(crate) struct TicketQuery {
     pub readiness: Option<ReadinessFilter>,
     pub text: String,
     pub sort: TicketSort,
+    pub queue: FieldChoice,
+    pub assignee: FieldChoice,
 }
 
 impl Default for TicketQuery {
@@ -91,14 +119,20 @@ impl Default for TicketQuery {
             readiness: None,
             text: String::new(),
             sort: TicketSort::default(),
+            queue: FieldChoice::Any,
+            assignee: FieldChoice::Any,
         }
     }
 }
 
 impl TicketQuery {
-    /// Whether the text or a readiness choice narrows the list.
+    /// Whether the text, a readiness choice or a field choice narrows the
+    /// list.
     pub(crate) fn narrowed(&self) -> bool {
-        !self.text.trim().is_empty() || self.readiness.is_some()
+        !self.text.trim().is_empty()
+            || self.readiness.is_some()
+            || self.queue != FieldChoice::Any
+            || self.assignee != FieldChoice::Any
     }
 
     /// Lists `closure`. Only open tickets are ready or blocked, so Closed
@@ -235,6 +269,12 @@ pub(crate) struct TicketRow {
     /// Its project and team, which the details sheet suggests (R-57).
     pub project: Option<String>,
     pub team: Option<String>,
+    /// Its queue, which the details sheet suggests as it does its project.
+    pub queue: Option<String>,
+    /// Its assignee, as the file gives it, and the identity that closed it,
+    /// which the details sheet suggests as people (R-6).
+    pub assignee: Option<String>,
+    pub closed_by: Option<String>,
     /// `None` for a nonconforming entry, which has no closure.
     pub lifecycle: Option<Lifecycle>,
     pub changed_at: Option<String>,
@@ -271,6 +311,12 @@ impl TicketRow {
             status: item.status.clone(),
             project: item.project.clone(),
             team: item.team.clone(),
+            queue: item.fields.queue.clone(),
+            assignee: item.fields.assignee.clone(),
+            closed_by: item
+                .closure
+                .as_ref()
+                .and_then(|closure| closure.closed_by.clone()),
             lifecycle: item
                 .closure
                 .as_ref()
@@ -301,6 +347,9 @@ impl TicketRow {
             status: None,
             project: None,
             team: None,
+            queue: None,
+            assignee: None,
+            closed_by: None,
             lifecycle: None,
             changed_at: None,
             nonconforming: None,
@@ -356,6 +405,12 @@ pub(crate) struct Tickets {
     /// kept over a busy or failed one and during a reload, dropped on a
     /// change of repository.
     unreadable: Vec<UnreadableFile>,
+    /// The queue names the repository's governing workflows declare, as
+    /// the last read of them gave (Cycle 04, R-17), which the details
+    /// sheet suggests beside the loaded tickets' queues. Kept over a
+    /// reload of the same repository until the new read lands; emptied by
+    /// a read that failed or was busy, a change of repository and a clear.
+    declared_queues: Vec<String>,
     view: TicketView,
     generations: Generations,
 }
@@ -377,6 +432,12 @@ impl Tickets {
     /// The list with the rows it kept over a reload.
     pub(crate) fn list(&self) -> &KeptList<Vec<TicketRow>> {
         &self.list
+    }
+
+    /// The queue names the repository's workflows declare, sorted and
+    /// without duplicates.
+    pub(crate) fn declared_queues(&self) -> &[String] {
+        &self.declared_queues
     }
 
     /// The rows under the query, derived whenever the read or the query
@@ -413,6 +474,7 @@ impl Tickets {
         if changed {
             self.list.clear();
             self.unreadable.clear();
+            self.declared_queues.clear();
         } else {
             self.list.reload();
         }
@@ -430,6 +492,7 @@ impl Tickets {
         self.repo = None;
         self.list.clear();
         self.unreadable.clear();
+        self.declared_queues.clear();
         self.derive();
     }
 
@@ -488,6 +551,24 @@ impl Tickets {
             self.unreadable = files;
             self.derive();
         }
+        true
+    }
+
+    /// The read of the declared queue names completed. False when it is no
+    /// longer wanted. One that gave its names replaces them; a failed or
+    /// busy one leaves none, and never fails the list (R-17).
+    pub(crate) fn apply_declared_queues(
+        &mut self,
+        stamp: Stamp,
+        result: ReadResult<Vec<String>>,
+    ) -> bool {
+        if !self.wanted(&stamp) {
+            return false;
+        }
+        self.declared_queues = match result {
+            ReadResult::Ok(names) => names,
+            ReadResult::Busy | ReadResult::Failed(_) => Vec::new(),
+        };
         true
     }
 

@@ -46,6 +46,7 @@ use support::{
 const PROGRESS_SCHEMA: &str = "progress_event.schema.json";
 
 const TICKET_SCHEMA: &str = "ticket_mutation.schema.json";
+const DEFINITION_SCHEMA: &str = "definition_write.schema.json";
 const DOCUMENT_SCHEMA: &str = "document_mutation.schema.json";
 
 #[test]
@@ -694,6 +695,95 @@ fn a_remote_select_whose_discovery_is_pending_matches_its_schema_and_golden() {
     let pending = world.execute(REQUEST_1, remote_select(&world, Some("origin")));
     assert_eq!(pending.outcome, Outcome::Partial);
     assert_remote_contract("remote_select_discovery_pending", &world, &pending);
+}
+
+/// Each of the four definition writes against the schema of its data and
+/// its golden, and the one refusal the golden of the new code is: a mode
+/// committed between the request's acceptance and the lease, which the
+/// domain step meets under the lease and answers `pull_request_mode`.
+#[test]
+fn a_definition_write_matches_its_schema_and_goldens() {
+    let world = World::with_definitions(|data| {
+        manyhands::repository::RepositoryService::open_at(data).unwrap()
+    });
+    let before = world.primary_head();
+    for (request, mutation, name, change) in [
+        (
+            REQUEST_1,
+            world.agent_add("b", "Work on it.\n"),
+            "agent_add",
+            "added",
+        ),
+        (
+            REQUEST_2,
+            world.agent_save(&World::agent_a_observation(), "Work harder.\n"),
+            "agent_save",
+            "changed",
+        ),
+        (
+            support::mutation::REQUEST_3,
+            world.queue_add("docs", "Bob <b@x.io>"),
+            "queue_add",
+            // The workflow was there: a new queue changes the file.
+            "changed",
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FX4",
+            world.queue_save("build", "Carol <c@x.io>"),
+            "queue_save",
+            "changed",
+        ),
+    ] {
+        let written = world.execute(request, mutation);
+        assert_eq!(
+            (written.outcome, written.code),
+            (Outcome::Success, ResultCode::Ok),
+            "{name}: {written:?}"
+        );
+        assert_eq!(written.effects.publication, PublicationEffect::NotRequested);
+        assert_contract_excluding(name, DEFINITION_SCHEMA, &world, &written, &[]);
+        let data = serde_json::to_value(written.data.as_ref().unwrap()).unwrap();
+        assert_eq!(data["change"], change, "{name}");
+        assert_eq!(data["approval"], "not_applicable", "{name}");
+    }
+    assert_ne!(world.primary_head(), before);
+
+    // The mode changes between the acceptance and the lease: the write
+    // answers `pull_request_mode`, and commits nothing.
+    let world = World::with_definitions(|data| {
+        manyhands::repository::RepositoryService::open_at(data).unwrap()
+    });
+    let root = world.root.clone();
+    let moved = std::sync::Arc::new(std::sync::Mutex::new(None));
+    {
+        let moved = moved.clone();
+        world.service.set_lifecycle_lease_hook_for_testing(
+            manyhands::repository::LifecycleLeasePhase::DefinitionWriteBegun,
+            move || {
+                *moved.lock().unwrap() = Some(World::commit_configuration_as_another(
+                    &root,
+                    mutation::PULL_REQUEST_CONFIGURATION,
+                ));
+            },
+        );
+    }
+    let refused = world.execute(REQUEST_1, world.agent_add("b", "Work on it.\n"));
+    assert_eq!(
+        (refused.outcome, refused.code),
+        (Outcome::Blocked, ResultCode::PullRequestMode),
+        "{refused:?}"
+    );
+    assert_eq!(refused.effects, Effects::not_requested());
+    assert!(refused.data.is_none());
+    let configuration = moved.lock().unwrap().expect("the mode changed");
+    assert_eq!(world.primary_head(), configuration, "nothing was committed");
+    assert_eq!(world.pending_journal_rows(), 0);
+    // The request was accepted: its answer is kept for the same request.
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Finished
+    );
+    assert_contract_excluding("agent_add_pull_request_mode", "", &world, &refused, &[]);
 }
 
 const KEY_SCHEMA: &str = "key_mutation.schema.json";
@@ -1612,7 +1702,13 @@ fn every_bound_command_has_a_golden() {
 /// The schemas that describe the `data` of an answer: a read's, a
 /// command's, a preview's. With the envelope and the progress event they are
 /// the roots the contract publishes; every other schema is a part of one.
-const DATA_ROOTS: [&str; 81] = [
+const DATA_ROOTS: [&str; 88] = [
+    "agent_check.schema.json",
+    "agent_list.schema.json",
+    "agent_show.schema.json",
+    "queue_list.schema.json",
+    "queue_show.schema.json",
+    "factory_approve.schema.json",
     "blocked.schema.json",
     "local_context_sync_mutation.schema.json",
     "local_context_sync_inspection.schema.json",
@@ -1630,6 +1726,7 @@ const DATA_ROOTS: [&str; 81] = [
     "context_mutation.schema.json",
     "context_retirement_mutation.schema.json",
     "cycle_list.schema.json",
+    "definition_write.schema.json",
     "dependency_tree.schema.json",
     "document_folder_list.schema.json",
     "document_mutation.schema.json",

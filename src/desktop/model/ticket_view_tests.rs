@@ -1,24 +1,24 @@
 use manyhands::{
-    repository::{ClosureFilter, ItemContextKind, ReadinessFilter},
+    repository::{ClosureFilter, ItemContextKind, ProblemDto, ReadinessFilter},
     results::ProblemCode,
 };
 use time::{Duration, format_description::well_known::Rfc3339};
 
 use super::{
-    NO_SHORT_CODE, SegmentCounts, TicketView, age_label, derive, footnote, hint, sole_match,
-    ticket_tooltip,
+    NO_SHORT_CODE, SegmentCounts, TicketView, age_label, derive, filter_values, footnote, hint,
+    sole_match, ticket_tooltip,
 };
 use crate::desktop::model::{
     item::{NO_BRANCH, context_kind_label},
-    tickets::{DEPENDENCY_CYCLE, OPEN_DEPENDENCY, SortColumn, TicketQuery, TicketRow},
+    tickets::{DEPENDENCY_CYCLE, FieldChoice, OPEN_DEPENDENCY, SortColumn, TicketQuery, TicketRow},
     unreadable::UnreadableFile,
 };
 
 #[path = "ticket_view_tests/fixtures.rs"]
 mod fixtures;
 use fixtures::{
-    ID_A, ID_D, REPO, Spec, a, context, id_of, library, nonconforming, now, query, sorted,
-    tooltip_row, unreadable_file,
+    ID_A, ID_B, ID_C, ID_D, ID_E, REPO, Spec, a, context, id_of, item, library, nonconforming, now,
+    query, sorted, tooltip_row, unreadable_file,
 };
 
 struct Case {
@@ -563,4 +563,278 @@ fn a_sole_match_is_the_one_conforming_ticket_the_text_matches() {
     }
     // The nonconforming entry matches nothing, so it never makes a second.
     assert_eq!(sole_match(&rows[5..], "vh-bbbbb"), None);
+}
+
+const ADA: &str = "Ada Lovelace <ada@example.invalid>";
+const BO: &str = "Bo Peep <bo@example.invalid>";
+
+/// A conforming ticket with the fields the library read: `None` is a field
+/// the file does not have, or one the library read as absent because its
+/// value is invalid, which then also carries the problem it reported.
+fn field_row(
+    spec: Spec,
+    queue: Option<&str>,
+    assignee: Option<&str>,
+    problems: &[ProblemCode],
+) -> TicketRow {
+    let mut item = item(&spec);
+    item.fields.queue = queue.map(str::to_owned);
+    item.fields.assignee = assignee.map(str::to_owned);
+    item.problems = problems
+        .iter()
+        .map(|code| ProblemDto {
+            code: *code,
+            path: None,
+            target_id: None,
+        })
+        .collect();
+    TicketRow::from_item(&item)
+}
+
+/// Five tickets, newest first, then a nonconforming entry and an
+/// unreadable file. `a` and `c` share the queue `alpha`, `a` and `d` the
+/// assignee Ada, and `e` has an invalid queue and an invalid assignee,
+/// which read as none.
+fn field_library() -> Vec<TicketRow> {
+    let spec = |id, title, minutes_old, closed| Spec {
+        id,
+        slug: None,
+        title,
+        closed,
+        status: if closed { "done" } else { "open" },
+        minutes_old: Some(minutes_old),
+        ..a()
+    };
+    let mut rows = vec![
+        field_row(
+            spec(ID_A, "dock a", 10, false),
+            Some("alpha"),
+            Some(ADA),
+            &[],
+        ),
+        field_row(spec(ID_B, "dock b", 20, false), Some("beta"), Some(BO), &[]),
+        field_row(spec(ID_C, "dock c", 30, true), Some("alpha"), None, &[]),
+        field_row(spec(ID_D, "dock d", 40, false), None, Some(ADA), &[]),
+        field_row(
+            spec(ID_E, "echo", 50, false),
+            None,
+            None,
+            &[ProblemCode::InvalidQueue, ProblemCode::InvalidAssignee],
+        ),
+    ];
+    rows.push(nonconforming());
+    rows.push(TicketRow::unreadable(&unreadable_file()));
+    rows
+}
+
+/// Part F: a queue or an assignee choice acts as readiness does. `Value`
+/// lists the tickets with exactly that value, `Absent` those without one,
+/// an invalid one included; the nonconforming entry and the unreadable file
+/// are always listed; the segments count the text's matches whatever the
+/// choice, and `elsewhere` counts the text's matches a choice leaves out.
+#[test]
+fn queue_and_assignee_choices_filter_the_list() {
+    let value = |text: &str| FieldChoice::Value(text.to_owned());
+    let rows = field_library();
+    // Every case lists all lifecycles but the one that says otherwise.
+    let all = |queue: FieldChoice, assignee: FieldChoice, text: &str| TicketQuery {
+        closure: ClosureFilter::All,
+        queue,
+        assignee,
+        text: text.to_owned(),
+        ..TicketQuery::default()
+    };
+    for (name, query, ids, counts, elsewhere) in [
+        (
+            "no choice",
+            all(FieldChoice::Any, FieldChoice::Any, ""),
+            &["a", "b", "c", "d", "e", "n", "u"][..],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "a queue",
+            all(value("alpha"), FieldChoice::Any, ""),
+            &["a", "c", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "a queue, compared exactly",
+            all(value("Alpha"), FieldChoice::Any, ""),
+            &["n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "no queue, the invalid one included",
+            all(FieldChoice::Absent, FieldChoice::Any, ""),
+            &["d", "e", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "an assignee, by the whole identity",
+            all(FieldChoice::Any, value(ADA), ""),
+            &["a", "d", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "an assignee's name alone is not the identity",
+            all(FieldChoice::Any, value("Ada Lovelace"), ""),
+            &["n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "unassigned, the invalid one included",
+            all(FieldChoice::Any, FieldChoice::Absent, ""),
+            &["c", "e", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "both choices",
+            all(value("alpha"), value(ADA), ""),
+            &["a", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "a queue and unassigned",
+            all(value("alpha"), FieldChoice::Absent, ""),
+            &["c", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "a queue under Open",
+            TicketQuery {
+                queue: value("alpha"),
+                ..TicketQuery::default()
+            },
+            &["a", "n", "u"],
+            (4, 1, 5),
+            0,
+        ),
+        (
+            "text and a queue: the others the text matches are elsewhere",
+            all(value("beta"), FieldChoice::Any, "dock"),
+            &["b", "n", "u"],
+            (3, 1, 4),
+            3,
+        ),
+        (
+            "text and an assignee",
+            all(FieldChoice::Any, FieldChoice::Absent, "dock"),
+            &["c", "n", "u"],
+            (3, 1, 4),
+            3,
+        ),
+        (
+            "text no ticket with the choice matches",
+            all(value("gamma"), FieldChoice::Any, "dock"),
+            &["n", "u"],
+            (3, 1, 4),
+            4,
+        ),
+    ] {
+        let view = derive(Some(&rows), &query);
+        let listed: Vec<_> = view.rows.iter().map(id_of).collect();
+        assert_eq!(listed, ids, "{name}: the rows");
+        assert_eq!(
+            view.counts,
+            Some(SegmentCounts {
+                open: counts.0,
+                closed: counts.1,
+                all: counts.2
+            }),
+            "{name}: the segments ignore the choices"
+        );
+        assert_eq!(view.elsewhere, elsewhere, "{name}: elsewhere");
+        assert_eq!(view.shown, ids.len() - 2, "{name}: shown");
+    }
+}
+
+/// The menus offer every loaded conforming ticket's values, whatever its
+/// lifecycle, once each and sorted; a chosen value no ticket has is kept so
+/// it can be unchosen; and a nonconforming entry offers nothing.
+#[test]
+fn filter_values_are_every_tickets_values_and_the_choice() {
+    let mut rows = field_library();
+    // The nonconforming entry and the unreadable file offer no value even
+    // when their fields say one.
+    for row in rows.iter_mut().filter(|row| row.id.is_none()) {
+        row.queue = Some("ghost".to_owned());
+        row.assignee = Some("Ghost <ghost@example.invalid>".to_owned());
+    }
+    fn queue(row: &TicketRow) -> Option<&str> {
+        row.queue.as_deref()
+    }
+    fn assignee(row: &TicketRow) -> Option<&str> {
+        row.assignee.as_deref()
+    }
+    let value = |text: &str| FieldChoice::Value(text.to_owned());
+    for (name, values, chosen, wanted) in [
+        (
+            "queues, with none chosen",
+            queue as fn(&TicketRow) -> Option<&str>,
+            FieldChoice::Any,
+            &["alpha", "beta"][..],
+        ),
+        (
+            "queues, one chosen that a ticket has",
+            queue,
+            value("beta"),
+            &["alpha", "beta"],
+        ),
+        (
+            "queues, one chosen that no ticket has",
+            queue,
+            value("aardvark"),
+            &["aardvark", "alpha", "beta"],
+        ),
+        (
+            "queues, none chosen",
+            queue,
+            FieldChoice::Absent,
+            &["alpha", "beta"],
+        ),
+        (
+            "assignees, from an open and a closed ticket alike",
+            assignee,
+            FieldChoice::Any,
+            &[ADA, BO],
+        ),
+        (
+            "assignees, one chosen that no ticket has",
+            assignee,
+            value("Zed <zed@example.invalid>"),
+            &[ADA, BO, "Zed <zed@example.invalid>"],
+        ),
+    ] {
+        assert_eq!(
+            filter_values(Some(&rows), values, &chosen),
+            wanted,
+            "{name}"
+        );
+    }
+    // The queue only a closed ticket has is still offered.
+    let closed_only: Vec<_> = rows
+        .iter()
+        .filter(|row| id_of(row) == "c")
+        .cloned()
+        .collect();
+    assert_eq!(
+        filter_values(Some(&closed_only), queue, &FieldChoice::Any),
+        ["alpha"]
+    );
+    // No read yet: only the choice.
+    assert_eq!(
+        filter_values(None, queue, &value("alpha")),
+        ["alpha"],
+        "the choice is kept while there is no read"
+    );
+    assert!(filter_values(None, queue, &FieldChoice::Any).is_empty());
 }

@@ -13,7 +13,7 @@ use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::desktop::model::{
     markers::RowContext,
-    tickets::{SortColumn, TicketQuery, TicketRow, TicketSort},
+    tickets::{FieldChoice, SortColumn, TicketQuery, TicketRow, TicketSort},
     unreadable::UnreadableFile,
 };
 
@@ -236,6 +236,8 @@ pub(super) fn query(
         readiness,
         text: text.to_owned(),
         sort: TicketSort::default(),
+        queue: FieldChoice::Any,
+        assignee: FieldChoice::Any,
     }
 }
 

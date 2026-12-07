@@ -1,0 +1,18 @@
+file  .manyhands/factory/agents/a.md  digest=6e40a5c964bb7b62bd8efe0b21f531bc085d2c542e9107adeac74b4702155942  published=true  problems=0
+file  .manyhands/factory/agents/b.md  digest=6aaa63ead81f89d5afee4f542d4447e04448cfe9e6d8d84ce659e42bd459ec47  published=false  problems=0
+file  .manyhands/factory/agents/c.md  digest=a47e79ec70cd65aa7544fa1acd4f779e281c15ae5a85a3257acd88161d9ce1b6  published=false  problems=0
+file  .manyhands/factory/agents/d.md  digest=a6ede6c47881a0596d8802db41b9e2812f4e44373e86e7b6c93ca1591f40ab68  published=false  problems=1
+  problem  .manyhands/factory/agents/d.md  missing_key  take
+file  .manyhands/factory/workflow.toml  digest=13f7530312d36e8b76c6060084ec92b013fc914141f67f3be6e250922302e0bd  published=true  problems=0
+workflow  statuses=open,review  approval=review  reserved_statuses=-  reserved_fields=-  serves=-
+queue  build  owner=Alice <a@x.io>
+action  open  close
+action  review  notify
+agent  a  harness=claude  model=-  valid=true
+agent  b  harness=claude  model=-  valid=true
+agent  c  harness=claude  model=-  valid=true
+agent  d  harness=-  model=-  valid=false
+governance  governed  complete=true  sources=<repository>
+covers  <repository>  governed
+--- stderr
+--- exit 0

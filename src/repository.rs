@@ -45,7 +45,13 @@ pub use context_retirement::{
     ContextRetirementOutcome, ContextRetirementReport, ReenterContextRetirementRequest,
     RetireContextRequest, RetirementAbandonMetadata, RetirementDisposition, RetirementRemoval,
 };
+pub use definition_write::{
+    ApprovalByWrite, DefinitionChange, DefinitionWriteOutcome, DefinitionWriteRequest,
+};
 mod coordination;
+mod definition_write;
+#[cfg(test)]
+mod definition_write_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
@@ -181,9 +187,9 @@ const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DOCUMENT_DIRECTORY_DEPTH: usize = 16;
-const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 100_000;
 const MAX_MANAGED_DIRECTORY_DEPTH: usize = 1;
-const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 100_000;
 type LifecycleLeaseHook = (LifecycleLeasePhase, Box<dyn FnOnce() + Send>);
 type PollBoundaryHook = Box<dyn FnMut(FailurePoint, Option<usize>) + Send>;
 #[cfg(unix)]
@@ -527,6 +533,9 @@ pub struct RepositoryService {
     /// What a test runs in `set_local_identity` while it holds the lock
     /// on the repository's configuration file.
     identity_lock_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Where the factory's approvals are kept, when the service has one:
+    /// the library never reads the environment for it, nor creates it.
+    factory_directory: Option<PathBuf>,
     /// What the request records read the time from.
     clock: Arc<dyn mutation::Clock>,
     /// The context trees `validate_context_tree` accepted, so that one it
@@ -751,6 +760,12 @@ pub enum LifecycleLeasePhase {
     /// A ticket repair holds the lease and its row is begun, before it asks
     /// anything of the item.
     RepairBegun,
+    /// A definition write holds the lease with its row begun, before it
+    /// reads anything of the repository.
+    DefinitionWriteBegun,
+    /// A definition write holds the lease with its intent journalled, and
+    /// has made nothing in the repository yet.
+    DefinitionWriteBeforeCommit,
 }
 
 /// The message of the commit enablement makes.
@@ -1323,6 +1338,17 @@ pub enum FailurePoint {
     /// `set_publication_remote`, after the commit and the step that records
     /// it, before the Git index is brought up to it.
     AfterPublicationConfigurationCommit,
+    /// A definition write, after its intent is journalled and before it
+    /// has made anything in the repository.
+    AfterDefinitionIntent,
+    /// A definition write, after its commit and before its approval.
+    AfterDefinitionCommit,
+    /// A definition write, after its approval and before the step that
+    /// records the write committed.
+    AfterDefinitionApproval,
+    /// A definition write, after the step that records it committed and
+    /// before its index entry and file are brought up to the commit.
+    AfterDefinitionCommitted,
     BeforeContextBranchCreation,
     AfterContextBranchBeforeWorktreeGitFailure,
     BeforeWorktreeCreation,
@@ -1448,6 +1474,9 @@ pub enum RepositoryOperation {
     CreateFolder,
     RepairItem,
     ContextSyncLocal,
+    /// `agent add`, `agent save`, `queue add` and `queue save`: one
+    /// definition file committed to the primary.
+    WriteDefinition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1501,15 +1530,21 @@ pub enum RepositoryErrorKind {
     /// A new write to a ticket that its primary or context branch tip
     /// holds with closure fields (C5).
     TicketClosed,
+    /// A definition write named a file, a queue or a workflow that is not
+    /// there.
+    PathNotFound,
     RollbackIncomplete,
     Io,
     Sqlite,
     Git,
     InjectedFailure,
     /// An enable asked for a publication setting other than the one the
-    /// registration already holds. Last, so that every cast of the kinds to
-    /// numbers keeps its values.
+    /// registration already holds.
     PublicationSettingDiffers,
+    /// A definition write in a repository that works by pull requests: the
+    /// configuration committed on the primary says so. Last, so that every
+    /// cast of the kinds to numbers keeps its values.
+    PullRequestMode,
 }
 
 #[doc(hidden)]
@@ -4742,6 +4777,10 @@ impl RepositoryService {
             | LocalStep::RemoteChanged
             | LocalStep::PublicationConfigurationWritten
             | LocalStep::PublicationCommitted
+            // A definition write records its intent before its commit and
+            // its committed step after it.
+            | LocalStep::DefinitionIntent
+            | LocalStep::DefinitionCommitted
             | LocalStep::RepositoryInitialized
             | LocalStep::ConfigurationWritten
             | LocalStep::InitializationCommitted
@@ -5791,6 +5830,7 @@ impl RepositoryService {
             request_hook: Mutex::new(None),
             acceptance_hook: Mutex::new(None),
             identity_lock_hook: Mutex::new(None),
+            factory_directory: None,
             clock: Arc::new(mutation::SystemClock),
             context_tree_validations: Mutex::new(ContextTreeValidations::default()),
             process_probe: Arc::new(liveness::SystemProbe),
@@ -11741,13 +11781,40 @@ fn collect_managed_sources(
     Ok(())
 }
 
+const MANAGED_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the managed item directories exceed the bounded canonical source traversal limit";
+const DOCUMENT_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the docs directory exceeds the bounded canonical source traversal limit";
+
 fn managed_traversal_limit_error(root: &Path, operation: RepositoryOperation) -> RepositoryError {
     RepositoryError::new(
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the managed item directories exceed the bounded canonical source traversal limit",
+        MANAGED_TRAVERSAL_LIMIT_MESSAGE,
     )
+}
+
+/// `error` told of `root`, when it is one of the canonical source
+/// traversal's own bounds, entries or depth, and not another `InvalidPath`.
+/// The traversal walks a worktree, whose path no error carries, so the
+/// error is rebuilt with the repository's root: same operation, kind and
+/// message.
+fn traversal_limit_error_at(error: RepositoryError, root: &Path) -> Option<RepositoryError> {
+    let is_limit = error.kind == RepositoryErrorKind::InvalidPath
+        && [
+            MANAGED_TRAVERSAL_LIMIT_MESSAGE,
+            DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
+        ]
+        .contains(&error.message.as_str());
+    is_limit.then(|| {
+        RepositoryError::new(
+            error.operation,
+            Some(root.to_owned()),
+            error.kind,
+            error.message,
+        )
+    })
 }
 
 fn collect_document_sources(
@@ -11794,7 +11861,7 @@ fn document_traversal_limit_error(root: &Path, operation: RepositoryOperation) -
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the docs directory exceeds the bounded canonical source traversal limit",
+        DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
     )
 }
 

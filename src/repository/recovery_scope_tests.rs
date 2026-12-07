@@ -864,6 +864,7 @@ fn table_b_row_of(state: &str, step: Option<&str>) -> Option<TableBRow> {
                 | "authoritative_observed"
                 | "initialization_committed"
                 | "publication_committed"
+                | "definition_committed" // A definition write's commit made: authoritative by step, as a publication's.
                 | "comment_registration_pending"
                 | "remote_changed"
                 | "context_branch_released"
