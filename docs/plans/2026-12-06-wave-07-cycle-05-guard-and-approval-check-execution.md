@@ -102,6 +102,7 @@ These bind every task. They resolve conflicts the pre-flight scan found in the p
 ## Tasks
 
 - Task 0: complete. Precondition confirmed (decisions 8 and 9); main merged (no-op, `e60a6479`); references re-checked (C-1 to C-6, ruling X-1); pre-flight scan ruled (P-1 to P-16); baseline `cargo check` 57.87 s; this ledger committed.
+- Task 1: complete (commits `f3be3393..cf7012e1`, review clean). `feat(factory): the factory's identities`: `src/factory/identity.rs` (constants, `FactoryIdentity`, `is_factory_address`), re-exports in `mod.rs`; the desktop's `is_person` calls `is_factory_address` and `NOT_A_PERSON` is gone (R-11). Tests run by exact name: `factory::identity_tests::factory_addresses_are_never_people` (green); `desktop::model::edit::fields::tests::queue_and_assignee_suggestions_follow_their_rules` and `identities_are_suggested_from_every_ticket` (green, unchanged). Static gates clean. Task review (Sonnet): spec compliant, approved; 0 Critical, 0 Important, 3 Minor (deferred, below). The implementer's first cold build took about 30 minutes.
 
 ## Rulings
 
@@ -109,7 +110,7 @@ These bind every task. They resolve conflicts the pre-flight scan found in the p
 
 ## Red runs
 
-None yet.
+- Task 1, `factory::identity_tests::factory_addresses_are_never_people` (P-9): stub `is_factory_address` = `false` with `text()` = `"stub"`: FAILED (the true rows and both `text()` rows); stub = `true`: FAILED (the false rows and both `text()` rows). Every row red in one run. Green after the implementation.
 
 ## Gate runs
 
@@ -117,4 +118,6 @@ None yet.
 
 ## Review and closure
 
-None yet.
+Deferred to the final review's fix wave:
+
+- D-1 (Task 1, Minor): `identity_tests` has no row with several `@` (for example `a@manyhands.invalid@example.com` false, `a@b@manyhands.invalid` true), so "the text after the last `@`" (K-16) is not pinned; the desktop cannot reach it, but Task 7 calls `is_factory_address` on raw commit authors. Also no row for the empty string or `@manyhands.invalid` (empty local part, currently true). The `FACTORY_EMAIL` row duplicates the literal row (harmless).
