@@ -267,6 +267,52 @@ fn comment_publication_local_only_receipt_reuses_original_checkpoint_and_child()
     );
 }
 
+/// A context worktree beyond the canonical source traversal's bound leaves
+/// the publication pending with the bound's own kind, `InvalidPath`, told
+/// of the repository and not of the worktree, and not as a context that
+/// needs recovery.
+#[test]
+fn comment_publication_of_a_worktree_beyond_the_traversal_bound_is_pending_as_invalid_path() {
+    let f = Fixture::new();
+    let mut session = SessionCredentials::new(NoPrompt);
+    let (receipt, _, _) = saved(f.service.submit_comment(f.request(), &mut session).unwrap());
+    // A folder inside a comment folder breaks MAX_MANAGED_DIRECTORY_DEPTH.
+    let nested = f
+        .context
+        .worktree
+        .join(".manyhands/comments")
+        .join(f.item.to_string())
+        .join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let (_, publication, _) = saved(
+        f.service
+            .retry_comment_publication(
+                RetryCommentPublicationRequest {
+                    root: f.root.path().into(),
+                    operation_id: receipt.operation_id,
+                    approval: None,
+                    confirmed_identity: None,
+                    restart: false,
+                },
+                &mut session,
+            )
+            .unwrap(),
+    );
+
+    let CommentPublicationState::Pending {
+        reason: CommentPublicationPendingReason::Synchronization(error),
+    } = publication
+    else {
+        panic!("pending on the traversal bound: {publication:?}");
+    };
+    let SynchronizationError::Repository(error) = *error else {
+        panic!("the traversal bound's own error: {error:?}");
+    };
+    assert_eq!(error.kind, RepositoryErrorKind::InvalidPath);
+    assert_eq!(error.root, None);
+}
+
 #[test]
 fn comment_publication_identity_required_never_writes_a_comment() {
     let f = Fixture::new();
