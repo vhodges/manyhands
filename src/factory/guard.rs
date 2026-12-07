@@ -6,10 +6,11 @@
 //! writes nothing to it.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     ops::Bound,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature, Tree, TreeEntry};
@@ -343,6 +344,79 @@ pub(crate) fn guard_with(
         began: statuses.began,
         status: statuses.status,
     })
+}
+
+/// What the checks count, so that a test can show a check's work follows the
+/// entries it validates and not the routes to them or the number of
+/// commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visit {
+    /// Entries `diff_leaves` looks at.
+    Walk,
+    /// Entries the special-file check scans or compares.
+    Special,
+    /// Entries the other-tickets check scans or compares.
+    Tickets,
+}
+
+/// Counts `n` entries visited by a check of `kind`; nothing outside tests.
+fn visited(kind: Visit, n: usize) {
+    #[cfg(test)]
+    visits::add(kind, n);
+    #[cfg(not(test))]
+    let _ = (kind, n);
+}
+
+/// The test side of [`Visit`]: counts and limits per thread, so that rows of
+/// one test see only their own run.
+#[cfg(test)]
+pub(crate) mod visits {
+    use std::{cell::RefCell, collections::HashMap};
+
+    use super::Visit;
+
+    thread_local! {
+        static COUNTS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
+        static LIMITS: RefCell<Vec<(Visit, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn name(kind: Visit) -> &'static str {
+        match kind {
+            Visit::Walk => "walk",
+            Visit::Special => "special",
+            Visit::Tickets => "tickets",
+        }
+    }
+
+    pub(super) fn add(kind: Visit, n: usize) {
+        COUNTS.with(|counts| *counts.borrow_mut().entry(name(kind)).or_default() += n);
+    }
+
+    /// Forgets the counts, before a run.
+    pub(crate) fn reset() {
+        COUNTS.with(|counts| counts.borrow_mut().clear());
+    }
+
+    /// The entries visited so far.
+    pub(crate) fn count(kind: Visit) -> usize {
+        COUNTS.with(|counts| counts.borrow().get(name(kind)).copied().unwrap_or(0))
+    }
+
+    /// Asks that the run after this call visits at most `most` entries of
+    /// `kind`; [`overruns`] says whether it did.
+    pub(crate) fn limit(kind: Visit, most: usize) {
+        LIMITS.with(|limits| limits.borrow_mut().push((kind, most)));
+    }
+
+    /// The limits the run passed, as lines, and forgets them.
+    pub(crate) fn overruns() -> Vec<String> {
+        let limits = LIMITS.with(|limits| std::mem::take(&mut *limits.borrow_mut()));
+        limits
+            .into_iter()
+            .filter(|(kind, most)| count(*kind) > *most)
+            .map(|(kind, most)| format!("visited {} {kind:?} entries, at most {most}", count(kind)))
+            .collect()
+    }
 }
 
 fn refusal(rule: GuardRule, subject: GuardSubject, reason: GuardReason) -> GuardRefusal {
@@ -1059,8 +1133,32 @@ struct Memo {
     /// Trees, with the trees of the parents they were compared with, that
     /// passed the check of the special files.
     compared: HashSet<(Oid, Vec<Oid>)>,
-    /// Trees that hold no special name at any depth.
-    plain: HashSet<Oid>,
+    /// What each tree holds of special names, built once (see [`Specials`]).
+    specials: HashMap<Oid, Rc<Specials>>,
+    /// The tickets trees, with the tickets trees of the parents they were
+    /// compared with, that passed the check of the other tickets' files.
+    other_tickets: HashSet<(Option<Oid>, Vec<Option<Oid>>)>,
+    /// Each tickets tree's `ticket.md` versions by folder name, built once.
+    ticket_files: HashMap<Oid, Rc<BTreeMap<Vec<u8>, Version>>>,
+}
+
+/// The special names (`.gitattributes`, `.gitmodules`, by any spelling a file
+/// system reads as one) a tree holds: its own entries so named, and the
+/// folders below it that hold any. Built once per tree from the summaries of
+/// its folders, so that the work of the check follows the entries validated,
+/// not the routes to them; empty for almost every tree.
+#[derive(Default)]
+struct Specials {
+    /// Entries so named, with their versions.
+    direct: Vec<(Vec<u8>, Version)>,
+    /// Folders whose trees hold a special name at some depth.
+    nested: Vec<(Vec<u8>, Oid)>,
+}
+
+impl Specials {
+    fn is_plain(&self) -> bool {
+        self.direct.is_empty() && self.nested.is_empty()
+    }
 }
 
 /// The ticket's raw keys that T may not change: the five field keys the
@@ -1527,21 +1625,24 @@ fn new_ticket_history(problem: HistoryProblem) -> GuardRefusal {
     }
 }
 
-/// What a walk of [`diff_leaves`] calls for each path that differs: the path
-/// and its version before and after, none for a path that is absent or a
-/// folder there.
+/// What a walk of [`diff_trees`] calls for each entry that differs: its path
+/// and its version before and after, none for an entry that is absent. A
+/// folder that is not entered is given as itself, with the mode of a folder.
 type Leaf<'f> = dyn FnMut(&[u8], Option<Version>, Option<Version>) -> Result<(), GuardRefusal> + 'f;
 
-/// Calls `visit` for every file, link or submodule path whose version differs
-/// between the tree `before` and the tree `after`, descending only into
-/// folders whose trees differ. A file against a folder of the same name is
-/// both: the leaf, and every path below the folder. The walk is a stack of
-/// frames and stops at the first refusal `visit` gives, so a hostile tree is
-/// walked no further than the first path that is refused.
-fn diff_leaves(
+/// Calls `visit` for every entry that differs between the tree `before` and
+/// the tree `after` and is not a pair of folders to enter: a file, link or
+/// submodule on either side, a file against a folder, and a folder that
+/// `enter` says not to go into (given the folder's path), alone or against
+/// another. The walk goes only into folders `enter` allows, so that it is
+/// bounded by the entries of those folders however a tree is reused below
+/// the others; it is a stack of frames and stops at the first refusal `visit`
+/// gives.
+fn diff_trees(
     reader: &Reader<'_>,
     before: Oid,
     after: Oid,
+    enter: &dyn Fn(&[u8]) -> bool,
     visit: &mut Leaf<'_>,
 ) -> Result<(), GuardRefusal> {
     struct Frame<'a> {
@@ -1572,6 +1673,7 @@ fn diff_leaves(
             continue;
         }
         frame.next += 1;
+        visited(Visit::Walk, 1);
         // The entries of `after`, then those only `before` has.
         let (name, now, was) = if index < after_len {
             let tree = frame.after.as_ref().expect("an after tree has entries");
@@ -1609,22 +1711,23 @@ fn diff_leaves(
         }
         path.extend_from_slice(&name);
         let is_folder = |version: Option<Version>| version.is_some_and(|v| v.mode == FOLDER_MODE);
-        let leaf = |version: Option<Version>| version.filter(|v| v.mode != FOLDER_MODE);
-        let (before_tree, after_tree) = (is_folder(was), is_folder(now));
-        if !before_tree && !after_tree {
+        // A folder is entered when no file stands against it, and the walk may.
+        let both_or_alone = |version: Option<Version>| version.is_none() || is_folder(version);
+        let enters = (is_folder(was) || is_folder(now))
+            && both_or_alone(was)
+            && both_or_alone(now)
+            && enter(&path);
+        if !enters {
             visit(&path, was, now)?;
             continue;
         }
-        if leaf(was).is_some() || leaf(now).is_some() {
-            visit(&path, leaf(was), leaf(now))?;
-        }
-        let descend = |version: Option<Version>, folder: bool| match version.filter(|_| folder) {
+        let descend = |version: Option<Version>| match version {
             Some(version) => reader.tree(version.id).map(Some).map_err(history),
             None => Ok(None),
         };
         let frame = Frame {
-            before: descend(was, before_tree)?,
-            after: descend(now, after_tree)?,
+            before: descend(was)?,
+            after: descend(now)?,
             next: 0,
             prefix: path.len() + 1,
         };
@@ -1742,7 +1845,22 @@ impl Judging<'_, '_> {
         let after = reader.commit(tip).map_err(history)?.tree_id();
         let limit = self.bounds.new_comments;
         let mut new: Vec<(Vec<u8>, ItemId, Version)> = Vec::new();
-        diff_leaves(reader, before, after, &mut |path, was, now| {
+        // The walk goes along the new ticket's own folders and no further;
+        // any other entry that differs is outside it.
+        let id = ticket
+            .strip_prefix(b".manyhands/tickets/")
+            .and_then(|rest| rest.strip_suffix(b"/ticket.md"))
+            .unwrap_or_default();
+        let allowed: Vec<Vec<u8>> = [
+            b".manyhands".to_vec(),
+            b".manyhands/tickets".to_vec(),
+            [b".manyhands/tickets/", id].concat(),
+            b".manyhands/comments".to_vec(),
+            [b".manyhands/comments/", id].concat(),
+        ]
+        .into();
+        let enter = |path: &[u8]| allowed.iter().any(|folder| folder == path);
+        diff_trees(reader, before, after, &enter, &mut |path, was, now| {
             if path == ticket {
                 return Ok(());
             }
@@ -1888,19 +2006,45 @@ impl Judging<'_, '_> {
         Ok(())
     }
 
+    /// The `ticket.md` versions of the ticket folders of the tickets tree
+    /// `tree`, by folder name, built once per tree. A folder with no
+    /// `ticket.md`, and anything that is not a folder, is left out: for
+    /// K-14 it is as if absent.
+    fn ticket_files(&mut self, tree: Oid) -> Result<Rc<BTreeMap<Vec<u8>, Version>>, GuardRefusal> {
+        if let Some(done) = self.memo.ticket_files.get(&tree) {
+            return Ok(done.clone());
+        }
+        let reader = self.reader;
+        let tickets = reader.tree(tree).map_err(history)?;
+        let mut files = BTreeMap::new();
+        for entry in tickets.iter() {
+            visited(Visit::Tickets, 1);
+            if entry.kind() != Some(ObjectType::Tree) {
+                continue;
+            }
+            let folder = reader.tree(entry.id()).map_err(history)?;
+            if let Some(file) = folder.get_name_bytes(b"ticket.md") {
+                files.insert(entry.name_bytes().to_vec(), entry_version(&file));
+            }
+        }
+        let files = Rc::new(files);
+        self.memo.ticket_files.insert(tree, files.clone());
+        Ok(files)
+    }
+
     /// Every other ticket's `ticket.md` in the commit `oid` has a version one
     /// of its parents has at that path, absent included, unless the commit's
     /// `.manyhands/tickets/` is one of its parents' tree. A commit with no
-    /// parent is compared with an empty tree.
-    fn check_other_tickets(&self, oid: Oid, own: &BTreeSet<Vec<u8>>) -> Result<(), GuardRefusal> {
+    /// parent is compared with an empty tree. Each tickets tree is summarised
+    /// once and each pair of a tree and its parents' trees is compared once,
+    /// so a run of commits that alternates between two large trees costs the
+    /// two summaries and their joins.
+    fn check_other_tickets(
+        &mut self,
+        oid: Oid,
+        own: &BTreeSet<Vec<u8>>,
+    ) -> Result<(), GuardRefusal> {
         let reader = self.reader;
-        let refuse = || {
-            refusal(
-                GuardRule::NewCommits,
-                GuardSubject::Commit(oid),
-                GuardReason::OtherTicketChanged,
-            )
-        };
         let tickets: &[u8] = b".manyhands/tickets";
         let commit = reader.commit(oid).map_err(history)?;
         let parents: Vec<Oid> = commit.parent_ids().collect();
@@ -1915,85 +2059,165 @@ impl Judging<'_, '_> {
         if theirs.contains(&mine) {
             return Ok(());
         }
-        let folder_of = |version: Option<Version>| match version {
-            Some(version) if version.mode == FOLDER_MODE => {
-                reader.tree(version.id).map(Some).map_err(history)
-            }
-            _ => Ok(None),
+        // A tickets path that is not a folder holds no ticket.
+        let folder = |version: Option<Version>| version.filter(|v| v.mode == FOLDER_MODE);
+        let mut others: Vec<Option<Oid>> = theirs
+            .iter()
+            .map(|version| folder(*version).map(|v| v.id))
+            .collect();
+        others.sort();
+        others.dedup();
+        if !self
+            .memo
+            .other_tickets
+            .insert((folder(mine).map(|v| v.id), others))
+        {
+            return Ok(());
+        }
+        let mut summary = |version: Option<Version>| match folder(version) {
+            Some(version) => self.ticket_files(version.id),
+            None => Ok(Rc::new(BTreeMap::new())),
         };
-        let mine = folder_of(mine)?;
-        let mut theirs_trees = Vec::new();
+        let mine = summary(mine)?;
+        let mut parents = Vec::new();
         for version in theirs {
-            theirs_trees.push(folder_of(version)?);
+            parents.push(summary(version)?);
         }
-        // The version of the `ticket.md` in the ticket folder an entry names.
-        let file_of = |entry: Option<Version>| -> Result<Option<Version>, GuardRefusal> {
-            match entry {
-                Some(version) if version.mode == FOLDER_MODE => Ok(reader
-                    .tree(version.id)
-                    .map_err(history)?
-                    .get_name_bytes(b"ticket.md")
-                    .map(|entry| entry_version(&entry))),
-                _ => Ok(None),
-            }
-        };
-        let judge = |name: &[u8]| -> Result<(), GuardRefusal> {
-            if own.contains(name) {
-                return Ok(());
-            }
-            let here = mine
-                .as_ref()
-                .and_then(|tree| tree.get_name_bytes(name))
-                .map(|entry| entry_version(&entry));
-            let there: Vec<Option<Version>> = theirs_trees
-                .iter()
-                .map(|tree| {
-                    tree.as_ref()
-                        .and_then(|tree| tree.get_name_bytes(name))
-                        .map(|entry| entry_version(&entry))
-                })
-                .collect();
-            if there.contains(&here) {
-                return Ok(());
-            }
-            let file = file_of(here)?;
-            for entry in there {
-                if file_of(entry)? == file {
-                    return Ok(());
+        // The names where the commit differs from the first parent, joined
+        // in one pass over the two sorted summaries; each other parent then
+        // clears the names it agrees on.
+        let mut differing: Vec<&Vec<u8>> = Vec::new();
+        let (mut here, mut there) = (mine.iter().peekable(), parents[0].iter().peekable());
+        loop {
+            visited(Visit::Tickets, 1);
+            match (here.peek(), there.peek()) {
+                (None, None) => break,
+                (Some((name, _)), None) => {
+                    differing.push(name);
+                    here.next();
+                }
+                (None, Some((name, _))) => {
+                    differing.push(name);
+                    there.next();
+                }
+                (Some((first, mine_version)), Some((second, their_version))) => {
+                    match first.cmp(second) {
+                        std::cmp::Ordering::Less => {
+                            differing.push(first);
+                            here.next();
+                        }
+                        std::cmp::Ordering::Greater => {
+                            differing.push(second);
+                            there.next();
+                        }
+                        std::cmp::Ordering::Equal => {
+                            if mine_version != their_version {
+                                differing.push(first);
+                            }
+                            here.next();
+                            there.next();
+                        }
+                    }
                 }
             }
-            Err(refuse())
-        };
-        if let Some(tree) = &mine {
-            for entry in tree.iter() {
-                judge(entry.name_bytes())?;
-            }
         }
-        for tree in theirs_trees.iter().flatten() {
-            for entry in tree.iter() {
-                let known = mine
-                    .as_ref()
-                    .is_some_and(|tree| tree.get_name_bytes(entry.name_bytes()).is_some());
-                if !known {
-                    judge(entry.name_bytes())?;
-                }
-            }
+        for other in &parents[1..] {
+            differing.retain(|name| mine.get(*name) != other.get(*name));
+        }
+        if differing.iter().any(|name| !own.contains(name.as_slice())) {
+            return Err(refusal(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(oid),
+                GuardReason::OtherTicketChanged,
+            ));
         }
         Ok(())
     }
 
+    /// What the tree `root` holds of special names, built once per tree and
+    /// from the summaries of the folders below it. The walk is iterative; a
+    /// folder met again, along another route or in another commit, is read
+    /// from its summary.
+    fn specials_of(&mut self, root: Oid) -> Result<Rc<Specials>, GuardRefusal> {
+        struct Level<'a> {
+            oid: Oid,
+            tree: Tree<'a>,
+            next: usize,
+            /// The name of the entry this tree is the folder of.
+            name: Vec<u8>,
+            found: Specials,
+        }
+        if let Some(done) = self.memo.specials.get(&root) {
+            return Ok(done.clone());
+        }
+        let reader = self.reader;
+        let mut stack = vec![Level {
+            oid: root,
+            tree: reader.tree(root).map_err(history)?,
+            next: 0,
+            name: Vec::new(),
+            found: Specials::default(),
+        }];
+        loop {
+            let top = stack.len() - 1;
+            let level = &mut stack[top];
+            if level.next >= level.tree.len() {
+                let done = stack.pop().expect("the level just looked at");
+                let summary = Rc::new(done.found);
+                self.memo.specials.insert(done.oid, summary.clone());
+                match stack.last_mut() {
+                    None => return Ok(summary),
+                    Some(parent) if !summary.is_plain() => {
+                        parent.found.nested.push((done.name, done.oid));
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
+            let (version, name) = {
+                let entry = level
+                    .tree
+                    .get(level.next)
+                    .expect("an entry within the length");
+                (entry_version(&entry), entry.name_bytes().to_vec())
+            };
+            level.next += 1;
+            visited(Visit::Special, 1);
+            let text = String::from_utf8_lossy(&name);
+            if is_special(&text, ".gitattributes") || is_special(&text, ".gitmodules") {
+                level.found.direct.push((name, version));
+                continue;
+            }
+            if version.mode != FOLDER_MODE {
+                continue;
+            }
+            match self.memo.specials.get(&version.id) {
+                Some(known) => {
+                    if !known.is_plain() {
+                        level.found.nested.push((name, version.id));
+                    }
+                }
+                None => {
+                    let tree = reader.tree(version.id).map_err(history)?;
+                    stack.push(Level {
+                        oid: version.id,
+                        tree,
+                        next: 0,
+                        name,
+                        found: Specials::default(),
+                    });
+                }
+            }
+        }
+    }
+
     /// Every path in the commit `oid` whose last part is `.gitattributes` or
     /// `.gitmodules`, under any spelling a file system reads as one, has a
-    /// version one of its parents has. The walk compares the commit's trees
-    /// with its parents' and descends only into trees whose IDs differ; a
-    /// folder no parent has is scanned whole, once per tree.
+    /// version one of its parents has. The commit's tree is compared with its
+    /// parents' through each tree's summary of special names: only the
+    /// entries so named, and the folders that hold some, are looked at, and
+    /// only in trees whose IDs differ from the parents' there.
     fn check_special_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
-        struct Frame<'a> {
-            tree: Tree<'a>,
-            /// The parents' trees at this path.
-            parents: Vec<Tree<'a>>,
-            next: usize,
-        }
         let reader = self.reader;
         let refuse = || {
             refusal(
@@ -2002,79 +2226,61 @@ impl Judging<'_, '_> {
                 GuardReason::PersonOnlyFile,
             )
         };
-        let pair = |tree: Oid, parents: &[Oid]| {
-            let mut ids = parents.to_vec();
-            ids.sort();
-            ids.dedup();
-            (tree, ids)
-        };
         let commit = reader.commit(oid).map_err(history)?;
         let root = commit.tree_id();
         let mut roots = Vec::new();
         for parent in commit.parent_ids() {
             roots.push(reader.commit(parent).map_err(history)?.tree_id());
         }
-        if roots.contains(&root) || !self.memo.compared.insert(pair(root, &roots)) {
-            return Ok(());
-        }
-        let mut parents = Vec::new();
-        for id in &roots {
-            parents.push(reader.tree(*id).map_err(history)?);
-        }
-        let mut stack = vec![Frame {
-            tree: reader.tree(root).map_err(history)?,
-            parents,
-            next: 0,
-        }];
-        while let Some(top) = stack.len().checked_sub(1) {
-            let frame = &mut stack[top];
-            if frame.next >= frame.tree.len() {
-                if let Some(done) = stack.pop().filter(|done| done.parents.is_empty()) {
-                    // Scanned whole, with nothing special in it.
-                    self.memo.plain.insert(done.tree.id());
-                }
+        let mut pending = vec![(root, roots)];
+        while let Some((tree, parents)) = pending.pop() {
+            if parents.contains(&tree) {
                 continue;
             }
-            // What the next entry is, and what the parents have at its name;
-            // none when a parent has the same entry.
-            let (version, theirs) = {
-                let entry = frame
-                    .tree
-                    .get(frame.next)
-                    .expect("an entry within the length");
-                frame.next += 1;
-                let version = entry_version(&entry);
-                let name = entry.name_bytes();
-                let theirs: Vec<Option<Version>> = frame
-                    .parents
+            let summary = self.specials_of(tree)?;
+            if summary.is_plain() {
+                continue;
+            }
+            let mut ids = parents.clone();
+            ids.sort();
+            ids.dedup();
+            if !self.memo.compared.insert((tree, ids)) {
+                continue;
+            }
+            let mut trees = Vec::new();
+            for id in &parents {
+                trees.push(reader.tree(*id).map_err(history)?);
+            }
+            let there = |name: &[u8]| -> Vec<Option<Version>> {
+                trees
                     .iter()
                     .map(|tree| tree.get_name_bytes(name).map(|entry| entry_version(&entry)))
-                    .collect();
-                if theirs.contains(&Some(version)) {
-                    continue;
-                }
-                let text = String::from_utf8_lossy(name);
-                if is_special(&text, ".gitattributes") || is_special(&text, ".gitmodules") {
+                    .collect()
+            };
+            for (name, version) in &summary.direct {
+                visited(Visit::Special, 1);
+                if !there(name).contains(&Some(*version)) {
                     return Err(refuse());
                 }
-                (version, theirs)
-            };
-            if version.mode != FOLDER_MODE || self.memo.plain.contains(&version.id) {
-                continue;
             }
-            let (mut parents, mut ids) = (Vec::new(), Vec::new());
-            for folder in theirs.iter().flatten().filter(|v| v.mode == FOLDER_MODE) {
-                parents.push(reader.tree(folder.id).map_err(history)?);
-                ids.push(folder.id);
+            for (name, child) in &summary.nested {
+                visited(Visit::Special, 1);
+                let theirs = there(name);
+                let folder = Version {
+                    id: *child,
+                    mode: FOLDER_MODE,
+                };
+                if theirs.contains(&Some(folder)) {
+                    continue;
+                }
+                let below = theirs
+                    .iter()
+                    .flatten()
+                    .filter(|version| version.mode == FOLDER_MODE)
+                    .map(|version| version.id)
+                    .collect();
+                pending.push((*child, below));
             }
-            if !parents.is_empty() && !self.memo.compared.insert(pair(version.id, &ids)) {
-                continue;
-            }
-            stack.push(Frame {
-                tree: reader.tree(version.id).map_err(history)?,
-                parents,
-                next: 0,
-            });
         }
         Ok(())
     }
