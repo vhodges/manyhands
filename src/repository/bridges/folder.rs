@@ -19,7 +19,7 @@
 //! repository or out of it.
 //!
 //! **The limits of discovery.** A refresh reads `docs/` sixteen
-//! directories deep and 1,024 entries wide, and past either it reports
+//! directories deep and 100,000 entries wide, and past either it reports
 //! the worktree as not wholly observed. A folder is not made that would
 //! be the thing that crosses one: the request is refused and nothing is
 //! made.

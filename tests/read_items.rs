@@ -5032,8 +5032,10 @@ fn stored_problem_rows(data_directory: &Path) -> Vec<(Option<String>, String)> {
         .unwrap()
 }
 
-// The refresh reads at most 1,024 entries of the tree under `docs`, and of
-// `.manyhands/tickets`. It stops there and stores where it stopped.
+// The refresh reads at most 100,000 entries of the tree under `docs`, and of
+// `.manyhands/tickets` (MAX_DOCUMENT_DIRECTORY_ENTRIES and
+// MAX_MANAGED_DIRECTORY_ENTRIES). It stops there and stores where it
+// stopped; 1,025 entries, once past the limit, are read whole.
 #[test]
 fn a_refresh_that_stops_at_its_entry_limit_leaves_the_lists_incomplete() {
     let (fixture, enabled) = enabled();
@@ -5054,6 +5056,12 @@ fn a_refresh_that_stops_at_its_entry_limit_leaves_the_lists_incomplete() {
         fs::write(root.join(format!("docs/sub/{entry:04}.txt")), "").unwrap();
     }
     refresh_completely(&enabled.service, root);
+    assert!(enabled.service.list_documents(&repo).unwrap().complete);
+    // 100,000 is the limit.
+    for entry in 1025..100_001 {
+        fs::write(root.join(format!("docs/sub/{entry:06}.txt")), "").unwrap();
+    }
+    refresh_completely(&enabled.service, root);
 
     assert!(
         stored_problem_rows(enabled.data_directory.path())
@@ -5066,7 +5074,12 @@ fn a_refresh_that_stops_at_its_entry_limit_leaves_the_lists_incomplete() {
 
     fs::remove_dir_all(root.join("docs/sub")).unwrap();
     for entry in 0..1025 {
-        fs::create_dir(root.join(format!(".manyhands/tickets/{entry:04}"))).unwrap();
+        fs::create_dir(root.join(format!(".manyhands/tickets/{entry:06}"))).unwrap();
+    }
+    refresh_completely(&enabled.service, root);
+    assert!(all_tickets(&enabled.service, &repo).complete);
+    for entry in 1025..100_001 {
+        fs::create_dir(root.join(format!(".manyhands/tickets/{entry:06}"))).unwrap();
     }
     refresh_completely(&enabled.service, root);
 
@@ -5226,9 +5239,9 @@ fn a_folder_made_while_a_refresh_observes_makes_the_refresh_try_again() {
     assert_git_transport_uninitialized();
 }
 
-// Discovery reads at most 1,024 entries under `docs` and goes sixteen
-// directories deep. Past either it stops, stores where, and the list
-// says it is not whole.
+// Discovery reads at most 100,000 entries under `docs`
+// (MAX_DOCUMENT_DIRECTORY_ENTRIES) and goes sixteen directories deep. Past
+// either it stops, stores where, and the list says it is not whole.
 #[test]
 fn the_folder_list_is_not_complete_when_discovery_met_a_limit() {
     let (fixture, enabled) = enabled();
@@ -5247,7 +5260,18 @@ fn the_folder_list_is_not_complete_when_discovery_met_a_limit() {
     // The entry limit.
     fs::create_dir_all(root.join("docs/many")).unwrap();
     for entry in 0..1025 {
-        fs::write(root.join(format!("docs/many/{entry:04}.txt")), "").unwrap();
+        fs::write(root.join(format!("docs/many/{entry:06}.txt")), "").unwrap();
+    }
+    refresh_completely(&enabled.service, root);
+    assert!(
+        enabled
+            .service
+            .list_document_folders(&repo)
+            .unwrap()
+            .complete
+    );
+    for entry in 1025..100_001 {
+        fs::write(root.join(format!("docs/many/{entry:06}.txt")), "").unwrap();
     }
     refresh_completely(&enabled.service, root);
     let list = enabled.service.list_document_folders(&repo).unwrap();
