@@ -6,15 +6,22 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Approved by the owner, 2026-12-04, version 0.2 included. Version 0.3's amendments were approved with Wave 07 Cycle 04's design on 2026-12-05, and the version on 2026-12-06.
+**Status:** Approved by the owner, 2026-12-04, version 0.2 included. Version 0.3's amendments were approved with Wave 07 Cycle 04's design on 2026-12-05, and the version on 2026-12-06. Version 0.4's amendments were approved with Wave 07 Cycle 05's design on 2026-12-06, and the owner's decisions 11 and 16 of 2026-12-07 are recorded in it; the version itself is not yet approved.
 
-**Version:** 0.3
+**Version:** 0.4
 
 **Owner:** The product owner maintains this document. Requirement IDs are stable once published; changes to intent or acceptance criteria require an updated version and changelog entry.
 
 **Sources:** the [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04 (its decision record, decisions 1 to 15, is the authority for this PRD), and the design ticket vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`), which records the owner's later decisions on how this PRD and its RFC are organised.
 
 ## Changelog
+
+### 0.4 - 2026-12-07
+
+- Wave 07 Cycle 05 (vh-j4qek) amended two requirements, from its design's D-3. Each has a dated note under it.
+- `MH-DISPATCH-003`: the third clause, "changes something outside what the agent may publish", is judged on the run's net result, as the RFC's decision 7 says; the status and the reserved fields of the ticket's files are checked in every commit of the run as well, by the Cycle document's decision 1, so a run that sets a reserved status in one commit and restores it in a later one is still refused.
+- `MH-WORKFLOW-002`: a clean merge of the primary branch keeps an approval only when it merges file by file without renames and the close's own merge does not conflict (the Cycle document's decisions 2 and 6); a later approval cures two on parallel lines (decision 11); a key added to the ticket's front matter after the approval voids it (decision 16).
+- Approved by the owner: the amendments with the Cycle's design, 2026-12-06; decisions 11 and 16, 2026-12-07. The version itself is not yet approved.
 
 ### 0.3 - 2026-12-06
 
@@ -237,6 +244,8 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 - The approval check runs again immediately before the close.
 - In this release anyone who can push to the repository can approve.
 
+Amended 2026-12-07 by Wave 07 Cycle 05 (vh-j4qek; the Cycle's design D-3, the Cycle document's decisions 2, 3, 6, 11, 12 and 16): the third bullet's clean merge of the primary branch keeps an approval when it merges file by file without renames and the close's own merge of the ticket's branch with the primary does not conflict, so a file renamed on one side and edited on the other, a file against a folder, or a primary that has moved since and conflicts with the ticket voids the approval, and a person merges and approves again. The listed fields are the ticket's `status`, `queue`, `priority`, `assignee`, `worker` and `worker_since`; any other key added to the ticket's front matter after the approval voids it, even with a null value, other than `parent` and `deps`. Two approvals on parallel lines, neither an ancestor of the other, leave no approval until a later approval that follows both cures them (decision 11). A person's change of the status that was made on a parallel line before the approval and merged after it revokes the approval, whether or not the dispatcher saw it from the remote, while a person's merge from a stale checkout that keeps the approved status does not (decision 3). A close status set by a run that did not begin at the approval status, or a commit at the factory's address that the dispatcher did not publish, voids the approval (decision 12). The [Implementation Queues RFC](../RFC/implementation-queues.md)'s "The approval check" gives the steps.
+
 ### MH-WORKFLOW-003: This Project's Workflow
 
 **Priority:** Must
@@ -368,6 +377,8 @@ Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr; the Cycle's design D-4): `serv
 - It refuses a run when any of its commits sets a status the agent may not set, sets a status or changes a field reserved for a person, or changes something outside what the agent may publish (`MH-DISPATCH-002`).
 - Nothing from a refused run is published. Its commits are kept on this machine for a person to inspect.
 - The ticket is flagged, and the reason is given in the notice (`MH-DISPATCH-005`) and the status view (`MH-OPS-001`).
+
+Amended 2026-12-07 by Wave 07 Cycle 05 (vh-j4qek; the Cycle's design D-3, the Cycle document's decisions 1 and 7): the second bullet's "any of its commits" holds for the status and the reserved fields of the ticket's files, which the guard checks in every commit of the run, so a run that sets a status or changes a field reserved for a person in one commit and restores it in a later one is refused, though it leaves nothing behind. The second bullet's third clause, "changes something outside what the agent may publish", is judged on the run's net result, as the [Implementation Queues RFC](../RFC/implementation-queues.md)'s decision 7 has it: a path the agent leaves as it was given, or that the published primary brought in, is not a change, and a path an "ours" merge reverts is. The guard also refuses the changes the RFC's amended rules list, among them a change to `.gitattributes` or `.gitmodules`, which a person makes.
 
 ### MH-DISPATCH-004: Close Approved Work
 
