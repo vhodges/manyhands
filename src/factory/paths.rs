@@ -241,6 +241,24 @@ pub(crate) fn is_ci_second(paths: &[&[&str]], name: &[u8]) -> bool {
         .any(|parts| parts.get(1) == Some(&folded.as_str()))
 }
 
+/// The second part of a CI path ([`CI_PATHS`]) that the entry `name`, below
+/// a root folder, is as a file system reads it, whatever the first part: the
+/// first part decides, with [`is_ci_pair`], whether it is one there.
+pub(crate) fn ci_second_of(name: &[u8]) -> Option<&'static str> {
+    let folded = special_fold(name);
+    CI_PATHS
+        .iter()
+        .find_map(|parts| parts.get(1).copied().filter(|second| *second == folded))
+}
+
+/// Whether `first` and `second` are the two parts of a CI path
+/// ([`CI_PATHS`]).
+pub(crate) fn is_ci_pair(first: &str, second: &str) -> bool {
+    CI_PATHS
+        .iter()
+        .any(|parts| parts.len() == 2 && parts[0] == first && parts[1] == second)
+}
+
 /// Whether `path` is CI configuration (owner decision 17): it begins, as a
 /// file system reads its parts, with one of [`CI_PATHS`].
 pub(crate) fn is_ci_path(path: &[u8]) -> bool {

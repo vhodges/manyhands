@@ -3821,6 +3821,82 @@ fn aliased_github(run: &mut Run, ci: bool) -> Oid {
     first
 }
 
+/// Root folders that fold to `.github` and hold no CI child, and the worker
+/// commits that hold them: each commit's root distinct, or one root kept by
+/// many commits.
+const BARE_ALIASES: usize = 40;
+const BARE_COMMITS: usize = 30;
+const KEPT_COMMITS: usize = 100;
+
+/// `commits` worker commits on S whose roots hold S's entries and
+/// `BARE_ALIASES` root folders `.github:<n>`, which fold to `.github`, each
+/// the one tree of a README (no CI child), and the tip a clean tree on them.
+/// With `apart`, each commit's root is distinct (a counter file); otherwise
+/// every commit keeps one root.
+fn bare_github(run: &mut Run, commits: usize, apart: bool) {
+    let s = run.s;
+    let readme = run.world.repository.blob(b"readme\n").unwrap();
+    let folder = tree_of(run, &[(b"README".to_vec(), REGULAR, readme)]);
+    let root = run.world.repository.find_commit(s).unwrap().tree_id();
+    let mut base = entries_of(run, root);
+    for number in 0..BARE_ALIASES {
+        base.push((format!(".github:{number:03}").into_bytes(), FOLDER, folder));
+    }
+    let mut parent = s;
+    for number in 0..commits {
+        let mut entries = base.clone();
+        if apart {
+            let counter = run
+                .world
+                .repository
+                .blob(format!("{number}\n").as_bytes())
+                .unwrap();
+            entries.push((b"counter.txt".to_vec(), REGULAR, counter));
+        }
+        let root = tree_of(run, &entries);
+        parent = run.world.commit(&CommitSpec {
+            tree: Some(root),
+            ..run.worker_spec(&[parent], &[])
+        });
+    }
+    let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+    tip(run, &[parent], &[], |spec| CommitSpec {
+        tree: Some(clean),
+        ..spec
+    });
+}
+
+/// A worker commit on S whose root adds `.github`, `.gitea` and `.forgejo`,
+/// the one tree of `CHILDREN` names that fold to `workflows`, and the tip a
+/// clean tree on it. Returns the commit with the folders.
+fn one_tree_three_firsts(run: &mut Run) -> Oid {
+    let s = run.s;
+    let blob = run.world.repository.blob(b"x\n").unwrap();
+    let children: Vec<(Vec<u8>, u32, Oid)> = (0..CHILDREN)
+        .map(|number| {
+            let name = format!("workflows{}", ".".repeat(number));
+            (name.into_bytes(), REGULAR, blob)
+        })
+        .collect();
+    let folder = tree_of(run, &children);
+    let root = run.world.repository.find_commit(s).unwrap().tree_id();
+    let mut entries = entries_of(run, root);
+    for name in [".github", ".gitea", ".forgejo"] {
+        entries.push((name.as_bytes().to_vec(), FOLDER, folder));
+    }
+    let with_folders = tree_of(run, &entries);
+    let first = run.world.commit(&CommitSpec {
+        tree: Some(with_folders),
+        ..run.worker_spec(&[s], &[])
+    });
+    let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+    tip(run, &[first], &[], |spec| CommitSpec {
+        tree: Some(clean),
+        ..spec
+    });
+    first
+}
+
 /// The checks that walk trees do work in proportion to the entries they
 /// validate and not to the routes to them or the commits that change them:
 /// rule 7's walk goes only along the new ticket's own folders, and K-14's
@@ -3925,7 +4001,7 @@ fn the_walks_stay_bounded() {
                         run.worker_commit(&[parent], &edits)
                     };
                 }
-                visits::limit(Visit::Ci, LONG_FILES + 10);
+                visits::limit(Visit::CiNames, LONG_COMMITS);
                 Case {
                     bounds: Bounds {
                         entries_in_all: LONG_BOUND,
@@ -3933,6 +4009,37 @@ fn the_walks_stay_bounded() {
                     },
                     expected: Expected::Passed(stays_implementing),
                 }
+            },
+        ),
+        (
+            "worker commits, each a distinct root of folders like .github with no CI child",
+            |run| {
+                bare_github(run, BARE_COMMITS, true);
+                visits::limit(Visit::CiNames, 0);
+                visits::limit(Visit::Ci, 1);
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "many worker commits that keep one root of folders like .github with no CI child",
+            |run| {
+                bare_github(run, KEPT_COMMITS, false);
+                visits::limit(Visit::CiNames, 0);
+                Case {
+                    bounds: Bounds {
+                        entries_in_all: KEPT_COMMITS * BARE_ALIASES,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Passed(exactly_the_runs_commits),
+                }
+            },
+        ),
+        (
+            ".github, .gitea and .forgejo of one tree of children that fold to workflows",
+            |run| {
+                let first = one_tree_three_firsts(run);
+                visits::limit(Visit::Ci, CHILDREN);
+                every_commit(first, GuardReason::PersonOnlyFile)
             },
         ),
         (
