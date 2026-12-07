@@ -8,7 +8,7 @@ wave: '07'
 id: 01M91AM5Y32PZEESZFJ7P4NAG4
 title: 'Wave 07 Cycle 05: The guard and the approval check'
 type: cycle
-status: open
+status: review
 project: manyhands
 team: core
 manyhands_managed: true
