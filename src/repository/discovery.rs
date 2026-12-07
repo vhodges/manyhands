@@ -426,6 +426,17 @@ pub(super) struct ObservedCommentThread {
     pub(super) replies: Vec<ObservedCommentThread>,
 }
 
+impl Drop for ObservedCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
 #[cfg(test)]
 type ScanHook = Box<dyn FnMut()>;
 #[cfg(test)]
@@ -1336,27 +1347,74 @@ fn canonical_item_id(item: &canonical::CanonicalItem) -> &canonical::ItemId {
     }
 }
 
+/// A comment with a file whose replies are being observed: those done, and
+/// those still to observe.
+struct ObservedInProgress {
+    id: canonical::ItemId,
+    path: PathBuf,
+    created_at: OffsetDateTime,
+    replies: Vec<ObservedCommentThread>,
+    pending: std::vec::IntoIter<canonical::CommentThread>,
+}
+
+/// Opens `thread` for observation: `None`, and so the whole thread left out,
+/// when its comment has no file among `paths`.
+fn open_comment_thread(
+    mut thread: canonical::CommentThread,
+    paths: &BTreeMap<canonical::ItemId, PathBuf>,
+) -> Option<ObservedInProgress> {
+    let path = paths.get(&thread.comment.id)?.clone();
+    Some(ObservedInProgress {
+        id: thread.comment.id.clone(),
+        path,
+        created_at: thread.comment.created_at,
+        replies: Vec::new(),
+        pending: std::mem::take(&mut thread.replies).into_iter(),
+    })
+}
+
+/// The thread's comments that have a file, each with its replies that have
+/// one, depth first. The threads still to observe are kept on a stack of
+/// their own, so that no depth of replies uses the call stack.
 fn observe_comment_thread(
     thread: canonical::CommentThread,
     paths: &BTreeMap<canonical::ItemId, PathBuf>,
 ) -> Option<ObservedCommentThread> {
-    let path = paths.get(&thread.comment.id)?.clone();
-    Some(ObservedCommentThread {
-        id: thread.comment.id,
-        path,
-        created_at: thread.comment.created_at,
-        replies: thread
-            .replies
-            .into_iter()
-            .filter_map(|reply| observe_comment_thread(reply, paths))
-            .collect(),
-    })
+    let mut open = vec![open_comment_thread(thread, paths)?];
+    loop {
+        let top = open.last_mut()?;
+        match top.pending.next() {
+            Some(reply) => open.extend(open_comment_thread(reply, paths)),
+            None => {
+                let done = open.pop()?;
+                let observed = ObservedCommentThread {
+                    id: done.id,
+                    path: done.path,
+                    created_at: done.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(observed),
+                    None => return Some(observed),
+                }
+            }
+        }
+    }
 }
 
 fn collect_comment_paths(comments: &[ObservedCommentThread], paths: &mut Vec<PathBuf>) {
-    for comment in comments {
-        paths.push(comment.path.clone());
-        collect_comment_paths(&comment.replies, paths);
+    // The comments still to collect at each depth, the deepest last.
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                paths.push(comment.path.clone());
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
     }
 }
 
@@ -4833,6 +4891,80 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .iter()
             .find(|item| item.id.to_string() == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
             .unwrap()
+    }
+
+    /// The readers of a comment thread that discovery and the index use
+    /// recursed once per level of replies. On a stack this small that
+    /// aborts the process, so a red run is a crash, not a failed assertion.
+    #[test]
+    fn a_reply_chain_twenty_thousand_deep_is_observed_stored_and_read_on_a_small_stack() {
+        let (stored, paths, unique, count) = canonical::on_a_small_stack(|| {
+            let context = canonical::reply_chain_context(canonical::DEEP_CHAIN);
+            let comment_paths = (0..canonical::DEEP_CHAIN)
+                .map(|index| {
+                    let id = canonical::reply_chain_id(index);
+                    let path = PathBuf::from(format!(".manyhands/comments/item/{id}.md"));
+                    (id, path)
+                })
+                .collect::<BTreeMap<_, _>>();
+            let observed = canonical::ordered_comment_threads(&context)
+                .into_iter()
+                .filter_map(|thread| observe_comment_thread(thread, &comment_paths))
+                .collect::<Vec<_>>();
+            let mut collected = Vec::new();
+            collect_comment_paths(&observed, &mut collected);
+
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE discovered_comments (
+                        id INTEGER PRIMARY KEY,
+                        item_id INTEGER NOT NULL,
+                        comment_id TEXT NOT NULL,
+                        parent_comment_id TEXT,
+                        canonical_path TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    );",
+                )
+                .unwrap();
+            let transaction = connection.unchecked_transaction().unwrap();
+            let root = Path::new("/repository");
+            crate::repository::persist_comments(&transaction, 1, &observed, None, root).unwrap();
+            transaction.commit().unwrap();
+            let stored = crate::repository::read_stored_comments(&connection, root, 1).unwrap();
+
+            let mut ids = BTreeSet::new();
+            let unique = crate::repository::insert_comment_ids(&stored, &mut ids);
+            let count = ids.len();
+            (stored_ids(&stored), collected, unique, count)
+        });
+
+        let ids = (0..canonical::DEEP_CHAIN)
+            .map(canonical::reply_chain_id)
+            .collect::<Vec<_>>();
+        assert_eq!(stored, ids);
+        assert_eq!(
+            paths,
+            ids.iter()
+                .map(|id| PathBuf::from(format!(".manyhands/comments/item/{id}.md")))
+                .collect::<Vec<_>>()
+        );
+        assert!(unique);
+        assert_eq!(count, canonical::DEEP_CHAIN);
+    }
+
+    /// The IDs of a single chain of stored threads, the root first.
+    fn stored_ids(
+        threads: &[crate::repository::DiscoveredCommentThread],
+    ) -> Vec<canonical::ItemId> {
+        let mut ids = Vec::new();
+        let mut level = threads;
+        while let Some(thread) = level.first() {
+            assert_eq!(level.len(), 1);
+            ids.push(thread.id.clone());
+            level = &thread.replies;
+        }
+        ids
     }
 
     #[test]
