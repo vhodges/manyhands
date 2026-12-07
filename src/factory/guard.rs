@@ -1057,11 +1057,18 @@ struct Memo {
     assigned: HashSet<Oid>,
     /// Blobs of a new ticket's file that passed.
     new_tickets: HashSet<Oid>,
-    /// Trees, with the trees of the parents they were compared with, that
-    /// passed the check of the special files.
-    compared: HashSet<(Oid, Vec<Option<Oid>>)>,
-    /// What each tree holds of special names, built once (see [`Specials`]).
-    specials: HashMap<Oid, Rc<Specials>>,
+    /// Projections, with the projections of the parents they were compared
+    /// with, that passed the check of the special files.
+    compared: HashSet<(usize, Vec<usize>)>,
+    /// The projection of each tree, built once (see [`Content`]).
+    projection: HashMap<Oid, usize>,
+    /// The content of each projection but the empty one, which is `0`: the
+    /// projection `n` is `contents[n - 1]`.
+    contents: Vec<Rc<Content>>,
+    /// The projections by content, so that equal content is one projection.
+    interned: HashMap<Rc<Content>, usize>,
+    /// The content of the empty projection.
+    empty: Rc<Content>,
     /// The tickets trees, with the tickets trees of the parents they were
     /// compared with, that passed the check of the other tickets' files.
     other_tickets: HashSet<(Option<Oid>, Vec<Option<Oid>>)>,
@@ -1072,23 +1079,21 @@ struct Memo {
     folder_files: HashMap<Oid, Option<Version>>,
 }
 
-/// The special names (`.gitattributes`, `.gitmodules`, by any spelling a file
-/// system reads as one) a tree holds: its own entries so named, and the
-/// folders below it that hold any. Built once per tree from the summaries of
-/// its folders, so that the work of the check follows the entries validated,
-/// not the routes to them; empty for almost every tree.
-#[derive(Default)]
-struct Specials {
+/// The special projection of a tree: what it holds of special names
+/// (`.gitattributes`, `.gitmodules`, by any spelling a file system reads as
+/// one), at any depth. Its own entries so named, with their versions, and,
+/// for each folder that holds any special name, the folder's projection. A
+/// tree that holds none has the empty projection, `0`. Projections are
+/// interned, so that two trees hold the same special names at the same
+/// paths, with the same versions, if and only if their projections are the
+/// same number; the junk beside the specials, and the trees' IDs, do not
+/// matter.
+#[derive(Default, PartialEq, Eq, Hash)]
+struct Content {
     /// Entries so named, with their versions.
     direct: BTreeMap<Vec<u8>, Version>,
-    /// Folders whose trees hold a special name at some depth.
-    nested: BTreeMap<Vec<u8>, Oid>,
-}
-
-impl Specials {
-    fn is_plain(&self) -> bool {
-        self.direct.is_empty() && self.nested.is_empty()
-    }
+    /// Folders whose projections are not empty, by name.
+    nested: BTreeMap<Vec<u8>, usize>,
 }
 
 /// The ticket's raw keys that T may not change: the five field keys the
@@ -2112,21 +2117,28 @@ impl Judging<'_, '_> {
         Ok(())
     }
 
-    /// What the tree `root` holds of special names, built once per tree and
-    /// from the summaries of the folders below it. The walk is iterative; a
-    /// folder met again, along another route or in another commit, is read
-    /// from its summary.
-    fn specials_of(&mut self, root: Oid) -> Result<Rc<Specials>, GuardRefusal> {
+    /// The content of the projection `projection`.
+    fn content(&self, projection: usize) -> Rc<Content> {
+        match projection.checked_sub(1) {
+            Some(index) => self.memo.contents[index].clone(),
+            None => self.memo.empty.clone(),
+        }
+    }
+
+    /// The projection of the tree `root`, built once per distinct tree and
+    /// iteratively from its entries and its folders' projections. The work is
+    /// one pass over the entries of each tree the check meets.
+    fn projection_of(&mut self, root: Oid) -> Result<usize, GuardRefusal> {
         struct Level<'a> {
             oid: Oid,
             tree: Tree<'a>,
             next: usize,
             /// The name of the entry this tree is the folder of.
             name: Vec<u8>,
-            found: Specials,
+            found: Content,
         }
-        if let Some(done) = self.memo.specials.get(&root) {
-            return Ok(done.clone());
+        if let Some(done) = self.memo.projection.get(&root) {
+            return Ok(*done);
         }
         let reader = self.reader;
         let mut stack = vec![Level {
@@ -2134,19 +2146,29 @@ impl Judging<'_, '_> {
             tree: reader.tree(root).map_err(history)?,
             next: 0,
             name: Vec::new(),
-            found: Specials::default(),
+            found: Content::default(),
         }];
         loop {
             let top = stack.len() - 1;
             let level = &mut stack[top];
             if level.next >= level.tree.len() {
                 let done = stack.pop().expect("the level just looked at");
-                let summary = Rc::new(done.found);
-                self.memo.specials.insert(done.oid, summary.clone());
+                let projection = if done.found == Content::default() {
+                    0
+                } else if let Some(known) = self.memo.interned.get(&done.found) {
+                    *known
+                } else {
+                    let content = Rc::new(done.found);
+                    self.memo.contents.push(content.clone());
+                    let projection = self.memo.contents.len();
+                    self.memo.interned.insert(content, projection);
+                    projection
+                };
+                self.memo.projection.insert(done.oid, projection);
                 match stack.last_mut() {
-                    None => return Ok(summary),
-                    Some(parent) if !summary.is_plain() => {
-                        parent.found.nested.insert(done.name, done.oid);
+                    None => return Ok(projection),
+                    Some(parent) if projection != 0 => {
+                        parent.found.nested.insert(done.name, projection);
                     }
                     Some(_) => {}
                 }
@@ -2169,11 +2191,10 @@ impl Judging<'_, '_> {
             if version.mode != FOLDER_MODE {
                 continue;
             }
-            match self.memo.specials.get(&version.id) {
+            match self.memo.projection.get(&version.id) {
+                Some(0) => {}
                 Some(known) => {
-                    if !known.is_plain() {
-                        level.found.nested.insert(name, version.id);
-                    }
+                    level.found.nested.insert(name, *known);
                 }
                 None => {
                     let tree = reader.tree(version.id).map_err(history)?;
@@ -2182,7 +2203,7 @@ impl Judging<'_, '_> {
                         tree,
                         next: 0,
                         name,
-                        found: Specials::default(),
+                        found: Content::default(),
                     });
                 }
             }
@@ -2191,22 +2212,27 @@ impl Judging<'_, '_> {
 
     /// Every path in the commit `oid` whose last part is `.gitattributes` or
     /// `.gitmodules`, under any spelling a file system reads as one, has a
-    /// version one of its parents has, absent included. The commit is
-    /// compared with its parents through the trees' summaries of special
-    /// names (`Specials`), never by loading a parent's tree for the pair:
-    /// at each level a special-named entry must equal some parent's at that
-    /// name (an entry a parent has and the commit lacks, likewise, unless some
-    /// parent lacks it too); a folder that holds special names is skipped when
-    /// a parent has the same tree there, refused when no parent holds any
-    /// there (added) or when the commit holds none and every parent does
-    /// (removed), and otherwise compared in turn with the parents' trees that
-    /// hold some. A parent without special names at a route stands for the
-    /// absent version of every path below it.
+    /// version one of its parents has, absent included. The comparison is of
+    /// special projections, never of trees: the commit's root projection and
+    /// its parents'. Equal to a parent's, nothing special differs from that
+    /// parent at any path, and the commit passes; with one parent, a
+    /// different projection is a refusal. With two parents the paths are
+    /// compared by name where the projections differ: a special-named entry
+    /// must equal one parent's at that name (absent included), and a folder
+    /// whose projection equals one parent's there passes; any other is
+    /// compared in turn, a parent with no specials at the route standing for
+    /// absence. Each (projection, parents' projections) triple is compared
+    /// once for the run.
     ///
-    /// The new commits are checked parents first, so that the special names a
-    /// new parent holds were each already equal to one of its own parents':
-    /// the descent follows only the routes that published history's special
-    /// names hold. Each (tree, parents' trees) pair is compared once.
+    /// The work, in K-3's terms: building the projections is one pass over
+    /// the entries of each distinct tree the check meets, so at most the
+    /// entries validated; for a commit with one parent or with parents whose
+    /// root projections equal its own or each other's it is a comparison of
+    /// numbers; only a merge whose projection differs from both parents'
+    /// descends, and the triples it compares are bounded by the interned
+    /// projections the run meets (a projection exists once per distinct
+    /// content of special names, however many trees hold it). Neither the
+    /// routes to a tree nor the junk beside the special names add work.
     fn check_special_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
         let reader = self.reader;
         let refuse = || {
@@ -2217,50 +2243,44 @@ impl Judging<'_, '_> {
             )
         };
         let commit = reader.commit(oid).map_err(history)?;
-        let root = commit.tree_id();
-        let mut roots = Vec::new();
+        let root = self.projection_of(commit.tree_id())?;
+        let mut parents = Vec::new();
         for parent in commit.parent_ids() {
-            roots.push(Some(reader.commit(parent).map_err(history)?.tree_id()));
+            let tree = reader.commit(parent).map_err(history)?.tree_id();
+            parents.push(self.projection_of(tree)?);
         }
-        let mut pending = vec![(root, roots)];
-        while let Some((tree, parents)) = pending.pop() {
-            if parents.contains(&Some(tree)) {
+        // A commit with no parent is compared with an empty tree.
+        if parents.is_empty() {
+            parents.push(0);
+        }
+        let mut pending = vec![(root, parents)];
+        while let Some((here, mut there)) = pending.pop() {
+            there.sort();
+            there.dedup();
+            if there.contains(&here) {
                 continue;
             }
-            let mine = self.specials_of(tree)?;
-            let mut theirs = Vec::with_capacity(parents.len());
-            for parent in &parents {
-                theirs.push(match parent {
-                    Some(parent) => self.specials_of(*parent)?,
-                    None => Rc::new(Specials::default()),
-                });
+            // Different from the only parent: some special path differs.
+            if there.len() == 1 {
+                return Err(refuse());
             }
-            if mine.is_plain() && theirs.iter().all(|summary| summary.is_plain()) {
-                continue;
-            }
-            let mut ids = parents.clone();
-            ids.sort();
-            ids.dedup();
-            if !self.memo.compared.insert((tree, ids)) {
+            if !self.memo.compared.insert((here, there.clone())) {
                 continue;
             }
             visited(Visit::Pairs, 1);
-            // A parent with no parent trees at all (a root commit) is an
-            // empty tree.
-            if theirs.is_empty() {
-                theirs.push(Rc::new(Specials::default()));
-            }
+            let mine = self.content(here);
+            let theirs: Vec<Rc<Content>> = there.iter().map(|id| self.content(*id)).collect();
             let names: BTreeSet<&Vec<u8>> = mine
                 .direct
                 .keys()
-                .chain(theirs.iter().flat_map(|summary| summary.direct.keys()))
+                .chain(theirs.iter().flat_map(|content| content.direct.keys()))
                 .collect();
             for name in names {
                 visited(Visit::Special, 1);
-                let here = mine.direct.get(name);
+                let version = mine.direct.get(name);
                 if !theirs
                     .iter()
-                    .any(|summary| summary.direct.get(name) == here)
+                    .any(|content| content.direct.get(name) == version)
                 {
                     return Err(refuse());
                 }
@@ -2268,24 +2288,17 @@ impl Judging<'_, '_> {
             let names: BTreeSet<&Vec<u8>> = mine
                 .nested
                 .keys()
-                .chain(theirs.iter().flat_map(|summary| summary.nested.keys()))
+                .chain(theirs.iter().flat_map(|content| content.nested.keys()))
                 .collect();
             for name in names {
                 visited(Visit::Special, 1);
-                let here = mine.nested.get(name).copied();
-                let there: Vec<Option<Oid>> = theirs
+                let child = mine.nested.get(name).copied().unwrap_or(0);
+                let below: Vec<usize> = theirs
                     .iter()
-                    .map(|summary| summary.nested.get(name).copied())
+                    .map(|content| content.nested.get(name).copied().unwrap_or(0))
                     .collect();
-                if there.contains(&here) {
-                    continue;
-                }
-                match here {
-                    // Removed: the commit holds none, every parent does.
-                    None => return Err(refuse()),
-                    // Added: no parent holds any there.
-                    Some(_) if there.iter().all(Option::is_none) => return Err(refuse()),
-                    Some(child) => pending.push((child, there)),
+                if !below.contains(&child) {
+                    pending.push((child, below));
                 }
             }
         }

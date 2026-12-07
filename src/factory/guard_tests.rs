@@ -2666,6 +2666,23 @@ fn every_new_commit() {
             },
         ),
         (
+            "a special file its only parent has dropped in one commit and restored in the next",
+            |run| {
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let held = ("sub/.gitmodules", Some((&b"[m]\n"[..], REGULAR)));
+                let s = given_with(run, &ticket, REGULAR, &[held]);
+                let first = run.worker_commit(
+                    &[s],
+                    &[
+                        ("sub/.gitmodules", None),
+                        ("sub/keep", Some((&b"k\n"[..], REGULAR))),
+                    ],
+                );
+                tip(run, &[first], &[held, WORK], |spec| spec);
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
             ".gitattributes below a folder in the first of two commits",
             |run| {
                 let s = run.s;
@@ -3087,6 +3104,14 @@ const SHARED_ENTRIES: usize = 600;
 /// Commits that share one root tree, of `WIDE_ROOT` entries.
 const CHAIN: usize = 200;
 const WIDE_ROOT: usize = 300;
+/// The sharded construction: leaves per side, and commits that alternate.
+const SHARDS: usize = 8;
+const ALTERNATING: usize = 30;
+/// Commits that each edit the assigned ticket, tickets in the folder and
+/// new tickets.
+const EDITS: usize = 40;
+const TICKETS: usize = 100;
+const NEW_TICKETS: u128 = 20;
 
 /// The checks that walk trees do work in proportion to the entries they
 /// validate and not to the routes to them or the commits that change them:
@@ -3372,6 +3397,270 @@ fn the_walks_stay_bounded() {
                 passed(|_, pass| {
                     let mut wrong = Vec::new();
                     same(&mut wrong, "new tickets", &pass.new_tickets.len(), &5);
+                    wrong
+                })
+            },
+        ),
+        (
+            "specials held in S, the folders re-pointed to trees with the same specials",
+            |run| {
+                let special = run.world.repository.blob(b"g").unwrap();
+                let held = tree_of(run, &[(b".gitattributes".to_vec(), REGULAR, special)]);
+                let mut big = vec![(b"s".to_vec(), FOLDER, held)];
+                for number in 0..ENTRIES {
+                    let blob = run
+                        .world
+                        .repository
+                        .blob(format!("m{number}").as_bytes())
+                        .unwrap();
+                    big.push((format!("m{number:04}").into_bytes(), REGULAR, blob));
+                }
+                let big = tree_of(run, &big);
+                let root = run.world.repository.find_commit(run.s).unwrap().tree_id();
+                let (mut given, mut moved) = (entries_of(run, root), entries_of(run, root));
+                for number in 0..FOLDERS {
+                    let name = format!("d{number:04}").into_bytes();
+                    let blob = run
+                        .world
+                        .repository
+                        .blob(format!("o{number}").as_bytes())
+                        .unwrap();
+                    let small = tree_of(
+                        run,
+                        &[
+                            (b"s".to_vec(), FOLDER, held),
+                            (b"o".to_vec(), REGULAR, blob),
+                        ],
+                    );
+                    given.push((name.clone(), FOLDER, big));
+                    moved.push((name, FOLDER, small));
+                }
+                let (given, moved) = (tree_of(run, &given), tree_of(run, &moved));
+                let s = run.world.commit(&CommitSpec {
+                    tree: Some(given),
+                    author_time: 600,
+                    commit_time: 600,
+                    parents: &[run.p],
+                    message: b"given with specials",
+                    ..CommitSpec::default()
+                });
+                give(run, s);
+                let first = run.world.commit(&CommitSpec {
+                    tree: Some(moved),
+                    ..run.worker_spec(&[s], &[])
+                });
+                let work = run.world.commit(&CommitSpec {
+                    base: Some(s),
+                    edits: &[WORK],
+                    ..CommitSpec::default()
+                });
+                let clean = run.world.repository.find_commit(work).unwrap().tree_id();
+                tip(run, &[first], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                visits::limit(Visit::Pairs, 10);
+                // The snapshots of S and T walk every folder to the big tree
+                // (2 x folders x entries); comparing trees pair by pair would
+                // add as much again.
+                visits::limit(
+                    Visit::Loads,
+                    2 * FOLDERS * ENTRIES + 20 * (FOLDERS + ENTRIES),
+                );
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "commits that alternate between leaves with specials and a chain of fresh ones",
+            |run| {
+                let special = run.world.repository.blob(b"g").unwrap();
+                let leaf = |tag: &str, a: usize, b: usize| {
+                    let junk = run
+                        .world
+                        .repository
+                        .blob(format!("{tag}{a}-{b}").as_bytes())
+                        .unwrap();
+                    tree_of(
+                        run,
+                        &[
+                            (b".gitattributes".to_vec(), REGULAR, special),
+                            (b"junk".to_vec(), REGULAR, junk),
+                        ],
+                    )
+                };
+                let mut shards = Vec::new();
+                for a in 0..SHARDS {
+                    let leaves: Vec<(Vec<u8>, u32, Oid)> = (0..SHARDS)
+                        .map(|b| (format!("b{b}").into_bytes(), FOLDER, leaf("l", a, b)))
+                        .collect();
+                    shards.push((format!("a{a}").into_bytes(), FOLDER, tree_of(run, &leaves)));
+                }
+                let data = tree_of(run, &shards);
+                let root = run.world.repository.find_commit(run.s).unwrap().tree_id();
+                let given = with_entry(run, root, "data", (FOLDER, data));
+                let s = run.world.commit(&CommitSpec {
+                    tree: Some(given),
+                    author_time: 600,
+                    commit_time: 600,
+                    parents: &[run.p],
+                    message: b"given with specials",
+                    ..CommitSpec::default()
+                });
+                let mut trees = Vec::new();
+                for number in 0..ALTERNATING {
+                    let tree = if number % 2 == 0 {
+                        // Every leaf re-pointed to one fresh tree.
+                        let fresh = leaf("fresh", number, 0);
+                        let row: Vec<(Vec<u8>, u32, Oid)> = (0..SHARDS)
+                            .map(|b| (format!("b{b}").into_bytes(), FOLDER, fresh))
+                            .collect();
+                        let row = tree_of(run, &row);
+                        let all: Vec<(Vec<u8>, u32, Oid)> = (0..SHARDS)
+                            .map(|a| (format!("a{a}").into_bytes(), FOLDER, row))
+                            .collect();
+                        let all = tree_of(run, &all);
+                        with_entry(run, root, "data", (FOLDER, all))
+                    } else {
+                        given
+                    };
+                    trees.push(tree);
+                }
+                give(run, s);
+                let mut parent = s;
+                for (number, tree) in trees.into_iter().enumerate() {
+                    parent = run.world.commit(&CommitSpec {
+                        tree: Some(tree),
+                        message: format!("link {number}").as_bytes(),
+                        ..run.worker_spec(&[parent], &[])
+                    });
+                }
+                let work = run.world.commit(&CommitSpec {
+                    base: Some(s),
+                    edits: &[WORK],
+                    ..CommitSpec::default()
+                });
+                let clean = run.world.repository.find_commit(work).unwrap().tree_id();
+                tip(run, &[parent], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                visits::limit(Visit::Pairs, 10);
+                visits::limit(Visit::Loads, 40 * ALTERNATING * SHARDS);
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "a merge whose parents hold different specials under a folder that holds none",
+            |run| {
+                let base = run.p;
+                let (x, y) = (
+                    ("a/x/.gitattributes", Some((&b"x-attr\n"[..], REGULAR))),
+                    ("a/y/.gitattributes", Some((&b"y-attr\n"[..], REGULAR))),
+                );
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let s = given_with(run, &ticket, REGULAR, &[x]);
+                let theirs = published(run, base, "theirs", &[y]);
+                publish_primary(run, theirs);
+                // Neither special path stays: each parent lacks the other's.
+                let keeps = [
+                    ("a/x/.gitattributes", None),
+                    ("a/x/keep", Some((&b"k\n"[..], REGULAR))),
+                    ("a/y/keep", Some((&b"k\n"[..], REGULAR))),
+                ];
+                let dropped = run.worker_commit(&[s, theirs], &keeps);
+                let both = run.worker_commit(&[s, theirs], &[y]);
+                let work = run.world.commit(&CommitSpec {
+                    base: Some(both),
+                    edits: &[WORK],
+                    ..CommitSpec::default()
+                });
+                let tree = run.world.repository.find_commit(work).unwrap().tree_id();
+                tip(run, &[dropped, both], &[], |spec| CommitSpec {
+                    tree: Some(tree),
+                    ..spec
+                });
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "many commits that each edit the assigned ticket, with many tickets and new tickets",
+            |run| {
+                let text = |number: usize| {
+                    ticket_text(&run.ticket, "implementing")
+                        .replace("The body.", &format!("Body {number}."))
+                };
+                let others: Vec<(Vec<u8>, u32, Oid)> = (0..TICKETS)
+                    .map(|number| {
+                        let id = item_id(550, 10 + number as u128);
+                        let blob = run
+                            .world
+                            .repository
+                            .blob(ticket_text(&id, "open").as_bytes())
+                            .unwrap();
+                        let folder = tree_of(run, &[(b"ticket.md".to_vec(), REGULAR, blob)]);
+                        (id.to_string().into_bytes(), FOLDER, folder)
+                    })
+                    .collect();
+                let given = tickets_changed(run, run.s, &others);
+                let s = run.world.commit(&CommitSpec {
+                    tree: Some(given),
+                    author_time: 600,
+                    commit_time: 600,
+                    parents: &[run.p],
+                    message: b"given with tickets",
+                    ..CommitSpec::default()
+                });
+                // The tree with the assigned ticket's folder set to `text`.
+                let with_text = |text: &str| {
+                    let blob = run.world.repository.blob(text.as_bytes()).unwrap();
+                    let folder = tree_of(run, &[(b"ticket.md".to_vec(), REGULAR, blob)]);
+                    let find = |tree: Oid, name: &[u8]| {
+                        entries_of(run, tree)
+                            .into_iter()
+                            .find(|(have, ..)| have == name)
+                            .unwrap()
+                            .2
+                    };
+                    let manyhands = find(given, b".manyhands");
+                    let tickets = find(manyhands, b"tickets");
+                    let tickets =
+                        with_entry(run, tickets, &run.ticket.to_string(), (FOLDER, folder));
+                    let manyhands = with_entry(run, manyhands, "tickets", (FOLDER, tickets));
+                    with_entry(run, given, ".manyhands", (FOLDER, manyhands))
+                };
+                let trees: Vec<Oid> = (0..EDITS).map(|number| with_text(&text(number))).collect();
+                give(run, s);
+                let mut parent = s;
+                for tree in trees {
+                    parent = run.world.commit(&CommitSpec {
+                        tree: Some(tree),
+                        ..run.worker_spec(&[parent], &[])
+                    });
+                }
+                let work = run.world.commit(&CommitSpec {
+                    base: Some(s),
+                    edits: &[WORK],
+                    ..CommitSpec::default()
+                });
+                let clean = run.world.repository.find_commit(work).unwrap().tree_id();
+                tip(run, &[parent], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                for number in 0..NEW_TICKETS {
+                    let id = item_id(1500, 100 + number);
+                    let text = new_ticket_with(&id, "open", "");
+                    add_ticket(run, &id, &text);
+                }
+                visits::limit(Visit::Loads, 6 * EDITS * TICKETS);
+                passed(|_, pass| {
+                    let mut wrong = Vec::new();
+                    same(
+                        &mut wrong,
+                        "new tickets",
+                        &(pass.new_tickets.len() as u128),
+                        &NEW_TICKETS,
+                    );
                     wrong
                 })
             },

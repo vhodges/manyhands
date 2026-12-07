@@ -254,6 +254,9 @@ fn exists(path: &Path) -> Result<bool, HistoryProblem> {
     }
 }
 
+/// How many trees a reader keeps loaded for its lookups.
+const RECENT_TREES: usize = 4;
+
 /// What a lookup took at a name of a tree: the entry's object and raw mode,
 /// or none.
 type Taken = Option<(Oid, i32)>;
@@ -272,6 +275,11 @@ pub(crate) struct Reader<'a> {
     /// that passed its checks and an entry that passed its own is kept, so
     /// that a tree is read for a name once, not once per lookup.
     taken: RefCell<HashMap<(Oid, Vec<u8>), Taken>>,
+    /// The trees a lookup loaded last, most recent first, so that a run of
+    /// lookups that each ask another name of one big tree (the tickets tree,
+    /// once per ticket) parses it once. Only trees that passed the lookup's
+    /// checks are kept, and no more than [`RECENT_TREES`].
+    recent: RefCell<Vec<(Oid, Tree<'a>)>>,
 }
 
 /// What a check has read so far. A borrow of it is never held across another
@@ -305,6 +313,7 @@ impl<'a> Reader<'a> {
             counters: RefCell::new(Counters::default()),
             looked_up: RefCell::new(HashSet::new()),
             taken: RefCell::new(HashMap::new()),
+            recent: RefCell::new(Vec::new()),
         }
     }
 
@@ -776,7 +785,7 @@ impl Walk<'_> {
 
 /// A path's version at a commit: the object ID and the raw mode of its
 /// entry. A path with none is absent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Version {
     pub(crate) id: Oid,
     pub(crate) mode: u32,
@@ -1157,6 +1166,15 @@ impl<'a> Reader<'a> {
     /// reader (a tree [`Reader::tree`] validated has passed them already).
     /// Nothing is counted, and only a tree that passed is remembered.
     fn lookup_tree(&self, oid: Oid) -> Result<Tree<'a>, HistoryProblem> {
+        {
+            let mut recent = self.recent.borrow_mut();
+            if let Some(index) = recent.iter().position(|(kept, _)| *kept == oid) {
+                let found = recent.remove(index);
+                let tree = found.1.clone();
+                recent.insert(0, found);
+                return Ok(tree);
+            }
+        }
         let (size, kind) = self.header(oid)?;
         if kind != ObjectType::Tree {
             return Err(HistoryProblem::WrongObjectType(oid));
@@ -1171,13 +1189,17 @@ impl<'a> Reader<'a> {
             check_names(oid, &tree)?;
             self.looked_up.borrow_mut().insert(oid);
         }
+        let mut recent = self.recent.borrow_mut();
+        recent.insert(0, (oid, tree.clone()));
+        recent.truncate(RECENT_TREES);
         Ok(tree)
     }
 
     /// The entry named `name` in `tree`, taken by a lookup: its object and
     /// raw mode, after its mode (one of the five) and its object's type are
-    /// judged, which they are on every lookup. A name holding NUL is in no
-    /// tree, and `get_name_bytes` would panic on it.
+    /// judged. [`Reader::taken`] remembers the answer, so they are judged once
+    /// per tree and name. A name holding NUL is in no tree, and
+    /// `get_name_bytes` would panic on it.
     fn take(&self, tree: &Tree<'_>, name: &[u8]) -> Result<Option<(Oid, i32)>, HistoryProblem> {
         if name.contains(&0) {
             return Ok(None);
