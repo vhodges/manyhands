@@ -7,10 +7,11 @@ use super::{
     guard::{agent_changes, guard_with},
     history::{Bounds, HistoryProblem, Reader, merge_base, snapshot},
     history_fixture::{
-        CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, item_id, ticket_branch, ticket_path,
-        ticket_text,
+        CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, comment_path, comment_text, document_text,
+        item_id, ticket_branch, ticket_path, ticket_text, workflow_without_priority,
     },
 };
+use crate::canonical::ItemId;
 
 /// What a row expects of the guard.
 enum Expected {
@@ -1187,4 +1188,756 @@ fn rule_3_and_rule_6() {
         }),
     ];
     check_rows(rows);
+}
+
+const EXECUTABLE: u32 = 0o100755;
+const LINK: u32 = 0o120000;
+
+/// A conforming ticket file for the run's ticket at `status`, with the lines
+/// `extra` among its front matter.
+fn ticket_with(run: &Run, status: &str, extra: &str) -> String {
+    ticket_text(&run.ticket, status).replacen(
+        "manyhands_kind: ticket\n",
+        &format!("manyhands_kind: ticket\n{extra}"),
+        1,
+    )
+}
+
+/// Makes a published commit on the primary the commit the worker was given:
+/// its `ticket.md` is `ticket` at `mode`, and it makes `edits` besides.
+fn given_with(run: &mut Run, ticket: &str, mode: u32, edits: &[Edit<'_>]) -> Oid {
+    let path = ticket_path(&run.ticket);
+    let mut all: Vec<Edit<'_>> = vec![(&path, Some((ticket.as_bytes(), mode)))];
+    all.extend_from_slice(edits);
+    let s = published(run, run.p, "given", &all);
+    give(run, s);
+    s
+}
+
+/// The worker's tip on S whose `ticket.md` is `text`, with `WORK` beside it.
+fn ticket_tip(run: &mut Run, text: &str) -> Oid {
+    let (s, path) = (run.s, ticket_path(&run.ticket));
+    tip(
+        run,
+        &[s],
+        &[(&path, Some((text.as_bytes(), REGULAR))), WORK],
+        |spec| spec,
+    )
+}
+
+/// A refusal under rule 4 about `path`.
+fn manyhands(path: &str, reason: GuardReason) -> Case {
+    refused(
+        GuardRule::Manyhands,
+        GuardSubject::Path(path.to_owned()),
+        reason,
+    )
+}
+
+/// A comment of the run's ticket: its ID, path and text.
+struct Comment {
+    id: ItemId,
+    path: String,
+    text: String,
+}
+
+/// The comment `item_id(seconds, number)` on the run's ticket, by `by` at
+/// second `at`, answering `parent`.
+fn comment(
+    run: &Run,
+    (seconds, number): (i64, u128),
+    parent: Option<&ItemId>,
+    at: i64,
+    by: &str,
+) -> Comment {
+    let id = item_id(seconds, number);
+    Comment {
+        path: comment_path(&run.ticket, &id),
+        text: comment_text(&id, &run.ticket, parent, at, by),
+        id,
+    }
+}
+
+impl Comment {
+    fn edit(&self) -> Edit<'_> {
+        (&self.path, Some((self.text.as_bytes(), REGULAR)))
+    }
+}
+
+/// The worker's comment `item_id(1500, number)`, written inside the run.
+fn by_worker(run: &Run, number: u128) -> Comment {
+    comment(run, (1500, number), None, 1500, &run.worker.text())
+}
+
+/// The text of a ticket file of exactly `size` bytes.
+fn ticket_of_size(run: &Run, size: usize) -> String {
+    let mut text = ticket_text(&run.ticket, "implementing");
+    while text.len() < size {
+        text.push('x');
+    }
+    text
+}
+
+/// The pass reports what the ticket's status was and became.
+fn statuses(pass: &GuardPass, began: &str, status: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    same(&mut wrong, "began", pass.began.as_str(), began);
+    same(&mut wrong, "status", pass.status.as_str(), status);
+    wrong
+}
+
+fn stays_implementing(run: &Run, pass: &GuardPass) -> Vec<String> {
+    let mut wrong = exactly_the_runs_commits(run, pass);
+    wrong.extend(statuses(pass, "implementing", "implementing"));
+    wrong
+}
+
+fn becomes_review_ready(run: &Run, pass: &GuardPass) -> Vec<String> {
+    let mut wrong = exactly_the_runs_commits(run, pass);
+    wrong.extend(statuses(pass, "implementing", "review_ready"));
+    wrong
+}
+
+/// The blob `bytes` would be.
+fn blob_of(bytes: &[u8]) -> Oid {
+    Oid::hash_object(git2::ObjectType::Blob, bytes).unwrap()
+}
+
+/// Rule 4, under `.manyhands/`: the ticket's own file keeps what the agent
+/// may not change, its status is S's or one the agent may set, and the only
+/// other changes are new comments by the worker, inside the run, with IDs
+/// nobody knows. S's status is `implementing`; the agent may set
+/// `implementing`, `waiting` and `review_ready`.
+#[test]
+fn rule_4_manyhands() {
+    let rows: Vec<Row> = vec![
+        // What passes.
+        ("a changed title, body, type and deps", |run| {
+            let text = ticket_with(
+                run,
+                "implementing",
+                &format!("deps: [{}]\n", item_id(400, 2)),
+            )
+            .replace("title: A ticket", "title: Another title")
+            .replace("type: task", "type: bug")
+            .replace("The body.", "A new body.");
+            ticket_tip(run, &text);
+            passed(stays_implementing)
+        }),
+        ("the status review_ready", |run| {
+            let text = ticket_text(&run.ticket, "review_ready");
+            ticket_tip(run, &text);
+            passed(becomes_review_ready)
+        }),
+        ("queue: null where S has no queue", |run| {
+            let text = ticket_with(run, "implementing", "queue: null\n");
+            ticket_tip(run, &text);
+            passed(stays_implementing)
+        }),
+        ("a ticket file of exactly 256 KiB", |run| {
+            let text = ticket_of_size(run, 256 * 1024);
+            ticket_tip(run, &text);
+            passed(stays_implementing)
+        }),
+        (
+            "a new comment by the worker answering an existing one",
+            |run| {
+                let before = comment(run, (550, 1), None, 550, "Ada <ada@example.com>");
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let s = given_with(run, &ticket, REGULAR, &[before.edit()]);
+                let reply = comment(run, (1500, 1), Some(&before.id), 1500, &run.worker.text());
+                tip(run, &[s], &[reply.edit(), WORK], |spec| spec);
+                passed(stays_implementing)
+            },
+        ),
+        (
+            "T merges an older primary commit while the primary changed config.toml since",
+            |run| {
+                // B is the merge base of T and the published primary, which is
+                // `p1` here: the later change to the configuration is not the
+                // agent's to have taken in.
+                let p1 = published(
+                    run,
+                    run.p,
+                    "p1",
+                    &[("src/lib.rs", Some((b"// lib\n", REGULAR)))],
+                );
+                let p2 = published(
+                    run,
+                    p1,
+                    "p2",
+                    &[(".manyhands/config.toml", Some((b"[a]\n", REGULAR)))],
+                );
+                publish_primary(run, p2);
+                tip(
+                    run,
+                    &[run.s, p1],
+                    &[("src/lib.rs", Some((b"// lib\n", REGULAR))), WORK],
+                    |spec| spec,
+                );
+                passed(stays_implementing)
+            },
+        ),
+        ("new comments at the new-comments bound", |run| {
+            let (one, two) = (by_worker(run, 1), by_worker(run, 2));
+            let s = run.s;
+            tip(run, &[s], &[one.edit(), two.edit()], |spec| spec);
+            Case {
+                bounds: Bounds {
+                    new_comments: 2,
+                    ..Bounds::DEFAULT
+                },
+                expected: Expected::Passed(stays_implementing),
+            }
+        }),
+        (
+            "new comments whose bytes are at the parsed-bytes bound",
+            |run| {
+                let (one, two) = (by_worker(run, 1), by_worker(run, 2));
+                let bytes = one.text.len() + two.text.len();
+                let s = run.s;
+                tip(run, &[s], &[one.edit(), two.edit()], |spec| spec);
+                Case {
+                    bounds: Bounds {
+                        parsed_bytes: bytes,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Passed(stays_implementing),
+                }
+            },
+        ),
+        // The ticket's own file.
+        ("S's ticket.md does not parse", |run| {
+            given_with(run, "not a ticket\n", REGULAR, &[]);
+            let s = run.s;
+            tip(run, &[s], &[WORK], |spec| spec);
+            manyhands(&ticket_path(&run.ticket), GuardReason::TicketUnreadable)
+        }),
+        ("S's ticket.md is executable", |run| {
+            let text = ticket_text(&run.ticket, "implementing");
+            given_with(run, &text, EXECUTABLE, &[]);
+            let s = run.s;
+            tip(run, &[s], &[WORK], |spec| spec);
+            manyhands(&ticket_path(&run.ticket), GuardReason::TicketUnreadable)
+        }),
+        ("T's ticket.md removed", |run| {
+            let (s, path) = (run.s, ticket_path(&run.ticket));
+            tip(run, &[s], &[(&path, None), WORK], |spec| spec);
+            manyhands(&path, GuardReason::TicketNotRegular)
+        }),
+        ("T's ticket.md a symbolic link", |run| {
+            let (s, path) = (run.s, ticket_path(&run.ticket));
+            tip(
+                run,
+                &[s],
+                &[(&path, Some((b"target", LINK))), WORK],
+                |spec| spec,
+            );
+            manyhands(&path, GuardReason::TicketNotRegular)
+        }),
+        ("T's ticket.md executable", |run| {
+            let (s, path) = (run.s, ticket_path(&run.ticket));
+            let text = ticket_text(&run.ticket, "implementing");
+            tip(
+                run,
+                &[s],
+                &[(&path, Some((text.as_bytes(), EXECUTABLE))), WORK],
+                |spec| spec,
+            );
+            manyhands(&path, GuardReason::TicketNotRegular)
+        }),
+        ("T's ticket.md of 257 KiB", |run| {
+            let text = ticket_of_size(run, 257 * 1024);
+            ticket_tip(run, &text);
+            refused(
+                GuardRule::Repository,
+                GuardSubject::Object(blob_of(text.as_bytes())),
+                GuardReason::TooLarge,
+            )
+        }),
+        ("T's ticket.md without a title", |run| {
+            let text = ticket_text(&run.ticket, "implementing").replace("title: A ticket\n", "");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::TicketNotConforming)
+        }),
+        ("a priority that is not a number", |run| {
+            run.workflow = workflow_without_priority();
+            let text = ticket_with(run, "implementing", "priority: high\n");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::FieldProblem)
+        }),
+        ("a queue that is not a name", |run| {
+            run.workflow = workflow_without_priority();
+            let text = ticket_with(run, "implementing", "queue: 7\n");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::FieldProblem)
+        }),
+        ("a worker without worker_since", |run| {
+            run.workflow = workflow_without_priority();
+            let text = ticket_with(run, "implementing", "worker: Bo <bo@example.com>\n");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::FieldProblem)
+        }),
+        ("the reserved priority changed", |run| {
+            let before = ticket_with(run, "implementing", "priority: 1\n");
+            given_with(run, &before, REGULAR, &[]);
+            let text = ticket_with(run, "implementing", "priority: 2\n");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::ReservedFieldChanged)
+        }),
+        ("an unreserved priority changed", |run| {
+            run.workflow = workflow_without_priority();
+            let before = ticket_with(run, "implementing", "priority: 1\n");
+            given_with(run, &before, REGULAR, &[]);
+            let text = ticket_with(run, "implementing", "priority: 2\n");
+            ticket_tip(run, &text);
+            passed(stays_implementing)
+        }),
+        ("the assignee changed", |run| {
+            let before = ticket_with(run, "implementing", "assignee: Ada <ada@example.com>\n");
+            given_with(run, &before, REGULAR, &[]);
+            let text = ticket_with(run, "implementing", "assignee: Bo <bo@example.com>\n");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::ReservedFieldChanged)
+        }),
+        ("the slug changed", |run| {
+            let before = ticket_with(run, "implementing", "slug: vh-aaaaa\n");
+            given_with(run, &before, REGULAR, &[]);
+            let text = ticket_with(run, "implementing", "slug: vh-bbbbb\n");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::ReservedFieldChanged)
+        }),
+        ("closed_at and closed_by added", |run| {
+            let text = ticket_with(
+                run,
+                "implementing",
+                "closed_at: 1970-01-01T00:25:00Z\nclosed_by: Ada <ada@example.com>\n",
+            );
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::ReservedFieldChanged)
+        }),
+        ("the status review_passed", |run| {
+            let text = ticket_text(&run.ticket, "review_passed");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::StatusNotAllowed)
+        }),
+        ("the status merge_approved", |run| {
+            let text = ticket_text(&run.ticket, "merge_approved");
+            ticket_tip(run, &text);
+            manyhands(&ticket_path(&run.ticket), GuardReason::StatusNotAllowed)
+        }),
+        // Everything else under `.manyhands/`.
+        ("the configuration", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(".manyhands/config.toml", Some((b"[a]\n", REGULAR)))],
+                |spec| spec,
+            );
+            manyhands(".manyhands/config.toml", GuardReason::OutsideTheTicket)
+        }),
+        ("the workflow", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(".manyhands/factory/workflow.toml", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            manyhands(
+                ".manyhands/factory/workflow.toml",
+                GuardReason::OutsideTheTicket,
+            )
+        }),
+        ("another ticket's ticket.md", |run| {
+            let other = item_id(1500, 20);
+            let path = ticket_path(&other);
+            let text = ticket_text(&other, "open");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(&path, Some((text.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            manyhands(&path, GuardReason::OutsideTheTicket)
+        }),
+        ("another ticket's comment", |run| {
+            let other = item_id(1500, 20);
+            let id = item_id(1500, 21);
+            let path = comment_path(&other, &id);
+            let text = comment_text(&id, &other, None, 1500, &run.worker.text());
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(&path, Some((text.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            manyhands(&path, GuardReason::OutsideTheTicket)
+        }),
+        (
+            "a file in the ticket's comment folder that is not a comment",
+            |run| {
+                let path = format!(".manyhands/comments/{}/notes.txt", run.ticket);
+                let s = run.s;
+                tip(run, &[s], &[(&path, Some((b"notes\n", REGULAR)))], |spec| {
+                    spec
+                });
+                manyhands(&path, GuardReason::OutsideTheTicket)
+            },
+        ),
+        ("an ours merge dropping a change to config.toml", |run| {
+            let newer = published(
+                run,
+                run.p,
+                "newer",
+                &[(".manyhands/config.toml", Some((b"[a]\n", REGULAR)))],
+            );
+            publish_primary(run, newer);
+            tip(run, &[run.s, newer], &[WORK], |spec| spec);
+            manyhands(".manyhands/config.toml", GuardReason::OutsideTheTicket)
+        }),
+        // Comments.
+        ("an existing comment edited", |run| {
+            let before = comment(run, (550, 1), None, 550, "Ada <ada@example.com>");
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(run, &ticket, REGULAR, &[before.edit()]);
+            let edited = format!("{}more\n", before.text);
+            tip(
+                run,
+                &[s],
+                &[(&before.path, Some((edited.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            manyhands(&before.path, GuardReason::CommentChanged)
+        }),
+        ("an existing comment removed", |run| {
+            let before = comment(run, (550, 1), None, 550, "Ada <ada@example.com>");
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(run, &ticket, REGULAR, &[before.edit()]);
+            tip(run, &[s], &[(&before.path, None), WORK], |spec| spec);
+            manyhands(&before.path, GuardReason::CommentChanged)
+        }),
+        (
+            "an ours merge dropping a comment the primary added",
+            |run| {
+                let added = comment(run, (550, 2), None, 550, "Ada <ada@example.com>");
+                let newer = published(run, run.p, "newer", &[added.edit()]);
+                publish_primary(run, newer);
+                tip(run, &[run.s, newer], &[WORK], |spec| spec);
+                manyhands(&added.path, GuardReason::CommentChanged)
+            },
+        ),
+        ("a new comment that is a symbolic link", |run| {
+            let new = by_worker(run, 1);
+            let s = run.s;
+            tip(run, &[s], &[(&new.path, Some((b"target", LINK)))], |spec| {
+                spec
+            });
+            manyhands(&new.path, GuardReason::CommentNotRegular)
+        }),
+        ("a new comment answering what is not a comment", |run| {
+            let stranger = item_id(550, 8);
+            let new = comment(run, (1500, 1), Some(&stranger), 1500, &run.worker.text());
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::CommentNotConforming)
+        }),
+        ("a new comment by a person", |run| {
+            let new = comment(run, (1500, 1), None, 1500, "Ada <ada@example.com>");
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::CommentAuthor)
+        }),
+        ("a new comment by the worker in capitals", |run| {
+            let new = comment(
+                run,
+                (1500, 1),
+                None,
+                1500,
+                "implementer-1 <NOREPLY@manyhands.invalid>",
+            );
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::CommentAuthor)
+        }),
+        ("a new comment made after the run", |run| {
+            let new = comment(run, (1500, 1), None, 2001, &run.worker.text());
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::CommentTime)
+        }),
+        ("a new comment whose ID the caller knows", |run| {
+            let new = by_worker(run, 1);
+            run.known_ids.insert(new.id.clone());
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::KnownId)
+        }),
+        ("a new comment whose ID names a ticket folder at P", |run| {
+            let new = by_worker(run, 1);
+            let ticket = ticket_text(&new.id, "open");
+            let at_p = published(
+                run,
+                run.p,
+                "a ticket",
+                &[(&ticket_path(&new.id), Some((ticket.as_bytes(), REGULAR)))],
+            );
+            publish_primary(run, at_p);
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::KnownId)
+        }),
+        (
+            "a new comment whose ID is the ticket's, a duplicate in its context",
+            |run| {
+                let new = comment(run, (500, 1), None, 1500, &run.worker.text());
+                let s = run.s;
+                tip(run, &[s], &[new.edit()], |spec| spec);
+                manyhands(&new.path, GuardReason::CommentNotConforming)
+            },
+        ),
+        ("a new comment whose ID is from before the run", |run| {
+            let new = comment(run, (500, 9), None, 1500, &run.worker.text());
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::IdTime)
+        }),
+        ("new comments one past the new-comments bound", |run| {
+            let (one, two, three) = (by_worker(run, 1), by_worker(run, 2), by_worker(run, 3));
+            let s = run.s;
+            tip(run, &[s], &[one.edit(), two.edit(), three.edit()], |spec| {
+                spec
+            });
+            Case {
+                bounds: Bounds {
+                    new_comments: 2,
+                    ..Bounds::DEFAULT
+                },
+                expected: Expected::Refused(
+                    GuardRule::Manyhands,
+                    GuardSubject::Path(three.path.clone()),
+                    GuardReason::TooManyComments,
+                    None,
+                ),
+            }
+        }),
+        (
+            "new comments whose bytes pass the parsed-bytes bound",
+            |run| {
+                let (one, two) = (by_worker(run, 1), by_worker(run, 2));
+                let bytes = one.text.len() + two.text.len();
+                let s = run.s;
+                tip(run, &[s], &[one.edit(), two.edit()], |spec| spec);
+                Case {
+                    bounds: Bounds {
+                        parsed_bytes: bytes - 1,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Refused(
+                        GuardRule::Repository,
+                        GuardSubject::Object(blob_of(two.text.as_bytes())),
+                        GuardReason::TooLarge,
+                        None,
+                    ),
+                }
+            },
+        ),
+    ];
+    check_rows(rows);
+}
+
+/// Rule 5, everywhere else: the agent's work is allowed, except the files that
+/// configure Git for the clone (`.gitattributes`, `.gitmodules`, by every name
+/// a file system reads as one) and a managed document that takes an ID that
+/// is another's or one nobody gave it (judged against E, what the primary and
+/// S leave).
+#[test]
+fn rule_5_elsewhere() {
+    let rows: Vec<Row> = vec![
+        ("source, a document and a 2 MiB image", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[
+                    ("src/x.rs", Some((b"fn x() {}\n", REGULAR))),
+                    ("docs/guide.md", Some((b"# Guide\n", REGULAR))),
+                    (
+                        "docs/diagram.png",
+                        Some((&vec![7u8; 2 * 1024 * 1024], REGULAR)),
+                    ),
+                ],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        ("a managed document edited keeping its id", |run| {
+            let id = item_id(300, 4);
+            run.known_ids.insert(id.clone());
+            let before = document_text(&id, "v1");
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(
+                run,
+                &ticket,
+                REGULAR,
+                &[("docs/a.md", Some((before.as_bytes(), REGULAR)))],
+            );
+            let after = document_text(&id, "v2");
+            tip(
+                run,
+                &[s],
+                &[("docs/a.md", Some((after.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        ("a managed document moved", |run| {
+            let id = item_id(300, 4);
+            run.known_ids.insert(id.clone());
+            let text = document_text(&id, "v1");
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(
+                run,
+                &ticket,
+                REGULAR,
+                &[("docs/a.md", Some((text.as_bytes(), REGULAR)))],
+            );
+            tip(
+                run,
+                &[s],
+                &[
+                    ("docs/a.md", None),
+                    ("docs/b.md", Some((text.as_bytes(), REGULAR))),
+                ],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        (
+            "a managed document moved from a path the primary added since S",
+            |run| {
+                let id = item_id(300, 4);
+                run.known_ids.insert(id.clone());
+                let text = document_text(&id, "v1");
+                let newer = published(
+                    run,
+                    run.p,
+                    "newer",
+                    &[("docs/a.md", Some((text.as_bytes(), REGULAR)))],
+                );
+                publish_primary(run, newer);
+                tip(
+                    run,
+                    &[run.s, newer],
+                    &[("docs/b.md", Some((text.as_bytes(), REGULAR)))],
+                    |spec| spec,
+                );
+                passed(stays_implementing)
+            },
+        ),
+        ("a managed document added with a known id", |run| {
+            let id = item_id(300, 4);
+            run.known_ids.insert(id.clone());
+            let text = document_text(&id, "new");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("docs/a.md", Some((text.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Elsewhere,
+                GuardSubject::Path("docs/a.md".to_owned()),
+                GuardReason::KnownId,
+            )
+        }),
+        ("two managed documents added with one new id", |run| {
+            let text = document_text(&item_id(1500, 7), "new");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[
+                    ("docs/a.md", Some((text.as_bytes(), REGULAR))),
+                    ("docs/b.md", Some((text.as_bytes(), REGULAR))),
+                ],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Elsewhere,
+                GuardSubject::Path("docs/b.md".to_owned()),
+                GuardReason::KnownId,
+            )
+        }),
+        ("a managed document added with a new id", |run| {
+            let text = document_text(&item_id(1500, 7), "new");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("docs/a.md", Some((text.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        ("a document of exactly 1 MiB", |run| {
+            let mut text = document_text(&item_id(1500, 7), "").into_bytes();
+            text.resize(1024 * 1024, b'x');
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("docs/big.md", Some((&text, REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        ("a document of 1 MiB and a byte", |run| {
+            let mut text = document_text(&item_id(1500, 7), "").into_bytes();
+            text.resize(1024 * 1024 + 1, b'x');
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("docs/big.md", Some((&text, REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Repository,
+                GuardSubject::Object(blob_of(&text)),
+                GuardReason::TooLarge,
+            )
+        }),
+        (".gitattributes", |run| person_only(run, ".gitattributes")),
+        ("sub/.gitattributes", |run| {
+            person_only(run, "sub/.gitattributes")
+        }),
+        (".gitmodules", |run| person_only(run, ".gitmodules")),
+        (".GitModules", |run| person_only(run, ".GitModules")),
+        (".gitattributes with a zero-width non-joiner", |run| {
+            person_only(run, ".git\u{200c}attributes")
+        }),
+        ("the short name of .gitmodules", |run| {
+            person_only(run, "sub/GITMOD~1")
+        }),
+        ("the hashed short name of .gitattributes", |run| {
+            person_only(run, "sub/gi7d29~1")
+        }),
+    ];
+    check_rows(rows);
+}
+
+/// The worker adds the file `path`, which no run may.
+fn person_only(run: &mut Run, path: &str) -> Case {
+    let s = run.s;
+    tip(run, &[s], &[(path, Some((b"x\n", REGULAR)))], |spec| spec);
+    refused(
+        GuardRule::Elsewhere,
+        GuardSubject::Path(path.to_owned()),
+        GuardReason::PersonOnlyFile,
+    )
 }

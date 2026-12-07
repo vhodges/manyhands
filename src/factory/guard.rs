@@ -8,22 +8,27 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
+    ops::Bound,
+    path::{Path, PathBuf},
 };
 
 use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature, Tree};
+use serde_yaml::{Mapping, Value};
 use time::OffsetDateTime;
 
 use super::{
     agent::AgentDefinition,
     history::{
-        Bounds, HistoryProblem, Merged, Reader, Snapshot, check_repository, is_ancestor,
-        merge_base, merge_paths, reachable, snapshot, unreadable,
+        Bounds, HistoryProblem, Merged, Reader, Snapshot, Version, check_repository, is_ancestor,
+        merge_base, merge_paths, reachable, snapshot, status_of, ticket_front_matter, unreadable,
     },
     identity::FactoryIdentity,
-    paths::{PathProblem, check_tree_names},
+    paths::{PathProblem, check_tree_names, is_special},
     workflow::Workflow,
 };
-use crate::canonical::ItemId;
+use crate::canonical::{
+    CanonicalItem, Comment, ItemId, front_matter, parse_item, ticket_fields, validate_context,
+};
 
 /// When the run began and ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,8 +287,9 @@ pub fn guard(repository: &Repository, input: &GuardInput<'_>) -> Result<GuardPas
 /// [`guard`] with its bounds given, so that a test can show each one at a
 /// small limit.
 ///
-/// Steps 1 to 7 of the order: the repository checks and the published refs;
-/// rule 2's names and S; the new commits; rule 2's T; rule 1; rule 3; rule 6.
+/// Steps 1 to 9 of the order: the repository checks and the published refs;
+/// rule 2's names and S; the new commits; rule 2's T; rule 1; rule 3; rule 6;
+/// rule 4; rule 5.
 pub(crate) fn guard_with(
     repository: &Repository,
     input: &GuardInput<'_>,
@@ -297,9 +303,19 @@ pub(crate) fn guard_with(
     check_tip(&reader, bounds, &returned, &published, &new_commits)?;
     check_new_commits(&reader, input, &published, &new_commits)?;
     let snapshots = check_origin(&reader, &returned, &published)?;
-    // Read by the steps after these, which keep the snapshots.
-    let _changes = agent_changes(&snapshots.s, &snapshots.t, &snapshots.b, &snapshots.m);
+    let judged = judge(&snapshots.s, &snapshots.t, &snapshots.b, &snapshots.m);
     check_paths(&reader, returned.t)?;
+    let mut judging = Judging {
+        reader: &reader,
+        input,
+        bounds,
+        returned: &returned,
+        snapshots: &snapshots,
+        judged: &judged,
+        known: Known::new(input, &published, &returned),
+    };
+    let statuses = judging.check_manyhands()?;
+    judging.check_elsewhere()?;
 
     let mut refs = BTreeMap::new();
     if new_commits.contains(&returned.t) {
@@ -315,9 +331,8 @@ pub(crate) fn guard_with(
         refs,
         new_commits,
         new_tickets,
-        // Read from the tickets' files by the steps after these.
-        began: String::new(),
-        status: String::new(),
+        began: statuses.began,
+        status: statuses.status,
     })
 }
 
@@ -380,7 +395,10 @@ fn repository_problem(problem: HistoryProblem) -> (GuardSubject, GuardReason) {
         HistoryProblem::NoMergeBase(..) | HistoryProblem::SeveralMergeBases(..) => {
             (GuardSubject::Repository, GuardReason::Unreadable)
         }
-        HistoryProblem::Unreadable(_) => (GuardSubject::Repository, GuardReason::Unreadable),
+        // The rule that reads the file gives it its own reason.
+        HistoryProblem::TicketUnreadable | HistoryProblem::Unreadable(_) => {
+            (GuardSubject::Repository, GuardReason::Unreadable)
+        }
     }
 }
 
@@ -394,6 +412,9 @@ struct Published {
     primary: BTreeSet<Oid>,
     /// The published primary's tip.
     p: Oid,
+    /// The IDs that a branch or a ref of the clone, local or published,
+    /// names as `manyhands/ticket/<ID>` or `manyhands/document/<ID>`.
+    named: BTreeSet<ItemId>,
 }
 
 /// Step 1, after the repository checks: reads the refs under
@@ -405,12 +426,14 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
     let primary = format!("{prefix}{}", input.primary);
     let ticket = format!("{prefix}manyhands/ticket/{}", input.ticket);
     let mut tips: BTreeMap<Vec<u8>, Oid> = BTreeMap::new();
+    let mut named = BTreeSet::new();
     let references = reader
         .repository()
         .references()
         .map_err(|error| history(unreadable(error)))?;
     for reference in references {
         let reference = reference.map_err(|error| history(unreadable(error)))?;
+        named.extend(named_item(reference.name_bytes()));
         if !reference.name_bytes().starts_with(prefix.as_bytes()) {
             continue;
         }
@@ -449,7 +472,21 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
         commits: commits.into_iter().collect(),
         primary: primary.into_iter().collect(),
         p,
+        named,
     })
+}
+
+/// The item a ref's name gives an ID to: `manyhands/ticket/<ID>` or
+/// `manyhands/document/<ID>` at the end of it.
+fn named_item(name: &[u8]) -> Option<ItemId> {
+    let text = std::str::from_utf8(name).ok()?;
+    let mut parts = text.rsplit('/');
+    let id = parts.next()?;
+    let kind = parts.next()?;
+    if !matches!(kind, "ticket" | "document") || parts.next() != Some("manyhands") {
+        return None;
+    }
+    id.parse().ok()
 }
 
 /// What rule 2's names and S leave: the refs under `refs/heads/` the worker
@@ -715,14 +752,17 @@ fn check_origin(
     })
 }
 
-/// The paths that are the agent's changes (K-6): where T's version differs
-/// from E, the merge of S and B over M, or E is a conflict. In path order.
-pub(crate) fn agent_changes(
-    s: &Snapshot,
-    t: &Snapshot,
-    b: &Snapshot,
-    m: &Snapshot,
-) -> Vec<Vec<u8>> {
+/// E (K-6), the merge of S and B over M, and the agent's changes against it.
+struct Judged {
+    /// Every path E has, as a version or a conflict.
+    expected: BTreeMap<Vec<u8>, Merged>,
+    /// The paths that are the agent's changes: where T's version differs from
+    /// E's, or E is a conflict. In path order.
+    changes: Vec<Vec<u8>>,
+}
+
+/// E and the agent's changes, from the snapshots step 6 took.
+fn judge(s: &Snapshot, t: &Snapshot, b: &Snapshot, m: &Snapshot) -> Judged {
     let expected = merge_paths(m, s, b);
     let mut changes: BTreeSet<Vec<u8>> = BTreeSet::new();
     for (path, outcome) in &expected {
@@ -739,7 +779,22 @@ pub(crate) fn agent_changes(
             changes.insert(path.clone());
         }
     }
-    changes.into_iter().collect()
+    Judged {
+        expected,
+        changes: changes.into_iter().collect(),
+    }
+}
+
+/// The paths that are the agent's changes (K-6), as the tables of rule 3 ask
+/// for them: [`judge`] over four snapshots.
+#[cfg(test)]
+pub(crate) fn agent_changes(
+    s: &Snapshot,
+    t: &Snapshot,
+    b: &Snapshot,
+    m: &Snapshot,
+) -> Vec<Vec<u8>> {
+    judge(s, t, b, m).changes
 }
 
 /// Step 7, rule 6: `check_tree_names` on every tree of T, each distinct tree
@@ -814,4 +869,484 @@ fn paths_refusal(folder: &[u8], problem: PathProblem) -> GuardRefusal {
         GuardSubject::Path(String::from_utf8_lossy(&path).into_owned()),
         reason,
     )
+}
+
+/// What rule 4 learned of the ticket's status: S's, and T's.
+struct Statuses {
+    began: String,
+    status: String,
+}
+
+/// Whether `mode` is a regular file's, executable or not.
+fn is_blob_mode(mode: u32) -> bool {
+    matches!(mode, 0o100644 | 0o100755)
+}
+
+/// Whether an ID's time, the milliseconds of its ULID, is within the run: from
+/// the run's start floored to the second to its end rounded up to the next
+/// (R-27).
+fn id_in_run(id: &ItemId, run: &RunWindow) -> bool {
+    let Ok(ulid) = ulid::Ulid::from_string(&id.to_string()) else {
+        return false;
+    };
+    let time = i128::from(ulid.timestamp_ms());
+    let first = i128::from(run.began.unix_timestamp()) * 1000;
+    let last =
+        i128::from(run.ended.unix_timestamp() + i64::from(run.ended.nanosecond() > 0)) * 1000;
+    first <= time && time <= last
+}
+
+/// The item ID an entry's name gives, with `suffix` taken off it.
+fn item_name(name: &[u8], suffix: &str) -> Option<ItemId> {
+    std::str::from_utf8(name)
+        .ok()?
+        .strip_suffix(suffix)?
+        .parse()
+        .ok()
+}
+
+/// The folder `name` in `tree`, through the reader.
+fn folder<'a>(
+    reader: &Reader<'a>,
+    tree: &Tree<'a>,
+    name: &[u8],
+) -> Result<Option<Tree<'a>>, HistoryProblem> {
+    for entry in tree.iter() {
+        if entry.name_bytes() == name {
+            return if entry.kind() == Some(ObjectType::Tree) {
+                reader.tree(entry.id()).map(Some)
+            } else {
+                Ok(None)
+            };
+        }
+    }
+    Ok(None)
+}
+
+/// The IDs `commit` names under `.manyhands/`: a ticket folder, a comment
+/// folder or a comment file (K-13).
+fn ids_at(reader: &Reader<'_>, commit: Oid) -> Result<BTreeSet<ItemId>, HistoryProblem> {
+    let mut ids = BTreeSet::new();
+    let root = reader.tree(reader.commit(commit)?.tree_id())?;
+    let Some(manyhands) = folder(reader, &root, b".manyhands")? else {
+        return Ok(ids);
+    };
+    if let Some(tickets) = folder(reader, &manyhands, b"tickets")? {
+        ids.extend(
+            tickets
+                .iter()
+                .filter_map(|entry| item_name(entry.name_bytes(), "")),
+        );
+    }
+    if let Some(comments) = folder(reader, &manyhands, b"comments")? {
+        for entry in comments.iter() {
+            ids.extend(item_name(entry.name_bytes(), ""));
+            if entry.kind() == Some(ObjectType::Tree) {
+                let inside = reader.tree(entry.id())?;
+                ids.extend(
+                    inside
+                        .iter()
+                        .filter_map(|file| item_name(file.name_bytes(), ".md")),
+                );
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Which IDs are known (K-13): the caller's, those a ref of the clone names,
+/// the assigned ticket's, each new ticket's, and those S and P name under
+/// `.manyhands/`, which are read the first time they are asked for.
+struct Known {
+    fixed: BTreeSet<ItemId>,
+    s: Oid,
+    p: Oid,
+    at: Option<BTreeSet<ItemId>>,
+}
+
+impl Known {
+    fn new(input: &GuardInput<'_>, published: &Published, returned: &Returned) -> Known {
+        let mut fixed = input.known_ids.clone();
+        fixed.extend(published.named.iter().cloned());
+        fixed.insert(input.ticket.clone());
+        fixed.extend(returned.new_tickets.iter().map(|(id, ..)| id.clone()));
+        Known {
+            fixed,
+            s: returned.s,
+            p: published.p,
+            at: None,
+        }
+    }
+
+    fn knows(&mut self, reader: &Reader<'_>, id: &ItemId) -> Result<bool, HistoryProblem> {
+        if self.fixed.contains(id) {
+            return Ok(true);
+        }
+        if self.at.is_none() {
+            let mut ids = ids_at(reader, self.s)?;
+            ids.extend(ids_at(reader, self.p)?);
+            self.at = Some(ids);
+        }
+        Ok(self.at.as_ref().is_some_and(|ids| ids.contains(id)))
+    }
+}
+
+/// What rules 4 and 5 judge a run with: the snapshots step 6 took and E and
+/// the agent's changes from them, each once.
+struct Judging<'a, 'r> {
+    reader: &'r Reader<'a>,
+    input: &'r GuardInput<'r>,
+    bounds: &'r Bounds,
+    returned: &'r Returned,
+    snapshots: &'r Snapshots,
+    judged: &'r Judged,
+    known: Known,
+}
+
+/// The ticket's raw keys that T may not change: the five field keys the
+/// workflow reserves, the ticket's own identity and closure, its slug, and the
+/// workflow's reserved fields (R-7).
+fn protected_keys(workflow: &Workflow) -> Vec<String> {
+    let mut keys: Vec<String> = ["queue", "priority", "assignee", "worker", "worker_since"]
+        .into_iter()
+        .filter(|key| workflow.is_reserved_field(key))
+        .map(str::to_owned)
+        .collect();
+    keys.extend(["closed_at", "closed_by", "id", "slug"].map(str::to_owned));
+    keys.extend(workflow.reserved_fields.iter().cloned());
+    keys
+}
+
+/// The agent's changes at or under `.manyhands`, then all the others.
+fn partition_changes(judged: &Judged) -> (Vec<&Vec<u8>>, Vec<&Vec<u8>>) {
+    judged
+        .changes
+        .iter()
+        .partition(|path| path.as_slice() == b".manyhands" || path.starts_with(b".manyhands/"))
+}
+
+/// A raw key's value, a null being an absent key (R-22).
+fn raw<'m>(front: &'m Mapping, key: &str) -> Option<&'m Value> {
+    front.get(key).filter(|value| !value.is_null())
+}
+
+impl Judging<'_, '_> {
+    /// Whether `path` is one of the agent's changes.
+    fn is_change(&self, path: &[u8]) -> bool {
+        self.judged
+            .changes
+            .binary_search_by(|change| change.as_slice().cmp(path))
+            .is_ok()
+    }
+
+    /// Step 8, rule 4: the ticket's own file, then each change under
+    /// `.manyhands/`.
+    fn check_manyhands(&mut self) -> Result<Statuses, GuardRefusal> {
+        let ticket_path = format!(".manyhands/tickets/{}/ticket.md", self.input.ticket);
+        let fail = |reason| {
+            refusal(
+                GuardRule::Manyhands,
+                path_subject(ticket_path.as_bytes()),
+                reason,
+            )
+        };
+        let (began, status, t_text) = self.check_ticket(&ticket_path, &fail)?;
+        self.check_comments(&ticket_path, &t_text)?;
+        Ok(Statuses { began, status })
+    }
+
+    /// S's `ticket.md` and T's against it: both regular and conforming, T
+    /// without a field problem, the protected keys as S has them and the
+    /// status S's or one the agent may set. Returns S's status, T's and T's text.
+    fn check_ticket(
+        &self,
+        path: &str,
+        fail: &dyn Fn(GuardReason) -> GuardRefusal,
+    ) -> Result<(String, String, String), GuardRefusal> {
+        let (reader, snapshots) = (self.reader, self.snapshots);
+        let s_version = snapshots
+            .s
+            .get(path.as_bytes())
+            .filter(|version| version.mode == 0o100644)
+            .ok_or_else(|| fail(GuardReason::TicketUnreadable))?;
+        let s_front = match ticket_front_matter(reader, self.returned.s, self.input.ticket) {
+            Ok(Some(front)) => front,
+            Ok(None) | Err(HistoryProblem::TicketUnreadable) => {
+                return Err(fail(GuardReason::TicketUnreadable));
+            }
+            Err(problem) => return Err(history(problem)),
+        };
+        let s_text = String::from_utf8(
+            reader
+                .blob(s_version.id, reader.item_bytes(), false)
+                .map_err(history)?,
+        )
+        .map_err(|_| fail(GuardReason::TicketUnreadable))?;
+        if !matches!(
+            parse_item(Path::new(path), &s_text),
+            Ok(CanonicalItem::Ticket(_))
+        ) {
+            return Err(fail(GuardReason::TicketUnreadable));
+        }
+        let began = status_of(&s_front).ok_or_else(|| fail(GuardReason::TicketUnreadable))?;
+
+        let t_version = snapshots
+            .t
+            .get(path.as_bytes())
+            .filter(|version| version.mode == 0o100644)
+            .ok_or_else(|| fail(GuardReason::TicketNotRegular))?;
+        let bytes = reader
+            .blob(
+                t_version.id,
+                reader.item_bytes(),
+                self.is_change(path.as_bytes()),
+            )
+            .map_err(history)?;
+        let text = String::from_utf8(bytes).map_err(|_| fail(GuardReason::TicketUnreadable))?;
+        let t_front = front_matter(&text).ok_or_else(|| fail(GuardReason::TicketUnreadable))?;
+        let Ok(CanonicalItem::Ticket(ticket)) = parse_item(Path::new(path), &text) else {
+            return Err(fail(GuardReason::TicketNotConforming));
+        };
+        if !ticket_fields(&ticket).problems.is_empty() {
+            return Err(fail(GuardReason::FieldProblem));
+        }
+        if protected_keys(self.input.workflow)
+            .iter()
+            .any(|key| raw(&s_front, key) != raw(&t_front, key))
+        {
+            return Err(fail(GuardReason::ReservedFieldChanged));
+        }
+        let status = status_of(&t_front).ok_or_else(|| fail(GuardReason::TicketNotConforming))?;
+        let may_set = self.input.agent.may_set.contains(&status)
+            && !self.input.workflow.is_reserved_status(&status);
+        if status != began && !may_set {
+            return Err(fail(GuardReason::StatusNotAllowed));
+        }
+        Ok((began, status, text))
+    }
+
+    /// The agent's changes under `.manyhands/` besides the ticket's file: a
+    /// change to or removal of what S or E has in the ticket's comment folder
+    /// is `comment_changed`, anything else that is not a new comment is
+    /// `outside_the_ticket`; each new comment is then judged.
+    fn check_comments(&mut self, ticket_path: &str, t_text: &str) -> Result<(), GuardRefusal> {
+        let folder = format!(".manyhands/comments/{}/", self.input.ticket).into_bytes();
+        let snapshots = self.snapshots;
+        let judged = self.judged;
+        let mut new: Vec<(&[u8], ItemId, Version)> = Vec::new();
+        for path in partition_changes(judged).0 {
+            if path.as_slice() == ticket_path.as_bytes() {
+                continue;
+            }
+            let refuse = |reason| refusal(GuardRule::Manyhands, path_subject(path), reason);
+            let existing =
+                snapshots.s.get(path).is_some() || self.judged.expected.contains_key(path);
+            let Some(name) = path.strip_prefix(folder.as_slice()) else {
+                return Err(refuse(GuardReason::OutsideTheTicket));
+            };
+            if existing {
+                return Err(refuse(GuardReason::CommentChanged));
+            }
+            let id = item_name(name, ".md").filter(|_| !name.contains(&b'/'));
+            let (Some(id), Some(version)) = (id, snapshots.t.get(path)) else {
+                return Err(refuse(GuardReason::OutsideTheTicket));
+            };
+            new.push((path, id, version));
+            if new.len() > self.bounds.new_comments {
+                return Err(refuse(GuardReason::TooManyComments));
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+
+        let reader = self.reader;
+        let mut sources: Vec<(PathBuf, String)> =
+            vec![(PathBuf::from(ticket_path), t_text.to_owned())];
+        let mut texts = BTreeMap::new();
+        for (path, _, version) in &new {
+            let refuse = |reason| refusal(GuardRule::Manyhands, path_subject(path), reason);
+            if version.mode != 0o100644 {
+                return Err(refuse(GuardReason::CommentNotRegular));
+            }
+            let bytes = reader
+                .blob(version.id, reader.item_bytes(), true)
+                .map_err(history)?;
+            let text =
+                String::from_utf8(bytes).map_err(|_| refuse(GuardReason::CommentNotConforming))?;
+            texts.insert(path.to_vec(), text);
+        }
+        // The comments of the folder at T that the run did not add, so that a
+        // new comment's parent can be one of them. A published file over its
+        // bound, not UTF-8 or not a file is left out: a reply to it is not
+        // conforming.
+        let before = folder.clone();
+        let after = {
+            let mut end = folder.clone();
+            end.pop();
+            end.push(b'/' + 1);
+            end
+        };
+        for (path, version) in snapshots.t.paths.range::<[u8], _>((
+            Bound::Included(before.as_slice()),
+            Bound::Excluded(after.as_slice()),
+        )) {
+            if texts.contains_key(path) || !is_blob_mode(version.mode) {
+                continue;
+            }
+            match reader.blob(version.id, reader.item_bytes(), false) {
+                Ok(bytes) => {
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        sources.push((
+                            PathBuf::from(String::from_utf8_lossy(path).into_owned()),
+                            text,
+                        ));
+                    }
+                }
+                Err(HistoryProblem::TooLarge(_)) => {}
+                Err(problem) => return Err(history(problem)),
+            }
+        }
+        sources.extend(texts.iter().map(|(path, text)| {
+            (
+                PathBuf::from(String::from_utf8_lossy(path).into_owned()),
+                text.clone(),
+            )
+        }));
+        let context = validate_context(sources);
+        let worker = self.input.worker.text();
+        let (first, last) = (
+            self.input.run.began.unix_timestamp(),
+            self.input.run.ended.unix_timestamp(),
+        );
+        for (path, id, _) in &new {
+            let refuse = |reason| refusal(GuardRule::Manyhands, path_subject(path), reason);
+            let named = PathBuf::from(String::from_utf8_lossy(path).into_owned());
+            let comment: Option<&Comment> = context.items.iter().find_map(|item| match item {
+                CanonicalItem::Comment(comment) if comment.id == *id => Some(comment),
+                _ => None,
+            });
+            let comment = match comment {
+                Some(comment) if !context.problems.iter().any(|problem| problem.path == named) => {
+                    comment
+                }
+                _ => return Err(refuse(GuardReason::CommentNotConforming)),
+            };
+            if comment.created_by.as_deref() != Some(worker.as_str()) {
+                return Err(refuse(GuardReason::CommentAuthor));
+            }
+            let created = comment.created_at.unix_timestamp();
+            if created < first || created > last {
+                return Err(refuse(GuardReason::CommentTime));
+            }
+            if self.known.knows(reader, id).map_err(history)? {
+                return Err(refuse(GuardReason::KnownId));
+            }
+            if !id_in_run(id, &self.input.run) {
+                return Err(refuse(GuardReason::IdTime));
+            }
+        }
+        Ok(())
+    }
+
+    /// Step 9, rule 5: the agent's changes outside `.manyhands/`.
+    fn check_elsewhere(&mut self) -> Result<(), GuardRefusal> {
+        let mut seen: BTreeSet<ItemId> = BTreeSet::new();
+        let mut moved: Option<BTreeSet<ItemId>> = None;
+        let reader = self.reader;
+        let judged = self.judged;
+        for path in partition_changes(judged).1 {
+            let refuse = |reason| refusal(GuardRule::Elsewhere, path_subject(path), reason);
+            let text = String::from_utf8_lossy(path);
+            if text
+                .split('/')
+                .any(|part| is_special(part, ".gitattributes") || is_special(part, ".gitmodules"))
+            {
+                return Err(refuse(GuardReason::PersonOnlyFile));
+            }
+            let Some(version) = self.snapshots.t.get(path).filter(|v| is_blob_mode(v.mode)) else {
+                continue;
+            };
+            if !(path.starts_with(b"docs/") && path.ends_with(b".md")) {
+                continue;
+            }
+            let bytes = reader
+                .blob(version.id, self.bounds.document_bytes, true)
+                .map_err(history)?;
+            let Some(id) = managed_id(&bytes) else {
+                continue;
+            };
+            if !seen.insert(id.clone()) {
+                return Err(refuse(GuardReason::KnownId));
+            }
+            if self.known.knows(reader, &id).map_err(history)? {
+                if moved.is_none() {
+                    moved = Some(self.removed_ids()?);
+                }
+                let at_path = self.expected_id(path)?;
+                let kept = at_path.as_ref() == Some(&id)
+                    || moved.as_ref().is_some_and(|ids| ids.contains(&id));
+                if !kept {
+                    return Err(refuse(GuardReason::KnownId));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The managed document's ID E has at `path`, when it has one there.
+    fn expected_id(&self, path: &[u8]) -> Result<Option<ItemId>, GuardRefusal> {
+        let Some(Merged::Version(version)) = self.judged.expected.get(path) else {
+            return Ok(None);
+        };
+        self.document_id(*version)
+    }
+
+    /// The IDs of the managed documents E has at paths T no longer has.
+    fn removed_ids(&self) -> Result<BTreeSet<ItemId>, GuardRefusal> {
+        let mut ids = BTreeSet::new();
+        for path in &self.judged.changes {
+            if self.snapshots.t.get(path).is_some()
+                || !(path.starts_with(b"docs/") && path.ends_with(b".md"))
+            {
+                continue;
+            }
+            if let Some(Merged::Version(version)) = self.judged.expected.get(path) {
+                ids.extend(self.document_id(*version)?);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// The managed document's ID in the file `version` names, when it is a
+    /// regular file within the document bound: a published file over it has
+    /// none.
+    fn document_id(&self, version: Version) -> Result<Option<ItemId>, GuardRefusal> {
+        if !is_blob_mode(version.mode) {
+            return Ok(None);
+        }
+        match self
+            .reader
+            .blob(version.id, self.bounds.document_bytes, false)
+        {
+            Ok(bytes) => Ok(managed_id(&bytes)),
+            Err(HistoryProblem::TooLarge(_)) => Ok(None),
+            Err(problem) => Err(history(problem)),
+        }
+    }
+}
+
+/// The ID of the managed document `bytes` holds: its front matter has
+/// `manyhands_managed: true` and an `id`.
+fn managed_id(bytes: &[u8]) -> Option<ItemId> {
+    let front = front_matter(std::str::from_utf8(bytes).ok()?)?;
+    if front.get("manyhands_managed")?.as_bool() != Some(true) {
+        return None;
+    }
+    front.get("id")?.as_str()?.parse().ok()
+}
+
+/// A path as a refusal's subject.
+fn path_subject(path: &[u8]) -> GuardSubject {
+    GuardSubject::Path(String::from_utf8_lossy(path).into_owned())
 }

@@ -18,8 +18,10 @@ use std::{
 };
 
 use git2::{Commit, ErrorClass, ErrorCode, ObjectType, Oid, Repository, Tree, TreeEntry};
+use serde_yaml::Mapping;
 
 use super::paths::special_fold;
+use crate::canonical::{ItemId, front_matter};
 
 /// Why the clone or its history cannot be judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +48,9 @@ pub(crate) enum HistoryProblem {
     /// An object over its size bound, or more than a bound allows; with the
     /// object when one is to blame.
     TooLarge(Option<Oid>),
+    /// A ticket file that is not a regular blob, not UTF-8, or whose front
+    /// matter does not parse.
+    TicketUnreadable,
     /// Two commits with no merge base: the first and the second.
     NoMergeBase(Oid, Oid),
     /// Two commits with more than one merge base.
@@ -65,6 +70,15 @@ pub(crate) struct Bounds {
     pub(crate) new_commits: usize,
     /// New tickets.
     pub(crate) new_tickets: usize,
+    /// New comments.
+    pub(crate) new_comments: usize,
+    /// A ticket or comment file the agent added or changed.
+    pub(crate) item_bytes: usize,
+    /// A changed `.md` file under `docs/`.
+    pub(crate) document_bytes: usize,
+    /// The bytes of the files the agent added or changed that the check
+    /// parses, in all.
+    pub(crate) parsed_bytes: usize,
     /// The size of one tree object, read from its header.
     pub(crate) tree_bytes: usize,
     /// Distinct trees validated.
@@ -88,6 +102,10 @@ impl Bounds {
         commit_bytes: 1024 * 1024,
         new_commits: 10_000,
         new_tickets: 100,
+        new_comments: 1_000,
+        item_bytes: 256 * 1024,
+        document_bytes: 1024 * 1024,
+        parsed_bytes: 64 * 1024 * 1024,
         tree_bytes: 16 * 1024 * 1024,
         distinct_trees: 1_000_000,
         entries_in_all: 20_000_000,
@@ -161,6 +179,9 @@ pub(crate) struct Reader<'a> {
     repository: &'a Repository,
     bounds: Bounds,
     counters: RefCell<Counters>,
+    /// The trees whose names, order and repeats a lookup has checked. Not a
+    /// counter: a lookup counts toward no bound.
+    looked_up: RefCell<HashSet<Oid>>,
 }
 
 /// What a check has read so far. A borrow of it is never held across another
@@ -175,6 +196,8 @@ struct Counters {
     entries: usize,
     /// Tree bytes read, in all.
     bytes: usize,
+    /// Bytes of the files the agent added or changed that the check parses.
+    parsed: usize,
     /// The extent of each tree a walk has finished.
     extents: HashMap<Oid, Extent>,
     /// What each tree a snapshot has counted expands to (X-4).
@@ -190,6 +213,7 @@ impl<'a> Reader<'a> {
             repository,
             bounds,
             counters: RefCell::new(Counters::default()),
+            looked_up: RefCell::new(HashSet::new()),
         }
     }
 
@@ -228,6 +252,45 @@ impl<'a> Reader<'a> {
                 ErrorCode::NotFound => HistoryProblem::MissingObject(oid),
                 _ => unreadable(error),
             })
+    }
+
+    /// The content of the blob `oid`: its type is a blob and its size within
+    /// `limit` before it is read. A file the agent added or changed that the
+    /// check parses is `parsed`: its size counts toward the parsed-bytes
+    /// budget, and one that passes it refuses before it is read.
+    pub(crate) fn blob(
+        &self,
+        oid: Oid,
+        limit: usize,
+        parsed: bool,
+    ) -> Result<Vec<u8>, HistoryProblem> {
+        let (size, kind) = self.header(oid)?;
+        if kind != ObjectType::Blob {
+            return Err(HistoryProblem::WrongObjectType(oid));
+        }
+        if size > limit {
+            return Err(HistoryProblem::TooLarge(Some(oid)));
+        }
+        if parsed {
+            let mut counters = self.counters.borrow_mut();
+            match counters.parsed.checked_add(size) {
+                Some(total) if total <= self.bounds.parsed_bytes => counters.parsed = total,
+                _ => return Err(HistoryProblem::TooLarge(Some(oid))),
+            }
+        }
+        let blob = self
+            .repository
+            .find_blob(oid)
+            .map_err(|error| match error.code() {
+                ErrorCode::NotFound => HistoryProblem::MissingObject(oid),
+                _ => unreadable(error),
+            })?;
+        Ok(blob.content().to_vec())
+    }
+
+    /// The content limit of a ticket or comment file.
+    pub(crate) fn item_bytes(&self) -> usize {
+        self.bounds.item_bytes
     }
 }
 
@@ -269,6 +332,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(HistoryProblem::TooLarge(Some(oid))),
             }
         }
+        check_names(oid, &tree)?;
         check_entries(oid, &tree, size)?;
         for entry in tree.iter() {
             self.check_entry_type(&entry)?;
@@ -461,15 +525,15 @@ impl Frame {
 const FOLDER: i32 = 0o040000;
 const SUBMODULE: i32 = 0o160000;
 
-/// K-2 for one tree, from its entries alone: names, modes, Git's order, no
-/// name twice (a file and a folder included), no `.git`, and the bytes Git
-/// writes, so that a mode written `+100644` or `0100644`, which libgit2 reads
-/// as `100644`, is refused. `size` is the tree object's size.
-fn check_entries(oid: Oid, tree: &Tree<'_>, size: usize) -> Result<(), HistoryProblem> {
+/// The first pass of K-2, which a lookup shares with [`Reader::tree`]: each
+/// name not empty, not `.` or `..`, without `/` or `\\`, the names in Git's
+/// order (a folder's name compared as if it ended in `/`) and none twice, a
+/// file and a folder of one name included. Modes matter here only as far as
+/// they say whether an entry is a folder.
+fn check_names(oid: Oid, tree: &Tree<'_>) -> Result<(), HistoryProblem> {
     let malformed = HistoryProblem::MalformedTree(oid);
     let mut files: HashSet<Vec<u8>> = HashSet::new();
     let mut previous: Option<(Vec<u8>, bool)> = None;
-    let mut canonical = 0usize;
     for entry in tree.iter() {
         let name = entry.name_bytes();
         if name.is_empty()
@@ -480,12 +544,7 @@ fn check_entries(oid: Oid, tree: &Tree<'_>, size: usize) -> Result<(), HistoryPr
         {
             return Err(malformed);
         }
-        let mode = entry.filemode_raw();
-        if !matches!(mode, FOLDER | 0o100644 | 0o100755 | 0o120000 | SUBMODULE) {
-            return Err(malformed);
-        }
-        let folder = mode == FOLDER;
-        // Git's order compares a folder's name as if it ended in `/`.
+        let folder = entry.filemode_raw() == FOLDER;
         if let Some((before, before_folder)) = &previous {
             let before_key = before.iter().chain(before_folder.then_some(&b'/'));
             let key = name.iter().chain(folder.then_some(&b'/'));
@@ -502,16 +561,38 @@ fn check_entries(oid: Oid, tree: &Tree<'_>, size: usize) -> Result<(), HistoryPr
         } else {
             files.insert(name.to_vec());
         }
+        previous = Some((name.to_vec(), folder));
+    }
+    Ok(())
+}
+
+/// The rest of K-2 for one tree, from its entries alone: the five modes, no
+/// name Git's file systems read as `.git`, and the bytes Git writes, so that a
+/// mode written `+100644` or `0100644`, which libgit2 reads as `100644`, is
+/// refused. `size` is the tree object's size. Only [`Reader::tree`] checks
+/// these.
+fn check_entries(oid: Oid, tree: &Tree<'_>, size: usize) -> Result<(), HistoryProblem> {
+    let mut canonical = 0usize;
+    for entry in tree.iter() {
+        let name = entry.name_bytes();
+        let mode = entry.filemode_raw();
+        if !is_known_mode(mode) {
+            return Err(HistoryProblem::MalformedTree(oid));
+        }
         if special_fold(name) == ".git" {
             return Err(HistoryProblem::GitDirectory(oid));
         }
-        canonical += if folder { 5 } else { 6 } + 1 + name.len() + 1 + 20;
-        previous = Some((name.to_vec(), folder));
+        canonical += if mode == FOLDER { 5 } else { 6 } + 1 + name.len() + 1 + 20;
     }
     if canonical != size {
-        return Err(malformed);
+        return Err(HistoryProblem::MalformedTree(oid));
     }
     Ok(())
+}
+
+/// Whether `mode` is one of the five Git writes.
+fn is_known_mode(mode: i32) -> bool {
+    matches!(mode, FOLDER | 0o100644 | 0o100755 | 0o120000 | SUBMODULE)
 }
 
 /// Whether `ancestor` is `commit` or one of its ancestors. Both commits have
@@ -973,4 +1054,109 @@ impl<'a> Reader<'a> {
             _ => Err(HistoryProblem::TooLarge(Some(tree))),
         }
     }
+}
+
+impl<'a> Reader<'a> {
+    /// A tree a lookup meets: its type and its size within the bound come from
+    /// its header, and its names, order and repeats are checked once per
+    /// reader (a tree [`Reader::tree`] validated has passed them already).
+    /// Nothing is counted, and only a tree that passed is remembered.
+    fn lookup_tree(&self, oid: Oid) -> Result<Tree<'a>, HistoryProblem> {
+        let (size, kind) = self.header(oid)?;
+        if kind != ObjectType::Tree {
+            return Err(HistoryProblem::WrongObjectType(oid));
+        }
+        if size > self.bounds.tree_bytes {
+            return Err(HistoryProblem::TooLarge(Some(oid)));
+        }
+        let tree = self.read_tree(oid)?;
+        let known = self.looked_up.borrow().contains(&oid)
+            || self.counters.borrow().validated.contains(&oid);
+        if !known {
+            check_names(oid, &tree)?;
+            self.looked_up.borrow_mut().insert(oid);
+        }
+        Ok(tree)
+    }
+
+    /// The entry named `name` in `tree`, taken by a lookup: its object and
+    /// raw mode, after its mode (one of the five) and its object's type are
+    /// judged, which they are on every lookup. A name holding NUL is in no
+    /// tree, and `get_name_bytes` would panic on it.
+    fn take(&self, tree: &Tree<'_>, name: &[u8]) -> Result<Option<(Oid, i32)>, HistoryProblem> {
+        if name.contains(&0) {
+            return Ok(None);
+        }
+        let Some(entry) = tree.get_name_bytes(name) else {
+            return Ok(None);
+        };
+        if !is_known_mode(entry.filemode_raw()) {
+            return Err(HistoryProblem::MalformedTree(tree.id()));
+        }
+        self.check_entry_type(&entry)?;
+        Ok(Some((entry.id(), entry.filemode_raw())))
+    }
+}
+
+/// The version of `path` (slash-separated, no leading slash) at `commit`: its
+/// entry's object and raw mode, or `None` when no entry is there, a file in
+/// the way included. The path is walked a level at a time (R-15): each tree
+/// on it is checked for names, order and repeats, and the entry taken at each
+/// level for its mode and its object's type; the tree-size bound applies from
+/// the header. A lookup counts toward no other bound: the approval check reads
+/// a path at every commit back to the first (R-9), and a tree's other
+/// entries are not its concern, so a legacy mode beside the entry taken does
+/// not void it.
+pub(crate) fn lookup(
+    reader: &Reader<'_>,
+    commit: Oid,
+    path: &[u8],
+) -> Result<Option<Version>, HistoryProblem> {
+    let mut tree = reader.lookup_tree(reader.commit(commit)?.tree_id())?;
+    let mut parts = path.split(|byte| *byte == b'/').peekable();
+    while let Some(part) = parts.next() {
+        let Some((id, mode)) = reader.take(&tree, part)? else {
+            return Ok(None);
+        };
+        if parts.peek().is_none() {
+            return Ok(Some(Version {
+                id,
+                mode: mode as u32,
+            }));
+        }
+        if mode != FOLDER {
+            return Ok(None);
+        }
+        tree = reader.lookup_tree(id)?;
+    }
+    Ok(None)
+}
+
+/// A ticket's `ticket.md` at `commit`, as raw front matter: `Ok(None)` when
+/// the file is absent, `TooLarge` over its size bound, `TicketUnreadable` when
+/// it is not a regular blob (mode `100644` or `100755`: a status has no mode
+/// condition, K-17), not UTF-8, or its front matter does not parse.
+pub(crate) fn ticket_front_matter(
+    reader: &Reader<'_>,
+    commit: Oid,
+    ticket: &ItemId,
+) -> Result<Option<Mapping>, HistoryProblem> {
+    let path = format!(".manyhands/tickets/{ticket}/ticket.md");
+    let Some(version) = lookup(reader, commit, path.as_bytes())? else {
+        return Ok(None);
+    };
+    if !matches!(version.mode, 0o100644 | 0o100755) {
+        return Err(HistoryProblem::TicketUnreadable);
+    }
+    let bytes = reader.blob(version.id, reader.bounds.item_bytes, false)?;
+    let text = String::from_utf8(bytes).map_err(|_| HistoryProblem::TicketUnreadable)?;
+    front_matter(&text)
+        .map(Some)
+        .ok_or(HistoryProblem::TicketUnreadable)
+}
+
+/// The `status` of raw front matter: its value as a string, read through a
+/// YAML tag as `parse_item` reads it (R-21); none when it is not a string.
+pub(crate) fn status_of(front: &Mapping) -> Option<String> {
+    front.get("status")?.as_str().map(str::to_owned)
 }

@@ -62,6 +62,12 @@ pub(crate) fn special_fold(name: &[u8]) -> String {
     long.map_or(folded, str::to_owned)
 }
 
+/// Whether `name`, as a file system reads it, is the special name `special`
+/// (`.gitattributes` or `.gitmodules`): its special fold is `special`.
+pub(crate) fn is_special(name: &str, special: &str) -> bool {
+    special_fold(name.as_bytes()) == special
+}
+
 /// Whether only spaces and dots are left, as libgit2's
 /// `ntfs_end_of_filename` asks after a short name.
 fn only_spaces_and_dots(rest: &[u8]) -> bool {

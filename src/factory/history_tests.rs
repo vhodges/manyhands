@@ -4,9 +4,10 @@ use git2::{ObjectType, Oid};
 
 use super::{
     history::{
-        Bounds, HistoryProblem, Reader, Version, check_repository, merge_base, reachable, snapshot,
+        Bounds, HistoryProblem, Reader, Version, check_repository, lookup, merge_base, reachable,
+        snapshot, status_of, ticket_front_matter,
     },
-    history_fixture::{CommitSpec, REGULAR, World},
+    history_fixture::{CommitSpec, REGULAR, World, item_id, ticket_path, ticket_text},
 };
 
 const EXECUTABLE: u32 = 0o100755;
@@ -1117,8 +1118,7 @@ fn the_bounds() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The defaults are the Cycle document's K-3 table; Tasks 4 and 5 add the
-/// fields they use.
+/// The defaults are the Cycle document's K-3 table, every value of it.
 #[test]
 fn the_default_bounds_are_k3() {
     assert_eq!(
@@ -1127,6 +1127,10 @@ fn the_default_bounds_are_k3() {
             commit_bytes: 1024 * 1024,
             new_commits: 10_000,
             new_tickets: 100,
+            new_comments: 1_000,
+            item_bytes: 256 * 1024,
+            document_bytes: 1024 * 1024,
+            parsed_bytes: 64 * 1024 * 1024,
             tree_bytes: 16 * 1024 * 1024,
             distinct_trees: 1_000_000,
             entries_in_all: 20_000_000,
@@ -1693,6 +1697,477 @@ fn snapshots() {
                 (_, answer) => wrong.push(format!("{label}: {answer:?}")),
             }
         }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// One lookup of a row and what it answers.
+type Lookup = (Vec<u8>, Result<Option<Version>, HistoryProblem>);
+
+type LookupRow = (String, Box<dyn Fn(&World) -> (Bounds, Oid, Vec<Lookup>)>);
+
+fn lookup_row(
+    label: impl Into<String>,
+    setup: impl Fn(&World) -> (Bounds, Oid, Vec<Lookup>) + 'static,
+) -> LookupRow {
+    (label.into(), Box::new(setup))
+}
+
+/// What a ticket file's read answers: its status, when it has a file.
+type Front = Result<Option<Option<String>>, HistoryProblem>;
+
+type FrontRow = (String, Box<dyn Fn(&World) -> (Oid, Front)>);
+
+fn front_row(
+    label: impl Into<String>,
+    setup: impl Fn(&World) -> (Oid, Front) + 'static,
+) -> FrontRow {
+    (label.into(), Box::new(setup))
+}
+
+/// A commit whose tree holds the ticket `item_id(500, 1)`'s `ticket.md` as
+/// `bytes` at `mode`, and the blob of `bytes`.
+fn ticket_commit(world: &World, mode: u32, bytes: &[u8]) -> (Oid, Oid) {
+    let blob = world.repository.blob(bytes).unwrap();
+    let folder = world.raw_tree(&[(b"ticket.md", mode, blob)], true);
+    let id = item_id(500, 1).to_string();
+    let tickets = world.raw_tree(&[(id.as_bytes(), FOLDER, folder)], true);
+    let manyhands = world.raw_tree(&[(b"tickets", FOLDER, tickets)], true);
+    let root = world.raw_tree(&[(b".manyhands", FOLDER, manyhands)], true);
+    (commit_of(world, root, "ticket"), blob)
+}
+
+/// The ID of the entry at `path` in the tree of `commit`.
+fn entry_at(world: &World, commit: Oid, path: &str) -> Oid {
+    world
+        .repository
+        .find_commit(commit)
+        .unwrap()
+        .tree()
+        .unwrap()
+        .get_path(std::path::Path::new(path))
+        .unwrap()
+        .id()
+}
+
+/// A ticket text of exactly `size` bytes.
+fn ticket_of_size(size: usize) -> Vec<u8> {
+    let mut text = ticket_text(&item_id(500, 1), "implementing").into_bytes();
+    text.resize(size, b'x');
+    text
+}
+
+/// A path found a level at a time over trees checked as they are met: an
+/// absent entry is `None`; a name, an order or a repeat Git does not write, an
+/// entry of another type than its mode says, a removed object and a tree over
+/// its size bound are errors; the entry taken is checked on every lookup while
+/// a tree's names are checked once (the memo); and a lookup counts toward no
+/// bound. A tree's other entries may carry a mode or a name `Reader::tree`
+/// refuses: the approval check reads the whole history back. Then the ticket's
+/// file as a commit holds it, and its status.
+#[test]
+fn lookups_and_front_matter() {
+    let mut rows: Vec<LookupRow> = Vec::new();
+    rows.push(lookup_row("an absent path", |world| {
+        let commit = world.commit(&CommitSpec {
+            edits: &[("a/b.txt", Some((b"b\n", REGULAR)))],
+            ..CommitSpec::default()
+        });
+        let folder = Ok(Some(Version {
+            id: entry_at(world, commit, "a"),
+            mode: FOLDER,
+        }));
+        let answers = vec![
+            (b"a/c.txt".to_vec(), Ok(None)),
+            (b"x/y".to_vec(), Ok(None)),
+            (b"a/b.txt/z".to_vec(), Ok(None)),
+            // `a` is a folder: a version, not absent.
+            (b"a".to_vec(), folder),
+        ];
+        (Bounds::DEFAULT, commit, answers)
+    }));
+    rows.push(lookup_row(
+        "a file, an executable, a link and a folder",
+        |world| {
+            let commit = world.commit(&CommitSpec {
+                edits: &[
+                    ("d/f", Some((b"f\n", REGULAR))),
+                    ("d/x", Some((b"x\n", EXECUTABLE))),
+                    ("d/l", Some((b"target", LINK))),
+                ],
+                ..CommitSpec::default()
+            });
+            let version = |path: &str, mode| {
+                Ok(Some(Version {
+                    id: entry_at(world, commit, path),
+                    mode,
+                }))
+            };
+            (
+                Bounds::DEFAULT,
+                commit,
+                vec![
+                    (b"d/f".to_vec(), version("d/f", REGULAR)),
+                    (b"d/x".to_vec(), version("d/x", EXECUTABLE)),
+                    (b"d/l".to_vec(), version("d/l", LINK)),
+                    (b"d".to_vec(), version("d", FOLDER)),
+                ],
+            )
+        },
+    ));
+    rows.push(lookup_row("a path under a removed subtree", |world| {
+        let (commit, _) = ticket_commit(world, REGULAR, b"x");
+        let id = item_id(500, 1);
+        let folder = entry_at(world, commit, &format!(".manyhands/tickets/{id}"));
+        world.remove_object(folder);
+        (
+            Bounds::DEFAULT,
+            commit,
+            vec![(
+                ticket_path(&id).into_bytes(),
+                Err(HistoryProblem::MissingObject(folder)),
+            )],
+        )
+    }));
+    rows.push(lookup_row(
+        "a removed blob at the end of the path",
+        |world| {
+            let (commit, blob) = ticket_commit(world, REGULAR, b"x");
+            world.remove_object(blob);
+            (
+                Bounds::DEFAULT,
+                commit,
+                vec![(
+                    ticket_path(&item_id(500, 1)).into_bytes(),
+                    Err(HistoryProblem::MissingObject(blob)),
+                )],
+            )
+        },
+    ));
+    rows.push(lookup_row("a commit that is not there", |_| {
+        let missing = Oid::from_bytes(&[7; 20]).unwrap();
+        (
+            Bounds::DEFAULT,
+            missing,
+            vec![(b"a".to_vec(), Err(HistoryProblem::MissingObject(missing)))],
+        )
+    }));
+    rows.push(lookup_row("a tree out of order", |world| {
+        let blob = file(world, "x");
+        let tree = world.raw_tree(&[(b"b", REGULAR, blob), (b"a", REGULAR, blob)], false);
+        (
+            Bounds::DEFAULT,
+            commit_of(world, tree, "x"),
+            // The same answer twice: a tree that failed is not remembered.
+            vec![
+                (b"a".to_vec(), Err(HistoryProblem::MalformedTree(tree))),
+                (b"a".to_vec(), Err(HistoryProblem::MalformedTree(tree))),
+            ],
+        )
+    }));
+    rows.push(lookup_row("a name repeated", |world| {
+        let blob = file(world, "x");
+        let tree = world.raw_tree(&[(b"a", REGULAR, blob), (b"a", REGULAR, blob)], false);
+        (
+            Bounds::DEFAULT,
+            commit_of(world, tree, "x"),
+            vec![(b"a".to_vec(), Err(HistoryProblem::MalformedTree(tree)))],
+        )
+    }));
+    rows.push(lookup_row("a file and a folder of one name", |world| {
+        let blob = file(world, "x");
+        let folder = world.raw_tree(&[(b"f", REGULAR, blob)], true);
+        let tree = world.raw_tree(&[(b"a", REGULAR, blob), (b"a", FOLDER, folder)], true);
+        (
+            Bounds::DEFAULT,
+            commit_of(world, tree, "x"),
+            vec![(b"a".to_vec(), Err(HistoryProblem::MalformedTree(tree)))],
+        )
+    }));
+    rows.push(lookup_row("a name with a slash", |world| {
+        let blob = file(world, "x");
+        let tree = world.raw_tree(&[(b"a/b", REGULAR, blob)], false);
+        (
+            Bounds::DEFAULT,
+            commit_of(world, tree, "x"),
+            vec![(b"c".to_vec(), Err(HistoryProblem::MalformedTree(tree)))],
+        )
+    }));
+    // Pass 1 of the tree check is shared; the modes and `.git` are not: a
+    // legacy mode or a `.git` entry beside the entry taken does not void it.
+    rows.push(lookup_row(
+        "a legacy mode and a .git beside the entry taken",
+        |world| {
+            let blob = file(world, "x");
+            let tree = world.raw_tree(
+                &[
+                    (b".git", REGULAR, blob),
+                    (b"new", REGULAR, blob),
+                    (b"old", 0o100664, blob),
+                ],
+                true,
+            );
+            let new = Version {
+                id: blob,
+                mode: REGULAR,
+            };
+            (
+                Bounds::DEFAULT,
+                commit_of(world, tree, "x"),
+                // The tree's names were checked by the first lookup; the entry
+                // the second takes is still judged, and the third is as the
+                // first.
+                vec![
+                    (b"new".to_vec(), Ok(Some(new))),
+                    (b"old".to_vec(), Err(HistoryProblem::MalformedTree(tree))),
+                    (b"new".to_vec(), Ok(Some(new))),
+                ],
+            )
+        },
+    ));
+    rows.push(lookup_row(
+        "an entry of another type than its mode says",
+        |world| {
+            let blob = file(world, "x");
+            let folder = world.raw_tree(&[(b"f", REGULAR, blob)], true);
+            let tree = world.raw_tree(&[(b"a", REGULAR, folder), (b"b", FOLDER, blob)], true);
+            (
+                Bounds::DEFAULT,
+                commit_of(world, tree, "x"),
+                vec![
+                    (b"a".to_vec(), Err(HistoryProblem::WrongObjectType(folder))),
+                    (b"b/f".to_vec(), Err(HistoryProblem::WrongObjectType(blob))),
+                ],
+            )
+        },
+    ));
+    rows.push(lookup_row("a submodule entry is a version", |world| {
+        let named = Oid::from_bytes(&[9; 20]).unwrap();
+        let tree = world.raw_tree(&[(b"sub", SUBMODULE, named)], true);
+        (
+            Bounds::DEFAULT,
+            commit_of(world, tree, "x"),
+            vec![(
+                b"sub".to_vec(),
+                Ok(Some(Version {
+                    id: named,
+                    mode: SUBMODULE,
+                })),
+            )],
+        )
+    }));
+    rows.push(lookup_row("a lookup counts toward no bound", |world| {
+        let commit = world.commit(&CommitSpec {
+            edits: &[("a/b/c/d/e.txt", Some((b"e\n", REGULAR)))],
+            ..CommitSpec::default()
+        });
+        let small = Bounds {
+            distinct_trees: 1,
+            entries_in_all: 1,
+            bytes_in_all: 1,
+            depth: 1,
+            path_bytes: 1,
+            snapshot_paths: 1,
+            snapshot_bytes: 1,
+            ..Bounds::DEFAULT
+        };
+        let found = Ok(Some(Version {
+            id: entry_at(world, commit, "a/b/c/d/e.txt"),
+            mode: REGULAR,
+        }));
+        (
+            small,
+            commit,
+            vec![
+                (b"a/b/c/d/e.txt".to_vec(), found.clone()),
+                (b"a/b/c/d/e.txt".to_vec(), found),
+            ],
+        )
+    }));
+    rows.push(lookup_row("a tree at the size bound", |world| {
+        let commit = world.commit(&CommitSpec {
+            edits: &[("a", Some((b"a\n", REGULAR)))],
+            ..CommitSpec::default()
+        });
+        let root = world.repository.find_commit(commit).unwrap().tree_id();
+        let found = Ok(Some(Version {
+            id: entry_at(world, commit, "a"),
+            mode: REGULAR,
+        }));
+        let bounds = Bounds {
+            tree_bytes: size_of(world, root),
+            ..Bounds::DEFAULT
+        };
+        (bounds, commit, vec![(b"a".to_vec(), found)])
+    }));
+    rows.push(lookup_row("a tree past the size bound", |world| {
+        let commit = world.commit(&CommitSpec {
+            edits: &[("a", Some((b"a\n", REGULAR)))],
+            ..CommitSpec::default()
+        });
+        let root = world.repository.find_commit(commit).unwrap().tree_id();
+        let bounds = Bounds {
+            tree_bytes: size_of(world, root) - 1,
+            ..Bounds::DEFAULT
+        };
+        (
+            bounds,
+            commit,
+            vec![(b"a".to_vec(), Err(HistoryProblem::TooLarge(Some(root))))],
+        )
+    }));
+    rows.push(lookup_row(
+        "a tree past the size bound, read from its header",
+        |world| {
+            let big = unparseable_tree(world, 64);
+            let tree = world.raw_tree(&[(b"a", FOLDER, big)], true);
+            (
+                Bounds {
+                    tree_bytes: 63,
+                    ..Bounds::DEFAULT
+                },
+                commit_of(world, tree, "x"),
+                vec![(b"a/b".to_vec(), Err(HistoryProblem::TooLarge(Some(big))))],
+            )
+        },
+    ));
+
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let world = World::new();
+        let (bounds, commit, lookups) = setup(&world);
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, bounds);
+        for (path, expected) in lookups {
+            let actual = lookup(&reader, commit, &path);
+            expect(
+                &mut wrong,
+                &format!("{label}: {}", String::from_utf8_lossy(&path)),
+                actual,
+                expected,
+            );
+        }
+    }
+
+    let id = item_id(500, 1);
+    let implementing = ticket_text(&id, "implementing").into_bytes();
+    let mut fronts: Vec<FrontRow> = Vec::new();
+    fronts.push(front_row("no ticket file", |world| {
+        (commit_of(world, empty(world), "x"), Ok(None))
+    }));
+    fronts.push(front_row("a ticket", |world| {
+        let text = ticket_text(&item_id(500, 1), "implementing");
+        (
+            ticket_commit(world, REGULAR, text.as_bytes()).0,
+            Ok(Some(Some("implementing".to_owned()))),
+        )
+    }));
+    let executable = implementing.clone();
+    fronts.push(front_row("an executable ticket file reads", move |world| {
+        (
+            ticket_commit(world, EXECUTABLE, &executable).0,
+            Ok(Some(Some("implementing".to_owned()))),
+        )
+    }));
+    fronts.push(front_row("a ticket file of exactly 256 KiB", |world| {
+        (
+            ticket_commit(world, REGULAR, &ticket_of_size(256 * 1024)).0,
+            Ok(Some(Some("implementing".to_owned()))),
+        )
+    }));
+    fronts.push(front_row("a ticket file of 257 KiB", |world| {
+        let (commit, blob) = ticket_commit(world, REGULAR, &ticket_of_size(257 * 1024));
+        (commit, Err(HistoryProblem::TooLarge(Some(blob))))
+    }));
+    let link = implementing.clone();
+    fronts.push(front_row("a symbolic link", move |world| {
+        (
+            ticket_commit(world, LINK, &link).0,
+            Err(HistoryProblem::TicketUnreadable),
+        )
+    }));
+    let submodule = implementing.clone();
+    fronts.push(front_row("a submodule entry", move |world| {
+        (
+            ticket_commit(world, SUBMODULE, &submodule).0,
+            Err(HistoryProblem::TicketUnreadable),
+        )
+    }));
+    fronts.push(front_row("a folder named ticket.md", |world| {
+        let id = item_id(500, 1).to_string();
+        let inner = world.raw_tree(&[(b"x", REGULAR, file(world, "x"))], true);
+        let folder = world.raw_tree(&[(b"ticket.md", FOLDER, inner)], true);
+        let tickets = world.raw_tree(&[(id.as_bytes(), FOLDER, folder)], true);
+        let manyhands = world.raw_tree(&[(b"tickets", FOLDER, tickets)], true);
+        let root = world.raw_tree(&[(b".manyhands", FOLDER, manyhands)], true);
+        (
+            commit_of(world, root, "x"),
+            Err(HistoryProblem::TicketUnreadable),
+        )
+    }));
+    for (label, bytes) in [
+        ("bytes that are not UTF-8", b"---\nid: \xff\n---\n".to_vec()),
+        (
+            "front matter that does not parse",
+            b"---\n: : [\n---\nbody\n".to_vec(),
+        ),
+        ("no front matter", b"just text\n".to_vec()),
+        (
+            "front matter that is not a mapping",
+            b"---\n- a\n---\n".to_vec(),
+        ),
+    ] {
+        fronts.push(front_row(label, move |world| {
+            (
+                ticket_commit(world, REGULAR, &bytes).0,
+                Err(HistoryProblem::TicketUnreadable),
+            )
+        }));
+    }
+    fronts.push(front_row("a tagged status", |world| {
+        let text = "---\nid: x\nstatus: !x merge_approved\n---\n";
+        (
+            ticket_commit(world, REGULAR, text.as_bytes()).0,
+            Ok(Some(Some("merge_approved".to_owned()))),
+        )
+    }));
+    fronts.push(front_row("a status that is a number", |world| {
+        let text = "---\nid: x\nstatus: 3\n---\n";
+        (
+            ticket_commit(world, REGULAR, text.as_bytes()).0,
+            Ok(Some(None)),
+        )
+    }));
+    fronts.push(front_row("no status", |world| {
+        let text = "---\nid: x\n---\n";
+        (
+            ticket_commit(world, REGULAR, text.as_bytes()).0,
+            Ok(Some(None)),
+        )
+    }));
+    fronts.push(front_row("the ticket's folder removed", |world| {
+        let (commit, _) = ticket_commit(world, REGULAR, b"x");
+        let folder = entry_at(
+            world,
+            commit,
+            &format!(".manyhands/tickets/{}", item_id(500, 1)),
+        );
+        world.remove_object(folder);
+        (commit, Err(HistoryProblem::MissingObject(folder)))
+    }));
+    for (label, setup) in fronts {
+        let world = World::new();
+        let (commit, expected) = setup(&world);
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, Bounds::DEFAULT);
+        let actual = ticket_front_matter(&reader, commit, &id)
+            .map(|front| front.map(|front| status_of(&front)));
+        expect(
+            &mut wrong,
+            &format!("front matter: {label}"),
+            actual,
+            expected,
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

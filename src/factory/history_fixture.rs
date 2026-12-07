@@ -51,6 +51,13 @@ pub(super) const WORKFLOW: &str = "statuses = [\"open\", \"implementing\", \"wai
     review_passed = \"notify\"\n\
     merge_ready = \"close\"\n";
 
+/// [`WORKFLOW`] without `reserved_fields`: the agent may change a ticket's
+/// `priority`.
+pub(super) fn workflow_without_priority() -> Workflow {
+    let text = WORKFLOW.replace("reserved_fields = [\"priority\"]", "reserved_fields = []");
+    parse_workflow(WORKFLOW_PATH, &text).expect("a valid workflow")
+}
+
 /// A path with its new bytes and mode, or `None` to remove it.
 pub(super) type Edit<'a> = (&'a str, Option<(&'a [u8], u32)>);
 
@@ -294,6 +301,42 @@ pub(super) fn ticket_text(id: &ItemId, status: &str) -> String {
     format!(
         "---\nid: {id}\ntitle: A ticket\ntype: task\nstatus: {status}\n\
          manyhands_managed: true\nmanyhands_kind: ticket\n---\nThe body.\n"
+    )
+}
+
+/// A conforming comment on the item `item`, written by `created_by` at second
+/// `created_at`, answering `parent` when it names one.
+pub(super) fn comment_text(
+    id: &ItemId,
+    item: &ItemId,
+    parent: Option<&ItemId>,
+    created_at: i64,
+    created_by: &str,
+) -> String {
+    let created_at = OffsetDateTime::from_unix_timestamp(created_at)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let parent = parent
+        .map(|parent| format!("parent_id: {parent}\n"))
+        .unwrap_or_default();
+    format!(
+        "---\nid: {id}\nitem_id: {item}\n{parent}created_at: {created_at}\n\
+         created_by: {created_by}\nmanyhands_managed: true\nmanyhands_kind: comment\n---\n\
+         A comment.\n"
+    )
+}
+
+/// The path of the comment `id` on the item `item`.
+pub(super) fn comment_path(item: &ItemId, id: &ItemId) -> String {
+    format!(".manyhands/comments/{item}/{id}.md")
+}
+
+/// A managed document with the ID `id` and the text `body`.
+pub(super) fn document_text(id: &ItemId, body: &str) -> String {
+    format!(
+        "---\nid: {id}\ntitle: A document\nmanyhands_managed: true\n\
+         manyhands_kind: document\n---\n{body}\n"
     )
 }
 
