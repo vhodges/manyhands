@@ -7,7 +7,7 @@ deps:
 cycle: '06'
 wave: '07'
 id: 01M91AM8JV71BNVYGNJHXTCAPR
-title: 'Wave 07 Cycle 06: The dispatcher'
+title: 'Wave 07 Cycle 06: The dispatcher: setup, store and choosing work'
 type: cycle
 status: open
 project: manyhands
@@ -15,20 +15,19 @@ team: core
 manyhands_managed: true
 manyhands_kind: ticket
 ---
-Wave 07 Cycle 06 (docs/Waves/wave-07-implementation-queues.md). Design: docs/RFC/implementation-queues.md (approved 2026-12-04, merged as 032c2ffc), sections "The factory directory", "The dispatcher", "Safety rails, notices and operating commands" and "Conflicts and parked tickets"; decisions 4, 6, 11, 12, 13 and 14, and PRD decisions 2 and 3. PRD: docs/PRD/implementation-queues.md (0.2, approved 2026-12-04), `MH-DISPATCH-001` to `MH-DISPATCH-006`, `MH-FIELD-004`, `MH-OPS-001` to `MH-OPS-003`, `MH-TRUST-002` and `MH-TRUST-003`. Design ticket: vh-z9tge. Depends on Cycles 03, 04 and 05. Cycles 07 and 08 depend on it.
+Wave 07 Cycle 06 (docs/Waves/wave-07-implementation-queues.md). Design: docs/RFC/implementation-queues.md (approved 2026-12-04, merged as 032c2ffc, with the dated amendments of Cycles 03 to 05), sections "The factory directory", "The dispatcher", "Safety rails, notices and operating commands" and "Conflicts and parked tickets"; decisions 4, 6, 11, 12, 13 and 14, and PRD decisions 2 and 3. PRD: docs/PRD/implementation-queues.md (0.4), `MH-DISPATCH-001` to `MH-DISPATCH-006`, `MH-FIELD-004`, `MH-OPS-001` to `MH-OPS-003`, `MH-TRUST-002` and `MH-TRUST-003`. Design ticket: vh-z9tge. Depends on Cycles 03, 04 and 05.
+
+Split on 2026-12-07 by the owner's decision, made while this Cycle was planned: this ticket is the dispatcher's foundations, and Cycle 06b (vh-ydygm, `01M998ZXJGAAEKNPAT1NB1WRF9`) runs workers, checks and publishes their work, closes tickets, and carries the end-to-end and SSH acceptance. Cycle 06b depends on this Cycle, and Cycles 07 and 08 depend on Cycle 06b.
 
 Scope:
 
-- The factory directory, `factory.toml` and the store (runs, ticket state, published commits, first-seen order, approvals, control requests), extending Cycle 04's store.
-- `factory setup` at the operator's terminal: clones (planning chooses the clone step), host approval, registration, the dispatcher's identity and key in `data/`.
-- `factory run`: the lock in `/tmp`, the key, the poll timer, pull-request repositories skipped with a notice; `--once`, `--until-idle` and `--dry-run`; one line, or one JSON object, per event.
-- Choosing work; the worker record written, published and cleared; the exchange (packs in and out, the defensive read, quarantine refs); the guard and the approval check; bringing the worker's tip into the ticket branch, adopting new tickets' branches and publishing with `item sync`; the `close` and `notify` actions; notices through the environment and standard input.
-- Rails (timeout, maximum runs, stuck, backoff, rate limits), parked tickets on conflicts, restart recovery, and `factory stop`, `status` and `clear`; `platform_unsupported` off Linux.
-- Workers run through a fake harness in this Cycle; the sandbox and real harnesses are Cycle 07.
-- The runtime, authentication and Git workflow RFC amendments and the CLI contract rows.
+- The factory directory, `factory.toml` (the repositories, each agent's workers by name, the operator's identity, the notice command, the poll interval, and the settings Cycles 06b and 07 read) and the store, extending Cycle 04's: runs, ticket state, the commits seen from the remote with the order they were first seen, the commits the factory published with the status their run began at, and control requests; `FactoryRecords` over them.
+- `factory setup` at the operator's terminal: it checks and adopts the operator's `git clone` of each repository, approves each host after showing its fingerprint, registers each clone, sets the dispatcher's identity, imports and selects the key in `data/`, and asks the operator to confirm that the remote runs no CI with the repository's secrets or a write token on ticket branches (Cycle 05's obligation 11).
+- Choosing work: `take` evaluated across repositories, `person_commented_since` and `changed_since` from the store, the exclusions and the order; agents paused for governance, waiting approvals, invalid sets and definitions holding format characters, with a notice to the operator.
+- `factory run` as a resident process that holds the lock, uses the key, polls on its timer, records what it sees, skips pull-request repositories with a notice and shows what each worker would take, but starts no worker; `--dry-run`; `factory stop`, `status` and `clear`; `platform_unsupported` off Linux.
+- A test seam for publication, so that library tests fetch from and push to a local bare repository in place of SSH.
+- The RFC amendments and the CLI contract rows for these.
 
-Planning may split this Cycle in two, for example the directory, setup, store and choosing work first, then running, checking and publishing.
+Acceptance: library tests for the store and its records, setup, choosing work and pausing, and the resident loop with an injected clock; CLI integration tests, without SSH, for the new commands' inputs, outputs and codes.
 
-Acceptance: the library end-to-end test with a fake harness through implement, review, approval and close, with a guard refusal and a conflict; restart cases at each step; rails with an injected clock; one SSH case in which the dispatcher publishes and closes over the SSH harness, with the reason written in the plan.
-
-Plan it with the planning-a-cycle skill against current main. Tests follow AGENTS.md's Testing Strategy: library tests first, the poll's test seam and a new seam for publication, and the one SSH case only.
+Plan it with the planning-a-cycle skill against current main. Tests follow AGENTS.md's Testing Strategy.
