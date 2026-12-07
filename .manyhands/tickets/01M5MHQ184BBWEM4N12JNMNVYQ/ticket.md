@@ -2,7 +2,7 @@
 id: 01M5MHQ184BBWEM4N12JNMNVYQ
 title: Discovery's marker scan stops in the build folder and reports it as unreadable
 type: defect
-status: open
+status: superseded
 project: manyhands
 team: core
 manyhands_managed: true
