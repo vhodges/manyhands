@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, fmt::Debug};
 use git2::{ObjectType, Oid};
 
 use super::{
-    history::{Bounds, HistoryProblem, Reader, check_repository, reachable},
+    history::{
+        Bounds, HistoryProblem, Reader, Version, check_repository, merge_base, reachable, snapshot,
+    },
     history_fixture::{CommitSpec, REGULAR, World},
 };
 
@@ -1131,6 +1133,494 @@ fn the_default_bounds_are_k3() {
             bytes_in_all: 1024 * 1024 * 1024,
             depth: 128,
             path_bytes: 4096,
+            snapshot_paths: 8_000_000,
+            snapshot_bytes: 512 * 1024 * 1024,
         }
     );
+}
+
+/// The one merge base two commits must have (K-4): a fork gives its base,
+/// unrelated histories and a criss-cross refuse with a reason of their own,
+/// and a commit that cannot be read is no base at all: one of the two named
+/// is `MissingObject`, one deeper in the history is not `NoMergeBase`.
+#[test]
+fn merge_bases_must_be_one() {
+    enum Want {
+        Is(Result<Oid, HistoryProblem>),
+        /// An error that is not `NoMergeBase`, whatever its message.
+        Unreadable,
+    }
+    type Row = (&'static str, fn(&World) -> (Oid, Oid, Option<Oid>, Want));
+    let rows: Vec<Row> = vec![
+        ("a fork gives its one base", |world| {
+            let root = commit(world, &[], "root");
+            let a = commit(world, &[root], "a");
+            let b = commit(world, &[root], "b");
+            (a, b, None, Want::Is(Ok(root)))
+        }),
+        ("a commit and its ancestor give the ancestor", |world| {
+            let c = chain(world, 3);
+            (c[2], c[0], None, Want::Is(Ok(c[0])))
+        }),
+        ("unrelated histories give NoMergeBase", |world| {
+            let a = commit(world, &[], "a");
+            let b = commit(world, &[], "b");
+            (a, b, None, Want::Is(Err(HistoryProblem::NoMergeBase(a, b))))
+        }),
+        ("a criss-cross gives SeveralMergeBases", |world| {
+            let root = commit(world, &[], "root");
+            let x = commit(world, &[root], "x");
+            let y = commit(world, &[root], "y");
+            let first = commit(world, &[x, y], "first");
+            let second = commit(world, &[y, x], "second");
+            (
+                first,
+                second,
+                None,
+                Want::Is(Err(HistoryProblem::SeveralMergeBases(first, second))),
+            )
+        }),
+        ("the first commit removed is MissingObject", |world| {
+            let root = commit(world, &[], "root");
+            let a = commit(world, &[root], "a");
+            let b = commit(world, &[root], "b");
+            (
+                a,
+                b,
+                Some(a),
+                Want::Is(Err(HistoryProblem::MissingObject(a))),
+            )
+        }),
+        ("the second commit removed is MissingObject", |world| {
+            let root = commit(world, &[], "root");
+            let a = commit(world, &[root], "a");
+            let b = commit(world, &[root], "b");
+            (
+                a,
+                b,
+                Some(b),
+                Want::Is(Err(HistoryProblem::MissingObject(b))),
+            )
+        }),
+        (
+            "a commit deeper in the history removed is no NoMergeBase",
+            |world| {
+                let root = commit(world, &[], "root");
+                let a = commit(world, &[root], "a");
+                let b = commit(world, &[root], "b");
+                (a, b, Some(root), Want::Unreadable)
+            },
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let world = World::new();
+        let (a, b, removed, want) = setup(&world);
+        if let Some(oid) = removed {
+            world.remove_object(oid);
+        }
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, Bounds::DEFAULT);
+        let actual = merge_base(&reader, a, b);
+        match want {
+            Want::Is(expected) => expect(&mut wrong, label, actual, expected),
+            Want::Unreadable => {
+                if !matches!(actual, Err(HistoryProblem::Unreadable(_))) {
+                    wrong.push(format!("{label}: {actual:?}, expected Unreadable"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A person's parentless commit whose tree is `tree`.
+fn commit_of(world: &World, tree: Oid, message: &str) -> Oid {
+    world.commit(&CommitSpec {
+        tree: Some(tree),
+        message: message.as_bytes(),
+        ..CommitSpec::default()
+    })
+}
+
+/// The empty tree, written.
+fn empty(world: &World) -> Oid {
+    world.raw_tree(&[], true)
+}
+
+/// A version of a blob of `text` at `mode`.
+fn version(world: &World, text: &str, mode: u32) -> Version {
+    Version {
+        id: file(world, text),
+        mode,
+    }
+}
+
+/// What a row of the snapshots expects.
+enum Held {
+    /// Exactly these paths for the last commit, with their versions.
+    Paths(Vec<(&'static str, Version)>),
+    /// This many paths for the last commit.
+    Count(usize),
+    /// A `TooLarge` naming this tree, with nothing more held than before the
+    /// snapshot began: it refused before it enumerated.
+    Refused(Oid),
+}
+
+type SnapshotRow = (String, Box<dyn Fn(&World) -> (Bounds, Vec<Oid>, Held)>);
+
+fn snapshot_row(
+    label: impl Into<String>,
+    setup: impl Fn(&World) -> (Bounds, Vec<Oid>, Held) + 'static,
+) -> SnapshotRow {
+    (label.into(), Box::new(setup))
+}
+
+/// `levels` of `{a: X, b: X}` over `bottom`, the root last.
+fn doubled_over(world: &World, bottom: Oid, levels: usize) -> Oid {
+    let mut tree = bottom;
+    for _ in 0..levels {
+        tree = world.raw_tree(&[(b"a", FOLDER, tree), (b"b", FOLDER, tree)], true);
+    }
+    tree
+}
+
+/// `{f, e1: E, e2: E, e3: E}`: one file and three empty folders.
+fn file_and_empty_folders(world: &World) -> Oid {
+    let e = empty(world);
+    world.raw_tree(
+        &[
+            (b"f", REGULAR, file(world, "leaf")),
+            (b"e1", FOLDER, e),
+            (b"e2", FOLDER, e),
+            (b"e3", FOLDER, e),
+        ],
+        true,
+    )
+}
+
+/// What a snapshot holds and refuses (K-3, X-4): the files, links and
+/// submodule entries of a commit with their raw modes, no path for an empty
+/// folder, and the paths and their bytes in all counted across the check's
+/// snapshots, each refusing before any path is enumerated when the tree's
+/// counts say it must.
+#[test]
+fn snapshots() {
+    let mut rows: Vec<SnapshotRow> = Vec::new();
+
+    rows.push(snapshot_row(
+        "nested files, an executable, a link and a submodule",
+        |world| {
+            let readme = version(world, "readme", REGULAR);
+            let run = version(world, "run", EXECUTABLE);
+            let link = version(world, "target", LINK);
+            let module = version(world, "module", REGULAR);
+            let sub = Version {
+                id: Oid::from_bytes(&[7; 20]).unwrap(),
+                mode: SUBMODULE,
+            };
+            let bin = world.raw_tree(&[(b"run", EXECUTABLE, run.id)], true);
+            let lib = world.raw_tree(&[(b"mod.rs", REGULAR, module.id)], true);
+            let src = world.raw_tree(&[(b"lib", FOLDER, lib)], true);
+            let root = world.raw_tree(
+                &[
+                    (b"README", REGULAR, readme.id),
+                    (b"bin", FOLDER, bin),
+                    (b"link", LINK, link.id),
+                    (b"src", FOLDER, src),
+                    (b"sub", SUBMODULE, sub.id),
+                ],
+                true,
+            );
+            let held = Held::Paths(vec![
+                ("README", readme),
+                ("bin/run", run),
+                ("link", link),
+                ("src/lib/mod.rs", module),
+                ("sub", sub),
+            ]);
+            (Bounds::DEFAULT, vec![commit_of(world, root, "c")], held)
+        },
+    ));
+    rows.push(snapshot_row("an empty folder holds no path", |world| {
+        let leaf = version(world, "leaf", REGULAR);
+        let e = empty(world);
+        let inner = world.raw_tree(&[(b"e", FOLDER, e)], true);
+        let root = world.raw_tree(
+            &[
+                (b"d", FOLDER, inner),
+                (b"e", FOLDER, e),
+                (b"f", REGULAR, leaf.id),
+            ],
+            true,
+        );
+        (
+            Bounds::DEFAULT,
+            vec![commit_of(world, root, "c")],
+            Held::Paths(vec![("f", leaf)]),
+        )
+    }));
+    rows.push(snapshot_row("the empty tree holds nothing", |world| {
+        let root = empty(world);
+        (
+            Bounds::DEFAULT,
+            vec![commit_of(world, root, "c")],
+            Held::Paths(vec![]),
+        )
+    }));
+
+    // Paths in all.
+    fn three_files(world: &World) -> Oid {
+        world.raw_tree(
+            &[
+                (b"a", REGULAR, file(world, "a")),
+                (b"b", REGULAR, file(world, "b")),
+                (b"c", REGULAR, file(world, "c")),
+            ],
+            true,
+        )
+    }
+    fn three(world: &World) -> Vec<(&'static str, Version)> {
+        vec![
+            ("a", version(world, "a", REGULAR)),
+            ("b", version(world, "b", REGULAR)),
+            ("c", version(world, "c", REGULAR)),
+        ]
+    }
+    rows.push(snapshot_row("three paths at a bound of three", |world| {
+        let root = three_files(world);
+        let bounds = Bounds {
+            snapshot_paths: 3,
+            ..Bounds::DEFAULT
+        };
+        (
+            bounds,
+            vec![commit_of(world, root, "c")],
+            Held::Paths(three(world)),
+        )
+    }));
+    rows.push(snapshot_row("three paths at a bound of two", |world| {
+        let root = three_files(world);
+        let bounds = Bounds {
+            snapshot_paths: 2,
+            ..Bounds::DEFAULT
+        };
+        (
+            bounds,
+            vec![commit_of(world, root, "c")],
+            Held::Refused(root),
+        )
+    }));
+    rows.push(snapshot_row(
+        "two snapshots of two paths at a bound of four",
+        |world| {
+            let one = world.raw_tree(
+                &[
+                    (b"a", REGULAR, file(world, "a")),
+                    (b"b", REGULAR, file(world, "b")),
+                ],
+                true,
+            );
+            let two = world.raw_tree(
+                &[
+                    (b"c", REGULAR, file(world, "c")),
+                    (b"d", REGULAR, file(world, "d")),
+                ],
+                true,
+            );
+            let bounds = Bounds {
+                snapshot_paths: 4,
+                ..Bounds::DEFAULT
+            };
+            let held = Held::Paths(vec![
+                ("c", version(world, "c", REGULAR)),
+                ("d", version(world, "d", REGULAR)),
+            ]);
+            (
+                bounds,
+                vec![commit_of(world, one, "one"), commit_of(world, two, "two")],
+                held,
+            )
+        },
+    ));
+    rows.push(snapshot_row(
+        "a second snapshot one path past the bound in all",
+        |world| {
+            let one = world.raw_tree(
+                &[
+                    (b"a", REGULAR, file(world, "a")),
+                    (b"b", REGULAR, file(world, "b")),
+                ],
+                true,
+            );
+            let two = world.raw_tree(
+                &[
+                    (b"c", REGULAR, file(world, "c")),
+                    (b"d", REGULAR, file(world, "d")),
+                ],
+                true,
+            );
+            let bounds = Bounds {
+                snapshot_paths: 3,
+                ..Bounds::DEFAULT
+            };
+            (
+                bounds,
+                vec![commit_of(world, one, "one"), commit_of(world, two, "two")],
+                Held::Refused(two),
+            )
+        },
+    ));
+
+    // Path bytes in all: `p/f`, `p/gg`, `q/f`, `q/gg` are 3 + 4 + 3 + 4.
+    fn shared_folder(world: &World) -> Oid {
+        let x = world.raw_tree(
+            &[
+                (b"f", REGULAR, file(world, "f")),
+                (b"gg", REGULAR, file(world, "g")),
+            ],
+            true,
+        );
+        world.raw_tree(&[(b"p", FOLDER, x), (b"q", FOLDER, x)], true)
+    }
+    rows.push(snapshot_row(
+        "fourteen path bytes at a bound of 14",
+        |world| {
+            let root = shared_folder(world);
+            let bounds = Bounds {
+                snapshot_bytes: 14,
+                ..Bounds::DEFAULT
+            };
+            let held = Held::Paths(vec![
+                ("p/f", version(world, "f", REGULAR)),
+                ("p/gg", version(world, "g", REGULAR)),
+                ("q/f", version(world, "f", REGULAR)),
+                ("q/gg", version(world, "g", REGULAR)),
+            ]);
+            (bounds, vec![commit_of(world, root, "c")], held)
+        },
+    ));
+    rows.push(snapshot_row(
+        "fourteen path bytes at a bound of 13",
+        |world| {
+            let root = shared_folder(world);
+            let bounds = Bounds {
+                snapshot_bytes: 13,
+                ..Bounds::DEFAULT
+            };
+            (
+                bounds,
+                vec![commit_of(world, root, "c")],
+                Held::Refused(root),
+            )
+        },
+    ));
+
+    // The hostile shapes of X-4.
+    rows.push(snapshot_row(
+        "a 21-level tree of {a: T, b: T} past the bound, before any path",
+        |world| {
+            let leaf = world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true);
+            let root = doubled_over(world, leaf, 21);
+            let bounds = Bounds {
+                snapshot_paths: 1_000_000,
+                ..Bounds::DEFAULT
+            };
+            (
+                bounds,
+                vec![commit_of(world, root, "c")],
+                Held::Refused(root),
+            )
+        },
+    ));
+    rows.push(snapshot_row(
+        "a 40-level tree of {a: E, b: E} over the empty tree holds no path",
+        |world| {
+            let root = doubled_over(world, empty(world), 40);
+            let bounds = Bounds {
+                snapshot_paths: 1,
+                snapshot_bytes: 1,
+                ..Bounds::DEFAULT
+            };
+            (
+                bounds,
+                vec![commit_of(world, root, "c")],
+                Held::Paths(vec![]),
+            )
+        },
+    ));
+    rows.push(snapshot_row(
+        "one file and empty folders reached 2^10 ways at a bound of 2^10",
+        |world| {
+            let root = doubled_over(world, file_and_empty_folders(world), 10);
+            let bounds = Bounds {
+                snapshot_paths: 1 << 10,
+                ..Bounds::DEFAULT
+            };
+            (
+                bounds,
+                vec![commit_of(world, root, "c")],
+                Held::Count(1 << 10),
+            )
+        },
+    ));
+    rows.push(snapshot_row(
+        "one file and empty folders reached 2^10 ways at a bound of 2^10 - 1",
+        |world| {
+            let root = doubled_over(world, file_and_empty_folders(world), 10);
+            let bounds = Bounds {
+                snapshot_paths: (1 << 10) - 1,
+                ..Bounds::DEFAULT
+            };
+            (
+                bounds,
+                vec![commit_of(world, root, "c")],
+                Held::Refused(root),
+            )
+        },
+    ));
+
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let world = World::new();
+        let (bounds, commits, want) = setup(&world);
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, bounds);
+        let mut last = None;
+        let mut before = reader.held();
+        for commit in commits {
+            before = reader.held();
+            last = Some(snapshot(&reader, commit));
+        }
+        let last = last.expect("a row with a commit");
+        match (want, last) {
+            (Held::Paths(expected), Ok(taken)) => {
+                let actual: Vec<(Vec<u8>, Version)> = taken.paths.into_iter().collect();
+                let expected: Vec<(Vec<u8>, Version)> = expected
+                    .into_iter()
+                    .map(|(path, version)| (path.as_bytes().to_vec(), version))
+                    .collect();
+                expect(&mut wrong, &label, actual, expected);
+            }
+            (Held::Count(count), Ok(taken)) => {
+                expect(&mut wrong, &label, taken.paths.len(), count);
+            }
+            (Held::Refused(tree), Err(problem)) => {
+                expect(
+                    &mut wrong,
+                    &label,
+                    problem,
+                    HistoryProblem::TooLarge(Some(tree)),
+                );
+                expect(
+                    &mut wrong,
+                    &format!("{label}, what is held"),
+                    reader.held(),
+                    before,
+                );
+            }
+            (_, answer) => wrong.push(format!("{label}: {answer:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

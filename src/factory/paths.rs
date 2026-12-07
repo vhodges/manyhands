@@ -3,6 +3,9 @@
 //! would keep only one, and the special fold that finds the names Git and
 //! Manyhands give a meaning to.
 
+use std::collections::HashMap;
+
+use git2::Tree;
 use icu_normalizer::ComposingNormalizerBorrowed;
 
 /// The fold of a name (K-9): normalised to NFC, each character taken to its
@@ -102,4 +105,69 @@ fn is_short_name(name: &[u8], long: &[u8], shortname_prefix: &[u8]) -> bool {
         }
     }
     only_spaces_and_dots(&name[8..])
+}
+
+/// What rule 6 refuses in a tree's names (K-9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PathProblem {
+    /// A name that is not UTF-8, as its bytes.
+    NotUtf8(Vec<u8>),
+    /// A root entry that is `.manyhands` to a file system and is not exactly
+    /// that name.
+    ManyhandsAlias(String),
+    /// A root entry shaped like an NTFS short name.
+    ShortName(String),
+    /// Two names that fold alike, in byte order.
+    FoldsAlike(String, String),
+}
+
+/// K-9 for one tree, in its order: a name that is not UTF-8; at the root, an
+/// alias of `.manyhands` and a short-name shape; two names that fold alike.
+/// Two paths that fold alike always meet as two entries of one tree, so
+/// every tree of a commit checked once covers every path.
+pub(crate) fn check_tree_names(tree: &Tree<'_>, is_root: bool) -> Result<(), PathProblem> {
+    for entry in tree.iter() {
+        if std::str::from_utf8(entry.name_bytes()).is_err() {
+            return Err(PathProblem::NotUtf8(entry.name_bytes().to_vec()));
+        }
+    }
+    if is_root {
+        for entry in tree.iter() {
+            let name = entry.name_bytes();
+            let text = String::from_utf8_lossy(name);
+            if name != b".manyhands" && special_fold(name) == ".manyhands" {
+                return Err(PathProblem::ManyhandsAlias(text.into_owned()));
+            }
+            if has_short_name_shape(&text) {
+                return Err(PathProblem::ShortName(text.into_owned()));
+            }
+        }
+    }
+    let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
+    for entry in tree.iter() {
+        let name = entry.name_bytes();
+        let text = String::from_utf8_lossy(name);
+        if let Some(before) = seen.insert(fold(&text), name.to_vec()) {
+            let (first, second) = if before.as_slice() < name {
+                (before, name.to_vec())
+            } else {
+                (name.to_vec(), before)
+            };
+            return Err(PathProblem::FoldsAlike(
+                String::from_utf8_lossy(&first).into_owned(),
+                String::from_utf8_lossy(&second).into_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a name is one to six characters, `~` and a digit: the shape of an
+/// NTFS short name, whose hashed form for `.manyhands` is not known (R-19).
+fn has_short_name_shape(name: &str) -> bool {
+    let mut characters = name.chars().rev();
+    let digit = characters.next().is_some_and(|last| last.is_ascii_digit());
+    let tilde = characters.next() == Some('~');
+    let stem = characters.count();
+    digit && tilde && (1..=6).contains(&stem)
 }

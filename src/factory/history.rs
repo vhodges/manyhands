@@ -9,10 +9,12 @@
 use std::{
     cell::RefCell,
     cmp::Ordering,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Display,
     fs, io,
+    ops::Bound,
     path::Path,
+    rc::Rc,
 };
 
 use git2::{Commit, ErrorClass, ErrorCode, ObjectType, Oid, Repository, Tree, TreeEntry};
@@ -44,6 +46,10 @@ pub(crate) enum HistoryProblem {
     /// An object over its size bound, or more than a bound allows; with the
     /// object when one is to blame.
     TooLarge(Option<Oid>),
+    /// Two commits with no merge base: the first and the second.
+    NoMergeBase(Oid, Oid),
+    /// Two commits with more than one merge base.
+    SeveralMergeBases(Oid, Oid),
     /// Something that cannot be read, with the reason.
     Unreadable(String),
 }
@@ -71,6 +77,10 @@ pub(crate) struct Bounds {
     pub(crate) depth: usize,
     /// The length of a path in a walk.
     pub(crate) path_bytes: usize,
+    /// Paths held in snapshots, in all.
+    pub(crate) snapshot_paths: usize,
+    /// The bytes of those paths, in all.
+    pub(crate) snapshot_bytes: usize,
 }
 
 impl Bounds {
@@ -84,6 +94,8 @@ impl Bounds {
         bytes_in_all: 1024 * 1024 * 1024,
         depth: 128,
         path_bytes: 4096,
+        snapshot_paths: 8_000_000,
+        snapshot_bytes: 512 * 1024 * 1024,
     };
 }
 
@@ -165,6 +177,11 @@ struct Counters {
     bytes: usize,
     /// The extent of each tree a walk has finished.
     extents: HashMap<Oid, Extent>,
+    /// What each tree a snapshot has counted expands to (X-4).
+    leaves: HashMap<Oid, Rc<Leaves>>,
+    /// Paths held by the check's snapshots so far, and their bytes.
+    held_paths: usize,
+    held_bytes: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -178,6 +195,12 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn repository(&self) -> &'a Repository {
         self.repository
+    }
+
+    /// The paths the check's snapshots hold so far, and their bytes.
+    pub(crate) fn held(&self) -> (usize, usize) {
+        let counters = self.counters.borrow();
+        (counters.held_paths, counters.held_bytes)
     }
 
     /// The type and the size of `oid`, without reading its content.
@@ -572,5 +595,379 @@ impl Walk<'_> {
         }
         self.pending.push(oid);
         Ok(())
+    }
+}
+
+/// A path's version at a commit: the object ID and the raw mode of its
+/// entry. A path with none is absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub(crate) id: Oid,
+    pub(crate) mode: u32,
+}
+
+/// A commit's whole tree as a map from path to version: files, links and
+/// submodule entries only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) paths: BTreeMap<Vec<u8>, Version>,
+}
+
+impl Snapshot {
+    pub(crate) fn get(&self, path: &[u8]) -> Option<Version> {
+        self.paths.get(path).copied()
+    }
+}
+
+/// What merging two versions of a path over their base makes of it (K-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Merged {
+    /// The path is in neither.
+    Absent,
+    /// The path's version in the merge.
+    Version(Version),
+    /// Both changed it, or a file is against a folder.
+    Conflict,
+}
+
+/// The decision of K-6 for one path, from its version in the base and in the
+/// two sides: the other side's when this one is unchanged, this one's when
+/// the other is unchanged or the same, a conflict otherwise. A file against a
+/// folder is not seen here: [`merge_paths`] sees it.
+pub(crate) fn merge_path(
+    base: Option<Version>,
+    ours: Option<Version>,
+    theirs: Option<Version>,
+) -> Merged {
+    let chosen = if ours == base {
+        theirs
+    } else if theirs == base || theirs == ours {
+        ours
+    } else {
+        return Merged::Conflict;
+    };
+    chosen.map_or(Merged::Absent, Merged::Version)
+}
+
+/// The merge of `ours` and `theirs` over `base`, path by path (K-6): every
+/// path that is not absent from it, in path order. A path that is a file in
+/// the merge while another path is below it is a conflict, and so is each
+/// path below it, since no tree holds both.
+pub(crate) fn merge_paths(
+    base: &Snapshot,
+    ours: &Snapshot,
+    theirs: &Snapshot,
+) -> BTreeMap<Vec<u8>, Merged> {
+    let paths: BTreeSet<&Vec<u8>> = base
+        .paths
+        .keys()
+        .chain(ours.paths.keys())
+        .chain(theirs.paths.keys())
+        .collect();
+    let mut merged = BTreeMap::new();
+    for path in paths {
+        match merge_path(base.get(path), ours.get(path), theirs.get(path)) {
+            Merged::Absent => {}
+            other => {
+                merged.insert(path.clone(), other);
+            }
+        }
+    }
+    let mut clashes: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for (path, outcome) in &merged {
+        if !matches!(outcome, Merged::Version(_)) {
+            continue;
+        }
+        let mut folder = path.clone();
+        folder.push(b'/');
+        let below = merged
+            .range::<[u8], _>((Bound::Included(folder.as_slice()), Bound::Unbounded))
+            .take_while(|(other, _)| other.starts_with(&folder));
+        let mut found = false;
+        for (other, _) in below {
+            clashes.insert(other.clone());
+            found = true;
+        }
+        if found {
+            clashes.insert(path.clone());
+        }
+    }
+    for path in clashes {
+        merged.insert(path, Merged::Conflict);
+    }
+    merged
+}
+
+/// What a tree expands to in a snapshot (X-4).
+struct Leaves {
+    /// The paths below it (files, links and submodule entries, a folder named
+    /// k times counting k times), saturating one past the paths bound.
+    count: usize,
+    /// The bytes of those paths below it, saturating one past the bytes bound.
+    bytes: usize,
+    /// For a tree with an empty folder in it: its other entries.
+    stored: Option<Stored>,
+}
+
+/// Entries kept so that a snapshot can walk them without reading their tree
+/// again: the names in one buffer, each entry's end in it, its mode and ID.
+struct Stored {
+    names: Vec<u8>,
+    entries: Vec<(u32, u32, Oid)>,
+}
+
+/// The one commit that is the merge base of `a` and `b` (K-4). Both commits
+/// are read first, through the reader: libgit2 reports a commit it cannot
+/// read deeper in the history as a generic error and a missing base as
+/// `NotFound`, and picks one of several bases by commit time, which a worker
+/// chooses.
+pub(crate) fn merge_base(reader: &Reader<'_>, a: Oid, b: Oid) -> Result<Oid, HistoryProblem> {
+    reader.commit(a)?;
+    reader.commit(b)?;
+    match reader.repository.merge_bases(a, b) {
+        Ok(bases) => match bases.as_ref() {
+            [base] => Ok(*base),
+            [] => Err(HistoryProblem::NoMergeBase(a, b)),
+            _ => Err(HistoryProblem::SeveralMergeBases(a, b)),
+        },
+        Err(error) if error.code() == ErrorCode::NotFound => Err(HistoryProblem::NoMergeBase(a, b)),
+        Err(error) => Err(unreadable(error)),
+    }
+}
+
+/// The snapshot of `commit`, counted toward the check's bounds (K-3, X-4).
+///
+/// The commit's trees go through the reader first. Then the tree's leaf
+/// count and byte total, which the reader keeps for each distinct tree, say
+/// what the snapshot will hold: it refuses `TooLarge`, naming the root tree,
+/// before it enumerates anything when those and what the check holds already
+/// pass a bound. The walk after that never enters a folder that holds no path,
+/// and reads a tree with an empty folder in it from the entries stored for it.
+pub(crate) fn snapshot(reader: &Reader<'_>, commit: Oid) -> Result<Snapshot, HistoryProblem> {
+    let root = reader.commit(commit)?.tree_id();
+    reader.check_trees(root)?;
+    let leaves = reader.leaves(root)?;
+    let (held_paths, held_bytes) = reader.held();
+    if leaves.count.saturating_add(held_paths) > reader.bounds.snapshot_paths
+        || leaves.bytes.saturating_add(held_bytes) > reader.bounds.snapshot_bytes
+    {
+        return Err(HistoryProblem::TooLarge(Some(root)));
+    }
+    let mut taken = Snapshot::default();
+    let mut path: Vec<u8> = Vec::new();
+    let mut stack = vec![Level {
+        oid: root,
+        source: Source::of(reader, root, &leaves)?,
+        next: 0,
+        prefix: 0,
+    }];
+    while let Some(top) = stack.len().checked_sub(1) {
+        let level = &mut stack[top];
+        path.truncate(level.prefix);
+        let Some((mode, id)) = level.source.entry(level.next, &mut path) else {
+            stack.pop();
+            continue;
+        };
+        level.next += 1;
+        if mode == FOLDER as u32 {
+            let child = reader.known_leaves(id)?;
+            if child.count == 0 {
+                continue;
+            }
+            let source = Source::of(reader, id, &child)?;
+            path.push(b'/');
+            let prefix = path.len();
+            let oid = id;
+            stack.push(Level {
+                oid,
+                source,
+                next: 0,
+                prefix,
+            });
+        } else {
+            reader.hold(level.oid, path.len())?;
+            taken.paths.insert(path.clone(), Version { id, mode });
+        }
+    }
+    Ok(taken)
+}
+
+/// A tree on the route of a [`snapshot`] walk.
+struct Level<'a> {
+    oid: Oid,
+    source: Source<'a>,
+    next: usize,
+    /// The bytes of path before this tree's entry names.
+    prefix: usize,
+}
+
+/// Where a snapshot reads a tree's entries from.
+enum Source<'a> {
+    /// The entries stored for a tree with an empty folder in it.
+    Stored(Rc<Leaves>),
+    /// The tree, read.
+    Read(Tree<'a>),
+}
+
+impl<'a> Source<'a> {
+    fn of(
+        reader: &Reader<'a>,
+        oid: Oid,
+        leaves: &Rc<Leaves>,
+    ) -> Result<Source<'a>, HistoryProblem> {
+        if leaves.stored.is_some() {
+            Ok(Source::Stored(Rc::clone(leaves)))
+        } else {
+            Ok(Source::Read(reader.tree(oid)?))
+        }
+    }
+
+    /// The `index`th entry: its name appended to `path`, its raw mode and
+    /// object.
+    fn entry(&self, index: usize, path: &mut Vec<u8>) -> Option<(u32, Oid)> {
+        match self {
+            Source::Stored(leaves) => {
+                let stored = leaves.stored.as_ref()?;
+                let &(end, mode, id) = stored.entries.get(index)?;
+                let start = match index.checked_sub(1) {
+                    Some(before) => stored.entries[before].0 as usize,
+                    None => 0,
+                };
+                path.extend_from_slice(&stored.names[start..end as usize]);
+                Some((mode, id))
+            }
+            Source::Read(tree) => {
+                let entry = tree.get(index)?;
+                path.extend_from_slice(entry.name_bytes());
+                Some((entry.filemode_raw() as u32, entry.id()))
+            }
+        }
+    }
+}
+
+impl<'a> Reader<'a> {
+    /// What a validated tree expands to in a snapshot, from `root` down, each
+    /// distinct tree once: for each tree its path count and byte total, with
+    /// a folder named k times counting k times, saturating one past the
+    /// bounds; and, for a tree with an empty folder in it, its other entries.
+    /// `check_trees` has been through `root`: the walk is a stack as deep as
+    /// the depth bound.
+    fn leaves(&self, root: Oid) -> Result<Rc<Leaves>, HistoryProblem> {
+        if let Some(known) = self.counters.borrow().leaves.get(&root) {
+            return Ok(Rc::clone(known));
+        }
+        struct Frame<'t> {
+            oid: Oid,
+            tree: Tree<'t>,
+            next: usize,
+        }
+        let mut stack = vec![Frame {
+            oid: root,
+            tree: self.tree(root)?,
+            next: 0,
+        }];
+        while let Some(top) = stack.len().checked_sub(1) {
+            let frame = &mut stack[top];
+            let next = frame.tree.get(frame.next).map(|entry| {
+                let id = entry.id();
+                (id, entry.filemode_raw() == FOLDER)
+            });
+            if let Some((id, folder)) = next {
+                frame.next += 1;
+                if folder && !self.counters.borrow().leaves.contains_key(&id) {
+                    let tree = self.tree(id)?;
+                    stack.push(Frame {
+                        oid: id,
+                        tree,
+                        next: 0,
+                    });
+                }
+            } else if let Some(done) = stack.pop() {
+                let leaves = self.expand(&done.tree);
+                self.counters
+                    .borrow_mut()
+                    .leaves
+                    .insert(done.oid, Rc::new(leaves));
+            }
+        }
+        self.known_leaves(root)
+    }
+
+    /// The leaves of a tree the walk has finished.
+    fn known_leaves(&self, oid: Oid) -> Result<Rc<Leaves>, HistoryProblem> {
+        self.counters
+            .borrow()
+            .leaves
+            .get(&oid)
+            .map(Rc::clone)
+            .ok_or_else(|| unreadable("a tree's leaves were not counted"))
+    }
+
+    /// One tree's leaves from its entries and its children's leaves.
+    fn expand(&self, tree: &Tree<'_>) -> Leaves {
+        let paths_cap = self.bounds.snapshot_paths.saturating_add(1);
+        let bytes_cap = self.bounds.snapshot_bytes.saturating_add(1);
+        let counters = self.counters.borrow();
+        let (mut count, mut bytes) = (0usize, 0usize);
+        let mut has_empty = false;
+        for entry in tree.iter() {
+            let name = entry.name_bytes().len();
+            if entry.filemode_raw() == FOLDER {
+                // Every folder child of a finished tree has its leaves.
+                let Some(child) = counters.leaves.get(&entry.id()) else {
+                    continue;
+                };
+                has_empty |= child.count == 0;
+                count = count.saturating_add(child.count);
+                bytes = bytes
+                    .saturating_add(child.count.saturating_mul(name + 1))
+                    .saturating_add(child.bytes);
+            } else {
+                count = count.saturating_add(1);
+                bytes = bytes.saturating_add(name);
+            }
+            count = count.min(paths_cap);
+            bytes = bytes.min(bytes_cap);
+        }
+        let stored = has_empty.then(|| {
+            let mut names = Vec::new();
+            let mut entries = Vec::new();
+            for entry in tree.iter() {
+                let empty = entry.filemode_raw() == FOLDER
+                    && counters
+                        .leaves
+                        .get(&entry.id())
+                        .is_none_or(|child| child.count == 0);
+                if empty {
+                    continue;
+                }
+                names.extend_from_slice(entry.name_bytes());
+                entries.push((names.len() as u32, entry.filemode_raw() as u32, entry.id()));
+            }
+            Stored { names, entries }
+        });
+        Leaves {
+            count,
+            bytes,
+            stored,
+        }
+    }
+
+    /// Takes one path of `bytes` bytes into what the check's snapshots hold;
+    /// past a bound it refuses, naming `tree`.
+    fn hold(&self, tree: Oid, bytes: usize) -> Result<(), HistoryProblem> {
+        let mut counters = self.counters.borrow_mut();
+        let paths = counters.held_paths.checked_add(1);
+        let total = counters.held_bytes.checked_add(bytes);
+        match (paths, total) {
+            (Some(paths), Some(total))
+                if paths <= self.bounds.snapshot_paths && total <= self.bounds.snapshot_bytes =>
+            {
+                counters.held_paths = paths;
+                counters.held_bytes = total;
+                Ok(())
+            }
+            _ => Err(HistoryProblem::TooLarge(Some(tree))),
+        }
     }
 }

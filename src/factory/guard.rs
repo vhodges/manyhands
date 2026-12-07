@@ -6,19 +6,21 @@
 //! writes nothing to it.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
 };
 
-use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature};
+use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature, Tree};
 use time::OffsetDateTime;
 
 use super::{
     agent::AgentDefinition,
     history::{
-        Bounds, HistoryProblem, Reader, check_repository, is_ancestor, reachable, unreadable,
+        Bounds, HistoryProblem, Merged, Reader, Snapshot, check_repository, is_ancestor,
+        merge_base, merge_paths, reachable, snapshot, unreadable,
     },
     identity::FactoryIdentity,
+    paths::{PathProblem, check_tree_names},
     workflow::Workflow,
 };
 use crate::canonical::ItemId;
@@ -280,8 +282,8 @@ pub fn guard(repository: &Repository, input: &GuardInput<'_>) -> Result<GuardPas
 /// [`guard`] with its bounds given, so that a test can show each one at a
 /// small limit.
 ///
-/// Steps 1 to 5 of the order: the repository checks and the published refs;
-/// rule 2's names and S; the new commits; rule 2's T; rule 1.
+/// Steps 1 to 7 of the order: the repository checks and the published refs;
+/// rule 2's names and S; the new commits; rule 2's T; rule 1; rule 3; rule 6.
 pub(crate) fn guard_with(
     repository: &Repository,
     input: &GuardInput<'_>,
@@ -294,6 +296,10 @@ pub(crate) fn guard_with(
     let new_commits = enumerate_new_commits(&reader, &returned, bounds, &published)?;
     check_tip(&reader, bounds, &returned, &published, &new_commits)?;
     check_new_commits(&reader, input, &published, &new_commits)?;
+    let snapshots = check_origin(&reader, &returned, &published)?;
+    // Read by the steps after these, which keep the snapshots.
+    let _changes = agent_changes(&snapshots.s, &snapshots.t, &snapshots.b, &snapshots.m);
+    check_paths(&reader, returned.t)?;
 
     let mut refs = BTreeMap::new();
     if new_commits.contains(&returned.t) {
@@ -328,9 +334,31 @@ fn reference(name: &str) -> GuardSubject {
 }
 
 /// A problem with the clone or its history, reported under the repository
-/// with the object it names as the subject.
+/// with the object it names as the subject; a merge base problem is rule 3's,
+/// with the first commit as the subject.
 fn history(problem: HistoryProblem) -> GuardRefusal {
-    let (subject, reason) = match problem {
+    let (rule, subject, reason) = match problem {
+        HistoryProblem::NoMergeBase(first, _) => (
+            GuardRule::Origin,
+            GuardSubject::Commit(first),
+            GuardReason::NoMergeBase,
+        ),
+        HistoryProblem::SeveralMergeBases(first, _) => (
+            GuardRule::Origin,
+            GuardSubject::Commit(first),
+            GuardReason::SeveralMergeBases,
+        ),
+        other => {
+            let (subject, reason) = repository_problem(other);
+            (GuardRule::Repository, subject, reason)
+        }
+    };
+    refusal(rule, subject, reason)
+}
+
+/// The subject and the reason of a problem that is the repository's own.
+fn repository_problem(problem: HistoryProblem) -> (GuardSubject, GuardReason) {
+    match problem {
         HistoryProblem::Grafts => (GuardSubject::Repository, GuardReason::Grafts),
         HistoryProblem::Shallow => (GuardSubject::Repository, GuardReason::Shallow),
         HistoryProblem::ReplaceRefs => (GuardSubject::Repository, GuardReason::ReplaceRefs),
@@ -348,9 +376,12 @@ fn history(problem: HistoryProblem) -> GuardRefusal {
         HistoryProblem::GitDirectory(oid) => (GuardSubject::Object(oid), GuardReason::GitDirectory),
         HistoryProblem::TooLarge(Some(oid)) => (GuardSubject::Object(oid), GuardReason::TooLarge),
         HistoryProblem::TooLarge(None) => (GuardSubject::Repository, GuardReason::TooLarge),
+        // Rule 3's, taken before this is asked.
+        HistoryProblem::NoMergeBase(..) | HistoryProblem::SeveralMergeBases(..) => {
+            (GuardSubject::Repository, GuardReason::Unreadable)
+        }
         HistoryProblem::Unreadable(_) => (GuardSubject::Repository, GuardReason::Unreadable),
-    };
-    refusal(GuardRule::Repository, subject, reason)
+    }
 }
 
 /// The commits that were published when the guard began.
@@ -361,6 +392,8 @@ struct Published {
     commits: BTreeSet<Oid>,
     /// Those reachable from the published primary, P.
     primary: BTreeSet<Oid>,
+    /// The published primary's tip.
+    p: Oid,
 }
 
 /// Step 1, after the repository checks: reads the refs under
@@ -392,24 +425,17 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
             Err(error) => return Err(history(unreadable(error))),
         }
     }
-    if !tips.contains_key(primary.as_bytes()) {
+    let Some(&p) = tips.get(primary.as_bytes()) else {
         return Err(refusal(
             GuardRule::Refs,
             GuardSubject::Ref(primary),
             GuardReason::PrimaryMissing,
         ));
-    }
+    };
     let nothing = BTreeSet::new();
     let all: Vec<Oid> = tips.values().copied().collect();
     let (commits, _) = reachable(reader, &all, &nothing, None).map_err(history)?;
-    let primary = match tips.get(primary.as_bytes()) {
-        Some(tip) => {
-            reachable(reader, &[*tip], &nothing, None)
-                .map_err(history)?
-                .0
-        }
-        None => Vec::new(),
-    };
+    let primary = reachable(reader, &[p], &nothing, None).map_err(history)?.0;
     let ticket = match tips.get(ticket.as_bytes()) {
         Some(tip) => {
             reachable(reader, &[*tip], &nothing, None)
@@ -422,6 +448,7 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
         ticket: ticket.into_iter().collect(),
         commits: commits.into_iter().collect(),
         primary: primary.into_iter().collect(),
+        p,
     })
 }
 
@@ -659,4 +686,132 @@ fn check_new_commits(
         reader.check_trees(tree).map_err(history)?;
     }
     Ok(())
+}
+
+/// The four snapshots rules 3 and 5 judge, each taken once (K-3's totals
+/// count each once).
+struct Snapshots {
+    s: Snapshot,
+    t: Snapshot,
+    b: Snapshot,
+    m: Snapshot,
+}
+
+/// Step 6, rule 3's bases and snapshots: B is the merge base of T and P, M
+/// the merge base of S and B; a base problem refuses under rule 3 with the
+/// first commit asked about as the subject.
+fn check_origin(
+    reader: &Reader<'_>,
+    returned: &Returned,
+    published: &Published,
+) -> Result<Snapshots, GuardRefusal> {
+    let b = merge_base(reader, returned.t, published.p).map_err(history)?;
+    let m = merge_base(reader, returned.s, b).map_err(history)?;
+    Ok(Snapshots {
+        s: snapshot(reader, returned.s).map_err(history)?,
+        t: snapshot(reader, returned.t).map_err(history)?,
+        b: snapshot(reader, b).map_err(history)?,
+        m: snapshot(reader, m).map_err(history)?,
+    })
+}
+
+/// The paths that are the agent's changes (K-6): where T's version differs
+/// from E, the merge of S and B over M, or E is a conflict. In path order.
+pub(crate) fn agent_changes(
+    s: &Snapshot,
+    t: &Snapshot,
+    b: &Snapshot,
+    m: &Snapshot,
+) -> Vec<Vec<u8>> {
+    let expected = merge_paths(m, s, b);
+    let mut changes: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for (path, outcome) in &expected {
+        match outcome {
+            Merged::Version(version) if t.get(path) == Some(*version) => {}
+            _ => {
+                changes.insert(path.clone());
+            }
+        }
+    }
+    // What T has that E lacks.
+    for path in t.paths.keys() {
+        if !expected.contains_key(path) {
+            changes.insert(path.clone());
+        }
+    }
+    changes.into_iter().collect()
+}
+
+/// Step 7, rule 6: `check_tree_names` on every tree of T, each distinct tree
+/// once, at the first path the walk reaches it by, the root first and each
+/// folder in entry order. A refusal's subject is the folder's path with the
+/// offending name.
+fn check_paths(reader: &Reader<'_>, t: Oid) -> Result<(), GuardRefusal> {
+    struct Frame<'a> {
+        tree: Tree<'a>,
+        next: usize,
+        /// The bytes of path before this tree's entry names.
+        prefix: usize,
+    }
+    let root = reader.commit(t).map_err(history)?.tree_id();
+    let mut checked: HashSet<Oid> = HashSet::from([root]);
+    let mut path: Vec<u8> = Vec::new();
+    let tree = reader.tree(root).map_err(history)?;
+    check_tree_names(&tree, true).map_err(|problem| paths_refusal(&path, problem))?;
+    let mut stack = vec![Frame {
+        tree,
+        next: 0,
+        prefix: 0,
+    }];
+    while let Some(top) = stack.len().checked_sub(1) {
+        let frame = &mut stack[top];
+        let mut folder = None;
+        while folder.is_none() {
+            let Some(entry) = frame.tree.get(frame.next) else {
+                break;
+            };
+            frame.next += 1;
+            if entry.kind() == Some(ObjectType::Tree) {
+                folder = Some((entry.id(), entry.name_bytes().to_vec()));
+            }
+        }
+        path.truncate(frame.prefix);
+        let Some((id, name)) = folder else {
+            stack.pop();
+            continue;
+        };
+        if !checked.insert(id) {
+            continue;
+        }
+        path.extend_from_slice(&name);
+        path.push(b'/');
+        let tree = reader.tree(id).map_err(history)?;
+        check_tree_names(&tree, false).map_err(|problem| paths_refusal(&path, problem))?;
+        stack.push(Frame {
+            tree,
+            next: 0,
+            prefix: path.len(),
+        });
+    }
+    Ok(())
+}
+
+/// Rule 6's refusal of `problem` in the folder at `folder` (its path with a
+/// trailing `/`, or nothing for the root): the subject is the folder's path
+/// joined with the offending name, which for names that fold alike is the
+/// second of the two in byte order.
+fn paths_refusal(folder: &[u8], problem: PathProblem) -> GuardRefusal {
+    let (name, reason) = match problem {
+        PathProblem::NotUtf8(bytes) => (bytes, GuardReason::NotUtf8),
+        PathProblem::ManyhandsAlias(name) => (name.into_bytes(), GuardReason::ManyhandsAlias),
+        PathProblem::ShortName(name) => (name.into_bytes(), GuardReason::ShortName),
+        PathProblem::FoldsAlike(_, second) => (second.into_bytes(), GuardReason::FoldsAlike),
+    };
+    let mut path = folder.to_vec();
+    path.extend_from_slice(&name);
+    refusal(
+        GuardRule::Paths,
+        GuardSubject::Path(String::from_utf8_lossy(&path).into_owned()),
+        reason,
+    )
 }

@@ -4,9 +4,12 @@ use git2::Oid;
 
 use super::{
     GuardPass, GuardReason, GuardRule, GuardSubject,
-    guard::guard_with,
-    history::Bounds,
-    history_fixture::{CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, item_id, ticket_branch},
+    guard::{agent_changes, guard_with},
+    history::{Bounds, HistoryProblem, Reader, merge_base, snapshot},
+    history_fixture::{
+        CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, item_id, ticket_branch, ticket_path,
+        ticket_text,
+    },
 };
 
 /// What a row expects of the guard.
@@ -712,4 +715,391 @@ fn new_ticket_published(run: &Run, pass: &GuardPass) -> Vec<String> {
         &Some(&run.t),
     );
     wrong
+}
+
+/// A published commit by a person on `parent`, at second 600, that makes
+/// `edits`; its message tells two such commits apart.
+fn published(run: &Run, parent: Oid, message: &str, edits: &[Edit<'_>]) -> Oid {
+    run.world.commit(&CommitSpec {
+        author_time: 600,
+        commit_time: 600,
+        message: message.as_bytes(),
+        parents: &[parent],
+        base: Some(parent),
+        edits,
+        ..CommitSpec::default()
+    })
+}
+
+/// Makes `s` the commit the worker was given, published on the ticket's
+/// branch.
+fn give(run: &mut Run, s: Oid) {
+    run.s = s;
+    run.world.set_ref(&run.published_branch(), s);
+    run.given.insert(run.branch(), s);
+}
+
+/// Makes `p` the published primary.
+fn publish_primary(run: &mut Run, p: Oid) {
+    run.p = p;
+    run.world
+        .set_ref(&format!("refs/remotes/{REMOTE}/{}", run.primary), p);
+}
+
+/// The ticket's `ticket.md` at `status`, as an edit.
+fn ticket_edit(run: &Run, status: &str) -> (String, Vec<u8>) {
+    (
+        ticket_path(&run.ticket),
+        ticket_text(&run.ticket, status).into_bytes(),
+    )
+}
+
+/// The agent's changes (K-6) of the run as it stands: B is the merge base of
+/// T and the published primary, M that of S and B, each snapshot taken once.
+fn changes(run: &Run) -> Result<Vec<String>, HistoryProblem> {
+    let repository = run.world.reopen();
+    let reader = Reader::new(&repository, Bounds::DEFAULT);
+    let primary = format!("refs/remotes/{REMOTE}/{}", run.primary);
+    let p = repository.refname_to_id(&primary).unwrap();
+    let b = merge_base(&reader, run.t, p)?;
+    let m = merge_base(&reader, run.s, b)?;
+    let s = snapshot(&reader, run.s)?;
+    let t = snapshot(&reader, run.t)?;
+    let b = snapshot(&reader, b)?;
+    let m = snapshot(&reader, m)?;
+    Ok(agent_changes(&s, &t, &b, &m)
+        .into_iter()
+        .map(|path| String::from_utf8(path).unwrap())
+        .collect())
+}
+
+/// Rule 3's changes of the agent (K-6, decision 5): the paths where T differs
+/// from E, the merge of S and the primary's base B over their base M, or E is
+/// a conflict. Each row is a whole run, built as a clean one is: a published
+/// ticket branch, the worker's tip on it.
+#[test]
+fn the_agents_changes() {
+    const README: Edit<'static> = ("README.md", Some((b"readme\n", REGULAR)));
+    type Changes = (&'static str, fn(&mut Run) -> Vec<String>);
+    let rows: Vec<Changes> = vec![
+        ("a clean run adds its file", |run| {
+            let _ = run;
+            vec!["src/work.txt".to_owned()]
+        }),
+        ("a run that changes only the ticket's ticket.md", |run| {
+            let (path, text) = ticket_edit(run, "waiting");
+            tip(run, &[run.s], &[(&path, Some((&text, REGULAR)))], |spec| {
+                spec
+            });
+            vec![path]
+        }),
+        (
+            "a newer published primary taken in is not the agent's",
+            |run| {
+                let primary = published(
+                    run,
+                    run.p,
+                    "newer",
+                    &[
+                        (".manyhands/config.toml", Some((b"[a]\n", REGULAR))),
+                        ("src/lib.rs", Some((b"// lib\n", REGULAR))),
+                    ],
+                );
+                publish_primary(run, primary);
+                tip(
+                    run,
+                    &[run.s, primary],
+                    &[
+                        (".manyhands/config.toml", Some((b"[a]\n", REGULAR))),
+                        ("src/lib.rs", Some((b"// lib\n", REGULAR))),
+                        ("src/work.txt", Some((b"work\n", REGULAR))),
+                    ],
+                    |spec| spec,
+                );
+                vec!["src/work.txt".to_owned()]
+            },
+        ),
+        ("an ours merge keeping S's config.toml", |run| {
+            let (path, text) = ticket_edit(run, "implementing");
+            let base = published(
+                run,
+                run.p,
+                "base",
+                &[(".manyhands/config.toml", Some((b"base\n", REGULAR)))],
+            );
+            let ours = published(run, base, "ours", &[(&path, Some((&text, REGULAR)))]);
+            let theirs = published(
+                run,
+                base,
+                "theirs",
+                &[(".manyhands/config.toml", Some((b"theirs\n", REGULAR)))],
+            );
+            give(run, ours);
+            publish_primary(run, theirs);
+            tip(run, &[ours, theirs], &[], |spec| spec);
+            vec![".manyhands/config.toml".to_owned()]
+        }),
+        ("a T that reverts the ticket's own change", |run| {
+            let own = published(
+                run,
+                run.s,
+                "own",
+                &[("README.md", Some((b"edited\n", REGULAR)))],
+            );
+            give(run, own);
+            tip(run, &[own], &[README], |spec| spec);
+            vec!["README.md".to_owned()]
+        }),
+        ("a conflict resolved with S's version", |run| {
+            let ours = published(
+                run,
+                run.s,
+                "ours",
+                &[("README.md", Some((b"ours\n", REGULAR)))],
+            );
+            let theirs = published(
+                run,
+                run.p,
+                "theirs",
+                &[("README.md", Some((b"theirs\n", REGULAR)))],
+            );
+            give(run, ours);
+            publish_primary(run, theirs);
+            tip(run, &[ours, theirs], &[], |spec| spec);
+            vec!["README.md".to_owned()]
+        }),
+        ("a conflict resolved with the primary's version", |run| {
+            let ours = published(
+                run,
+                run.s,
+                "ours",
+                &[("README.md", Some((b"ours\n", REGULAR)))],
+            );
+            let theirs = published(
+                run,
+                run.p,
+                "theirs",
+                &[("README.md", Some((b"theirs\n", REGULAR)))],
+            );
+            give(run, ours);
+            publish_primary(run, theirs);
+            tip(
+                run,
+                &[ours, theirs],
+                &[("README.md", Some((b"theirs\n", REGULAR)))],
+                |spec| spec,
+            );
+            vec!["README.md".to_owned()]
+        }),
+        ("a file a against a folder a/b, the file kept", |run| {
+            let file = published(run, run.s, "file", &[("a", Some((b"file\n", REGULAR)))]);
+            let folder = published(
+                run,
+                run.p,
+                "folder",
+                &[("a/b", Some((b"folder\n", REGULAR)))],
+            );
+            give(run, file);
+            publish_primary(run, folder);
+            tip(run, &[file, folder], &[], |spec| spec);
+            vec!["a".to_owned(), "a/b".to_owned()]
+        }),
+        ("a file a against a folder a/b, the folder kept", |run| {
+            let file = published(run, run.s, "file", &[("a", Some((b"file\n", REGULAR)))]);
+            let folder = published(
+                run,
+                run.p,
+                "folder",
+                &[("a/b", Some((b"folder\n", REGULAR)))],
+            );
+            give(run, file);
+            publish_primary(run, folder);
+            tip(
+                run,
+                &[file, folder],
+                &[("a", None), ("a/b", Some((b"folder\n", REGULAR)))],
+                |spec| spec,
+            );
+            vec!["a".to_owned(), "a/b".to_owned()]
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let mut run = Run::new();
+        let expected = setup(&mut run);
+        let actual = changes(&run);
+        same(&mut wrong, label, actual, Ok(expected));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Rule 3's merge bases and rule 6's names, as the whole guard answers them:
+/// a ticket branch with no merge base with the primary, a criss-cross, and the
+/// paths rule 6 refuses, each the path the subject; and what passes beside
+/// them.
+#[test]
+fn rule_3_and_rule_6() {
+    let rows: Vec<Row> = vec![
+        ("a ticket branch unrelated to the primary", |run| {
+            let (path, text) = ticket_edit(run, "implementing");
+            let root = run.world.commit(&CommitSpec {
+                author_time: 600,
+                commit_time: 600,
+                message: b"unrelated",
+                edits: &[(&path, Some((&text, REGULAR)))],
+                ..CommitSpec::default()
+            });
+            give(run, root);
+            let t = tip(run, &[root], &[WORK], |spec| spec);
+            refused(
+                GuardRule::Origin,
+                GuardSubject::Commit(t),
+                GuardReason::NoMergeBase,
+            )
+        }),
+        ("a criss-cross between the ticket and the primary", |run| {
+            let root = run.world.commit(&CommitSpec {
+                message: b"root",
+                ..CommitSpec::default()
+            });
+            let x = published(run, root, "x", &[("x.txt", Some((b"x\n", REGULAR)))]);
+            let y = published(run, root, "y", &[("y.txt", Some((b"y\n", REGULAR)))]);
+            let first = run.world.commit(&CommitSpec {
+                message: b"first",
+                parents: &[x, y],
+                base: Some(x),
+                ..CommitSpec::default()
+            });
+            let second = run.world.commit(&CommitSpec {
+                message: b"second",
+                parents: &[y, x],
+                base: Some(y),
+                ..CommitSpec::default()
+            });
+            let (path, text) = ticket_edit(run, "implementing");
+            let given = published(run, first, "given", &[(&path, Some((&text, REGULAR)))]);
+            give(run, given);
+            publish_primary(run, second);
+            let t = tip(run, &[given], &[WORK], |spec| spec);
+            refused(
+                GuardRule::Origin,
+                GuardSubject::Commit(t),
+                GuardReason::SeveralMergeBases,
+            )
+        }),
+        ("a new Src folder beside src", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[
+                    ("src/y.rs", Some((b"y\n", REGULAR))),
+                    ("Src/x.rs", Some((b"x\n", REGULAR))),
+                ],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path("src".to_owned()),
+                GuardReason::FoldsAlike,
+            )
+        }),
+        ("a new A.rs beside a.rs below the root", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[
+                    ("src/a.rs", Some((b"a\n", REGULAR))),
+                    ("src/A.rs", Some((b"A\n", REGULAR))),
+                ],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path("src/a.rs".to_owned()),
+                GuardReason::FoldsAlike,
+            )
+        }),
+        (".Manyhands beside .manyhands", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(".Manyhands/config.toml", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path(".Manyhands".to_owned()),
+                GuardReason::ManyhandsAlias,
+            )
+        }),
+        ("MANYHA~1 with a ticket in it", |run| {
+            let (path, text) = ticket_edit(run, "implementing");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(
+                    &format!("MANYHA~1{}", &path[".manyhands".len()..]),
+                    Some((&text, REGULAR)),
+                )],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path("MANYHA~1".to_owned()),
+                GuardReason::ManyhandsAlias,
+            )
+        }),
+        ("a short-name shape at the root", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("ABCDEF~1", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path("ABCDEF~1".to_owned()),
+                GuardReason::ShortName,
+            )
+        }),
+        ("a short-name shape below the root passes", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("src/abcdef~1", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            passed(exactly_the_runs_commits)
+        }),
+        ("a newer primary taken in passes", |run| {
+            let primary = published(
+                run,
+                run.p,
+                "newer",
+                &[
+                    (".manyhands/config.toml", Some((b"[a]\n", REGULAR))),
+                    ("src/lib.rs", Some((b"// lib\n", REGULAR))),
+                ],
+            );
+            publish_primary(run, primary);
+            tip(
+                run,
+                &[run.s, primary],
+                &[
+                    (".manyhands/config.toml", Some((b"[a]\n", REGULAR))),
+                    ("src/lib.rs", Some((b"// lib\n", REGULAR))),
+                    WORK,
+                ],
+                |spec| spec,
+            );
+            passed(exactly_the_runs_commits)
+        }),
+    ];
+    check_rows(rows);
 }
