@@ -168,12 +168,71 @@ pub(crate) fn check_tree_names(tree: &Tree<'_>, is_root: bool) -> Result<(), Pat
     Ok(())
 }
 
-/// Whether a name is one to six characters, `~` and a digit: the shape of an
-/// NTFS short name, whose hashed form for `.manyhands` is not known (R-19).
+/// Whether a name has the shape of an NTFS short name, whose hashed form for
+/// `.manyhands` is not known (R-19): one to six characters, `~` and digits, in
+/// eight characters at most, with only spaces and dots after. This is the
+/// shape libgit2's `validate_dotgit_ntfs_generic` (`path.c:155-196`) takes for
+/// a fallback short name, which has the digits that follow a hash collision
+/// beside a single one (`MA1B2~10`); a digit `0` first is refused too, as it
+/// always was.
 fn has_short_name_shape(name: &str) -> bool {
-    let mut characters = name.chars().rev();
-    let digit = characters.next().is_some_and(|last| last.is_ascii_digit());
-    let tilde = characters.next() == Some('~');
-    let stem = characters.count();
-    digit && tilde && (1..=6).contains(&stem)
+    let name = name.trim_end_matches(['.', ' ']);
+    let digits = name.chars().rev().take_while(char::is_ascii_digit).count();
+    let Some(stem) = name[..name.len() - digits].strip_suffix('~') else {
+        return false;
+    };
+    let stem = stem.chars().count();
+    digits > 0 && (1..=6).contains(&stem) && stem + 1 + digits <= 8
+}
+
+/// The paths of CI configuration, by their first parts, that an agent may not
+/// change (owner decision 17): a run's branch is published before any review,
+/// and a forge that runs the CI definitions of a pushed branch would run the
+/// agent's with the repository's secrets and a write token. Each entry is the
+/// parts a path begins with, folded as [`special_fold`] folds a name, so every
+/// part is lower case; a path that begins with all of an entry's parts is one.
+pub(crate) const CI_PATHS: &[&[&str]] = &[
+    &[".github", "workflows"],
+    &[".github", "actions"],
+    &[".gitlab-ci.yml"],
+    &[".circleci"],
+    &[".buildkite"],
+    &["azure-pipelines.yml"],
+    &["jenkinsfile"],
+    &[".travis.yml"],
+];
+
+/// Whether the root entry `name` is the first part of a CI path
+/// ([`CI_PATHS`]), as a file system reads it: the entries of [`CI_PATHS`]
+/// that begin with it.
+pub(crate) fn ci_paths_of(name: &[u8]) -> Vec<&'static [&'static str]> {
+    let folded = special_fold(name);
+    CI_PATHS
+        .iter()
+        .copied()
+        .filter(|parts| parts[0] == folded)
+        .collect()
+}
+
+/// Whether the entry `name`, below a root entry whose CI paths are `paths`
+/// (from [`ci_paths_of`]), is the second part of one of them.
+pub(crate) fn is_ci_second(paths: &[&[&str]], name: &[u8]) -> bool {
+    let folded = special_fold(name);
+    paths
+        .iter()
+        .any(|parts| parts.get(1) == Some(&folded.as_str()))
+}
+
+/// Whether `path` is CI configuration (owner decision 17): it begins, as a
+/// file system reads its parts, with one of [`CI_PATHS`].
+pub(crate) fn is_ci_path(path: &[u8]) -> bool {
+    let mut parts = path.split(|byte| *byte == b'/');
+    let paths = ci_paths_of(parts.next().unwrap_or_default());
+    if paths.iter().any(|parts| parts.len() == 1) {
+        return true;
+    }
+    !paths.is_empty()
+        && parts
+            .next()
+            .is_some_and(|second| is_ci_second(&paths, second))
 }

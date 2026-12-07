@@ -273,6 +273,24 @@ fn tree_names() {
             Ok(()),
         ),
         (
+            "MA1B2~10 at the root",
+            true,
+            vec![(b"MA1B2~10", false)],
+            Err(PathProblem::ShortName(first("MA1B2~10"))),
+        ),
+        (
+            "a short name of several digits with trailing dots at the root",
+            true,
+            vec![(b"MA1B2~10.. ", false)],
+            Err(PathProblem::ShortName(first("MA1B2~10.. "))),
+        ),
+        (
+            "a nine-character name with two digits after the tilde",
+            true,
+            vec![(b"abcdef~12", false)],
+            Ok(()),
+        ),
+        (
             "a short-name shape followed by more",
             true,
             vec![(b"abc~1x", false)],

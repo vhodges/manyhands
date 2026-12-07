@@ -422,6 +422,61 @@ fn rule_1_new_commits() {
                 GuardReason::AuthorNotWorker,
             )
         }),
+        ("a second author line", |run| {
+            let s = run.s;
+            let t = tip(run, &[s], &[WORK], |spec| spec);
+            let t = rewritten_tip(run, t, |text| {
+                replaced(
+                    text,
+                    b"\ncommitter ",
+                    b"\nauthor Ada <ada@example.com> 1500 +0000\ncommitter ",
+                )
+            });
+            refused(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(t),
+                GuardReason::AuthorNotWorker,
+            )
+        }),
+        ("a second committer line", |run| {
+            let s = run.s;
+            let t = tip(run, &[s], &[WORK], |spec| spec);
+            let t = rewritten_tip(run, t, |text| {
+                replaced(
+                    text,
+                    b"\n\n",
+                    b"\ncommitter Ada <ada@example.com> 1500 +0000\n\n",
+                )
+            });
+            refused(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(t),
+                GuardReason::CommitterNotWorker,
+            )
+        }),
+        ("a NUL in a header line", |run| {
+            let s = run.s;
+            let t = tip(run, &[s], &[WORK], |spec| spec);
+            let t = rewritten_tip(run, t, |text| replaced(text, b"\n\n", b"\nx-note a\0b\n\n"));
+            refused(
+                GuardRule::Repository,
+                GuardSubject::Commit(t),
+                GuardReason::Unreadable,
+            )
+        }),
+        ("a NUL in the message is not a header", |run| {
+            let s = run.s;
+            let t = tip(run, &[s], &[WORK], |spec| spec);
+            rewritten_tip(run, t, |mut text| {
+                text.extend_from_slice(b"\0 after");
+                text
+            });
+            passed(|_, pass| {
+                let mut wrong = Vec::new();
+                same(&mut wrong, "new commits", &pass.new_commits.len(), &1);
+                wrong
+            })
+        }),
         ("three parents, each of them allowed", |run| {
             let (s, p) = (run.s, run.p);
             let mid = run.worker_commit(&[s], &[("src/mid.txt", Some((b"mid\n", REGULAR)))]);
@@ -654,6 +709,27 @@ fn rule_1_new_commits() {
         }),
     ];
     check_rows(rows);
+}
+
+/// `text` with the first `from` replaced by `to`.
+fn replaced(mut text: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
+    let at = text
+        .windows(from.len())
+        .position(|window| window == from)
+        .expect("the bytes to replace");
+    text.splice(at..at + from.len(), to.iter().copied());
+    text
+}
+
+/// The commit `oid` written again with `change` applied to its object's
+/// bytes, as the ticket branch's tip.
+fn rewritten_tip(run: &mut Run, oid: Oid, change: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Oid {
+    let odb = run.world.repository.odb().unwrap();
+    let bytes = change(odb.read(oid).unwrap().data().to_vec());
+    let oid = odb.write(git2::ObjectType::Commit, &bytes).unwrap();
+    run.t = oid;
+    run.returned = vec![(run.branch(), oid)];
+    oid
 }
 
 /// Runs each row on a fresh clean run, with the bounds it names.
@@ -2013,6 +2089,169 @@ fn rule_5_elsewhere() {
                 GuardReason::TooLarge,
             )
         }),
+        (
+            "a managed document with the ID of a new ticket's new comment",
+            |run| {
+                let id = new_id();
+                let note = comment_on(&id, (1500, 20), 1500, &run.worker.text());
+                let (text, path, s, p) = (
+                    new_ticket_with(&id, "open", ""),
+                    ticket_path(&id),
+                    run.s,
+                    run.p,
+                );
+                let document = document_text(&note.id, "x");
+                tip(
+                    run,
+                    &[s],
+                    &[("docs/x.md", Some((document.as_bytes(), REGULAR)))],
+                    |spec| spec,
+                );
+                add_branch(
+                    run,
+                    &id,
+                    &[p],
+                    &[(&path, Some((text.as_bytes(), REGULAR))), note.edit()],
+                );
+                // Rule 7 meets the ID second.
+                new_ticket(&note.path, GuardReason::KnownId)
+            },
+        ),
+        ("a managed document with the ID of a new ticket", |run| {
+            let id = new_id();
+            let document = document_text(&id, "x");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("docs/x.md", Some((document.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            refused(
+                GuardRule::Elsewhere,
+                GuardSubject::Path("docs/x.md".to_owned()),
+                GuardReason::KnownId,
+            )
+        }),
+        ("Docs/evil.md with the assigned ticket's ID", |run| {
+            let document = document_text(&run.ticket, "evil");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("Docs/evil.md", Some((document.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Elsewhere,
+                GuardSubject::Path("Docs/evil.md".to_owned()),
+                GuardReason::KnownId,
+            )
+        }),
+        ("DOCS/evil.md with the assigned ticket's ID", |run| {
+            let document = document_text(&run.ticket, "evil");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("DOCS/evil.md", Some((document.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Elsewhere,
+                GuardSubject::Path("DOCS/evil.md".to_owned()),
+                GuardReason::KnownId,
+            )
+        }),
+        ("DOCS/big.md of 1 MiB and a byte", |run| {
+            let mut text = document_text(&item_id(1500, 7), "").into_bytes();
+            text.resize(1024 * 1024 + 1, b'x');
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("DOCS/big.md", Some((&text, REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Repository,
+                GuardSubject::Object(blob_of(&text)),
+                GuardReason::TooLarge,
+            )
+        }),
+        (".github/workflows/x.yml", |run| {
+            person_only(run, ".github/workflows/x.yml")
+        }),
+        (".github/actions/setup/action.yml", |run| {
+            person_only(run, ".github/actions/setup/action.yml")
+        }),
+        (".gitlab-ci.yml", |run| person_only(run, ".gitlab-ci.yml")),
+        (".circleci/config.yml", |run| {
+            person_only(run, ".circleci/config.yml")
+        }),
+        (".buildkite/pipeline.yml", |run| {
+            person_only(run, ".buildkite/pipeline.yml")
+        }),
+        ("azure-pipelines.yml", |run| {
+            person_only(run, "azure-pipelines.yml")
+        }),
+        ("Jenkinsfile", |run| person_only(run, "Jenkinsfile")),
+        (".travis.yml", |run| person_only(run, ".travis.yml")),
+        (".GitHub/Workflows/x.yml", |run| {
+            person_only(run, ".GitHub/Workflows/x.yml")
+        }),
+        ("a workflow removed that S holds", |run| {
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let held = (
+                ".github/workflows/x.yml",
+                Some((&b"on: push\n"[..], REGULAR)),
+            );
+            let s = given_with(run, &ticket, REGULAR, &[held]);
+            tip(
+                run,
+                &[s],
+                &[(".github/workflows/x.yml", None), WORK],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Elsewhere,
+                GuardSubject::Path(".github/workflows/x.yml".to_owned()),
+                GuardReason::PersonOnlyFile,
+            )
+        }),
+        ("a document that mentions .github/workflows", |run| {
+            let document = document_text(&item_id(1500, 7), "see .github/workflows/x.yml");
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("docs/ci.md", Some((document.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        ("a .github/workflows folder below the root", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[("src/.github/workflows/x.yml", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        (".github/ISSUE_TEMPLATE/bug.md", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(".github/ISSUE_TEMPLATE/bug.md", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
         (".gitattributes", |run| person_only(run, ".gitattributes")),
         ("sub/.gitattributes", |run| {
             person_only(run, "sub/.gitattributes")
@@ -2247,6 +2486,22 @@ fn rule_7_new_tickets() {
             let text = new_ticket_with(&id, "open", "");
             add_ticket(run, &id, &text);
             about_branch(&id, GuardReason::KnownId)
+        }),
+        ("an ID a ref outside the branch namespaces names", |run| {
+            let id = new_id();
+            let p = run.p;
+            for name in [
+                format!("refs/quarantine/manyhands/ticket/{id}"),
+                format!(
+                    "refs/manyhands-factory/implementer-1/run-1/refs/heads/manyhands/ticket/{id}"
+                ),
+                format!("refs/tags/manyhands/document/{id}"),
+            ] {
+                run.world.set_ref(&name, p);
+            }
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            passed(new_ticket_published)
         }),
         ("an ID a published ticket branch names", |run| {
             let id = new_id();
@@ -2497,6 +2752,28 @@ fn ticket_as<'a>(path: &'a str, text: &'a str) -> Edit<'a> {
     (path, Some((text.as_bytes(), REGULAR)))
 }
 
+/// The assigned ticket's file in `count` distinct versions of one size, one
+/// to a commit of a chain on S whose last is T; each differs from the next in
+/// its body only, so that every version conforms. Returns the versions' texts
+/// and their bytes in all.
+fn ticket_versions(run: &mut Run, count: usize) -> (Vec<String>, usize) {
+    let (mut parent, path) = (run.s, ticket_path(&run.ticket));
+    let base = ticket_text(&run.ticket, "implementing");
+    let versions: Vec<String> = (1..=count)
+        .map(|number| base.replace("The body.", &format!("Body {number}.")))
+        .collect();
+    for (index, text) in versions.iter().enumerate() {
+        let last = index + 1 == versions.len();
+        parent = if last {
+            tip(run, &[parent], &[ticket_as(&path, text)], |spec| spec)
+        } else {
+            run.worker_commit(&[parent], &[ticket_as(&path, text)])
+        };
+    }
+    let bytes = versions.iter().map(String::len).sum();
+    (versions, bytes)
+}
+
 /// A published ticket branch's history in which the ticket was once at
 /// `merge_approved`: the older commit `o`, then S on it at `implementing`.
 /// Returns both.
@@ -2657,6 +2934,118 @@ fn every_new_commit() {
                 let open = new_ticket_with(&id, "open", "");
                 add_branch(run, &id, &[shared], &[ticket_as(&path, &open)]);
                 every_commit(shared, GuardReason::StatusNotAllowed)
+            },
+        ),
+        // The parsed-bytes bound counts the ticket files K-14 reads.
+        (
+            "four commits, each with another version of the ticket's file, at the parsed-bytes bound",
+            |run| {
+                let (_, bytes) = ticket_versions(run, 4);
+                Case {
+                    bounds: Bounds {
+                        parsed_bytes: bytes,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Passed(stays_implementing),
+                }
+            },
+        ),
+        (
+            "four commits, each with another version of the ticket's file, one byte past the parsed-bytes bound",
+            |run| {
+                let (versions, bytes) = ticket_versions(run, 4);
+                Case {
+                    bounds: Bounds {
+                        parsed_bytes: bytes - 1,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Refused(
+                        GuardRule::Repository,
+                        GuardSubject::Object(blob_of(versions[2].as_bytes())),
+                        GuardReason::TooLarge,
+                        None,
+                    ),
+                }
+            },
+        ),
+        // CI configuration (decision 17).
+        (
+            ".github/workflows added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first = run.worker_commit(
+                    &[s],
+                    &[(".github/workflows/x.yml", Some((b"on: push\n", REGULAR)))],
+                );
+                tip(
+                    run,
+                    &[first],
+                    &[(".github/workflows/x.yml", None), WORK],
+                    |spec| spec,
+                );
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "a case variant of .gitlab-ci.yml added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first =
+                    run.worker_commit(&[s], &[(".GitLab-CI.yml", Some((b"job:\n", REGULAR)))]);
+                tip(run, &[first], &[(".GitLab-CI.yml", None), WORK], |spec| {
+                    spec
+                });
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "a workflow S holds, dropped in one commit and restored in the next",
+            |run| {
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let held = (
+                    ".github/workflows/x.yml",
+                    Some((&b"on: push\n"[..], REGULAR)),
+                );
+                let s = given_with(run, &ticket, REGULAR, &[held]);
+                let first = run.worker_commit(&[s], &[(".github/workflows/x.yml", None)]);
+                tip(run, &[first], &[held, WORK], |spec| spec);
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "a merge that takes in the primary's newer workflow unchanged",
+            |run| {
+                let path = ".github/workflows/x.yml";
+                let (s, p) = (run.s, run.p);
+                let newer = published(
+                    run,
+                    p,
+                    "newer",
+                    &[(path, Some((&b"on: push\n"[..], REGULAR)))],
+                );
+                publish_primary(run, newer);
+                tip(
+                    run,
+                    &[s, newer],
+                    &[(path, Some((b"on: push\n", REGULAR))), WORK],
+                    |spec| spec,
+                );
+                passed(stays_implementing)
+            },
+        ),
+        (
+            "other files of .github changed in one commit and back in the next",
+            |run| {
+                let s = run.s;
+                let first =
+                    run.worker_commit(&[s], &[(".github/CODEOWNERS", Some((b"* @a\n", REGULAR)))]);
+                tip(
+                    run,
+                    &[first],
+                    &[(".github/CODEOWNERS", None), WORK],
+                    |spec| spec,
+                );
+                passed(stays_implementing)
             },
         ),
         // The special files.

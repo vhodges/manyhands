@@ -296,6 +296,9 @@ struct Counters {
     bytes: usize,
     /// Bytes of the files the agent added or changed that the check parses.
     parsed: usize,
+    /// The blobs whose size is in `parsed`, so that a blob is charged once
+    /// by [`Reader::charge_parsed`].
+    charged: HashSet<Oid>,
     /// The extent of each tree a walk has finished.
     extents: HashMap<Oid, Extent>,
     /// What each tree a snapshot has counted expands to (X-4).
@@ -392,6 +395,7 @@ impl<'a> Reader<'a> {
                 Some(total) if total <= self.bounds.parsed_bytes => counters.parsed = total,
                 _ => return Err(HistoryProblem::TooLarge(Some(oid))),
             }
+            counters.charged.insert(oid);
         }
         let blob = self
             .repository
@@ -401,6 +405,56 @@ impl<'a> Reader<'a> {
                 _ => unreadable(error),
             })?;
         Ok(blob.content().to_vec())
+    }
+
+    /// Charges the size of the blob `oid`, which a check is about to read as
+    /// a ticket file of a commit it parses, to the parsed-bytes budget, once
+    /// per check: a blob already charged, here or by [`Reader::blob`], costs
+    /// nothing more. Past the budget the check is `TooLarge`, naming the
+    /// blob, before it is read.
+    pub(crate) fn charge_parsed(&self, oid: Oid) -> Result<(), HistoryProblem> {
+        let charged = self.counters.borrow().charged.contains(&oid);
+        if charged {
+            return Ok(());
+        }
+        let (size, kind) = self.header(oid)?;
+        if kind != ObjectType::Blob {
+            return Err(HistoryProblem::WrongObjectType(oid));
+        }
+        let mut counters = self.counters.borrow_mut();
+        match counters.parsed.checked_add(size) {
+            Some(total) if total <= self.bounds.parsed_bytes => {
+                counters.parsed = total;
+                counters.charged.insert(oid);
+                Ok(())
+            }
+            _ => Err(HistoryProblem::TooLarge(Some(oid))),
+        }
+    }
+
+    /// The header of the commit `oid` as stored, from its first byte to the
+    /// blank line that ends it, which libgit2's parse does not show whole: it
+    /// reads the first `author` and `committer` line and stops a name at a
+    /// NUL. The commit's type and size are checked from its header first.
+    pub(crate) fn commit_header(&self, oid: Oid) -> Result<Vec<u8>, HistoryProblem> {
+        let (size, kind) = self.header(oid)?;
+        if kind != ObjectType::Commit {
+            return Err(HistoryProblem::WrongObjectType(oid));
+        }
+        if size > self.bounds.commit_bytes {
+            return Err(HistoryProblem::TooLarge(Some(oid)));
+        }
+        let odb = self.repository.odb().map_err(unreadable)?;
+        let object = odb.read(oid).map_err(|error| match error.code() {
+            ErrorCode::NotFound => HistoryProblem::MissingObject(oid),
+            _ => unreadable(error),
+        })?;
+        let data = object.data();
+        let end = data
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+            .map_or(data.len(), |at| at + 1);
+        Ok(data[..end].to_vec())
     }
 
     /// The content limit of a ticket or comment file.

@@ -25,7 +25,9 @@ use super::{
         ticket_front_matter, unreadable, visited,
     },
     identity::FactoryIdentity,
-    paths::{PathProblem, check_tree_names, is_special},
+    paths::{
+        PathProblem, check_tree_names, ci_paths_of, fold, is_ci_path, is_ci_second, is_special,
+    },
     workflow::Workflow,
 };
 use crate::canonical::{
@@ -422,8 +424,8 @@ struct Published {
     primary: BTreeSet<Oid>,
     /// The published primary's tip.
     p: Oid,
-    /// The IDs that a branch or a ref of the clone, local or published,
-    /// names as `manyhands/ticket/<ID>` or `manyhands/document/<ID>`.
+    /// The IDs that a local or a published branch of the clone names as
+    /// `manyhands/ticket/<ID>` or `manyhands/document/<ID>`.
     named: BTreeSet<ItemId>,
 }
 
@@ -486,14 +488,25 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
     })
 }
 
-/// The item a ref's name gives an ID to: `manyhands/ticket/<ID>` or
-/// `manyhands/document/<ID>` at the end of it.
+/// The item a branch's name gives an ID to (K-13): a local branch
+/// `refs/heads/manyhands/ticket/<ID>` or `refs/heads/manyhands/document/<ID>`,
+/// or the same under a remote, `refs/remotes/<remote>/manyhands/…`. A ref in
+/// any other namespace names nothing: the quarantine refs (Cycle 05
+/// obligation 4) and a worker's tags are not branches.
 fn named_item(name: &[u8]) -> Option<ItemId> {
     let text = std::str::from_utf8(name).ok()?;
-    let mut parts = text.rsplit('/');
+    let mut parts = text.rsplitn(4, '/');
     let id = parts.next()?;
     let kind = parts.next()?;
-    if !matches!(kind, "ticket" | "document") || parts.next() != Some("manyhands") {
+    let namespace = parts.next()?;
+    let before = parts.next()?;
+    if !matches!(kind, "ticket" | "document") || namespace != "manyhands" {
+        return None;
+    }
+    let remote = before
+        .strip_prefix("refs/remotes/")
+        .is_some_and(|remote| !remote.is_empty());
+    if before != "refs/heads" && !remote {
         return None;
     }
     id.parse().ok()
@@ -711,6 +724,29 @@ fn check_new_commits(
         }
         if !is_worker(&commit.committer()) {
             return Err(refuse(GuardReason::CommitterNotWorker));
+        }
+        // libgit2 reads the first `author` and the first `committer` line and
+        // stops a name at a NUL; Git's own formats read the last, and fsck
+        // refuses all three.
+        let header = reader.commit_header(oid).map_err(history)?;
+        let lines = |key: &[u8]| {
+            header
+                .split(|byte| *byte == b'\n')
+                .filter(|line| line.starts_with(key))
+                .count()
+        };
+        if lines(b"author ") > 1 {
+            return Err(refuse(GuardReason::AuthorNotWorker));
+        }
+        if lines(b"committer ") > 1 {
+            return Err(refuse(GuardReason::CommitterNotWorker));
+        }
+        if header.contains(&0) {
+            return Err(refusal(
+                GuardRule::Repository,
+                GuardSubject::Commit(oid),
+                GuardReason::Unreadable,
+            ));
         }
         if commit.parent_count() > 2 {
             return Err(refuse(GuardReason::TooManyParents));
@@ -1062,6 +1098,8 @@ struct Memo {
     /// The `ticket.md` version in each folder tree, read once: many names of
     /// a tickets tree may name one folder.
     folder_files: HashMap<Oid, Option<Version>>,
+    /// The CI configuration of each root tree, built once.
+    ci_views: HashMap<Oid, Rc<BTreeMap<Vec<u8>, Version>>>,
 }
 
 /// The special projection of a tree: what it holds of special names
@@ -1364,13 +1402,14 @@ impl Judging<'_, '_> {
             if text
                 .split('/')
                 .any(|part| is_special(part, ".gitattributes") || is_special(part, ".gitmodules"))
+                || is_ci_path(path)
             {
                 return Err(refuse(GuardReason::PersonOnlyFile));
             }
             let Some(version) = self.snapshots.t.get(path).filter(|v| is_regular(v.mode)) else {
                 continue;
             };
-            if !(path.starts_with(b"docs/") && path.ends_with(b".md")) {
+            if !is_document_path(path) {
                 continue;
             }
             let bytes = reader
@@ -1393,6 +1432,9 @@ impl Judging<'_, '_> {
                     return Err(refuse(GuardReason::KnownId));
                 }
             }
+            // Another item of the run may not take it, whichever rule meets
+            // it second (K-12, K-13).
+            self.known.fixed.insert(id);
         }
         Ok(())
     }
@@ -1409,9 +1451,7 @@ impl Judging<'_, '_> {
     fn removed_ids(&self) -> Result<BTreeSet<ItemId>, GuardRefusal> {
         let mut ids = BTreeSet::new();
         for path in &self.judged.changes {
-            if self.snapshots.t.get(path).is_some()
-                || !(path.starts_with(b"docs/") && path.ends_with(b".md"))
-            {
+            if self.snapshots.t.get(path).is_some() || !is_document_path(path) {
                 continue;
             }
             if let Some(Merged::Version(version)) = self.judged.expected.get(path) {
@@ -1888,19 +1928,28 @@ impl Judging<'_, '_> {
             }
             self.check_other_tickets(oid, &own)?;
             self.check_special_files(oid)?;
+            self.check_ci_files(oid)?;
         }
         Ok(())
     }
 
-    /// The raw front matter of the ticket file at `path` in the commit `oid`,
-    /// whose version is `version`: an unreadable file refuses.
-    fn front_in(&self, oid: Oid, path: &str) -> Result<Mapping, GuardRefusal> {
+    /// The raw front matter of the ticket file at `path` in the commit `oid`:
+    /// an unreadable file refuses. Its blob is charged once to the
+    /// parsed-bytes bound (K-3), unless it is `given`, the blob S has there,
+    /// which the agent neither added nor changed.
+    fn front_in(&self, oid: Oid, path: &str, given: Option<Oid>) -> Result<Mapping, GuardRefusal> {
         let refuse = |reason| refusal(GuardRule::NewCommits, GuardSubject::Commit(oid), reason);
         let id = path
             .strip_prefix(".manyhands/tickets/")
             .and_then(|rest| rest.strip_suffix("/ticket.md"))
             .and_then(|id| id.parse::<ItemId>().ok())
             .ok_or_else(|| refuse(GuardReason::TicketUnreadable))?;
+        if let Some(version) = lookup(self.reader, oid, path.as_bytes()).map_err(history)?
+            && is_regular(version.mode)
+            && Some(version.id) != given
+        {
+            self.reader.charge_parsed(version.id).map_err(history)?;
+        }
         match ticket_front_matter(self.reader, oid, &id) {
             Ok(Some(front)) => Ok(front),
             Ok(None) | Err(HistoryProblem::TicketUnreadable) => {
@@ -1926,7 +1975,8 @@ impl Judging<'_, '_> {
         if is_regular(version.mode) && self.memo.assigned.contains(&version.id) {
             return Ok(());
         }
-        let front = self.front_in(oid, path)?;
+        let given = self.snapshots.s.get(path.as_bytes()).map(|s| s.id);
+        let front = self.front_in(oid, path, given)?;
         let allowed = status_of(&front)
             .is_some_and(|status| status_allowed(self.input, &statuses.began, &status));
         if !allowed {
@@ -1952,7 +2002,7 @@ impl Judging<'_, '_> {
         if is_regular(version.mode) && self.memo.new_tickets.contains(&version.id) {
             return Ok(());
         }
-        let front = self.front_in(oid, path)?;
+        let front = self.front_in(oid, path, None)?;
         match reserved_in(self.input.workflow, &front) {
             Some(Reserved::Field | Reserved::Closure) => {
                 return Err(refuse(GuardReason::ReservedFieldChanged));
@@ -2100,6 +2150,74 @@ impl Judging<'_, '_> {
             ));
         }
         Ok(())
+    }
+
+    /// The CI configuration of a root tree ([`CI_PATHS`]): the root entries
+    /// that are the first part of a CI path, and, for `.github`, its entries
+    /// that are the second, each by its path as the tree spells it, with its
+    /// version. Built once per tree.
+    fn ci_view(&mut self, tree: Oid) -> Result<Rc<BTreeMap<Vec<u8>, Version>>, GuardRefusal> {
+        if let Some(done) = self.memo.ci_views.get(&tree) {
+            return Ok(done.clone());
+        }
+        let reader = self.reader;
+        let root = reader.tree(tree).map_err(history)?;
+        let mut view = BTreeMap::new();
+        for entry in root.iter() {
+            let paths = ci_paths_of(entry.name_bytes());
+            if paths.is_empty() {
+                continue;
+            }
+            let version = entry_version(&entry);
+            if version.mode != FOLDER_MODE || paths.iter().any(|parts| parts.len() == 1) {
+                view.insert(entry.name_bytes().to_vec(), version);
+                continue;
+            }
+            let inside = reader.tree(version.id).map_err(history)?;
+            for child in inside.iter() {
+                if is_ci_second(&paths, child.name_bytes()) {
+                    let mut path = entry.name_bytes().to_vec();
+                    path.push(b'/');
+                    path.extend_from_slice(child.name_bytes());
+                    view.insert(path, entry_version(&child));
+                }
+            }
+        }
+        let view = Rc::new(view);
+        self.memo.ci_views.insert(tree, view.clone());
+        Ok(view)
+    }
+
+    /// Every CI path of the commit `oid` ([`CI_PATHS`], by any spelling a
+    /// file system reads as one) has a version one of its parents has,
+    /// absent included, as K-14 asks of the special files; otherwise the
+    /// commit is refused (owner decision 17).
+    fn check_ci_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
+        let reader = self.reader;
+        let commit = reader.commit(oid).map_err(history)?;
+        let mine = self.ci_view(commit.tree_id())?;
+        let mut theirs = Vec::new();
+        for parent in commit.parent_ids() {
+            let tree = reader.commit(parent).map_err(history)?.tree_id();
+            theirs.push(self.ci_view(tree)?);
+        }
+        // A commit with no parent is compared with an empty tree.
+        if theirs.is_empty() {
+            theirs.push(Rc::default());
+        }
+        let holds = theirs.iter().any(|view| **view == *mine)
+            || mine
+                .keys()
+                .chain(theirs.iter().flat_map(|view| view.keys()))
+                .all(|path| theirs.iter().any(|view| view.get(path) == mine.get(path)));
+        if holds {
+            return Ok(());
+        }
+        Err(refusal(
+            GuardRule::NewCommits,
+            GuardSubject::Commit(oid),
+            GuardReason::PersonOnlyFile,
+        ))
     }
 
     /// Every path in the commit `oid` whose last part is `.gitattributes` or
@@ -2430,6 +2548,16 @@ impl Specials {
             }
         }
     }
+}
+
+/// Whether `path` is a document's, a `.md` file under `docs/` as discovery
+/// reads it: the first part is `docs` once folded (K-9), so that `Docs/` and
+/// `DOCS/` count where a file system is case-insensitive.
+fn is_document_path(path: &[u8]) -> bool {
+    let Some(slash) = path.iter().position(|byte| *byte == b'/') else {
+        return false;
+    };
+    path.ends_with(b".md") && fold(&String::from_utf8_lossy(&path[..slash])) == "docs"
 }
 
 /// The ID of the managed document `bytes` holds: its front matter has
