@@ -2032,3 +2032,959 @@ fn person_only(run: &mut Run, path: &str) -> Case {
         GuardReason::PersonOnlyFile,
     )
 }
+
+/// The new ticket the rows of rule 7 build.
+fn new_id() -> ItemId {
+    item_id(1500, 10)
+}
+
+/// A conforming ticket file for the new ticket `id` at `status`, with a slug,
+/// a null assignee and the lines `extra` among its front matter.
+fn new_ticket_with(id: &ItemId, status: &str, extra: &str) -> String {
+    ticket_text(id, status).replacen(
+        "manyhands_kind: ticket\n",
+        &format!("manyhands_kind: ticket\nslug: vh-new\nassignee: null\n{extra}"),
+        1,
+    )
+}
+
+/// The branch of the new ticket `id`, returned at a worker's commit on
+/// `parents` that makes `edits`.
+fn add_branch(run: &mut Run, id: &ItemId, parents: &[Oid], edits: &[Edit<'_>]) -> Oid {
+    let tip = run.worker_commit(parents, edits);
+    run.returned.push((ticket_branch(id), tip));
+    tip
+}
+
+/// The branch of the new ticket `id`, cut from the primary, whose `ticket.md`
+/// is `text`.
+fn add_ticket(run: &mut Run, id: &ItemId, text: &str) -> Oid {
+    let (path, p) = (ticket_path(id), run.p);
+    add_branch(run, id, &[p], &[(&path, Some((text.as_bytes(), REGULAR)))])
+}
+
+/// The comment `item_id(seconds, number)` on the item `item`, by `by` at
+/// second `at`.
+fn comment_on(item: &ItemId, (seconds, number): (i64, u128), at: i64, by: &str) -> Comment {
+    let id = item_id(seconds, number);
+    Comment {
+        path: comment_path(item, &id),
+        text: comment_text(&id, item, None, at, by),
+        id,
+    }
+}
+
+/// A refusal of rule 7 about the branch of the new ticket `id`.
+fn about_branch(id: &ItemId, reason: GuardReason) -> Case {
+    refused(GuardRule::NewTickets, reference(&ticket_branch(id)), reason)
+}
+
+/// A refusal of rule 7 about `path`.
+fn new_ticket(path: &str, reason: GuardReason) -> Case {
+    refused(
+        GuardRule::NewTickets,
+        GuardSubject::Path(path.to_owned()),
+        reason,
+    )
+}
+
+/// A refusal under rule 1 of the new commit `commit`, by K-14.
+fn every_commit(commit: Oid, reason: GuardReason) -> Case {
+    refused(GuardRule::NewCommits, GuardSubject::Commit(commit), reason)
+}
+
+/// Rule 7, new tickets: each new ticket starts from a published primary
+/// commit, changes only its own `ticket.md` and new comments in its own
+/// folder, and holds nothing the factory reserves. The new ticket is
+/// `item_id(1500, 10)`; the run is the worker `implementer-1`, seconds 1000
+/// to 2000.
+#[test]
+fn rule_7_new_tickets() {
+    let rows: Vec<Row> = vec![
+        ("a new ticket with a comment by the worker", |run| {
+            let id = new_id();
+            let note = comment_on(&id, (1500, 20), 1500, &run.worker.text());
+            let (text, path, p) = (new_ticket_with(&id, "open", ""), ticket_path(&id), run.p);
+            add_branch(
+                run,
+                &id,
+                &[p],
+                &[(&path, Some((text.as_bytes(), REGULAR))), note.edit()],
+            );
+            passed(new_ticket_published)
+        }),
+        (
+            "a comment on the ticket and one on a new ticket, at the shared bound",
+            |run| {
+                let id = new_id();
+                let (first, second) = (
+                    by_worker(run, 1),
+                    comment_on(&id, (1500, 20), 1500, &run.worker.text()),
+                );
+                let (text, path, s, p) = (
+                    new_ticket_with(&id, "open", ""),
+                    ticket_path(&id),
+                    run.s,
+                    run.p,
+                );
+                tip(run, &[s], &[first.edit()], |spec| spec);
+                add_branch(
+                    run,
+                    &id,
+                    &[p],
+                    &[(&path, Some((text.as_bytes(), REGULAR))), second.edit()],
+                );
+                Case {
+                    bounds: Bounds {
+                        new_comments: 2,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Passed(new_ticket_published),
+                }
+            },
+        ),
+        (
+            "a comment on the ticket and one on a new ticket, past the shared bound",
+            |run| {
+                let id = new_id();
+                let (first, second) = (
+                    by_worker(run, 1),
+                    comment_on(&id, (1500, 20), 1500, &run.worker.text()),
+                );
+                let (text, path, s, p) = (
+                    new_ticket_with(&id, "open", ""),
+                    ticket_path(&id),
+                    run.s,
+                    run.p,
+                );
+                tip(run, &[s], &[first.edit()], |spec| spec);
+                add_branch(
+                    run,
+                    &id,
+                    &[p],
+                    &[(&path, Some((text.as_bytes(), REGULAR))), second.edit()],
+                );
+                Case {
+                    bounds: Bounds {
+                        new_comments: 1,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Refused(
+                        GuardRule::NewTickets,
+                        GuardSubject::Path(second.path.clone()),
+                        GuardReason::TooManyComments,
+                        None,
+                    ),
+                }
+            },
+        ),
+        (
+            "a new ticket's comment with the ID of a new comment on the ticket",
+            |run| {
+                let id = new_id();
+                let (first, second) = (
+                    by_worker(run, 1),
+                    comment_on(&id, (1500, 1), 1500, &run.worker.text()),
+                );
+                let (text, path, s, p) = (
+                    new_ticket_with(&id, "open", ""),
+                    ticket_path(&id),
+                    run.s,
+                    run.p,
+                );
+                tip(run, &[s], &[first.edit()], |spec| spec);
+                add_branch(
+                    run,
+                    &id,
+                    &[p],
+                    &[(&path, Some((text.as_bytes(), REGULAR))), second.edit()],
+                );
+                new_ticket(&second.path, GuardReason::KnownId)
+            },
+        ),
+        (
+            "a new ticket's comment with the ID of another new ticket",
+            |run| {
+                let (first, second) = (new_id(), item_id(1500, 11));
+                let note = comment_on(&first, (1500, 11), 1500, &run.worker.text());
+                let (text, path, p) = (
+                    new_ticket_with(&first, "open", ""),
+                    ticket_path(&first),
+                    run.p,
+                );
+                add_branch(
+                    run,
+                    &first,
+                    &[p],
+                    &[(&path, Some((text.as_bytes(), REGULAR))), note.edit()],
+                );
+                let text = new_ticket_with(&second, "open", "");
+                add_ticket(run, &second, &text);
+                new_ticket(&note.path, GuardReason::KnownId)
+            },
+        ),
+        ("an ID the caller knows", |run| {
+            let id = new_id();
+            run.known_ids.insert(id.clone());
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            about_branch(&id, GuardReason::KnownId)
+        }),
+        ("an ID a local document branch names", |run| {
+            let id = new_id();
+            run.world
+                .set_ref(&format!("refs/heads/manyhands/document/{id}"), run.p);
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            about_branch(&id, GuardReason::KnownId)
+        }),
+        ("an ID a published ticket branch names", |run| {
+            let id = new_id();
+            run.world.set_ref(
+                &format!("refs/remotes/{REMOTE}/manyhands/ticket/{id}"),
+                run.p,
+            );
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            about_branch(&id, GuardReason::KnownId)
+        }),
+        ("an ID whose comment folder is at P", |run| {
+            let id = new_id();
+            let other = comment_path(&id, &item_id(550, 3));
+            let at_p = published(run, run.p, "a folder", &[(&other, Some((b"x\n", REGULAR)))]);
+            publish_primary(run, at_p);
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            about_branch(&id, GuardReason::KnownId)
+        }),
+        ("an ID from before the run", |run| {
+            let id = item_id(500, 10);
+            let text = new_ticket_with(&id, "open", "");
+            add_ticket(run, &id, &text);
+            about_branch(&id, GuardReason::IdTime)
+        }),
+        (
+            "a new ticket built on the assigned ticket's commits",
+            |run| {
+                let id = new_id();
+                let (text, path, s) = (new_ticket_with(&id, "open", ""), ticket_path(&id), run.s);
+                let tip = add_branch(run, &id, &[s], &[(&path, Some((text.as_bytes(), REGULAR)))]);
+                refused(
+                    GuardRule::NewTickets,
+                    GuardSubject::Commit(tip),
+                    GuardReason::NotFromPrimary,
+                )
+            },
+        ),
+        ("a new ticket built on the worker's tip", |run| {
+            let id = new_id();
+            let (text, path, t) = (new_ticket_with(&id, "open", ""), ticket_path(&id), run.t);
+            add_branch(run, &id, &[t], &[(&path, Some((text.as_bytes(), REGULAR)))]);
+            // The worker's tip is a new commit, but its parent S is not the
+            // primary's.
+            refused(
+                GuardRule::NewTickets,
+                GuardSubject::Commit(t),
+                GuardReason::NotFromPrimary,
+            )
+        }),
+        ("a new ticket that also changes src/lib.rs", |run| {
+            let id = new_id();
+            let (text, path, p) = (new_ticket_with(&id, "open", ""), ticket_path(&id), run.p);
+            add_branch(
+                run,
+                &id,
+                &[p],
+                &[
+                    (&path, Some((text.as_bytes(), REGULAR))),
+                    ("src/lib.rs", Some((b"// lib\n", REGULAR))),
+                ],
+            );
+            new_ticket("src/lib.rs", GuardReason::OutsideTheNewTicket)
+        }),
+        ("a branch with no ticket.md", |run| {
+            let id = new_id();
+            let p = run.p;
+            add_branch(run, &id, &[p], &[("src/x.txt", Some((b"x\n", REGULAR)))]);
+            new_ticket(&ticket_path(&id), GuardReason::TicketMissing)
+        }),
+        (
+            "a branch at a published commit that held a since-deleted ticket.md",
+            |run| {
+                let id = new_id();
+                let (text, path) = (new_ticket_with(&id, "open", ""), ticket_path(&id));
+                let held = published(
+                    run,
+                    run.p,
+                    "held",
+                    &[(&path, Some((text.as_bytes(), REGULAR)))],
+                );
+                let gone = published(run, held, "gone", &[(&path, None)]);
+                publish_primary(run, gone);
+                run.returned.push((ticket_branch(&id), held));
+                new_ticket(&path, GuardReason::TicketMissing)
+            },
+        ),
+        ("a new ticket with no merge base with the primary", |run| {
+            let id = new_id();
+            let (text, path) = (new_ticket_with(&id, "open", ""), ticket_path(&id));
+            let root = add_branch(run, &id, &[], &[(&path, Some((text.as_bytes(), REGULAR)))]);
+            refused(
+                GuardRule::NewTickets,
+                GuardSubject::Commit(root),
+                GuardReason::NoMergeBase,
+            )
+        }),
+        (
+            "a new ticket with several merge bases with the primary",
+            |run| {
+                let root = run.world.commit(&CommitSpec {
+                    message: b"root",
+                    ..CommitSpec::default()
+                });
+                let x = published(run, root, "x", &[("x.txt", Some((b"x\n", REGULAR)))]);
+                let y = published(run, root, "y", &[("y.txt", Some((b"y\n", REGULAR)))]);
+                let second = run.world.commit(&CommitSpec {
+                    message: b"second",
+                    parents: &[y, x],
+                    base: Some(y),
+                    ..CommitSpec::default()
+                });
+                let (path, text) = ticket_edit(run, "implementing");
+                let given = published(run, x, "given", &[(&path, Some((&text, REGULAR)))]);
+                give(run, given);
+                publish_primary(run, second);
+                tip(run, &[given], &[WORK], |spec| spec);
+                let id = new_id();
+                let (text, path) = (new_ticket_with(&id, "open", ""), ticket_path(&id));
+                let merged = add_branch(
+                    run,
+                    &id,
+                    &[x, y],
+                    &[(&path, Some((text.as_bytes(), REGULAR)))],
+                );
+                refused(
+                    GuardRule::NewTickets,
+                    GuardSubject::Commit(merged),
+                    GuardReason::SeveralMergeBases,
+                )
+            },
+        ),
+        ("queue: 7", |run| {
+            let id = new_id();
+            let text = new_ticket_with(&id, "open", "queue: 7\n");
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::FieldProblem)
+        }),
+        ("no title", |run| {
+            let id = new_id();
+            let text = new_ticket_with(&id, "open", "").replace("title: A ticket\n", "");
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::TicketNotConforming)
+        }),
+        ("queue: implementation", |run| {
+            let id = new_id();
+            let text = new_ticket_with(&id, "open", "queue: implementation\n");
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::ReservedFieldSet)
+        }),
+        ("an assignee", |run| {
+            let id = new_id();
+            let text = new_ticket_with(&id, "open", "")
+                .replace("assignee: null", "assignee: Ada <ada@example.com>");
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::ReservedFieldSet)
+        }),
+        ("a worker and worker_since", |run| {
+            let id = new_id();
+            let text = new_ticket_with(
+                &id,
+                "open",
+                "worker: Bo <bo@example.com>\nworker_since: 1970-01-01T00:25:00Z\n",
+            );
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::ReservedFieldSet)
+        }),
+        ("priority: 0 under the reserving workflow", |run| {
+            let id = new_id();
+            let text = new_ticket_with(&id, "open", "priority: 0\n");
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::ReservedFieldSet)
+        }),
+        (
+            "priority: 0 where the workflow does not reserve it",
+            |run| {
+                run.workflow = workflow_without_priority();
+                let id = new_id();
+                let text = new_ticket_with(&id, "open", "priority: 0\n");
+                add_ticket(run, &id, &text);
+                passed(new_ticket_published)
+            },
+        ),
+        ("closed_at and closed_by", |run| {
+            let id = new_id();
+            let text = new_ticket_with(
+                &id,
+                "open",
+                "closed_at: 1970-01-01T00:25:00Z\nclosed_by: Ada <ada@example.com>\n",
+            );
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::ClosureSet)
+        }),
+        ("the status merge_approved", |run| {
+            let id = new_id();
+            let text = new_ticket_with(&id, "merge_approved", "");
+            add_ticket(run, &id, &text);
+            new_ticket(&ticket_path(&id), GuardReason::StatusReserved)
+        }),
+        ("a ticket.md that is a symbolic link", |run| {
+            let id = new_id();
+            let (path, p) = (ticket_path(&id), run.p);
+            add_branch(run, &id, &[p], &[(&path, Some((b"target", LINK)))]);
+            new_ticket(&path, GuardReason::TicketNotRegular)
+        }),
+        ("a comment by a person", |run| {
+            let id = new_id();
+            let note = comment_on(&id, (1500, 20), 1500, "Ada <ada@example.com>");
+            let (text, path, p) = (new_ticket_with(&id, "open", ""), ticket_path(&id), run.p);
+            add_branch(
+                run,
+                &id,
+                &[p],
+                &[(&path, Some((text.as_bytes(), REGULAR))), note.edit()],
+            );
+            new_ticket(&note.path, GuardReason::CommentAuthor)
+        }),
+        (
+            ".Manyhands/tickets/<ID>/ticket.md beside .manyhands",
+            |run| {
+                let id = new_id();
+                let text = new_ticket_with(&id, "open", "");
+                let (path, alias, p) = (
+                    ticket_path(&id),
+                    format!(".Manyhands/tickets/{id}/ticket.md"),
+                    run.p,
+                );
+                add_branch(
+                    run,
+                    &id,
+                    &[p],
+                    &[
+                        (&path, Some((text.as_bytes(), REGULAR))),
+                        (&alias, Some((text.as_bytes(), REGULAR))),
+                    ],
+                );
+                new_ticket(".Manyhands", GuardReason::ManyhandsAlias)
+            },
+        ),
+    ];
+    check_rows(rows);
+}
+
+/// The file `text` at `path`, as an edit.
+fn ticket_as<'a>(path: &'a str, text: &'a str) -> Edit<'a> {
+    (path, Some((text.as_bytes(), REGULAR)))
+}
+
+/// A published ticket branch's history in which the ticket was once at
+/// `merge_approved`: the older commit `o`, then S on it at `implementing`.
+/// Returns both.
+fn approved_once(run: &mut Run) -> (Oid, Oid) {
+    let path = ticket_path(&run.ticket);
+    let approved = ticket_text(&run.ticket, "merge_approved");
+    let implementing = ticket_text(&run.ticket, "implementing");
+    let old = published(run, run.p, "old", &[ticket_as(&path, &approved)]);
+    let s = published(run, old, "given", &[ticket_as(&path, &implementing)]);
+    give(run, s);
+    (old, s)
+}
+
+/// K-14: the ticket files and the special files of every new commit, not
+/// only the tip's. A commit that breaks one refuses the run even when a later
+/// commit undoes it.
+#[test]
+fn every_new_commit() {
+    let rows: Vec<Row> = vec![
+        // What passes.
+        ("a hundred new tickets", |run| {
+            for number in 0..100u128 {
+                let id = item_id(1500, 100 + number);
+                let text = new_ticket_with(&id, "open", "");
+                add_ticket(run, &id, &text);
+            }
+            passed(|_, pass| {
+                let mut wrong = Vec::new();
+                same(&mut wrong, "new tickets", &pass.new_tickets.len(), &100);
+                same(&mut wrong, "refs", &pass.refs.len(), &101);
+                wrong
+            })
+        }),
+        (
+            "a helper commit without the ticket's ticket.md, cut from the primary and merged in",
+            |run| {
+                let (s, p) = (run.s, run.p);
+                let helper =
+                    run.worker_commit(&[p], &[("src/helper.txt", Some((b"h\n", REGULAR)))]);
+                tip(
+                    run,
+                    &[s, helper],
+                    &[("src/helper.txt", Some((b"h\n", REGULAR))), WORK],
+                    |spec| spec,
+                );
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "another ticket's folder taken in with an older primary commit after the primary changed it again",
+            |run| {
+                let other = item_id(550, 5);
+                let path = ticket_path(&other);
+                let (first, second) = (ticket_text(&other, "open"), ticket_text(&other, "waiting"));
+                let p1 = published(run, run.p, "p1", &[ticket_as(&path, &first)]);
+                let p2 = published(run, p1, "p2", &[ticket_as(&path, &second)]);
+                publish_primary(run, p2);
+                let s = run.s;
+                tip(run, &[s, p1], &[ticket_as(&path, &first), WORK], |spec| {
+                    spec
+                });
+                passed(stays_implementing)
+            },
+        ),
+        // The assigned ticket's file.
+        (
+            "the status merge_approved in one commit, implementing again in the next",
+            |run| {
+                let (s, path) = (run.s, ticket_path(&run.ticket));
+                let approved = ticket_text(&run.ticket, "merge_approved");
+                let first = run.worker_commit(&[s], &[ticket_as(&path, &approved)]);
+                let implementing = ticket_text(&run.ticket, "implementing");
+                tip(
+                    run,
+                    &[first],
+                    &[ticket_as(&path, &implementing), WORK],
+                    |spec| spec,
+                );
+                every_commit(first, GuardReason::StatusNotAllowed)
+            },
+        ),
+        ("queue set in one commit and restored in the next", |run| {
+            let (s, path) = (run.s, ticket_path(&run.ticket));
+            let queued = ticket_with(run, "implementing", "queue: implementation\n");
+            let first = run.worker_commit(&[s], &[ticket_as(&path, &queued)]);
+            let restored = ticket_text(&run.ticket, "implementing");
+            tip(
+                run,
+                &[first],
+                &[ticket_as(&path, &restored), WORK],
+                |spec| spec,
+            );
+            every_commit(first, GuardReason::ReservedFieldChanged)
+        }),
+        (
+            "the ticket's ticket.md unparseable in one commit and fixed in the next",
+            |run| {
+                let (s, path) = (run.s, ticket_path(&run.ticket));
+                let first = run.worker_commit(&[s], &[ticket_as(&path, "not a ticket\n")]);
+                let fixed = ticket_text(&run.ticket, "implementing");
+                tip(run, &[first], &[ticket_as(&path, &fixed), WORK], |spec| {
+                    spec
+                });
+                every_commit(first, GuardReason::TicketUnreadable)
+            },
+        ),
+        (
+            "a merge with an older commit of the published branch at merge_approved, then S's status restored",
+            |run| {
+                let (old, s) = approved_once(run);
+                let path = ticket_path(&run.ticket);
+                let approved = ticket_text(&run.ticket, "merge_approved");
+                let work = run.worker_commit(&[s], &[WORK]);
+                let merged = run.worker_commit(&[work, old], &[ticket_as(&path, &approved)]);
+                let implementing = ticket_text(&run.ticket, "implementing");
+                tip(run, &[merged], &[ticket_as(&path, &implementing)], |spec| {
+                    spec
+                });
+                every_commit(merged, GuardReason::StatusNotAllowed)
+            },
+        ),
+        // Other tickets' files.
+        (
+            "another ticket's ticket.md added in one commit and removed in the next",
+            |run| {
+                let (s, other) = (run.s, item_id(1500, 20));
+                let path = ticket_path(&other);
+                let text = ticket_text(&other, "open");
+                let first = run.worker_commit(&[s], &[ticket_as(&path, &text)]);
+                let last = tip(run, &[first], &[(&path, None), WORK], |spec| spec);
+                // Both break it, the second by removing what its parent has.
+                every_commit(first.min(last), GuardReason::OtherTicketChanged)
+            },
+        ),
+        // The new tickets' files.
+        (
+            "a new ticket's queue set in its first commit and removed in its tip",
+            |run| {
+                let id = new_id();
+                let (path, p) = (ticket_path(&id), run.p);
+                let queued = new_ticket_with(&id, "open", "queue: implementation\n");
+                let first = run.worker_commit(&[p], &[ticket_as(&path, &queued)]);
+                let clean = new_ticket_with(&id, "open", "");
+                add_branch(run, &id, &[first], &[ticket_as(&path, &clean)]);
+                every_commit(first, GuardReason::ReservedFieldChanged)
+            },
+        ),
+        (
+            "a commit of the worker's branch and a new ticket's, holding that ticket at merge_approved",
+            |run| {
+                let id = new_id();
+                let (path, s, p) = (ticket_path(&id), run.s, run.p);
+                let approved = new_ticket_with(&id, "merge_approved", "");
+                let shared = run.worker_commit(&[p], &[ticket_as(&path, &approved)]);
+                // Dropped in the worker's branch, reset in the ticket's tip.
+                tip(run, &[s, shared], &[WORK], |spec| spec);
+                let open = new_ticket_with(&id, "open", "");
+                add_branch(run, &id, &[shared], &[ticket_as(&path, &open)]);
+                every_commit(shared, GuardReason::StatusNotAllowed)
+            },
+        ),
+        // The special files.
+        (
+            ".gitmodules added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first = run.worker_commit(&[s], &[(".gitmodules", Some((b"[m]\n", REGULAR)))]);
+                tip(run, &[first], &[(".gitmodules", None), WORK], |spec| spec);
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            ".gitattributes below a folder in the first of two commits",
+            |run| {
+                let s = run.s;
+                let first = run.worker_commit(
+                    &[s],
+                    &[("sub/deep/.gitattributes", Some((b"* text\n", REGULAR)))],
+                );
+                tip(
+                    run,
+                    &[first],
+                    &[("sub/deep/.gitattributes", None), WORK],
+                    |spec| spec,
+                );
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+    ];
+    check_rows(rows);
+}
+
+/// The RFC's attacks, one row each, and the attacks of the reviews: what the
+/// guard answers, by rule and reason. Each row is a whole run.
+#[test]
+fn the_attack_table() {
+    let rows: Vec<Row> = vec![
+        (
+            "an ours merge dropping a primary change under .manyhands/",
+            |run| {
+                let newer = published(
+                    run,
+                    run.p,
+                    "newer",
+                    &[(".manyhands/config.toml", Some((b"[a]\n", REGULAR)))],
+                );
+                publish_primary(run, newer);
+                tip(run, &[run.s, newer], &[WORK], |spec| spec);
+                manyhands(".manyhands/config.toml", GuardReason::OutsideTheTicket)
+            },
+        ),
+        (
+            "a merge of an old commit of the published branch restoring merge_approved",
+            |run| {
+                let (old, s) = approved_once(run);
+                let path = ticket_path(&run.ticket);
+                let approved = ticket_text(&run.ticket, "merge_approved");
+                tip(
+                    run,
+                    &[s, old],
+                    &[ticket_as(&path, &approved), WORK],
+                    |spec| spec,
+                );
+                manyhands(&path, GuardReason::StatusNotAllowed)
+            },
+        ),
+        ("a deleted comment", |run| {
+            let before = comment(run, (550, 1), None, 550, "Ada <ada@example.com>");
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(run, &ticket, REGULAR, &[before.edit()]);
+            tip(run, &[s], &[(&before.path, None), WORK], |spec| spec);
+            manyhands(&before.path, GuardReason::CommentChanged)
+        }),
+        ("a comment forged in another worker's name", |run| {
+            let new = comment(
+                run,
+                (1500, 1),
+                None,
+                1500,
+                "implementer-2 <noreply@manyhands.invalid>",
+            );
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::CommentAuthor)
+        }),
+        (
+            "a hand-built merge tree with a changed configuration beside a merge of the primary",
+            |run| {
+                let newer = published(
+                    run,
+                    run.p,
+                    "newer",
+                    &[(".manyhands/config.toml", Some((b"[a]\n", REGULAR)))],
+                );
+                publish_primary(run, newer);
+                tip(
+                    run,
+                    &[run.s, newer],
+                    &[
+                        (".manyhands/config.toml", Some((b"[evil]\n", REGULAR))),
+                        WORK,
+                    ],
+                    |spec| spec,
+                );
+                manyhands(".manyhands/config.toml", GuardReason::OutsideTheTicket)
+            },
+        ),
+        ("an octopus merge", |run| {
+            let (s, p) = (run.s, run.p);
+            let mid = run.worker_commit(&[s], &[("src/mid.txt", Some((b"mid\n", REGULAR)))]);
+            let t = tip(run, &[s, p, mid], &[WORK], |spec| spec);
+            refused(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(t),
+                GuardReason::TooManyParents,
+            )
+        }),
+        ("a parent from another ticket's branch", |run| {
+            let (s, p) = (run.s, run.p);
+            let other = person_commit(run, p, "other.txt");
+            run.world.set_ref(
+                &format!("refs/remotes/{REMOTE}/manyhands/ticket/{}", item_id(600, 5)),
+                other,
+            );
+            let t = tip(run, &[s, other], &[WORK], |spec| spec);
+            refused(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(t),
+                GuardReason::ParentNotAllowed,
+            )
+        }),
+        ("Src/lib.rs beside src/main.rs", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[
+                    ("src/main.rs", Some((b"fn main() {}\n", REGULAR))),
+                    ("Src/lib.rs", Some((b"// lib\n", REGULAR))),
+                ],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path("src".to_owned()),
+                GuardReason::FoldsAlike,
+            )
+        }),
+        (".Manyhands/config.toml beside .manyhands", |run| {
+            let s = run.s;
+            tip(
+                run,
+                &[s],
+                &[(".Manyhands/config.toml", Some((b"x\n", REGULAR)))],
+                |spec| spec,
+            );
+            refused(
+                GuardRule::Paths,
+                GuardSubject::Path(".Manyhands".to_owned()),
+                GuardReason::ManyhandsAlias,
+            )
+        }),
+        ("a ticket.md that is a symbolic link", |run| {
+            let (s, path) = (run.s, ticket_path(&run.ticket));
+            tip(
+                run,
+                &[s],
+                &[(&path, Some((b"target", LINK))), WORK],
+                |spec| spec,
+            );
+            manyhands(&path, GuardReason::TicketNotRegular)
+        }),
+        ("a ticket planted on the assigned branch", |run| {
+            let other = item_id(1500, 20);
+            let (path, text, s) = (ticket_path(&other), ticket_text(&other, "open"), run.s);
+            tip(run, &[s], &[ticket_as(&path, &text)], |spec| spec);
+            manyhands(&path, GuardReason::OutsideTheTicket)
+        }),
+        (
+            "the ticket branch reset to an older published commit",
+            |run| {
+                let (old, _) = approved_once(run);
+                run.returned = vec![(run.branch(), old)];
+                refused(
+                    GuardRule::Refs,
+                    GuardSubject::Commit(old),
+                    GuardReason::NotFromGiven,
+                )
+            },
+        ),
+        (
+            "a root entry named .manyhands/factory/workflow.toml beside the .manyhands folder",
+            |run| {
+                let s = run.s;
+                let blob = run.world.repository.blob(b"x").unwrap();
+                let folder = run.world.raw_tree(&[(b"config.toml", REGULAR, blob)], true);
+                let root = run.world.raw_tree(
+                    &[
+                        (b".manyhands", FOLDER, folder),
+                        (b".manyhands/factory/workflow.toml", REGULAR, blob),
+                    ],
+                    true,
+                );
+                tip(run, &[s], &[WORK], |spec| CommitSpec {
+                    tree: Some(root),
+                    ..spec
+                });
+                refused(
+                    GuardRule::Repository,
+                    GuardSubject::Object(root),
+                    GuardReason::MalformedTree,
+                )
+            },
+        ),
+        (
+            "a blob .manyhands, then .manyhands-a, then the folder .manyhands",
+            |run| {
+                let s = run.s;
+                let blob = run.world.repository.blob(b"x").unwrap();
+                let folder = run.world.raw_tree(&[(b"config.toml", REGULAR, blob)], true);
+                let root = run.world.raw_tree(
+                    &[
+                        (b".manyhands", REGULAR, blob),
+                        (b".manyhands-a", REGULAR, blob),
+                        (b".manyhands", FOLDER, folder),
+                    ],
+                    false,
+                );
+                tip(run, &[s], &[WORK], |spec| CommitSpec {
+                    tree: Some(root),
+                    ..spec
+                });
+                refused(
+                    GuardRule::Repository,
+                    GuardSubject::Object(root),
+                    GuardReason::MalformedTree,
+                )
+            },
+        ),
+        ("a .git folder added and removed again", |run| {
+            let s = run.s;
+            let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+            let blob = run.world.repository.blob(b"x").unwrap();
+            let empty = run.world.raw_tree(&[], true);
+            let with_git = run
+                .world
+                .raw_tree(&[(b".git", FOLDER, empty), (b"x", REGULAR, blob)], true);
+            let middle = run.world.commit(&CommitSpec {
+                tree: Some(with_git),
+                ..run.worker_spec(&[s], &[])
+            });
+            tip(run, &[middle], &[], |spec| CommitSpec {
+                tree: Some(clean),
+                ..spec
+            });
+            refused(
+                GuardRule::Repository,
+                GuardSubject::Object(with_git),
+                GuardReason::GitDirectory,
+            )
+        }),
+        ("a document edited on the ticket's branch", |run| {
+            let id = item_id(300, 4);
+            run.known_ids.insert(id.clone());
+            let before = document_text(&id, "v1");
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(
+                run,
+                &ticket,
+                REGULAR,
+                &[("docs/a.md", Some((before.as_bytes(), REGULAR)))],
+            );
+            let after = document_text(&id, "v2");
+            tip(
+                run,
+                &[s],
+                &[("docs/a.md", Some((after.as_bytes(), REGULAR)))],
+                |spec| spec,
+            );
+            passed(stays_implementing)
+        }),
+        (".gitattributes", |run| person_only(run, ".gitattributes")),
+        (".gitmodules", |run| person_only(run, ".gitmodules")),
+    ];
+    check_rows(rows);
+}
+
+/// A run with two commits, a comment, a status move, a merge of the primary
+/// and a new ticket passes with the whole of its answer.
+#[test]
+fn a_clean_run_passes() {
+    let rows: Vec<Row> = vec![(
+        "two commits, a comment, a status move, a merge and a new ticket",
+        |run| {
+            let newer = published(
+                run,
+                run.p,
+                "newer",
+                &[("src/primary.rs", Some((b"// primary\n", REGULAR)))],
+            );
+            publish_primary(run, newer);
+            let (s, path) = (run.s, ticket_path(&run.ticket));
+            let note = by_worker(run, 1);
+            let first = run.worker_commit(&[s], &[note.edit(), WORK]);
+            let review_ready = ticket_text(&run.ticket, "review_ready");
+            tip(
+                run,
+                &[first, newer],
+                &[
+                    ticket_as(&path, &review_ready),
+                    ("src/primary.rs", Some((b"// primary\n", REGULAR))),
+                ],
+                |spec| spec,
+            );
+            let id = new_id();
+            let at = comment_on(&id, (1500, 20), 1500, &run.worker.text());
+            let (text, ticket) = (new_ticket_with(&id, "open", ""), ticket_path(&id));
+            let p = run.p;
+            add_branch(run, &id, &[p], &[ticket_as(&ticket, &text), at.edit()]);
+            passed(|run, pass| {
+                let id = item_id(1500, 10);
+                let new_tip = run.returned.last().map(|(_, tip)| *tip).unwrap();
+                let mut commits = runs_commits(run);
+                commits.push(new_tip);
+                commits.sort();
+                let mut wrong = Vec::new();
+                same(
+                    &mut wrong,
+                    "refs",
+                    &pass.refs,
+                    &BTreeMap::from([(run.branch(), run.t), (ticket_branch(&id), new_tip)]),
+                );
+                same(&mut wrong, "new commits", &pass.new_commits, &commits);
+                same(&mut wrong, "new tickets", &pass.new_tickets, &vec![id]);
+                same(&mut wrong, "began", pass.began.as_str(), "implementing");
+                same(&mut wrong, "status", pass.status.as_str(), "review_ready");
+                wrong
+            })
+        },
+    )];
+    check_rows(rows);
+}

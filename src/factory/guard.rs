@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature, Tree};
+use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature, Tree, TreeEntry};
 use serde_yaml::{Mapping, Value};
 use time::OffsetDateTime;
 
@@ -20,7 +20,8 @@ use super::{
     agent::AgentDefinition,
     history::{
         Bounds, HistoryProblem, Merged, Reader, Snapshot, Version, check_repository, is_ancestor,
-        merge_base, merge_paths, reachable, snapshot, status_of, ticket_front_matter, unreadable,
+        lookup, merge_base, merge_paths, reachable, snapshot, status_of, ticket_front_matter,
+        unreadable,
     },
     identity::FactoryIdentity,
     paths::{PathProblem, check_tree_names, is_special},
@@ -287,9 +288,9 @@ pub fn guard(repository: &Repository, input: &GuardInput<'_>) -> Result<GuardPas
 /// [`guard`] with its bounds given, so that a test can show each one at a
 /// small limit.
 ///
-/// Steps 1 to 9 of the order: the repository checks and the published refs;
+/// The steps of the order: the repository checks and the published refs;
 /// rule 2's names and S; the new commits; rule 2's T; rule 1; rule 3; rule 6;
-/// rule 4; rule 5.
+/// rule 4; rule 5; rule 7; K-14's check of every new commit; the answer.
 pub(crate) fn guard_with(
     repository: &Repository,
     input: &GuardInput<'_>,
@@ -304,18 +305,26 @@ pub(crate) fn guard_with(
     check_new_commits(&reader, input, &published, &new_commits)?;
     let snapshots = check_origin(&reader, &returned, &published)?;
     let judged = judge(&snapshots.s, &snapshots.t, &snapshots.b, &snapshots.m);
-    check_paths(&reader, returned.t)?;
+    let mut names_checked = HashSet::new();
+    check_paths(&reader, returned.t, GuardRule::Paths, &mut names_checked)?;
     let mut judging = Judging {
         reader: &reader,
         input,
         bounds,
+        published: &published,
         returned: &returned,
+        new_commits: &new_commits,
         snapshots: &snapshots,
         judged: &judged,
         known: Known::new(input, &published, &returned),
+        new_comments: 0,
+        names_checked,
+        memo: Memo::default(),
     };
     let statuses = judging.check_manyhands()?;
     judging.check_elsewhere()?;
+    judging.check_new_tickets()?;
+    judging.check_every_commit(&statuses)?;
 
     let mut refs = BTreeMap::new();
     if new_commits.contains(&returned.t) {
@@ -797,22 +806,31 @@ pub(crate) fn agent_changes(
     judge(s, t, b, m).changes
 }
 
-/// Step 7, rule 6: `check_tree_names` on every tree of T, each distinct tree
-/// once, at the first path the walk reaches it by, the root first and each
-/// folder in entry order. A refusal's subject is the folder's path with the
-/// offending name.
-fn check_paths(reader: &Reader<'_>, t: Oid) -> Result<(), GuardRefusal> {
+/// Step 7, rule 6: `check_tree_names` on every tree of the commit `commit`,
+/// each distinct tree once, at the first path the walk reaches it by, the
+/// root first and each folder in entry order. A refusal's subject is the
+/// folder's path with the offending name, under `rule`: rule 6 itself for T,
+/// rule 7 for a new ticket's tip. `checked` holds the trees that passed, so
+/// that a tree shared by several tips is judged once.
+fn check_paths(
+    reader: &Reader<'_>,
+    commit: Oid,
+    rule: GuardRule,
+    checked: &mut HashSet<Oid>,
+) -> Result<(), GuardRefusal> {
     struct Frame<'a> {
         tree: Tree<'a>,
         next: usize,
         /// The bytes of path before this tree's entry names.
         prefix: usize,
     }
-    let root = reader.commit(t).map_err(history)?.tree_id();
-    let mut checked: HashSet<Oid> = HashSet::from([root]);
+    let root = reader.commit(commit).map_err(history)?.tree_id();
+    if !checked.insert(root) {
+        return Ok(());
+    }
     let mut path: Vec<u8> = Vec::new();
     let tree = reader.tree(root).map_err(history)?;
-    check_tree_names(&tree, true).map_err(|problem| paths_refusal(&path, problem))?;
+    check_tree_names(&tree, true).map_err(|problem| paths_refusal(rule, &path, problem))?;
     let mut stack = vec![Frame {
         tree,
         next: 0,
@@ -841,7 +859,7 @@ fn check_paths(reader: &Reader<'_>, t: Oid) -> Result<(), GuardRefusal> {
         path.extend_from_slice(&name);
         path.push(b'/');
         let tree = reader.tree(id).map_err(history)?;
-        check_tree_names(&tree, false).map_err(|problem| paths_refusal(&path, problem))?;
+        check_tree_names(&tree, false).map_err(|problem| paths_refusal(rule, &path, problem))?;
         stack.push(Frame {
             tree,
             next: 0,
@@ -851,11 +869,11 @@ fn check_paths(reader: &Reader<'_>, t: Oid) -> Result<(), GuardRefusal> {
     Ok(())
 }
 
-/// Rule 6's refusal of `problem` in the folder at `folder` (its path with a
+/// `rule`'s refusal of `problem` in the folder at `folder` (its path with a
 /// trailing `/`, or nothing for the root): the subject is the folder's path
 /// joined with the offending name, which for names that fold alike is the
 /// second of the two in byte order.
-fn paths_refusal(folder: &[u8], problem: PathProblem) -> GuardRefusal {
+fn paths_refusal(rule: GuardRule, folder: &[u8], problem: PathProblem) -> GuardRefusal {
     let (name, reason) = match problem {
         PathProblem::NotUtf8(bytes) => (bytes, GuardReason::NotUtf8),
         PathProblem::ManyhandsAlias(name) => (name.into_bytes(), GuardReason::ManyhandsAlias),
@@ -865,16 +883,18 @@ fn paths_refusal(folder: &[u8], problem: PathProblem) -> GuardRefusal {
     let mut path = folder.to_vec();
     path.extend_from_slice(&name);
     refusal(
-        GuardRule::Paths,
+        rule,
         GuardSubject::Path(String::from_utf8_lossy(&path).into_owned()),
         reason,
     )
 }
 
-/// What rule 4 learned of the ticket's status: S's, and T's.
+/// What rule 4 learned of the ticket: S's status and T's, and S's raw front
+/// matter, which every new commit's file is compared with (K-14).
 struct Statuses {
     began: String,
     status: String,
+    front: Mapping,
 }
 
 /// Whether `mode` is a regular file's, executable or not.
@@ -955,11 +975,15 @@ fn ids_at(reader: &Reader<'_>, commit: Oid) -> Result<BTreeSet<ItemId>, HistoryP
 }
 
 /// Which IDs are known (K-13): the caller's, those a ref of the clone names,
-/// the assigned ticket's, each new ticket's, each new comment that passed rule
-/// 4, and those S and P name under `.manyhands/`, which are read the first
-/// time they are asked for.
+/// the assigned ticket's, each new ticket's, each new comment that passed its
+/// rule (4 or 7), and those S and P name under `.manyhands/`, which are read
+/// the first time they are asked for.
 struct Known {
+    /// The caller's, the refs', the assigned ticket's, and each new comment
+    /// that passed.
     fixed: BTreeSet<ItemId>,
+    /// The new tickets' IDs.
+    tickets: BTreeSet<ItemId>,
     s: Oid,
     p: Oid,
     at: Option<BTreeSet<ItemId>>,
@@ -970,16 +994,27 @@ impl Known {
         let mut fixed = input.known_ids.clone();
         fixed.extend(published.named.iter().cloned());
         fixed.insert(input.ticket.clone());
-        fixed.extend(returned.new_tickets.iter().map(|(id, ..)| id.clone()));
         Known {
             fixed,
+            tickets: returned
+                .new_tickets
+                .iter()
+                .map(|(id, ..)| id.clone())
+                .collect(),
             s: returned.s,
             p: published.p,
             at: None,
         }
     }
 
+    /// Whether `id` is known: a new ticket's included.
     fn knows(&mut self, reader: &Reader<'_>, id: &ItemId) -> Result<bool, HistoryProblem> {
+        Ok(self.tickets.contains(id) || self.known_before(reader, id)?)
+    }
+
+    /// Whether `id` is known other than as a new ticket's: a new ticket's own
+    /// ID is its own, and no other new ticket has it.
+    fn known_before(&mut self, reader: &Reader<'_>, id: &ItemId) -> Result<bool, HistoryProblem> {
         if self.fixed.contains(id) {
             return Ok(true);
         }
@@ -998,10 +1033,34 @@ struct Judging<'a, 'r> {
     reader: &'r Reader<'a>,
     input: &'r GuardInput<'r>,
     bounds: &'r Bounds,
+    published: &'r Published,
     returned: &'r Returned,
+    /// The new commits, in ID order.
+    new_commits: &'r [Oid],
     snapshots: &'r Snapshots,
     judged: &'r Judged,
     known: Known,
+    /// The new comments rules 4 and 7 have taken in, in all: K-3's bound
+    /// counts them together.
+    new_comments: usize,
+    /// The trees whose names rule 6 has judged, for T and each new ticket.
+    names_checked: HashSet<Oid>,
+    memo: Memo,
+}
+
+/// What K-14 has judged, so that a file or a tree shared by many commits is
+/// judged once: the verdict is a function of the blob or of the trees.
+#[derive(Default)]
+struct Memo {
+    /// Blobs of the assigned ticket's file that passed.
+    assigned: HashSet<Oid>,
+    /// Blobs of a new ticket's file that passed.
+    new_tickets: HashSet<Oid>,
+    /// Trees, with the trees of the parents they were compared with, that
+    /// passed the check of the special files.
+    compared: HashSet<(Oid, Vec<Oid>)>,
+    /// Trees that hold no special name at any depth.
+    plain: HashSet<Oid>,
 }
 
 /// The ticket's raw keys that T may not change: the five field keys the
@@ -1043,7 +1102,7 @@ impl Judging<'_, '_> {
     /// Step 8, rule 4: the ticket's own file, then each change under
     /// `.manyhands/`.
     fn check_manyhands(&mut self) -> Result<Statuses, GuardRefusal> {
-        let ticket_path = format!(".manyhands/tickets/{}/ticket.md", self.input.ticket);
+        let ticket_path = ticket_file(self.input.ticket);
         let fail = |reason| {
             refusal(
                 GuardRule::Manyhands,
@@ -1051,19 +1110,24 @@ impl Judging<'_, '_> {
                 reason,
             )
         };
-        let (began, status, t_text) = self.check_ticket(&ticket_path, &fail)?;
-        self.check_comments(&ticket_path, &t_text)?;
-        Ok(Statuses { began, status })
+        let (began, status, text, front) = self.check_ticket(&ticket_path, &fail)?;
+        self.check_comments(&ticket_path, &text)?;
+        Ok(Statuses {
+            began,
+            status,
+            front,
+        })
     }
 
     /// S's `ticket.md` and T's against it: both regular and conforming, T
     /// without a field problem, the protected keys as S has them and the
-    /// status S's or one the agent may set. Returns S's status, T's and T's text.
+    /// status S's or one the agent may set. Returns S's status, T's, T's text
+    /// and S's raw front matter.
     fn check_ticket(
         &self,
         path: &str,
         fail: &dyn Fn(GuardReason) -> GuardRefusal,
-    ) -> Result<(String, String, String), GuardRefusal> {
+    ) -> Result<(String, String, String, Mapping), GuardRefusal> {
         let (reader, snapshots) = (self.reader, self.snapshots);
         let s_version = snapshots
             .s
@@ -1091,26 +1155,14 @@ impl Judging<'_, '_> {
         }
         let began = status_of(&s_front).ok_or_else(|| fail(GuardReason::TicketUnreadable))?;
 
-        let t_version = snapshots
-            .t
-            .get(path.as_bytes())
-            .filter(|version| version.mode == 0o100644)
-            .ok_or_else(|| fail(GuardReason::TicketNotRegular))?;
-        let bytes = reader
-            .blob(
-                t_version.id,
-                reader.item_bytes(),
-                self.is_change(path.as_bytes()),
-            )
-            .map_err(history)?;
-        let text = String::from_utf8(bytes).map_err(|_| fail(GuardReason::TicketUnreadable))?;
-        let t_front = front_matter(&text).ok_or_else(|| fail(GuardReason::TicketUnreadable))?;
-        let Ok(CanonicalItem::Ticket(ticket)) = parse_item(Path::new(path), &text) else {
-            return Err(fail(GuardReason::TicketNotConforming));
-        };
-        if !ticket_fields(&ticket).problems.is_empty() {
-            return Err(fail(GuardReason::FieldProblem));
-        }
+        let (text, t_front) = conforming_ticket(
+            reader,
+            snapshots.t.get(path.as_bytes()),
+            path,
+            self.is_change(path.as_bytes()),
+            GuardReason::TicketUnreadable,
+            fail,
+        )?;
         if protected_keys(self.input.workflow)
             .iter()
             .any(|key| raw(&s_front, key) != raw(&t_front, key))
@@ -1118,12 +1170,10 @@ impl Judging<'_, '_> {
             return Err(fail(GuardReason::ReservedFieldChanged));
         }
         let status = status_of(&t_front).ok_or_else(|| fail(GuardReason::TicketNotConforming))?;
-        let may_set = self.input.agent.may_set.contains(&status)
-            && !self.input.workflow.is_reserved_status(&status);
-        if status != began && !may_set {
+        if !status_allowed(self.input, &began, &status) {
             return Err(fail(GuardReason::StatusNotAllowed));
         }
-        Ok((began, status, text))
+        Ok((began, status, text, s_front))
     }
 
     /// The agent's changes under `.manyhands/` besides the ticket's file: a
@@ -1134,7 +1184,7 @@ impl Judging<'_, '_> {
         let folder = format!(".manyhands/comments/{}/", self.input.ticket).into_bytes();
         let snapshots = self.snapshots;
         let judged = self.judged;
-        let mut new: Vec<(&[u8], ItemId, Version)> = Vec::new();
+        let mut new: Vec<(Vec<u8>, ItemId, Version)> = Vec::new();
         for path in partition_changes(judged).0 {
             if path.as_slice() == ticket_path.as_bytes() {
                 continue;
@@ -1152,21 +1202,67 @@ impl Judging<'_, '_> {
             let (Some(id), Some(version)) = (id, snapshots.t.get(path)) else {
                 return Err(refuse(GuardReason::OutsideTheTicket));
             };
-            new.push((path, id, version));
-            if new.len() > self.bounds.new_comments {
-                return Err(refuse(GuardReason::TooManyComments));
-            }
+            self.count_new_comment(GuardRule::Manyhands, path)?;
+            new.push((path.clone(), id, version));
         }
         if new.is_empty() {
             return Ok(());
         }
+        // The comments of the folder at T that the run did not add, so that a
+        // new comment's parent can be one of them.
+        let after = {
+            let mut end = folder.clone();
+            end.pop();
+            end.push(b'/' + 1);
+            end
+        };
+        let added: BTreeSet<&Vec<u8>> = new.iter().map(|(path, ..)| path).collect();
+        let existing: Vec<(Vec<u8>, Version)> = snapshots
+            .t
+            .paths
+            .range::<[u8], _>((
+                Bound::Included(folder.as_slice()),
+                Bound::Excluded(after.as_slice()),
+            ))
+            .filter(|(path, _)| !added.contains(path))
+            .map(|(path, version)| (path.clone(), *version))
+            .collect();
+        self.judge_comments(GuardRule::Manyhands, ticket_path, t_text, &new, &existing)
+    }
 
+    /// Counts a new comment toward K-3's bound, which rules 4 and 7 share.
+    fn count_new_comment(&mut self, rule: GuardRule, path: &[u8]) -> Result<(), GuardRefusal> {
+        self.new_comments += 1;
+        if self.new_comments > self.bounds.new_comments {
+            return Err(refusal(
+                rule,
+                path_subject(path),
+                GuardReason::TooManyComments,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The new comments `new` of one ticket, whose file at its tip is
+    /// `ticket_text`, judged under `rule`: each a regular file within the item
+    /// bound, one `validate_context` over the ticket, the folder's other
+    /// comments `existing` and the new ones, then each one's author, time and
+    /// ID. A published file over its bound, not UTF-8 or not a file is left
+    /// out of the context: a reply to it is not conforming.
+    fn judge_comments(
+        &mut self,
+        rule: GuardRule,
+        ticket_path: &str,
+        ticket_text: &str,
+        new: &[(Vec<u8>, ItemId, Version)],
+        existing: &[(Vec<u8>, Version)],
+    ) -> Result<(), GuardRefusal> {
         let reader = self.reader;
         let mut sources: Vec<(PathBuf, String)> =
-            vec![(PathBuf::from(ticket_path), t_text.to_owned())];
+            vec![(PathBuf::from(ticket_path), ticket_text.to_owned())];
         let mut texts = BTreeMap::new();
-        for (path, _, version) in &new {
-            let refuse = |reason| refusal(GuardRule::Manyhands, path_subject(path), reason);
+        for (path, _, version) in new {
+            let refuse = |reason| refusal(rule, path_subject(path), reason);
             if version.mode != 0o100644 {
                 return Err(refuse(GuardReason::CommentNotRegular));
             }
@@ -1177,22 +1273,8 @@ impl Judging<'_, '_> {
                 String::from_utf8(bytes).map_err(|_| refuse(GuardReason::CommentNotConforming))?;
             texts.insert(path.to_vec(), text);
         }
-        // The comments of the folder at T that the run did not add, so that a
-        // new comment's parent can be one of them. A published file over its
-        // bound, not UTF-8 or not a file is left out: a reply to it is not
-        // conforming.
-        let before = folder.clone();
-        let after = {
-            let mut end = folder.clone();
-            end.pop();
-            end.push(b'/' + 1);
-            end
-        };
-        for (path, version) in snapshots.t.paths.range::<[u8], _>((
-            Bound::Included(before.as_slice()),
-            Bound::Excluded(after.as_slice()),
-        )) {
-            if texts.contains_key(path) || !is_blob_mode(version.mode) {
+        for (path, version) in existing {
+            if !is_blob_mode(version.mode) {
                 continue;
             }
             match reader.blob(version.id, reader.item_bytes(), false) {
@@ -1220,8 +1302,8 @@ impl Judging<'_, '_> {
             self.input.run.began.unix_timestamp(),
             self.input.run.ended.unix_timestamp(),
         );
-        for (path, id, _) in &new {
-            let refuse = |reason| refusal(GuardRule::Manyhands, path_subject(path), reason);
+        for (path, id, _) in new {
+            let refuse = |reason| refusal(rule, path_subject(path), reason);
             let named = PathBuf::from(String::from_utf8_lossy(path).into_owned());
             let comment: Option<&Comment> = context.items.iter().find_map(|item| match item {
                 CanonicalItem::Comment(comment) if comment.id == *id => Some(comment),
@@ -1336,6 +1418,665 @@ impl Judging<'_, '_> {
             Err(HistoryProblem::TooLarge(_)) => Ok(None),
             Err(problem) => Err(history(problem)),
         }
+    }
+}
+
+/// The path of the ticket `id`'s `ticket.md`.
+fn ticket_file(id: &ItemId) -> String {
+    format!(".manyhands/tickets/{id}/ticket.md")
+}
+
+/// The mode of a folder's entry.
+const FOLDER_MODE: u32 = 0o040000;
+
+/// The object and raw mode of a tree's entry.
+fn entry_version(entry: &TreeEntry<'_>) -> Version {
+    Version {
+        id: entry.id(),
+        mode: entry.filemode_raw() as u32,
+    }
+}
+
+/// Whether the ticket may be left at `status` by a run that began at `began`:
+/// that status, or one the agent may set that the workflow does not reserve
+/// (R-8).
+fn status_allowed(input: &GuardInput<'_>, began: &str, status: &str) -> bool {
+    status == began
+        || (input.agent.may_set.iter().any(|allowed| allowed == status)
+            && !input.workflow.is_reserved_status(status))
+}
+
+/// A ticket's file at `version`, read as rules 4 and 7 read one: a regular
+/// file (mode `100644`) within the item bound, UTF-8 with front matter,
+/// conforming and without a field problem. `unparsed` is the reason for bytes
+/// or front matter that cannot be read. Returns the text and the raw front
+/// matter.
+fn conforming_ticket(
+    reader: &Reader<'_>,
+    version: Option<Version>,
+    path: &str,
+    parsed: bool,
+    unparsed: GuardReason,
+    fail: &dyn Fn(GuardReason) -> GuardRefusal,
+) -> Result<(String, Mapping), GuardRefusal> {
+    let version = version
+        .filter(|version| version.mode == 0o100644)
+        .ok_or_else(|| fail(GuardReason::TicketNotRegular))?;
+    let bytes = reader
+        .blob(version.id, reader.item_bytes(), parsed)
+        .map_err(history)?;
+    let text = String::from_utf8(bytes).map_err(|_| fail(unparsed))?;
+    let front = front_matter(&text).ok_or_else(|| fail(unparsed))?;
+    let Ok(CanonicalItem::Ticket(ticket)) = parse_item(Path::new(path), &text) else {
+        return Err(fail(GuardReason::TicketNotConforming));
+    };
+    if !ticket_fields(&ticket).problems.is_empty() {
+        return Err(fail(GuardReason::FieldProblem));
+    }
+    Ok((text, front))
+}
+
+/// What a new ticket's file holds that only the factory may set (K-11).
+#[derive(Clone, Copy)]
+enum Reserved {
+    /// A non-null key the workflow reserves.
+    Field,
+    /// `closed_at` or `closed_by`.
+    Closure,
+    /// A status the workflow reserves.
+    Status,
+}
+
+/// What `front`, a new ticket's raw front matter, holds that is reserved.
+fn reserved_in(workflow: &Workflow, front: &Mapping) -> Option<Reserved> {
+    let field = front.iter().any(|(key, value)| {
+        !value.is_null()
+            && key
+                .as_str()
+                .is_some_and(|key| workflow.is_reserved_field(key))
+    });
+    if field {
+        return Some(Reserved::Field);
+    }
+    if ["closed_at", "closed_by"]
+        .iter()
+        .any(|key| raw(front, key).is_some())
+    {
+        return Some(Reserved::Closure);
+    }
+    status_of(front)
+        .filter(|status| workflow.is_reserved_status(status))
+        .map(|_| Reserved::Status)
+}
+
+/// A problem met in rule 7: a merge base problem is rule 7's, with the first
+/// commit asked about as the subject, any other is as everywhere.
+fn new_ticket_history(problem: HistoryProblem) -> GuardRefusal {
+    match problem {
+        HistoryProblem::NoMergeBase(first, _) => refusal(
+            GuardRule::NewTickets,
+            GuardSubject::Commit(first),
+            GuardReason::NoMergeBase,
+        ),
+        HistoryProblem::SeveralMergeBases(first, _) => refusal(
+            GuardRule::NewTickets,
+            GuardSubject::Commit(first),
+            GuardReason::SeveralMergeBases,
+        ),
+        other => history(other),
+    }
+}
+
+/// What a walk of [`diff_leaves`] calls for each path that differs: the path
+/// and its version before and after, none for a path that is absent or a
+/// folder there.
+type Leaf<'f> = dyn FnMut(&[u8], Option<Version>, Option<Version>) -> Result<(), GuardRefusal> + 'f;
+
+/// Calls `visit` for every file, link or submodule path whose version differs
+/// between the tree `before` and the tree `after`, descending only into
+/// folders whose trees differ. A file against a folder of the same name is
+/// both: the leaf, and every path below the folder. The walk is a stack of
+/// frames and stops at the first refusal `visit` gives, so a hostile tree is
+/// walked no further than the first path that is refused.
+fn diff_leaves(
+    reader: &Reader<'_>,
+    before: Oid,
+    after: Oid,
+    visit: &mut Leaf<'_>,
+) -> Result<(), GuardRefusal> {
+    struct Frame<'a> {
+        before: Option<Tree<'a>>,
+        after: Option<Tree<'a>>,
+        next: usize,
+        /// The bytes of path before this tree's entry names.
+        prefix: usize,
+    }
+    if before == after {
+        return Ok(());
+    }
+    let mut path: Vec<u8> = Vec::new();
+    let mut stack = vec![Frame {
+        before: Some(reader.tree(before).map_err(history)?),
+        after: Some(reader.tree(after).map_err(history)?),
+        next: 0,
+        prefix: 0,
+    }];
+    while let Some(top) = stack.len().checked_sub(1) {
+        let frame = &mut stack[top];
+        path.truncate(frame.prefix);
+        let after_len = frame.after.as_ref().map_or(0, Tree::len);
+        let before_len = frame.before.as_ref().map_or(0, Tree::len);
+        let index = frame.next;
+        if index >= after_len + before_len {
+            stack.pop();
+            continue;
+        }
+        frame.next += 1;
+        // The entries of `after`, then those only `before` has.
+        let (name, now, was) = if index < after_len {
+            let tree = frame.after.as_ref().expect("an after tree has entries");
+            let entry = tree.get(index).expect("an entry within the length");
+            let was = frame
+                .before
+                .as_ref()
+                .and_then(|tree| tree.get_name_bytes(entry.name_bytes()))
+                .map(|entry| entry_version(&entry));
+            (
+                entry.name_bytes().to_vec(),
+                Some(entry_version(&entry)),
+                was,
+            )
+        } else {
+            let tree = frame.before.as_ref().expect("a before tree has entries");
+            let entry = tree
+                .get(index - after_len)
+                .expect("an entry within the length");
+            let kept = frame
+                .after
+                .as_ref()
+                .is_some_and(|tree| tree.get_name_bytes(entry.name_bytes()).is_some());
+            if kept {
+                continue;
+            }
+            (
+                entry.name_bytes().to_vec(),
+                None,
+                Some(entry_version(&entry)),
+            )
+        };
+        if now == was {
+            continue;
+        }
+        path.extend_from_slice(&name);
+        let is_folder = |version: Option<Version>| version.is_some_and(|v| v.mode == FOLDER_MODE);
+        let leaf = |version: Option<Version>| version.filter(|v| v.mode != FOLDER_MODE);
+        let (before_tree, after_tree) = (is_folder(was), is_folder(now));
+        if !before_tree && !after_tree {
+            visit(&path, was, now)?;
+            continue;
+        }
+        if leaf(was).is_some() || leaf(now).is_some() {
+            visit(&path, leaf(was), leaf(now))?;
+        }
+        let descend = |version: Option<Version>, folder: bool| match version.filter(|_| folder) {
+            Some(version) => reader.tree(version.id).map(Some).map_err(history),
+            None => Ok(None),
+        };
+        let frame = Frame {
+            before: descend(was, before_tree)?,
+            after: descend(now, after_tree)?,
+            next: 0,
+            prefix: path.len() + 1,
+        };
+        path.push(b'/');
+        stack.push(frame);
+    }
+    Ok(())
+}
+
+impl Judging<'_, '_> {
+    /// Step 10, rule 7: each new ticket, in ID order.
+    fn check_new_tickets(&mut self) -> Result<(), GuardRefusal> {
+        let returned = self.returned;
+        let mut tickets: Vec<&(ItemId, String, Oid)> = returned.new_tickets.iter().collect();
+        tickets.sort_by(|first, second| first.0.cmp(&second.0));
+        for (id, name, tip) in tickets {
+            self.check_new_ticket(id, name, *tip)?;
+        }
+        Ok(())
+    }
+
+    /// One new ticket: its ID unknown and its time within the run; every new
+    /// commit under its tip built on the primary; its changes from the merge
+    /// base with P only its own `ticket.md`, which is absent there, and new
+    /// comments in its own folder; the file regular, conforming and free of
+    /// what is reserved; its comments as rule 4 judges them.
+    fn check_new_ticket(&mut self, id: &ItemId, name: &str, tip: Oid) -> Result<(), GuardRefusal> {
+        let reader = self.reader;
+        let on_branch = |reason| refusal(GuardRule::NewTickets, reference(name), reason);
+        if self.known.known_before(reader, id).map_err(history)? {
+            return Err(on_branch(GuardReason::KnownId));
+        }
+        if !id_in_run(id, &self.input.run) {
+            return Err(on_branch(GuardReason::IdTime));
+        }
+        self.check_built_on_primary(tip)?;
+        let base = merge_base(reader, tip, self.published.p).map_err(new_ticket_history)?;
+        check_paths(reader, tip, GuardRule::NewTickets, &mut self.names_checked)?;
+
+        let path = ticket_file(id);
+        let fail = |reason| refusal(GuardRule::NewTickets, path_subject(path.as_bytes()), reason);
+        let before = lookup(reader, base, path.as_bytes()).map_err(history)?;
+        let after = lookup(reader, tip, path.as_bytes()).map_err(history)?;
+        if before.is_some() || after.is_none() {
+            return Err(fail(GuardReason::TicketMissing));
+        }
+        let folder = format!(".manyhands/comments/{id}/").into_bytes();
+        let new = self.new_ticket_changes(base, tip, path.as_bytes(), &folder)?;
+        let (text, front) = conforming_ticket(
+            reader,
+            after,
+            &path,
+            true,
+            GuardReason::TicketNotConforming,
+            &fail,
+        )?;
+        match reserved_in(self.input.workflow, &front) {
+            Some(Reserved::Field) => return Err(fail(GuardReason::ReservedFieldSet)),
+            Some(Reserved::Closure) => return Err(fail(GuardReason::ClosureSet)),
+            Some(Reserved::Status) => return Err(fail(GuardReason::StatusReserved)),
+            None => {}
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        for (comment, ..) in &new {
+            self.count_new_comment(GuardRule::NewTickets, comment)?;
+        }
+        let existing = self.comments_at(tip, &folder, &new)?;
+        self.judge_comments(GuardRule::NewTickets, &path, &text, &new, &existing)
+    }
+
+    /// Every new commit reachable from `tip` has only parents that are new or
+    /// reachable from P.
+    fn check_built_on_primary(&self, tip: Oid) -> Result<(), GuardRefusal> {
+        let reader = self.reader;
+        let (commits, _) = reachable(
+            reader,
+            &[tip],
+            &self.published.commits,
+            Some(self.bounds.new_commits),
+        )
+        .map_err(history)?;
+        for oid in commits {
+            let commit = reader.commit(oid).map_err(history)?;
+            for parent in commit.parent_ids() {
+                if self.new_commits.binary_search(&parent).is_err()
+                    && !self.published.primary.contains(&parent)
+                {
+                    return Err(refusal(
+                        GuardRule::NewTickets,
+                        GuardSubject::Commit(oid),
+                        GuardReason::NotFromPrimary,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The changes from `base` to `tip` of a new ticket: its own `ticket.md`,
+    /// `ticket`, and files added to its comment folder `folder`, which are
+    /// returned; anything else is `outside_the_new_ticket`. At most the
+    /// new-comments bound are held: the shared count follows once the ticket's
+    /// file has passed.
+    fn new_ticket_changes(
+        &self,
+        base: Oid,
+        tip: Oid,
+        ticket: &[u8],
+        folder: &[u8],
+    ) -> Result<Vec<(Vec<u8>, ItemId, Version)>, GuardRefusal> {
+        let reader = self.reader;
+        let before = reader.commit(base).map_err(history)?.tree_id();
+        let after = reader.commit(tip).map_err(history)?.tree_id();
+        let limit = self.bounds.new_comments;
+        let mut new: Vec<(Vec<u8>, ItemId, Version)> = Vec::new();
+        diff_leaves(reader, before, after, &mut |path, was, now| {
+            if path == ticket {
+                return Ok(());
+            }
+            let refuse = |reason| refusal(GuardRule::NewTickets, path_subject(path), reason);
+            let name = path.strip_prefix(folder);
+            let id = name.and_then(|name| item_name(name, ".md").filter(|_| !name.contains(&b'/')));
+            let (None, Some(version), Some(id)) = (was, now, id) else {
+                return Err(refuse(GuardReason::OutsideTheNewTicket));
+            };
+            if new.len() >= limit {
+                return Err(refuse(GuardReason::TooManyComments));
+            }
+            new.push((path.to_vec(), id, version));
+            Ok(())
+        })?;
+        Ok(new)
+    }
+
+    /// The files of the comment folder `folder` at `tip` that are not among
+    /// the new comments.
+    fn comments_at(
+        &self,
+        tip: Oid,
+        folder: &[u8],
+        new: &[(Vec<u8>, ItemId, Version)],
+    ) -> Result<Vec<(Vec<u8>, Version)>, GuardRefusal> {
+        let reader = self.reader;
+        let named = &folder[..folder.len() - 1];
+        let Some(version) = lookup(reader, tip, named)
+            .map_err(history)?
+            .filter(|version| version.mode == FOLDER_MODE)
+        else {
+            return Ok(Vec::new());
+        };
+        let added: BTreeSet<&Vec<u8>> = new.iter().map(|(path, ..)| path).collect();
+        let tree = reader.tree(version.id).map_err(history)?;
+        let mut files = Vec::new();
+        for entry in tree.iter() {
+            let mut path = folder.to_vec();
+            path.extend_from_slice(entry.name_bytes());
+            if !added.contains(&path) {
+                files.push((path, entry_version(&entry)));
+            }
+        }
+        Ok(files)
+    }
+
+    /// Step 11, K-14, reported under rule 1 with the commit as the subject.
+    /// For each new commit, in ID order: the assigned ticket's file, each new
+    /// ticket's, every other ticket's, and the special files.
+    fn check_every_commit(&mut self, statuses: &Statuses) -> Result<(), GuardRefusal> {
+        let ticket = ticket_file(self.input.ticket);
+        let returned = self.returned;
+        let mut ids: Vec<&ItemId> = returned.new_tickets.iter().map(|(id, ..)| id).collect();
+        ids.sort();
+        let files: Vec<String> = ids.iter().map(|id| ticket_file(id)).collect();
+        let own: BTreeSet<Vec<u8>> = ids
+            .iter()
+            .copied()
+            .chain([self.input.ticket])
+            .map(|id| id.to_string().into_bytes())
+            .collect();
+        for &oid in self.new_commits {
+            self.check_assigned_file(oid, &ticket, statuses)?;
+            for file in &files {
+                self.check_new_file(oid, file)?;
+            }
+            self.check_other_tickets(oid, &own)?;
+            self.check_special_files(oid)?;
+        }
+        Ok(())
+    }
+
+    /// The raw front matter of the ticket file at `path` in the commit `oid`,
+    /// whose version is `version`: an unreadable file refuses.
+    fn front_in(&self, oid: Oid, path: &str) -> Result<Mapping, GuardRefusal> {
+        let refuse = |reason| refusal(GuardRule::NewCommits, GuardSubject::Commit(oid), reason);
+        let id = path
+            .strip_prefix(".manyhands/tickets/")
+            .and_then(|rest| rest.strip_suffix("/ticket.md"))
+            .and_then(|id| id.parse::<ItemId>().ok())
+            .ok_or_else(|| refuse(GuardReason::TicketUnreadable))?;
+        match ticket_front_matter(self.reader, oid, &id) {
+            Ok(Some(front)) => Ok(front),
+            Ok(None) | Err(HistoryProblem::TicketUnreadable) => {
+                Err(refuse(GuardReason::TicketUnreadable))
+            }
+            Err(problem) => Err(history(problem)),
+        }
+    }
+
+    /// The assigned ticket's file in the commit `oid`, when it has one:
+    /// readable, with a status that is S's or allowed, and the protected keys
+    /// as S has them. A file that passed once passes in every commit.
+    fn check_assigned_file(
+        &mut self,
+        oid: Oid,
+        path: &str,
+        statuses: &Statuses,
+    ) -> Result<(), GuardRefusal> {
+        let refuse = |reason| refusal(GuardRule::NewCommits, GuardSubject::Commit(oid), reason);
+        let Some(version) = lookup(self.reader, oid, path.as_bytes()).map_err(history)? else {
+            return Ok(());
+        };
+        if is_blob_mode(version.mode) && self.memo.assigned.contains(&version.id) {
+            return Ok(());
+        }
+        let front = self.front_in(oid, path)?;
+        let allowed = status_of(&front)
+            .is_some_and(|status| status_allowed(self.input, &statuses.began, &status));
+        if !allowed {
+            return Err(refuse(GuardReason::StatusNotAllowed));
+        }
+        if protected_keys(self.input.workflow)
+            .iter()
+            .any(|key| raw(&statuses.front, key) != raw(&front, key))
+        {
+            return Err(refuse(GuardReason::ReservedFieldChanged));
+        }
+        self.memo.assigned.insert(version.id);
+        Ok(())
+    }
+
+    /// A new ticket's file in the commit `oid`, when it has one: readable,
+    /// with nothing reserved set, no closure and no reserved status.
+    fn check_new_file(&mut self, oid: Oid, path: &str) -> Result<(), GuardRefusal> {
+        let refuse = |reason| refusal(GuardRule::NewCommits, GuardSubject::Commit(oid), reason);
+        let Some(version) = lookup(self.reader, oid, path.as_bytes()).map_err(history)? else {
+            return Ok(());
+        };
+        if is_blob_mode(version.mode) && self.memo.new_tickets.contains(&version.id) {
+            return Ok(());
+        }
+        let front = self.front_in(oid, path)?;
+        match reserved_in(self.input.workflow, &front) {
+            Some(Reserved::Field | Reserved::Closure) => {
+                return Err(refuse(GuardReason::ReservedFieldChanged));
+            }
+            Some(Reserved::Status) => return Err(refuse(GuardReason::StatusNotAllowed)),
+            None => {}
+        }
+        self.memo.new_tickets.insert(version.id);
+        Ok(())
+    }
+
+    /// Every other ticket's `ticket.md` in the commit `oid` has a version one
+    /// of its parents has at that path, absent included, unless the commit's
+    /// `.manyhands/tickets/` is one of its parents' tree. A commit with no
+    /// parent is compared with an empty tree.
+    fn check_other_tickets(&self, oid: Oid, own: &BTreeSet<Vec<u8>>) -> Result<(), GuardRefusal> {
+        let reader = self.reader;
+        let refuse = || {
+            refusal(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(oid),
+                GuardReason::OtherTicketChanged,
+            )
+        };
+        let tickets: &[u8] = b".manyhands/tickets";
+        let commit = reader.commit(oid).map_err(history)?;
+        let parents: Vec<Oid> = commit.parent_ids().collect();
+        let mine = lookup(reader, oid, tickets).map_err(history)?;
+        let mut theirs = Vec::new();
+        for parent in &parents {
+            theirs.push(lookup(reader, *parent, tickets).map_err(history)?);
+        }
+        if parents.is_empty() {
+            theirs.push(None);
+        }
+        if theirs.contains(&mine) {
+            return Ok(());
+        }
+        let folder_of = |version: Option<Version>| match version {
+            Some(version) if version.mode == FOLDER_MODE => {
+                reader.tree(version.id).map(Some).map_err(history)
+            }
+            _ => Ok(None),
+        };
+        let mine = folder_of(mine)?;
+        let mut theirs_trees = Vec::new();
+        for version in theirs {
+            theirs_trees.push(folder_of(version)?);
+        }
+        // The version of the `ticket.md` in the ticket folder an entry names.
+        let file_of = |entry: Option<Version>| -> Result<Option<Version>, GuardRefusal> {
+            match entry {
+                Some(version) if version.mode == FOLDER_MODE => Ok(reader
+                    .tree(version.id)
+                    .map_err(history)?
+                    .get_name_bytes(b"ticket.md")
+                    .map(|entry| entry_version(&entry))),
+                _ => Ok(None),
+            }
+        };
+        let judge = |name: &[u8]| -> Result<(), GuardRefusal> {
+            if own.contains(name) {
+                return Ok(());
+            }
+            let here = mine
+                .as_ref()
+                .and_then(|tree| tree.get_name_bytes(name))
+                .map(|entry| entry_version(&entry));
+            let there: Vec<Option<Version>> = theirs_trees
+                .iter()
+                .map(|tree| {
+                    tree.as_ref()
+                        .and_then(|tree| tree.get_name_bytes(name))
+                        .map(|entry| entry_version(&entry))
+                })
+                .collect();
+            if there.contains(&here) {
+                return Ok(());
+            }
+            let file = file_of(here)?;
+            for entry in there {
+                if file_of(entry)? == file {
+                    return Ok(());
+                }
+            }
+            Err(refuse())
+        };
+        if let Some(tree) = &mine {
+            for entry in tree.iter() {
+                judge(entry.name_bytes())?;
+            }
+        }
+        for tree in theirs_trees.iter().flatten() {
+            for entry in tree.iter() {
+                let known = mine
+                    .as_ref()
+                    .is_some_and(|tree| tree.get_name_bytes(entry.name_bytes()).is_some());
+                if !known {
+                    judge(entry.name_bytes())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every path in the commit `oid` whose last part is `.gitattributes` or
+    /// `.gitmodules`, under any spelling a file system reads as one, has a
+    /// version one of its parents has. The walk compares the commit's trees
+    /// with its parents' and descends only into trees whose IDs differ; a
+    /// folder no parent has is scanned whole, once per tree.
+    fn check_special_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
+        struct Frame<'a> {
+            tree: Tree<'a>,
+            /// The parents' trees at this path.
+            parents: Vec<Tree<'a>>,
+            next: usize,
+        }
+        let reader = self.reader;
+        let refuse = || {
+            refusal(
+                GuardRule::NewCommits,
+                GuardSubject::Commit(oid),
+                GuardReason::PersonOnlyFile,
+            )
+        };
+        let pair = |tree: Oid, parents: &[Oid]| {
+            let mut ids = parents.to_vec();
+            ids.sort();
+            ids.dedup();
+            (tree, ids)
+        };
+        let commit = reader.commit(oid).map_err(history)?;
+        let root = commit.tree_id();
+        let mut roots = Vec::new();
+        for parent in commit.parent_ids() {
+            roots.push(reader.commit(parent).map_err(history)?.tree_id());
+        }
+        if roots.contains(&root) || !self.memo.compared.insert(pair(root, &roots)) {
+            return Ok(());
+        }
+        let mut parents = Vec::new();
+        for id in &roots {
+            parents.push(reader.tree(*id).map_err(history)?);
+        }
+        let mut stack = vec![Frame {
+            tree: reader.tree(root).map_err(history)?,
+            parents,
+            next: 0,
+        }];
+        while let Some(top) = stack.len().checked_sub(1) {
+            let frame = &mut stack[top];
+            if frame.next >= frame.tree.len() {
+                if let Some(done) = stack.pop().filter(|done| done.parents.is_empty()) {
+                    // Scanned whole, with nothing special in it.
+                    self.memo.plain.insert(done.tree.id());
+                }
+                continue;
+            }
+            // What the next entry is, and what the parents have at its name;
+            // none when a parent has the same entry.
+            let (version, theirs) = {
+                let entry = frame
+                    .tree
+                    .get(frame.next)
+                    .expect("an entry within the length");
+                frame.next += 1;
+                let version = entry_version(&entry);
+                let name = entry.name_bytes();
+                let theirs: Vec<Option<Version>> = frame
+                    .parents
+                    .iter()
+                    .map(|tree| tree.get_name_bytes(name).map(|entry| entry_version(&entry)))
+                    .collect();
+                if theirs.contains(&Some(version)) {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(name);
+                if is_special(&text, ".gitattributes") || is_special(&text, ".gitmodules") {
+                    return Err(refuse());
+                }
+                (version, theirs)
+            };
+            if version.mode != FOLDER_MODE || self.memo.plain.contains(&version.id) {
+                continue;
+            }
+            let (mut parents, mut ids) = (Vec::new(), Vec::new());
+            for folder in theirs.iter().flatten().filter(|v| v.mode == FOLDER_MODE) {
+                parents.push(reader.tree(folder.id).map_err(history)?);
+                ids.push(folder.id);
+            }
+            if !parents.is_empty() && !self.memo.compared.insert(pair(version.id, &ids)) {
+                continue;
+            }
+            stack.push(Frame {
+                tree: reader.tree(version.id).map_err(history)?,
+                parents,
+                next: 0,
+            });
+        }
+        Ok(())
     }
 }
 
