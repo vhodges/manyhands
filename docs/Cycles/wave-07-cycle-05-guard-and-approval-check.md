@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-j4qek (`01M91AM5Y32PZEESZFJ7P4NAG4`), branch `manyhands/ticket/01M91AM5Y32PZEESZFJ7P4NAG4`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 05 design](../plans/2026-12-06-wave-07-cycle-05-guard-and-approval-check-design.md). Plan: [Cycle 05 implementation plan](../plans/2026-12-06-wave-07-cycle-05-guard-and-approval-check-implementation.md).
 
-Status: **approved**, 2026-12-06 (decision 8): revision 4 (Cycle document `d02a15e2`, design `ae934ab0`, plan `5349d3a2`), with the approval's edits in revision 5. Revision 1 had three independent reviews, revisions 2 and 3 two rounds each, scoped with an adversarial lens; revisions 4 to 6 have not been independently reviewed, and the plan's design checkpoints (Tasks 3 and 7), security review (Task 9) and final review come later. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints, the security review and the final review. Implementation: authorized, 2026-12-06 (decision 9), after the prerequisite fix vh-nm6hs, merged at `fc563743`; **review-ready**, 2026-12-07, at `703a42c5` on the ticket branch, after the security review, the final whole-branch review, its one fix wave and a scoped re-review, all on the most capable model (execution ledger `docs/plans/2026-12-06-wave-07-cycle-05-guard-and-approval-check-execution.md` on the ticket branch). Revisions 7 to 9 record the owner's decisions 10 to 21, made during execution, and the contract text they change.
+Status: **approved**, 2026-12-06 (decision 8): revision 4 (Cycle document `d02a15e2`, design `ae934ab0`, plan `5349d3a2`), with the approval's edits in revision 5. Revision 1 had three independent reviews, revisions 2 and 3 two rounds each, scoped with an adversarial lens; revisions 4 to 6 have not been independently reviewed, and the plan's design checkpoints (Tasks 3 and 7), security review (Task 9) and final review come later. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints, the security review and the final review. Implementation: authorized, 2026-12-06 (decision 9), after the prerequisite fix vh-nm6hs, merged at `fc563743`; **review-ready**, 2026-12-07, at `703a42c5` on the ticket branch, after the security review, the final whole-branch review, its one fix wave and a scoped re-review, all on the most capable model; **review approved** by the owner on 2026-12-07 (decision 22), for closure with `ticket close` (execution ledger `docs/plans/2026-12-06-wave-07-cycle-05-guard-and-approval-check-execution.md` on the ticket branch). Revisions 7 to 10 record the owner's decisions 10 to 22, made during execution and at review, and the contract text they change.
 
 Revision history:
 
@@ -24,6 +24,7 @@ Revision history:
 - Revision 7: decisions 10 to 16 of 2026-12-07, made during execution at the task reviews and design checkpoints, and the contract text they change (K-3, K-18, K-19, the obligations, the Known Limits), with Review Record rows for the execution's checkpoints. Read by the security review of plan Task 9; not otherwise independently reviewed.
 - Revision 8: the security review of plan Task 9 and decisions 17 to 19 of 2026-12-07: CI configuration as person-only files (K-12, K-14, obligation 11), the readers of comment threads made iterative (Scope), the pack's delta depth (obligation 9), and the contract text the review's fixes sharpen (K-3, K-9, K-12, K-13, obligations 2 and 12, Known Limits). Read by the final review; not otherwise independently reviewed.
 - Revision 9: the final review and its fix wave, decisions 20 and 21 of 2026-12-07 (K-18 for a commit with no parents; three follow-up tickets), K-14's CI comparison as built, a Known Limit for the length of compared names, the acceptance evidence, obligation 2's precision of the run's end (from the fix wave's re-review), and review-ready. Not independently reviewed.
+- Revision 10: the review approval only: decision 22, the status line and the Open Questions. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -171,7 +172,7 @@ K-20. **Step 5 and the answer.** T's status must be the one the workflow attache
 
 ## Product-Owner Decisions
 
-Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026-12-06, after the reviews of revision 1; decision 8 of 2026-12-06, the approval; decision 9 of 2026-12-06, the authorization; decisions 10 to 21 of 2026-12-07, during execution:
+Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026-12-06, after the reviews of revision 1; decision 8 of 2026-12-06, the approval; decision 9 of 2026-12-06, the authorization; decisions 10 to 21 of 2026-12-07, during execution; decision 22 of 2026-12-07, the review approval:
 
 1. **Net effect, plus every commit's status and reserved fields** (2026-12-06). The guard judges paths on the run's net result, as RFC decision 7 says, and also checks the ticket's status and reserved fields on every new commit, so PRD `MH-DISPATCH-003`'s "any of its commits" holds for them. A run that sets a reserved status in one commit and undoes it in a later one is refused. Chosen over the net effect only, which would have needed the PRD amended.
 2. **Step 4 merges file by file** (2026-12-06). The approval check merges each path three ways itself and uses libgit2's file merge, which reads no attributes, where both sides changed a file; a conflict, a binary file or a mode clash voids the approval, and there is no rename detection, so a file renamed on one side and edited on the other voids it and a person approves again. Chosen over libgit2's tree merge with its attributes shut out, which the operator's global Git setup could break for every close.
@@ -194,6 +195,7 @@ Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026
 19. **The pack's delta depth** (2026-12-07, the security review), as recommended: obligation 9 requires Cycle 07 to bound the returned pack's delta depth, or re-pack it, before indexing.
 20. **A commit with no parents** (2026-12-07, at the final review), as recommended. A commit with no parents changes the ticket's status only when its `ticket.md` has a status, so a person's parentless commit without the ticket's file (a `git subtree add --squash`, say) merged after the approval no longer revokes it (amends K-18). Chosen over keeping K-18's wording, under which such a commit revoked every approval it was merged after.
 21. **Three follow-up tickets** (2026-12-07, the final review), as recommended: vh-0jn8r (`01M98Y30QK41H4GXC8513H7SV5`), interning the names K-14's special-file comparison compares (the finding parked at Task 6's cap, a Known Limit until then); vh-bctbr (`01M98Y320YWRV7NWKMAR3STDR8`), `validate_context` spreading invalidity down a comment chain in time quadratic in its depth; vh-yh1jn (`01M98Y33A9XWTGT5AVCRQC1VZ1`), the human `comment list` indenting two spaces per reply level. The last two are older than this Cycle and in the family of decision 18.
+22. **The review is approved** (2026-12-07): "Approved, close it, and approve PRD 0.4 too". The Cycle is closed with `ticket close`, which merges the ticket's branch, and PRD version 0.4 is approved with it; the PRD's status line and its 0.4 changelog record the approval.
 
 ## Known Limits
 
@@ -224,7 +226,7 @@ Decisions 1 to 4 of 2026-12-06, answering the planning questions; 5 to 7 of 2026
 
 ## Open Questions
 
-None. The owner answered seven on 2026-12-06 (decisions 1 to 7), approved the documents (decision 8) and authorized implementation (decision 9), and answered twelve more during execution on 2026-12-07 (decisions 10 to 21).
+None. The owner answered seven on 2026-12-06 (decisions 1 to 7), approved the documents (decision 8) and authorized implementation (decision 9), answered twelve more during execution on 2026-12-07 (decisions 10 to 21), and approved the review (decision 22).
 
 **Notes left on other tickets at approval** (the planning skill's step 9): Cycle 06 vh-eqzn3 (obligations 1 to 8, and `FactoryRecords`) and Cycle 07 vh-pwd36 (obligation 9, the returned pack's bound). Obligations 9 to 12 and obligation 2's precision of the run's end were added during execution, and the notes on Cycles 06 and 07 were brought up to date at review-ready (2026-12-07). Follow-up tickets (decision 21): vh-0jn8r, vh-bctbr, vh-yh1jn.
 
