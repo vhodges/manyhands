@@ -63,6 +63,8 @@ enum Published {
     Tip,
     At(Oid),
     Missing,
+    /// A symbolic reference to the primary's.
+    Symbolic,
 }
 
 /// A history to judge: the commits are written by the row, in order, with a
@@ -210,6 +212,9 @@ impl Hist {
             Published::Tip => self.world.set_ref(&name, self.tip),
             Published::At(oid) => self.world.set_ref(&name, oid),
             Published::Missing => {}
+            Published::Symbolic => self
+                .world
+                .set_symbolic_ref(&name, &format!("refs/remotes/{REMOTE}/main")),
         }
         let repository = self.world.reopen();
         let input = ApprovalInput {
@@ -407,6 +412,35 @@ fn steps_1_2_5_and_3() {
             h.tip = h.worker("C", &[a], READY, APPROVED);
             void(Some(1), ApprovalReason::NoApproval, None)
         }),
+        // D-29 (d): the mode test comes before the memo. A symbolic link whose
+        // blob is the one an earlier commit holds as a regular file, in the
+        // order the commits are read, still has no status.
+        (
+            "a symbolic link to the blob of a regular ticket file read earlier",
+            |h| {
+                let b = h.base();
+                // The commits are read in ID order, and so the link's commit
+                // must sort after C's.
+                let linked = (0..)
+                    .map(|number| {
+                        h.mode = LINK;
+                        let text = ticket_text(&h.ticket, READY);
+                        let linked = h.commit_text(
+                            Who::Person(PERSON),
+                            &format!("L{number}"),
+                            &[b.c],
+                            &text,
+                            &[],
+                        );
+                        h.mode = REGULAR;
+                        linked
+                    })
+                    .find(|linked| *linked > b.c)
+                    .unwrap();
+                h.tip = linked;
+                void(Some(2), ApprovalReason::Revoked, Some(linked))
+            },
+        ),
         // Step 2: revocation.
         ("a person's changes_requested after A", |h| {
             let b = h.base();
@@ -601,6 +635,36 @@ fn steps_1_2_5_and_3() {
                 void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(b.c))
             },
         ),
+        // D-29 (a): the dispatcher's exemption is its name and address exactly;
+        // the factory's address in other capitals is a worker's, and a worker
+        // commit on the path needs a run's start status.
+        (
+            "a commit published as the dispatcher with the factory's address in capitals, no start status",
+            |h| {
+                let b = h.base();
+                let author = (super::DISPATCHER_NAME, "NOREPLY@manyhands.invalid");
+                let it = h.at(Who::Person(author), "D", &[b.c], READY);
+                h.records.published.insert(it);
+                h.tip = it;
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(it))
+            },
+        ),
+        // D-29 (c): B-4 alone. The setter is a person's commit, whose address
+        // is not the factory's, so only the record that the factory published
+        // it can refuse it. It is below A, where step 2 does not judge it, and
+        // the dispatcher carries its status to the tip.
+        (
+            "a setter authored by a person, a start status recorded, not held as published",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let c = h.person("C", &[o], READY);
+                h.records.began.insert(c, APPROVED.to_owned());
+                let a = h.person("A", &[c], APPROVED);
+                h.tip = h.dispatcher("D", &[c, a], READY);
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(c))
+            },
+        ),
         // The published branch and the repository checks.
         ("a published branch holding a commit T lacks", |h| {
             let b = h.base();
@@ -613,6 +677,15 @@ fn steps_1_2_5_and_3() {
             h.published = Published::Missing;
             void(None, ApprovalReason::BehindPublished, None)
         }),
+        // X-12: a ref that names another ref is not one the store published.
+        (
+            "a published ticket branch that is a symbolic reference",
+            |h| {
+                h.base();
+                h.published = Published::Symbolic;
+                void(None, ApprovalReason::Unreadable, None)
+            },
+        ),
         ("a planted commit-graph", |h| {
             h.base();
             h.world.plant("objects/info/commit-graph", b"CGPH");

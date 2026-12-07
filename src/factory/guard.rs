@@ -2193,8 +2193,10 @@ impl Judging<'_, '_> {
     /// The CI configuration of a root tree ([`CI_PATHS`]), per root name: the
     /// version of a root name that is a one-part CI path, and, for a root
     /// folder that is the first part of a longer one (`.github`), the folder's
-    /// tree with its CI children, shared by every name and tree that reaches
-    /// it. A root file or link that is only the first part of a longer path
+    /// tree with its CI children, shared by every name that reaches the same
+    /// tree with the same set of second parts (`.github` and `.gitea` read
+    /// different ones, so they share a tree's children only when the sets are
+    /// equal). A root file or link that is only the first part of a longer path
     /// is no CI path, and neither is a root folder with no CI child: neither
     /// enters the state, which K-14 reads as absent. Built once per root
     /// tree: one pass over its root names, each name that is the first part
@@ -2249,6 +2251,10 @@ impl Judging<'_, '_> {
         first: &str,
         paths: &[&[&str]],
     ) -> Result<CiChildren, GuardRefusal> {
+        debug_assert!(
+            paths.iter().all(|parts| parts.first() == Some(&first)),
+            "the paths begin with the folder's first part only"
+        );
         let key = (tree, ci_seconds(first));
         if let Some(done) = self.memo.ci_children.get(&key) {
             return Ok(done.clone());

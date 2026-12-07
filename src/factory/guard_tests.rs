@@ -3208,6 +3208,39 @@ fn every_new_commit() {
                 passed(stays_implementing)
             },
         ),
+        // The memo of a folder's CI children is keyed by the tree and the
+        // set of second parts the root name reads, not by the tree alone:
+        // `.gitea/actions` is no CI path, `.github/actions` is.
+        (
+            "a root .github pointed at the tree of a .gitea that holds an actions file",
+            |run| {
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let held = [
+                    (".github/workflows", Some((&b"x\n"[..], REGULAR))),
+                    (".gitea/workflows", Some((&b"x\n"[..], REGULAR))),
+                    (".gitea/actions", Some((&b"y\n"[..], REGULAR))),
+                ];
+                let s = given_with(run, &ticket, REGULAR, &held);
+                let root = run.world.repository.find_commit(s).unwrap().tree_id();
+                let gitea = entries_of(run, root)
+                    .into_iter()
+                    .find(|(name, ..)| name == b".gitea")
+                    .unwrap()
+                    .2;
+                let moved = with_entry(run, root, ".github", (FOLDER, gitea));
+                let first = run.world.commit(&CommitSpec {
+                    tree: Some(moved),
+                    ..run.worker_spec(&[s], &[])
+                });
+                let clean = run.worker_commit(&[s], &[WORK]);
+                let clean = run.world.repository.find_commit(clean).unwrap().tree_id();
+                tip(run, &[first], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
         // The special files.
         (
             ".gitmodules added in one commit and removed in the next",

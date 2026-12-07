@@ -256,6 +256,14 @@ impl World {
             .unwrap();
     }
 
+    /// Makes the reference `name` a symbolic one, naming the reference
+    /// `target`.
+    pub(super) fn set_symbolic_ref(&self, name: &str, target: &str) {
+        self.repository
+            .reference_symbolic(name, target, true, "fixture")
+            .unwrap();
+    }
+
     /// Writes `bytes` to `path` under the Git directory.
     pub(super) fn plant(&self, path: &str, bytes: &[u8]) {
         let path = self.repository.path().join(path);

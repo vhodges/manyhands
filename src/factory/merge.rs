@@ -195,14 +195,25 @@ pub(crate) fn file_merge(
     //   harmless `free(NULL)`. Not freeing is the more robust choice: if a
     //   later libgit2 assigned a field before failing, its own free would
     //   leave that pointer dangling, and ours would free it twice.
-    // - On success `result.ptr` is null for an empty merged result (F-18,
-    //   F-25) and for input libgit2 reads as binary, which it does not merge
-    //   (`automergeable` is 0); an xdiff conflict is not automergeable either
-    //   but returns the text with conflict markers. Otherwise it points at
-    //   `result.len` bytes libgit2 allocated and owns until
-    //   `git_merge_file_result_free`. A slice is built from it only when it is
-    //   not null and the result is clean, and is copied out before the free;
-    //   the result is freed once, on every path that returns after a success.
+    // - On success `result.ptr` is null in two cases, and only these. First,
+    //   for input libgit2 reads as binary, which it does not merge
+    //   (`automergeable` is 0). Second, for a clean empty result that
+    //   `xdl_merge` takes from one of its one-sided branches (one side's
+    //   edit script is empty, so the result is the other side, and it copies
+    //   that side only when its size is not zero; `xmerge.c`, around lines
+    //   711-729, in libgit2 1.9.7), where `result.len` is 0 (F-18, F-25). A
+    //   clean empty result of `xdl_do_merge` is not null: its buffer is
+    //   `xdl_malloc(size)` for a size of 0, which glibc answers with a
+    //   non-null pointer, and a platform that answered null would make
+    //   `xdl_merge` fail, which is an error return, not a success. So a
+    //   clean result with a null pointer and a length is never accepted, and
+    //   one with a non-null pointer and a length of 0 is a valid empty
+    //   slice. An xdiff conflict is not automergeable either but returns the
+    //   text with conflict markers. Otherwise `ptr` points at `result.len`
+    //   bytes libgit2 allocated and owns until `git_merge_file_result_free`.
+    //   A slice is built from it only when it is not null and the result is
+    //   clean, and is copied out before the free; the result is freed once,
+    //   on every path that returns after a success.
     unsafe {
         let mut inputs: [libgit2_sys::git_merge_file_input; 3] = std::mem::zeroed();
         for (input, bytes) in inputs.iter_mut().zip([base, ours, theirs]) {
