@@ -247,6 +247,40 @@ fn reachable_and_missing_commits() {
         );
     }
     {
+        // More distinct parents than the limit, none of them readable: the
+        // walk refuses on the count before it reads one.
+        let world = World::new();
+        let parents: Vec<Oid> = (0..11)
+            .map(|number| commit(&world, &[], &format!("parent {number}")))
+            .collect();
+        let tip = commit(&world, &parents, "tip");
+        for parent in &parents {
+            world.remove_object(*parent);
+        }
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, Bounds::DEFAULT);
+        expect(
+            &mut wrong,
+            "a commit listing 11 distinct missing parents past a limit of 10",
+            reachable(&reader, &[tip], &none, Some(10)),
+            Err(HistoryProblem::TooLarge(None)),
+        );
+    }
+    {
+        // A stop listed twice is reached once, and repeats do not count.
+        let world = World::new();
+        let root = commit(&world, &[], "root");
+        let tip = commit(&world, &[root, root, root], "tip");
+        let reader = Reader::new(&world.repository, Bounds::DEFAULT);
+        let stop = BTreeSet::from([root]);
+        expect(
+            &mut wrong,
+            "a stop named by three parents of a commit",
+            reachable(&reader, &[tip], &stop, Some(1)),
+            Ok((vec![tip], vec![root])),
+        );
+    }
+    {
         let world = World::new();
         let c = chain(&world, 10);
         let reader = Reader::new(&world.repository, Bounds::DEFAULT);

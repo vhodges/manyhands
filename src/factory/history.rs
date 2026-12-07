@@ -173,33 +173,68 @@ pub(crate) fn is_ancestor(
 
 /// The commits reachable from `tips` that are not in `stop`, and the `stop`
 /// commits the walk reached, each once. Every commit is read, so a missing
-/// one names itself. Past `limit` commits to read (when one is given) the
-/// walk gives up with `TooLarge` before it reads another.
+/// one names itself. With a `limit`, the commits read and the commits queued
+/// to be read together stay within it: past it the walk gives up with
+/// `TooLarge` before it reads another, so a commit that lists thousands of
+/// parents costs no more than the limit.
 pub(crate) fn reachable(
     reader: &Reader<'_>,
     tips: &[Oid],
     stop: &BTreeSet<Oid>,
     limit: Option<usize>,
 ) -> Result<(Vec<Oid>, Vec<Oid>), HistoryProblem> {
-    let mut seen = BTreeSet::new();
-    let mut commits = Vec::new();
-    let mut stops = Vec::new();
+    let mut walk = Walk {
+        stop,
+        limit,
+        seen: BTreeSet::new(),
+        commits: Vec::new(),
+        stops: Vec::new(),
+        pending: Vec::new(),
+    };
     // The first tip and the first parent are walked first.
-    let mut pending: Vec<Oid> = tips.iter().rev().copied().collect();
-    while let Some(oid) = pending.pop() {
-        if !seen.insert(oid) {
-            continue;
+    for tip in tips.iter().rev() {
+        walk.queue(*tip)?;
+    }
+    while let Some(oid) = walk.pending.pop() {
+        let commit = reader.commit(oid)?;
+        walk.commits.push(oid);
+        for parent in commit.parent_ids().collect::<Vec<_>>().into_iter().rev() {
+            walk.queue(parent)?;
         }
-        if stop.contains(&oid) {
-            stops.push(oid);
-            continue;
+    }
+    Ok((walk.commits, walk.stops))
+}
+
+/// The state of a [`reachable`] walk. A commit is marked seen when it is
+/// queued, so the queue holds each commit once.
+struct Walk<'a> {
+    stop: &'a BTreeSet<Oid>,
+    limit: Option<usize>,
+    seen: BTreeSet<Oid>,
+    commits: Vec<Oid>,
+    stops: Vec<Oid>,
+    /// Commits to read, none of them in `stop`.
+    pending: Vec<Oid>,
+}
+
+impl Walk<'_> {
+    /// Queues `oid` for reading, unless it was queued before; a stop commit
+    /// is recorded and not queued.
+    fn queue(&mut self, oid: Oid) -> Result<(), HistoryProblem> {
+        if !self.seen.insert(oid) {
+            return Ok(());
         }
-        if limit.is_some_and(|limit| commits.len() >= limit) {
+        if self.stop.contains(&oid) {
+            self.stops.push(oid);
+            return Ok(());
+        }
+        if self
+            .limit
+            .is_some_and(|limit| self.commits.len() + self.pending.len() >= limit)
+        {
             return Err(HistoryProblem::TooLarge(None));
         }
-        let commit = reader.commit(oid)?;
-        commits.push(oid);
-        pending.extend(commit.parent_ids().collect::<Vec<_>>().into_iter().rev());
+        self.pending.push(oid);
+        Ok(())
     }
-    Ok((commits, stops))
 }
