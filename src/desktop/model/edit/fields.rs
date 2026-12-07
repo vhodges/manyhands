@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 use manyhands::{
     canonical::{is_valid_identity, is_valid_queue},
     drafts::{DraftFields, priority_of},
+    factory::is_factory_address,
 };
 
 use crate::desktop::model::tickets::{Lifecycle, TicketRow};
@@ -46,17 +47,14 @@ pub(crate) const ASSIGNEE_NOT_VALID: &str =
 /// library refused, which the row shows empty (R-8).
 pub(crate) const FILE_VALUE_NOT_VALID: &str = "The file's value is not valid; see Problems.";
 
-/// The address host of the factory's and the workers' commits, which is
-/// never a person's (RFC decision 12).
-const NOT_A_PERSON: &str = "@manyhands.invalid";
-
 /// Whether `identity` names a person: a valid identity whose address is not
-/// at `manyhands.invalid`, whatever the case of the domain.
+/// at the factory's domain, whatever the case of the domain (RFC decision 12).
 fn is_person(identity: &str) -> bool {
     is_valid_identity(identity)
         && !identity
             .strip_suffix('>')
-            .is_some_and(|rest| rest.to_ascii_lowercase().ends_with(NOT_A_PERSON))
+            .and_then(|rest| rest.rsplit_once('<'))
+            .is_some_and(|(_, address)| is_factory_address(address))
 }
 
 /// How many values a field's suggestions show at most.
