@@ -1699,6 +1699,78 @@ fn rule_4_manyhands() {
                 manyhands(&new.path, GuardReason::CommentNotConforming)
             },
         ),
+        (
+            "a new comment whose ID a published document ref names",
+            |run| {
+                let new = by_worker(run, 1);
+                run.world.set_ref(
+                    &format!("refs/remotes/{REMOTE}/manyhands/document/{}", new.id),
+                    run.p,
+                );
+                let s = run.s;
+                tip(run, &[s], &[new.edit()], |spec| spec);
+                manyhands(&new.path, GuardReason::KnownId)
+            },
+        ),
+        (
+            "a new comment whose ID a local ticket branch names",
+            |run| {
+                let new = by_worker(run, 1);
+                run.world
+                    .set_ref(&format!("refs/heads/manyhands/ticket/{}", new.id), run.p);
+                let s = run.s;
+                tip(run, &[s], &[new.edit()], |spec| spec);
+                manyhands(&new.path, GuardReason::KnownId)
+            },
+        ),
+        ("a new comment whose ID is a comment folder at S", |run| {
+            let new = by_worker(run, 1);
+            let other = comment_path(&new.id, &item_id(550, 3));
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(run, &ticket, REGULAR, &[(&other, Some((b"x\n", REGULAR)))]);
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::KnownId)
+        }),
+        (
+            "a new comment whose ID is a comment file in another folder at S",
+            |run| {
+                let new = by_worker(run, 1);
+                let other = comment_path(&item_id(550, 3), &new.id);
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let s = given_with(run, &ticket, REGULAR, &[(&other, Some((b"x\n", REGULAR)))]);
+                tip(run, &[s], &[new.edit()], |spec| spec);
+                manyhands(&new.path, GuardReason::KnownId)
+            },
+        ),
+        ("a new comment whose ID is a comment folder at P", |run| {
+            let new = by_worker(run, 1);
+            let other = comment_path(&new.id, &item_id(550, 3));
+            let at_p = published(run, run.p, "a folder", &[(&other, Some((b"x\n", REGULAR)))]);
+            publish_primary(run, at_p);
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::KnownId)
+        }),
+        (
+            "a new comment whose ID is a comment file in another folder at P",
+            |run| {
+                let new = by_worker(run, 1);
+                let other = comment_path(&item_id(550, 3), &new.id);
+                let at_p = published(run, run.p, "a file", &[(&other, Some((b"x\n", REGULAR)))]);
+                publish_primary(run, at_p);
+                let s = run.s;
+                tip(run, &[s], &[new.edit()], |spec| spec);
+                manyhands(&new.path, GuardReason::KnownId)
+            },
+        ),
+        ("a new comment whose ID is a new ticket's", |run| {
+            let new = comment(run, (1500, 10), None, 1500, &run.worker.text());
+            let ticket = run.new_ticket(&new.id);
+            let s = run.s;
+            let t = tip(run, &[s], &[new.edit()], |spec| spec);
+            run.returned = vec![(run.branch(), t), (ticket_branch(&new.id), ticket)];
+            manyhands(&new.path, GuardReason::KnownId)
+        }),
         ("a new comment whose ID is from before the run", |run| {
             let new = comment(run, (500, 9), None, 1500, &run.worker.text());
             let s = run.s;
@@ -1873,6 +1945,25 @@ fn rule_5_elsewhere() {
                 GuardReason::KnownId,
             )
         }),
+        (
+            "a managed document with the id of the run's new comment",
+            |run| {
+                let new = by_worker(run, 1);
+                let text = document_text(&new.id, "x");
+                let s = run.s;
+                tip(
+                    run,
+                    &[s],
+                    &[new.edit(), ("docs/x.md", Some((text.as_bytes(), REGULAR)))],
+                    |spec| spec,
+                );
+                refused(
+                    GuardRule::Elsewhere,
+                    GuardSubject::Path("docs/x.md".to_owned()),
+                    GuardReason::KnownId,
+                )
+            },
+        ),
         ("a managed document added with a new id", |run| {
             let text = document_text(&item_id(1500, 7), "new");
             let s = run.s;

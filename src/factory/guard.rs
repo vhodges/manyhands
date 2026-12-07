@@ -955,8 +955,9 @@ fn ids_at(reader: &Reader<'_>, commit: Oid) -> Result<BTreeSet<ItemId>, HistoryP
 }
 
 /// Which IDs are known (K-13): the caller's, those a ref of the clone names,
-/// the assigned ticket's, each new ticket's, and those S and P name under
-/// `.manyhands/`, which are read the first time they are asked for.
+/// the assigned ticket's, each new ticket's, each new comment that passed rule
+/// 4, and those S and P name under `.manyhands/`, which are read the first
+/// time they are asked for.
 struct Known {
     fixed: BTreeSet<ItemId>,
     s: Oid,
@@ -1245,6 +1246,8 @@ impl Judging<'_, '_> {
             if !id_in_run(id, &self.input.run) {
                 return Err(refuse(GuardReason::IdTime));
             }
+            // Another item of the run may not take it.
+            self.known.fixed.insert(id.clone());
         }
         Ok(())
     }
