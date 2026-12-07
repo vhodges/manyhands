@@ -1208,6 +1208,7 @@ fn create_other(w: &World) -> Mutation {
         parent: None,
         initials: Some("FX".into()),
         metadata: Default::default(),
+        fields: Default::default(),
     })
 }
 
@@ -5190,6 +5191,7 @@ fn a_setup_branch_is_published_activated_changed_and_cancelled() -> Result<(), F
             publication_remote: Some("origin".into()),
             integration: Some(canonical::Integration::PullRequest),
             forge: None,
+            local_only: false,
         })
     };
     let ticket = |request_id: &str, id: &str| {
@@ -5212,6 +5214,7 @@ fn a_setup_branch_is_published_activated_changed_and_cancelled() -> Result<(), F
                 parent: None,
                 initials: None,
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
         )
     };

@@ -93,6 +93,9 @@ pub enum CommentPublicationState {
     Pending {
         reason: CommentPublicationPendingReason,
     },
+    /// The registration's publication is off: the comment is saved and
+    /// nothing is pending, since nothing was asked of the remote.
+    NotRequested,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CommentIndexingState {
@@ -673,7 +676,7 @@ impl RepositoryService {
         Ok(())
     }
 
-    fn synchronize_comment_receipt(
+    pub(super) fn synchronize_comment_receipt(
         &self,
         receipt: &CommentReceipt,
         approval: Option<HostApproval>,
@@ -688,11 +691,32 @@ impl RepositoryService {
             Ok(child) => child,
             Err(_) => return pending(SynchronizationError::RecoveryRequired),
         };
+        // Publication is off for the registration: nothing is asked of the
+        // remote, and nothing is pending. This is answered before the
+        // containment check and before the configuration is read, so a
+        // comment whose context has moved, or whose configuration names a
+        // remote the clone lacks, is not requested all the same (design
+        // Part C; PG10). A child that has a remote row is its own authority.
+        // A setting that cannot be read is not read as on: the comment stays
+        // saved and pending, and nothing is asked of the remote.
+        if child.is_none() {
+            match self.registration_publication(&receipt.root) {
+                Ok(Some(Publication::Off)) => return CommentPublicationState::NotRequested,
+                Ok(Some(Publication::On) | None) => {}
+                Err(_) => return pending(SynchronizationError::RecoveryRequired),
+            }
+        }
         let terminal = child == Some(true);
         // This check permits unrelated dirty work but refuses a moved context or
         // missing/replaced canonical blob, including local-only pending replay.
-        if !terminal && !receipt.contained_at_context() {
-            return pending(SynchronizationError::RecoveryRequired);
+        if !terminal {
+            match receipt.contained_at_context() {
+                Ok(true) => {}
+                Ok(false) => return pending(SynchronizationError::RecoveryRequired),
+                // A worktree beyond the traversal's bound is the bound's own
+                // error, not a context that needs recovery.
+                Err(error) => return pending(SynchronizationError::Repository(error)),
+            }
         }
         if child.is_none() {
             match read_configuration_for(&receipt.root, RepositoryOperation::SubmitComment) {
@@ -1003,36 +1027,40 @@ impl CommentReceipt {
                 .join(self.item_id.to_string()),
         }
     }
-    fn contained_at_context(&self) -> bool {
+    /// Whether the context is where the comment was saved. An error is only
+    /// of a worktree beyond the canonical source traversal's bound, told of
+    /// the repository's root.
+    fn contained_at_context(&self) -> Result<bool, RepositoryError> {
         let context = self.context();
         let Ok(repository) = Repository::open(&self.root) else {
-            return false;
+            return Ok(false);
         };
-        if validate_context_worktree(
+        if let Err(error) = validate_context_worktree(
             &repository,
             &context,
             false,
             RepositoryOperation::SubmitComment,
-        )
-        .is_err()
-        {
-            return false;
+        ) {
+            return match traversal_limit_error_at(error, &self.root) {
+                Some(error) => Err(error),
+                None => Ok(false),
+            };
         }
         let Ok(linked) = Repository::open(&context.worktree) else {
-            return false;
+            return Ok(false);
         };
         let (Ok(root_common), Ok(linked_common)) = (
             std::fs::canonicalize(repository.commondir()),
             std::fs::canonicalize(linked.commondir()),
         ) else {
-            return false;
+            return Ok(false);
         };
         if root_common != linked_common {
-            return false;
+            return Ok(false);
         }
-        repository
+        Ok(repository
             .refname_to_id(&format!("refs/heads/{}", self.context_branch))
-            .is_ok_and(|oid| self.contained_at(oid))
+            .is_ok_and(|oid| self.contained_at(oid)))
     }
     fn contained_at(&self, oid: git2::Oid) -> bool {
         let check = || -> Result<bool, git2::Error> {

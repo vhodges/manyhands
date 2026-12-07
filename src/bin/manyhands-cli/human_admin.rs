@@ -94,11 +94,21 @@ pub(crate) fn fields(dto: &impl serde::Serialize) -> String {
     }
     out
 }
+/// A repository preview's fields. The setting is shown only when the request
+/// sets it: JSON holds it as null otherwise, and human output is unchanged.
+fn repository_fields(d: &RepositoryPreviewDto) -> String {
+    if d.publication.is_some() {
+        fields(d)
+    } else {
+        fields_without(d, &["publication"])
+    }
+}
+
 pub fn preview(preview: &PreviewDto) -> String {
     let details = match &preview.details {
         PreviewDetailsDto::SetupCancel(d) => fields(d),
         PreviewDetailsDto::Setup(d) => fields(d),
-        PreviewDetailsDto::Repository(d) => fields(d),
+        PreviewDetailsDto::Repository(d) => repository_fields(d),
         PreviewDetailsDto::RemoteRemoval(d) => fields(d),
         PreviewDetailsDto::RepositoryRemoval(d) => fields(d),
         PreviewDetailsDto::KeyDeletion(d) => fields(d),

@@ -31,7 +31,7 @@ const ENVELOPE_FIELDS: [&str; 11] = [
 /// order, then the mutation codes of the design's Result Mapping table,
 /// class by class in its order.
 /// The two CLI codes follow `invalid_input`.
-const DESIGN_CODES: [(&str, Option<FailureClass>); 75] = [
+const DESIGN_CODES: [(&str, Option<FailureClass>); 77] = [
     ("ok", None),
     ("invalid_path", Some(FailureClass::Input)),
     ("not_repository", Some(FailureClass::Input)),
@@ -107,6 +107,8 @@ const DESIGN_CODES: [(&str, Option<FailureClass>); 75] = [
     ("cancelled", Some(FailureClass::Cancelled)),
     ("already_applied", None),
     ("already_closing", None),
+    ("publication_off", Some(FailureClass::Blocked)),
+    ("pull_request_mode", Some(FailureClass::Blocked)),
 ];
 
 /// The codes a read returns, in its envelope or in its data.
@@ -233,6 +235,8 @@ fn result_code_messages_are_fixed() {
         "The request was cancelled.",
         "The request was already applied; nothing changed.",
         "The ticket's branch already holds a closure.",
+        "Publication is off for this registration.",
+        "This repository works by pull requests; the command needs a direct repository.",
     ];
     let actual: Vec<_> = ResultCode::ALL.iter().map(|code| code.message()).collect();
     assert_eq!(actual, expected);
@@ -420,6 +424,44 @@ fn read_success_serializes_every_field_with_nulls_for_absent_values() {
             "data": {"items": []},
             "recovery": [],
         })
+    );
+}
+
+/// A read can answer `already_applied` (`factory approve --digest`): the code
+/// is a no-op, with its data and no effect, and `read_answer` takes `ok` the
+/// same way `read_success` does.
+#[test]
+fn a_read_answer_carries_already_applied_with_its_data() {
+    let envelope = Envelope::read_answer(
+        "factory approve",
+        Scope::default(),
+        ResultCode::AlreadyApplied,
+        json!({"waiting": []}),
+    );
+    let value = serde_json::to_value(&envelope).unwrap();
+    assert_eq!(value["outcome"], "noop");
+    assert_eq!(value["code"], "already_applied");
+    assert_eq!(value["message"], ResultCode::AlreadyApplied.message());
+    assert_eq!(value["data"], json!({"waiting": []}));
+    assert_eq!(
+        value["effects"],
+        serde_json::to_value(Effects::not_requested()).unwrap()
+    );
+    assert_eq!(value["recovery"], json!([]));
+    assert_eq!(
+        serde_json::to_value(Envelope::read_answer(
+            "factory approve",
+            Scope::default(),
+            ResultCode::Ok,
+            json!({}),
+        ))
+        .unwrap(),
+        serde_json::to_value(Envelope::read_success(
+            "factory approve",
+            Scope::default(),
+            json!({}),
+        ))
+        .unwrap()
     );
 }
 
@@ -987,7 +1029,7 @@ fn failure_rejects_the_ok_code() {
 }
 
 /// Every code string the index stores, with the contract string it maps to.
-const STORED_PROBLEM_CODES: [(&str, &str); 21] = [
+const STORED_PROBLEM_CODES: [(&str, &str); 25] = [
     ("invalid-path", "invalid_path"),
     ("missing-front-matter", "missing_front_matter"),
     ("malformed-front-matter", "malformed_front_matter"),
@@ -1009,6 +1051,10 @@ const STORED_PROBLEM_CODES: [(&str, &str); 21] = [
     ("relationship-self-reference", "relationship_self_reference"),
     ("duplicate-dependency", "duplicate_dependency"),
     ("invalid-slug", "invalid_slug"),
+    ("invalid-queue", "invalid_queue"),
+    ("invalid-priority", "invalid_priority"),
+    ("invalid-assignee", "invalid_assignee"),
+    ("invalid-worker", "invalid_worker"),
 ];
 
 #[test]
@@ -1079,6 +1125,10 @@ fn problem_codes_have_unique_snake_case_strings_and_fixed_guidance() {
             "relationship_self_reference",
             "duplicate_dependency",
             "invalid_slug",
+            "invalid_queue",
+            "invalid_priority",
+            "invalid_assignee",
+            "invalid_worker",
             "metadata_not_representable",
             "relationship_not_a_ticket",
             "dependency_cycle",

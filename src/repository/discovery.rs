@@ -243,6 +243,9 @@ pub(super) struct ObservedItem {
     /// A ticket's short code, parent and dependencies, and which of their
     /// values were ignored. Empty for a document.
     pub(super) relationships: canonical::TicketRelationships,
+    /// A ticket's queue, priority, assignee and worker record, and which of
+    /// their values were ignored. Empty for a document.
+    pub(super) fields: canonical::TicketFields,
     pub(super) comments: Vec<ObservedCommentThread>,
     pub(super) activity_at: OffsetDateTime,
     pub(super) activity_source: super::DiscoveryActivitySource,
@@ -279,11 +282,14 @@ impl UnknownMetadata {
         }
     }
 
-    /// A ticket's, without the relationship keys: those are read as fields
-    /// of their own and are not unknown to Manyhands.
+    /// A ticket's, without the relationship and field keys: those are read
+    /// as fields of their own and are not unknown to Manyhands.
     pub(super) fn from_ticket(ticket: &canonical::Ticket) -> Self {
         let mut unknown = ticket.unknown.clone();
-        for key in canonical::RELATIONSHIP_KEYS {
+        for key in canonical::RELATIONSHIP_KEYS
+            .into_iter()
+            .chain(canonical::FIELD_KEYS)
+        {
             unknown.shift_remove(key);
         }
         Self::from_yaml(&unknown)
@@ -418,6 +424,17 @@ pub(super) struct ObservedCommentThread {
     pub(super) path: PathBuf,
     pub(super) created_at: OffsetDateTime,
     pub(super) replies: Vec<ObservedCommentThread>,
+}
+
+impl Drop for ObservedCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1262,6 +1279,7 @@ fn observe_items(
                     None,
                     UnknownMetadata::from_yaml(&document.unknown),
                     canonical::TicketRelationships::default(),
+                    canonical::TicketFields::default(),
                 )),
                 canonical::CanonicalItem::Ticket(ticket) if ticket.id == *id => Some((
                     AuthoringKind::Ticket,
@@ -1274,6 +1292,7 @@ fn observe_items(
                     ticket.closed_by.clone(),
                     UnknownMetadata::from_ticket(ticket),
                     canonical::ticket_relationships(ticket),
+                    canonical::ticket_fields(ticket),
                 )),
                 _ => None,
             })?;
@@ -1311,6 +1330,7 @@ fn observe_items(
                 closed_by: metadata.7,
                 unknown_metadata: metadata.8,
                 relationships: metadata.9,
+                fields: metadata.10,
                 comments,
                 activity_at,
                 activity_source,
@@ -1327,27 +1347,74 @@ fn canonical_item_id(item: &canonical::CanonicalItem) -> &canonical::ItemId {
     }
 }
 
+/// A comment with a file whose replies are being observed: those done, and
+/// those still to observe.
+struct ObservedInProgress {
+    id: canonical::ItemId,
+    path: PathBuf,
+    created_at: OffsetDateTime,
+    replies: Vec<ObservedCommentThread>,
+    pending: std::vec::IntoIter<canonical::CommentThread>,
+}
+
+/// Opens `thread` for observation: `None`, and so the whole thread left out,
+/// when its comment has no file among `paths`.
+fn open_comment_thread(
+    mut thread: canonical::CommentThread,
+    paths: &BTreeMap<canonical::ItemId, PathBuf>,
+) -> Option<ObservedInProgress> {
+    let path = paths.get(&thread.comment.id)?.clone();
+    Some(ObservedInProgress {
+        id: thread.comment.id.clone(),
+        path,
+        created_at: thread.comment.created_at,
+        replies: Vec::new(),
+        pending: std::mem::take(&mut thread.replies).into_iter(),
+    })
+}
+
+/// The thread's comments that have a file, each with its replies that have
+/// one, depth first. The threads still to observe are kept on a stack of
+/// their own, so that no depth of replies uses the call stack.
 fn observe_comment_thread(
     thread: canonical::CommentThread,
     paths: &BTreeMap<canonical::ItemId, PathBuf>,
 ) -> Option<ObservedCommentThread> {
-    let path = paths.get(&thread.comment.id)?.clone();
-    Some(ObservedCommentThread {
-        id: thread.comment.id,
-        path,
-        created_at: thread.comment.created_at,
-        replies: thread
-            .replies
-            .into_iter()
-            .filter_map(|reply| observe_comment_thread(reply, paths))
-            .collect(),
-    })
+    let mut open = vec![open_comment_thread(thread, paths)?];
+    loop {
+        let top = open.last_mut()?;
+        match top.pending.next() {
+            Some(reply) => open.extend(open_comment_thread(reply, paths)),
+            None => {
+                let done = open.pop()?;
+                let observed = ObservedCommentThread {
+                    id: done.id,
+                    path: done.path,
+                    created_at: done.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(observed),
+                    None => return Some(observed),
+                }
+            }
+        }
+    }
 }
 
 fn collect_comment_paths(comments: &[ObservedCommentThread], paths: &mut Vec<PathBuf>) {
-    for comment in comments {
-        paths.push(comment.path.clone());
-        collect_comment_paths(&comment.replies, paths);
+    // The comments still to collect at each depth, the deepest last.
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                paths.push(comment.path.clone());
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
     }
 }
 
@@ -2758,7 +2825,45 @@ pub(super) fn migrate_registry(connection: &mut Connection) -> Result<(), Reposi
     migrate_pull_request_mode(connection)?;
     migrate_repository_setup(connection)?;
     migrate_pull_request_links(connection)?;
-    migrate_item_merges(connection)
+    migrate_item_merges(connection)?;
+    migrate_repository_publication(connection)
+}
+
+/// Adds `repositories.publication`, the registration's publication setting,
+/// when the table lacks it. Every row that exists reads `on`.
+///
+/// There is no marker: nothing here is done once, so the column itself is
+/// what is checked, and a registry that lost it (a table made again by a
+/// build that did not know it) gets it back. A registry that has the column
+/// is only read. One that lacks it is migrated in a transaction that takes
+/// the write lock before it looks again, as `migrate_pull_request_mode` does.
+fn migrate_repository_publication(connection: &mut Connection) -> Result<(), RepositoryError> {
+    if has_repository_publication(connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(RepositoryError::sqlite)?;
+    if !has_repository_publication(&transaction)? {
+        transaction
+            .execute_batch(
+                "ALTER TABLE repositories ADD COLUMN publication TEXT NOT NULL DEFAULT 'on'
+                 CHECK (publication IN ('on', 'off'))",
+            )
+            .map_err(RepositoryError::sqlite)?;
+    }
+    transaction.commit().map_err(RepositoryError::sqlite)
+}
+
+fn has_repository_publication(connection: &Connection) -> Result<bool, RepositoryError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('repositories')
+                            WHERE name = 'publication')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(RepositoryError::sqlite)
 }
 
 /// The marker of the pull-request mode migration's one-time marks.
@@ -3097,13 +3202,18 @@ fn item_merges_state(connection: &Connection) -> Result<ItemMergesState, Reposit
 }
 
 /// The columns the item reads need: who closed a ticket, an item's unknown
-/// front matter, when a registration was last refreshed, and a ticket's
-/// short code.
-const ITEM_READ_COLUMNS: [(&str, &str, &str); 4] = [
+/// front matter, when a registration was last refreshed, a ticket's short
+/// code, and its queue, priority, assignee and worker record.
+const ITEM_READ_COLUMNS: [(&str, &str, &str); 9] = [
     ("discovered_items", "closed_by", "TEXT"),
     ("discovered_items", "unknown_metadata", "TEXT"),
     ("repositories", "refreshed_at", "INTEGER"),
     ("discovered_items", "slug", "TEXT"),
+    ("discovered_items", "queue", "TEXT"),
+    ("discovered_items", "priority", "INTEGER"),
+    ("discovered_items", "assignee", "TEXT"),
+    ("discovered_items", "worker", "TEXT"),
+    ("discovered_items", "worker_since", "INTEGER"),
 ];
 
 /// The tables and indexes the relationship reads need, each by its kind and
@@ -3987,6 +4097,71 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
         );
     }
 
+    // A registry from the build before the publication setting has no such
+    // column on `repositories`. The migration adds it, every row reads `on`, a
+    // second migration leaves the columns as they are, and the CHECK refuses
+    // any other value. No marker: the column itself is what is checked.
+    #[test]
+    fn repository_publication_migration_adds_the_column_once() {
+        let (_service, _root, _directory, data) = refreshed_pull_request_repository();
+        let path = data.path().join(crate::repository::REGISTRY_FILE);
+        let mut connection = open_registry(&path, &mut |_| {}).unwrap();
+        if column_names(&connection, "repositories")
+            .iter()
+            .any(|name| name == "publication")
+        {
+            connection
+                .execute_batch("ALTER TABLE repositories DROP COLUMN publication")
+                .unwrap();
+        }
+        assert!(
+            !column_names(&connection, "repositories")
+                .iter()
+                .any(|name| name == "publication")
+        );
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM repositories", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        let markers = |connection: &Connection| -> i64 {
+            connection
+                .query_row("SELECT COUNT(*) FROM registry_migrations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let marked = markers(&connection);
+
+        migrate_registry(&mut connection).unwrap();
+        let columns = column_names(&connection, "repositories");
+        assert_eq!(
+            columns.iter().filter(|name| *name == "publication").count(),
+            1
+        );
+        let values: Vec<String> = connection
+            .prepare("SELECT publication FROM repositories")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(values, ["on"]);
+        assert_eq!(markers(&connection), marked);
+
+        migrate_registry(&mut connection).unwrap();
+        assert_eq!(column_names(&connection, "repositories"), columns);
+        assert_eq!(markers(&connection), marked);
+
+        connection
+            .execute("UPDATE repositories SET publication = 'off'", [])
+            .unwrap();
+        assert!(
+            connection
+                .execute("UPDATE repositories SET publication = 'maybe'", [])
+                .is_err()
+        );
+    }
+
     // A registry from the build before the pull-request mode gains the mode
     // and forge columns, null until the next refresh fills them, and the
     // operation's mode, direct for every row it already holds and fixed once
@@ -4506,7 +4681,8 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
     }
 
     // An index written when the item read columns existed and the
-    // relationship column, tables and indexes did not.
+    // relationship column, the ticket field columns, and the tables and
+    // indexes did not.
     #[test]
     fn an_index_from_before_relationships_gains_only_what_it_lacks_and_is_marked() {
         let directory = tempfile::tempdir().unwrap();
@@ -4522,7 +4698,7 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .unwrap();
         assert_eq!(
             missing_item_read_schema(&connection).unwrap().len(),
-            1 + ITEM_READ_OBJECTS.len()
+            ITEM_READ_ADDITIONS - 3
         );
 
         migrate_item_read_schema(&mut connection).unwrap();
@@ -4715,6 +4891,80 @@ pull_request_url = \"https://git.example.com/bitbucket/compare?source={source}\"
             .iter()
             .find(|item| item.id.to_string() == "01ARZ3NDEKTSV4RRFFQ69G5FAV")
             .unwrap()
+    }
+
+    /// The readers of a comment thread that discovery and the index use
+    /// recursed once per level of replies. On a stack this small that
+    /// aborts the process, so a red run is a crash, not a failed assertion.
+    #[test]
+    fn a_reply_chain_twenty_thousand_deep_is_observed_stored_and_read_on_a_small_stack() {
+        let (stored, paths, unique, count) = canonical::on_a_small_stack(|| {
+            let context = canonical::reply_chain_context(canonical::DEEP_CHAIN);
+            let comment_paths = (0..canonical::DEEP_CHAIN)
+                .map(|index| {
+                    let id = canonical::reply_chain_id(index);
+                    let path = PathBuf::from(format!(".manyhands/comments/item/{id}.md"));
+                    (id, path)
+                })
+                .collect::<BTreeMap<_, _>>();
+            let observed = canonical::ordered_comment_threads(&context)
+                .into_iter()
+                .filter_map(|thread| observe_comment_thread(thread, &comment_paths))
+                .collect::<Vec<_>>();
+            let mut collected = Vec::new();
+            collect_comment_paths(&observed, &mut collected);
+
+            let connection = rusqlite::Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE discovered_comments (
+                        id INTEGER PRIMARY KEY,
+                        item_id INTEGER NOT NULL,
+                        comment_id TEXT NOT NULL,
+                        parent_comment_id TEXT,
+                        canonical_path TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    );",
+                )
+                .unwrap();
+            let transaction = connection.unchecked_transaction().unwrap();
+            let root = Path::new("/repository");
+            crate::repository::persist_comments(&transaction, 1, &observed, None, root).unwrap();
+            transaction.commit().unwrap();
+            let stored = crate::repository::read_stored_comments(&connection, root, 1).unwrap();
+
+            let mut ids = BTreeSet::new();
+            let unique = crate::repository::insert_comment_ids(&stored, &mut ids);
+            let count = ids.len();
+            (stored_ids(&stored), collected, unique, count)
+        });
+
+        let ids = (0..canonical::DEEP_CHAIN)
+            .map(canonical::reply_chain_id)
+            .collect::<Vec<_>>();
+        assert_eq!(stored, ids);
+        assert_eq!(
+            paths,
+            ids.iter()
+                .map(|id| PathBuf::from(format!(".manyhands/comments/item/{id}.md")))
+                .collect::<Vec<_>>()
+        );
+        assert!(unique);
+        assert_eq!(count, canonical::DEEP_CHAIN);
+    }
+
+    /// The IDs of a single chain of stored threads, the root first.
+    fn stored_ids(
+        threads: &[crate::repository::DiscoveredCommentThread],
+    ) -> Vec<canonical::ItemId> {
+        let mut ids = Vec::new();
+        let mut level = threads;
+        while let Some(thread) = level.first() {
+            assert_eq!(level.len(), 1);
+            ids.push(thread.id.clone());
+            level = &thread.replies;
+        }
+        ids
     }
 
     #[test]

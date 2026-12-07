@@ -35,6 +35,8 @@ pub struct OptionSpec {
     pub value: Option<&'static str>,
     pub required: bool,
     pub summary: &'static str,
+    /// The option may be given more than once, and each value counts.
+    pub repeatable: bool,
 }
 
 #[derive(Debug)]
@@ -73,6 +75,15 @@ const fn option(
         value,
         required,
         summary,
+        repeatable: false,
+    }
+}
+
+/// `spec`, given more than once.
+const fn repeatable(spec: OptionSpec) -> OptionSpec {
+    OptionSpec {
+        repeatable: true,
+        ..spec
     }
 }
 
@@ -83,6 +94,18 @@ const REPO: OptionSpec = option(
     "Repository path, relative to the invocation directory.",
 );
 const ID: OptionSpec = option("--id", Some("ULID"), true, "Canonical item ULID.");
+const NAME: OptionSpec = option(
+    "--name",
+    Some("name"),
+    true,
+    "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+);
+const DIGEST: OptionSpec = option(
+    "--digest",
+    Some("digest"),
+    false,
+    "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -126,25 +149,66 @@ pub const CONFIRM: OptionSpec = option(
     false,
     "Execute with a prepared confirmation ULID.",
 );
-const STATUS: OptionSpec = option(
+const STATUS: OptionSpec = repeatable(option(
     "--status",
     Some("text"),
     false,
-    "Filter by exact status text.",
-);
-const TYPE: OptionSpec = option("--type", Some("text"), false, "Filter by exact type text.");
-const PROJECT: OptionSpec = option(
+    "Filter by exact status text; repeatable; any of.",
+));
+const TYPE: OptionSpec = repeatable(option(
+    "--type",
+    Some("text"),
+    false,
+    "Filter by exact type text; repeatable; any of.",
+));
+const PROJECT: OptionSpec = repeatable(option(
     "--project",
     Some("text"),
     false,
-    "Filter by exact project text.",
+    "Filter by exact project text; repeatable; any of.",
+));
+const TEAM: OptionSpec = repeatable(option(
+    "--team",
+    Some("text"),
+    false,
+    "Filter by exact team text; repeatable; any of.",
+));
+const QUEUE: OptionSpec = repeatable(option(
+    "--queue",
+    Some("text"),
+    false,
+    "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+));
+const NO_QUEUE: OptionSpec = option(
+    "--no-queue",
+    None,
+    false,
+    "Only tickets with no queue; conflicts with --queue.",
 );
-const METADATA: OptionSpec = option(
+const ASSIGNEE: OptionSpec = repeatable(option(
+    "--assignee",
+    Some("text"),
+    false,
+    "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+));
+const NO_ASSIGNEE: OptionSpec = option(
+    "--no-assignee",
+    None,
+    false,
+    "Only tickets with no assignee; conflicts with --assignee.",
+);
+const PRIORITY: OptionSpec = repeatable(option(
+    "--priority",
+    Some("number"),
+    false,
+    "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+));
+const METADATA: OptionSpec = repeatable(option(
     "--metadata",
     Some("key[=value]"),
     false,
     "Filter by an extra front-matter field; repeatable; all must match.",
-);
+));
 const SLUG: OptionSpec = option(
     "--slug",
     Some("code"),
@@ -170,12 +234,30 @@ const SHOW: &[OptionSpec] = &[
         "Context worktree path; requires --path.",
     ),
 ];
-const FILTER: &[OptionSpec] = &[REPO, STATUS, TYPE, PROJECT, METADATA];
+const FILTER: &[OptionSpec] = &[
+    REPO,
+    STATUS,
+    TYPE,
+    PROJECT,
+    TEAM,
+    QUEUE,
+    NO_QUEUE,
+    ASSIGNEE,
+    NO_ASSIGNEE,
+    PRIORITY,
+    METADATA,
+];
 const TICKET_LIST: &[OptionSpec] = &[
     REPO,
     STATUS,
     TYPE,
     PROJECT,
+    TEAM,
+    QUEUE,
+    NO_QUEUE,
+    ASSIGNEE,
+    NO_ASSIGNEE,
+    PRIORITY,
     METADATA,
     option(
         "--closure",
@@ -195,6 +277,12 @@ const TICKET_LIST: &[OptionSpec] = &[
         None,
         false,
         "Only blocked tickets; conflicts with --ready.",
+    ),
+    option(
+        "--order",
+        Some("changed|priority"),
+        false,
+        "Order the list by latest change, or by priority and then ID (default: changed).",
     ),
 ];
 const DEPS: &[OptionSpec] = &[
@@ -269,6 +357,25 @@ const MUTATION_INPUT: &[OptionSpec] = &[
     REQUEST_ID,
     PREPARE,
     CONFIRM,
+];
+
+/// What `repo enable` takes: the mutation's input options and the one flag
+/// that registers with publication off.
+const REPO_ENABLE: &[OptionSpec] = &[
+    REPO,
+    OptionSpec {
+        required: true,
+        ..INPUT
+    },
+    REQUEST_ID,
+    PREPARE,
+    CONFIRM,
+    option(
+        "--local-only",
+        None,
+        false,
+        "Register with publication off: nothing is published, synchronized or polled.",
+    ),
 ];
 
 /// The approved command catalog, ordered by delivering Cycle.
@@ -456,7 +563,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Enable Manyhands in a repository.",
         availability: Availability::Available("C2"),
         repo: Some(Required),
-        options: MUTATION_INPUT,
+        options: REPO_ENABLE,
         kind: Kind::Mutation {
             confirmed: true,
             input: InputRule::Required,
@@ -1186,6 +1293,18 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         resource: "context",
+        verb: "materialize",
+        summary: "Create an item's worktree from its existing local branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
         verb: "cleanup",
         summary: "Retire the context of an item whose work reached the primary another way, and delete its remote branch.",
         availability: Availability::Available("C5"),
@@ -1257,6 +1376,108 @@ pub const COMMANDS: &[CommandSpec] = &[
             confirmed: false,
             input: InputRule::Required,
         },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "add",
+        summary: "Commit a new agent definition to the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "save",
+        summary: "Commit a change to an agent definition on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "add",
+        summary: "Commit a new queue to the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "save",
+        summary: "Commit a change to a queue of the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "list",
+        summary: "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "show",
+        summary: "Show one agent definition at the primary branch, with the observation agent save takes.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "check",
+        summary: "Check the factory's definition files at the primary branch and report every problem and the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "list",
+        summary: "List the queues the workflows declare or open tickets name, over every registered repository.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "show",
+        summary: "Show a queue's open tickets from every registered repository in ready order, with its owners.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "approve",
+        summary: "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[DIGEST],
+        kind: Kind::Read,
     },
 ];
 

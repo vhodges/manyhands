@@ -338,6 +338,7 @@ impl Fixture {
                 parent: parent.map(str::to_owned),
                 initials: None,
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
         );
         assert_eq!(created.code, ResultCode::Ok, "{}", created.message);
@@ -500,6 +501,7 @@ impl Fixture {
                 parent: RelationshipWrite::Unchanged,
                 observation: shown.observation.unwrap(),
                 metadata: Default::default(),
+                fields: Default::default(),
             }),
         );
         assert_eq!(saved.code, ResultCode::Ok, "{}", saved.message);
@@ -653,6 +655,7 @@ pub(crate) fn enable_through(service: &RepositoryService, root: &Path) {
             publication_remote: None,
             integration: None,
             forge: None,
+            local_only: false,
         })
     };
     let prepared = service.prepare(&input());
@@ -847,6 +850,7 @@ impl Fixture {
                     parent: RelationshipWrite::Unchanged,
                     observation: shown.observation.unwrap(),
                     metadata: Default::default(),
+                    fields: Default::default(),
                 }),
             },
             &mut SessionCredentials::new(NoPassphrase),

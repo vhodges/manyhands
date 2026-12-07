@@ -38,6 +38,7 @@ mod admin;
 mod comments;
 mod credentials;
 mod dto;
+mod factory;
 mod graph;
 mod items;
 mod local_sync;
@@ -48,23 +49,29 @@ mod status;
 pub(crate) use admin::identity_dto;
 pub(crate) use credentials::stored_authority;
 pub use dto::{
-    Accessibility, ChangeSource, ClosureDto, ClosurePublication, ClosureState, CommentDto,
-    CommentListDto, ConfigurationDto, ConfigurationState, CycleDto, CycleKind, CycleListDto,
-    DependencyDirection, DependencyDto, DependencyState, DependencyTreeDto, DependencyTreeNodeDto,
-    DocumentFolderDto, DocumentFolderListDto, ForgeDto, HostPinDto, HostPinListDto,
-    IdentityAvailability, IdentityDto, IdentitySource, IndexProblemDto, IndexState, IndexStateDto,
-    IndexStatusDto, IndexStatusState, InitialsSource, ItemContextDto, ItemContextKind, ItemDto,
-    ItemDtoKind, ItemListDto, KeyDto, KeyListDto, KeyOwnership, KeyPrivateSourceState,
-    KeyPublicMetadataState, NewIdDto, OperationAction, OperationAttributionDto, OperationDto,
-    OperationFamily, OperationListDto, OperationNextAction, OperationOwner, PathObservationDto,
-    PlanBatchDto, PlanDto, PollingOutcome, PollingStatusDto, ProblemDto, PublicKeyDto,
-    PullRequestDto, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto, ReadinessState,
-    RelationshipCheckDto, RelationshipRejectionDto, RemoteDto, RemoteListDto,
-    RepositoryInspectionDto, RepositoryListDto, RepositorySetupDto, RepositorySummaryDto,
-    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto,
+    Accessibility, AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, ChangeSource,
+    ClosureDto, ClosurePublication, ClosureState, CommentDto, CommentListDto, ConfigurationDto,
+    ConfigurationState, CoveredRegistrationDto, CycleDto, CycleKind, CycleListDto,
+    DefinitionFileDto, DefinitionGovernanceDto, DefinitionProblemDto, DependencyDirection,
+    DependencyDto, DependencyState, DependencyTreeDto, DependencyTreeNodeDto, DocumentFolderDto,
+    DocumentFolderListDto, ForgeDto, HostPinDto, HostPinListDto, IdentityAvailability, IdentityDto,
+    IdentitySource, IndexProblemDto, IndexState, IndexStateDto, IndexStatusDto, IndexStatusState,
+    InitialsSource, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, KeyDto,
+    KeyListDto, KeyOwnership, KeyPrivateSourceState, KeyPublicMetadataState, MetadataConditionDto,
+    NewIdDto, OperationAction, OperationAttributionDto, OperationDto, OperationFamily,
+    OperationListDto, OperationNextAction, OperationOwner, PathObservationDto, PlanBatchDto,
+    PlanDto, PollingOutcome, PollingStatusDto, ProblemDto, PublicKeyDto, PullRequestDto,
+    QueueListDto, QueueRepositoryDto, QueueShowDto, QueueSummaryDto, QueueTicketDto, ReadinessDto,
+    ReadinessReasonCode, ReadinessReasonDto, ReadinessState, RelationshipCheckDto,
+    RelationshipRejectionDto, RemoteDto, RemoteListDto, RepositoryInspectionDto, RepositoryListDto,
+    RepositorySetupDto, RepositorySummaryDto, TakeAlternativeDto, TicketFieldsDto,
+    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto, UnreadableRegistrationDto,
+    WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
 };
+pub use factory::DefinitionTip;
 pub use items::{
-    ClosureFilter, MetadataMatch, ProposedRelationships, ReadinessFilter, TicketFilter,
+    ClosureFilter, MetadataMatch, PresenceFilter, ProposedRelationships, ReadinessFilter,
+    TicketFilter, TicketOrder,
 };
 pub(crate) use items::{
     invalid_context_problem_path, is_in_item_directories, is_plain_relative, observe_in_context,
@@ -303,6 +310,8 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         // The closed-ticket guard (C5). No read writes, but the code is
         // the same wherever the kind is met.
         RepositoryErrorKind::TicketClosed => ResultCode::TicketClosed,
+        // Only a definition write meets it.
+        RepositoryErrorKind::PathNotFound => ResultCode::InternalError,
         // A backend failure. Its text stays in the source.
         RepositoryErrorKind::Io | RepositoryErrorKind::Sqlite | RepositoryErrorKind::Git => {
             ResultCode::InternalError
@@ -340,6 +349,10 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         | RepositoryErrorKind::ExternalChange
         | RepositoryErrorKind::RollbackIncomplete
         | RepositoryErrorKind::InjectedFailure => ResultCode::InternalError,
+        // Only an enable meets it.
+        RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InternalError,
+        // Only a definition write meets it.
+        RepositoryErrorKind::PullRequestMode => ResultCode::InternalError,
     }
 }
 
@@ -434,6 +447,17 @@ impl From<canonical::RelationshipProblemCode> for ProblemCode {
             canonical::RelationshipProblemCode::SelfReference => Self::RelationshipSelfReference,
             canonical::RelationshipProblemCode::DuplicateDependency => Self::DuplicateDependency,
             canonical::RelationshipProblemCode::InvalidSlug => Self::InvalidSlug,
+        }
+    }
+}
+
+impl From<canonical::FieldProblemCode> for ProblemCode {
+    fn from(code: canonical::FieldProblemCode) -> Self {
+        match code {
+            canonical::FieldProblemCode::InvalidQueue => Self::InvalidQueue,
+            canonical::FieldProblemCode::InvalidPriority => Self::InvalidPriority,
+            canonical::FieldProblemCode::InvalidAssignee => Self::InvalidAssignee,
+            canonical::FieldProblemCode::InvalidWorker => Self::InvalidWorker,
         }
     }
 }

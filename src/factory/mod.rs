@@ -1,0 +1,114 @@
+//! The factory: its definitions, and the checks that judge what an agent's run
+//! produced.
+//!
+//! The definitions are the workflow and the agents a repository commits under
+//! `.manyhands/factory/`, read from Git objects at a branch tip and validated.
+//! Every fault in a file is a [`DefinitionProblem`] with its dotted location,
+//! not only the first.
+//!
+//! The checks read the clone of a run and judge it from its Git objects:
+//! [`guard`] decides whether a worker's refs and commits may be published
+//! (rules 1 to 7 and the checks of every new commit), and [`approval_check`]
+//! decides whether a person's approval still holds for a ticket about to be
+//! closed. Neither changes the clone.
+//!
+//! Nothing here depends on GPUI.
+
+mod agent;
+mod approval;
+mod diff;
+mod digest;
+mod governance;
+mod guard;
+mod history;
+mod identity;
+mod merge;
+mod paths;
+mod problems;
+mod prompt;
+mod read;
+mod store;
+mod take;
+mod url;
+mod workflow;
+mod write;
+
+pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
+pub use approval::{
+    ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
+};
+pub use diff::unified_diff;
+pub use digest::DefinitionDigest;
+pub use governance::{
+    ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
+    RepositoryGovernance, governance,
+};
+pub use guard::{
+    GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
+};
+pub use identity::{
+    DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
+};
+pub use problems::{DefinitionProblem, DefinitionProblemCode};
+pub use prompt::{PromptTemplate, PromptValues};
+pub use read::{
+    AGENTS_DIRECTORY, DefinitionFile, DefinitionSet, FACTORY_DIRECTORY, WORKFLOW_PATH,
+    read_definition_set, read_definition_tree,
+};
+pub use store::{
+    Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
+    WaitingChange, WaitingFile, approved_coverage, waiting,
+};
+pub use take::TakeAlternative;
+pub use url::RepositoryUrl;
+pub use workflow::{Action, QueueDefinition, Workflow, parse_workflow};
+pub use write::{
+    AgentFields, AgentPatch, DefinitionWrite, DefinitionWriteRefusal, MetadataPair, MetadataValue,
+    TakeInput, WriteResult, apply_definition_write, check_definition_form, definition_path,
+};
+
+/// Where the factory's store and data live when nothing says otherwise:
+/// `manyhands-factory` under the platform's local data directory. The
+/// library never creates it.
+pub fn default_factory_directory() -> Option<std::path::PathBuf> {
+    Some(
+        directories::BaseDirs::new()?
+            .data_local_dir()
+            .join("manyhands-factory"),
+    )
+}
+
+#[cfg(test)]
+mod agent_tests;
+#[cfg(test)]
+mod approval_tests;
+#[cfg(test)]
+mod diff_tests;
+#[cfg(test)]
+mod governance_tests;
+#[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
+mod history_fixture;
+#[cfg(test)]
+mod history_tests;
+#[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
+mod paths_tests;
+#[cfg(test)]
+mod problems_tests;
+#[cfg(test)]
+mod prompt_tests;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+mod store_tests;
+#[cfg(test)]
+mod url_tests;
+#[cfg(test)]
+mod workflow_tests;
+#[cfg(test)]
+mod write_tests;

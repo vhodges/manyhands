@@ -1,0 +1,106 @@
+---
+id: 01M91C19HE0264MV1QH1CP7ZJ7
+title: 'Wave 07: Implementation queues'
+manyhands_managed: true
+manyhands_kind: document
+---
+# Wave 07: Implementation queues
+
+## Theme
+
+`scripts/ticket-loop` runs one harness over a hand-written list of tickets, in one clone, and has the agent hand-edit Manyhands files. This Wave replaces it with an optional, configurable factory in Manyhands. People put tickets in queues and give them a priority and an assignee. Agents defined in the repository take work from those queues and run in sandboxed workers that hold no key. A dispatcher checks every run's work, publishes it, and closes a ticket only after a person has approved it. A repository without factory definitions is unchanged, apart from the new optional fields and the ready order.
+
+Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
+
+Each ticket is one Cycle with its own branch and worktree, and carries `wave: "07"` and its `cycle` number as front-matter fields. Tick a ticket's last box when `ticket close` has merged it.
+
+## Design
+
+### vh-z9tge: Implementation queues: PRD and RFC for the agent factory
+
+- [x] PRD approved and promoted (main `7c016c73`; 0.2 at `2bb450ec`; 0.3, Cycle 04's amendments, at `f0ad4531`; 0.4, Cycle 05's amendments, at `636be147`)
+- [x] MVP PRD 0.9 changelog entry (main `1b026249`)
+- [x] RFC approved and promoted (main `032c2ffc`), with the owner's answers to its three open questions (decisions 19 to 21)
+- [x] Wave document and Cycle tickets filed
+- [x] Reviewed and closed (merged 2026-12-04 at `b16f8e87`)
+
+## Implementation Cycles
+
+Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 07 on Cycle 06, and Cycle 08 on Cycles 02, 06 and 07.
+
+### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
+
+- [x] The five keys read like the relationship keys, with a per-item problem for a bad value
+- [x] The five keys owned: the `metadata` patch and `--metadata` filter refuse them
+- [x] `ticket create` and `ticket save` set and clear `queue`, `priority` and `assignee`
+- [x] Index columns and problem codes
+- [x] Filters on `list`, `ready`, `blocked` and `plan`, repeatable as "any of"
+- [x] Ready order: priority, then oldest first, everywhere (decision 21)
+- [x] `ticket show` and the item schema; the schema, index, CLI contract and relationships RFC amendments; the tickets and finding-work skills
+- [x] Reviewed and closed (merged 2026-12-05 at `831efe63`)
+
+### Cycle 02, vh-s86v0: Desktop: edit and filter queue, priority and assignee
+
+- [x] Queue, Priority and Assignee rows with suggestions; Worker and Since read-only
+- [x] Queue and assignee filters in the ticket list
+- [x] Drafts carry the fields (the draft-file version change shared with vh-j39te)
+- [x] The owner's on-screen check
+- [x] Reviewed and closed (merged 2026-12-06 at `bab19a6e`)
+
+### Cycle 03, vh-fz92n: Local-only registrations
+
+- [x] `repo enable --local-only` and the registry's `publication` setting
+- [x] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
+- [x] Materializing a ticket's worktree from a branch the clone already has
+- [x] vh-0tcrp updated with what is left of it
+- [x] Reviewed and closed (merged 2026-12-05 at `37b9855e`)
+
+### Cycle 04, vh-r0fxr: Factory definitions, agent and queue commands, and definition approval
+
+- [x] `workflow.toml` and `agents/<name>.md` parsed and validated from the published primary
+- [x] Definition sets, hubs and conflicts
+- [x] `agent` and `queue` commands
+- [x] Definition approval by digest, and `factory approve`
+- [x] Reviewed and closed (merged 2026-12-06 at `f0ad4531`)
+
+### Cycle 05, vh-j4qek: The guard and the approval check
+
+- [x] The guard's rules 1 to 7
+- [x] The approval check's steps 1 to 5
+- [x] The attack table as table-driven tests
+- [x] A security-focused review of the code
+- [x] Reviewed and closed (merged 2026-12-07 at `636be147`)
+
+### Cycle 06, vh-eqzn3: The dispatcher
+
+- [ ] The factory directory, `factory.toml`, the store and `factory setup`
+- [ ] `factory run`: choosing work, the worker record, the exchange, the guard and publishing
+- [ ] The `close` and `notify` actions, notices and rails
+- [ ] Parked tickets, restart recovery, `factory stop`, `status` and `clear`
+- [ ] The end-to-end library test with a fake harness, and one SSH case
+- [ ] Reviewed and closed
+
+### Cycle 07, vh-pwd36: Workers: sandbox, network, harnesses and logins
+
+- [ ] The bubblewrap sandbox by allow-list, and the pasta network namespace
+- [ ] Per-worker caches and build output; only the Nix store shared
+- [ ] Harness profiles, the harness home rebuilt per run, `factory login`
+- [ ] `factory check` and `factory follow`
+- [ ] One real harness run on a test ticket
+- [ ] Reviewed and closed
+
+### Cycle 08, vh-pv168: This project's factory, and retiring the ticket loop
+
+- [ ] This project's definitions, approved on the owner's machine
+- [ ] Factory mode in the working-on-a-ticket skill, and the `manyhands-factory` skill
+- [ ] The PRD's journeys with real harnesses, and a hub serving two repositories
+- [ ] `scripts/ticket-loop` and loop mode removed
+- [ ] vh-0ry0a proposed for closure as superseded (RFC decision 18)
+- [ ] Reviewed and closed
+
+## Related tickets
+
+- **vh-j39te** (edit other front-matter fields in the details sheet): shares the draft-file version change with Cycle 02; whichever lands second merges with the other.
+- **vh-wahys** (declared fields in `config.toml`): a declared field cannot redeclare one of the five owned keys; whichever of it and Cycle 01 lands second makes sure of that.
+- **vh-0tcrp** (registration without a remote or key): Cycle 03 delivers the part the factory needs.
+- **vh-0ry0a** (agents under their own identities): superseded for factory agents (RFC decision 18); Cycle 08 proposes closing it.

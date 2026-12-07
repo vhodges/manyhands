@@ -98,6 +98,9 @@ pub(crate) enum ReadKind {
     Documents,
     Folders,
     Tickets,
+    /// `declared_queue_names`, read beside the tickets for the queues the
+    /// repository's workflows declare (Cycle 04, R-17).
+    DeclaredQueues,
     Item,
     Comments,
     Dependencies,
@@ -325,6 +328,20 @@ pub(crate) trait Backend: Send + Sync + 'static {
     #[allow(clippy::result_large_err)] // The library's `ReadError`.
     fn publication_remotes(&self, repo: &ResolvedRepository) -> Result<RemoteListDto, ReadError> {
         self.service().list_remotes_redacted(repo)
+    }
+
+    /// The registration's publication setting (Wave 07 Cycle 03, design
+    /// Part F): the scheduler reads `NotPolled` for a root with publication
+    /// off, before it reads the remotes (R-12). `Ok(None)` for an
+    /// unregistered root, which the scheduler reads as before; a read that
+    /// failed is an `Err`, which it reads as a failed read, not as on. A
+    /// local read that contacts nothing.
+    #[allow(clippy::result_large_err)] // The library's `ReadError`.
+    fn publication(
+        &self,
+        root: &Path,
+    ) -> Result<Option<manyhands::repository::Publication>, ReadError> {
+        self.service().registration_publication(root)
     }
 
     /// Whether the policy lets an automatic poll go ahead. Contacts

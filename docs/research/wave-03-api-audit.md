@@ -22,6 +22,36 @@ id: "01M48VZ76MZ72AQY9C7R4ZAWQV"
 
 ## Authority, revision and limits
 
+### Wave 07 Cycle 04 refresh (2026-12-06)
+
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the factory's definitions (ticket `01M91AM397WJBTKNPQ4TMS3ZZ5`) add four verbs that write definition files, `agent add`, `agent save`, `queue add` and `queue save`, and one result code. The C5 table below gains a row for each, with its result set and exact count (design R-38), which brings four codes into the C5 union: `wrong_branch`, `occupied_path`, `path_not_found` and `pull_request_mode`. `tests/cli/collaboration_exits.rs` counts 53 library codes and 56 CLI-inclusive codes for C5 and names each new code's case in `tests/cli/factory.rs`; `tests/cli/recovery_tables.rs` reads fifteen verbs. No recovery-table family gains the writes, whose rows sit apart as `context cleanup`'s do.
+
+**New code.** `pull_request_mode`: blocked, exit 3, message "This repository works by pull requests; the command needs a direct repository.", no recovery action, no data. The four writes answer it before the request is accepted, from the configuration committed at HEAD (nothing is recorded), and again under the repository lease when the mode was changed since acceptance (the request is then finished with the answer, and nothing is committed). It is appended after `publication_off` in every ordered list.
+
+**New verbs.** The four writes: F2(`AgentAdd`, `AgentAddInput`), F2(`AgentSave`, `AgentSaveInput`), F2(`QueueAdd`, `QueueAddInput`) and F2(`QueueSave`, `QueueSaveInput`), one `DefinitionWriteBinding` in `bind/definition.rs` over `write_definition`, unconfirmed, with the setup gate `Refused` and the publication gate `Carries`. The data is `definition_write`; the new operation action is `write_definition`.
+
+### Wave 07 Cycle 03 refresh (2026-12-04)
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): local-only registrations (ticket `01M91AM0JEM7MB1FCV6CQ8P1WB`) add one verb, one result code, one setting and a publication gate, and this section says what each verb newly answers. The union blocks and result-set rows below are amended where the CLI audit tests read them.
+
+**New code.** `publication_off`: blocked, exit 3, no recovery action, no data, every effect `not_requested`, nothing written and no request recorded. A registration made with `repo enable --local-only` has the setting `repositories.publication` `off`, and every command that would reach the publication remote or reserve the remote row answers it. It joins the code sets of the verbs that have a recovery row, as an explicit term and not as a new group: the C5 table's `ticket close`, `ticket withdraw-closure`, `document promote` and `poll once`; C4's `item sync`, `repo sync`, `item republish`, `conflict resolve` and `operation resume`; and C2's `remote select`, `host approve`, `host replace` and `host observe`. Four more verbs answer it with no row and no change to a count: `context cleanup`, `context retire`, `item resolve-history` and `remote history`, which are in no family of the recovery tables and are in no audit set.
+
+**New verb.** `context materialize`: F2(`ContextMaterialize`, `ContextMaterializeInput { root, id }`), no JSON input, unconfirmed. It creates the worktree of an item whose local branch exists. It answers within the codes already in the sets (`ok`, `already_applied`, `discovery_pending`, `item_not_found`, `recovery_required`, `ticket_closed`), so it is in no union and has no row of the C5 table.
+
+**What each verb newly answers.** Each is an upper bound, as the rows are.
+
+| Verb | Newly answers | Why |
+| --- | --- | --- |
+| `remote select`, `host approve`, `host replace`, `host observe` | `publication_off` | The gate refuses the first three before they write; `host observe` is a read and refuses in its own code, before it reads the configuration or connects |
+| `item sync`, `repo sync`, `item republish`, `conflict resolve` | `publication_off` | The gate |
+| `operation resume` | `publication_off` | After it names its target, for a comment, a lifecycle record, a synchronization or a remote row |
+| `ticket close`, `ticket withdraw-closure`, `document promote`, `poll once` | `publication_off` | The gate |
+| `comment add` | no new code | Its publication is `not_requested`, with no pending reason, and nothing is left pending |
+| `repo enable` | no new code | `--local-only` registers a configured clone without the remote eligibility checks; the other setting on a registered root is `invalid_input` |
+| `repo list`, `repo inspect` | no new code | The `publication` field |
+
+C3's counts do not change: no authoring verb answers `publication_off`. The C5 table keeps its eleven verbs, so `tests/cli/recovery_tables.rs`'s `codes_of` reads the same table.
+
 ### Wave 06 Cycle 02 refresh (2026-11-25)
 
 Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): onboarding and setting changes on a setup branch (ticket `01M84H84WQYE8J2WJWEDGJ45W4`) add one verb, three result codes, one problem code, one operation action and three data shapes, and give a pending setup a gate that every write meets. This section says what each verb of C2 to C5 answers that it did not before, and the union blocks and result-set rows below are amended where the CLI audit tests read them (`tests/cli/exits.rs`, `tests/cli/authoring_exits.rs`, `tests/cli/collaboration_exits.rs`, `tests/cli/recovery_tables.rs`). The sources are the Cycle's design (`docs/plans/2026-11-25-wave-06-cycle-02-pull-request-onboarding-design.md`, Parts B to K) and its execution ledger, which records the rulings where the delivered code differs from the design. The historical C2 to C5 rows keep their original scope otherwise.
@@ -586,14 +616,15 @@ Variant names marked *planned* follow the design and may be settled by the task
 that binds them. Groups **S**, **M**, **P**, **R**, **U**, **C**, **I**, **T** and
 **Y** are the [C4 refresh's](#c4-signatures-inputs-and-result-set-key). Each row is
 an upper bound, not a promise that a fixture can force the path. C5 adds no
-`ResultCode`.
+`ResultCode`; the one that joined later is `pull_request_mode`, added by Wave 07
+Cycle 04 for the four definition writes below.
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |
-| `document promote` | M + R + C + I + T + Y + `setup_pending` | 42 | Answers table; Identity; Cache loss. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. Amended 2026-11-27 by Wave 06 Cycle 04 (vh-rphcs): in a pull-request repository the verb answers `already_applied` (at prepare with no data, and at confirm), the synchronization's own stops, and `recovery_required` with the blocker `history_unresolved` and `remote_branch_deleted` as finished answers with the data `pull_request_promotion`. Group Y already holds each of these codes, so the row's codes and its count of 42 do not change. |
-| `ticket close` | M + R + C + I + T + Y + `ticket_closed setup_pending already_closing` | 44 | The same, and Made-Ready Report. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): `already_closing` is added: a pull-request close of a ticket whose branch already holds a closure answers it. |
-| `ticket withdraw-closure` | M + R + C + I + T + Y + `ticket_closed setup_pending` | 43 | Wave 06 Cycle 03's design, Part E. Added 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): the verb is new and answers `ticket close`'s codes except `already_closing`; `already_applied` (a ticket with no closure) and `publication_remote_required` are in the groups. |
-| `poll once` | M + R + U + T + `poll_yielding discovery_pending` | 30 | Polling Verbs, frozen table |
+| `document promote` | M + R + C + I + T + Y + `setup_pending publication_off` | 43 | Answers table; Identity; Cache loss. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. Amended 2026-11-27 by Wave 06 Cycle 04 (vh-rphcs): in a pull-request repository the verb answers `already_applied` (at prepare with no data, and at confirm), the synchronization's own stops, and `recovery_required` with the blocker `history_unresolved` and `remote_branch_deleted` as finished answers with the data `pull_request_promotion`. Group Y already holds each of these codes, so the row's codes and its count of 42 do not change. |
+| `ticket close` | M + R + C + I + T + Y + `ticket_closed setup_pending already_closing publication_off` | 45 | The same, and Made-Ready Report. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): `already_closing` is added: a pull-request close of a ticket whose branch already holds a closure answers it. |
+| `ticket withdraw-closure` | M + R + C + I + T + Y + `ticket_closed setup_pending publication_off` | 44 | Wave 06 Cycle 03's design, Part E. Added 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): the verb is new and answers `ticket close`'s codes except `already_closing`; `already_applied` (a ticket with no closure) and `publication_remote_required` are in the groups. |
+| `poll once` | M + R + U + T + `poll_yielding discovery_pending publication_off` | 31 | Polling Verbs, frozen table |
 | `poll configure` | S + R + U + `request_mismatch invalid_input already_applied` | 15 | Policy verbs |
 | `poll pause` | S + R + U + `request_mismatch already_applied` | 14 | Policy verbs |
 | `poll resume` | S + R + U + `request_mismatch already_applied` | 14 | Policy verbs |
@@ -601,6 +632,10 @@ an upper bound, not a promise that a fixture can force the path. C5 adds no
 | `context show-local` | S + P + `repository_not_registered operation_not_found invalid_input` | 12 | The same |
 | `context sync-local` | M + R + U + I + `already_applied discovery_pending invalid_input external_change worktree_not_clean identity_required recovery_required original_request_required setup_pending` | 24 | The same. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
 | `context resolve-local` | M + R + U + `operation_not_found invalid_input external_change worktree_not_clean recovery_required original_request_required identity_required discovery_pending setup_pending` | 23 | The same. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `agent add` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required` | 26 | Wave 07 Cycle 04's design, Part D, and the Cycle document's K-8 table. Added 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the verb is new, unconfirmed, and commits one definition file to the primary branch. |
+| `agent save` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is an absent agent, `external_change` an observation that no longer matches the file. |
+| `queue add` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is a repository with no `workflow.toml`, `occupied_path` a queue the workflow has with another owner. |
+| `queue save` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is no `workflow.toml` or a queue the workflow lacks. |
 
 `operation resume` keeps its C4 row, and gains the union of the `document promote`
 and `ticket close` rows for the lifecycle routes (Task 3), with
@@ -791,12 +826,12 @@ force the path. The groups are:
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |
 | `comment add` | M + R + U + I + T + Y + A + `setup_pending` | 42 | Comment Submission, required outcomes; Exit Statuses. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
-| `item sync` | M + R + U + I + T + Y + `setup_pending` | 38 | Merging Synchronization, required outcomes. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
-| `repo sync` | M + R + U + T + Y + `primary_has_local_commits setup_pending` | 39 | the same table. Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): `primary_has_local_commits` is added. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
-| `item republish` | M + R + C + I + T + Y + `ticket_closed setup_pending` | 43 | Republish, required outcomes; decision 17. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `item sync` | M + R + U + I + T + Y + `setup_pending publication_off` | 39 | Merging Synchronization, required outcomes. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `repo sync` | M + R + U + T + Y + `primary_has_local_commits setup_pending publication_off` | 40 | the same table. Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): `primary_has_local_commits` is added. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `item republish` | M + R + C + I + T + Y + `ticket_closed setup_pending publication_off` | 44 | Republish, required outcomes; decision 17. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
 | `conflict show` | P + S + `repository_not_registered operation_not_found invalid_input` | 12 | Conflict Inspection, required outcomes; R-12 (`busy`). Amended 2026-10-30 by C4 (Task 0's review): this row read R and counted 13. A read answers a never-enabled root as `repository_not_registered` (`read/mod.rs`, `repository_error_code`), so `repository_not_enabled` is not one of its codes. The union is unchanged |
-| `conflict resolve` | M + R + U + T + Y + `operation_not_found invalid_input external_change recovery_required original_request_required identity_required setup_pending` | 41 | Conflict Resolution steps 1–7; interrupted-resolution table. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
-| `operation resume` | M + R + U + T + Y + `operation_not_found invalid_input original_request_required recovery_required already_applied external_change invalid_path primary_has_local_commits` | 41 | Resume (R-20); `bind/resume.rs:104-483`. Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): the code is added, because a resume of a pull-only `repo sync` can answer it. |
+| `conflict resolve` | M + R + U + T + Y + `operation_not_found invalid_input external_change recovery_required original_request_required identity_required setup_pending publication_off` | 42 | Conflict Resolution steps 1–7; interrupted-resolution table. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `operation resume` | M + R + U + T + Y + `operation_not_found invalid_input original_request_required recovery_required already_applied external_change invalid_path primary_has_local_commits publication_off` | 42 | Resume (R-20); `bind/resume.rs:104-483`. Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): the code is added, because a resume of a pull-only `repo sync` can answer it. Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): `publication_off` is added, for the resume of a comment, a lifecycle record, a synchronization or a remote row of a registration with publication off. |
 | `operation abandon` | M + R + C + `operation_not_found invalid_input already_applied recovery_required invalid_path` | 23 | `bind/abandon.rs:104-413` (unchanged); decision 6 |
 
 Notes on the sets, from the source:
@@ -846,7 +881,7 @@ The eight row sets expand to these **48 library codes** (49 since 2026-11-24, 50
 binary row or to an individually justified reason that no fixture reaches it.
 
 ```text
-already_applied bare_repository busy cancelled confirmation_expired confirmation_mismatch confirmation_not_found confirmation_required confirmation_used discovery_pending external_change host_approval_required host_replacement_required identity_required index_unavailable internal_error invalid_configuration invalid_input invalid_path invalid_remote item_not_found key_rejected key_unavailable no_selected_key not_confirmable not_repository not_repository_root occupied_path ok operation_not_found original_request_required poll_yielding primary_has_local_commits publication_remote_required push_rejected recovery_required remote_branch_deleted remote_unavailable repository_inaccessible repository_not_enabled repository_not_registered request_mismatch setup_pending ticket_closed transport_unavailable unlock_failed unlock_required worktree_conflicted worktree_not_clean wrong_branch
+already_applied bare_repository busy cancelled confirmation_expired confirmation_mismatch confirmation_not_found confirmation_required confirmation_used discovery_pending external_change host_approval_required host_replacement_required identity_required index_unavailable internal_error invalid_configuration invalid_input invalid_path invalid_remote item_not_found key_rejected key_unavailable no_selected_key not_confirmable not_repository not_repository_root occupied_path ok operation_not_found original_request_required poll_yielding primary_has_local_commits publication_off publication_remote_required push_rejected recovery_required remote_branch_deleted remote_unavailable repository_inaccessible repository_not_enabled repository_not_registered request_mismatch setup_pending ticket_closed transport_unavailable unlock_failed unlock_required worktree_conflicted worktree_not_clean wrong_branch
 ```
 
 Three exclusions, each deliberate:
@@ -865,6 +900,8 @@ Three exclusions, each deliberate:
 Amended 2026-11-24 by Wave 06 Cycle 01 (vh-c2dtj): `repo sync` can answer the new code `primary_has_local_commits` in a pull-request repository, so the block above now holds it, and the union is **49 library codes** and **51 CLI-inclusive codes**. `tests/cli/collaboration_exits.rs` counts 49 and 51, and records the code with a reason, because the C4 binary table has no pull-request repository. The code's golden is `tests/fixtures/mutation_v1/repo_sync_primary_has_local_commits.json`, and the CLI contract's recovery tables hold its row.
 
 Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `comment add`, `item sync`, `repo sync`, `item republish` and `conflict resolve` answer `setup_pending` while a first-time setup of their repository has not merged, so the block holds it: the union is **50 library codes** and **52 CLI-inclusive codes**, and `tests/cli/collaboration_exits.rs` counts 50 and 52, with a binary row for it (`a_pull_request_enable_without_a_key_stops_with_no_selected_key`, which sends `repo sync` to a repository whose setup is recorded). `operation resume` and `operation abandon` are not gated.
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): `item sync`, `repo sync`, `item republish`, `conflict resolve` and `operation resume` answer `publication_off` for a registration with publication off, so the block above now holds it and the union is **51 library codes**, **53 CLI-inclusive codes**. `comment add` does not answer it: its publication is `not_requested`. `tests/cli/collaboration_exits.rs` counts 51 and 53 and records the code in its exit table.
 
 The CLI-only additions are unchanged from C3: `usage_error`, `invalid_input`,
 `invalid_id`, `invalid_path`, `cancelled` and `internal_error`. Only
@@ -1400,7 +1437,7 @@ internal_error invalid_configuration invalid_input invalid_path invalid_remote
 key_not_deletable
 key_not_found key_rejected key_unavailable no_selected_key not_confirmable
 not_repository not_repository_root occupied_path ok primary_has_local_commits
-publication_remote_in_use
+publication_off publication_remote_in_use
 publication_remote_required push_rejected recovery_required registration_pending
 remote_already_set_up remote_name_conflict remote_primary_missing remote_unavailable
 repository_inaccessible
@@ -1410,6 +1447,8 @@ worktree_conflicted worktree_not_clean wrong_branch
 ```
 
 Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): the block above now holds five codes that C2's verbs answer on a setup branch: `host_approval_required`, `primary_has_local_commits`, `remote_already_set_up`, `remote_primary_missing` and `setup_pending`, so the union is **54 codes** and **57 CLI-inclusive codes**, and `tests/cli/exits.rs` counts 54 and 57. `repo enable` and `remote select` answer all of them but `remote_already_set_up`, which only a first-time setup meets; `remote remove` answers `setup_pending`; and `repo setup-cancel`, which C2's tests list among its verbs, answers `host_approval_required` when it must connect. The exclusion of `host_approval_required` from C2 held while no C2 verb connected for anything but a host verification, whose observe answers a missing pin as data. The exit table records the five with their reasons, because its fixtures hold no pending setup and no SSH server; the CLI contract's recovery tables hold their rows and reasons.
+
+Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): the block above now holds `publication_off`, which `remote select`, `host approve`, `host replace` and `host observe` answer for a registration with publication off, so the union is **55 codes** and **58 CLI-inclusive codes**, and `tests/cli/exits.rs` counts 55 and 58. Its exit table records the code with its row: blocked, exit 3, no recovery action, reached through the binary by a local-only registration.
 
 Additionally, the CLI owns the eight codes in design R-6: `usage_error`,
 `command_unavailable`, `invalid_path`, `invalid_input`, `invalid_id`,

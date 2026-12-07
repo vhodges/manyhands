@@ -6,6 +6,7 @@
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
+use crate::repository::Publication;
 use crate::results::{OperationFailureCode, ProblemCode, ResultCode, contract_enum};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -127,6 +128,9 @@ pub struct RepositorySummaryDto {
     pub setup: Option<RepositorySetupDto>,
     pub index: IndexStateDto,
     pub problem_count: u64,
+    /// Whether the registration may publish to its remote: `off` for one
+    /// enabled `--local-only`.
+    pub publication: Publication,
 }
 
 /// A setup put on a branch for a pull request, until it is merged: what it
@@ -260,6 +264,9 @@ pub struct RepositoryInspectionDto {
     pub identity_state: IdentityAvailability,
     pub remotes: Vec<RemoteDto>,
     pub operations: Vec<OperationDto>,
+    /// The registration's publication setting, or null for a root that is
+    /// not registered.
+    pub publication: Option<Publication>,
 }
 
 contract_enum!(
@@ -473,10 +480,14 @@ contract_enum!(
 );
 
 /// Documents ordered by path and then ID; tickets by content-change time,
-/// latest first, and then ID. Nonconforming entries have no ID: among
-/// documents they sort by path with the rest, and among tickets they
-/// follow every ticket, ordered by path. The relationship queries return
-/// tickets only, and the critical path in its own order.
+/// latest first, and then ID, or by priority and then ID when a list asks
+/// for it. Nonconforming entries have no ID: among documents they sort by
+/// path with the rest, and among tickets they follow every ticket, ordered
+/// by path. The relationship queries return tickets only: ready and blocked
+/// in priority order (tickets with a priority first, smallest first, then
+/// ID), the children and short code lookups in the ticket list ordering, a
+/// plan's batches in priority order, and the critical path in its own
+/// order.
 ///
 /// A list opens no file, so while a refresh is under way it may name an
 /// item worktree as the context of an item whose file there is gone, where
@@ -525,6 +536,18 @@ pub struct DocumentFolderDto {
     pub empty: bool,
 }
 
+/// A ticket's `queue`, `priority`, `assignee`, `worker` and `worker_since`,
+/// as an item carries them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TicketFieldsDto {
+    pub queue: Option<String>,
+    pub priority: Option<u32>,
+    pub assignee: Option<String>,
+    pub worker: Option<String>,
+    /// In `closure.closed_at`'s format.
+    pub worker_since: Option<String>,
+}
+
 /// A document or a ticket, or a file where one should be.
 ///
 /// A nonconforming entry has no `id` and no metadata; its `path`, `context`
@@ -543,6 +566,11 @@ pub struct ItemDto {
     pub status: Option<String>,
     pub project: Option<String>,
     pub team: Option<String>,
+    /// A ticket's five field values, at the item's top level. Null for a
+    /// document, for a nonconforming entry and for a value that is absent
+    /// or invalid, which `problems` reports.
+    #[serde(flatten)]
+    pub fields: TicketFieldsDto,
     /// Null for a document and for a nonconforming entry.
     pub closure: Option<ClosureDto>,
     /// A ticket's short code, in lowercase. Null when it has none, and when
@@ -904,13 +932,13 @@ contract_enum!(
 );
 
 contract_enum!(
-    /// What an operation does. The local store records the first fifteen,
+    /// What an operation does. The local store records the first eighteen,
     /// the remote store the next five and the key-material store the last
     /// two; a local synchronization is reported under its remote name.
     /// `release_context` removes an item's work context that holds no work
     /// of its own. `repair_item` is a repair of a nonconforming file: the
     /// corrected source written and committed in the editing context of its
-    /// item.
+    /// item. `write_definition` commits one definition file to the primary.
     OperationAction {
         CreateAndEnable => "create_and_enable",
         Enable => "enable",
@@ -929,6 +957,7 @@ contract_enum!(
         SubmitComment => "submit_comment",
         RepairItem => "repair_item",
         ContextSyncLocal => "context_sync_local",
+        WriteDefinition => "write_definition",
         Poll => "poll",
         SynchronizeContext => "synchronize_context",
         SynchronizePrimary => "synchronize_primary",
@@ -1292,4 +1321,224 @@ impl RelationshipRejectionDto {
         ResultCode::RelationshipCycle,
         ResultCode::InvalidRelationship,
     ];
+}
+
+// The factory's definition reads (Wave 07 Cycle 04, K-11): `agent list`,
+// `agent show` and `agent check`. Every object is closed and every member is
+// always present; an absent value is `null`.
+
+/// One fault in a definition file: the code of the closed enumeration, the
+/// file's path and the dotted location in it, `null` for the whole file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionProblemDto {
+    pub path: String,
+    pub code: &'static str,
+    pub key: Option<String>,
+}
+
+/// What governs a registration in the data directory in use, judged from the
+/// tips alone (no approvals are read): its state, the sources that cover it
+/// (each named by its first root), the code of an unreadable registration,
+/// whether the judgement is complete, and the roots of the data directory
+/// that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionGovernanceDto {
+    pub root: String,
+    pub state: &'static str,
+    pub sources: Vec<String>,
+    pub code: Option<ResultCode>,
+    pub complete: bool,
+    pub unreadable: Vec<String>,
+}
+
+/// A registration the root's definition set governs or contests: `governed`
+/// when the set alone covers it, `conflict` when another source does too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CoveredRegistrationDto {
+    pub root: String,
+    pub state: &'static str,
+}
+
+/// A definition file at the local primary. `published` is whether the file's
+/// blob there equals its blob at the published primary: `false` when it
+/// differs or is absent there, `null` when there is no published primary to
+/// compare with (publication off, no publication remote, or a remote that
+/// was never fetched).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DefinitionFileDto {
+    pub path: String,
+    pub digest: Option<String>,
+    pub published: Option<bool>,
+    pub problems: Vec<DefinitionProblemDto>,
+}
+
+/// A `[[queue]]` table of the workflow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowQueueDto {
+    pub name: String,
+    pub owner: String,
+}
+
+/// What a status's action is, as a pair so that the object stays closed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowActionDto {
+    pub status: String,
+    pub action: &'static str,
+}
+
+/// A workflow that parses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowSummaryDto {
+    pub statuses: Vec<String>,
+    pub approval: String,
+    pub reserved_statuses: Vec<String>,
+    pub reserved_fields: Vec<String>,
+    /// The URLs the workflow serves, normalised.
+    pub serves: Vec<String>,
+    pub queues: Vec<WorkflowQueueDto>,
+    /// By status, in status order.
+    pub actions: Vec<WorkflowActionDto>,
+}
+
+/// One agent file of the set. `harness` and `model` are `null` for an agent
+/// that did not parse (and `model` for one that names none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentSummaryDto {
+    pub name: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub valid: bool,
+}
+
+/// What `agent list` reports: the definition set at the root's local
+/// primary, whatever is checked out, with the repository's governance and
+/// the registrations the set governs or contests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentListDto {
+    pub files: Vec<DefinitionFileDto>,
+    pub workflow: Option<WorkflowSummaryDto>,
+    pub agents: Vec<AgentSummaryDto>,
+    pub governance: DefinitionGovernanceDto,
+    pub covers: Vec<CoveredRegistrationDto>,
+}
+
+/// One `{key, value}` pair of a `metadata` condition. The value is text, as
+/// a condition compares it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MetadataConditionDto {
+    pub key: String,
+    pub value: String,
+}
+
+/// One alternative of an agent's `take`, as the input of `agent add` spells
+/// it: each condition the alternative states is a list or a flag, and one it
+/// does not state is `null`. Every alternative takes ready tickets only, so
+/// `readiness` is not a member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TakeAlternativeDto {
+    pub queue: Option<Vec<String>>,
+    pub status: Option<Vec<String>>,
+    #[serde(rename = "type")]
+    pub ticket_type: Option<Vec<String>>,
+    pub project: Option<Vec<String>>,
+    pub team: Option<Vec<String>>,
+    pub assignee: Option<Vec<String>>,
+    pub no_assignee: Option<bool>,
+    pub priority: Option<Vec<u32>>,
+    pub metadata: Option<Vec<MetadataConditionDto>>,
+    pub person_commented_since: Option<bool>,
+    pub changed_since: Option<String>,
+}
+
+/// What `agent show` reports of one agent. `observation` is what `agent save`
+/// takes to prove the file is the one that was read. An agent that did not
+/// parse has no `harness`, `model`, `may_set` or `take`; one whose file could
+/// not be read has no `body`, `digest` or `observation`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentShowDto {
+    pub name: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub may_set: Option<Vec<String>>,
+    pub take: Option<Vec<TakeAlternativeDto>>,
+    pub body: Option<String>,
+    pub digest: Option<String>,
+    pub observation: Option<String>,
+    pub published: Option<bool>,
+    pub valid: bool,
+    pub problems: Vec<DefinitionProblemDto>,
+}
+
+/// What `agent check` reports: whether the set is valid, every problem of
+/// it, and the root's governance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentCheckDto {
+    pub valid: bool,
+    pub problems: Vec<DefinitionProblemDto>,
+    pub governance: DefinitionGovernanceDto,
+}
+
+/// What `queue list` reports: each queue a governing workflow declares or an
+/// open ticket names, by name, with its repositories, and the registrations
+/// that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueListDto {
+    pub queues: Vec<QueueSummaryDto>,
+    pub unreadable: Vec<UnreadableRegistrationDto>,
+}
+
+/// One queue in `queue list`: the repositories that declare it or have open
+/// tickets in it, in the order of their roots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueSummaryDto {
+    pub name: String,
+    pub repositories: Vec<QueueRepositoryDto>,
+}
+
+/// A queue in one registered repository. `owners` are the owners the
+/// workflows covering the repository give the queue: one when it is
+/// governed, several in a conflict, none when no covering workflow declares
+/// it. `declared` is `owners` not empty. `open` counts the tickets in the
+/// queue that are not closed, the closing ones included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueRepositoryDto {
+    pub root: String,
+    pub owners: Vec<String>,
+    pub declared: bool,
+    pub open: u64,
+}
+
+/// A registration the queue reads could not read, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnreadableRegistrationDto {
+    pub root: String,
+    pub code: ResultCode,
+}
+
+/// What `queue show` reports: the queue's open tickets from every
+/// registration in ready order, its repositories as `queue list` gives them,
+/// and the registrations that could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueShowDto {
+    pub name: String,
+    pub tickets: Vec<QueueTicketDto>,
+    pub repositories: Vec<QueueRepositoryDto>,
+    pub unreadable: Vec<UnreadableRegistrationDto>,
+}
+
+/// One open ticket of a queue. `readiness` is the state a ticket's
+/// readiness has: `ready` or `blocked`. `closing` marks a ticket whose
+/// closure is not the primary's yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueTicketDto {
+    pub root: String,
+    pub id: String,
+    pub slug: Option<String>,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub readiness: ReadinessState,
+    pub priority: Option<u32>,
+    pub assignee: Option<String>,
+    pub worker: Option<String>,
+    pub closing: bool,
 }

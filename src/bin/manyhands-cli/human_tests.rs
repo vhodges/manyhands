@@ -50,6 +50,7 @@ fn content_item() -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,
@@ -342,6 +343,84 @@ fn content_item_lists_keep_one_line_per_entry_and_mark_lifecycle_and_nonconformi
 }
 
 #[test]
+fn ticket_show_prints_the_fields_after_team() {
+    let lines = |item: &ItemDto| -> Vec<String> {
+        item_show(item)
+            .stdout
+            .lines()
+            .skip_while(|line| !line.starts_with("Team:"))
+            .take_while(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut ticket = content_item();
+    ticket.kind = ItemDtoKind::Ticket;
+    ticket.team = Some("core".into());
+    ticket
+        .unknown_metadata
+        .insert("a".into(), serde_json::json!(1));
+
+    // All five set: in order, right after `Team:`, before `Metadata:`.
+    ticket.fields = TicketFieldsDto {
+        queue: Some("implementation".into()),
+        priority: Some(2),
+        assignee: Some("Ada Lovelace <ada@example.com>".into()),
+        worker: Some("impl-1 <noreply@manyhands.invalid>".into()),
+        worker_since: Some("2026-12-04T09:30:00Z".into()),
+    };
+    assert_eq!(
+        lines(&ticket)[..7],
+        [
+            "Team: core",
+            "Queue: implementation",
+            "Priority: 2",
+            "Assignee: Ada Lovelace <ada@example.com>",
+            "Worker: impl-1 <noreply@manyhands.invalid>",
+            "Worker since: 2026-12-04T09:30:00Z",
+            "Metadata: a = 1",
+        ]
+    );
+
+    // None set: dashes, and no worker lines.
+    ticket.fields = TicketFieldsDto::default();
+    assert_eq!(
+        lines(&ticket)[..5],
+        [
+            "Team: core",
+            "Queue: -",
+            "Priority: -",
+            "Assignee: -",
+            "Metadata: a = 1",
+        ]
+    );
+    assert!(!item_show(&ticket).stdout.contains("Worker"));
+
+    // A control character in a field is escaped as `field` escapes it.
+    ticket.fields.queue = Some("impl\nforged\u{1b}".into());
+    assert_eq!(lines(&ticket)[1], "Queue: impl\\nforged\\u{1b}");
+
+    // A document prints none of the five lines.
+    let mut document = content_item();
+    document.fields = TicketFieldsDto {
+        queue: Some("implementation".into()),
+        priority: Some(2),
+        assignee: Some("Ada".into()),
+        worker: Some("impl-1".into()),
+        worker_since: Some("2026-12-04T09:30:00Z".into()),
+    };
+    let stdout = item_show(&document).stdout;
+    for label in [
+        "Queue:",
+        "Priority:",
+        "Assignee:",
+        "Worker:",
+        "Worker since:",
+    ] {
+        assert!(!stdout.contains(label), "{label}");
+    }
+}
+
+#[test]
 fn show_names_the_publication_and_the_pull_request_link_when_it_has_them() {
     let mut item = content_item();
     item.kind = ItemDtoKind::Ticket;
@@ -469,7 +548,7 @@ fn content_show_escapes_metadata_but_preserves_requested_body_bytes() {
     assert_eq!(body, item.body.as_deref().unwrap());
     let after_team: Vec<_> = metadata
         .lines()
-        .skip_while(|line| !line.starts_with("Team:"))
+        .skip_while(|line| !line.starts_with("Assignee:"))
         .skip(1)
         .take(2)
         .collect();
@@ -713,6 +792,7 @@ fn repository_list_reports_each_registration_and_index_notes() {
                 refreshed_at: None,
             },
             problem_count: 2,
+            publication: Publication::On,
         }],
         complete: false,
     };
@@ -746,6 +826,7 @@ fn repository_inspection_reports_registration_configuration_and_remotes() {
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote()],
         operations: vec![operation()],
+        publication: Some(Publication::On),
     };
     contains(
         repository_inspection(&data),
@@ -782,6 +863,7 @@ fn repository_inspection_names_mode_and_forge() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            publication: Some(Publication::On),
         })
         .stdout
     };
@@ -1123,6 +1205,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
                     refreshed_at: None,
                 },
                 problem_count: 0,
+                publication: Publication::On,
             }],
             complete: true,
         }),
@@ -1161,6 +1244,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![remote],
             operations: Vec::new(),
+            publication: Some(Publication::On),
         }),
         12,
         10,
@@ -1263,6 +1347,7 @@ fn repository_inspection_names_a_pending_setup() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            publication: Some(Publication::On),
         })
         .stdout
     };
@@ -1316,6 +1401,7 @@ fn repository_list_marks_a_pending_setup() {
                     refreshed_at: None,
                 },
                 problem_count: 0,
+                publication: Publication::On,
             }],
             complete: true,
         })
@@ -1326,4 +1412,153 @@ fn repository_list_marks_a_pending_setup() {
     );
     assert!(list(Some(pending_setup("recorded", None))).ends_with("problems=0  setup=recorded\n"));
     assert!(list(None).ends_with("problems=0\n"));
+}
+
+#[test]
+fn an_off_registration_says_so() {
+    let list = |publication: Publication| {
+        repository_list(&RepositoryListDto {
+            items: vec![RepositorySummaryDto {
+                root: "/repository".into(),
+                enabled_at: None,
+                accessibility: Accessibility::Accessible,
+                configuration: configuration(),
+                setup: None,
+                index: IndexStateDto {
+                    state: IndexState::Current,
+                    refreshed_at: None,
+                },
+                problem_count: 0,
+                publication,
+            }],
+            complete: true,
+        })
+        .stdout
+    };
+    let inspect = |publication: Option<Publication>| {
+        repository_inspection(&RepositoryInspectionDto {
+            selected_path: "/repository".into(),
+            root: "/repository".into(),
+            registered: publication.is_some(),
+            head_branch: Some("main".into()),
+            local_branches: vec!["main".into()],
+            configuration: configuration(),
+            setup: None,
+            identity_state: IdentityAvailability::Available,
+            remotes: vec![],
+            operations: vec![],
+            publication,
+        })
+        .stdout
+    };
+
+    assert!(list(Publication::Off).ends_with("problems=0  publication=off\n"));
+    let off = inspect(Some(Publication::Off));
+    assert!(off.contains("\nPublication: off\n"), "{off}");
+
+    // An on registration, and a root that is not registered, are worded as
+    // they were before the setting existed.
+    assert!(list(Publication::On).ends_with("problems=0\n"));
+    assert!(!inspect(Some(Publication::On)).contains("Publication:"));
+    assert!(!inspect(None).contains("Publication:"));
+}
+
+/// `factory approve`'s diff prints line by line with every control character
+/// escaped, a carriage return before a newline included (a change of a line's
+/// ending is not a pair of identical lines), and `already_applied` says so.
+#[test]
+fn factory_approve_escapes_each_diff_line_and_says_when_nothing_is_to_do() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "@@ -1 +1 @@\n-a\n+a\r\n+\u{1b}[31m\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    assert!(!listed.contains("Already approved"), "{listed}");
+    assert!(
+        !listed.contains('\r') && !listed.contains('\u{1b}'),
+        "{listed:?}"
+    );
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  @@ -1 +1 @@", "  -a", "  +a\\r", "  +\\u{1b}[31m"],
+        "{listed}"
+    );
+    let applied = factory_approve(&data, ResultCode::AlreadyApplied).stdout;
+    assert!(
+        applied
+            .lines()
+            .any(|line| line == "Already approved: nothing to do."),
+        "{applied}"
+    );
+}
+
+/// A Unicode format character (a tag character, a right-to-left override)
+/// is not a control character, yet it hides text from the operator who
+/// reads a diff or a prompt, so the definition renderers print it escaped.
+#[test]
+fn definition_text_escapes_format_characters_in_the_approve_diff() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "+a\u{e0041}b\n+c\u{202e}d\n+caf\u{e9}\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  +a\\u{e0041}b", "  +c\\u{202e}d", "  +café"],
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn definition_text_escapes_format_characters_in_the_agent_show_body() {
+    let data = AgentShowDto {
+        name: "worker".into(),
+        harness: Some("claude".into()),
+        model: None,
+        may_set: None,
+        take: None,
+        body: Some("do a\u{e0041}b\nthen c\u{202e}d\n".into()),
+        digest: None,
+        observation: None,
+        published: None,
+        valid: true,
+        problems: Vec::new(),
+    };
+    let shown = agent_show(&data).stdout;
+    assert!(
+        shown.contains("\n  do a\\u{e0041}b\n  then c\\u{202e}d\n"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.contains('\u{e0041}') && !shown.contains('\u{202e}'),
+        "{shown:?}"
+    );
 }

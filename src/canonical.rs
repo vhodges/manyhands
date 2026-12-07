@@ -10,7 +10,13 @@ use std::{
 use serde_yaml::{Mapping, Value};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+pub mod fields;
 pub mod metadata;
+
+pub use fields::{
+    FieldProblemCode, PRIORITY_MAX, TicketFields, WorkerRecord, is_valid_identity,
+    is_valid_priority, is_valid_queue, ticket_fields,
+};
 
 pub const CONFIG_PATH: &str = ".manyhands/config.toml";
 
@@ -192,6 +198,11 @@ pub struct Ticket {
 /// except that it writes a `deps` with no problem sorted, and leaves out a
 /// `deps` or `parent` that is null and a `deps` that is empty.
 pub const RELATIONSHIP_KEYS: [&str; 3] = ["slug", "parent", "deps"];
+
+/// The optional ticket front matter keys that hold a ticket's queue,
+/// priority, assignee and worker record. Like the relationship keys they
+/// stay in `Ticket::unknown`, and `ticket_fields` reads them from there.
+pub const FIELD_KEYS: [&str; 5] = ["queue", "priority", "assignee", "worker", "worker_since"];
 
 /// Why a relationship value was ignored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -494,6 +505,66 @@ pub struct CommentThread {
     pub replies: Vec<CommentThread>,
 }
 
+impl Drop for CommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
+/// How long a reply chain the readers' depth tests build, and the stack
+/// they read it on: far too small for a recursion per level.
+#[cfg(test)]
+pub(crate) const DEEP_CHAIN: usize = 20_000;
+
+/// The ID of the comment at `index` of a reply chain: later comments sort
+/// after earlier ones.
+#[cfg(test)]
+pub(crate) fn reply_chain_id(index: usize) -> ItemId {
+    format!("01ARZ3NDEK{index:016}").parse().unwrap()
+}
+
+/// The comments of one ticket as a single chain `length` long: each is a
+/// reply to the one before, all made at the same moment.
+#[cfg(test)]
+pub(crate) fn reply_chain_context(length: usize) -> ValidatedContext {
+    let item_id: ItemId = "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    let items = (0..length)
+        .map(|index| {
+            CanonicalItem::Comment(Comment {
+                id: reply_chain_id(index),
+                item_id: item_id.clone(),
+                parent_id: index.checked_sub(1).map(reply_chain_id),
+                created_at: OffsetDateTime::UNIX_EPOCH,
+                created_by: None,
+                body: String::new(),
+                unknown: Mapping::new(),
+            })
+        })
+        .collect();
+    ValidatedContext {
+        items,
+        problems: Vec::new(),
+    }
+}
+
+/// Runs `test` on a thread whose stack, 256 KiB, a recursion per comment of
+/// a chain of `DEEP_CHAIN` would overflow many times over: it aborts the
+/// process, as it does outside a test.
+#[cfg(test)]
+pub(crate) fn on_a_small_stack<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
 impl CanonicalItem {
     pub fn body(&self) -> &str {
         match self {
@@ -744,6 +815,9 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
     ValidatedContext { items, problems }
 }
 
+/// The comment threads of `context`: root comments in `created_at` and then
+/// ID order, and the replies to each comment in that order, to any depth.
+/// A chain of replies is walked without recursion, however long it is.
 pub fn ordered_comment_threads(context: &ValidatedContext) -> Vec<CommentThread> {
     let mut children = BTreeMap::<Option<ItemId>, Vec<Comment>>::new();
     for item in &context.items {
@@ -754,7 +828,7 @@ pub fn ordered_comment_threads(context: &ValidatedContext) -> Vec<CommentThread>
                 .push(comment.clone());
         }
     }
-    build_comment_threads(None, &mut children)
+    build_comment_threads(&mut children)
 }
 
 fn item_id(item: &CanonicalItem) -> &ItemId {
@@ -776,52 +850,103 @@ struct CommentCycleDetector<'a> {
 }
 
 impl CommentCycleDetector<'_> {
+    /// Follows the parent chain from `id` until it ends, reaches a comment
+    /// already finished, or comes back to one on the way, which is a cycle.
+    /// Each comment has one parent, so the walk is a loop, not a recursion:
+    /// a chain of any length takes no more stack than a short one.
     fn visit(&mut self, id: &ItemId) {
-        if self.visited.contains(id) {
-            return;
+        let base = self.stack.len();
+        let mut next = Some(id.clone());
+        while let Some(id) = next.take() {
+            if self.visited.contains(&id) {
+                break;
+            }
+            if let Some(&start) = self.visiting.get(&id) {
+                self.cycles.extend(self.stack[start..].iter().cloned());
+                break;
+            }
+            let Some(&index) = self.comment_indexes.get(&id) else {
+                break;
+            };
+            let CanonicalItem::Comment(comment) = &self.candidates[index].1 else {
+                break;
+            };
+            next = comment
+                .parent_id
+                .clone()
+                .filter(|parent_id| self.comment_items.get(parent_id) == Some(&comment.item_id));
+            self.visiting.insert(id.clone(), self.stack.len());
+            self.stack.push(id);
         }
-        if let Some(&start) = self.visiting.get(id) {
-            self.cycles.extend(self.stack[start..].iter().cloned());
-            return;
+        for id in self.stack.drain(base..) {
+            self.visiting.remove(&id);
+            self.visited.insert(id);
         }
-        let Some(&index) = self.comment_indexes.get(id) else {
-            return;
-        };
-        let CanonicalItem::Comment(comment) = &self.candidates[index].1 else {
-            return;
-        };
-        let parent_id = comment.parent_id.clone();
-        let item_id = comment.item_id.clone();
-        self.visiting.insert(id.clone(), self.stack.len());
-        self.stack.push(id.clone());
-        if let Some(parent_id) = parent_id
-            && self.comment_items.get(&parent_id) == Some(&item_id)
-        {
-            self.visit(&parent_id);
-        }
-        self.stack.pop();
-        self.visiting.remove(id);
-        self.visited.insert(id.clone());
     }
 }
 
-fn build_comment_threads(
+/// The comments whose parent is `parent_id`, in `created_at` and then ID
+/// order, taken out of `children`.
+fn take_comment_children(
     parent_id: Option<ItemId>,
     children: &mut BTreeMap<Option<ItemId>, Vec<Comment>>,
-) -> Vec<CommentThread> {
+) -> std::vec::IntoIter<Comment> {
     let mut comments = children.remove(&parent_id).unwrap_or_default();
     comments.sort_by(|left, right| {
         left.created_at
             .cmp(&right.created_at)
             .then_with(|| left.id.cmp(&right.id))
     });
-    comments
-        .into_iter()
-        .map(|comment| CommentThread {
-            replies: build_comment_threads(Some(comment.id.clone()), children),
-            comment,
-        })
-        .collect()
+    comments.into_iter()
+}
+
+/// A comment whose replies are being built: the replies done, and the
+/// comments still to build under it.
+struct ThreadInProgress {
+    comment: Comment,
+    replies: Vec<CommentThread>,
+    pending: std::vec::IntoIter<Comment>,
+}
+
+/// The threads from the root comments down, depth first, with the comments
+/// still to build at each level on a stack of their own, so that no depth
+/// of replies uses the call stack. A comment's children are taken out of
+/// `children` when it is reached, as they were when this recursed.
+fn build_comment_threads(
+    children: &mut BTreeMap<Option<ItemId>, Vec<Comment>>,
+) -> Vec<CommentThread> {
+    let mut roots = Vec::new();
+    let mut root_pending = take_comment_children(None, children);
+    let mut open: Vec<ThreadInProgress> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(comment) => {
+                let pending = take_comment_children(Some(comment.id.clone()), children);
+                open.push(ThreadInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending,
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return roots;
+                };
+                let thread = CommentThread {
+                    comment: done.comment,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
 
 enum CanonicalPath {
@@ -1256,21 +1381,37 @@ fn optional_time(
 }
 
 fn parse_time(path: &Path, value: &str, name: &str) -> Result<OffsetDateTime, ValidationProblem> {
-    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
+    read_utc_time(value).map_err(|fault| {
         item_problem(
             path,
             ValidationCode::InvalidField,
-            format!("{name} must be RFC3339"),
+            match fault {
+                TimeFault::NotRfc3339 => format!("{name} must be RFC3339"),
+                TimeFault::NotUtc => format!("{name} must use UTC"),
+            },
         )
-    })?;
+    })
+}
+
+/// Why a timestamp is not one a ticket or comment may hold.
+enum TimeFault {
+    NotRfc3339,
+    NotUtc,
+}
+
+/// A timestamp as an item holds one: RFC 3339, with offset UTC.
+fn read_utc_time(value: &str) -> Result<OffsetDateTime, TimeFault> {
+    let time = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| TimeFault::NotRfc3339)?;
     if time.offset() != UtcOffset::UTC {
-        return Err(item_problem(
-            path,
-            ValidationCode::InvalidField,
-            format!("{name} must use UTC"),
-        ));
+        return Err(TimeFault::NotUtc);
     }
     Ok(time)
+}
+
+/// `read_utc_time` for a reader that only needs to know whether the text is
+/// one.
+pub(crate) fn utc_time(value: &str) -> Option<OffsetDateTime> {
+    read_utc_time(value).ok()
 }
 
 fn format_time(value: OffsetDateTime) -> Result<String, ValidationProblem> {
