@@ -4,6 +4,7 @@ deps:
 - 01M91AKXWABH7V40A19JQ0ZV8E
 - 01M91AM8JV71BNVYGNJHXTCAPR
 - 01M91AMB7EBV4A8Z83CFEEZSVY
+- 01M998ZXJGAAEKNPAT1NB1WRF9
 cycle: '08'
 wave: '07'
 id: 01M91AMDW6D69V6X1Z3MVZVDBR
@@ -15,7 +16,7 @@ team: core
 manyhands_managed: true
 manyhands_kind: ticket
 ---
-Wave 07 Cycle 08 (docs/Waves/wave-07-implementation-queues.md). Design: docs/RFC/implementation-queues.md (approved 2026-12-04, merged as 032c2ffc), sections "Skills and documents", "Related tickets" and "Required evidence"; decisions 16, 17 and 18. PRD: docs/PRD/implementation-queues.md (0.2, approved 2026-12-04), `MH-FACTORY-002`, `MH-WORKFLOW-003` and the success evaluation. Design ticket: vh-z9tge. Depends on Cycles 02, 06 and 07.
+Wave 07 Cycle 08 (docs/Waves/wave-07-implementation-queues.md). Design: docs/RFC/implementation-queues.md (approved 2026-12-04, merged as 032c2ffc), sections "Skills and documents", "Related tickets" and "Required evidence"; decisions 16, 17 and 18. PRD: docs/PRD/implementation-queues.md (0.2, approved 2026-12-04), `MH-FACTORY-002`, `MH-WORKFLOW-003` and the success evaluation. Design ticket: vh-z9tge. Depends on Cycles 02, 06, 06b (vh-ydygm, split from Cycle 06 on 2026-12-07) and 07.
 
 Scope:
 
