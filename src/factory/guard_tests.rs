@@ -13,7 +13,7 @@ use super::{
         CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, World, comment_path, comment_text,
         document_text, item_id, ticket_branch, ticket_path, ticket_text, workflow_without_priority,
     },
-    paths::is_special,
+    paths::{CI_PATHS, is_special},
 };
 use crate::canonical::ItemId;
 
@@ -3897,6 +3897,75 @@ fn one_tree_three_firsts(run: &mut Run) -> Oid {
     first
 }
 
+/// `BARE_COMMITS` worker commits on S, each adding a root `.gitea` folder of
+/// its own tree: `CHILDREN` names that fold to `actions`, a CI path below
+/// `.github` only, and a README that differs; the tip a clean tree on them.
+fn gitea_actions(run: &mut Run) {
+    let s = run.s;
+    let blob = run.world.repository.blob(b"x\n").unwrap();
+    let children: Vec<(Vec<u8>, u32, Oid)> = (0..CHILDREN)
+        .map(|number| (format!("actions:{number:03}").into_bytes(), REGULAR, blob))
+        .collect();
+    let root = run.world.repository.find_commit(s).unwrap().tree_id();
+    let mut parent = s;
+    for number in 0..BARE_COMMITS {
+        let readme = run
+            .world
+            .repository
+            .blob(format!("{number}\n").as_bytes())
+            .unwrap();
+        let mut entries = children.clone();
+        entries.push((b"README".to_vec(), REGULAR, readme));
+        let folder = tree_of(run, &entries);
+        let with_folder = with_entry(run, root, ".gitea", (FOLDER, folder));
+        parent = run.world.commit(&CommitSpec {
+            tree: Some(with_folder),
+            ..run.worker_spec(&[parent], &[])
+        });
+    }
+    let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+    tip(run, &[parent], &[], |spec| CommitSpec {
+        tree: Some(clean),
+        ..spec
+    });
+}
+
+/// Worker commits that keep a published root holding every CI path.
+const KEPT_CI_COMMITS: usize = 200;
+
+/// S published with a file at every CI path ([`CI_PATHS`]), then
+/// `KEPT_CI_COMMITS` worker commits that keep S's root, and the tip S's root
+/// with `WORK`. Returns the number of root CI names.
+fn kept_ci_root(run: &mut Run) -> usize {
+    let ticket = ticket_text(&run.ticket, "implementing");
+    let paths: Vec<String> = CI_PATHS
+        .iter()
+        .map(|parts| match parts {
+            [first, second] => format!("{first}/{second}/a.yml"),
+            _ => parts.join("/"),
+        })
+        .collect();
+    let held: Vec<Edit<'_>> = paths
+        .iter()
+        .map(|path| (path.as_str(), Some((&b"on: push\n"[..], REGULAR))))
+        .collect();
+    let s = given_with(run, &ticket, REGULAR, &held);
+    let root = run.world.repository.find_commit(s).unwrap().tree_id();
+    let mut parent = s;
+    for _ in 0..KEPT_CI_COMMITS {
+        parent = run.world.commit(&CommitSpec {
+            tree: Some(root),
+            ..run.worker_spec(&[parent], &[])
+        });
+    }
+    tip(run, &[parent], &[WORK], |spec| spec);
+    CI_PATHS
+        .iter()
+        .map(|parts| parts[0])
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
 /// The checks that walk trees do work in proportion to the entries they
 /// validate and not to the routes to them or the commits that change them:
 /// rule 7's walk goes only along the new ticket's own folders, and K-14's
@@ -4038,8 +4107,33 @@ fn the_walks_stay_bounded() {
             ".github, .gitea and .forgejo of one tree of children that fold to workflows",
             |run| {
                 let first = one_tree_three_firsts(run);
-                visits::limit(Visit::Ci, CHILDREN);
+                // Scanned and copied once for `.github` and once for `.gitea`
+                // and `.forgejo` together, which read the same second parts.
+                visits::limit(Visit::Ci, 2 * CHILDREN);
+                visits::limit(Visit::CiCopied, 2 * CHILDREN);
                 every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "worker commits, each a root .gitea of its own tree of children that fold to actions",
+            |run| {
+                gitea_actions(run);
+                visits::limit(Visit::CiCopied, 0);
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "many worker commits that keep a published root of every CI path",
+            |run| {
+                let names = kept_ci_root(run);
+                visits::limit(Visit::CiNames, 2 * names);
+                Case {
+                    bounds: Bounds {
+                        entries_in_all: KEPT_CI_COMMITS * names,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Passed(stays_implementing),
+                }
             },
         ),
         (

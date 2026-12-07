@@ -26,7 +26,7 @@ use super::{
     },
     identity::FactoryIdentity,
     paths::{
-        PathProblem, check_tree_names, ci_paths_of, ci_second_of, is_ci_pair, is_ci_path,
+        PathProblem, check_tree_names, ci_paths_of, ci_seconds, is_ci_path, is_ci_second,
         is_special, special_fold,
     },
     workflow::Workflow,
@@ -1081,21 +1081,11 @@ struct Judging<'a, 'r> {
     memo: Memo,
 }
 
-/// The entries of a folder below a root name that are the second part of
-/// some CI path ([`ci_second_of`]), whatever the first part that reaches the
-/// folder: built once per folder tree, and read for one first part through
-/// [`is_ci_pair`].
-#[derive(Default)]
-struct CiFolder {
-    /// Name, version and the second part it is, sorted by name.
-    children: Vec<(Vec<u8>, Version, &'static str)>,
-    /// The second parts among them, each once.
-    seconds: Vec<&'static str>,
-}
-
-/// A folder's CI children, shared by every root name and tree that reaches
-/// the folder.
-type CiChildren = Rc<CiFolder>;
+/// The entries of a folder below a root name that are the second part of a
+/// CI path beginning with that name, by name: name and version. Shared by
+/// every root name and tree that reaches the folder with the same second
+/// parts ([`ci_seconds`]).
+type CiChildren = Rc<Vec<(Vec<u8>, Version)>>;
 
 /// What a root name holds of CI configuration (K-14, decision 17).
 enum CiName {
@@ -1138,10 +1128,12 @@ struct Memo {
     /// The CI configuration of each root tree, built once.
     ci_states: HashMap<Oid, Rc<CiState>>,
     /// The CI entries of each folder below a root name, by the folder's
-    /// tree, scanned once whatever first part reaches it.
-    ci_children: HashMap<Oid, CiChildren>,
-    /// The root trees, with their parents' root trees, sorted, that passed
-    /// the CI check.
+    /// tree and the second parts the root name reads there ([`ci_seconds`]),
+    /// scanned once: `.gitea` and `.forgejo` share one copy, which holds
+    /// only their CI children.
+    ci_children: HashMap<(Oid, u64), CiChildren>,
+    /// The root trees, with their parents' root trees, sorted and
+    /// deduplicated, that passed the CI check.
     ci_commits: HashSet<(Oid, Vec<Oid>)>,
     /// The comparisons of differing CI folders that passed: the first part,
     /// the commit's tree and its parents' trees, none for absent.
@@ -2228,12 +2220,8 @@ impl Judging<'_, '_> {
                 state.insert(name, CiName::Path(version));
             } else if version.mode == FOLDER_MODE {
                 let first = paths[0][0];
-                let children = self.ci_children(version.id)?;
-                if children
-                    .seconds
-                    .iter()
-                    .any(|second| is_ci_pair(first, second))
-                {
+                let children = self.ci_children(version.id, first, &paths)?;
+                if !children.is_empty() {
                     state.insert(
                         name,
                         CiName::Folder {
@@ -2250,31 +2238,34 @@ impl Judging<'_, '_> {
         Ok(state)
     }
 
-    /// The entries of the folder `tree` that are the second part of some CI
-    /// path ([`ci_second_of`]), by name: scanned once per distinct tree,
-    /// however many root names and first parts reach it, each name scanned
-    /// counting toward K-3's entries in all.
-    fn ci_children(&mut self, tree: Oid) -> Result<CiChildren, GuardRefusal> {
-        if let Some(done) = self.memo.ci_children.get(&tree) {
+    /// The entries of the folder `tree` that are the second part of a CI
+    /// path beginning with `first` (`paths`, from [`ci_paths_of`]), by name:
+    /// only those are copied. Scanned once per distinct tree and set of second
+    /// parts, however many root names reach it, each name scanned counting
+    /// toward K-3's entries in all.
+    fn ci_children(
+        &mut self,
+        tree: Oid,
+        first: &str,
+        paths: &[&[&str]],
+    ) -> Result<CiChildren, GuardRefusal> {
+        let key = (tree, ci_seconds(first));
+        if let Some(done) = self.memo.ci_children.get(&key) {
             return Ok(done.clone());
         }
         let reader = self.reader;
         let inside = reader.tree(tree).map_err(history)?;
         reader.count_compared(inside.len()).map_err(history)?;
         visited(Visit::Ci, inside.len());
-        let mut children: Vec<(Vec<u8>, Version, &'static str)> = inside
+        let mut children: Vec<(Vec<u8>, Version)> = inside
             .iter()
-            .filter_map(|child| {
-                ci_second_of(child.name_bytes())
-                    .map(|second| (child.name_bytes().to_vec(), entry_version(&child), second))
-            })
+            .filter(|child| is_ci_second(paths, child.name_bytes()))
+            .map(|child| (child.name_bytes().to_vec(), entry_version(&child)))
             .collect();
         children.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        let mut seconds: Vec<&'static str> = children.iter().map(|(.., second)| *second).collect();
-        seconds.sort_unstable();
-        seconds.dedup();
-        let children = Rc::new(CiFolder { children, seconds });
-        self.memo.ci_children.insert(tree, children.clone());
+        visited(Visit::CiCopied, children.len());
+        let children = Rc::new(children);
+        self.memo.ci_children.insert(key, children.clone());
         Ok(children)
     }
 
@@ -2378,33 +2369,21 @@ impl Judging<'_, '_> {
             there.iter().map(|name| children(*name)).collect::<Vec<_>>(),
         );
         self.reader
-            .count_compared(
-                mine.children.len() + theirs.iter().map(|list| list.children.len()).sum::<usize>(),
-            )
+            .count_compared(mine.len() + theirs.iter().map(|list| list.len()).sum::<usize>())
             .map_err(history)?;
-        // A folder's children are read for this first part only.
-        fn own<'a>(list: &'a CiFolder, first: &str) -> Vec<(&'a [u8], Version)> {
-            list.children
-                .iter()
-                .filter(|(.., second)| is_ci_pair(first, second))
-                .map(|(name, version, _)| (name.as_slice(), *version))
-                .collect()
-        }
-        let at = |list: &CiFolder, name: &[u8]| {
-            list.children
-                .binary_search_by(|(have, ..)| have.as_slice().cmp(name))
+        let at = |list: &CiChildren, name: &[u8]| {
+            list.binary_search_by(|(have, _)| have.as_slice().cmp(name))
                 .ok()
-                .map(|index| &list.children[index])
-                .filter(|(.., second)| is_ci_pair(first, second))
-                .map(|(_, version, _)| *version)
+                .map(|index| list[index].1)
         };
         // Each child of the commit is a parent's; each child a parent has
-        // that the commit lacks is lacking in a parent too.
-        let holds = own(&mine, first)
-            .into_iter()
-            .all(|(name, version)| theirs.iter().any(|list| at(list, name) == Some(version)))
+        // that the commit lacks is lacking in a parent too. The folders are
+        // all of one root name, so they hold the same second parts.
+        let holds = mine
+            .iter()
+            .all(|(name, version)| theirs.iter().any(|list| at(list, name) == Some(*version)))
             && theirs.iter().all(|list| {
-                own(list, first).into_iter().all(|(name, _)| {
+                list.iter().all(|(name, _)| {
                     at(&mine, name).is_some()
                         || theirs.iter().any(|other| at(other, name).is_none())
                 })

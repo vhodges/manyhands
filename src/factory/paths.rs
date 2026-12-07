@@ -241,23 +241,25 @@ pub(crate) fn is_ci_second(paths: &[&[&str]], name: &[u8]) -> bool {
         .any(|parts| parts.get(1) == Some(&folded.as_str()))
 }
 
-/// The second part of a CI path ([`CI_PATHS`]) that the entry `name`, below
-/// a root folder, is as a file system reads it, whatever the first part: the
-/// first part decides, with [`is_ci_pair`], whether it is one there.
-pub(crate) fn ci_second_of(name: &[u8]) -> Option<&'static str> {
-    let folded = special_fold(name);
+/// The second parts of the CI paths that begin with `first` ([`CI_PATHS`]),
+/// as a set: bit `i` stands for the second part of `CI_PATHS[i]`, at the
+/// entry where it first appears. Root names whose sets are equal read the
+/// same entries of a folder as CI paths: `.gitea` and `.forgejo` read
+/// `workflows`, `.github` reads `workflows` and `actions`.
+pub(crate) fn ci_seconds(first: &str) -> u64 {
     CI_PATHS
         .iter()
-        .find_map(|parts| parts.get(1).copied().filter(|second| *second == folded))
+        .filter(|parts| parts.len() == 2 && parts[0] == first)
+        .filter_map(|parts| {
+            CI_PATHS
+                .iter()
+                .position(|other| other.get(1) == Some(&parts[1]))
+        })
+        .fold(0, |set, index| set | 1 << index)
 }
 
-/// Whether `first` and `second` are the two parts of a CI path
-/// ([`CI_PATHS`]).
-pub(crate) fn is_ci_pair(first: &str, second: &str) -> bool {
-    CI_PATHS
-        .iter()
-        .any(|parts| parts.len() == 2 && parts[0] == first && parts[1] == second)
-}
+// `ci_seconds` gives each entry of `CI_PATHS` one bit of a `u64`.
+const _: () = assert!(CI_PATHS.len() <= 64);
 
 /// Whether `path` is CI configuration (owner decision 17): it begins, as a
 /// file system reads its parts, with one of [`CI_PATHS`].

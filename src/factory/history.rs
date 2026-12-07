@@ -45,6 +45,9 @@ pub(crate) enum Visit {
     /// Root CI names the CI check compares, one per name, commit and parent
     /// it is compared with.
     CiNames,
+    /// Children of a folder below a root name that the CI check copies and
+    /// keeps.
+    CiCopied,
 }
 
 /// Counts `n` entries visited by a check of `kind`; nothing outside tests.
@@ -77,6 +80,7 @@ pub(crate) mod visits {
             Visit::Loads => "loads",
             Visit::Ci => "ci",
             Visit::CiNames => "ci_names",
+            Visit::CiCopied => "ci_copied",
         }
     }
 
