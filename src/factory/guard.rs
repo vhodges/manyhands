@@ -1057,18 +1057,8 @@ struct Memo {
     assigned: HashSet<Oid>,
     /// Blobs of a new ticket's file that passed.
     new_tickets: HashSet<Oid>,
-    /// Projections, with the projections of the parents they were compared
-    /// with, that passed the check of the special files.
-    compared: HashSet<(usize, Vec<usize>)>,
-    /// The projection of each tree, built once (see [`Content`]).
-    projection: HashMap<Oid, usize>,
-    /// The content of each projection but the empty one, which is `0`: the
-    /// projection `n` is `contents[n - 1]`.
-    contents: Vec<Rc<Content>>,
-    /// The projections by content, so that equal content is one projection.
-    interned: HashMap<Rc<Content>, usize>,
-    /// The content of the empty projection.
-    empty: Rc<Content>,
+    /// The special-file check's projections and comparisons.
+    specials: Specials,
     /// The tickets trees, with the tickets trees of the parents they were
     /// compared with, that passed the check of the other tickets' files.
     other_tickets: HashSet<(Option<Oid>, Vec<Option<Oid>>)>,
@@ -2117,18 +2107,218 @@ impl Judging<'_, '_> {
         Ok(())
     }
 
+    /// Every path in the commit `oid` whose last part is `.gitattributes` or
+    /// `.gitmodules`, under any spelling a file system reads as one, has a
+    /// version one of its parents has, absent included (see
+    /// [`Specials::holds`]); otherwise the commit is refused.
+    fn check_special_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
+        let reader = self.reader;
+        let commit = reader.commit(oid).map_err(history)?;
+        let mut parents = Vec::new();
+        for parent in commit.parent_ids() {
+            parents.push(reader.commit(parent).map_err(history)?.tree_id());
+        }
+        if self
+            .memo
+            .specials
+            .holds(reader, commit.tree_id(), &parents)
+            .map_err(history)?
+        {
+            return Ok(());
+        }
+        Err(refusal(
+            GuardRule::NewCommits,
+            GuardSubject::Commit(oid),
+            GuardReason::PersonOnlyFile,
+        ))
+    }
+}
+
+/// K-14's special-file check, its projections and what it has compared,
+/// kept for the run.
+#[derive(Default)]
+pub(super) struct Specials {
+    /// The projection of each tree, built once (see [`Content`]).
+    projection: HashMap<Oid, usize>,
+    /// The content of each projection but the empty one, which is `0`: the
+    /// projection `n` is `contents[n - 1]`.
+    contents: Vec<Rc<Content>>,
+    /// The projections by content, so that equal content is one projection.
+    interned: HashMap<Rc<Content>, usize>,
+    /// The content of the empty projection.
+    empty: Rc<Content>,
+    /// Projections, with the projections of the parents they were compared
+    /// with, that passed.
+    compared: HashSet<(usize, Vec<usize>)>,
+    /// The names every one of the projections holds, per set of parents'
+    /// projections, found once.
+    common: HashMap<Vec<usize>, Rc<Common>>,
+}
+
+/// The names that every one of some parents' projections holds.
+#[derive(Default)]
+struct Common {
+    /// Special-named entries.
+    direct: Vec<Vec<u8>>,
+    /// Folders that hold special names.
+    nested: Vec<Vec<u8>>,
+}
+
+impl Specials {
+    /// Whether every special path of the tree `tree` (a name whose special
+    /// fold is `.gitattributes` or `.gitmodules`, at any depth; a folder or
+    /// submodule so named compared whole) has, in `tree`, the version, absent
+    /// included, that one of the trees `parents` has at that path. A tree
+    /// with no parent is compared with an empty tree.
+    ///
+    /// The comparison is of special projections, never of trees. Equal to a
+    /// parent's, nothing special differs from that parent at any path, and
+    /// the tree passes; with one parent, a different projection fails. With
+    /// two or more parents the paths are compared by name where the
+    /// projections differ, and only at the tree's own names and the names
+    /// every parent holds: a name the tree lacks and some parent lacks too is
+    /// absent at every path below it, as in that parent, and passes. A
+    /// special-named entry must equal one parent's at that name (absent
+    /// included), and a folder whose projection equals one parent's there
+    /// passes; any other is compared in turn, a parent with no specials at
+    /// the route standing for absence. Each (projection, parents'
+    /// projections) triple is compared once for the run, and the names its
+    /// parents hold in common are found once per set of parents.
+    ///
+    /// The work, in K-3's terms. Building the projections is one pass over
+    /// the entries of each distinct tree the check meets, the entries it
+    /// validates. A tree with one parent, or whose root projection equals a
+    /// parent's, then costs a comparison of numbers. A merge costs, for each
+    /// distinct triple it reaches, the tree's own names in that projection
+    /// plus the names its parents' projections there hold in common, and
+    /// finding those common names costs, once per set of parents'
+    /// projections, the smaller of them. A triple is reached only at a route
+    /// where the parents' projections differ, so where at least one parent
+    /// holds specials, and each route gives at most one; but two parents
+    /// that lay out specials differently along many routes can make the
+    /// triples the product of their layouts (K routes on each side, crossed,
+    /// give K x K triples, each costing its parents' common names). A new
+    /// parent was checked first, so every special path it holds is one its
+    /// own parents hold, down to published history: only a layout people
+    /// published can make that product large. The check sets no bound of
+    /// its own on it.
+    pub(super) fn holds(
+        &mut self,
+        reader: &Reader<'_>,
+        tree: Oid,
+        parents: &[Oid],
+    ) -> Result<bool, HistoryProblem> {
+        let root = self.projection_of(reader, tree)?;
+        let mut there = Vec::new();
+        for parent in parents {
+            there.push(self.projection_of(reader, *parent)?);
+        }
+        // A commit with no parent is compared with an empty tree.
+        if there.is_empty() {
+            there.push(0);
+        }
+        let mut pending = vec![(root, there)];
+        while let Some((here, mut there)) = pending.pop() {
+            there.sort();
+            there.dedup();
+            if there.contains(&here) {
+                continue;
+            }
+            // Different from the only parent: some special path differs.
+            if there.len() == 1 {
+                return Ok(false);
+            }
+            if !self.compared.insert((here, there.clone())) {
+                continue;
+            }
+            visited(Visit::Pairs, 1);
+            let mine = self.content(here);
+            let theirs: Vec<Rc<Content>> = there.iter().map(|id| self.content(*id)).collect();
+            let common = self.common(&there, &theirs);
+            let names = mine.direct.keys().chain(
+                common
+                    .direct
+                    .iter()
+                    .filter(|name| !mine.direct.contains_key(*name)),
+            );
+            for name in names {
+                visited(Visit::Special, 1);
+                let version = mine.direct.get(name);
+                if !theirs
+                    .iter()
+                    .any(|content| content.direct.get(name) == version)
+                {
+                    return Ok(false);
+                }
+            }
+            let names = mine.nested.keys().chain(
+                common
+                    .nested
+                    .iter()
+                    .filter(|name| !mine.nested.contains_key(*name)),
+            );
+            for name in names {
+                visited(Visit::Special, 1);
+                let child = mine.nested.get(name).copied().unwrap_or(0);
+                let below: Vec<usize> = theirs
+                    .iter()
+                    .map(|content| content.nested.get(name).copied().unwrap_or(0))
+                    .collect();
+                if !below.contains(&child) {
+                    pending.push((child, below));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The names every one of the projections `there` (sorted, with
+    /// contents `theirs`) holds, found once per set: the smallest content's
+    /// names that each other holds.
+    fn common(&mut self, there: &[usize], theirs: &[Rc<Content>]) -> Rc<Common> {
+        if let Some(known) = self.common.get(there) {
+            return known.clone();
+        }
+        let smallest = |size: fn(&Content) -> usize| {
+            theirs
+                .iter()
+                .min_by_key(|content| size(content))
+                .expect("two parents or more")
+        };
+        let direct = smallest(|content| content.direct.len());
+        visited(Visit::Special, direct.direct.len());
+        let nested = smallest(|content| content.nested.len());
+        visited(Visit::Special, nested.nested.len());
+        let common = Rc::new(Common {
+            direct: direct
+                .direct
+                .keys()
+                .filter(|name| theirs.iter().all(|other| other.direct.contains_key(*name)))
+                .cloned()
+                .collect(),
+            nested: nested
+                .nested
+                .keys()
+                .filter(|name| theirs.iter().all(|other| other.nested.contains_key(*name)))
+                .cloned()
+                .collect(),
+        });
+        self.common.insert(there.to_vec(), common.clone());
+        common
+    }
+
     /// The content of the projection `projection`.
     fn content(&self, projection: usize) -> Rc<Content> {
         match projection.checked_sub(1) {
-            Some(index) => self.memo.contents[index].clone(),
-            None => self.memo.empty.clone(),
+            Some(index) => self.contents[index].clone(),
+            None => self.empty.clone(),
         }
     }
 
     /// The projection of the tree `root`, built once per distinct tree and
     /// iteratively from its entries and its folders' projections. The work is
     /// one pass over the entries of each tree the check meets.
-    fn projection_of(&mut self, root: Oid) -> Result<usize, GuardRefusal> {
+    fn projection_of(&mut self, reader: &Reader<'_>, root: Oid) -> Result<usize, HistoryProblem> {
         struct Level<'a> {
             oid: Oid,
             tree: Tree<'a>,
@@ -2137,13 +2327,12 @@ impl Judging<'_, '_> {
             name: Vec<u8>,
             found: Content,
         }
-        if let Some(done) = self.memo.projection.get(&root) {
+        if let Some(done) = self.projection.get(&root) {
             return Ok(*done);
         }
-        let reader = self.reader;
         let mut stack = vec![Level {
             oid: root,
-            tree: reader.tree(root).map_err(history)?,
+            tree: reader.tree(root)?,
             next: 0,
             name: Vec::new(),
             found: Content::default(),
@@ -2155,16 +2344,16 @@ impl Judging<'_, '_> {
                 let done = stack.pop().expect("the level just looked at");
                 let projection = if done.found == Content::default() {
                     0
-                } else if let Some(known) = self.memo.interned.get(&done.found) {
+                } else if let Some(known) = self.interned.get(&done.found) {
                     *known
                 } else {
                     let content = Rc::new(done.found);
-                    self.memo.contents.push(content.clone());
-                    let projection = self.memo.contents.len();
-                    self.memo.interned.insert(content, projection);
+                    self.contents.push(content.clone());
+                    let projection = self.contents.len();
+                    self.interned.insert(content, projection);
                     projection
                 };
-                self.memo.projection.insert(done.oid, projection);
+                self.projection.insert(done.oid, projection);
                 match stack.last_mut() {
                     None => return Ok(projection),
                     Some(parent) if projection != 0 => {
@@ -2191,13 +2380,13 @@ impl Judging<'_, '_> {
             if version.mode != FOLDER_MODE {
                 continue;
             }
-            match self.memo.projection.get(&version.id) {
+            match self.projection.get(&version.id) {
                 Some(0) => {}
                 Some(known) => {
                     level.found.nested.insert(name, *known);
                 }
                 None => {
-                    let tree = reader.tree(version.id).map_err(history)?;
+                    let tree = reader.tree(version.id)?;
                     stack.push(Level {
                         oid: version.id,
                         tree,
@@ -2208,101 +2397,6 @@ impl Judging<'_, '_> {
                 }
             }
         }
-    }
-
-    /// Every path in the commit `oid` whose last part is `.gitattributes` or
-    /// `.gitmodules`, under any spelling a file system reads as one, has a
-    /// version one of its parents has, absent included. The comparison is of
-    /// special projections, never of trees: the commit's root projection and
-    /// its parents'. Equal to a parent's, nothing special differs from that
-    /// parent at any path, and the commit passes; with one parent, a
-    /// different projection is a refusal. With two parents the paths are
-    /// compared by name where the projections differ: a special-named entry
-    /// must equal one parent's at that name (absent included), and a folder
-    /// whose projection equals one parent's there passes; any other is
-    /// compared in turn, a parent with no specials at the route standing for
-    /// absence. Each (projection, parents' projections) triple is compared
-    /// once for the run.
-    ///
-    /// The work, in K-3's terms: building the projections is one pass over
-    /// the entries of each distinct tree the check meets, so at most the
-    /// entries validated; for a commit with one parent or with parents whose
-    /// root projections equal its own or each other's it is a comparison of
-    /// numbers; only a merge whose projection differs from both parents'
-    /// descends, and the triples it compares are bounded by the interned
-    /// projections the run meets (a projection exists once per distinct
-    /// content of special names, however many trees hold it). Neither the
-    /// routes to a tree nor the junk beside the special names add work.
-    fn check_special_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
-        let reader = self.reader;
-        let refuse = || {
-            refusal(
-                GuardRule::NewCommits,
-                GuardSubject::Commit(oid),
-                GuardReason::PersonOnlyFile,
-            )
-        };
-        let commit = reader.commit(oid).map_err(history)?;
-        let root = self.projection_of(commit.tree_id())?;
-        let mut parents = Vec::new();
-        for parent in commit.parent_ids() {
-            let tree = reader.commit(parent).map_err(history)?.tree_id();
-            parents.push(self.projection_of(tree)?);
-        }
-        // A commit with no parent is compared with an empty tree.
-        if parents.is_empty() {
-            parents.push(0);
-        }
-        let mut pending = vec![(root, parents)];
-        while let Some((here, mut there)) = pending.pop() {
-            there.sort();
-            there.dedup();
-            if there.contains(&here) {
-                continue;
-            }
-            // Different from the only parent: some special path differs.
-            if there.len() == 1 {
-                return Err(refuse());
-            }
-            if !self.memo.compared.insert((here, there.clone())) {
-                continue;
-            }
-            visited(Visit::Pairs, 1);
-            let mine = self.content(here);
-            let theirs: Vec<Rc<Content>> = there.iter().map(|id| self.content(*id)).collect();
-            let names: BTreeSet<&Vec<u8>> = mine
-                .direct
-                .keys()
-                .chain(theirs.iter().flat_map(|content| content.direct.keys()))
-                .collect();
-            for name in names {
-                visited(Visit::Special, 1);
-                let version = mine.direct.get(name);
-                if !theirs
-                    .iter()
-                    .any(|content| content.direct.get(name) == version)
-                {
-                    return Err(refuse());
-                }
-            }
-            let names: BTreeSet<&Vec<u8>> = mine
-                .nested
-                .keys()
-                .chain(theirs.iter().flat_map(|content| content.nested.keys()))
-                .collect();
-            for name in names {
-                visited(Visit::Special, 1);
-                let child = mine.nested.get(name).copied().unwrap_or(0);
-                let below: Vec<usize> = theirs
-                    .iter()
-                    .map(|content| content.nested.get(name).copied().unwrap_or(0))
-                    .collect();
-                if !below.contains(&child) {
-                    pending.push((child, below));
-                }
-            }
-        }
-        Ok(())
     }
 }
 

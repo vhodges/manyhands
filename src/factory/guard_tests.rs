@@ -1,15 +1,19 @@
-use std::{collections::BTreeMap, fmt::Debug};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+};
 
 use git2::Oid;
 
 use super::{
     GuardPass, GuardReason, GuardRule, GuardSubject,
-    guard::{agent_changes, guard_with},
+    guard::{Specials, agent_changes, guard_with},
     history::{Bounds, HistoryProblem, Reader, Visit, merge_base, snapshot, visits},
     history_fixture::{
-        CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, comment_path, comment_text, document_text,
-        item_id, ticket_branch, ticket_path, ticket_text, workflow_without_priority,
+        CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, World, comment_path, comment_text,
+        document_text, item_id, ticket_branch, ticket_path, ticket_text, workflow_without_priority,
     },
+    paths::is_special,
 };
 use crate::canonical::ItemId;
 
@@ -2699,8 +2703,70 @@ fn every_new_commit() {
                 every_commit(first, GuardReason::PersonOnlyFile)
             },
         ),
+        (
+            "a merge of parents with different specials that holds a third version of one",
+            |run| {
+                let third = ("a/x/.gitattributes", Some((&b"z-attr\n"[..], REGULAR)));
+                let (s, theirs) = specials_apart(run, &[]);
+                let merge = run.worker_commit(&[s, theirs], &[SPECIAL_Y, third]);
+                merged_back(run, merge, s, theirs);
+                every_commit(merge, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "a merge of parents with different specials that drops a special path both hold",
+            |run| {
+                let common = ("c/.gitmodules", Some((&b"[c]\n"[..], REGULAR)));
+                let (s, theirs) = specials_apart(run, &[common]);
+                let merge = run.worker_commit(
+                    &[s, theirs],
+                    &[
+                        SPECIAL_Y,
+                        ("c/.gitmodules", None),
+                        ("c/keep", Some((&b"k\n"[..], REGULAR))),
+                    ],
+                );
+                merged_back(run, merge, s, theirs);
+                every_commit(merge, GuardReason::PersonOnlyFile)
+            },
+        ),
     ];
     check_rows(rows);
+}
+
+/// The special files S and the primary hold apart.
+const SPECIAL_X: Edit<'static> = ("a/x/.gitattributes", Some((b"x-attr\n", REGULAR)));
+const SPECIAL_Y: Edit<'static> = ("a/y/.gitattributes", Some((b"y-attr\n", REGULAR)));
+
+/// S with `SPECIAL_X` and a new published primary with `SPECIAL_Y`, both from
+/// the old primary and both with `both` besides. Returns S and the primary.
+fn specials_apart(run: &mut Run, both: &[Edit<'_>]) -> (Oid, Oid) {
+    let base = run.p;
+    let ticket = ticket_text(&run.ticket, "implementing");
+    let mut given = vec![SPECIAL_X];
+    given.extend_from_slice(both);
+    let s = given_with(run, &ticket, REGULAR, &given);
+    let mut primary = vec![SPECIAL_Y];
+    primary.extend_from_slice(both);
+    let theirs = published(run, base, "theirs", &primary);
+    publish_primary(run, theirs);
+    (s, theirs)
+}
+
+/// The tip: a merge of `merge` and a clean merge of S and the primary, with
+/// the clean merge's tree and `WORK`.
+fn merged_back(run: &mut Run, merge: Oid, s: Oid, theirs: Oid) {
+    let clean = run.worker_commit(&[s, theirs], &[SPECIAL_Y]);
+    let work = run.world.commit(&CommitSpec {
+        base: Some(clean),
+        edits: &[WORK],
+        ..CommitSpec::default()
+    });
+    let tree = run.world.repository.find_commit(work).unwrap().tree_id();
+    tip(run, &[merge, clean], &[], |spec| CommitSpec {
+        tree: Some(tree),
+        ..spec
+    });
 }
 
 /// The RFC's attacks, one row each, and the attacks of the reviews: what the
@@ -3112,6 +3178,13 @@ const ALTERNATING: usize = 30;
 const EDITS: usize = 40;
 const TICKETS: usize = 100;
 const NEW_TICKETS: u128 = 20;
+/// S's folders that share one tree with a special file, and the merges of S
+/// and the primary that each keep a different one of them.
+const HELD: usize = 300;
+const MERGES: usize = 100;
+/// An older primary commit's folders, each the same tree of `WIDE` folders
+/// that each hold a special file.
+const WIDE: usize = 300;
 
 /// The checks that walk trees do work in proportion to the entries they
 /// validate and not to the routes to them or the commits that change them:
@@ -3665,6 +3738,103 @@ fn the_walks_stay_bounded() {
                 })
             },
         ),
+        (
+            "merges of S and the primary that each keep a different one of S's folders with specials",
+            |run| {
+                let special = run.world.repository.blob(b"g").unwrap();
+                let held = tree_of(run, &[(b".gitattributes".to_vec(), REGULAR, special)]);
+                let root = run.world.repository.find_commit(run.s).unwrap().tree_id();
+                let base = entries_of(run, root);
+                let folder = |number: usize| (format!("f{number:04}").into_bytes(), FOLDER, held);
+                let mut given = base.clone();
+                given.extend((0..HELD).map(folder));
+                let given = tree_of(run, &given);
+                let s = run.world.commit(&CommitSpec {
+                    tree: Some(given),
+                    author_time: 600,
+                    commit_time: 600,
+                    parents: &[run.p],
+                    message: b"given with specials",
+                    ..CommitSpec::default()
+                });
+                give(run, s);
+                let p = run.p;
+                // Each merge drops all but one of S's folders, which the
+                // primary lacks; a join with S's tree ties it in.
+                let mut joined = s;
+                for number in 0..MERGES {
+                    let mut kept = base.clone();
+                    kept.push(folder(number));
+                    let kept = tree_of(run, &kept);
+                    let merge = run.world.commit(&CommitSpec {
+                        tree: Some(kept),
+                        message: format!("merge {number}").as_bytes(),
+                        ..run.worker_spec(&[s, p], &[])
+                    });
+                    joined = run.world.commit(&CommitSpec {
+                        tree: Some(given),
+                        message: format!("join {number}").as_bytes(),
+                        ..run.worker_spec(&[joined, merge], &[])
+                    });
+                }
+                tip(run, &[joined], &[WORK], |spec| spec);
+                // Visiting S's folders again for each merge is MERGES x HELD.
+                visits::limit(Visit::Special, 4 * (HELD + 10 * MERGES));
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "a merge with an older primary commit whose folders each hold a wide tree of specials",
+            |run| {
+                let special = run.world.repository.blob(b"g").unwrap();
+                let leaf = tree_of(run, &[(b".gitattributes".to_vec(), REGULAR, special)]);
+                let name =
+                    |prefix: &str, number: usize| format!("{prefix}{number:04}").into_bytes();
+                let wide: Vec<(Vec<u8>, u32, Oid)> = (0..WIDE)
+                    .map(|number| (name("h", number), FOLDER, leaf))
+                    .collect();
+                let wide = tree_of(run, &wide);
+                let root = run.world.repository.find_commit(run.p).unwrap().tree_id();
+                let mut old = entries_of(run, root);
+                old.extend((0..WIDE).map(|number| (name("f", number), FOLDER, wide)));
+                let old = tree_of(run, &old);
+                let older = run.world.commit(&CommitSpec {
+                    tree: Some(old),
+                    author_time: 600,
+                    commit_time: 600,
+                    parents: &[run.p],
+                    message: b"older with specials",
+                    ..CommitSpec::default()
+                });
+                let primary = run.world.commit(&CommitSpec {
+                    tree: Some(root),
+                    author_time: 700,
+                    commit_time: 700,
+                    parents: &[older],
+                    message: b"primary without them",
+                    ..CommitSpec::default()
+                });
+                publish_primary(run, primary);
+                // The merge keeps one special path below each folder: the one
+                // the older commit holds there, so it passes path by path.
+                let mut merged = entries_of(run, root);
+                for number in 0..WIDE {
+                    let one = tree_of(run, &[(name("h", number), FOLDER, leaf)]);
+                    merged.push((name("f", number), FOLDER, one));
+                }
+                let merged = tree_of(run, &merged);
+                let merge = run.world.commit(&CommitSpec {
+                    tree: Some(merged),
+                    ..run.worker_spec(&[primary, older], &[])
+                });
+                let s = run.s;
+                tip(run, &[s, merge], &[WORK], |spec| spec);
+                // Visiting the wide tree's names again below each folder is
+                // WIDE x WIDE.
+                visits::limit(Visit::Special, 10 * WIDE);
+                passed(exactly_the_runs_commits)
+            },
+        ),
     ];
     check_rows(rows);
 }
@@ -3685,4 +3855,276 @@ fn first_sorting(run: &Run, parent: Oid, tree: Oid) -> Oid {
         }
     }
     unreachable!()
+}
+
+/// The names the fuzz's trees take: plain ones, and special ones under more
+/// than one spelling.
+const FUZZ_NAMES: [&str; 7] = [
+    "a",
+    "b",
+    "c",
+    ".gitattributes",
+    ".gitmodules",
+    ".GITATTRIBUTES",
+    "GITMOD~1",
+];
+const SUBMODULE: u32 = 0o160000;
+/// Histories the fuzz builds, each of up to four merges.
+const FUZZ_HISTORIES: usize = 3000;
+
+/// A small fixed generator (xorshift64*), so that the fuzz is the same on
+/// every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    /// True `percent` times in a hundred.
+    fn percent(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+/// Random small trees, with special names at any depth, as folders, files
+/// and submodules.
+struct Fuzz<'w> {
+    world: &'w World,
+    blobs: Vec<Oid>,
+    dice: Dice,
+}
+
+impl Fuzz<'_> {
+    fn entries(&self, tree: Oid) -> Vec<(Vec<u8>, u32, Oid)> {
+        self.world
+            .repository
+            .find_tree(tree)
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name_bytes().to_vec(),
+                    entry.filemode_raw() as u32,
+                    entry.id(),
+                )
+            })
+            .collect()
+    }
+
+    fn tree(&self, entries: &[(Vec<u8>, u32, Oid)]) -> Oid {
+        let borrowed: Vec<(&[u8], u32, Oid)> = entries
+            .iter()
+            .map(|(name, mode, oid)| (name.as_slice(), *mode, *oid))
+            .collect();
+        self.world.raw_tree(&borrowed, true)
+    }
+
+    /// An entry that is not a folder.
+    fn leaf(&mut self) -> (u32, Oid) {
+        if self.dice.percent(18) {
+            (SUBMODULE, self.blobs[self.dice.below(2)])
+        } else {
+            let mode = [REGULAR, REGULAR, EXECUTABLE][self.dice.below(3)];
+            (mode, self.blobs[self.dice.below(3)])
+        }
+    }
+
+    /// A tree of up to four of the names, folders up to `depth` deep.
+    fn random(&mut self, depth: usize) -> Oid {
+        let mut names = FUZZ_NAMES.to_vec();
+        let mut entries = Vec::new();
+        for _ in 0..self.dice.below(5) {
+            let name = names.swap_remove(self.dice.below(names.len()));
+            let (mode, oid) = if depth > 0 && self.dice.percent(45) {
+                (FOLDER, self.random(depth - 1))
+            } else {
+                self.leaf()
+            };
+            entries.push((name.as_bytes().to_vec(), mode, oid));
+        }
+        self.tree(&entries)
+    }
+
+    /// `tree` with one entry changed, removed or descended into, or another
+    /// tree.
+    fn mutate(&mut self, tree: Oid, depth: usize) -> Oid {
+        let mut entries = self.entries(tree);
+        if entries.is_empty() || !self.dice.percent(50) {
+            return self.random(depth);
+        }
+        let index = self.dice.below(entries.len());
+        let (_, mode, oid) = entries[index].clone();
+        if mode == FOLDER && self.dice.percent(60) {
+            entries[index].2 = self.mutate(oid, depth.saturating_sub(1));
+        } else if self.dice.percent(50) {
+            entries.remove(index);
+        } else if mode == FOLDER {
+            entries[index].2 = self.random(depth.saturating_sub(1));
+        } else {
+            entries[index].2 = self.blobs[self.dice.below(3)];
+        }
+        self.tree(&entries)
+    }
+
+    /// A tree that takes, name by name, `a`'s entry or `b`'s, or a mixture
+    /// of the two folders.
+    fn mix(&mut self, a: Oid, b: Oid) -> Oid {
+        let ours: BTreeMap<Vec<u8>, (u32, Oid)> = self
+            .entries(a)
+            .into_iter()
+            .map(|(name, mode, oid)| (name, (mode, oid)))
+            .collect();
+        let theirs: BTreeMap<Vec<u8>, (u32, Oid)> = self
+            .entries(b)
+            .into_iter()
+            .map(|(name, mode, oid)| (name, (mode, oid)))
+            .collect();
+        let names: BTreeSet<Vec<u8>> = ours.keys().chain(theirs.keys()).cloned().collect();
+        let mut entries: Vec<(Vec<u8>, u32, Oid)> = Vec::new();
+        for name in names {
+            match (ours.get(&name), theirs.get(&name)) {
+                (Some((FOLDER, x)), Some((FOLDER, y))) if self.dice.percent(50) => {
+                    let mixed = self.mix(*x, *y);
+                    entries.push((name, FOLDER, mixed));
+                }
+                (x, y) => {
+                    if let Some((mode, oid)) = if self.dice.percent(50) { x } else { y } {
+                        entries.push((name, *mode, *oid));
+                    }
+                }
+            }
+        }
+        self.tree(&entries)
+    }
+
+    /// The per-path rule's view of `tree`: every special path, by its parts,
+    /// with its mode and object.
+    fn special_paths(&self, tree: Oid) -> BTreeMap<Vec<Vec<u8>>, (u32, Oid)> {
+        let mut paths = BTreeMap::new();
+        let mut pending = vec![(Vec::new(), tree)];
+        while let Some((route, tree)) = pending.pop() {
+            for (name, mode, oid) in self.entries(tree) {
+                let mut path: Vec<Vec<u8>> = route.clone();
+                path.push(name.clone());
+                let text = String::from_utf8_lossy(&name);
+                if is_special(&text, ".gitattributes") || is_special(&text, ".gitmodules") {
+                    paths.insert(path, (mode, oid));
+                } else if mode == FOLDER {
+                    pending.push((path, oid));
+                }
+            }
+        }
+        paths
+    }
+
+    /// The special paths of `tree`, as text, for a message.
+    fn shown(&self, tree: Oid) -> Vec<(String, u32, Oid)> {
+        self.special_paths(tree)
+            .into_iter()
+            .map(|(path, (mode, oid))| {
+                let parts: Vec<String> = path
+                    .iter()
+                    .map(|part| String::from_utf8_lossy(part).into_owned())
+                    .collect();
+                (parts.join("/"), mode, oid)
+            })
+            .collect()
+    }
+
+    /// The rule itself: every special path of either the tree or a parent
+    /// has, in the tree, the version (absent included) of some parent.
+    fn per_path(&self, tree: Oid, parents: &[Oid]) -> bool {
+        let mine = self.special_paths(tree);
+        let mut theirs: Vec<_> = parents.iter().map(|p| self.special_paths(*p)).collect();
+        if theirs.is_empty() {
+            theirs.push(BTreeMap::new());
+        }
+        mine.keys()
+            .chain(theirs.iter().flat_map(|paths| paths.keys()))
+            .all(|path| theirs.iter().any(|paths| paths.get(path) == mine.get(path)))
+    }
+}
+
+/// K-14's special-file check answers as the per-path rule does, on random
+/// histories of small trees: each a base, two changes of it, and up to four
+/// merges in a row that mix their parents name by name and sometimes change
+/// the mixture, one check's memo shared along the history.
+#[test]
+fn special_files_follow_the_per_path_rule() {
+    let world = World::new();
+    let blobs = (0..3)
+        .map(|number| {
+            world
+                .repository
+                .blob(format!("v{number}").as_bytes())
+                .unwrap()
+        })
+        .collect();
+    let mut fuzz = Fuzz {
+        world: &world,
+        blobs,
+        dice: Dice(0x9E37_79B9_7F4A_7C15),
+    };
+    let (mut passed, mut refused, mut descended) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for history in 0..FUZZ_HISTORIES {
+        let base = fuzz.random(3);
+        let a = fuzz.mutate(base, 3);
+        let b = fuzz.mutate(base, 3);
+        let reader = Reader::new(&world.repository, Bounds::DEFAULT);
+        let mut specials = Specials::default();
+        let mut parents = [a, b];
+        for step in 0..4 {
+            let mut tree = fuzz.mix(parents[0], parents[1]);
+            if fuzz.dice.percent(30) {
+                tree = fuzz.mutate(tree, 3);
+            }
+            let given: &[Oid] = match fuzz.dice.below(10) {
+                0 => &[],
+                1 => &parents[..1],
+                _ => &parents,
+            };
+            let expected = fuzz.per_path(tree, given);
+            let actual = specials.holds(&reader, tree, given).unwrap();
+            if actual != expected {
+                wrong.push(format!(
+                    "history {history}, step {step}: {actual}, expected {expected}: {:?} against {:?}",
+                    fuzz.shown(tree),
+                    given
+                        .iter()
+                        .map(|parent| fuzz.shown(*parent))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            if !actual {
+                refused += 1;
+                break;
+            }
+            passed += 1;
+            if given.len() == 2
+                && given
+                    .iter()
+                    .all(|parent| fuzz.special_paths(*parent) != fuzz.special_paths(tree))
+            {
+                descended += 1;
+            }
+            parents = [tree, parents[fuzz.dice.below(2)]];
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The histories reach both answers, and merges that pass while they
+    // differ from both parents.
+    assert!(
+        passed > 1000 && refused > 500 && descended > 200,
+        "{passed} {refused} {descended}"
+    );
 }
