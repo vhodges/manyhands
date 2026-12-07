@@ -8,6 +8,8 @@ mod agent;
 mod diff;
 mod digest;
 mod governance;
+mod guard;
+mod history;
 mod identity;
 mod problems;
 mod prompt;
@@ -24,6 +26,9 @@ pub use digest::DefinitionDigest;
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
     RepositoryGovernance, governance,
+};
+pub use guard::{
+    GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
 };
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
@@ -63,6 +68,12 @@ mod agent_tests;
 mod diff_tests;
 #[cfg(test)]
 mod governance_tests;
+#[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
+mod history_fixture;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
