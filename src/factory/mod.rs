@@ -8,6 +8,7 @@ mod agent;
 mod diff;
 mod digest;
 mod governance;
+mod identity;
 mod problems;
 mod prompt;
 mod read;
@@ -23,6 +24,9 @@ pub use digest::DefinitionDigest;
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
     RepositoryGovernance, governance,
+};
+pub use identity::{
+    DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};
@@ -59,6 +63,8 @@ mod agent_tests;
 mod diff_tests;
 #[cfg(test)]
 mod governance_tests;
+#[cfg(test)]
+mod identity_tests;
 #[cfg(test)]
 mod problems_tests;
 #[cfg(test)]
