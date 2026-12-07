@@ -5,6 +5,7 @@
 //! [`DefinitionProblem`] with its dotted location, not only the first.
 
 mod agent;
+mod approval;
 mod diff;
 mod digest;
 mod governance;
@@ -22,6 +23,9 @@ mod workflow;
 mod write;
 
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
+pub use approval::{
+    ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
+};
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use governance::{
@@ -65,6 +69,8 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod approval_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]

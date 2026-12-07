@@ -1296,14 +1296,62 @@ pub(crate) fn ticket_front_matter(
     let Some(version) = lookup(reader, commit, path.as_bytes())? else {
         return Ok(None);
     };
-    if !matches!(version.mode, 0o100644 | 0o100755) {
+    read_front_matter(reader, version).map(Some)
+}
+
+/// Whether a mode is a regular blob's for a ticket file: `100644` or
+/// `100755` (a status has no mode condition, K-17; P-3).
+fn is_regular(mode: u32) -> bool {
+    matches!(mode, 0o100644 | 0o100755)
+}
+
+/// The raw front matter of the ticket file `version`: `TicketUnreadable`
+/// when it is not a regular blob, not UTF-8 or its front matter does not
+/// parse, `TooLarge` when the blob is over its size bound.
+fn read_front_matter(reader: &Reader<'_>, version: Version) -> Result<Mapping, HistoryProblem> {
+    if !is_regular(version.mode) {
         return Err(HistoryProblem::TicketUnreadable);
     }
     let bytes = reader.blob(version.id, reader.bounds.item_bytes, false)?;
     let text = String::from_utf8(bytes).map_err(|_| HistoryProblem::TicketUnreadable)?;
-    front_matter(&text)
-        .map(Some)
-        .ok_or(HistoryProblem::TicketUnreadable)
+    front_matter(&text).ok_or(HistoryProblem::TicketUnreadable)
+}
+
+/// The statuses of ticket files already read, by blob ID: a file that is
+/// the same blob in many commits is read and parsed once.
+pub(crate) type StatusMemo = HashMap<Oid, Option<Rc<str>>>;
+
+/// The ticket's status at `commit` (K-17): the `status` of its `ticket.md`
+/// as a string, or none when the file is absent, not a regular blob (mode
+/// `100644` or `100755`), over its size bound, not UTF-8, without parseable
+/// front matter or without a string `status`. Only the file's own faults read
+/// as none: a tree on the path that cannot be read, or a missing or
+/// wrong-type object, is an error. The answer is memoised by blob ID, after
+/// the mode test, so that a symbolic link to a blob is not read as the
+/// blob's status.
+pub(crate) fn ticket_status(
+    reader: &Reader<'_>,
+    commit: Oid,
+    ticket: &ItemId,
+    memo: &mut StatusMemo,
+) -> Result<Option<Rc<str>>, HistoryProblem> {
+    let path = format!(".manyhands/tickets/{ticket}/ticket.md");
+    let Some(version) = lookup(reader, commit, path.as_bytes())? else {
+        return Ok(None);
+    };
+    if !is_regular(version.mode) {
+        return Ok(None);
+    }
+    if let Some(known) = memo.get(&version.id) {
+        return Ok(known.clone());
+    }
+    let status = match read_front_matter(reader, version) {
+        Ok(front) => status_of(&front).map(Rc::from),
+        Err(HistoryProblem::TooLarge(_) | HistoryProblem::TicketUnreadable) => None,
+        Err(other) => return Err(other),
+    };
+    memo.insert(version.id, status.clone());
+    Ok(status)
 }
 
 /// The `status` of raw front matter: its value as a string, read through a

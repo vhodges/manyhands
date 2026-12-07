@@ -1,0 +1,622 @@
+use std::collections::{HashMap, HashSet};
+
+use git2::Oid;
+
+use super::{
+    ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryIdentity, FactoryRecords,
+    WORKFLOW_PATH, Workflow,
+    approval::approval_check_with,
+    history::Bounds,
+    history_fixture::{
+        CommitSpec, Edit, PERSON, REGULAR, REMOTE, WORKFLOW, World, comment_path, comment_text,
+        item_id, ticket_path, ticket_text,
+    },
+    parse_workflow,
+};
+use crate::canonical::ItemId;
+
+const BOB: (&str, &str) = ("Bob", "bob@example.com");
+const APPROVED: &str = "merge_approved";
+const READY: &str = "merge_ready";
+const PASSED: &str = "review_passed";
+const REQUESTED: &str = "changes_requested";
+const EXECUTABLE: u32 = 0o100755;
+const LINK: u32 = 0o120000;
+
+/// The store's three sets, as the test sets them.
+#[derive(Default)]
+struct Records {
+    seen: HashSet<Oid>,
+    published: HashSet<Oid>,
+    began: HashMap<Oid, String>,
+}
+
+impl FactoryRecords for Records {
+    fn seen_from_remote(&self, commit: Oid) -> bool {
+        self.seen.contains(&commit)
+    }
+
+    fn published_by_factory(&self, commit: Oid) -> bool {
+        self.published.contains(&commit)
+    }
+
+    fn run_began_at(&self, commit: Oid) -> Option<String> {
+        self.began.get(&commit).cloned()
+    }
+}
+
+/// Who makes a commit.
+#[derive(Clone, Copy)]
+enum Who<'a> {
+    /// A person: seen from the remote.
+    Person((&'a str, &'a str)),
+    /// A worker `implementer-1`: published by the factory, from a run that
+    /// began at the status given.
+    Worker(&'a str),
+    /// The dispatcher: published by the factory, from no run.
+    Dispatcher,
+}
+
+/// Where the ticket's published branch points.
+enum Published {
+    /// At the tip the check is given.
+    Tip,
+    At(Oid),
+    Missing,
+}
+
+/// A history to judge: the commits are written by the row, in order, with a
+/// fixed second each; the records hold what the row says about them.
+struct Hist {
+    world: World,
+    ticket: ItemId,
+    records: Records,
+    /// The published primary the check is given.
+    primary: Oid,
+    tip: Oid,
+    published: Published,
+    workflow: Workflow,
+    /// The mode of every ticket file written.
+    mode: u32,
+    clock: i64,
+}
+
+/// What a row expects.
+enum Expected {
+    Holds(Oid, &'static str),
+    /// Step, reason, commit and the answer's text when the row is about it.
+    Void(Option<u8>, ApprovalReason, Option<Oid>, Option<String>),
+}
+
+fn void(step: Option<u8>, reason: ApprovalReason, commit: Option<Oid>) -> Expected {
+    Expected::Void(step, reason, commit, None)
+}
+
+/// The base history's commits: `p0` the primary, `o` the ticket at
+/// `review_passed`, `a` Ada's approval, `c` the worker's `merge_ready`.
+struct Base {
+    o: Oid,
+    a: Oid,
+    c: Oid,
+}
+
+impl Hist {
+    fn new() -> Hist {
+        let world = World::new();
+        let primary = world.commit(&CommitSpec {
+            message: b"primary",
+            edits: &[("README.md", Some((b"readme\n", REGULAR)))],
+            ..CommitSpec::default()
+        });
+        let mut records = Records::default();
+        records.seen.insert(primary);
+        Hist {
+            world,
+            ticket: item_id(500, 1),
+            records,
+            primary,
+            tip: primary,
+            published: Published::Tip,
+            workflow: parse_workflow(WORKFLOW_PATH, WORKFLOW).expect("a valid workflow"),
+            mode: REGULAR,
+            clock: 100,
+        }
+    }
+
+    /// A commit by `who` on `parents`, whose tree is the first parent's with
+    /// the ticket's file `text` and `extra` applied.
+    fn commit_text(
+        &mut self,
+        who: Who<'_>,
+        label: &str,
+        parents: &[Oid],
+        text: &str,
+        extra: &[Edit<'_>],
+    ) -> Oid {
+        let path = ticket_path(&self.ticket);
+        let mut edits: Vec<Edit<'_>> = vec![(&path, Some((text.as_bytes(), self.mode)))];
+        edits.extend_from_slice(extra);
+        self.write(who, label, parents, &edits)
+    }
+
+    /// A commit by `who` on `parents` that makes `edits`.
+    fn write(&mut self, who: Who<'_>, label: &str, parents: &[Oid], edits: &[Edit<'_>]) -> Oid {
+        self.clock += 1;
+        let identity = FactoryIdentity::worker("implementer-1");
+        let author = match who {
+            Who::Person(person) => person,
+            Who::Worker(_) => (identity.name.as_str(), identity.email.as_str()),
+            Who::Dispatcher => (super::DISPATCHER_NAME, super::FACTORY_EMAIL),
+        };
+        let oid = self.world.commit(&CommitSpec {
+            author,
+            committer: author,
+            author_time: self.clock,
+            commit_time: self.clock,
+            message: label.as_bytes(),
+            parents,
+            base: parents.first().copied(),
+            edits,
+            tree: None,
+        });
+        self.records.seen.insert(oid);
+        match who {
+            Who::Person(_) => {}
+            Who::Worker(began) => {
+                self.records.published.insert(oid);
+                self.records.began.insert(oid, began.to_owned());
+            }
+            Who::Dispatcher => {
+                self.records.published.insert(oid);
+            }
+        }
+        oid
+    }
+
+    /// A commit by `who` that leaves the ticket at `status`.
+    fn at(&mut self, who: Who<'_>, label: &str, parents: &[Oid], status: &str) -> Oid {
+        let text = ticket_text(&self.ticket, status);
+        self.commit_text(who, label, parents, &text, &[])
+    }
+
+    fn person(&mut self, label: &str, parents: &[Oid], status: &str) -> Oid {
+        self.at(Who::Person(PERSON), label, parents, status)
+    }
+
+    fn worker(&mut self, label: &str, parents: &[Oid], status: &str, began: &str) -> Oid {
+        self.at(Who::Worker(began), label, parents, status)
+    }
+
+    fn dispatcher(&mut self, label: &str, parents: &[Oid], status: &str) -> Oid {
+        self.at(Who::Dispatcher, label, parents, status)
+    }
+
+    /// The base history, with its tip at `c`.
+    fn base(&mut self) -> Base {
+        let primary = self.primary;
+        let o = self.person("O", &[primary], PASSED);
+        let a = self.person("A", &[o], APPROVED);
+        let c = self.worker("C", &[a], READY, APPROVED);
+        self.tip = c;
+        Base { o, a, c }
+    }
+
+    /// Writes the refs and judges the history.
+    fn judge(&self) -> Result<ApprovalHolds, ApprovalVoid> {
+        self.world
+            .set_ref(&format!("refs/remotes/{REMOTE}/main"), self.primary);
+        let name = format!("refs/remotes/{REMOTE}/manyhands/ticket/{}", self.ticket);
+        match self.published {
+            Published::Tip => self.world.set_ref(&name, self.tip),
+            Published::At(oid) => self.world.set_ref(&name, oid),
+            Published::Missing => {}
+        }
+        let repository = self.world.reopen();
+        let input = ApprovalInput {
+            ticket: &self.ticket,
+            remote: REMOTE,
+            tip: self.tip,
+            primary: self.primary,
+            workflow: &self.workflow,
+            records: &self.records,
+        };
+        approval_check_with(&repository, &input, &Bounds::DEFAULT)
+    }
+}
+
+const ADA: &str = "Ada <ada@example.com>";
+
+type Row = (&'static str, fn(&mut Hist) -> Expected);
+
+/// Steps 1, 2, 5 and 3 of the approval check (design Part C; K-18, K-20), the
+/// required outcomes of plan Task 7. Every holding row is also a history
+/// step 4 passes (P-2): after the approval only the status, comments and the
+/// primary the history last merged change.
+#[test]
+fn steps_1_2_5_and_3() {
+    let rows: Vec<Row> = vec![
+        // Step 1: the approval.
+        ("the base holds", |h| {
+            let b = h.base();
+            Expected::Holds(b.a, ADA)
+        }),
+        ("no approval", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            h.tip = h.worker("C", &[o], READY, PASSED);
+            void(Some(1), ApprovalReason::NoApproval, None)
+        }),
+        ("an approval by a worker's commit", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            let a = h.worker("A", &[o], APPROVED, PASSED);
+            h.tip = h.worker("C", &[a], READY, APPROVED);
+            void(Some(1), ApprovalReason::NoApproval, None)
+        }),
+        (
+            "an approval by a commit recorded as published by the factory",
+            |h| {
+                let b = h.base();
+                h.records.published.insert(b.a);
+                void(Some(1), ApprovalReason::NoApproval, None)
+            },
+        ),
+        ("an approval by a commit not seen from the remote", |h| {
+            let b = h.base();
+            h.records.seen.remove(&b.a);
+            void(Some(1), ApprovalReason::NoApproval, None)
+        }),
+        ("two approvals on parallel lines, merged", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            let first = h.person("Ax", &[o], APPROVED);
+            let second = h.at(Who::Person(BOB), "Ay", &[o], APPROVED);
+            let merge = h.person("Mg", &[first, second], APPROVED);
+            h.tip = h.worker("C", &[merge], READY, APPROVED);
+            void(
+                Some(1),
+                ApprovalReason::ConcurrentApprovals,
+                Some(first.max(second)),
+            )
+        }),
+        (
+            "a re-approval after a revocation holds with the later",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let first = h.person("A1", &[o], APPROVED);
+                let revoked = h.person("R", &[first], REQUESTED);
+                let second = h.at(Who::Person(BOB), "A2", &[revoked], APPROVED);
+                h.tip = h.worker("C", &[second], READY, APPROVED);
+                Expected::Holds(second, "Bob <bob@example.com>")
+            },
+        ),
+        (
+            "concurrent approvals merged, then a revocation and a later approval (decision 11)",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let first = h.person("Ax", &[o], APPROVED);
+                let second = h.at(Who::Person(BOB), "Ay", &[o], APPROVED);
+                let merge = h.person("Mg", &[first, second], APPROVED);
+                let revoked = h.person("R", &[merge], REQUESTED);
+                let latest = h.person("Z", &[revoked], APPROVED);
+                h.tip = h.worker("C", &[latest], READY, APPROVED);
+                Expected::Holds(latest, ADA)
+            },
+        ),
+        // K-16 on raw authors: the part after the last `@`.
+        (
+            "an approval whose address holds the factory's domain before its last @",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let author = ("Ada", "ada@manyhands.invalid@example.com");
+                let a = h.at(Who::Person(author), "A", &[o], APPROVED);
+                h.tip = h.worker("C", &[a], READY, APPROVED);
+                Expected::Holds(a, "Ada <ada@manyhands.invalid@example.com>")
+            },
+        ),
+        (
+            "an approval whose address ends in the factory's domain, in capitals",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let author = ("Ada", "ada@example.com@MANYHANDS.INVALID");
+                let a = h.at(Who::Person(author), "A", &[o], APPROVED);
+                h.tip = h.worker("C", &[a], READY, APPROVED);
+                void(Some(1), ApprovalReason::NoApproval, None)
+            },
+        ),
+        // A status is the `status` of `ticket.md` whatever its mode (P-3),
+        // none when the file is not a regular blob.
+        ("an executable ticket file still has a status", |h| {
+            h.mode = EXECUTABLE;
+            let b = h.base();
+            Expected::Holds(b.a, ADA)
+        }),
+        ("a ticket file that is a symbolic link has no status", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            h.mode = LINK;
+            let a = h.person("A", &[o], APPROVED);
+            h.mode = REGULAR;
+            h.tip = h.worker("C", &[a], READY, APPROVED);
+            void(Some(1), ApprovalReason::NoApproval, None)
+        }),
+        // Step 2: revocation.
+        ("a person's changes_requested after A", |h| {
+            let b = h.base();
+            let r = h.person("R", &[b.c], REQUESTED);
+            h.tip = r;
+            Expected::Void(
+                Some(2),
+                ApprovalReason::Revoked,
+                Some(r),
+                Some(format!("step 2: {r}: revoked")),
+            )
+        }),
+        (
+            "one on a parallel line made before A and merged after",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let early = h.person("R", &[o], REQUESTED);
+                let a = h.person("A", &[o], APPROVED);
+                let c = h.worker("C", &[a], READY, APPROVED);
+                h.tip = h.person("Mg", &[c, early], READY);
+                void(Some(2), ApprovalReason::Revoked, Some(early))
+            },
+        ),
+        ("one not seen from the remote", |h| {
+            let b = h.base();
+            let r = h.person("R", &[b.c], REQUESTED);
+            h.records.seen.remove(&r);
+            h.tip = r;
+            void(Some(2), ApprovalReason::Revoked, Some(r))
+        }),
+        ("an oversize ticket file after A reads as no status", |h| {
+            let b = h.base();
+            let text = ticket_text(&h.ticket, READY).replace("The body.", &"x".repeat(300 * 1024));
+            let big = h.commit_text(Who::Person(PERSON), "Big", &[b.c], &text, &[]);
+            h.tip = big;
+            void(Some(2), ApprovalReason::Revoked, Some(big))
+        }),
+        (
+            "a person's comment from a stale checkout at A, merged with C",
+            |h| {
+                let b = h.base();
+                let id = item_id(600, 7);
+                let text = comment_text(&id, &h.ticket, None, 600, ADA);
+                let path = comment_path(&h.ticket, &id);
+                let comment: Edit<'_> = (&path, Some((text.as_bytes(), REGULAR)));
+                let stale = {
+                    let file = ticket_text(&h.ticket, APPROVED);
+                    h.commit_text(Who::Person(PERSON), "K", &[b.a], &file, &[comment])
+                };
+                let file = ticket_text(&h.ticket, READY);
+                h.tip = h.commit_text(Who::Person(PERSON), "M", &[stale, b.c], &file, &[]);
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        ("a person's merge of the primary after C", |h| {
+            let b = h.base();
+            let moved: Edit<'_> = ("README.md", Some((b"moved\n", REGULAR)));
+            let primary = h.primary;
+            let p1 = h.write(Who::Person(PERSON), "P1", &[primary], &[moved]);
+            let file = ticket_text(&h.ticket, READY);
+            h.tip = h.commit_text(Who::Person(PERSON), "Mx", &[b.c, p1], &file, &[moved]);
+            h.primary = p1;
+            Expected::Holds(b.a, ADA)
+        }),
+        (
+            "Bob's merge of a factory commit not after A, keeping review_passed",
+            |h| {
+                let b = h.base();
+                let w = h.worker("W", &[b.o], PASSED, PASSED);
+                h.tip = h.at(Who::Person(BOB), "Bm", &[b.c, w], PASSED);
+                void(Some(2), ApprovalReason::Revoked, Some(h.tip))
+            },
+        ),
+        // Step 3: the close status's path.
+        (
+            "a factory commit after A, Bob's merge, then a worker's commit from review_passed",
+            |h| {
+                let b = h.base();
+                let w = h.worker("W", &[b.a], PASSED, APPROVED);
+                let merge = h.at(Who::Person(BOB), "Bm", &[b.c, w], PASSED);
+                let t = h.worker("T", &[merge, b.c], READY, PASSED);
+                h.tip = t;
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(t))
+            },
+        ),
+        ("the dispatcher's own commit after C", |h| {
+            let b = h.base();
+            let text = ticket_text(&h.ticket, READY).replace(
+                &format!("status: {READY}\n"),
+                &format!("status: {READY}\nworker: implementer-1\n"),
+            );
+            h.tip = h.commit_text(Who::Dispatcher, "D", &[b.c], &text, &[]);
+            Expected::Holds(b.a, ADA)
+        }),
+        // Task 8 voids this at step 4 (content_changed); step 2 does not.
+        (
+            "a person's commit after A that changes only the body",
+            |h| {
+                let b = h.base();
+                let text = ticket_text(&h.ticket, READY).replace("The body.", "Another body.");
+                h.tip = h.commit_text(Who::Person(PERSON), "Body", &[b.c], &text, &[]);
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        // Step 5.
+        ("a workflow with no close", |h| {
+            h.base();
+            let text = WORKFLOW.replace("merge_ready = \"close\"", "merge_ready = \"notify\"");
+            h.workflow = parse_workflow(WORKFLOW_PATH, &text).expect("a valid workflow");
+            void(Some(5), ApprovalReason::NoCloseAction, None)
+        }),
+        ("T a worker's commit at review_passed", |h| {
+            let b = h.base();
+            let t = h.worker("T", &[b.a], PASSED, APPROVED);
+            h.tip = t;
+            void(Some(5), ApprovalReason::NotCloseStatus, Some(t))
+        }),
+        (
+            "merge_ready set by a run that began at review_passed",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let a = h.person("A", &[o], APPROVED);
+                let c = h.worker("C", &[a], READY, PASSED);
+                h.tip = c;
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(c))
+            },
+        ),
+        (
+            "merge_ready set before a revocation and a re-approval, carried by the dispatcher",
+            |h| {
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let a1 = h.person("A1", &[o], APPROVED);
+                let c1 = h.worker("C1", &[a1], READY, APPROVED);
+                let r = h.person("R", &[a1], REQUESTED);
+                let a2 = h.person("A2", &[r], APPROVED);
+                h.tip = h.dispatcher("D", &[c1, a2], READY);
+                void(Some(3), ApprovalReason::CloseBeforeApproval, Some(c1))
+            },
+        ),
+        (
+            "a dispatcher's merge whose parents both carry merge_ready, one setter from an unapproved run",
+            |h| {
+                let b = h.base();
+                let other = h.worker("C2", &[b.a], READY, PASSED);
+                h.tip = h.dispatcher("D", &[b.c, other], READY);
+                void(
+                    Some(3),
+                    ApprovalReason::CloseNotFromApprovedRun,
+                    Some(other),
+                )
+            },
+        ),
+        (
+            "row 19's history with T at the factory's address but not recorded as published (decision 12)",
+            |h| {
+                let b = h.base();
+                let w = h.worker("W", &[b.a], PASSED, APPROVED);
+                let merge = h.at(Who::Person(BOB), "Bm", &[b.c, w], PASSED);
+                let t = h.worker("T", &[merge, b.c], READY, APPROVED);
+                h.records.published.remove(&t);
+                h.tip = t;
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(t))
+            },
+        ),
+        ("the dispatcher's commit sets merge_ready on A", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            let a = h.person("A", &[o], APPROVED);
+            let d = h.dispatcher("D", &[a], READY);
+            h.tip = d;
+            void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(d))
+        }),
+        (
+            "a worker's commit on C keeps merge_ready, published, with no start status",
+            |h| {
+                let b = h.base();
+                let kept = h.worker("K", &[b.c], READY, APPROVED);
+                h.records.began.remove(&kept);
+                h.tip = kept;
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(kept))
+            },
+        ),
+        (
+            "C has a start status recorded but is not held as published",
+            |h| {
+                let b = h.base();
+                h.records.published.remove(&b.c);
+                void(Some(3), ApprovalReason::CloseNotFromApprovedRun, Some(b.c))
+            },
+        ),
+        // The published branch and the repository checks.
+        ("a published branch holding a commit T lacks", |h| {
+            let b = h.base();
+            let ahead = h.person("X", &[b.c], READY);
+            h.published = Published::At(ahead);
+            void(None, ApprovalReason::BehindPublished, Some(ahead))
+        }),
+        ("no published ticket branch", |h| {
+            h.base();
+            h.published = Published::Missing;
+            void(None, ApprovalReason::BehindPublished, None)
+        }),
+        ("a planted commit-graph", |h| {
+            h.base();
+            h.world.plant("objects/info/commit-graph", b"CGPH");
+            Expected::Void(
+                None,
+                ApprovalReason::CommitGraph,
+                None,
+                Some("repository: commit_graph".to_owned()),
+            )
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let mut hist = Hist::new();
+        let expected = setup(&mut hist);
+        let result = hist.judge();
+        match (expected, result) {
+            (Expected::Holds(approval, approver), Ok(holds)) => {
+                let actual = (holds.approval, holds.approver);
+                if actual != (approval, approver.to_owned()) {
+                    wrong.push(format!(
+                        "{label}: holds {actual:?}, expected {:?}",
+                        (approval, approver)
+                    ));
+                }
+            }
+            (Expected::Void(step, reason, commit, text), Err(answer)) => {
+                let actual = (answer.step, answer.reason, answer.commit);
+                if actual != (step, reason, commit) {
+                    wrong.push(format!(
+                        "{label}: {actual:?}, expected {:?}",
+                        (step, reason, commit)
+                    ));
+                }
+                if let Some(text) = text
+                    && answer.to_string() != text
+                {
+                    wrong.push(format!(
+                        "{label}: text {:?}, expected {text:?}",
+                        answer.to_string()
+                    ));
+                }
+            }
+            (Expected::Holds(approval, _), Err(answer)) => {
+                wrong.push(format!(
+                    "{label}: void ({answer}), expected to hold {approval}"
+                ));
+            }
+            (Expected::Void(step, reason, commit, _), Ok(holds)) => {
+                wrong.push(format!(
+                    "{label}: held {holds:?}, expected {:?}",
+                    (step, reason, commit)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A void answer's text names its step, its commit or path (control
+/// characters escaped) and its reason.
+#[test]
+fn a_void_answer_reads_as_text() {
+    let answer = ApprovalVoid {
+        step: Some(4),
+        reason: ApprovalReason::MergeConflict,
+        commit: None,
+        path: Some("a\0b".to_owned()),
+    };
+    assert_eq!(answer.to_string(), "step 4: a\\u{0}b: merge_conflict");
+}
