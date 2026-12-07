@@ -1,13 +1,29 @@
-//! Factory definitions: the workflow and the agents a repository commits under
-//! `.manyhands/factory/`, read from Git objects at a branch tip and validated.
+//! The factory: its definitions, and the checks that judge what an agent's run
+//! produced.
 //!
-//! Nothing here depends on GPUI. Every fault in a file is a
-//! [`DefinitionProblem`] with its dotted location, not only the first.
+//! The definitions are the workflow and the agents a repository commits under
+//! `.manyhands/factory/`, read from Git objects at a branch tip and validated.
+//! Every fault in a file is a [`DefinitionProblem`] with its dotted location,
+//! not only the first.
+//!
+//! The checks read the clone of a run and judge it from its Git objects:
+//! [`guard`] decides whether a worker's refs and commits may be published
+//! (rules 1 to 7 and the checks of every new commit), and [`approval_check`]
+//! decides whether a person's approval still holds for a ticket about to be
+//! closed. Neither changes the clone.
+//!
+//! Nothing here depends on GPUI.
 
 mod agent;
+mod approval;
 mod diff;
 mod digest;
 mod governance;
+mod guard;
+mod history;
+mod identity;
+mod merge;
+mod paths;
 mod problems;
 mod prompt;
 mod read;
@@ -18,11 +34,20 @@ mod workflow;
 mod write;
 
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
+pub use approval::{
+    ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
+};
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
     RepositoryGovernance, governance,
+};
+pub use guard::{
+    GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
+};
+pub use identity::{
+    DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};
@@ -56,9 +81,23 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod agent_tests;
 #[cfg(test)]
+mod approval_tests;
+#[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
 mod governance_tests;
+#[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
+mod history_fixture;
+#[cfg(test)]
+mod history_tests;
+#[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
+mod paths_tests;
 #[cfg(test)]
 mod problems_tests;
 #[cfg(test)]
