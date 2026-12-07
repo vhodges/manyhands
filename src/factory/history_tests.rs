@@ -1265,6 +1265,13 @@ enum Held {
     /// A `TooLarge` naming this tree, with nothing more held than before the
     /// snapshot began: it refused before it enumerated.
     Refused(Oid),
+    /// The snapshot is taken, and the check then holds exactly this many
+    /// paths and path bytes in all.
+    Totals(usize, usize),
+    /// One expectation per commit, in order.
+    Each(Vec<Held>),
+    /// Nothing is judged for this commit.
+    Skip,
 }
 
 type SnapshotRow = (String, Box<dyn Fn(&World) -> (Bounds, Vec<Oid>, Held)>);
@@ -1432,9 +1439,15 @@ fn snapshots() {
                 snapshot_paths: 4,
                 ..Bounds::DEFAULT
             };
-            let held = Held::Paths(vec![
-                ("c", version(world, "c", REGULAR)),
-                ("d", version(world, "d", REGULAR)),
+            let held = Held::Each(vec![
+                Held::Paths(vec![
+                    ("a", version(world, "a", REGULAR)),
+                    ("b", version(world, "b", REGULAR)),
+                ]),
+                Held::Paths(vec![
+                    ("c", version(world, "c", REGULAR)),
+                    ("d", version(world, "d", REGULAR)),
+                ]),
             ]);
             (
                 bounds,
@@ -1467,8 +1480,51 @@ fn snapshots() {
             (
                 bounds,
                 vec![commit_of(world, one, "one"), commit_of(world, two, "two")],
-                Held::Refused(two),
+                Held::Each(vec![Held::Count(2), Held::Refused(two)]),
             )
+        },
+    ));
+
+    // Path bytes in all across snapshots: `a` and `bb` are 3 bytes, `cc` and `dd` 4.
+    fn bytes_across(world: &World, bound: usize) -> (Bounds, Vec<Oid>, Oid) {
+        let one = world.raw_tree(
+            &[
+                (b"a", REGULAR, file(world, "a")),
+                (b"bb", REGULAR, file(world, "b")),
+            ],
+            true,
+        );
+        let two = world.raw_tree(
+            &[
+                (b"cc", REGULAR, file(world, "c")),
+                (b"dd", REGULAR, file(world, "d")),
+            ],
+            true,
+        );
+        let bounds = Bounds {
+            snapshot_bytes: bound,
+            ..Bounds::DEFAULT
+        };
+        (
+            bounds,
+            vec![commit_of(world, one, "one"), commit_of(world, two, "two")],
+            two,
+        )
+    }
+    rows.push(snapshot_row(
+        "two snapshots of 3 and 4 path bytes at a bound of 7",
+        |world| {
+            let (bounds, commits, _) = bytes_across(world, 7);
+            let held = Held::Each(vec![Held::Totals(2, 3), Held::Totals(4, 7)]);
+            (bounds, commits, held)
+        },
+    ));
+    rows.push(snapshot_row(
+        "two snapshots of 3 and 4 path bytes at a bound of 6",
+        |world| {
+            let (bounds, commits, two) = bytes_across(world, 6);
+            let held = Held::Each(vec![Held::Totals(2, 3), Held::Refused(two)]);
+            (bounds, commits, held)
         },
     ));
 
@@ -1586,40 +1642,56 @@ fn snapshots() {
         let (bounds, commits, want) = setup(&world);
         let repository = world.reopen();
         let reader = Reader::new(&repository, bounds);
-        let mut last = None;
-        let mut before = reader.held();
-        for commit in commits {
-            before = reader.held();
-            last = Some(snapshot(&reader, commit));
-        }
-        let last = last.expect("a row with a commit");
-        match (want, last) {
-            (Held::Paths(expected), Ok(taken)) => {
-                let actual: Vec<(Vec<u8>, Version)> = taken.paths.into_iter().collect();
-                let expected: Vec<(Vec<u8>, Version)> = expected
-                    .into_iter()
-                    .map(|(path, version)| (path.as_bytes().to_vec(), version))
-                    .collect();
-                expect(&mut wrong, &label, actual, expected);
+        let wants = match want {
+            Held::Each(wants) => wants,
+            last => {
+                // Only the last snapshot of the row is judged.
+                let mut wants: Vec<Held> = commits.iter().skip(1).map(|_| Held::Skip).collect();
+                wants.push(last);
+                wants
             }
-            (Held::Count(count), Ok(taken)) => {
-                expect(&mut wrong, &label, taken.paths.len(), count);
+        };
+        assert_eq!(wants.len(), commits.len(), "{label}: one want per commit");
+        for (commit, want) in commits.into_iter().zip(wants) {
+            let before = reader.held();
+            let result = snapshot(&reader, commit);
+            match (want, result) {
+                (Held::Skip, _) => {}
+                (Held::Paths(expected), Ok(taken)) => {
+                    let actual: Vec<(Vec<u8>, Version)> = taken.paths.into_iter().collect();
+                    let expected: Vec<(Vec<u8>, Version)> = expected
+                        .into_iter()
+                        .map(|(path, version)| (path.as_bytes().to_vec(), version))
+                        .collect();
+                    expect(&mut wrong, &label, actual, expected);
+                }
+                (Held::Count(count), Ok(taken)) => {
+                    expect(&mut wrong, &label, taken.paths.len(), count);
+                }
+                (Held::Totals(paths, bytes), Ok(_)) => {
+                    expect(
+                        &mut wrong,
+                        &format!("{label}, what is held"),
+                        reader.held(),
+                        (paths, bytes),
+                    );
+                }
+                (Held::Refused(tree), Err(problem)) => {
+                    expect(
+                        &mut wrong,
+                        &label,
+                        problem,
+                        HistoryProblem::TooLarge(Some(tree)),
+                    );
+                    expect(
+                        &mut wrong,
+                        &format!("{label}, what is held"),
+                        reader.held(),
+                        before,
+                    );
+                }
+                (_, answer) => wrong.push(format!("{label}: {answer:?}")),
             }
-            (Held::Refused(tree), Err(problem)) => {
-                expect(
-                    &mut wrong,
-                    &label,
-                    problem,
-                    HistoryProblem::TooLarge(Some(tree)),
-                );
-                expect(
-                    &mut wrong,
-                    &format!("{label}, what is held"),
-                    reader.held(),
-                    before,
-                );
-            }
-            (_, answer) => wrong.push(format!("{label}: {answer:?}")),
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

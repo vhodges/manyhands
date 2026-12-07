@@ -650,9 +650,12 @@ pub(crate) fn merge_path(
 }
 
 /// The merge of `ours` and `theirs` over `base`, path by path (K-6): every
-/// path that is not absent from it, in path order. A path that is a file in
-/// the merge while another path is below it is a conflict, and so is each
-/// path below it, since no tree holds both.
+/// path that is not absent from it, in path order. Where one side has a file
+/// (a non-folder version) at a path and the other side has a path below it,
+/// that path is a conflict, whatever the base holds and whether or not the
+/// file side changed it, and so is every path below it on either side: no
+/// tree holds both. Each side is probed once per path with a range query on
+/// the other, so the merge is O(N log N).
 pub(crate) fn merge_paths(
     base: &Snapshot,
     ours: &Snapshot,
@@ -674,22 +677,22 @@ pub(crate) fn merge_paths(
         }
     }
     let mut clashes: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for (path, outcome) in &merged {
-        if !matches!(outcome, Merged::Version(_)) {
-            continue;
-        }
-        let mut folder = path.clone();
-        folder.push(b'/');
-        let below = merged
-            .range::<[u8], _>((Bound::Included(folder.as_slice()), Bound::Unbounded))
-            .take_while(|(other, _)| other.starts_with(&folder));
-        let mut found = false;
-        for (other, _) in below {
-            clashes.insert(other.clone());
-            found = true;
-        }
-        if found {
-            clashes.insert(path.clone());
+    for (file_side, folder_side) in [(ours, theirs), (theirs, ours)] {
+        for path in file_side.paths.keys() {
+            let mut folder = path.clone();
+            folder.push(b'/');
+            let below = folder_side
+                .paths
+                .range::<[u8], _>((Bound::Included(folder.as_slice()), Bound::Unbounded))
+                .take_while(|(other, _)| other.starts_with(&folder));
+            let mut found = false;
+            for (other, _) in below {
+                clashes.insert(other.clone());
+                found = true;
+            }
+            if found {
+                clashes.insert(path.clone());
+            }
         }
     }
     for path in clashes {

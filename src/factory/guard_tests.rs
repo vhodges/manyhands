@@ -922,6 +922,91 @@ fn the_agents_changes() {
             );
             vec!["a".to_owned(), "a/b".to_owned()]
         }),
+        ("M and S file a, B folder a/b, T the folder", |run| {
+            let base = published(run, run.p, "base", &[("a", Some((b"file\n", REGULAR)))]);
+            let (path, text) = ticket_edit(run, "implementing");
+            let ours = published(run, base, "ours", &[(&path, Some((&text, REGULAR)))]);
+            let theirs = published(
+                run,
+                base,
+                "theirs",
+                &[("a", None), ("a/b", Some((b"folder\n", REGULAR)))],
+            );
+            give(run, ours);
+            publish_primary(run, theirs);
+            tip(
+                run,
+                &[ours, theirs],
+                &[("a", None), ("a/b", Some((b"folder\n", REGULAR)))],
+                |spec| spec,
+            );
+            vec!["a".to_owned(), "a/b".to_owned()]
+        }),
+        ("M and B file a, S folder a/b, T the folder", |run| {
+            let base = published(run, run.p, "base", &[("a", Some((b"file\n", REGULAR)))]);
+            let (path, text) = ticket_edit(run, "implementing");
+            let ours = published(
+                run,
+                base,
+                "ours",
+                &[
+                    (&path, Some((&text, REGULAR))),
+                    ("a", None),
+                    ("a/b", Some((b"folder\n", REGULAR))),
+                ],
+            );
+            let theirs = published(run, base, "theirs", &[("c", Some((b"c\n", REGULAR)))]);
+            give(run, ours);
+            publish_primary(run, theirs);
+            tip(
+                run,
+                &[ours, theirs],
+                &[("c", Some((b"c\n", REGULAR)))],
+                |spec| spec,
+            );
+            vec!["a".to_owned(), "a/b".to_owned()]
+        }),
+        ("S changed file a, B folder a/b, T the folder", |run| {
+            let base = published(run, run.p, "base", &[("a", Some((b"file\n", REGULAR)))]);
+            let (path, text) = ticket_edit(run, "implementing");
+            let ours = published(
+                run,
+                base,
+                "ours",
+                &[
+                    (&path, Some((&text, REGULAR))),
+                    ("a", Some((b"changed\n", REGULAR))),
+                ],
+            );
+            let theirs = published(
+                run,
+                base,
+                "theirs",
+                &[("a", None), ("a/b", Some((b"folder\n", REGULAR)))],
+            );
+            give(run, ours);
+            publish_primary(run, theirs);
+            tip(
+                run,
+                &[ours, theirs],
+                &[("a", None), ("a/b", Some((b"folder\n", REGULAR)))],
+                |spec| spec,
+            );
+            vec!["a".to_owned(), "a/b".to_owned()]
+        }),
+        ("S folder a/b, B file a, T the folder", |run| {
+            let folder = published(
+                run,
+                run.s,
+                "folder",
+                &[("a/b", Some((b"folder\n", REGULAR)))],
+            );
+            let file = published(run, run.p, "file", &[("a", Some((b"file\n", REGULAR)))]);
+            give(run, folder);
+            publish_primary(run, file);
+            tip(run, &[folder, file], &[], |spec| spec);
+            vec!["a".to_owned(), "a/b".to_owned()]
+        }),
     ];
     let mut wrong = Vec::new();
     for (label, setup) in rows {
