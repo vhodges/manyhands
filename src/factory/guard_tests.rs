@@ -2199,6 +2199,21 @@ fn rule_5_elsewhere() {
         }),
         ("Jenkinsfile", |run| person_only(run, "Jenkinsfile")),
         (".travis.yml", |run| person_only(run, ".travis.yml")),
+        (".gitlab/ci/build.yml", |run| {
+            person_only(run, ".gitlab/ci/build.yml")
+        }),
+        ("bitbucket-pipelines.yml", |run| {
+            person_only(run, "bitbucket-pipelines.yml")
+        }),
+        (".drone.yml", |run| person_only(run, ".drone.yml")),
+        (".woodpecker.yml", |run| person_only(run, ".woodpecker.yml")),
+        (".woodpecker.yaml", |run| {
+            person_only(run, ".woodpecker.yaml")
+        }),
+        (".woodpecker/build.yml", |run| {
+            person_only(run, ".woodpecker/build.yml")
+        }),
+        (".Drone.YML", |run| person_only(run, ".Drone.YML")),
         (".GitHub/Workflows/x.yml", |run| {
             person_only(run, ".GitHub/Workflows/x.yml")
         }),
@@ -2995,6 +3010,52 @@ fn every_new_commit() {
                 tip(run, &[first], &[(".GitLab-CI.yml", None), WORK], |spec| {
                     spec
                 });
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "a .gitlab folder file added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first = run.worker_commit(
+                    &[s],
+                    &[(".gitlab/ci/build.yml", Some((b"job:\n", REGULAR)))],
+                );
+                tip(
+                    run,
+                    &[first],
+                    &[(".gitlab/ci/build.yml", None), WORK],
+                    |spec| spec,
+                );
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "a .woodpecker.yaml added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first =
+                    run.worker_commit(&[s], &[(".woodpecker.yaml", Some((b"x\n", REGULAR)))]);
+                tip(run, &[first], &[(".woodpecker.yaml", None), WORK], |spec| {
+                    spec
+                });
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "bitbucket-pipelines.yml added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first = run.worker_commit(
+                    &[s],
+                    &[("bitbucket-pipelines.yml", Some((b"x\n", REGULAR)))],
+                );
+                tip(
+                    run,
+                    &[first],
+                    &[("bitbucket-pipelines.yml", None), WORK],
+                    |spec| spec,
+                );
                 every_commit(first, GuardReason::PersonOnlyFile)
             },
         ),

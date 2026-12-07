@@ -200,6 +200,12 @@ pub(crate) const CI_PATHS: &[&[&str]] = &[
     &["azure-pipelines.yml"],
     &["jenkinsfile"],
     &[".travis.yml"],
+    &[".gitlab"],
+    &["bitbucket-pipelines.yml"],
+    &[".drone.yml"],
+    &[".woodpecker.yml"],
+    &[".woodpecker.yaml"],
+    &[".woodpecker"],
 ];
 
 /// Whether the root entry `name` is the first part of a CI path
