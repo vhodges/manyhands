@@ -187,9 +187,9 @@ const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DOCUMENT_DIRECTORY_DEPTH: usize = 16;
-const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_DOCUMENT_DIRECTORY_ENTRIES: usize = 100_000;
 const MAX_MANAGED_DIRECTORY_DEPTH: usize = 1;
-const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 1024;
+const MAX_MANAGED_DIRECTORY_ENTRIES: usize = 100_000;
 type LifecycleLeaseHook = (LifecycleLeasePhase, Box<dyn FnOnce() + Send>);
 type PollBoundaryHook = Box<dyn FnMut(FailurePoint, Option<usize>) + Send>;
 #[cfg(unix)]
@@ -11781,13 +11781,40 @@ fn collect_managed_sources(
     Ok(())
 }
 
+const MANAGED_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the managed item directories exceed the bounded canonical source traversal limit";
+const DOCUMENT_TRAVERSAL_LIMIT_MESSAGE: &str =
+    "the docs directory exceeds the bounded canonical source traversal limit";
+
 fn managed_traversal_limit_error(root: &Path, operation: RepositoryOperation) -> RepositoryError {
     RepositoryError::new(
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the managed item directories exceed the bounded canonical source traversal limit",
+        MANAGED_TRAVERSAL_LIMIT_MESSAGE,
     )
+}
+
+/// `error` told of `root`, when it is one of the canonical source
+/// traversal's own bounds, entries or depth, and not another `InvalidPath`.
+/// The traversal walks a worktree, whose path no error carries, so the
+/// error is rebuilt with the repository's root: same operation, kind and
+/// message.
+fn traversal_limit_error_at(error: RepositoryError, root: &Path) -> Option<RepositoryError> {
+    let is_limit = error.kind == RepositoryErrorKind::InvalidPath
+        && [
+            MANAGED_TRAVERSAL_LIMIT_MESSAGE,
+            DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
+        ]
+        .contains(&error.message.as_str());
+    is_limit.then(|| {
+        RepositoryError::new(
+            error.operation,
+            Some(root.to_owned()),
+            error.kind,
+            error.message,
+        )
+    })
 }
 
 fn collect_document_sources(
@@ -11834,7 +11861,7 @@ fn document_traversal_limit_error(root: &Path, operation: RepositoryOperation) -
         operation,
         Some(root.to_owned()),
         RepositoryErrorKind::InvalidPath,
-        "the docs directory exceeds the bounded canonical source traversal limit",
+        DOCUMENT_TRAVERSAL_LIMIT_MESSAGE,
     )
 }
 
