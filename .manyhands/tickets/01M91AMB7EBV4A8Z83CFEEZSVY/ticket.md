@@ -2,6 +2,7 @@
 slug: vh-pwd36
 deps:
 - 01M91AM8JV71BNVYGNJHXTCAPR
+- 01M998ZXJGAAEKNPAT1NB1WRF9
 cycle: '07'
 wave: '07'
 id: 01M91AMB7EBV4A8Z83CFEEZSVY
@@ -13,7 +14,7 @@ team: core
 manyhands_managed: true
 manyhands_kind: ticket
 ---
-Wave 07 Cycle 07 (docs/Waves/wave-07-implementation-queues.md). Design: docs/RFC/implementation-queues.md (approved 2026-12-04, merged as 032c2ffc), section "Workers", and the sandboxed steps of "The dispatcher"; decisions 6, 15, 19 and 20. PRD: docs/PRD/implementation-queues.md (0.2, approved 2026-12-04), `MH-WORKER-001`, `MH-WORKER-002`, `MH-TRUST-001` and `MH-OPS-003`. Design ticket: vh-z9tge. Depends on Cycle 06. Cycle 08 depends on it.
+Wave 07 Cycle 07 (docs/Waves/wave-07-implementation-queues.md). Design: docs/RFC/implementation-queues.md (approved 2026-12-04, merged as 032c2ffc), section "Workers", and the sandboxed steps of "The dispatcher"; decisions 6, 15, 19 and 20. PRD: docs/PRD/implementation-queues.md (0.2, approved 2026-12-04), `MH-WORKER-001`, `MH-WORKER-002`, `MH-TRUST-001` and `MH-OPS-003`. Design ticket: vh-z9tge. Depends on Cycle 06b (vh-ydygm), which depends on Cycle 06 (split on 2026-12-07). Cycle 08 depends on it.
 
 Scope:
 
