@@ -40,6 +40,8 @@ pub(crate) enum Visit {
     /// Trees the reader loads and parses, whatever for: each load counts one
     /// and its entries.
     Loads,
+    /// Entries the CI view scans below a root entry, once per distinct tree.
+    Ci,
 }
 
 /// Counts `n` entries visited by a check of `kind`; nothing outside tests.
@@ -70,6 +72,7 @@ pub(crate) mod visits {
             Visit::Tickets => "tickets",
             Visit::Pairs => "pairs",
             Visit::Loads => "loads",
+            Visit::Ci => "ci",
         }
     }
 

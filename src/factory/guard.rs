@@ -26,7 +26,8 @@ use super::{
     },
     identity::FactoryIdentity,
     paths::{
-        PathProblem, check_tree_names, ci_paths_of, fold, is_ci_path, is_ci_second, is_special,
+        PathProblem, check_tree_names, ci_paths_of, is_ci_path, is_ci_second, is_special,
+        special_fold,
     },
     workflow::Workflow,
 };
@@ -1080,6 +1081,10 @@ struct Judging<'a, 'r> {
     memo: Memo,
 }
 
+/// The entries of a folder that are the second part of a CI path: name and
+/// version.
+type CiChildren = Rc<Vec<(Vec<u8>, Version)>>;
+
 /// What K-14 has judged, so that a file or a tree shared by many commits is
 /// judged once: the verdict is a function of the blob or of the trees.
 #[derive(Default)]
@@ -1100,6 +1105,9 @@ struct Memo {
     folder_files: HashMap<Oid, Option<Version>>,
     /// The CI configuration of each root tree, built once.
     ci_views: HashMap<Oid, Rc<BTreeMap<Vec<u8>, Version>>>,
+    /// The CI entries of each folder below a root name, by the folder's tree
+    /// and the first part, scanned once.
+    ci_children: HashMap<(Oid, &'static str), CiChildren>,
 }
 
 /// The special projection of a tree: what it holds of special names
@@ -1908,7 +1916,7 @@ impl Judging<'_, '_> {
     /// Step 11, K-14, reported under rule 1 with the commit as the subject.
     /// For each new commit, parents first (X-7), the commits ready at once in
     /// ID order: the assigned ticket's file, each new ticket's, every other
-    /// ticket's, and the special files.
+    /// ticket's, the special files and the CI configuration (decision 17).
     fn check_every_commit(&mut self, statuses: &Statuses) -> Result<(), GuardRefusal> {
         let ticket = ticket_file(self.input.ticket);
         let returned = self.returned;
@@ -2153,9 +2161,12 @@ impl Judging<'_, '_> {
     }
 
     /// The CI configuration of a root tree ([`CI_PATHS`]): the root entries
-    /// that are the first part of a CI path, and, for `.github`, its entries
-    /// that are the second, each by its path as the tree spells it, with its
-    /// version. Built once per tree.
+    /// that are a one-part CI path, and, below a root folder that is the
+    /// first part of a longer one (`.github`), its entries that are the
+    /// second, each by its path as the tree spells it, with its version. A
+    /// root file or link that is only the first part of a longer path is no
+    /// CI path. Built once per tree; each name scanned and each entry made
+    /// counts toward K-3's entries in all, before the work (decision 10).
     fn ci_view(&mut self, tree: Oid) -> Result<Rc<BTreeMap<Vec<u8>, Version>>, GuardRefusal> {
         if let Some(done) = self.memo.ci_views.get(&tree) {
             return Ok(done.clone());
@@ -2168,24 +2179,56 @@ impl Judging<'_, '_> {
             if paths.is_empty() {
                 continue;
             }
+            reader.count_compared(1).map_err(history)?;
             let version = entry_version(&entry);
-            if version.mode != FOLDER_MODE || paths.iter().any(|parts| parts.len() == 1) {
+            if paths.iter().any(|parts| parts.len() == 1) {
                 view.insert(entry.name_bytes().to_vec(), version);
                 continue;
             }
-            let inside = reader.tree(version.id).map_err(history)?;
-            for child in inside.iter() {
-                if is_ci_second(&paths, child.name_bytes()) {
-                    let mut path = entry.name_bytes().to_vec();
-                    path.push(b'/');
-                    path.extend_from_slice(child.name_bytes());
-                    view.insert(path, entry_version(&child));
-                }
+            if version.mode != FOLDER_MODE {
+                continue;
+            }
+            let children = self.ci_children(version.id, paths[0][0], &paths)?;
+            reader.count_compared(children.len()).map_err(history)?;
+            for (child, version) in children.iter() {
+                let mut path = entry.name_bytes().to_vec();
+                path.push(b'/');
+                path.extend_from_slice(child);
+                view.insert(path, *version);
             }
         }
         let view = Rc::new(view);
         self.memo.ci_views.insert(tree, view.clone());
         Ok(view)
+    }
+
+    /// The entries of the folder `tree`, the second part of a CI path that
+    /// begins with `first` (`paths`, from [`ci_paths_of`]): scanned once per
+    /// distinct tree and first part, however many names of a root tree reach
+    /// it.
+    fn ci_children(
+        &mut self,
+        tree: Oid,
+        first: &'static str,
+        paths: &[&[&str]],
+    ) -> Result<CiChildren, GuardRefusal> {
+        if let Some(done) = self.memo.ci_children.get(&(tree, first)) {
+            return Ok(done.clone());
+        }
+        let reader = self.reader;
+        let inside = reader.tree(tree).map_err(history)?;
+        reader.count_compared(inside.len()).map_err(history)?;
+        visited(Visit::Ci, inside.len());
+        let children: Vec<(Vec<u8>, Version)> = inside
+            .iter()
+            .filter(|child| is_ci_second(paths, child.name_bytes()))
+            .map(|child| (child.name_bytes().to_vec(), entry_version(&child)))
+            .collect();
+        let children = Rc::new(children);
+        self.memo
+            .ci_children
+            .insert((tree, first), children.clone());
+        Ok(children)
     }
 
     /// Every CI path of the commit `oid` ([`CI_PATHS`], by any spelling a
@@ -2551,13 +2594,15 @@ impl Specials {
 }
 
 /// Whether `path` is a document's, a `.md` file under `docs/` as discovery
-/// reads it: the first part is `docs` once folded (K-9), so that `Docs/` and
-/// `DOCS/` count where a file system is case-insensitive.
+/// reads it: the first part is `docs` as a file system reads it (K-9: the
+/// ignorable code points removed and everything from a `:` dropped, as
+/// [`special_fold`] does, and folded), so that `Docs/`, `DOCS/` and a folder
+/// with a zero-width non-joiner count where a file system reads them so.
 fn is_document_path(path: &[u8]) -> bool {
     let Some(slash) = path.iter().position(|byte| *byte == b'/') else {
         return false;
     };
-    path.ends_with(b".md") && fold(&String::from_utf8_lossy(&path[..slash])) == "docs"
+    path.ends_with(b".md") && special_fold(&path[..slash]) == "docs"
 }
 
 /// The ID of the managed document `bytes` holds: its front matter has

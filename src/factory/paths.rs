@@ -206,6 +206,13 @@ pub(crate) const CI_PATHS: &[&[&str]] = &[
     &[".woodpecker.yml"],
     &[".woodpecker.yaml"],
     &[".woodpecker"],
+    &[".gitea", "workflows"],
+    &[".forgejo", "workflows"],
+    &["buildkite.yml"],
+    &["buildkite.yaml"],
+    &["buildkite.json"],
+    &[".build.yml"],
+    &[".builds"],
 ];
 
 /// Whether the root entry `name` is the first part of a CI path

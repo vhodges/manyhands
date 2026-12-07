@@ -2214,6 +2214,42 @@ fn rule_5_elsewhere() {
             person_only(run, ".woodpecker/build.yml")
         }),
         (".Drone.YML", |run| person_only(run, ".Drone.YML")),
+        (".gitea/workflows/x.yml", |run| {
+            person_only(run, ".gitea/workflows/x.yml")
+        }),
+        (".forgejo/workflows/x.yml", |run| {
+            person_only(run, ".forgejo/workflows/x.yml")
+        }),
+        ("buildkite.yml", |run| person_only(run, "buildkite.yml")),
+        ("buildkite.yaml", |run| person_only(run, "buildkite.yaml")),
+        ("buildkite.json", |run| person_only(run, "buildkite.json")),
+        (".build.yml", |run| person_only(run, ".build.yml")),
+        (".builds/a.yml", |run| person_only(run, ".builds/a.yml")),
+        ("a root file named .github", |run| {
+            let s = run.s;
+            tip(run, &[s], &[(".github", Some((b"x\n", REGULAR)))], |spec| {
+                spec
+            });
+            passed(stays_implementing)
+        }),
+        (
+            "do-zero-width-non-joiner-cs/evil.md with the assigned ticket's ID",
+            |run| {
+                let document = document_text(&run.ticket, "evil");
+                let s = run.s;
+                tip(
+                    run,
+                    &[s],
+                    &[("do\u{200c}cs/evil.md", Some((document.as_bytes(), REGULAR)))],
+                    |spec| spec,
+                );
+                refused(
+                    GuardRule::Elsewhere,
+                    GuardSubject::Path("do\u{200c}cs/evil.md".to_owned()),
+                    GuardReason::KnownId,
+                )
+            },
+        ),
         (".GitHub/Workflows/x.yml", |run| {
             person_only(run, ".GitHub/Workflows/x.yml")
         }),
@@ -2789,6 +2825,15 @@ fn ticket_versions(run: &mut Run, count: usize) -> (Vec<String>, usize) {
     (versions, bytes)
 }
 
+/// The file `path` added in one commit and removed in the next: K-14
+/// refuses the first for CI configuration.
+fn ci_added_then_removed(run: &mut Run, path: &str) -> Case {
+    let s = run.s;
+    let first = run.worker_commit(&[s], &[(path, Some((b"x\n", REGULAR)))]);
+    tip(run, &[first], &[(path, None), WORK], |spec| spec);
+    every_commit(first, GuardReason::PersonOnlyFile)
+}
+
 /// A published ticket branch's history in which the ticket was once at
 /// `merge_approved`: the older commit `o`, then S on it at `implementing`.
 /// Returns both.
@@ -3057,6 +3102,36 @@ fn every_new_commit() {
                     |spec| spec,
                 );
                 every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (".gitea/workflows/x.yml added and removed", |run| {
+            ci_added_then_removed(run, ".gitea/workflows/x.yml")
+        }),
+        (".forgejo/workflows/x.yml added and removed", |run| {
+            ci_added_then_removed(run, ".forgejo/workflows/x.yml")
+        }),
+        ("buildkite.yml added and removed", |run| {
+            ci_added_then_removed(run, "buildkite.yml")
+        }),
+        ("buildkite.yaml added and removed", |run| {
+            ci_added_then_removed(run, "buildkite.yaml")
+        }),
+        ("buildkite.json added and removed", |run| {
+            ci_added_then_removed(run, "buildkite.json")
+        }),
+        (".build.yml added and removed", |run| {
+            ci_added_then_removed(run, ".build.yml")
+        }),
+        (".builds/a.yml added and removed", |run| {
+            ci_added_then_removed(run, ".builds/a.yml")
+        }),
+        (
+            "a root file named .github added in one commit and removed in the next",
+            |run| {
+                let s = run.s;
+                let first = run.worker_commit(&[s], &[(".github", Some((b"x\n", REGULAR)))]);
+                tip(run, &[first], &[(".github", None), WORK], |spec| spec);
+                passed(stays_implementing)
             },
         ),
         (
@@ -3636,6 +3711,52 @@ const MERGES: usize = 100;
 /// that each hold a special file.
 const WIDE: usize = 300;
 
+/// Root names that fold to `.github` and share one tree, and the entries of
+/// that tree.
+const ALIASES: usize = 20;
+const CHILDREN: usize = 20;
+/// The entries-in-all bound at which the guard just builds the view of
+/// [`aliased_github`] with CI children (found by running it: one entry less
+/// is `too_large`): the `ALIASES * CHILDREN` entries of the view make most of it.
+const ALIASED_BOUND: usize = 492;
+
+/// A worker commit on S whose root has `ALIASES` names that fold to
+/// `.github`, each the one tree of `CHILDREN` names that fold to `workflows`
+/// (or `CHILDREN` names that are no CI path when `ci` is false), and the
+/// tip a clean tree on it. Returns the commit with the aliases.
+fn aliased_github(run: &mut Run, ci: bool) -> Oid {
+    let s = run.s;
+    let blob = run.world.repository.blob(b"x\n").unwrap();
+    let children: Vec<(Vec<u8>, u32, Oid)> = (0..CHILDREN)
+        .map(|number| {
+            let name = if ci {
+                format!("workflows{}", ".".repeat(number))
+            } else {
+                format!("other{number:03}")
+            };
+            (name.into_bytes(), REGULAR, blob)
+        })
+        .collect();
+    let github = tree_of(run, &children);
+    let root = run.world.repository.find_commit(s).unwrap().tree_id();
+    let mut entries = entries_of(run, root);
+    for number in 0..ALIASES {
+        let name = format!(".github{}", ".".repeat(number));
+        entries.push((name.into_bytes(), FOLDER, github));
+    }
+    let with_aliases = tree_of(run, &entries);
+    let first = run.world.commit(&CommitSpec {
+        tree: Some(with_aliases),
+        ..run.worker_spec(&[s], &[])
+    });
+    let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+    tip(run, &[first], &[], |spec| CommitSpec {
+        tree: Some(clean),
+        ..spec
+    });
+    first
+}
+
 /// The checks that walk trees do work in proportion to the entries they
 /// validate and not to the routes to them or the commits that change them:
 /// rule 7's walk goes only along the new ticket's own folders, and K-14's
@@ -3665,6 +3786,54 @@ fn the_walks_stay_bounded() {
                 run.returned.push((ticket_branch(&id), tip));
                 visits::limit(Visit::Walk, 100);
                 new_ticket("x", GuardReason::OutsideTheNewTicket)
+            },
+        ),
+        (
+            "root aliases of .github that share one tree, with children that fold to workflows",
+            |run| {
+                let first = aliased_github(run, true);
+                visits::limit(Visit::Ci, CHILDREN);
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        ("the same aliases past the entries-in-all bound", |run| {
+            aliased_github(run, true);
+            visits::limit(Visit::Ci, CHILDREN);
+            Case {
+                bounds: Bounds {
+                    entries_in_all: ALIASED_BOUND - 1,
+                    ..Bounds::DEFAULT
+                },
+                expected: Expected::Refused(
+                    GuardRule::Repository,
+                    GuardSubject::Repository,
+                    GuardReason::TooLarge,
+                    None,
+                ),
+            }
+        }),
+        ("the same aliases at the entries-in-all bound", |run| {
+            let first = aliased_github(run, true);
+            visits::limit(Visit::Ci, CHILDREN);
+            Case {
+                bounds: Bounds {
+                    entries_in_all: ALIASED_BOUND,
+                    ..Bounds::DEFAULT
+                },
+                expected: Expected::Refused(
+                    GuardRule::NewCommits,
+                    GuardSubject::Commit(first),
+                    GuardReason::PersonOnlyFile,
+                    None,
+                ),
+            }
+        }),
+        (
+            "root aliases of .github that share one tree with no CI children",
+            |run| {
+                aliased_github(run, false);
+                visits::limit(Visit::Ci, CHILDREN);
+                passed(exactly_the_runs_commits)
             },
         ),
         (
