@@ -120,6 +120,26 @@ impl<T> Envelope<T> {
         )
     }
 
+    /// A completed read that answers with `code` and its data: `ok`, or
+    /// `already_applied` for a read that finds what it was asked to do done
+    /// (`factory approve --digest`). The outcome and message come from `code`.
+    pub fn read_answer(
+        command: impl Into<String>,
+        scope: Scope,
+        code: ResultCode,
+        data: T,
+    ) -> Self {
+        debug_assert!(
+            matches!(code, ResultCode::Ok | ResultCode::AlreadyApplied),
+            "a read answers ok or already_applied with data"
+        );
+        let mut answer = Self::read(command.into(), scope, code, Some(data), Vec::new());
+        // As a mutation's: a code with no failure class is `noop` for
+        // `already_applied` and `success` otherwise.
+        answer.outcome = Outcome::of_mutation(false, code, &answer.effects, false);
+        answer
+    }
+
     /// A read that returned no data. The outcome and message come from
     /// `code`, which must not be `ResultCode::Ok`.
     pub fn failure(
@@ -408,12 +428,18 @@ recovery_actions! {
     RepoInspect => "repo.inspect", ["root"];
     /// Resume the operation the action names.
     OperationResume => "operation.resume", [];
+    /// Show the operation the action names: the one whose unfinished row
+    /// stands in the result's way, and whose it is.
+    OperationShow => "operation.show", [];
     /// Submit the request `request_id` again.
     RequestRetry => "request.retry", ["request_id"];
     /// Prepare the command again for a new confirmation.
     RequestPrepare => "request.prepare", [];
     /// Cancel the request `request_id`, then submit it once more: that
-    /// call ends it cancelled and lets go of what it holds.
+    /// call ends it cancelled and lets go of what it holds. A `document
+    /// promote` or `ticket close` that answers `cancelled` lets go of a child
+    /// it has stopped but is not ended: its record stays, and the same request
+    /// submitted again continues it.
     RequestCancel => "request.cancel", ["request_id"];
     /// Abandon the operation the action names, in the repository at `root`.
     OperationAbandon => "operation.abandon", ["root"];
@@ -423,6 +449,9 @@ recovery_actions! {
     HostApprove => "host.approve", ["authority", "root"];
     /// Replace the pin of the host `authority` for the repository at `root`.
     HostReplace => "host.replace", ["authority", "root"];
+    /// List the contexts of the repository at `root` whose publication
+    /// history is unknown, and choose a repair for each.
+    RemoteHistory => "remote.history", ["root"];
 }
 
 impl Serialize for RecoveryActionKind {
@@ -519,8 +548,9 @@ macro_rules! result_codes {
                 }
             }
 
-            /// The code's own class: `None` only for `ok` and for
-            /// `already_applied`, a no-op. For the class of a result, which
+            /// The code's own class: `None` only for `ok`, for
+            /// `already_applied`, a no-op, and for `already_closing`, a
+            /// success. For the class of a result, which
             /// also depends on its outcome, see `Envelope::failure_class`.
             pub const fn failure_class(self) -> Option<FailureClass> {
                 match self {
@@ -640,6 +670,14 @@ result_codes! {
         "The published branch was deleted on the remote.";
     PushRejected => "push_rejected", Some(FailureClass::Blocked),
         "The remote rejected the push.";
+    PrimaryHasLocalCommits => "primary_has_local_commits", Some(FailureClass::Blocked),
+        "The local primary branch has commits the remote does not have.";
+    SetupPending => "setup_pending", Some(FailureClass::Blocked),
+        "The repository's Manyhands setup has not merged yet.";
+    RemotePrimaryMissing => "remote_primary_missing", Some(FailureClass::Blocked),
+        "The remote has no primary branch to set up from.";
+    RemoteAlreadySetUp => "remote_already_set_up", Some(FailureClass::Blocked),
+        "The remote's primary already holds a Manyhands configuration.";
     NoSelectedKey => "no_selected_key", Some(FailureClass::Blocked),
         "No key is selected.";
     KeyUnavailable => "key_unavailable", Some(FailureClass::Blocked),
@@ -672,6 +710,12 @@ result_codes! {
         "The request was cancelled.";
     AlreadyApplied => "already_applied", None,
         "The request was already applied; nothing changed.";
+    AlreadyClosing => "already_closing", None,
+        "The ticket's branch already holds a closure.";
+    PublicationOff => "publication_off", Some(FailureClass::Blocked),
+        "Publication is off for this registration.";
+    PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked),
+        "This repository works by pull requests; the command needs a direct repository.";
 }
 
 impl ResultCode {
@@ -818,6 +862,14 @@ problem_codes! {
         "List each dependency once.";
     InvalidSlug => "invalid_slug", Some("invalid-slug"),
         "Correct the short code, or remove it.";
+    InvalidQueue => "invalid_queue", Some("invalid-queue"),
+        "Write the queue as one name without control characters, or remove it.";
+    InvalidPriority => "invalid_priority", Some("invalid-priority"),
+        "Write the priority as a whole number from 0 to 2147483647, without quotes, or remove it.";
+    InvalidAssignee => "invalid_assignee", Some("invalid-assignee"),
+        "Write the assignee as Name <address>, or remove it.";
+    InvalidWorker => "invalid_worker", Some("invalid-worker"),
+        "Give the worker record both worker, as Name <address>, and worker_since, as a UTC time, or remove both.";
     MetadataNotRepresentable => "metadata_not_representable", None,
         "Rewrite the metadata so that it can be represented as JSON.";
     RelationshipNotATicket => "relationship_not_a_ticket", None,
@@ -826,6 +878,14 @@ problem_codes! {
         "Break the cycle between the tickets' dependencies.";
     ParentCycle => "parent_cycle", None,
         "Break the cycle between the tickets' parents.";
+    OperationsUnreadable => "operations_unreadable", None,
+        "The repository's unfinished operations could not be read; run operation list for the reason.";
+    SetupUnreadable => "setup_unreadable", None,
+        "The repository's pending setup could not be read, and repo setup-cancel reads it too, so it cannot clear it; repo remove drops the record with the registration, and leaves the setup branches.";
+    PrimaryNotCheckedOut => "primary_not_checked_out", None,
+        "The root checkout is not on the primary branch, so polls do not bring merges in, and a setup does not activate, until it is: check out the primary branch.";
+    PrimaryDirty => "primary_dirty", None,
+        "The root checkout has changes or an operation in progress, so polls do not bring merges in, and a setup does not activate, until it is clean: commit, move or remove them.";
     UnknownProblem => "unknown_problem", None,
         "Refresh the index; if the problem remains, inspect the file.";
 }

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory approve",
+  "description": "The definition files waiting for the owner's approval in the factory's own data directory, each with its diff, and what an approval by digest approved. Without --digest, `approved` is empty. A registration whose published tip was not read is listed under `unread`, and its approvals are not offered as removals.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "factory_directory",
+    "waiting",
+    "unread",
+    "approved"
+  ],
+  "properties": {
+    "factory_directory": {
+      "description": "The factory directory the answer was made from.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "exists"
+      ],
+      "properties": {
+        "path": {
+          "description": "The directory MANYHANDS_FACTORY_DIR names, else the platform default; null when none could be determined.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exists": {
+          "description": "Whether it is there. Nothing creates it.",
+          "type": "boolean"
+        }
+      }
+    },
+    "waiting": {
+      "description": "The files that still wait, by source, path and digest, in the order of the registrations' roots. A workflow.toml is listed as removed only when no readable registration of its URL holds it.",
+      "type": "array",
+      "items": {
+        "$ref": "factory_waiting_file.schema.json"
+      }
+    },
+    "unread": {
+      "description": "The registrations whose published tip was not read.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "root",
+          "reason",
+          "code"
+        ],
+        "properties": {
+          "root": {
+            "description": "The registration's root.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "no_published_primary: it has none, or no tracking ref for it. no_url: it has no URL to key approvals by. setup_pending: its setup is still pending. unreadable: its set or configuration could not be read, with the code. A registration that is unread offers no removal of its source's approvals.",
+            "type": "string",
+            "enum": [
+              "no_published_primary",
+              "no_url",
+              "setup_pending",
+              "unreadable"
+            ]
+          },
+          "code": {
+            "description": "The result code an unreadable registration failed with; null for the other reasons.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "approved": {
+      "description": "The files this answer approved: every entry with the digest, in one transaction. Empty for a listing and for an already_applied answer.",
+      "type": "array",
+      "items": {
+        "$ref": "factory_waiting_file.schema.json"
+      }
+    }
+  }
+}

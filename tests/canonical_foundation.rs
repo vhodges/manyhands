@@ -3,11 +3,12 @@ mod support;
 use std::{fs, path::PathBuf, str::FromStr};
 
 use manyhands::canonical::{
-    CONFIG_PATH, CanonicalItem, InitialsProblem, ItemId, RELATIONSHIP_KEYS, RelationshipProblem,
-    RelationshipProblemCode, RepositoryConfig, SlugSettingsProblem, Ticket, TicketRelationships,
-    ValidationCode, compose_slug, derive_initials, is_valid_slug, normalize_initials,
-    normalized_slug, ordered_comment_threads, parse_item, parse_repository_config, serialize_item,
-    serialize_repository_config, short_code, slug_settings, ticket_relationships, validate_context,
+    CONFIG_PATH, CanonicalItem, ForgeKind, ForgeSetting, InitialsProblem, Integration, ItemId,
+    RELATIONSHIP_KEYS, RelationshipProblem, RelationshipProblemCode, RepositoryConfig,
+    SlugSettingsProblem, Ticket, TicketRelationships, ValidationCode, compose_slug,
+    derive_initials, is_valid_slug, normalize_initials, normalized_slug, ordered_comment_threads,
+    parse_item, parse_repository_config, serialize_item, serialize_repository_config, short_code,
+    slug_settings, ticket_relationships, validate_context,
 };
 use std::path::Path;
 
@@ -329,7 +330,7 @@ fn config_reports_structured_errors_for_invalid_input() {
             ValidationCode::InvalidField,
         ),
         (
-            "format_version = 2\nprimary_branch = \"main\"",
+            "format_version = 3\nprimary_branch = \"main\"",
             ValidationCode::InvalidField,
         ),
         ("format_version = 1", ValidationCode::MissingField),
@@ -358,6 +359,231 @@ fn config_reports_structured_errors_for_invalid_input() {
         assert_eq!(error.code, code, "{source}");
         assert!(!error.message.is_empty());
     }
+}
+
+#[test]
+fn repository_config_mode_and_forge_rules() {
+    const HEAD_1: &str = "format_version = 1\nprimary_branch = \"main\"\n";
+    const HEAD_2: &str = "format_version = 2\nprimary_branch = \"main\"\n";
+    const REMOTE: &str = "publication_remote = \"origin\"\n";
+    let accepted = [
+        (HEAD_1.to_owned(), Integration::Direct, None),
+        (HEAD_2.to_owned(), Integration::Direct, None),
+        (
+            format!("{HEAD_1}integration = \"direct\"\n"),
+            Integration::Direct,
+            None,
+        ),
+        (
+            format!("{HEAD_2}{REMOTE}integration = \"pull_request\"\n"),
+            Integration::PullRequest,
+            None,
+        ),
+        (
+            format!(
+                "{HEAD_2}{REMOTE}integration = \"pull_request\"\n[forge]\nkind = \"bitbucket-data-center\"\nweb_url = \"https://bitbucket.example.com\"\nextra = true\n"
+            ),
+            Integration::PullRequest,
+            Some(ForgeSetting {
+                kind: Some(ForgeKind::BitbucketDataCenter),
+                web_url: Some("https://bitbucket.example.com".into()),
+                pull_request_url: None,
+            }),
+        ),
+        (
+            format!(
+                "{HEAD_1}[forge]\npull_request_url = \"https://forge.example/new?from={{source}}\"\n"
+            ),
+            Integration::Direct,
+            Some(ForgeSetting {
+                kind: None,
+                web_url: None,
+                pull_request_url: Some("https://forge.example/new?from={source}".into()),
+            }),
+        ),
+        (
+            format!(
+                "{HEAD_1}[forge]\nkind = \"gitlab\"\nweb_url = \"http://gitlab.example.com\"\n"
+            ),
+            Integration::Direct,
+            Some(ForgeSetting {
+                kind: Some(ForgeKind::Gitlab),
+                web_url: Some("http://gitlab.example.com".into()),
+                pull_request_url: None,
+            }),
+        ),
+        (
+            format!("{HEAD_1}[forge]\nkind = \"github\"\n"),
+            Integration::Direct,
+            Some(ForgeSetting {
+                kind: Some(ForgeKind::Github),
+                web_url: None,
+                pull_request_url: None,
+            }),
+        ),
+    ];
+    for (source, integration, forge) in accepted {
+        let parsed = parse_repository_config(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        assert_eq!(parsed.integration(), integration, "{source}");
+        assert_eq!(parsed.forge(), forge, "{source}");
+        let written = serialize_repository_config(&parsed).unwrap();
+        assert_eq!(
+            parse_repository_config(&written).unwrap(),
+            parsed,
+            "{source}"
+        );
+    }
+
+    let version_message = "unsupported format_version; expected 1 or 2";
+    let mode_message = "integration must be \"direct\" or \"pull_request\"";
+    let kind_message =
+        "forge.kind must be one of bitbucket-cloud, bitbucket-data-center, github, gitlab";
+    let web_url_message = "forge.web_url must be an absolute http or https URL";
+    let template_message = "forge.pull_request_url must contain {source}";
+    let template_url_message = "forge.pull_request_url must be an absolute http or https URL";
+    let refused = [
+        (
+            format!("{HEAD_1}{REMOTE}integration = \"pull_request\"\n"),
+            "integration = \"pull_request\" requires format_version = 2",
+        ),
+        (
+            format!("{HEAD_2}integration = \"pull_request\"\n"),
+            "integration = \"pull_request\" requires publication_remote",
+        ),
+        (
+            format!("{HEAD_2}{REMOTE}integration = \"Pull_Request\"\n"),
+            mode_message,
+        ),
+        (format!("{HEAD_2}{REMOTE}integration = 1\n"), mode_message),
+        (
+            "format_version = 3\nprimary_branch = \"main\"\n".into(),
+            version_message,
+        ),
+        (
+            "format_version = 0\nprimary_branch = \"main\"\n".into(),
+            version_message,
+        ),
+        (
+            format!("{HEAD_2}forge = \"github\"\n"),
+            "forge must be a table",
+        ),
+        (
+            format!("{HEAD_2}[forge]\n"),
+            "forge needs a kind or a pull_request_url",
+        ),
+        (
+            format!("{HEAD_2}[forge]\nweb_url = \"https://example.com\"\n"),
+            "forge needs a kind or a pull_request_url",
+        ),
+        (
+            format!("{HEAD_2}[forge]\nkind = \"GitHub\"\n"),
+            kind_message,
+        ),
+        (format!("{HEAD_2}[forge]\nkind = 1\n"), kind_message),
+        (
+            format!("{HEAD_2}[forge]\nkind = \"github\"\nweb_url = \"bitbucket.example.com\"\n"),
+            web_url_message,
+        ),
+        (
+            format!(
+                "{HEAD_2}[forge]\nkind = \"github\"\nweb_url = \"https://bitbucket example.com\"\n"
+            ),
+            web_url_message,
+        ),
+        (
+            format!("{HEAD_2}[forge]\nkind = \"github\"\nweb_url = \"https://\"\n"),
+            web_url_message,
+        ),
+        (
+            format!(
+                "{HEAD_2}[forge]\nkind = \"github\"\nweb_url = \"https://exa\\u0007mple.com\"\n"
+            ),
+            web_url_message,
+        ),
+        (
+            format!("{HEAD_2}[forge]\nkind = \"github\"\nweb_url = 3\n"),
+            web_url_message,
+        ),
+        (
+            format!("{HEAD_2}[forge]\npull_request_url = \"/new?from={{source}}\"\n"),
+            template_url_message,
+        ),
+        (
+            format!("{HEAD_2}[forge]\npull_request_url = \"https://forge.example/new\"\n"),
+            template_message,
+        ),
+    ];
+    for (source, message) in refused {
+        let error = parse_repository_config(&source).unwrap_err();
+        assert_eq!(error.code, ValidationCode::InvalidField, "{source}");
+        assert_eq!(error.message, message, "{source}");
+        assert_eq!(error.path.to_string_lossy(), CONFIG_PATH);
+    }
+
+    // The serializer applies the same rules to a hand-built configuration.
+    let mut built = parse_repository_config(HEAD_1).unwrap();
+    built.unknown.insert(
+        "integration".into(),
+        toml::Value::String("pull_request".into()),
+    );
+    assert_eq!(built.integration(), Integration::PullRequest);
+    let error = serialize_repository_config(&built).unwrap_err();
+    assert_eq!(error.code, ValidationCode::InvalidField);
+    assert_eq!(
+        error.message,
+        "integration = \"pull_request\" requires publication_remote"
+    );
+    built.unknown.insert(
+        "integration".into(),
+        toml::Value::String("Pull_Request".into()),
+    );
+    assert_eq!(built.integration(), Integration::Direct);
+    assert_eq!(
+        serialize_repository_config(&built).unwrap_err().message,
+        mode_message
+    );
+    built.unknown.remove("integration");
+    built
+        .unknown
+        .insert("forge".into(), toml::Value::Table(toml::Table::new()));
+    assert_eq!(built.forge(), None);
+    assert!(serialize_repository_config(&built).is_err());
+}
+
+#[test]
+fn repository_config_written_bytes() {
+    let direct = "format_version = 1\nprimary_branch = \"main\"\n";
+    let parsed = parse_repository_config(direct).unwrap();
+    assert_eq!(serialize_repository_config(&parsed).unwrap(), direct);
+
+    let version_two_direct =
+        parse_repository_config("format_version = 2\nprimary_branch = \"main\"\n").unwrap();
+    assert_eq!(
+        serialize_repository_config(&version_two_direct).unwrap(),
+        direct
+    );
+
+    let mut pull_request = parse_repository_config(direct).unwrap();
+    pull_request.publication_remote = Some("origin".into());
+    pull_request.unknown.insert(
+        "integration".into(),
+        toml::Value::String("pull_request".into()),
+    );
+    assert_eq!(
+        serialize_repository_config(&pull_request).unwrap(),
+        "format_version = 2\nintegration = \"pull_request\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n"
+    );
+
+    let with_forge = "format_version = 2\nintegration = \"pull_request\"\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n\n[forge]\nextra = true\nkind = \"github\"\n";
+    let parsed = parse_repository_config(with_forge).unwrap();
+    let written = serialize_repository_config(&parsed).unwrap();
+    assert_eq!(written, with_forge);
+    let reparsed = parse_repository_config(&written).unwrap();
+    assert_eq!(reparsed.forge().unwrap().kind, Some(ForgeKind::Github));
+    assert_eq!(
+        reparsed.unknown["forge"]["extra"],
+        toml::Value::Boolean(true)
+    );
 }
 
 #[test]
@@ -444,6 +670,55 @@ fn document_title_update_validation_is_pathless() {
     let error = document.set_title(String::new()).unwrap_err();
 
     assert!(error.path.as_os_str().is_empty());
+}
+
+#[test]
+fn a_documents_unknown_keys_keep_their_file_order_after_its_known_keys() {
+    let source = "---\ntitle: CLI Contract RFC\ndate: 2026-10-05\nstatus: approved\n\
+         author: Ada\nmanyhands_managed: true\nmanyhands_kind: document\n\
+         id: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n---\n\n# CLI Contract RFC\n";
+
+    assert_serializes_to(
+        "docs/RFC/cli-contract.md",
+        source,
+        "---\ndate: 2026-10-05\nstatus: approved\nauthor: Ada\n\
+         id: 01ARZ3NDEKTSV4RRFFQ69G5FAV\ntitle: CLI Contract RFC\n\
+         manyhands_managed: true\nmanyhands_kind: document\n---\n\n# CLI Contract RFC\n",
+    );
+}
+
+#[test]
+fn a_tickets_unknown_keys_keep_their_file_order_after_its_known_keys() {
+    let source = "---\nmanyhands_managed: true\nmanyhands_kind: ticket\n\
+         id: 01ARZ3NDEKTSV4RRFFQ69G5FAX\ntitle: Shared-Key Registry\ntype: cycle\n\
+         status: closed\nproject: manyhands\nteam: core\nclosed_at: 2026-10-05T00:30:17Z\n\
+         closed_by: lin\nwave: '02'\ncycle: '01'\nestimate: 3\n---\n\nBody.\n";
+
+    assert_serializes_to(
+        ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FAX/ticket.md",
+        source,
+        "---\nwave: '02'\ncycle: '01'\nestimate: 3\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAX\n\
+         title: Shared-Key Registry\ntype: cycle\nstatus: closed\nproject: manyhands\n\
+         team: core\nclosed_at: 2026-10-05T00:30:17Z\nclosed_by: lin\n\
+         manyhands_managed: true\nmanyhands_kind: ticket\n---\n\nBody.\n",
+    );
+}
+
+#[test]
+fn a_comments_unknown_keys_keep_their_file_order_after_its_known_keys() {
+    let source = "---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAZ\nitem_id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\n\
+         parent_id: 01ARZ3NDEKTSV4RRFFQ69G5FAY\ncreated_at: 2026-09-30T12:34:56Z\n\
+         created_by: Ada\nmood: calm\nreactions:\n- eyes\nedited: false\n\
+         manyhands_managed: true\nmanyhands_kind: comment\n---\n\nA reply.\n";
+
+    assert_serializes_to(
+        ".manyhands/comments/01ARZ3NDEKTSV4RRFFQ69G5FAW/01ARZ3NDEKTSV4RRFFQ69G5FAZ.md",
+        source,
+        "---\nmood: calm\nreactions:\n- eyes\nedited: false\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAZ\n\
+         item_id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\nparent_id: 01ARZ3NDEKTSV4RRFFQ69G5FAY\n\
+         created_at: 2026-09-30T12:34:56Z\ncreated_by: Ada\nmanyhands_managed: true\n\
+         manyhands_kind: comment\n---\n\nA reply.\n",
+    );
 }
 
 #[test]
@@ -714,6 +989,20 @@ fn assert_item_round_trip(path: &str, source: &str) {
     let serialized = serialize_item(&item).unwrap();
     assert!(serialized.ends_with(body));
     assert_eq!(parse_item(Path::new(path), &serialized).unwrap(), item);
+}
+
+/// The unknown keys come first, in the order `source` has them, and the
+/// known keys follow in their canonical order. Mapping equality ignores
+/// order, so the bytes are compared. Serializing what is written again
+/// changes nothing.
+fn assert_serializes_to(path: &str, source: &str, expected: &str) {
+    let item = parse_item(Path::new(path), source).unwrap();
+    let serialized = serialize_item(&item).unwrap();
+    assert_eq!(serialized, expected);
+
+    let reparsed = parse_item(Path::new(path), &serialized).unwrap();
+    assert_eq!(reparsed, item);
+    assert_eq!(serialize_item(&reparsed).unwrap(), serialized);
 }
 
 #[test]
@@ -1465,8 +1754,7 @@ fn relationship_fields_keep_their_values_through_serialization() {
 
 /// The front matter lines `serialize_item` writes in place of `extra` for a
 /// ticket laid out as the serializer lays one out: `extra` first, then the
-/// fields every ticket has. The parser keeps the order of the other keys
-/// only for a file in that layout.
+/// fields every ticket has.
 fn serialized_extra(extra: &str) -> String {
     let required = format!(
         "id: {RELATED_TICKET}\ntitle: Related\ntype: task\nstatus: open\n\

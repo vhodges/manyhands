@@ -9,12 +9,15 @@
     },
     "items": [
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:16:40Z",
         "closure": {
           "closed_at": "2026-09-30T12:34:56Z",
           "closed_by": "Ada Lovelace <ada@example.invalid>",
+          "merged_at": null,
+          "publication": null,
           "state": "closed"
         },
         "context": {
@@ -30,11 +33,15 @@
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": null,
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC1/ticket.md",
+        "priority": null,
         "problems": [],
         "project": null,
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [],
           "state": "closed"
@@ -45,15 +52,20 @@
         "team": null,
         "title": "Closed ticket",
         "type": "bug",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:15:00Z",
         "closure": {
           "closed_at": null,
           "closed_by": null,
+          "merged_at": null,
+          "publication": null,
           "state": "open"
         },
         "context": {
@@ -78,14 +90,18 @@
           "state": "current"
         },
         "kind": "ticket",
+        "merged_at": null,
         "observation": null,
         "parent": {
           "id": "01ARZ3NDEKTSV4RRFFQ69G5FC1",
           "state": "closed"
         },
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md",
+        "priority": 2,
         "problems": [],
         "project": "manyhands",
+        "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
@@ -108,9 +124,10 @@
           "labels": [
             "one",
             "two"
-          ],
-          "priority": 2
-        }
+          ]
+        },
+        "worker": null,
+        "worker_since": null
       }
     ]
   },

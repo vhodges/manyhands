@@ -38,35 +38,56 @@ mod admin;
 mod comments;
 mod credentials;
 mod dto;
+mod factory;
 mod graph;
 mod items;
+mod local_sync;
+pub(crate) mod pending_setup;
 mod resolve;
 mod status;
 
 pub(crate) use admin::identity_dto;
 pub(crate) use credentials::stored_authority;
 pub use dto::{
-    Accessibility, ChangeSource, ClosureDto, ClosureState, CommentDto, CommentListDto,
-    ConfigurationDto, ConfigurationState, CycleDto, CycleKind, CycleListDto, DependencyDirection,
+    Accessibility, AgentCheckDto, AgentListDto, AgentShowDto, AgentSummaryDto, ChangeSource,
+    ClosureDto, ClosurePublication, ClosureState, CommentDto, CommentListDto, ConfigurationDto,
+    ConfigurationState, CoveredRegistrationDto, CycleDto, CycleKind, CycleListDto,
+    DefinitionFileDto, DefinitionGovernanceDto, DefinitionProblemDto, DependencyDirection,
     DependencyDto, DependencyState, DependencyTreeDto, DependencyTreeNodeDto, DocumentFolderDto,
-    DocumentFolderListDto, HostPinDto, HostPinListDto, IdentityAvailability, IdentityDto,
+    DocumentFolderListDto, ForgeDto, HostPinDto, HostPinListDto, IdentityAvailability, IdentityDto,
     IdentitySource, IndexProblemDto, IndexState, IndexStateDto, IndexStatusDto, IndexStatusState,
     InitialsSource, ItemContextDto, ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, KeyDto,
-    KeyListDto, KeyOwnership, KeyPrivateSourceState, KeyPublicMetadataState, NewIdDto,
-    OperationAction, OperationDto, OperationFamily, OperationListDto, OperationNextAction,
-    OperationOwner, PathObservationDto, PlanBatchDto, PlanDto, PollingOutcome, PollingStatusDto,
-    ProblemDto, PublicKeyDto, ReadinessDto, ReadinessReasonCode, ReadinessReasonDto,
-    ReadinessState, RelationshipCheckDto, RelationshipRejectionDto, RemoteDto, RemoteListDto,
-    RepositoryInspectionDto, RepositoryListDto, RepositorySummaryDto, UnplannableReasonCode,
-    UnplannableReasonDto, UnplannableTicketDto,
+    KeyListDto, KeyOwnership, KeyPrivateSourceState, KeyPublicMetadataState, MetadataConditionDto,
+    NewIdDto, OperationAction, OperationAttributionDto, OperationDto, OperationFamily,
+    OperationListDto, OperationNextAction, OperationOwner, PathObservationDto, PlanBatchDto,
+    PlanDto, PollingOutcome, PollingStatusDto, ProblemDto, PublicKeyDto, PullRequestDto,
+    QueueListDto, QueueRepositoryDto, QueueShowDto, QueueSummaryDto, QueueTicketDto, ReadinessDto,
+    ReadinessReasonCode, ReadinessReasonDto, ReadinessState, RelationshipCheckDto,
+    RelationshipRejectionDto, RemoteDto, RemoteListDto, RepositoryInspectionDto, RepositoryListDto,
+    RepositorySetupDto, RepositorySummaryDto, TakeAlternativeDto, TicketFieldsDto,
+    UnplannableReasonCode, UnplannableReasonDto, UnplannableTicketDto, UnreadableRegistrationDto,
+    WorkflowActionDto, WorkflowQueueDto, WorkflowSummaryDto,
 };
-pub use items::{ClosureFilter, ProposedRelationships, ReadinessFilter, TicketFilter};
-pub(crate) use items::{is_plain_relative, observe_in_context};
+pub use factory::DefinitionTip;
+pub use items::{
+    ClosureFilter, MetadataMatch, PresenceFilter, ProposedRelationships, ReadinessFilter,
+    TicketFilter, TicketOrder,
+};
+pub(crate) use items::{
+    invalid_context_problem_path, is_in_item_directories, is_plain_relative, observe_in_context,
+    presents_context, presents_item_contexts,
+};
+pub use local_sync::{
+    LocalContextConflictContentDto, LocalContextConflictEntryDto, LocalContextSyncDataType,
+    LocalContextSyncEligibility, LocalContextSyncInspectionDto, LocalContextSyncMutationDto,
+    LocalContextSyncNextAction, LocalContextSyncReason, LocalContextSyncState,
+};
 pub use resolve::ResolvedRepository;
-pub(crate) use status::local_action;
+pub(crate) use status::{local_action, remote_action, remote_phase, remote_step};
 
-/// The argument of a recovery action that names a repository root.
-const ROOT_ARGUMENT: &str = "root";
+/// The argument of a recovery action that names a repository root. The
+/// conflict read places its failures with it too.
+pub(super) const ROOT_ARGUMENT: &str = "root";
 
 /// A recovery action that takes a repository root and nothing else, with
 /// the root when one is known. Every action the reads suggest is one, and
@@ -82,16 +103,20 @@ fn root_action(action: RecoveryActionKind, root: Option<&str>) -> RecoveryAction
 /// context: nothing has ever been stored for it. An index that holds
 /// contexts and no refresh time was written before that time was recorded;
 /// it has rows worth listing and is `stale`, with a null `refreshed_at`.
+/// Otherwise it is `stale` while the repository is marked behind as a whole
+/// (`refresh_required`) or any context is owed an indexing (`any_dirty`:
+/// one is marked dirty, or a pending row owes it).
 fn index_state(
     refresh_required: bool,
     refreshed_at: Option<i64>,
     has_contexts: bool,
+    any_dirty: bool,
 ) -> IndexStateDto {
     IndexStateDto {
         state: match refreshed_at {
             None if !has_contexts => IndexState::NeverRefreshed,
             None => IndexState::Stale,
-            Some(_) if refresh_required => IndexState::Stale,
+            Some(_) if refresh_required || any_dirty => IndexState::Stale,
             Some(_) => IndexState::Current,
         },
         refreshed_at: refreshed_at
@@ -285,6 +310,8 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         // The closed-ticket guard (C5). No read writes, but the code is
         // the same wherever the kind is met.
         RepositoryErrorKind::TicketClosed => ResultCode::TicketClosed,
+        // Only a definition write meets it.
+        RepositoryErrorKind::PathNotFound => ResultCode::InternalError,
         // A backend failure. Its text stays in the source.
         RepositoryErrorKind::Io | RepositoryErrorKind::Sqlite | RepositoryErrorKind::Git => {
             ResultCode::InternalError
@@ -322,6 +349,10 @@ fn repository_error_code(kind: RepositoryErrorKind) -> ResultCode {
         | RepositoryErrorKind::ExternalChange
         | RepositoryErrorKind::RollbackIncomplete
         | RepositoryErrorKind::InjectedFailure => ResultCode::InternalError,
+        // Only an enable meets it.
+        RepositoryErrorKind::PublicationSettingDiffers => ResultCode::InternalError,
+        // Only a definition write meets it.
+        RepositoryErrorKind::PullRequestMode => ResultCode::InternalError,
     }
 }
 
@@ -420,6 +451,17 @@ impl From<canonical::RelationshipProblemCode> for ProblemCode {
     }
 }
 
+impl From<canonical::FieldProblemCode> for ProblemCode {
+    fn from(code: canonical::FieldProblemCode) -> Self {
+        match code {
+            canonical::FieldProblemCode::InvalidQueue => Self::InvalidQueue,
+            canonical::FieldProblemCode::InvalidPriority => Self::InvalidPriority,
+            canonical::FieldProblemCode::InvalidAssignee => Self::InvalidAssignee,
+            canonical::FieldProblemCode::InvalidWorker => Self::InvalidWorker,
+        }
+    }
+}
+
 impl RepositoryService {
     /// Runs `read` against the index without being able to change it.
     ///
@@ -447,6 +489,31 @@ impl RepositoryService {
         let transaction = Transaction::new_unchecked(&connection, TransactionBehavior::Deferred)?;
         let result = read(&transaction);
         // Dropping the transaction rolls it back as well; this states it.
+        let _ = transaction.rollback();
+        result
+    }
+
+    /// `read_session`, for a writer that reads about the operation in its
+    /// way: the same guard, checks and refusal of writes, on a connection
+    /// opened as a writer opens one. A read-only connection that is the
+    /// last to close leaves the index's write-ahead files behind; a writer
+    /// that was refused leaves nothing.
+    pub(super) fn writer_read_session<T>(
+        &self,
+        operation: RepositoryOperation,
+        read: impl FnOnce(&Connection) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
+        let data_directory = self
+            .registry_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let _cache_guard = cache_read_guard(&self.registry_path, data_directory, operation)?;
+        self.require_index_available(operation, None)?;
+        let connection = super::open_registry(&self.registry_path, &mut |_| {})?;
+        connection.pragma_update(None, "query_only", true)?;
+        forbid_attached_databases(&connection);
+        let transaction = Transaction::new_unchecked(&connection, TransactionBehavior::Deferred)?;
+        let result = read(&transaction);
         let _ = transaction.rollback();
         result
     }

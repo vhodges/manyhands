@@ -9,18 +9,27 @@ Complete the approved Cycle in its ticket branch/worktree, with evidence that
 survives session changes and a clear distinction between local and native CI
 verification.
 
+**Required:** follow [Manyhands operations](references/manyhands-operations.md).
+Load `manyhands-overview` first; use `manyhands-finding-work` for ticket reads,
+`manyhands-tickets` for saves and closure, and `manyhands-comments` for
+checkpoint comments. Use `manyhands-sharing-and-sync` for item publication
+and `manyhands-recovery` for blocked or interrupted CLI operations. The shared
+reference distinguishes ticket-owned Cycle artifacts from independently
+managed documents, which use `manyhands-documents`.
+
 ## 1. Resume from evidence
 
 Read current `AGENTS.md`, the ticket/comments, approved Cycle/design/plan, and
 any execution ledger. Confirm implementation authorization and the execution
 method; preserve approvals and user decisions already given. If approval is
-missing, use `starting-a-cycle` to finish the reviewable artifacts first.
+missing, use `planning-a-cycle` to finish the reviewable artifacts first.
 
 **Before new implementation, perform the
-[worktree and rebase preflight](../starting-a-cycle/references/worktree-preflight.md).**
-Fetch current main and rebase the existing ticket branch onto it even if planning
-previously rebased it. A clean, current-base no-op is valid. Reconcile changed
-commit IDs and plan assumptions without restarting completed tasks.
+[worktree and merge preflight](references/worktree-preflight.md).**
+Fetch current main and merge it into the existing ticket branch, even if
+planning already merged it. Never rebase. If the branch is already current,
+the merge is a no-op, and that is fine. Reconcile the plan's assumptions with
+what main changed, without restarting completed tasks.
 
 Use a durable, plan-specific ledger for task state, commit ranges, decisions,
 review findings, and verification. Trust recorded completed work and inspect
@@ -47,21 +56,31 @@ Avoid duplicate broad test runs without a changed tree, failure, or concrete dou
 If a worker stalls, retrieve its diff and command state and resume or reassign the
 remaining work; do not silently abandon it or redo verified tasks.
 
-At plan checkpoints update the ticket/comments using supported CLI operations,
-or the canonical filesystem schema while those commands are unavailable. Record
+At plan checkpoints update the ticket with `manyhands-tickets` and add comments
+with `manyhands-comments` from the registered main checkout. Do not fall back
+to canonical filesystem writes when the CLI is blocked or unavailable. Record
 progress, decisions, blockers, test evidence, and review readiness. Keep the ticket
-open through implementation and unresolved review/platform gates.
+open through implementation and unresolved review findings.
 
 ## 3. Verify and deliver
 
 Follow [verification and delivery](references/verification-and-delivery.md).
 Run the required Devenv checks for Rust changes, exercise supported front ends,
 and obtain independent final review of the complete branch and deferred findings.
-Report native platform limitations honestly; workflow YAML and Linux success do
-not prove Windows/macOS behavior.
 
-Carry authorized work through review fixes and CI failures. Push/create a PR,
-merge, close the ticket, and remove the worktree only at their applicable
-authorization/lifecycle stages. Skill invocation or plan approval alone does not
-grant those permissions; existing explicit authorization need not be requested
-again. End with concrete links, verified results, and any remaining gates.
+A Cycle is review-ready and mergeable on its local Devenv gates. Native CI is
+not a gate before merge: it runs after merge, on main, and only when the owner
+approves dispatching it.
+
+- A native failure found after merge is follow-on work in a separate session.
+  Do not hold or reopen the merged Cycle for it.
+- Report native limitations honestly. Workflow YAML and Linux success do not
+  prove Windows or macOS behavior.
+
+Carry authorized work through review fixes. Push/create a PR only at its
+authorization stage. Close through `manyhands-tickets` after review approval
+and lifecycle preview approval; the close performs the merge and cleanup, not
+a separate PR merge or worktree removal. Skill invocation or plan approval
+alone does not grant those permissions; existing explicit authorization need
+not be requested again. End with concrete links, verified results, and any
+remaining gates.

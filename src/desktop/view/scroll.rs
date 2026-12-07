@@ -3,6 +3,14 @@
 //! End to its top and bottom, and a control that takes focus outside the
 //! visible part is scrolled into view.
 //!
+//! The Drafts page and the empty pane scroll the content region's own
+//! column, as in D1. An item tab scrolls its own region below its fixed
+//! tab strip and header (R-47), and the Settings sheet its body (B2): each
+//! item pane holds a `ContentScroll` of its own, made by `region`, and the
+//! Settings host one made by `region_keeping`. Each shares the focus the
+//! frame saw with the column's, so a control is revealed once, by the
+//! region that draws it.
+//!
 //! GPUI scrolls a `div` by the wheel only, and nothing in GPUI 0.3.6 or the
 //! Kit brings a focused element into view: `ScrollHandle::scroll_to_item`
 //! knows only the scrolled element's direct children. So each control the
@@ -11,10 +19,22 @@
 //! control is the one focused, the marker compares its bounds with the
 //! region's and moves the region's offset the least that shows the
 //! control, or its top when it is taller than the region. The next frame
-//! draws the region at that offset. Focus that has not moved is never
-//! revealed again, so scrolling away from a focused control is left alone.
+//! draws the region at that offset. Focus that has not moved is not
+//! revealed again, so scrolling away from a focused control is left alone,
+//! except in the Settings sheet's region, below.
+//!
+//! The Settings sheet's region keeps its control in view (`region_keeping`;
+//! A6 F1, R-24): a route focuses a field while the page's reads are still
+//! drawn as short lines, and what lands above it pushes it down. So while
+//! focus stays put and the offset is the one the region's last check left,
+//! the focused control is checked again each frame. A wheel, a page key,
+//! the scrollbar or anything else that moves the offset ends that until
+//! focus moves.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui_kit::{
     Bounds, FocusHandle, IntoElement, Pixels, ScrollHandle, Styled, WeakFocusHandle, Window,
@@ -25,12 +45,18 @@ use gpui_kit::{
 /// page stays in view.
 const PAGE: f32 = 0.9;
 
-/// The content region's scroll state, shared by the workspace that draws
-/// the region and the views drawn inside it. Cloning shares it.
+/// A scrolled region's state, shared by the view that draws the region and
+/// the views drawn inside it. Cloning shares it. The workspace's own is
+/// the content region's column; `region` makes one for a region inside.
 #[derive(Clone, Default)]
 pub(crate) struct ContentScroll {
     handle: ScrollHandle,
     reveal: Rc<RefCell<Reveal>>,
+    /// A press landed in the region since it was last laid out
+    /// (`note_press`).
+    pressed: Rc<Cell<bool>>,
+    /// The region keeps its focused control in view (`region_keeping`).
+    keep: bool,
 }
 
 #[derive(Default)]
@@ -39,12 +65,86 @@ struct Reveal {
     focused: Option<WeakFocusHandle>,
     /// Focus moved and is not yet brought into view.
     pending: bool,
+    /// The offset a keeping region's last check of the focused control
+    /// left, while nothing else has moved it.
+    kept: Option<Pixels>,
 }
 
 impl ContentScroll {
+    /// A region of its own inside the content area, such as an item's:
+    /// a handle of its own, and the focus this one sees, so focus that
+    /// moved is revealed once, by the region that draws its control.
+    pub(crate) fn region(&self) -> Self {
+        Self {
+            handle: ScrollHandle::new(),
+            reveal: self.reveal.clone(),
+            pressed: Rc::default(),
+            keep: false,
+        }
+    }
+
+    /// `region`, which also keeps the control focus moved to in view as
+    /// the layout moves it, until its offset is moved some other way: the
+    /// Settings sheet's body (B2; A6 F1). Not for a region whose markers
+    /// wrap an editor taller than it, which `editor::CaretInView` scrolls.
+    pub(crate) fn region_keeping(&self) -> Self {
+        Self {
+            keep: true,
+            ..self.region()
+        }
+    }
+
     /// The handle the region's scrolled element tracks.
     pub(crate) fn handle(&self) -> &ScrollHandle {
         &self.handle
+    }
+
+    /// The region's visible height in the last frame.
+    pub(crate) fn height(&self) -> Pixels {
+        self.handle.bounds().size.height
+    }
+
+    /// An empty canvas to draw inside the region, for a child sized from
+    /// the region's height in the last frame, `used`: when the region is
+    /// laid out at another height, as on a window's first frame or a
+    /// resize, it asks for the frame that sizes the child again.
+    pub(crate) fn follow_height(&self, used: Pixels) -> impl IntoElement + use<> {
+        let handle = self.handle.clone();
+        canvas(
+            move |_, window, cx| {
+                if handle.bounds().size.height != used {
+                    redraw(window, cx);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// A press in the region, from its capture phase. Focus the press
+    /// gives an editor reveals no caret (`editor::CaretInView`): the press
+    /// is where the reader is looking. The press lasts until the region is
+    /// next laid out (`press_ends`), in the frame this asks for, so it
+    /// never outlives a press that changes nothing.
+    pub(crate) fn note_press(&self, window: &mut Window) {
+        self.pressed.set(true);
+        window.refresh();
+    }
+
+    /// Whether a press landed in the region since it was last laid out.
+    /// Views drawn inside the region read it as they render.
+    pub(crate) fn pressed(&self) -> bool {
+        self.pressed.get()
+    }
+
+    /// An empty canvas to draw with the region: once the views inside it
+    /// have rendered and it is laid out, the last press is over.
+    pub(crate) fn press_ends(&self) -> impl IntoElement + use<> {
+        let pressed = self.pressed.clone();
+        canvas(move |_, _, _| pressed.set(false), |_, _, _, _| {})
+            .absolute()
+            .size_0()
     }
 
     /// The window's focus as this frame begins: when it moved, the control
@@ -59,6 +159,7 @@ impl ContentScroll {
         if moved {
             reveal.focused = focused.map(FocusHandle::downgrade);
             reveal.pending = focused.is_some();
+            reveal.kept = None;
         }
     }
 
@@ -130,6 +231,7 @@ impl ContentScroll {
         window: &mut Window,
         cx: &mut gpui_kit::App,
     ) {
+        let offset = self.handle.offset();
         {
             let mut reveal = self.reveal.borrow_mut();
             let focused = if within {
@@ -137,29 +239,43 @@ impl ContentScroll {
             } else {
                 focus.is_focused(window)
             };
-            if !reveal.pending || !focused {
+            if !focused {
                 return;
             }
-            reveal.pending = false;
+            if reveal.pending {
+                reveal.pending = false;
+            } else if !(self.keep && reveal.kept.take() == Some(offset.y)) {
+                // Focus has not moved, and this region does not keep it in
+                // view, or its offset was moved since: left alone.
+                return;
+            }
         }
         let viewport = self.handle.bounds();
-        let offset = self.handle.offset();
         let y = if bounds.size.height >= viewport.size.height || bounds.top() < viewport.top() {
-            offset.y + (viewport.top() - bounds.top())
+            Some(offset.y + (viewport.top() - bounds.top()))
         } else if bounds.bottom() > viewport.bottom() {
-            offset.y - (bounds.bottom() - viewport.bottom())
+            Some(offset.y - (bounds.bottom() - viewport.bottom()))
         } else {
-            return;
+            None
         };
-        if self.scroll_to(y) {
-            // A window being drawn takes no refresh: ask for the frame that
-            // draws the new offset once this one is done.
-            let window = window.window_handle();
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, _| window.refresh());
-            });
+        let moved = y.is_some_and(|y| self.scroll_to(y));
+        if self.keep {
+            self.reveal.borrow_mut().kept = Some(self.handle.offset().y);
+        }
+        if moved {
+            // The frame that draws the new offset.
+            redraw(window, cx);
         }
     }
+}
+
+/// A window being drawn takes no refresh: asks for another frame once
+/// this one is done.
+fn redraw(window: &Window, cx: &mut gpui_kit::App) {
+    let window = window.window_handle();
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, _| window.refresh());
+    });
 }
 
 #[cfg(all(test, feature = "desktop-test-support"))]

@@ -130,7 +130,8 @@ not: the initials and prefix come from who created the ticket and where. That
 is why the slug is stored and not recomputed.
 
 A ticket created before this RFC has no `slug`. It stays valid and is shown by
-its ULID. A person can give it one with the explicit assign operation below,
+its ULID (in the desktop list, `—` with the ULID in the row's tooltip; Wave 04
+Cycle 02 decision 4). A person can give it one with the explicit assign operation below,
 which uses the assigning identity's initials.
 
 ## Identity, selection and collisions
@@ -233,8 +234,38 @@ Ready, blocked and plan accept the ticket list filters (`status`, `type`,
 unless the query defines its own, and by ULID within a batch or tie. Lists are
 complete; silent truncation is forbidden.
 
+Amended 2026-12-04 by vh-4wqvr (front-matter metadata): ready, blocked and plan also accept the repeatable `--metadata key[=value]` filter, which matches a ticket's project-defined front-matter keys as `ticket list` does (see the [CLI contract](cli-contract.md#list-ordering)). Like every filter here, it chooses which tickets are returned and never what a ticket depends on: readiness is still decided against every ticket the index holds.
+
+Amended 2026-12-04 by Wave 07 Cycle 01 (ticket fields): ready, blocked and plan also accept `--team`, `--queue`, `--assignee`, `--priority`, `--no-queue` and `--no-assignee`, and a repeated `--status`, `--type`, `--project`, `--team`, `--queue`, `--assignee` or `--priority` matches a ticket whose value is any of those given, as the [CLI contract](cli-contract.md#list-ordering) says; like every filter here, they choose which tickets are returned and never what a ticket depends on or a batch's number. A ticket field that is invalid reads as absent in them.
+
+Amended 2026-12-04 by Wave 07 Cycle 01 (ticket fields): "by the ticket list ordering unless the query defines its own" now has two queries that define their own. Ready and blocked tickets are ordered by priority, smallest first, with tickets without a priority after every ticket with one, and then by ULID, oldest first, in every repository; the tickets in each batch of the plan are in the same order. The batches and their numbers, the unplannable tickets, which stay in ULID order, the critical path and its ties, children and find by slug are unchanged: children and find keep the ticket list ordering. `ticket list --order priority` gives ready's order to a list. The priority is the ticket's `priority` field, defined in the [canonical content schema](canonical-content-and-comment-schema.md#tickets).
+
+Amended 2026-11-25 by Wave 06 Cycle 03 (vh-gy8gz): closed and closing. A ticket reads **closed** when the primary's copy of it holds closure metadata, and **closing** when a copy that is not the primary's holds `closed_at` and `closed_by` and the primary's copy is open or absent. The primary's copy is the row the index stores for a context that is not an active item context, normally the root checkout's working tree. This amends "the index's effective copy" for closure only: the effective copy still decides every other field, but the closure state is derived from both copies, in both modes. So a closure that only a ticket's own context holds, an interrupted direct close's included, reads `closing` where it read `closed`, and an open branch copy beside a closed primary copy reads `closed`, with the primary's `closed_at` and `closed_by`. Readiness treats `closing` as open: a dependent of a closing ticket is blocked, with the reason `closing_dependency` in place of `open_dependency`, until the primary's copy holds the closure, and the dependency lines, the tree's lines and a parent's state report `closing`. The queries leave closing tickets themselves out: Ready, Blocked and the `--ready` and `--blocked` list filters never list one; Plan computes its batches with closing tickets as open tickets and then removes them from its batches and from `unplannable` as a filter removes tickets, so every batch keeps the number it has in the plan of every ticket and a batch left empty is not listed (`plan.schema.json` and the code's documentation of `PlanDto` say so); Critical path gives a closing ticket no length and leaves it out of the chain. A closing ticket's own readiness is computed as an open ticket's, and the made-ready report is unchanged. `ticket list --closure open` includes closing tickets and `--closure closing` selects only them.
+
 A ticket closure result additionally reports the tickets that became ready
 because of it.
+
+Amended 2026-11-03 by C5 (R-4, R-37, R-38; decisions 13 and 20; the C5
+design's Made-Ready Report). Closing T can make ready only the tickets that
+depend on T directly, and none of them was ready while T was open, so the
+report is the **direct dependents of T, in ULID order, that the index reads
+as open with every dependency closed** when the report is produced. It is
+evaluated at report time, from the index's effective copy, not reconstructed
+from history: a dependent closed, reopened or re-pointed since by another
+clone reads as it is now, so the list can differ from a historical diff.
+Readiness is lifecycle closure; status text plays no part, and a dependent
+whose status text is `closed` is read by its closure metadata. A dependent
+with another open or unresolved dependency is left out. Each entry carries
+the ticket's ULID and slug, and no title.
+
+`made_ready_state` says when there is no set: `current` (the set, complete),
+`index_pending` (the index hand-off or the read is owed, and the same request
+reads again), `index_unavailable_final` (the closure is complete but the read
+failed or was incomplete; it is not recomputed, and `ticket ready` is the live
+view), `not_computed` (the closure is not yet integrated) or `not_applicable`
+(a cleanup-only or superseding run). A finished request's report is stored,
+so a replay returns it unchanged; a retry evaluates again. `ticket ready`
+remains the live view.
 
 ## CLI
 
@@ -243,25 +274,50 @@ They follow its target, JSON, error and exit rules.
 
 | Commands | Inputs and behavior |
 | --- | --- |
-| `ticket ready`, `ticket blocked` | Optional list filters. Blocked returns each ticket's reasons. |
+| `ticket ready`, `ticket blocked` | Optional list filters, `--metadata key[=value]` (repeatable) among them since 2026-12-04 (vh-4wqvr). Blocked returns each ticket's reasons. |
 | `ticket deps` | `--id` selects the ticket; `--direction down\|up\|both` (default `down`, the tickets it depends on); optional `--depth`. |
 | `ticket children` | `--id` selects the parent. |
 | `ticket cycles` | No input. Zero cycles is success with an empty result. |
-| `ticket plan`, `ticket critical-path` | Optional list filters for plan. |
+| `ticket plan`, `ticket critical-path` | Optional list filters for plan, `--metadata key[=value]` (repeatable) among them since 2026-12-04 (vh-4wqvr). |
 | `ticket find` | `--slug <text>`; returns every match. No match is success with an empty result, not an error. |
+| `ticket check` | Required `--repo`, `--id` and at least one of `--deps <ULID,...>` or `--parent <ULID>`. Read-only complete proposal; rejection is in `data.rejection` with `ok`, exit 0. |
 | `ticket slug-assign` | `--id` and `observation`; adds a generated slug to a ticket that has none. Optional `initials`. |
+
+**Amended 2026-10-24 by C3:** `ticket check` is available. It takes flags only,
+with no `--input`, request ID or confirmation. Give `--deps` once as a
+comma-separated list of canonical ULIDs; repeated flags keep the last value.
+Malformed or empty ULID elements, including an empty `--parent`, are
+`invalid_id`. The selected ID need not already exist. The read checks exactly
+the supplied proposal: omitted `--deps` proposes no dependencies, omitted
+`--parent` proposes no parent. It does not fill omitted relationships from
+the stored ticket. To preview a save changing only one, supply the other's
+current value from `ticket show` too. The same complete proposal yields the
+same rejection as the write, but a check rejection remains a successful
+read (`ok`, exit 0); inspect `data.rejection`. Unknown targets are reported
+as unresolved. The check uses the index without refreshing, writing or
+contacting a remote.
 
 Existing verbs change as follows.
 
-- `ticket create` and `ticket save` accept optional `deps` (a complete list
-  that replaces the stored one; an empty list or null clears it) and `parent`
-  (a ULID, or null to clear). `ticket create` accepts optional `initials`.
-  Neither accepts `slug`.
+- **Amended 2026-10-24 by C3:** `ticket create` and `ticket save` accept
+  optional `deps` (a complete array of ULID strings or null) and `parent`
+  (a ULID string or null) in their closed `--input` objects. On create,
+  missing/null/[] deps means none, and missing/null parent means none. On
+  save, an omitted relationship stays unchanged; null or [] clears deps,
+  and null clears parent. A supplied list replaces the stored list.
+  Relationship text is validated by the library (`invalid_relationship` for
+  malformed IDs), unlike the check flags' `invalid_id`. `ticket create`
+  also accepts optional `initials`. Neither accepts `slug`. See the
+  [C3 input schemas and examples](cli-contract.md#c3-authoring-options-and-input-schemas).
+- **Amended 2026-12-04 by vh-4wqvr (front-matter metadata):** the closed `--input` objects of `ticket create` and `ticket save` also accept an optional `metadata` object, the one open object in an input schema, for the ticket's project-defined front-matter keys. `metadata` cannot name `slug`, `parent` or `deps`: they are refused as keys Manyhands owns, and the relationship inputs above stay the only way to set them. See the [CLI contract](cli-contract.md#c2-mutation-options-and-input-schemas).
 - `ticket list` and `ticket show` include `slug`, `parent`, `deps`, readiness
   and any relationship problems. `ticket list` accepts `--slug` as a
   whole-code, case-insensitive filter and `--ready` / `--blocked`.
 - `repo create` and `repo enable` accept optional `ticket_slug_prefix`, shown
   in the confirmation preview and written to the tracked configuration.
+  **Amended 2026-10-20 by C2:** the input name is `ticket_slug_prefix`; the
+  published confirmation preview names that value `slug_prefix`. This keeps
+  F2's output contract unchanged; it does not rename the input or tracked key.
 - `repo identity` reports the effective initials and their source.
   `repo identity-set` accepts optional `initials`, written to repository-local
   Git configuration and never to global configuration.
@@ -273,8 +329,10 @@ Human output shows the slug beside the ULID wherever a ticket is named.
 
 - Ticket lists and the ticket header show the slug. Copy controls offer the
   slug and the ULID separately.
-- A find-by-slug entry lists every match with its context; choosing one opens
-  that ticket by ULID.
+- The Tickets filter lists every ticket with that short code under the
+  filters chosen and says how many more match outside them, each with its
+  context in its tooltip; choosing one opens that ticket by ULID (Wave 04
+  Cycle 02 decision 2, amended 2026-11-11).
 - Ticket lists can filter to ready or blocked tickets. A blocked ticket shows
   its reasons.
 - The ticket view shows its dependencies, the tickets that depend on it, its

@@ -1,7 +1,26 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
-    Available,
+    /// Available, with the Cycle that delivered it.
+    Available(&'static str),
+    #[cfg_attr(not(test), allow(dead_code))]
     Planned(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputRule {
+    Required,
+    Refused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Read,
+    /// A read that can ask to unlock a key: `host observe`.
+    UnlockingRead,
+    Mutation {
+        confirmed: bool,
+        input: InputRule,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +35,8 @@ pub struct OptionSpec {
     pub value: Option<&'static str>,
     pub required: bool,
     pub summary: &'static str,
+    /// The option may be given more than once, and each value counts.
+    pub repeatable: bool,
 }
 
 #[derive(Debug)]
@@ -26,6 +47,19 @@ pub struct CommandSpec {
     pub availability: Availability,
     pub repo: Option<RepoRule>,
     pub options: &'static [OptionSpec],
+    pub kind: Kind,
+}
+
+impl CommandSpec {
+    pub fn delivered_by(&self) -> &'static str {
+        match self.availability {
+            Availability::Available(cycle) | Availability::Planned(cycle) => cycle,
+        }
+    }
+
+    pub fn prompts(&self) -> bool {
+        matches!(self.kind, Kind::Mutation { .. } | Kind::UnlockingRead)
+    }
 }
 
 pub const REPOSITORY_VALUES: &[&str] = &["required", "refused"];
@@ -41,6 +75,15 @@ const fn option(
         value,
         required,
         summary,
+        repeatable: false,
+    }
+}
+
+/// `spec`, given more than once.
+const fn repeatable(spec: OptionSpec) -> OptionSpec {
+    OptionSpec {
+        repeatable: true,
+        ..spec
     }
 }
 
@@ -51,20 +94,121 @@ const REPO: OptionSpec = option(
     "Repository path, relative to the invocation directory.",
 );
 const ID: OptionSpec = option("--id", Some("ULID"), true, "Canonical item ULID.");
+const NAME: OptionSpec = option(
+    "--name",
+    Some("name"),
+    true,
+    "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+);
+const DIGEST: OptionSpec = option(
+    "--digest",
+    Some("digest"),
+    false,
+    "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
-const STATUS: OptionSpec = option(
+pub const OPERATION_ID: OptionSpec = option(
+    "--operation-id",
+    Some("ULID"),
+    true,
+    "Canonical operation ULID.",
+);
+pub const INPUT: OptionSpec = option(
+    "--input",
+    Some("file|-"),
+    false,
+    "Read one JSON input object from a file or stdin (-).",
+);
+const RESOLVE_AS: OptionSpec = option(
+    "--as",
+    Some("publish|release"),
+    true,
+    "The choice for a context whose publication history is unknown.",
+);
+pub const REQUEST_ID: OptionSpec = option(
+    "--request-id",
+    Some("ULID"),
+    false,
+    "Canonical request ULID.",
+);
+const TOKEN: OptionSpec = option(
+    "--token",
+    Some("token"),
+    false,
+    "A conflict path's token, to read its sides. Needs --json.",
+);
+pub const PREPARE: OptionSpec = option(
+    "--prepare",
+    None,
+    false,
+    "Prepare a confirmation preview without executing the mutation.",
+);
+pub const CONFIRM: OptionSpec = option(
+    "--confirm",
+    Some("ULID"),
+    false,
+    "Execute with a prepared confirmation ULID.",
+);
+const STATUS: OptionSpec = repeatable(option(
     "--status",
     Some("text"),
     false,
-    "Filter by exact status text.",
-);
-const TYPE: OptionSpec = option("--type", Some("text"), false, "Filter by exact type text.");
-const PROJECT: OptionSpec = option(
+    "Filter by exact status text; repeatable; any of.",
+));
+const TYPE: OptionSpec = repeatable(option(
+    "--type",
+    Some("text"),
+    false,
+    "Filter by exact type text; repeatable; any of.",
+));
+const PROJECT: OptionSpec = repeatable(option(
     "--project",
     Some("text"),
     false,
-    "Filter by exact project text.",
+    "Filter by exact project text; repeatable; any of.",
+));
+const TEAM: OptionSpec = repeatable(option(
+    "--team",
+    Some("text"),
+    false,
+    "Filter by exact team text; repeatable; any of.",
+));
+const QUEUE: OptionSpec = repeatable(option(
+    "--queue",
+    Some("text"),
+    false,
+    "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+));
+const NO_QUEUE: OptionSpec = option(
+    "--no-queue",
+    None,
+    false,
+    "Only tickets with no queue; conflicts with --queue.",
 );
+const ASSIGNEE: OptionSpec = repeatable(option(
+    "--assignee",
+    Some("text"),
+    false,
+    "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+));
+const NO_ASSIGNEE: OptionSpec = option(
+    "--no-assignee",
+    None,
+    false,
+    "Only tickets with no assignee; conflicts with --assignee.",
+);
+const PRIORITY: OptionSpec = repeatable(option(
+    "--priority",
+    Some("number"),
+    false,
+    "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+));
+const METADATA: OptionSpec = repeatable(option(
+    "--metadata",
+    Some("key[=value]"),
+    false,
+    "Filter by an extra front-matter field; repeatable; all must match.",
+));
 const SLUG: OptionSpec = option(
     "--slug",
     Some("code"),
@@ -90,15 +234,34 @@ const SHOW: &[OptionSpec] = &[
         "Context worktree path; requires --path.",
     ),
 ];
-const FILTER: &[OptionSpec] = &[REPO, STATUS, TYPE, PROJECT];
+const FILTER: &[OptionSpec] = &[
+    REPO,
+    STATUS,
+    TYPE,
+    PROJECT,
+    TEAM,
+    QUEUE,
+    NO_QUEUE,
+    ASSIGNEE,
+    NO_ASSIGNEE,
+    PRIORITY,
+    METADATA,
+];
 const TICKET_LIST: &[OptionSpec] = &[
     REPO,
     STATUS,
     TYPE,
     PROJECT,
+    TEAM,
+    QUEUE,
+    NO_QUEUE,
+    ASSIGNEE,
+    NO_ASSIGNEE,
+    PRIORITY,
+    METADATA,
     option(
         "--closure",
-        Some("open|closed|all"),
+        Some("open|closed|closing|all"),
         false,
         "Filter by closure state (default: all).",
     ),
@@ -114,6 +277,12 @@ const TICKET_LIST: &[OptionSpec] = &[
         None,
         false,
         "Only blocked tickets; conflicts with --ready.",
+    ),
+    option(
+        "--order",
+        Some("changed|priority"),
+        false,
+        "Order the list by latest change, or by priority and then ID (default: changed).",
     ),
 ];
 const DEPS: &[OptionSpec] = &[
@@ -144,12 +313,16 @@ const fn available(
         resource,
         verb,
         summary,
-        availability: Availability::Available,
+        availability: Availability::Available("C1"),
         repo: Some(repo),
         options,
+        kind: Kind::Read,
     }
 }
 
+/// No verb is planned once C5 is bound (R-8), and this mechanism stays for a
+/// later Cycle's. Tests read it through `PLANNED`.
+#[cfg(test)]
 const fn planned(
     resource: &'static str,
     verb: &'static str,
@@ -163,10 +336,47 @@ const fn planned(
         availability: Availability::Planned(cycle),
         repo: None,
         options: &[],
+        kind: Kind::Read,
     }
 }
 
+/// The one planned verb there is: no command, only what tests pin of the
+/// mechanism. It is in no catalog.
+#[cfg(test)]
+pub const PLANNED: CommandSpec = planned("poll", "future", "A planned verb.", "C9");
+
 use RepoRule::{Refused, Required};
+/// A repository mutation that takes no input.
+const MUTATION_NO_INPUT: &[OptionSpec] = &[REPO, REQUEST_ID, PREPARE, CONFIRM];
+const MUTATION_INPUT: &[OptionSpec] = &[
+    REPO,
+    OptionSpec {
+        required: true,
+        ..INPUT
+    },
+    REQUEST_ID,
+    PREPARE,
+    CONFIRM,
+];
+
+/// What `repo enable` takes: the mutation's input options and the one flag
+/// that registers with publication off.
+const REPO_ENABLE: &[OptionSpec] = &[
+    REPO,
+    OptionSpec {
+        required: true,
+        ..INPUT
+    },
+    REQUEST_ID,
+    PREPARE,
+    CONFIRM,
+    option(
+        "--local-only",
+        None,
+        false,
+        "Register with publication off: nothing is published, synchronized or polled.",
+    ),
+];
 
 /// The approved command catalog, ordered by delivering Cycle.
 pub const COMMANDS: &[CommandSpec] = &[
@@ -220,7 +430,13 @@ pub const COMMANDS: &[CommandSpec] = &[
             "Host or bracketed IPv6 address, with optional port (default: 22).",
         )],
     ),
-    available("document", "list", "List documents.", Required, &[REPO]),
+    available(
+        "document",
+        "list",
+        "List documents.",
+        Required,
+        &[REPO, METADATA],
+    ),
     available(
         "document",
         "show",
@@ -326,66 +542,943 @@ pub const COMMANDS: &[CommandSpec] = &[
         "show",
         "Show a repository operation.",
         Required,
-        &[
-            REPO,
-            option(
-                "--operation-id",
-                Some("ULID"),
-                true,
-                "Canonical operation ULID.",
-            ),
-        ],
+        &[REPO, OPERATION_ID],
     ),
     available("id", "new", "Generate a new item ID.", Refused, &[]),
-    planned("repo", "create", "Create a repository.", "C2"),
-    planned("repo", "enable", "Enable Manyhands in a repository.", "C2"),
-    planned("repo", "remove", "Remove a repository registration.", "C2"),
-    planned("repo", "identity-set", "Set repository identity.", "C2"),
-    planned("remote", "add", "Add a repository remote.", "C2"),
-    planned("remote", "remove", "Remove a repository remote.", "C2"),
-    planned("remote", "select", "Select a repository remote.", "C2"),
-    planned("key", "generate", "Generate a key.", "C2"),
-    planned("key", "import", "Import a key.", "C2"),
-    planned("key", "select", "Select a key for a repository.", "C2"),
-    planned("key", "clear", "Clear a repository's selected key.", "C2"),
-    planned("key", "remove", "Remove a key registration.", "C2"),
-    planned("key", "delete", "Delete a key.", "C2"),
-    planned("host", "approve", "Approve a host pin.", "C2"),
-    planned("host", "replace", "Replace a host pin.", "C2"),
-    planned("host", "observe", "Observe a host key.", "C2"),
-    planned("request", "show", "Show a request.", "C2"),
-    planned("request", "cancel", "Cancel a request.", "C2"),
-    planned("folder", "create", "Create a document folder.", "C3"),
-    planned("document", "create", "Create a document.", "C3"),
-    planned("document", "save", "Save a document.", "C3"),
-    planned("document", "move", "Move a document.", "C3"),
-    planned("document", "repair", "Repair a document.", "C3"),
-    planned("ticket", "create", "Create a ticket.", "C3"),
-    planned("ticket", "save", "Save a ticket.", "C3"),
-    planned("ticket", "repair", "Repair a ticket.", "C3"),
-    planned("ticket", "slug-assign", "Assign a ticket short code.", "C3"),
-    planned("index", "refresh", "Refresh the index.", "C3"),
-    planned("index", "rebuild", "Rebuild the index.", "C3"),
-    planned(
-        "path",
-        "observe",
-        "Observe a path for authoring or repair.",
-        "C3",
-    ),
-    planned("ticket", "check", "Check ticket relationships.", "C3"),
-    planned("comment", "add", "Add a comment.", "C4"),
-    planned("item", "sync", "Synchronize an item.", "C4"),
-    planned("repo", "sync", "Synchronize a repository.", "C4"),
-    planned("conflict", "show", "Show a conflict.", "C4"),
-    planned("conflict", "resolve", "Resolve a conflict.", "C4"),
-    planned("operation", "resume", "Resume an operation.", "C4"),
-    planned("operation", "abandon", "Abandon an operation.", "C4"),
-    planned("document", "promote", "Promote a document.", "C5"),
-    planned("ticket", "close", "Close a ticket.", "C5"),
-    planned("poll", "once", "Poll a repository once.", "C5"),
-    planned("poll", "configure", "Configure polling.", "C5"),
-    planned("poll", "pause", "Pause polling.", "C5"),
-    planned("poll", "resume", "Resume polling.", "C5"),
+    CommandSpec {
+        resource: "repo",
+        verb: "create",
+        summary: "Create a repository.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "repo",
+        verb: "enable",
+        summary: "Enable Manyhands in a repository.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: REPO_ENABLE,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "repo",
+        verb: "remove",
+        summary: "Remove a repository registration.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "repo",
+        verb: "setup-cancel",
+        summary: "Cancel the repository's pending setup.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "repo",
+        verb: "identity-set",
+        summary: "Set repository identity.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "remote",
+        verb: "add",
+        summary: "Add a repository remote.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "remote",
+        verb: "remove",
+        summary: "Remove a repository remote.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "remote",
+        verb: "select",
+        summary: "Select a repository remote.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "key",
+        verb: "generate",
+        summary: "Generate a key.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "key",
+        verb: "import",
+        summary: "Import a key.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "key",
+        verb: "select",
+        summary: "Select a key for a repository.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[KEY_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "key",
+        verb: "clear",
+        summary: "Clear a repository's selected key.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "key",
+        verb: "remove",
+        summary: "Remove a key registration.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[KEY_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "key",
+        verb: "delete",
+        summary: "Delete a key.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[KEY_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "host",
+        verb: "approve",
+        summary: "Approve a host pin.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "host",
+        verb: "replace",
+        summary: "Replace a host pin.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "host",
+        verb: "observe",
+        summary: "Observe a host key.",
+        availability: Availability::Available("C2"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            option(
+                "--authority",
+                Some("host[:port]"),
+                false,
+                "Select a publication remote authority to observe.",
+            ),
+        ],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "request",
+        verb: "show",
+        summary: "Show a request.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[OptionSpec {
+            required: true,
+            ..REQUEST_ID
+        }],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "request",
+        verb: "cancel",
+        summary: "Cancel a request.",
+        availability: Availability::Available("C2"),
+        repo: Some(Refused),
+        options: &[OptionSpec {
+            required: true,
+            ..REQUEST_ID
+        }],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "folder",
+        verb: "create",
+        summary: "Create a document folder.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "document",
+        verb: "create",
+        summary: "Create a document.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "document",
+        verb: "save",
+        summary: "Save a document.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "document",
+        verb: "move",
+        summary: "Move a document.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "document",
+        verb: "repair",
+        summary: "Repair a document.",
+        availability: Availability::Available("C3"),
+        repo: Some(RepoRule::Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "create",
+        summary: "Create a ticket.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "save",
+        summary: "Save a ticket.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "repair",
+        summary: "Repair a ticket.",
+        availability: Availability::Available("C3"),
+        repo: Some(RepoRule::Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "slug-assign",
+        summary: "Assign a ticket short code.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "index",
+        verb: "refresh",
+        summary: "Refresh the index.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "index",
+        verb: "rebuild",
+        summary: "Rebuild the index.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "path",
+        verb: "observe",
+        summary: "Observe a path for authoring or repair.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            option(
+                "--path",
+                Some("path"),
+                true,
+                "Repository-relative path to observe.",
+            ),
+            option(
+                "--context",
+                Some("path"),
+                false,
+                "Context worktree path; the repository root when omitted.",
+            ),
+        ],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "check",
+        summary: "Check ticket relationships.",
+        availability: Availability::Available("C3"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            option(
+                "--deps",
+                Some("ULID,..."),
+                false,
+                "Proposed dependencies, comma-separated; give once.",
+            ),
+            option("--parent", Some("ULID"), false, "Proposed parent."),
+        ],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "comment",
+        verb: "add",
+        summary: "Add a comment.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "item",
+        verb: "sync",
+        summary: "Synchronize an item.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "repo",
+        verb: "sync",
+        summary: "Synchronize a repository.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "item",
+        verb: "republish",
+        summary: "Republish a deleted item branch.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "item",
+        verb: "resolve-history",
+        summary: "Record a context whose publication history is unknown as never published.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, RESOLVE_AS, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "remote",
+        verb: "history",
+        summary: "Poll the publication remote and list the contexts whose publication history is unknown.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "remote",
+        verb: "resolve-history",
+        summary: "Clear the repository's lost-history flag once no context reads unknown.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "conflict",
+        verb: "show",
+        summary: "Show a conflict.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "conflict",
+        verb: "resolve",
+        summary: "Resolve a conflict.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            OPERATION_ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "operation",
+        verb: "resume",
+        summary: "Resume an operation.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "operation",
+        verb: "abandon",
+        summary: "Abandon an operation.",
+        availability: Availability::Available("C4"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "document",
+        verb: "promote",
+        summary: "Promote a document.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "close",
+        summary: "Close a ticket.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "ticket",
+        verb: "withdraw-closure",
+        summary: "Withdraw a ticket's closure from its branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "poll",
+        verb: "once",
+        summary: "Poll a repository once.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+            option(
+                "--retire-completed",
+                None,
+                false,
+                "Explicitly retire proven-safe completed contexts in this live pass only.",
+            ),
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "poll",
+        verb: "configure",
+        summary: "Configure polling.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "poll",
+        verb: "pause",
+        summary: "Pause polling.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "poll",
+        verb: "resume",
+        summary: "Resume polling.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_NO_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "retire",
+        summary: "Retire a proven-safe completed local context, after a fresh remote observation.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            option(
+                "--kind",
+                Some("ticket|document"),
+                true,
+                "Kind of the completed context.",
+            ),
+            ID,
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "materialize",
+        summary: "Create an item's worktree from its existing local branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "cleanup",
+        summary: "Retire the context of an item whose work reached the primary another way, and delete its remote branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID, REQUEST_ID, PREPARE, CONFIRM],
+        kind: Kind::Mutation {
+            confirmed: true,
+            input: InputRule::Refused,
+        },
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "observe-local",
+        summary: "Observe an item's context for a local synchronization.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, ID],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "show-local",
+        summary: "Show a local synchronization, or a conflict's sides with --token and --json.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, OPERATION_ID, TOKEN],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "sync-local",
+        summary: "Bring primary into an item's context, locally.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "context",
+        verb: "resolve-local",
+        summary: "Resolve a local synchronization's conflict with a source for each path.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[
+            REPO,
+            OPERATION_ID,
+            OptionSpec {
+                required: true,
+                ..INPUT
+            },
+            REQUEST_ID,
+            PREPARE,
+            CONFIRM,
+        ],
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "add",
+        summary: "Commit a new agent definition to the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "save",
+        summary: "Commit a change to an agent definition on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "add",
+        summary: "Commit a new queue to the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "save",
+        summary: "Commit a change to a queue of the workflow on the primary branch.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: MUTATION_INPUT,
+        kind: Kind::Mutation {
+            confirmed: false,
+            input: InputRule::Required,
+        },
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "list",
+        summary: "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "show",
+        summary: "Show one agent definition at the primary branch, with the observation agent save takes.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO, NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "agent",
+        verb: "check",
+        summary: "Check the factory's definition files at the primary branch and report every problem and the repository's governance.",
+        availability: Availability::Available("C5"),
+        repo: Some(Required),
+        options: &[REPO],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "list",
+        summary: "List the queues the workflows declare or open tickets name, over every registered repository.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "queue",
+        verb: "show",
+        summary: "Show a queue's open tickets from every registered repository in ready order, with its owners.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[NAME],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "approve",
+        summary: "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[DIGEST],
+        kind: Kind::Read,
+    },
 ];
 
 pub fn find(resource: &str, verb: &str) -> Option<&'static CommandSpec> {

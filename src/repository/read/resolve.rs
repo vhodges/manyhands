@@ -36,8 +36,17 @@ impl ResolvedRepository {
         root_scope(&self.root)
     }
 
-    pub(super) fn registration_id(&self) -> i64 {
+    pub(in super::super) fn registration_id(&self) -> i64 {
         self.registration_id
+    }
+
+    /// The registration `registration_id` of `root`, as a read that has
+    /// looked both up in its own session takes it.
+    pub(super) fn registered(registration_id: i64, root: PathBuf) -> Self {
+        Self {
+            registration_id,
+            root,
+        }
     }
 
     /// Opens the registered root. A root that can no longer be opened is

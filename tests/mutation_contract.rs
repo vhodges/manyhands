@@ -2,18 +2,29 @@
 //! schema, its data schema and its golden fixture under
 //! `tests/fixtures/mutation_v1`.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use manyhands::{
     repository::{
-        AuthoringKind, CommitIdentity, DocumentSaveInput, FailurePoint, IndexRebuildInput,
-        IndexRefreshInput, ItemSyncInput, KeyClearInput, KeyDeleteInput, KeyImportInput,
-        KeyRemoveInput, KeySelectInput, Mutation, MutationDataDto, OperationAbandonInput,
-        OperationId, OperationResumeInput, RelationshipWrite, RemoteAddInput, RemoteRemoveInput,
-        RemoteSelectInput, RepoCreateInput, RepoRemoveInput, RepoSyncInput, SharedKeyId,
-        TicketCreateInput, TicketSaveInput, TicketSlugAssignInput, request_store,
+        AuthoringKind, CommentAddInput, CommitIdentity, ConflictResolveInput, ContextCleanupInput,
+        ContextMaterializeInput, ContextReleaseInput, ContextRetireInput, DocumentPromoteInput,
+        DocumentSaveInput, FailurePoint, HostApproveInput, HostReplaceInput, IndexRebuildInput,
+        IndexRefreshInput, ItemRepublishInput, ItemResolveHistoryInput, ItemSyncInput,
+        KeyClearInput, KeyDeleteInput, KeyImportInput, KeyRemoveInput, KeySelectInput, Mutation,
+        MutationDataDto, OperationAbandonInput, OperationId, OperationResumeInput,
+        PollConfigureInput, PollOnceInput, PollPauseInput, PollResumeInput, PrepareDataDto,
+        Publication, RelationshipWrite, RemoteAddInput, RemoteRemoveInput,
+        RemoteResolveHistoryInput, RemoteSelectInput, RepoCreateInput, RepoEnableInput,
+        RepoRemoveInput, RepoSetupCancelInput, RepoSyncInput, RequestState, ResolveHistoryChoice,
+        SharedKeyId, TicketCloseInput, TicketCreateInput, TicketSaveInput, TicketSlugAssignInput,
+        TicketWithdrawClosureInput, keys::SessionCredentials, request_store,
+        transport::SshAuthority,
     },
-    results::{Envelope, Outcome, ResultCode},
+    results::{Effects, Envelope, Outcome, PublicationEffect, ResultCode},
 };
 use serde_json::Value;
 
@@ -35,7 +46,100 @@ use support::{
 const PROGRESS_SCHEMA: &str = "progress_event.schema.json";
 
 const TICKET_SCHEMA: &str = "ticket_mutation.schema.json";
+const DEFINITION_SCHEMA: &str = "definition_write.schema.json";
 const DOCUMENT_SCHEMA: &str = "document_mutation.schema.json";
+
+#[test]
+fn an_opted_poll_matches_its_distinct_closed_schema_and_golden() {
+    let world = World::new();
+    add_origin(&world);
+    assert_eq!(
+        world
+            .execute(REQUEST_2, remote_select(&world, Some("origin")))
+            .code,
+        ResultCode::Ok
+    );
+    let mutation = || {
+        Mutation::PollOnceRetiring(manyhands::repository::PollOnceInput {
+            root: world.root.clone(),
+        })
+    };
+    let envelope = world.execute(REQUEST_1, mutation());
+    assert_eq!(
+        envelope.code,
+        ResultCode::InternalError,
+        "the deliberately uninitialized transport's live RuntimeUninitialized error must not become its coarse TransportUnavailable category: {envelope:?}"
+    );
+    assert_eq!(
+        envelope.effects.discovery,
+        manyhands::results::DiscoveryEffect::NotRequested,
+        "failed original poll must not claim discovery success"
+    );
+    let data = serde_json::to_value(envelope.data.as_ref().unwrap()).unwrap();
+    schema::check_published("poll_retirement_mutation.schema.json", &data).unwrap();
+    for key in data.as_object().unwrap().keys() {
+        let mut v = data.clone();
+        v.as_object_mut().unwrap().remove(key);
+        assert!(
+            schema::check_published("poll_retirement_mutation.schema.json", &v).is_err(),
+            "required {key}"
+        );
+    }
+    let mut mixed = data.clone();
+    mixed["operation_id"] = "mixed".into();
+    assert!(schema::check_published("poll_retirement_mutation.schema.json", &mixed).is_err());
+    assert!(schema::check_published("poll_mutation.schema.json", &data).is_err());
+    let op = envelope.operation_id.as_deref().unwrap();
+    let completed = data["poll"]["completed_at"].as_str().unwrap();
+    mutation::assert_contract(
+        &ContractCase {
+            name: "poll_retirement",
+            data_schema: Some("poll_retirement_mutation.schema.json"),
+            placeholders: &[
+                (world.root.to_str().unwrap(), "<root>"),
+                (op, "<operation>"),
+                (completed, "<completed-at>"),
+            ],
+            sentinels: &SENTINELS,
+        },
+        &envelope,
+    );
+    assert_eq!(envelope, world.execute(REQUEST_1, mutation()));
+}
+
+#[test]
+fn a_context_retirement_matches_its_closed_schema_and_golden() {
+    let world = World::new();
+    let mutation = || {
+        Mutation::ContextRetire(manyhands::repository::ContextRetireInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: TICKET_NEW.parse().unwrap(),
+        })
+    };
+    let envelope = world.execute(REQUEST_1, mutation());
+    assert_eq!(envelope.code, ResultCode::AlreadyApplied);
+    assert_data_contract(
+        "context_retirement",
+        "context_retirement_mutation.schema.json",
+        &world,
+        &envelope,
+    );
+    let data = serde_json::to_value(envelope.data.as_ref().unwrap()).unwrap();
+    for key in data.as_object().unwrap().keys() {
+        let mut missing = data.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(
+            schema::check_published("context_retirement_mutation.schema.json", &missing).is_err(),
+            "missing {key}"
+        );
+    }
+    let mut mixed = data.clone();
+    mixed["completion"] = "completed".into();
+    assert!(schema::check_published("context_retirement_mutation.schema.json", &mixed).is_err());
+    assert!(schema::check_published("poll_mutation.schema.json", &data).is_err());
+    assert_eq!(envelope, world.execute(REQUEST_1, mutation()));
+}
 
 /// Checks a ticket envelope against its fixture, with what differs from
 /// run to run replaced: the repository's path, the commit and the
@@ -545,6 +649,8 @@ fn remote_select(world: &World, name: Option<&str>) -> Mutation {
     Mutation::RemoteSelect(RemoteSelectInput {
         root: world.root.clone(),
         name: name.map(str::to_owned),
+        integration: None,
+        forge: None,
     })
 }
 
@@ -589,6 +695,95 @@ fn a_remote_select_whose_discovery_is_pending_matches_its_schema_and_golden() {
     let pending = world.execute(REQUEST_1, remote_select(&world, Some("origin")));
     assert_eq!(pending.outcome, Outcome::Partial);
     assert_remote_contract("remote_select_discovery_pending", &world, &pending);
+}
+
+/// Each of the four definition writes against the schema of its data and
+/// its golden, and the one refusal the golden of the new code is: a mode
+/// committed between the request's acceptance and the lease, which the
+/// domain step meets under the lease and answers `pull_request_mode`.
+#[test]
+fn a_definition_write_matches_its_schema_and_goldens() {
+    let world = World::with_definitions(|data| {
+        manyhands::repository::RepositoryService::open_at(data).unwrap()
+    });
+    let before = world.primary_head();
+    for (request, mutation, name, change) in [
+        (
+            REQUEST_1,
+            world.agent_add("b", "Work on it.\n"),
+            "agent_add",
+            "added",
+        ),
+        (
+            REQUEST_2,
+            world.agent_save(&World::agent_a_observation(), "Work harder.\n"),
+            "agent_save",
+            "changed",
+        ),
+        (
+            support::mutation::REQUEST_3,
+            world.queue_add("docs", "Bob <b@x.io>"),
+            "queue_add",
+            // The workflow was there: a new queue changes the file.
+            "changed",
+        ),
+        (
+            "01ARZ3NDEKTSV4RRFFQ69G5FX4",
+            world.queue_save("build", "Carol <c@x.io>"),
+            "queue_save",
+            "changed",
+        ),
+    ] {
+        let written = world.execute(request, mutation);
+        assert_eq!(
+            (written.outcome, written.code),
+            (Outcome::Success, ResultCode::Ok),
+            "{name}: {written:?}"
+        );
+        assert_eq!(written.effects.publication, PublicationEffect::NotRequested);
+        assert_contract_excluding(name, DEFINITION_SCHEMA, &world, &written, &[]);
+        let data = serde_json::to_value(written.data.as_ref().unwrap()).unwrap();
+        assert_eq!(data["change"], change, "{name}");
+        assert_eq!(data["approval"], "not_applicable", "{name}");
+    }
+    assert_ne!(world.primary_head(), before);
+
+    // The mode changes between the acceptance and the lease: the write
+    // answers `pull_request_mode`, and commits nothing.
+    let world = World::with_definitions(|data| {
+        manyhands::repository::RepositoryService::open_at(data).unwrap()
+    });
+    let root = world.root.clone();
+    let moved = std::sync::Arc::new(std::sync::Mutex::new(None));
+    {
+        let moved = moved.clone();
+        world.service.set_lifecycle_lease_hook_for_testing(
+            manyhands::repository::LifecycleLeasePhase::DefinitionWriteBegun,
+            move || {
+                *moved.lock().unwrap() = Some(World::commit_configuration_as_another(
+                    &root,
+                    mutation::PULL_REQUEST_CONFIGURATION,
+                ));
+            },
+        );
+    }
+    let refused = world.execute(REQUEST_1, world.agent_add("b", "Work on it.\n"));
+    assert_eq!(
+        (refused.outcome, refused.code),
+        (Outcome::Blocked, ResultCode::PullRequestMode),
+        "{refused:?}"
+    );
+    assert_eq!(refused.effects, Effects::not_requested());
+    assert!(refused.data.is_none());
+    let configuration = moved.lock().unwrap().expect("the mode changed");
+    assert_eq!(world.primary_head(), configuration, "nothing was committed");
+    assert_eq!(world.pending_journal_rows(), 0);
+    // The request was accepted: its answer is kept for the same request.
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Finished
+    );
+    assert_contract_excluding("agent_add_pull_request_mode", "", &world, &refused, &[]);
 }
 
 const KEY_SCHEMA: &str = "key_mutation.schema.json";
@@ -1507,15 +1702,35 @@ fn every_bound_command_has_a_golden() {
 /// The schemas that describe the `data` of an answer: a read's, a
 /// command's, a preview's. With the envelope and the progress event they are
 /// the roots the contract publishes; every other schema is a part of one.
-const DATA_ROOTS: [&str; 46] = [
+const DATA_ROOTS: [&str; 88] = [
+    "agent_check.schema.json",
+    "agent_list.schema.json",
+    "agent_show.schema.json",
+    "queue_list.schema.json",
+    "queue_show.schema.json",
+    "factory_approve.schema.json",
+    "blocked.schema.json",
+    "local_context_sync_mutation.schema.json",
+    "local_context_sync_inspection.schema.json",
+    "local_context_conflict_content.schema.json",
+    "local_context_sync_observation.schema.json",
     "cancel.schema.json",
     "cli_help.schema.json",
     "cli_version.schema.json",
+    "comment_mutation.schema.json",
     "comment_list.schema.json",
+    "conflict.schema.json",
+    "conflict_resolution_mutation.schema.json",
+    "context_cleanup_mutation.schema.json",
+    "context_cleanup_preview.schema.json",
+    "context_mutation.schema.json",
+    "context_retirement_mutation.schema.json",
     "cycle_list.schema.json",
+    "definition_write.schema.json",
     "dependency_tree.schema.json",
     "document_folder_list.schema.json",
     "document_mutation.schema.json",
+    "history_resolution_mutation.schema.json",
     "host_mutation.schema.json",
     "host_observation.schema.json",
     "host_pin.schema.json",
@@ -1528,10 +1743,15 @@ const DATA_ROOTS: [&str; 46] = [
     "index_status.schema.json",
     "item.schema.json",
     "item_list.schema.json",
+    "item_republish_preview.schema.json",
+    "item_resolve_history_preview.schema.json",
     "key.schema.json",
     "key_deletion_preview.schema.json",
     "key_list.schema.json",
     "key_mutation.schema.json",
+    "lifecycle_blocked.schema.json",
+    "lifecycle_mutation.schema.json",
+    "lifecycle_preview.schema.json",
     "new_id.schema.json",
     "operation.schema.json",
     "operation_abandon_preview.schema.json",
@@ -1539,19 +1759,36 @@ const DATA_ROOTS: [&str; 46] = [
     "operation_mutation.schema.json",
     "path_observation.schema.json",
     "plan.schema.json",
+    "poll_mutation.schema.json",
+    "poll_retirement_mutation.schema.json",
+    "poll_policy_mutation.schema.json",
     "polling_status.schema.json",
     "preview.schema.json",
+    "primary_local_commits.schema.json",
+    "pull_request_closure_mutation.schema.json",
+    "pull_request_closure_preview.schema.json",
+    "pull_request_link.schema.json",
+    "pull_request_promotion_mutation.schema.json",
+    "pull_request_promotion_preview.schema.json",
     "public_key.schema.json",
     "relationship_check.schema.json",
+    "remote_history.schema.json",
     "remote_list.schema.json",
     "remote_mutation.schema.json",
     "remote_removal_preview.schema.json",
+    "remote_resolve_history_preview.schema.json",
     "repair_mutation.schema.json",
     "repair_preview.schema.json",
     "repository_inspection.schema.json",
     "repository_list.schema.json",
     "repository_removal_preview.schema.json",
     "request.schema.json",
+    "setup_cancel.schema.json",
+    "setup_cancel_preview.schema.json",
+    "setup_mutation.schema.json",
+    "setup_poll.schema.json",
+    "setup_preview.schema.json",
+    "synchronization_conflict_mutation.schema.json",
     "synchronization_mutation.schema.json",
     "ticket_mutation.schema.json",
 ];
@@ -1671,12 +1908,31 @@ fn every_data_root_describes_the_data_of_a_golden_and_every_data_has_one_root() 
 
 /// The result codes no fixture can produce, each with the reason. Every
 /// other code is the code of a golden envelope.
-const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 1] = [(
-    ResultCode::RemoteUnavailable,
-    "the transport gives it only when libgit2 says the remote is not found, and the test \
-     server answers a path it does not serve by closing the connection, which is \
-     transport_unavailable; no test of the transport produces it either",
-)];
+const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 4] = [
+    (
+        ResultCode::CommandUnavailable,
+        "a CLI code for a planned verb, and no verb is planned once poll once is bound \
+         (R-8); startup_tests.rs pins its answer on a test-only planned spec",
+    ),
+    (
+        ResultCode::RemoteUnavailable,
+        "the transport gives it only when libgit2 says the remote is not found, and the test \
+         server answers a path it does not serve by closing the connection, which is \
+         transport_unavailable; no test of the transport produces it either",
+    ),
+    (
+        ResultCode::MergeRequired,
+        "item sync and repo sync merge divergent history (Wave 03 C4, R-16), so no command \
+         of execute or prepare returns it; it stays a code of the domain for a caller set to \
+         refuse divergence, which no binding is",
+    ),
+    (
+        ResultCode::RemoteAlreadySetUp,
+        "a library test pins it (setup::publish_tests): the remote's primary already holds a \
+         configuration, a decision a local remote makes as well as an SSH one, so the SSH \
+         case does not repeat it",
+    ),
+];
 
 /// What the codes of the goldens and the published codes differ by: a code
 /// with neither a golden nor a reason, and a reason for a code that has a
@@ -1710,7 +1966,7 @@ fn code_differences(
 /// can produce. Every other code is the code of a golden under
 /// `tests/fixtures/mutation_v1`, so that a front end can see what the
 /// boundary's own envelope of it looks like, with the actions it offers.
-const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 6] = [
+const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 8] = [
     (
         ResultCode::UsageError,
         "a CLI parse result; no command of execute or prepare returns it",
@@ -1724,6 +1980,11 @@ const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 6] = [
         "no fixture can produce it; see CODES_NO_FIXTURE_CAN_PRODUCE",
     ),
     (
+        ResultCode::MergeRequired,
+        "no command of execute or prepare returns it since item sync and repo sync merge \
+         divergent history; see CODES_NO_FIXTURE_CAN_PRODUCE",
+    ),
+    (
         ResultCode::InvalidId,
         "a read's code: an ID that is not written as one. A mutation takes its IDs as typed \
          values, and no command of execute or prepare returns it",
@@ -1735,6 +1996,10 @@ const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 6] = [
     (
         ResultCode::AuthorityNotFound,
         "a read's code, of host inspect: no command of execute or prepare returns it",
+    ),
+    (
+        ResultCode::RemoteAlreadySetUp,
+        "no fixture can produce it; see CODES_NO_FIXTURE_CAN_PRODUCE",
     ),
 ];
 
@@ -1763,4 +2028,874 @@ fn every_result_code_has_a_golden_or_a_reason_no_fixture_can_produce_it() {
         code_differences(&golden_codes, &CODES_NO_FIXTURE_CAN_PRODUCE),
         [""; 0]
     );
+}
+
+// The history repair's verbs. The remote is never contacted: a repository that
+// lost its cache is a flag in its registry, which is all a resolution reads.
+
+const REQUEST_4: &str = "01ARZ3NDEKTSV4RRFFQ69G5FX4";
+const RESOLVE_PREVIEW_SCHEMA: &str = "item_resolve_history_preview.schema.json";
+const CLEAR_PREVIEW_SCHEMA: &str = "remote_resolve_history_preview.schema.json";
+const RESOLUTION_SCHEMA: &str = "history_resolution_mutation.schema.json";
+
+/// A prepare's envelope against its golden, with the run-to-run values of its
+/// preview replaced.
+fn assert_prepare_contract(
+    name: &str,
+    world: &World,
+    data_schema: Option<&str>,
+    envelope: &Envelope<manyhands::repository::PrepareDataDto>,
+) {
+    let preview = envelope
+        .data
+        .as_ref()
+        .and_then(manyhands::repository::PrepareDataDto::preview);
+    let mut replaced = Vec::new();
+    if let Some(preview) = preview {
+        replaced.push((preview.confirmation_id.clone(), "<confirmation>"));
+        replaced.push((preview.expires_at.clone(), "<expires-at>"));
+        if let manyhands::repository::PreviewDetailsDto::ResolveHistory(details) = &preview.details
+            && let Some(oid) = &details.local_oid
+        {
+            replaced.push((oid.clone(), "<commit>"));
+        }
+    }
+    let replaced: Vec<(&str, &str)> = replaced
+        .iter()
+        .map(|(found, placeholder)| (found.as_str(), *placeholder))
+        .collect();
+    mutation::assert_contract_at(
+        name,
+        world.root.to_str().unwrap(),
+        data_schema,
+        &replaced,
+        envelope,
+    );
+}
+
+/// The registry as a cache loss left it, then a complete fetch that
+/// advertised nothing: absence is read from a current batch.
+fn set_cache_loss(world: &World) {
+    let db =
+        rusqlite::Connection::open(world.data.path().join(manyhands::repository::REGISTRY_FILE))
+            .unwrap();
+    db.execute("UPDATE remote_polling_state SET history_unknown=1", [])
+        .unwrap();
+    db.execute("INSERT OR IGNORE INTO remote_observation_batches(repository_id,remote_name,primary_branch,configuration_generation,observed_at,is_current) SELECT repository_id,remote_name,primary_branch,configuration_generation,100,1 FROM remote_polling_state WHERE remote_name IS NOT NULL", [])
+        .unwrap();
+}
+
+fn resolve_history(world: &World, choice: manyhands::repository::ResolveHistoryChoice) -> Mutation {
+    Mutation::ItemResolveHistory(ItemResolveHistoryInput {
+        root: world.root.clone(),
+        kind: AuthoringKind::Ticket,
+        id: support::items::item_id(TICKET_NEW),
+        choice,
+    })
+}
+
+fn clear_history(world: &World) -> Mutation {
+    Mutation::RemoteResolveHistory(RemoteResolveHistoryInput {
+        root: world.root.clone(),
+    })
+}
+
+fn confirmation_of(envelope: &Envelope<manyhands::repository::PrepareDataDto>) -> String {
+    envelope
+        .data
+        .as_ref()
+        .and_then(manyhands::repository::PrepareDataDto::preview)
+        .expect("a preview")
+        .confirmation_id
+        .clone()
+}
+
+#[test]
+fn the_history_resolutions_match_their_schemas_and_goldens() {
+    use manyhands::repository::ResolveHistoryChoice::{Publish, Release};
+    let world = World::new();
+    add_origin(&world);
+    let selected = world.execute(REQUEST_1, remote_select(&world, Some("origin")));
+    assert_eq!(selected.outcome, Outcome::Success);
+    let created = world.execute(support::mutation::REQUEST_2, world.create(TICKET_NEW));
+    assert_eq!(created.outcome, Outcome::Success, "{}", created.message);
+    set_cache_loss(&world);
+
+    // A context still reads unknown, so the flag can't be cleared.
+    let blocked = world.service.prepare(&clear_history(&world));
+    assert_eq!(blocked.code, ResultCode::RecoveryRequired);
+    assert_prepare_contract(
+        "remote_resolve_history_recovery_required",
+        &world,
+        None,
+        &blocked,
+    );
+
+    // Release is no choice of this verb.
+    let released = world.service.prepare(&resolve_history(&world, Release));
+    assert_eq!(released.code, ResultCode::InvalidInput);
+    assert_prepare_contract(
+        "item_resolve_history_invalid_input",
+        &world,
+        None,
+        &released,
+    );
+
+    let preview = world.service.prepare(&resolve_history(&world, Publish));
+    assert_eq!(preview.code, ResultCode::Ok, "{}", preview.message);
+    assert_prepare_contract(
+        "item_resolve_history_preview",
+        &world,
+        Some(RESOLVE_PREVIEW_SCHEMA),
+        &preview,
+    );
+    let resolved = mutation::execute_confirmed(
+        &world.service,
+        support::mutation::REQUEST_3,
+        &confirmation_of(&preview),
+        resolve_history(&world, Publish),
+    );
+    assert_eq!(resolved.code, ResultCode::Ok, "{}", resolved.message);
+    assert_data_contract_at("item_resolve_history", RESOLUTION_SCHEMA, &world, &resolved);
+
+    let again = world.service.prepare(&resolve_history(&world, Publish));
+    assert_eq!(again.code, ResultCode::AlreadyApplied);
+    assert_prepare_contract("item_resolve_history_already_applied", &world, None, &again);
+
+    // The flag was cleared with the last resolution; losing the cache again
+    // with nothing unknown is what `remote resolve-history` clears.
+    set_cache_loss(&world);
+    let preview = world.service.prepare(&clear_history(&world));
+    assert_eq!(preview.code, ResultCode::Ok, "{}", preview.message);
+    assert_prepare_contract(
+        "remote_resolve_history_preview",
+        &world,
+        Some(CLEAR_PREVIEW_SCHEMA),
+        &preview,
+    );
+    let cleared = mutation::execute_confirmed(
+        &world.service,
+        REQUEST_4,
+        &confirmation_of(&preview),
+        clear_history(&world),
+    );
+    assert_eq!(cleared.code, ResultCode::Ok, "{}", cleared.message);
+    assert_data_contract_at(
+        "remote_resolve_history",
+        RESOLUTION_SCHEMA,
+        &world,
+        &cleared,
+    );
+    let again = world.service.prepare(&clear_history(&world));
+    assert_eq!(again.code, ResultCode::AlreadyApplied);
+    assert_prepare_contract(
+        "remote_resolve_history_already_applied",
+        &world,
+        None,
+        &again,
+    );
+}
+
+fn assert_data_contract_at(
+    name: &str,
+    schema: &str,
+    world: &World,
+    envelope: &Envelope<MutationDataDto>,
+) {
+    world.assert_golden_with_data(name, schema, envelope);
+}
+
+// ---------------------------------------------------------------------
+// The publication gate (Wave 07 Cycle 03, design Part B, PG1 to PG5, PG11)
+// ---------------------------------------------------------------------
+
+const REMOVE_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+const ENABLE_REQUEST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY2";
+
+/// Every command the gate refuses, as the catalog names it (design Part B
+/// item 1).
+const REFUSED: [&str; 15] = [
+    "item sync",
+    "repo sync",
+    "poll once",
+    "poll once --retire-completed",
+    "item republish",
+    "item resolve-history",
+    "conflict resolve",
+    "host approve",
+    "host replace",
+    "context retire",
+    "context cleanup",
+    "ticket close",
+    "ticket withdraw-closure",
+    "document promote",
+    "remote select",
+];
+
+/// The refused commands that take a confirmation, and so have a `prepare`.
+const REFUSED_AND_CONFIRMED: [&str; 8] = [
+    "item republish",
+    "item resolve-history",
+    "host approve",
+    "host replace",
+    "context cleanup",
+    "ticket close",
+    "ticket withdraw-closure",
+    "document promote",
+];
+
+/// The refused command `name`, aimed at `root`.
+fn refused(name: &str, root: &Path) -> Mutation {
+    let root = root.to_owned();
+    let id = support::items::item_id(TICKET_A);
+    let kind = AuthoringKind::Ticket;
+    let authority = || SshAuthority {
+        host: "example.invalid".to_owned(),
+        port: 22,
+    };
+    let fingerprint = || format!("SHA256:{}", "A".repeat(43));
+    match name {
+        "item sync" => Mutation::ItemSync(ItemSyncInput { root, kind, id }),
+        "repo sync" => Mutation::RepoSync(RepoSyncInput { root }),
+        "poll once" => Mutation::PollOnce(PollOnceInput { root }),
+        "poll once --retire-completed" => Mutation::PollOnceRetiring(PollOnceInput { root }),
+        "item republish" => Mutation::ItemRepublish(ItemRepublishInput { root, kind, id }),
+        "item resolve-history" => Mutation::ItemResolveHistory(ItemResolveHistoryInput {
+            root,
+            kind,
+            id,
+            choice: ResolveHistoryChoice::Publish,
+        }),
+        "conflict resolve" => Mutation::ConflictResolve(ConflictResolveInput {
+            root,
+            operation_id: OperationId::parse("01ARZ3NDEKTSV4RRFFQ69G5FZZ").unwrap(),
+            observation: "observation".to_owned(),
+            resolutions: Vec::new(),
+        }),
+        "host approve" => Mutation::HostApprove(HostApproveInput {
+            root,
+            authority: authority(),
+            algorithm: "ssh-ed25519".to_owned(),
+            fingerprint: fingerprint(),
+        }),
+        "host replace" => Mutation::HostReplace(HostReplaceInput {
+            root,
+            authority: authority(),
+            algorithm: "ssh-ed25519".to_owned(),
+            fingerprint: fingerprint(),
+            old_fingerprint: format!("SHA256:{}", "B".repeat(43)),
+        }),
+        "context retire" => Mutation::ContextRetire(ContextRetireInput { root, kind, id }),
+        "context cleanup" => Mutation::ContextCleanup(ContextCleanupInput { root, id }),
+        "ticket close" => Mutation::TicketClose(TicketCloseInput { root, id }),
+        "ticket withdraw-closure" => {
+            Mutation::TicketWithdrawClosure(TicketWithdrawClosureInput { root, id })
+        }
+        "document promote" => Mutation::DocumentPromote(DocumentPromoteInput {
+            root,
+            id: support::items::item_id(DOCUMENT),
+        }),
+        "remote select" => Mutation::RemoteSelect(RemoteSelectInput {
+            root,
+            name: Some("origin".to_owned()),
+            integration: None,
+            forge: None,
+        }),
+        other => panic!("{other}: not a refused command"),
+    }
+}
+
+/// Removes the world's registration and registers its root again with
+/// publication off, as a caller changes the setting (design Part A).
+fn make_off(world: &World) {
+    let remove = || {
+        Mutation::RepoRemove(RepoRemoveInput {
+            root: world.root.clone(),
+        })
+    };
+    let preview = world.service.prepare(&remove());
+    let removed = mutation::execute_confirmed(
+        &world.service,
+        REMOVE_REQUEST,
+        &confirmation_of(&preview),
+        remove(),
+    );
+    assert_eq!(removed.code, ResultCode::Ok, "{removed:?}");
+
+    let enable = || {
+        Mutation::RepoEnable(RepoEnableInput {
+            root: world.root.clone(),
+            primary_branch: "main".to_owned(),
+            identity: None,
+            slug_prefix: None,
+            publication_remote: None,
+            integration: None,
+            forge: None,
+            local_only: true,
+        })
+    };
+    let preview = world.service.prepare(&enable());
+    let enabled = mutation::execute_confirmed(
+        &world.service,
+        ENABLE_REQUEST,
+        &confirmation_of(&preview),
+        enable(),
+    );
+    assert_eq!(enabled.code, ResultCode::Ok, "{enabled:?}");
+    assert_eq!(
+        world.service.registration_publication(&world.root).unwrap(),
+        Some(Publication::Off)
+    );
+}
+
+/// The off fixture: a clone whose configuration names `origin`, which it
+/// lacks, enabled with `--local-only`. The on fixture is `World::new()`, a
+/// clone whose configuration names no remote, enabled ordinarily.
+fn off_world() -> World {
+    let world = World::new();
+    world.commit_configuration("publication_remote = \"origin\"\n");
+    make_off(&world);
+    world
+}
+
+fn shown(value: rusqlite::types::ValueRef<'_>) -> String {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Null => "NULL".to_owned(),
+        ValueRef::Integer(value) => value.to_string(),
+        ValueRef::Real(value) => value.to_string(),
+        ValueRef::Text(value) => String::from_utf8_lossy(value).into_owned(),
+        ValueRef::Blob(value) => format!("{value:?}"),
+    }
+}
+
+/// The rows of `sql`, each as the text of its values, in order.
+fn rows_of(db: &rusqlite::Connection, sql: &str) -> Vec<String> {
+    // A table the registry does not have holds no rows.
+    let Ok(mut statement) = db.prepare(sql) else {
+        return Vec::new();
+    };
+    let columns = statement.column_count();
+    let mut rows: Vec<String> = statement
+        .query_map([], |row| {
+            Ok((0..columns)
+                .map(|column| shown(row.get_ref(column).unwrap()))
+                .collect::<Vec<_>>()
+                .join("|"))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn table_rows(data: &Path, table: &str) -> Vec<String> {
+    rows_of(
+        &support::items::index(data),
+        &format!("SELECT * FROM \"{table}\""),
+    )
+}
+
+/// Every row of every table of the registry, by table.
+fn registry_dump(data: &Path) -> BTreeMap<String, Vec<String>> {
+    let db = support::items::index(data);
+    rows_of(
+        &db,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .into_iter()
+    .map(|name| {
+        let rows = rows_of(&db, &format!("SELECT * FROM \"{name}\""));
+        (name, rows)
+    })
+    .collect()
+}
+
+/// `envelope` is the refusal of design PG1 and PG2: `publication_off`,
+/// blocked, nothing suggested, nothing done, no data.
+fn assert_refused<T: std::fmt::Debug>(envelope: &Envelope<T>, what: &str) {
+    assert_eq!(
+        envelope.code,
+        ResultCode::PublicationOff,
+        "{what}: {envelope:?}"
+    );
+    assert_eq!(envelope.outcome, Outcome::Blocked, "{what}");
+    assert_eq!(
+        envelope.message,
+        "Publication is off for this registration."
+    );
+    assert!(
+        envelope.recovery.is_empty(),
+        "{what}: {:?}",
+        envelope.recovery
+    );
+    assert_eq!(envelope.effects, Effects::not_requested(), "{what}");
+    assert!(envelope.data.is_none(), "{what}: {:?}", envelope.data);
+}
+
+/// PG1 and PG2: each refused command, in a registration with publication
+/// off, answers `publication_off` on its first call and on its prepare,
+/// twice, and writes nothing; in a registration with it on the same
+/// commands answer as they did. Writes the four goldens of the recovery
+/// tables' families (design Part G item 3).
+#[test]
+fn the_publication_gate_refuses_before_any_write() {
+    let off = off_world();
+    let golden_of = |name: &str| match name {
+        "remote select" => Some("remote_select_publication_off"),
+        "item sync" => Some("item_sync_publication_off"),
+        "ticket close" => Some("ticket_close_publication_off"),
+        "poll once" => Some("poll_once_publication_off"),
+        _ => None,
+    };
+    let before = registry_dump(off.data.path());
+    for name in REFUSED {
+        let first = off.execute(REQUEST_1, refused(name, &off.root));
+        assert_refused(&first, name);
+        // The same request again meets the gate again: nothing was kept.
+        let second = off.execute(REQUEST_1, refused(name, &off.root));
+        assert_refused(&second, name);
+        assert_eq!(second, first, "{name}");
+        assert_eq!(off.record(REQUEST_1), None, "{name}: a request record");
+        if let Some(golden) = golden_of(name) {
+            off.assert_golden(golden, &first);
+        }
+        if REFUSED_AND_CONFIRMED.contains(&name) {
+            for _ in 0..2 {
+                let prepared = off.service.prepare(&refused(name, &off.root));
+                assert_refused(&prepared, name);
+                assert_eq!(prepared.request_id, None, "{name}");
+            }
+        }
+        // The request records, the remote tables, the journal and the
+        // lifecycle tables are as they were: the whole registry is.
+        assert_eq!(registry_dump(off.data.path()), before, "{name}");
+    }
+
+    // The registry holds the canonical root: a spelling of it that is not
+    // canonical is keyed the same.
+    let dotted = off.root.join(".");
+    for _ in 0..2 {
+        let envelope = off.execute(REQUEST_1, refused("item sync", &dotted));
+        assert_refused(&envelope, "item sync at <root>/.");
+    }
+    assert_eq!(
+        registry_dump(off.data.path()),
+        before,
+        "item sync at <root>/."
+    );
+
+    // PG7: `host observe` is a read, not a command, and refuses in its own
+    // read: before the configuration is read (the off fixture's names an
+    // `origin` it lacks) and before any host is contacted. This target never
+    // starts the transport, so a connection would not answer this code.
+    let mut credentials = SessionCredentials::new(support::mutation::NoPassphrase);
+    for authority in [
+        None,
+        Some(SshAuthority {
+            host: "example.invalid".to_owned(),
+            port: 22,
+        }),
+    ] {
+        for _ in 0..2 {
+            let observed =
+                off.service
+                    .observe_host(&off.root, authority.as_ref(), &mut credentials);
+            assert_refused(&observed, "host observe");
+            assert_eq!(observed.request_id, None, "host observe");
+        }
+    }
+    assert_eq!(registry_dump(off.data.path()), before, "host observe");
+
+    let on = World::new();
+    let observed = on.service.observe_host(&on.root, None, &mut credentials);
+    assert_ne!(observed.code, ResultCode::PublicationOff, "host observe");
+
+    // PG6: `operation resume` carries at the gate and refuses after naming
+    // its target. A comment made in the off fixture is saved with nothing
+    // pending (`not_requested`), and a resume of it is `publication_off`,
+    // with the registry as it was, twice, and a request record kept for
+    // neither. The same comment in the on fixture is resumed as before.
+    let comment_of = |world: &World| {
+        Mutation::CommentAdd(CommentAddInput {
+            root: world.root.clone(),
+            kind: AuthoringKind::Ticket,
+            id: support::items::item_id(TICKET_A),
+            comment_id: support::items::item_id("01ARZ3NDEKTSV4RRFFQ69G5FCC"),
+            parent_id: None,
+            body: "A local comment.\n".to_owned(),
+            created_by: None,
+            metadata: Default::default(),
+        })
+    };
+    let resume_of = |world: &World, operation_id: &str| {
+        Mutation::OperationResume(OperationResumeInput {
+            root: world.root.clone(),
+            operation_id: OperationId::parse(operation_id).unwrap(),
+        })
+    };
+    let commented = off.execute(mutation::REQUEST_3, comment_of(&off));
+    assert_eq!(commented.code, ResultCode::Ok, "{commented:?}");
+    assert_eq!(
+        commented.effects.publication,
+        PublicationEffect::NotRequested
+    );
+    let comment_operation = commented
+        .operation_id
+        .clone()
+        .expect("the comment's operation");
+    let before = registry_dump(off.data.path());
+    for _ in 0..2 {
+        let resumed = off.execute(REQUEST_1, resume_of(&off, &comment_operation));
+        assert_refused(&resumed, "operation resume of a comment");
+        assert_eq!(
+            off.record(REQUEST_1),
+            None,
+            "operation resume: a request record"
+        );
+    }
+    assert_eq!(registry_dump(off.data.path()), before, "operation resume");
+    let on_commented = on.execute(mutation::REQUEST_3, comment_of(&on));
+    assert_eq!(on_commented.code, ResultCode::Ok, "{on_commented:?}");
+    let on_operation = on_commented
+        .operation_id
+        .clone()
+        .expect("the comment's operation");
+    let on_resumed = on.execute(REQUEST_1, resume_of(&on, &on_operation));
+    assert_ne!(
+        on_resumed.code,
+        ResultCode::PublicationOff,
+        "operation resume"
+    );
+
+    for (index, name) in REFUSED.into_iter().enumerate() {
+        // A request of its own: the commands differ, and a record is kept.
+        let request = format!("01ARZ3NDEKTSV4RRFFQ69G5F{:02}", 10 + index);
+        let executed = on.execute(&request, refused(name, &on.root));
+        assert_ne!(executed.code, ResultCode::PublicationOff, "{name}");
+        if REFUSED_AND_CONFIRMED.contains(&name) {
+            let prepared = on.service.prepare(&refused(name, &on.root));
+            assert_ne!(prepared.code, ResultCode::PublicationOff, "{name}");
+        }
+    }
+
+    // PG3: a registration made off between a first call's check and its
+    // acceptance is refused by the acceptance's own read. A `ticket close`
+    // of a saved ticket reaches acceptance with no remote.
+    let racing = World::new();
+    let saved = racing.execute(
+        mutation::REQUEST_3,
+        racing.save(TICKET_A, &racing.token(TICKET_A)),
+    );
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+    let close = || refused("ticket close", &racing.root);
+    let confirmation = confirmation_of(&racing.service.prepare(&close()));
+    let data = racing.data.path().to_owned();
+    let confirmations = table_rows(&data, "confirmation_records");
+    let requests = table_rows(&data, "request_records");
+    racing.service.set_acceptance_hook_for_testing({
+        let data = data.clone();
+        move || {
+            support::items::index(&data)
+                .execute("UPDATE repositories SET publication = 'off'", [])
+                .unwrap();
+        }
+    });
+    let refused_at_acceptance =
+        mutation::execute_confirmed(&racing.service, REQUEST_1, &confirmation, close());
+    assert_refused(&refused_at_acceptance, "ticket close at acceptance");
+    assert_eq!(racing.record(REQUEST_1), None, "a request record");
+    assert_eq!(table_rows(&data, "request_records"), requests);
+    assert_eq!(
+        table_rows(&data, "confirmation_records"),
+        confirmations,
+        "the confirmation is not consumed"
+    );
+    assert!(
+        !racing.primary_source(TICKET_A).contains("closed_at"),
+        "the ticket is still open"
+    );
+}
+
+/// The tables whose rows show that the remote was asked something.
+const NO_CONTACT_TABLES: [&str; 4] = [
+    "remote_observation_batches",
+    "remote_poll_dispositions",
+    "remote_poll_materializations",
+    "remote_context_states",
+];
+
+/// When and how the last poll attempt ended, for each repository that has
+/// had one: what a poll writes and a policy change does not.
+fn polling_attempts(data: &Path) -> Vec<String> {
+    rows_of(
+        &support::items::index(data),
+        "SELECT repository_id, latest_attempt_at, latest_outcome FROM remote_polling_state \
+         WHERE latest_attempt_at IS NOT NULL OR latest_outcome IS NOT NULL",
+    )
+}
+
+/// Runs `mutation`, with the confirmation its `prepare` gives when it has
+/// one.
+fn run(
+    world: &World,
+    request: &str,
+    mutation: Mutation,
+) -> (ResultCode, Envelope<MutationDataDto>) {
+    let prepared = world.service.prepare(&mutation);
+    let executed = match prepared.data.as_ref().and_then(PrepareDataDto::preview) {
+        Some(preview) => {
+            let confirmation = preview.confirmation_id.clone();
+            mutation::execute_confirmed(&world.service, request, &confirmation, mutation)
+        }
+        None => world.execute(request, mutation),
+    };
+    (prepared.code, executed)
+}
+
+/// PG11: the commands that carry run in a registration with publication
+/// off, whatever they answer, and none of them asks the remote anything:
+/// no remote operation, no observation, disposition, materialization or
+/// context state, no attempt or outcome of a poll. Their local
+/// bookkeeping (a poll's policy columns, a history marker) may change.
+#[test]
+fn the_carries_commands_write_no_remote_state() {
+    let world = off_world();
+    let root = || world.root.clone();
+    let carries: Vec<(&str, Mutation)> = vec![
+        (
+            "remote add",
+            remote_add(
+                &world,
+                "upstream",
+                "https://example.invalid/team/project.git",
+            ),
+        ),
+        (
+            "remote remove",
+            Mutation::RemoteRemove(RemoteRemoveInput {
+                root: root(),
+                name: "upstream".to_owned(),
+            }),
+        ),
+        (
+            "remote resolve-history",
+            Mutation::RemoteResolveHistory(RemoteResolveHistoryInput { root: root() }),
+        ),
+        (
+            "repo setup-cancel",
+            Mutation::RepoSetupCancel(RepoSetupCancelInput { root: root() }),
+        ),
+        (
+            "operation abandon",
+            Mutation::OperationAbandon(OperationAbandonInput {
+                root: root(),
+                operation_id: OperationId::parse("01ARZ3NDEKTSV4RRFFQ69G5FZZ").unwrap(),
+            }),
+        ),
+        (
+            "poll configure",
+            Mutation::PollConfigure(PollConfigureInput {
+                root: root(),
+                interval_seconds: 3600,
+            }),
+        ),
+        (
+            "poll pause",
+            Mutation::PollPause(PollPauseInput { root: root() }),
+        ),
+        (
+            "poll resume",
+            Mutation::PollResume(PollResumeInput { root: root() }),
+        ),
+        (
+            "context release",
+            Mutation::ContextRelease(ContextReleaseInput {
+                root: root(),
+                kind: AuthoringKind::Ticket,
+                id: support::items::item_id(TICKET_A),
+            }),
+        ),
+        ("index refresh", index_refresh(&world)),
+        ("index rebuild", index_rebuild(&world)),
+    ];
+    let data = world.data.path();
+    let untouched: Vec<_> = NO_CONTACT_TABLES
+        .iter()
+        .map(|table| (*table, table_rows(data, table)))
+        .collect();
+    let attempts = polling_attempts(data);
+    for (index, (name, mutation)) in carries.into_iter().enumerate() {
+        // Each is a request of its own.
+        let request = format!("01ARZ3NDEKTSV4RRFFQ69G5F{:02}", 10 + index);
+        let (prepared, envelope) = run(&world, &request, mutation);
+        // These three have nothing to resolve, cancel or abandon here: each
+        // stops at its prepare, and the request that follows has no
+        // confirmation to present.
+        let stops_at_prepare = match name {
+            "remote resolve-history" | "repo setup-cancel" => Some(ResultCode::AlreadyApplied),
+            "operation abandon" => Some(ResultCode::OperationNotFound),
+            _ => None,
+        };
+        if let Some(code) = stops_at_prepare {
+            assert_eq!(prepared, code, "{name}");
+            assert_eq!(envelope.code, ResultCode::ConfirmationRequired, "{name}");
+        }
+        assert_ne!(
+            envelope.code,
+            ResultCode::PublicationOff,
+            "{name}: {envelope:?}"
+        );
+        assert_eq!(
+            table_rows(data, "remote_operation_records"),
+            Vec::<String>::new(),
+            "{name}: a remote operation"
+        );
+        for (table, rows) in &untouched {
+            assert_eq!(&table_rows(data, table), rows, "{name}: {table}");
+        }
+        assert_eq!(polling_attempts(data), attempts, "{name}: a poll attempt");
+    }
+}
+
+/// PG5: a request that finished while the registration had publication on,
+/// sent again after the root is registered again with it off, is answered
+/// with what it recorded; the gate is not asked and nothing is written.
+#[test]
+fn a_finished_request_replays_after_the_root_is_made_off() {
+    let world = World::new();
+    let saved = world.execute(
+        mutation::REQUEST_3,
+        world.save(TICKET_A, &world.token(TICKET_A)),
+    );
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+    // A close with no publication remote finishes `ok` with its
+    // publication pending.
+    let close = || refused("ticket close", &world.root);
+    let confirmation = confirmation_of(&world.service.prepare(&close()));
+    let done = mutation::execute_confirmed(&world.service, REQUEST_1, &confirmation, close());
+    assert_eq!(done.code, ResultCode::Ok, "{done:?}");
+    assert_eq!(
+        serde_json::to_value(&done.effects).unwrap()["publication"],
+        "pending"
+    );
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Finished
+    );
+
+    make_off(&world);
+    let before = registry_dump(world.data.path());
+    let again = world.execute(REQUEST_1, close());
+    assert_eq!(again, done);
+    assert_eq!(registry_dump(world.data.path()), before);
+}
+
+/// PG4: a request accepted while the registration had publication on and
+/// stopped before its domain call, sent again after the root is registered
+/// again with it off, answers `publication_off` and runs nothing. Nothing
+/// is left to keep: the record is deleted (its operation has no row), and
+/// the request sent once more is met by the first call's gate.
+#[test]
+fn an_old_request_re_entered_after_the_root_is_made_off() {
+    let mut world = World::new();
+    world.commit_configuration("publication_remote = \"origin\"\n");
+    // The item has a context, which an item sync of it needs.
+    let saved = world.execute(
+        mutation::REQUEST_3,
+        world.save(TICKET_A, &world.token(TICKET_A)),
+    );
+    assert_eq!(saved.code, ResultCode::Ok, "{saved:?}");
+    world.service =
+        FailOnce::at(FailurePoint::BeforeRequestDomainCall).open_service(world.data.path());
+    let sync = || refused("item sync", &world.root);
+
+    let lost = world.execute(REQUEST_1, sync());
+    assert_eq!(lost.code, ResultCode::InternalError, "{lost:?}");
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Accepted
+    );
+
+    make_off(&world);
+    // The record is keyed by the root, which a removal does not touch.
+    assert_eq!(
+        world.record(REQUEST_1).unwrap().state,
+        RequestState::Accepted
+    );
+    // Deleting the record deletes its operation row with it.
+    let operations_of = |world: &World| {
+        rows_of(
+            &support::items::index(world.data.path()),
+            &format!("SELECT * FROM request_operations WHERE request_ulid = '{REQUEST_1}'"),
+        )
+    };
+    assert_eq!(operations_of(&world).len(), 1, "the request's operation");
+    let before = registry_dump(world.data.path());
+    let mut expected = before.clone();
+    expected.remove("request_records");
+    expected.remove("request_operations");
+
+    let refused_again = world.execute(REQUEST_1, sync());
+    assert_refused(&refused_again, "re-entered");
+    assert_eq!(world.record(REQUEST_1), None, "the record is deleted");
+    assert_eq!(operations_of(&world), Vec::<String>::new(), "its operation");
+    let mut after = registry_dump(world.data.path());
+    after.remove("request_records");
+    after.remove("request_operations");
+    assert_eq!(after, expected, "the remote tables and the journal");
+
+    // Sent once more: the first call's gate, which keeps nothing.
+    let once_more = world.execute(REQUEST_1, sync());
+    assert_refused(&once_more, "first call");
+    assert_eq!(world.record(REQUEST_1), None);
+    assert_eq!(operations_of(&world), Vec::<String>::new(), "its operation");
+    let mut after = registry_dump(world.data.path());
+    after.remove("request_records");
+    after.remove("request_operations");
+    assert_eq!(after, expected);
+}
+
+/// `context materialize` in an off registration (design P10): a worktree
+/// made on a branch Git made is `ok` with `created` true, and the same
+/// branch again, another request, is `already_applied` with `created`
+/// false. The first is the golden; both are checked against the context
+/// schema.
+#[test]
+fn context_materialize_answers() {
+    let world = off_world();
+    let tip = world.git_branch(TICKET_A);
+    let materialize = || {
+        Mutation::ContextMaterialize(ContextMaterializeInput {
+            root: world.root.clone(),
+            id: support::items::item_id(TICKET_A),
+        })
+    };
+
+    let made = world.execute(REQUEST_1, materialize());
+    assert_eq!(made.outcome, Outcome::Success, "{made:?}");
+    assert_eq!(made.code, ResultCode::Ok, "{made:?}");
+    assert_eq!(world.branch_tip(TICKET_A), Some(tip));
+    assert!(world.worktree(TICKET_A).exists());
+    let Some(MutationDataDto::Context(data)) = &made.data else {
+        panic!("not a context's data: {made:?}");
+    };
+    assert!(data.created, "{data:?}");
+    assert_data_contract(
+        "context_materialize",
+        "context_mutation.schema.json",
+        &world,
+        &made,
+    );
+
+    let again = world.execute(REQUEST_2, materialize());
+    assert_eq!(again.outcome, Outcome::Noop, "{again:?}");
+    assert_eq!(again.code, ResultCode::AlreadyApplied, "{again:?}");
+    let Some(MutationDataDto::Context(data)) = &again.data else {
+        panic!("not a context's data: {again:?}");
+    };
+    assert!(!data.created, "{data:?}");
+    let value = serde_json::to_value(again.data.as_ref().unwrap()).unwrap();
+    schema::check_published("context_mutation.schema.json", &value).unwrap();
 }

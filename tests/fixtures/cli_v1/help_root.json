@@ -127,6 +127,12 @@
             "required": true,
             "summary": "Repository path, relative to the invocation directory.",
             "value": "path"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -194,26 +200,68 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           },
           {
             "name": "--closure",
             "required": false,
             "summary": "Filter by closure state (default: all).",
-            "value": "open|closed|all"
+            "value": "open|closed|closing|all"
           },
           {
             "name": "--slug",
@@ -232,6 +280,12 @@
             "required": false,
             "summary": "Only blocked tickets; conflicts with --ready.",
             "value": null
+          },
+          {
+            "name": "--order",
+            "required": false,
+            "summary": "Order the list by latest change, or by priority and then ID (default: changed).",
+            "value": "changed|priority"
           }
         ],
         "repository": "required",
@@ -284,20 +338,62 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -317,20 +413,62 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -419,20 +557,62 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           }
         ],
         "repository": "required",
@@ -570,356 +750,2292 @@
         "summary": "Generate a new item ID."
       },
       {
-        "available": false,
+        "available": true,
         "command": "repo create",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Create a repository."
       },
       {
-        "available": false,
+        "available": true,
         "command": "repo enable",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--local-only",
+            "required": false,
+            "summary": "Register with publication off: nothing is published, synchronized or polled.",
+            "value": null
+          }
+        ],
+        "repository": "required",
         "summary": "Enable Manyhands in a repository."
       },
       {
-        "available": false,
+        "available": true,
         "command": "repo remove",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Remove a repository registration."
       },
       {
-        "available": false,
+        "available": true,
+        "command": "repo setup-cancel",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Cancel the repository's pending setup."
+      },
+      {
+        "available": true,
         "command": "repo identity-set",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Set repository identity."
       },
       {
-        "available": false,
+        "available": true,
         "command": "remote add",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Add a repository remote."
       },
       {
-        "available": false,
+        "available": true,
         "command": "remote remove",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Remove a repository remote."
       },
       {
-        "available": false,
+        "available": true,
         "command": "remote select",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Select a repository remote."
       },
       {
-        "available": false,
+        "available": true,
         "command": "key generate",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Generate a key."
       },
       {
-        "available": false,
+        "available": true,
         "command": "key import",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Import a key."
       },
       {
-        "available": false,
+        "available": true,
         "command": "key select",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--key-id",
+            "required": true,
+            "summary": "Canonical key ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Select a key for a repository."
       },
       {
-        "available": false,
+        "available": true,
         "command": "key clear",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Clear a repository's selected key."
       },
       {
-        "available": false,
+        "available": true,
         "command": "key remove",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--key-id",
+            "required": true,
+            "summary": "Canonical key ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Remove a key registration."
       },
       {
-        "available": false,
+        "available": true,
         "command": "key delete",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--key-id",
+            "required": true,
+            "summary": "Canonical key ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Delete a key."
       },
       {
-        "available": false,
+        "available": true,
         "command": "host approve",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Approve a host pin."
       },
       {
-        "available": false,
+        "available": true,
         "command": "host replace",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Replace a host pin."
       },
       {
-        "available": false,
+        "available": true,
         "command": "host observe",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--authority",
+            "required": false,
+            "summary": "Select a publication remote authority to observe.",
+            "value": "host[:port]"
+          }
+        ],
+        "repository": "required",
         "summary": "Observe a host key."
       },
       {
-        "available": false,
+        "available": true,
         "command": "request show",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--request-id",
+            "required": true,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Show a request."
       },
       {
-        "available": false,
+        "available": true,
         "command": "request cancel",
         "delivered_by": "C2",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--request-id",
+            "required": true,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "refused",
         "summary": "Cancel a request."
       },
       {
-        "available": false,
+        "available": true,
         "command": "folder create",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Create a document folder."
       },
       {
-        "available": false,
+        "available": true,
         "command": "document create",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Create a document."
       },
       {
-        "available": false,
+        "available": true,
         "command": "document save",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Save a document."
       },
       {
-        "available": false,
+        "available": true,
         "command": "document move",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Move a document."
       },
       {
-        "available": false,
+        "available": true,
         "command": "document repair",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Repair a document."
       },
       {
-        "available": false,
+        "available": true,
         "command": "ticket create",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Create a ticket."
       },
       {
-        "available": false,
+        "available": true,
         "command": "ticket save",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Save a ticket."
       },
       {
-        "available": false,
+        "available": true,
         "command": "ticket repair",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Repair a ticket."
       },
       {
-        "available": false,
+        "available": true,
         "command": "ticket slug-assign",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Assign a ticket short code."
       },
       {
-        "available": false,
+        "available": true,
         "command": "index refresh",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Refresh the index."
       },
       {
-        "available": false,
+        "available": true,
         "command": "index rebuild",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Rebuild the index."
       },
       {
-        "available": false,
+        "available": true,
         "command": "path observe",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--path",
+            "required": true,
+            "summary": "Repository-relative path to observe.",
+            "value": "path"
+          },
+          {
+            "name": "--context",
+            "required": false,
+            "summary": "Context worktree path; the repository root when omitted.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
         "summary": "Observe a path for authoring or repair."
       },
       {
-        "available": false,
+        "available": true,
         "command": "ticket check",
         "delivered_by": "C3",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--deps",
+            "required": false,
+            "summary": "Proposed dependencies, comma-separated; give once.",
+            "value": "ULID,..."
+          },
+          {
+            "name": "--parent",
+            "required": false,
+            "summary": "Proposed parent.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Check ticket relationships."
       },
       {
-        "available": false,
+        "available": true,
         "command": "comment add",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Add a comment."
       },
       {
-        "available": false,
+        "available": true,
         "command": "item sync",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Synchronize an item."
       },
       {
-        "available": false,
+        "available": true,
         "command": "repo sync",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Synchronize a repository."
       },
       {
-        "available": false,
+        "available": true,
+        "command": "item republish",
+        "delivered_by": "C4",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Republish a deleted item branch."
+      },
+      {
+        "available": true,
+        "command": "item resolve-history",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--as",
+            "required": true,
+            "summary": "The choice for a context whose publication history is unknown.",
+            "value": "publish|release"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Record a context whose publication history is unknown as never published."
+      },
+      {
+        "available": true,
+        "command": "remote history",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "Poll the publication remote and list the contexts whose publication history is unknown."
+      },
+      {
+        "available": true,
+        "command": "remote resolve-history",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Clear the repository's lost-history flag once no context reads unknown."
+      },
+      {
+        "available": true,
         "command": "conflict show",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Show a conflict."
       },
       {
-        "available": false,
+        "available": true,
         "command": "conflict resolve",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Resolve a conflict."
       },
       {
-        "available": false,
+        "available": true,
         "command": "operation resume",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Resume an operation."
       },
       {
-        "available": false,
+        "available": true,
         "command": "operation abandon",
         "delivered_by": "C4",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Abandon an operation."
       },
       {
-        "available": false,
+        "available": true,
         "command": "document promote",
         "delivered_by": "C5",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Promote a document."
       },
       {
-        "available": false,
+        "available": true,
         "command": "ticket close",
         "delivered_by": "C5",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Close a ticket."
       },
       {
-        "available": false,
+        "available": true,
+        "command": "ticket withdraw-closure",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Withdraw a ticket's closure from its branch."
+      },
+      {
+        "available": true,
         "command": "poll once",
         "delivered_by": "C5",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--retire-completed",
+            "required": false,
+            "summary": "Explicitly retire proven-safe completed contexts in this live pass only.",
+            "value": null
+          }
+        ],
+        "repository": "required",
         "summary": "Poll a repository once."
       },
       {
-        "available": false,
+        "available": true,
         "command": "poll configure",
         "delivered_by": "C5",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Configure polling."
       },
       {
-        "available": false,
+        "available": true,
         "command": "poll pause",
         "delivered_by": "C5",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Pause polling."
       },
       {
-        "available": false,
+        "available": true,
         "command": "poll resume",
         "delivered_by": "C5",
-        "options": [],
-        "repository": null,
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
         "summary": "Resume polling."
+      },
+      {
+        "available": true,
+        "command": "context retire",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--kind",
+            "required": true,
+            "summary": "Kind of the completed context.",
+            "value": "ticket|document"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Retire a proven-safe completed local context, after a fresh remote observation."
+      },
+      {
+        "available": true,
+        "command": "context materialize",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Create an item's worktree from its existing local branch."
+      },
+      {
+        "available": true,
+        "command": "context cleanup",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Retire the context of an item whose work reached the primary another way, and delete its remote branch."
+      },
+      {
+        "available": true,
+        "command": "context observe-local",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Observe an item's context for a local synchronization."
+      },
+      {
+        "available": true,
+        "command": "context show-local",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--token",
+            "required": false,
+            "summary": "A conflict path's token, to read its sides. Needs --json.",
+            "value": "token"
+          }
+        ],
+        "repository": "required",
+        "summary": "Show a local synchronization, or a conflict's sides with --token and --json."
+      },
+      {
+        "available": true,
+        "command": "context sync-local",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "Canonical item ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Bring primary into an item's context, locally."
+      },
+      {
+        "available": true,
+        "command": "context resolve-local",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--operation-id",
+            "required": true,
+            "summary": "Canonical operation ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Resolve a local synchronization's conflict with a source for each path."
+      },
+      {
+        "available": true,
+        "command": "agent add",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a new agent definition to the primary branch."
+      },
+      {
+        "available": true,
+        "command": "agent save",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a change to an agent definition on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "queue add",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a new queue to the workflow on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "queue save",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--input",
+            "required": true,
+            "summary": "Read one JSON input object from a file or stdin (-).",
+            "value": "file|-"
+          },
+          {
+            "name": "--request-id",
+            "required": false,
+            "summary": "Canonical request ULID.",
+            "value": "ULID"
+          },
+          {
+            "name": "--prepare",
+            "required": false,
+            "summary": "Prepare a confirmation preview without executing the mutation.",
+            "value": null
+          },
+          {
+            "name": "--confirm",
+            "required": false,
+            "summary": "Execute with a prepared confirmation ULID.",
+            "value": "ULID"
+          }
+        ],
+        "repository": "required",
+        "summary": "Commit a change to a queue of the workflow on the primary branch."
+      },
+      {
+        "available": true,
+        "command": "agent list",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "List the factory's definition files at the primary branch, each marked published or not, with the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "agent show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          },
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "required",
+        "summary": "Show one agent definition at the primary branch, with the observation agent save takes."
+      },
+      {
+        "available": true,
+        "command": "agent check",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--repo",
+            "required": true,
+            "summary": "Repository path, relative to the invocation directory.",
+            "value": "path"
+          }
+        ],
+        "repository": "required",
+        "summary": "Check the factory's definition files at the primary branch and report every problem and the repository's governance."
+      },
+      {
+        "available": true,
+        "command": "queue list",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "List the queues the workflows declare or open tickets name, over every registered repository."
+      },
+      {
+        "available": true,
+        "command": "queue show",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--name",
+            "required": true,
+            "summary": "The name: an agent's (the stem of its file under .manyhands/factory/agents/) or a queue's.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Show a queue's open tickets from every registered repository in ready order, with its owners."
+      },
+      {
+        "available": true,
+        "command": "factory approve",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--digest",
+            "required": false,
+            "summary": "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
+            "value": "digest"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest."
       }
     ]
   },

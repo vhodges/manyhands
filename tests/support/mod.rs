@@ -32,6 +32,9 @@ pub mod mutation_golden;
 #[cfg(target_os = "linux")]
 pub mod open_watch;
 pub mod operations;
+pub mod presentation;
+#[cfg(unix)]
+pub mod pty;
 pub mod records;
 pub mod repair;
 pub mod schema;

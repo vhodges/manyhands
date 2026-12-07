@@ -17,26 +17,68 @@
           {
             "name": "--status",
             "required": false,
-            "summary": "Filter by exact status text.",
+            "summary": "Filter by exact status text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--type",
             "required": false,
-            "summary": "Filter by exact type text.",
+            "summary": "Filter by exact type text; repeatable; any of.",
             "value": "text"
           },
           {
             "name": "--project",
             "required": false,
-            "summary": "Filter by exact project text.",
+            "summary": "Filter by exact project text; repeatable; any of.",
             "value": "text"
+          },
+          {
+            "name": "--team",
+            "required": false,
+            "summary": "Filter by exact team text; repeatable; any of.",
+            "value": "text"
+          },
+          {
+            "name": "--queue",
+            "required": false,
+            "summary": "Filter by exact queue text; repeatable; any of; conflicts with --no-queue.",
+            "value": "text"
+          },
+          {
+            "name": "--no-queue",
+            "required": false,
+            "summary": "Only tickets with no queue; conflicts with --queue.",
+            "value": null
+          },
+          {
+            "name": "--assignee",
+            "required": false,
+            "summary": "Filter by exact assignee text; repeatable; any of; conflicts with --no-assignee.",
+            "value": "text"
+          },
+          {
+            "name": "--no-assignee",
+            "required": false,
+            "summary": "Only tickets with no assignee; conflicts with --assignee.",
+            "value": null
+          },
+          {
+            "name": "--priority",
+            "required": false,
+            "summary": "Filter by priority, a whole number from 0 to 2147483647; repeatable; any of.",
+            "value": "number"
+          },
+          {
+            "name": "--metadata",
+            "required": false,
+            "summary": "Filter by an extra front-matter field; repeatable; all must match.",
+            "value": "key[=value]"
           },
           {
             "name": "--closure",
             "required": false,
             "summary": "Filter by closure state (default: all).",
-            "value": "open|closed|all"
+            "value": "open|closed|closing|all"
           },
           {
             "name": "--slug",
@@ -55,6 +97,12 @@
             "required": false,
             "summary": "Only blocked tickets; conflicts with --ready.",
             "value": null
+          },
+          {
+            "name": "--order",
+            "required": false,
+            "summary": "Order the list by latest change, or by priority and then ID (default: changed).",
+            "value": "changed|priority"
           }
         ],
         "repository": "required",
