@@ -4682,6 +4682,7 @@ dependencies = [
  "futures",
  "git2",
  "gpui-kit",
+ "icu_normalizer",
  "image",
  "libc",
  "libgit2-sys",

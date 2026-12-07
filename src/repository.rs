@@ -1207,6 +1207,17 @@ pub struct DiscoveredCommentThread {
     pub replies: Vec<DiscoveredCommentThread>,
 }
 
+impl Drop for DiscoveredCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct DiscoveryProblem {
     pub context: Option<PathBuf>,
@@ -8937,6 +8948,9 @@ fn persist_field_problems(
     Ok(())
 }
 
+/// Stores each comment of `comments`, a comment before its replies, each
+/// with its parent's ID. The replies are kept on a stack of their own, so
+/// that no depth of replies uses the call stack.
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8944,16 +8958,18 @@ fn persist_comments(
     parent: Option<&canonical::ItemId>,
     root: &Path,
 ) -> Result<(), RepositoryError> {
-    for comment in comments {
+    // The comments still to store at each depth, with their parent's ID,
+    // the deepest last.
+    let mut pending = vec![(comments.iter(), parent)];
+    while let Some((level, parent)) = pending.last_mut() {
+        let parent = *parent;
+        let Some(comment) = level.next() else {
+            pending.pop();
+            continue;
+        };
         transaction.execute("INSERT INTO discovered_comments (item_id, comment_id, parent_comment_id, canonical_path, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![item_id, comment.id.to_string(), parent.map(ToString::to_string), comment.path.to_str(), comment.created_at.unix_timestamp()])
             .map_err(|error| RepositoryError::sqlite(error).for_operation(RepositoryOperation::RefreshRepository, root))?;
-        persist_comments(
-            transaction,
-            item_id,
-            &comment.replies,
-            Some(&comment.id),
-            root,
-        )?;
+        pending.push((comment.replies.iter(), Some(&comment.id)));
     }
     Ok(())
 }
@@ -9451,49 +9467,122 @@ fn read_stored_comments(
     }) {
         return Err(snapshot_index_error(root, "comment parent is missing"));
     }
-    let mut ancestors = BTreeSet::new();
-    let threads = stored_comment_children(&comments, None, &mut ancestors, root)?;
-    if threads.iter().map(comment_thread_len).sum::<usize>() != comments.len() {
+    let threads = stored_comment_children(&comments, root)?;
+    if comment_threads_len(&threads) != comments.len() {
         return Err(snapshot_index_error(root, "comment tree is cyclic"));
     }
     Ok(threads)
 }
 
-fn stored_comment_children(
-    comments: &[StoredComment],
-    parent: Option<&canonical::ItemId>,
-    ancestors: &mut BTreeSet<canonical::ItemId>,
-    root: &Path,
-) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
-    comments
-        .iter()
-        .filter(|comment| comment.parent_id.as_ref() == parent)
-        .map(|comment| {
-            if !ancestors.insert(comment.id.clone()) {
-                return Err(snapshot_index_error(root, "comment tree is cyclic"));
-            }
-            let replies = stored_comment_children(comments, Some(&comment.id), ancestors, root)?;
-            ancestors.remove(&comment.id);
-            Ok(DiscoveredCommentThread {
-                id: comment.id.clone(),
-                path: comment.path.clone(),
-                created_at: comment.created_at,
-                replies,
-            })
-        })
-        .collect()
+/// A stored comment whose replies are being read: those done, and those
+/// still to read.
+struct StoredInProgress<'comments> {
+    comment: &'comments StoredComment,
+    replies: Vec<DiscoveredCommentThread>,
+    pending: std::slice::Iter<'comments, &'comments StoredComment>,
 }
 
-fn comment_thread_len(thread: &DiscoveredCommentThread) -> usize {
-    1 + thread.replies.iter().map(comment_thread_len).sum::<usize>()
+/// The stored comments as threads, from the root comments down, each
+/// level in the order `comments` has them. A comment that is its own
+/// ancestor is an error. The comments still to read at each level are kept
+/// on a stack of their own, so that no depth of replies uses the call
+/// stack.
+fn stored_comment_children(
+    comments: &[StoredComment],
+    root: &Path,
+) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
+    let mut by_parent = BTreeMap::<Option<canonical::ItemId>, Vec<&StoredComment>>::new();
+    for comment in comments {
+        by_parent
+            .entry(comment.parent_id.clone())
+            .or_default()
+            .push(comment);
+    }
+    let children_of = |parent: Option<&canonical::ItemId>| {
+        by_parent
+            .get(&parent.cloned())
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+    };
+    let mut ancestors = BTreeSet::new();
+    let mut roots = Vec::new();
+    let mut root_pending = children_of(None);
+    let mut open: Vec<StoredInProgress<'_>> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(&comment) => {
+                if !ancestors.insert(comment.id.clone()) {
+                    return Err(snapshot_index_error(root, "comment tree is cyclic"));
+                }
+                open.push(StoredInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending: children_of(Some(&comment.id)),
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return Ok(roots);
+                };
+                ancestors.remove(&done.comment.id);
+                let thread = DiscoveredCommentThread {
+                    id: done.comment.id.clone(),
+                    path: done.comment.path.clone(),
+                    created_at: done.comment.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
+
+/// How many comments there are in `threads`, replies included.
+fn comment_threads_len(threads: &[DiscoveredCommentThread]) -> usize {
+    let mut count = 0;
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(thread) => {
+                count += 1;
+                pending.push(thread.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    count
+}
+
+/// Adds the ID of each comment of `comments`, a comment before its replies,
+/// to `ids`; false at the first that `ids` already has.
 fn insert_comment_ids(
     comments: &[DiscoveredCommentThread],
     ids: &mut BTreeSet<canonical::ItemId>,
 ) -> bool {
-    comments
-        .iter()
-        .all(|comment| ids.insert(comment.id.clone()) && insert_comment_ids(&comment.replies, ids))
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                if !ids.insert(comment.id.clone()) {
+                    return false;
+                }
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    true
 }
 
 fn stored_item_id(value: &str, root: &Path) -> Result<canonical::ItemId, RepositoryError> {
