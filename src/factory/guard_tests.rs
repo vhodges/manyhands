@@ -4,8 +4,8 @@ use git2::Oid;
 
 use super::{
     GuardPass, GuardReason, GuardRule, GuardSubject,
-    guard::{Visit, agent_changes, guard_with, visits},
-    history::{Bounds, HistoryProblem, Reader, merge_base, snapshot},
+    guard::{agent_changes, guard_with},
+    history::{Bounds, HistoryProblem, Reader, Visit, merge_base, snapshot, visits},
     history_fixture::{
         CommitSpec, Edit, PERSON, REGULAR, REMOTE, Run, comment_path, comment_text, document_text,
         item_id, ticket_branch, ticket_path, ticket_text, workflow_without_priority,
@@ -2622,9 +2622,10 @@ fn every_new_commit() {
                 let path = ticket_path(&other);
                 let text = ticket_text(&other, "open");
                 let first = run.worker_commit(&[s], &[ticket_as(&path, &text)]);
-                let last = tip(run, &[first], &[(&path, None), WORK], |spec| spec);
-                // Both break it, the second by removing what its parent has.
-                every_commit(first.min(last), GuardReason::OtherTicketChanged)
+                tip(run, &[first], &[(&path, None), WORK], |spec| spec);
+                // Both break it, the second by removing what its parent has; the
+                // parent is judged first.
+                every_commit(first, GuardReason::OtherTicketChanged)
             },
         ),
         // The new tickets' files.
@@ -3073,6 +3074,19 @@ const SHARING: usize = 2000;
 /// them.
 const JUNK: usize = 500;
 const ALTERNATIONS: usize = 60;
+/// The counters of the pair construction: values modulo `COUNTER` and levels.
+const COUNTER: usize = 15;
+const LEVELS: usize = 40;
+/// Root folders that share one tree, and the entries of that tree (the
+/// parents' trees a pair would load again).
+const FOLDERS: usize = 300;
+const ENTRIES: usize = 300;
+/// Names in the tickets folder that share one folder, and its entries.
+const SHARED_NAMES: usize = 600;
+const SHARED_ENTRIES: usize = 600;
+/// Commits that share one root tree, of `WIDE_ROOT` entries.
+const CHAIN: usize = 200;
+const WIDE_ROOT: usize = 300;
 
 /// The checks that walk trees do work in proportion to the entries they
 /// validate and not to the routes to them or the commits that change them:
@@ -3180,6 +3194,206 @@ fn the_walks_stay_bounded() {
                 passed(exactly_the_runs_commits)
             },
         ),
+        (
+            "counter trees that pair up in m^2 ways, the first commit adding them",
+            |run| {
+                let s = run.s;
+                let special = run.world.repository.blob(b"g").unwrap();
+                let blob = |tag: &str, number: usize| {
+                    run.world
+                        .repository
+                        .blob(format!("{tag}{number}").as_bytes())
+                        .unwrap()
+                };
+                let leaf = |tag: &str, number: usize| {
+                    tree_of(
+                        run,
+                        &[
+                            (b".gitattributes".to_vec(), REGULAR, special),
+                            (tag.as_bytes().to_vec(), REGULAR, blob(tag, number)),
+                        ],
+                    )
+                };
+                let mut up: Vec<Oid> = (0..COUNTER).map(|number| leaf("c", number)).collect();
+                let mut across: Vec<Oid> = (0..COUNTER).map(|number| leaf("p", number)).collect();
+                for _ in 0..LEVELS {
+                    // Entry 1 counts up one, entry 2 counts across one.
+                    let step = |below: &[Oid], entry: &str| -> Vec<Oid> {
+                        (0..COUNTER)
+                            .map(|number| {
+                                let next = below[(number + 1) % COUNTER];
+                                let pick = |name: &str| {
+                                    if name == entry { next } else { below[number] }
+                                };
+                                let entries: Vec<(Vec<u8>, u32, Oid)> = ["0", "1", "2", "3"]
+                                    .iter()
+                                    .map(|name| (name.as_bytes().to_vec(), FOLDER, pick(name)))
+                                    .collect();
+                                tree_of(run, &entries)
+                            })
+                            .collect()
+                    };
+                    (up, across) = (step(&up, "1"), step(&across, "2"));
+                }
+                let root = run.world.repository.find_commit(s).unwrap().tree_id();
+                let first = run.world.commit(&CommitSpec {
+                    tree: Some(with_entry(run, root, "x", (FOLDER, across[0]))),
+                    ..run.worker_spec(&[s], &[])
+                });
+                let second_tree = with_entry(run, root, "x", (FOLDER, up[0]));
+                let second = first_sorting(run, first, second_tree);
+                let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+                tip(run, &[second], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                visits::limit(Visit::Pairs, 10);
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "root folders that each hold a big tree in one commit and a small one in the next",
+            |run| {
+                let s = run.s;
+                let special = run.world.repository.blob(b"g").unwrap();
+                let held = tree_of(run, &[(b".gitattributes".to_vec(), REGULAR, special)]);
+                let mut big = vec![(b"s".to_vec(), FOLDER, held)];
+                for number in 0..ENTRIES {
+                    let blob = run
+                        .world
+                        .repository
+                        .blob(format!("m{number}").as_bytes())
+                        .unwrap();
+                    big.push((format!("m{number:04}").into_bytes(), REGULAR, blob));
+                }
+                let big = tree_of(run, &big);
+                let root = run.world.repository.find_commit(s).unwrap().tree_id();
+                let (mut before, mut after) = (entries_of(run, root), entries_of(run, root));
+                for number in 0..FOLDERS {
+                    let name = format!("d{number:04}").into_bytes();
+                    let blob = run
+                        .world
+                        .repository
+                        .blob(format!("o{number}").as_bytes())
+                        .unwrap();
+                    let small = tree_of(
+                        run,
+                        &[
+                            (b"s".to_vec(), FOLDER, held),
+                            (b"o".to_vec(), REGULAR, blob),
+                        ],
+                    );
+                    before.push((name.clone(), FOLDER, big));
+                    after.push((name, FOLDER, small));
+                }
+                let before = tree_of(run, &before);
+                let first = run.world.commit(&CommitSpec {
+                    tree: Some(before),
+                    ..run.worker_spec(&[s], &[])
+                });
+                let after = tree_of(run, &after);
+                let second = first_sorting(run, first, after);
+                let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+                tip(run, &[second], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                visits::limit(Visit::Pairs, 10);
+                visits::limit(Visit::Loads, 6 * (FOLDERS + ENTRIES));
+                every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        (
+            "many names in the tickets folder that share one folder without a ticket.md",
+            |run| {
+                let s = run.s;
+                let mut junk = Vec::new();
+                let mut entries = Vec::new();
+                for number in 0..SHARED_ENTRIES {
+                    let blob = run
+                        .world
+                        .repository
+                        .blob(format!("f{number}").as_bytes())
+                        .unwrap();
+                    entries.push((format!("f{number:04}").into_bytes(), REGULAR, blob));
+                }
+                let shared = tree_of(run, &entries);
+                for number in 0..SHARED_NAMES {
+                    junk.push((format!("n{number:04}").into_bytes(), FOLDER, shared));
+                }
+                let tree = tickets_changed(run, s, &junk);
+                let middle = run.world.commit(&CommitSpec {
+                    tree: Some(tree),
+                    ..run.worker_spec(&[s], &[])
+                });
+                let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+                tip(run, &[middle], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                visits::limit(Visit::Loads, 6 * (SHARED_NAMES + SHARED_ENTRIES));
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "many commits that share one wide root tree, with several new tickets",
+            |run| {
+                let s = run.s;
+                let root = run.world.repository.find_commit(s).unwrap().tree_id();
+                let mut entries = entries_of(run, root);
+                for number in 0..WIDE_ROOT {
+                    let blob = run
+                        .world
+                        .repository
+                        .blob(format!("w{number}").as_bytes())
+                        .unwrap();
+                    entries.push((format!("wide-name-{number:05}").into_bytes(), REGULAR, blob));
+                }
+                let wide = tree_of(run, &entries);
+                let mut parent = s;
+                for number in 0..CHAIN {
+                    parent = run.world.commit(&CommitSpec {
+                        tree: Some(wide),
+                        message: format!("link {number}").as_bytes(),
+                        ..run.worker_spec(&[parent], &[])
+                    });
+                }
+                let clean = run.world.repository.find_commit(run.t).unwrap().tree_id();
+                tip(run, &[parent], &[], |spec| CommitSpec {
+                    tree: Some(clean),
+                    ..spec
+                });
+                for number in 0..5u128 {
+                    let id = item_id(1500, 30 + number);
+                    let text = new_ticket_with(&id, "open", "");
+                    add_ticket(run, &id, &text);
+                }
+                visits::limit(Visit::Loads, 10 * WIDE_ROOT);
+                passed(|_, pass| {
+                    let mut wrong = Vec::new();
+                    same(&mut wrong, "new tickets", &pass.new_tickets.len(), &5);
+                    wrong
+                })
+            },
+        ),
     ];
     check_rows(rows);
+}
+
+/// A worker's commit on `parent` with the tree `tree`, with a message ground
+/// until its ID sorts before `parent`'s: a check that goes in ID order would
+/// reach the child first.
+fn first_sorting(run: &Run, parent: Oid, tree: Oid) -> Oid {
+    for number in 0.. {
+        let message = format!("ground {number}");
+        let oid = run.world.commit(&CommitSpec {
+            tree: Some(tree),
+            message: message.as_bytes(),
+            ..run.worker_spec(&[parent], &[])
+        });
+        if oid < parent {
+            return oid;
+        }
+    }
+    unreachable!()
 }

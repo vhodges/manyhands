@@ -20,9 +20,9 @@ use time::OffsetDateTime;
 use super::{
     agent::AgentDefinition,
     history::{
-        Bounds, HistoryProblem, Merged, Reader, Snapshot, Version, check_repository, is_ancestor,
-        lookup, merge_base, merge_paths, reachable, snapshot, status_of, ticket_front_matter,
-        unreadable,
+        Bounds, HistoryProblem, Merged, Reader, Snapshot, Version, Visit, check_repository,
+        is_ancestor, lookup, merge_base, merge_paths, reachable, snapshot, status_of,
+        ticket_front_matter, unreadable, visited,
     },
     identity::FactoryIdentity,
     paths::{PathProblem, check_tree_names, is_special},
@@ -344,79 +344,6 @@ pub(crate) fn guard_with(
         began: statuses.began,
         status: statuses.status,
     })
-}
-
-/// What the checks count, so that a test can show a check's work follows the
-/// entries it validates and not the routes to them or the number of
-/// commits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Visit {
-    /// Entries `diff_leaves` looks at.
-    Walk,
-    /// Entries the special-file check scans or compares.
-    Special,
-    /// Entries the other-tickets check scans or compares.
-    Tickets,
-}
-
-/// Counts `n` entries visited by a check of `kind`; nothing outside tests.
-fn visited(kind: Visit, n: usize) {
-    #[cfg(test)]
-    visits::add(kind, n);
-    #[cfg(not(test))]
-    let _ = (kind, n);
-}
-
-/// The test side of [`Visit`]: counts and limits per thread, so that rows of
-/// one test see only their own run.
-#[cfg(test)]
-pub(crate) mod visits {
-    use std::{cell::RefCell, collections::HashMap};
-
-    use super::Visit;
-
-    thread_local! {
-        static COUNTS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
-        static LIMITS: RefCell<Vec<(Visit, usize)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn name(kind: Visit) -> &'static str {
-        match kind {
-            Visit::Walk => "walk",
-            Visit::Special => "special",
-            Visit::Tickets => "tickets",
-        }
-    }
-
-    pub(super) fn add(kind: Visit, n: usize) {
-        COUNTS.with(|counts| *counts.borrow_mut().entry(name(kind)).or_default() += n);
-    }
-
-    /// Forgets the counts, before a run.
-    pub(crate) fn reset() {
-        COUNTS.with(|counts| counts.borrow_mut().clear());
-    }
-
-    /// The entries visited so far.
-    pub(crate) fn count(kind: Visit) -> usize {
-        COUNTS.with(|counts| counts.borrow().get(name(kind)).copied().unwrap_or(0))
-    }
-
-    /// Asks that the run after this call visits at most `most` entries of
-    /// `kind`; [`overruns`] says whether it did.
-    pub(crate) fn limit(kind: Visit, most: usize) {
-        LIMITS.with(|limits| limits.borrow_mut().push((kind, most)));
-    }
-
-    /// The limits the run passed, as lines, and forgets them.
-    pub(crate) fn overruns() -> Vec<String> {
-        let limits = LIMITS.with(|limits| std::mem::take(&mut *limits.borrow_mut()));
-        limits
-            .into_iter()
-            .filter(|(kind, most)| count(*kind) > *most)
-            .map(|(kind, most)| format!("visited {} {kind:?} entries, at most {most}", count(kind)))
-            .collect()
-    }
 }
 
 fn refusal(rule: GuardRule, subject: GuardSubject, reason: GuardReason) -> GuardRefusal {
@@ -1132,7 +1059,7 @@ struct Memo {
     new_tickets: HashSet<Oid>,
     /// Trees, with the trees of the parents they were compared with, that
     /// passed the check of the special files.
-    compared: HashSet<(Oid, Vec<Oid>)>,
+    compared: HashSet<(Oid, Vec<Option<Oid>>)>,
     /// What each tree holds of special names, built once (see [`Specials`]).
     specials: HashMap<Oid, Rc<Specials>>,
     /// The tickets trees, with the tickets trees of the parents they were
@@ -1140,6 +1067,9 @@ struct Memo {
     other_tickets: HashSet<(Option<Oid>, Vec<Option<Oid>>)>,
     /// Each tickets tree's `ticket.md` versions by folder name, built once.
     ticket_files: HashMap<Oid, Rc<BTreeMap<Vec<u8>, Version>>>,
+    /// The `ticket.md` version in each folder tree, read once: many names of
+    /// a tickets tree may name one folder.
+    folder_files: HashMap<Oid, Option<Version>>,
 }
 
 /// The special names (`.gitattributes`, `.gitmodules`, by any spelling a file
@@ -1150,9 +1080,9 @@ struct Memo {
 #[derive(Default)]
 struct Specials {
     /// Entries so named, with their versions.
-    direct: Vec<(Vec<u8>, Version)>,
+    direct: BTreeMap<Vec<u8>, Version>,
     /// Folders whose trees hold a special name at some depth.
-    nested: Vec<(Vec<u8>, Oid)>,
+    nested: BTreeMap<Vec<u8>, Oid>,
 }
 
 impl Specials {
@@ -1908,9 +1838,47 @@ impl Judging<'_, '_> {
         Ok(files)
     }
 
+    /// The new commits parents first: each comes after the new parents it
+    /// has, and of the commits ready at once the smallest ID goes first (X-7).
+    fn parents_first(&self) -> Result<Vec<Oid>, GuardRefusal> {
+        let reader = self.reader;
+        let mut waiting: BTreeMap<Oid, usize> = BTreeMap::new();
+        let mut children: BTreeMap<Oid, Vec<Oid>> = BTreeMap::new();
+        for &oid in self.new_commits {
+            let commit = reader.commit(oid).map_err(history)?;
+            let parents: BTreeSet<Oid> = commit
+                .parent_ids()
+                .filter(|parent| self.new_commits.binary_search(parent).is_ok())
+                .collect();
+            waiting.insert(oid, parents.len());
+            for parent in parents {
+                children.entry(parent).or_default().push(oid);
+            }
+        }
+        let mut ready: BTreeSet<Oid> = waiting
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .map(|(oid, _)| *oid)
+            .collect();
+        let mut order = Vec::with_capacity(waiting.len());
+        while let Some(oid) = ready.pop_first() {
+            order.push(oid);
+            for child in children.get(&oid).into_iter().flatten() {
+                if let Some(count) = waiting.get_mut(child) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.insert(*child);
+                    }
+                }
+            }
+        }
+        Ok(order)
+    }
+
     /// Step 11, K-14, reported under rule 1 with the commit as the subject.
-    /// For each new commit, in ID order: the assigned ticket's file, each new
-    /// ticket's, every other ticket's, and the special files.
+    /// For each new commit, parents first (X-7), the commits ready at once in
+    /// ID order: the assigned ticket's file, each new ticket's, every other
+    /// ticket's, and the special files.
     fn check_every_commit(&mut self, statuses: &Statuses) -> Result<(), GuardRefusal> {
         let ticket = ticket_file(self.input.ticket);
         let returned = self.returned;
@@ -1923,7 +1891,7 @@ impl Judging<'_, '_> {
             .chain([self.input.ticket])
             .map(|id| id.to_string().into_bytes())
             .collect();
-        for &oid in self.new_commits {
+        for oid in self.parents_first()? {
             self.check_assigned_file(oid, &ticket, statuses)?;
             for file in &files {
                 self.check_new_file(oid, file)?;
@@ -2022,9 +1990,19 @@ impl Judging<'_, '_> {
             if entry.kind() != Some(ObjectType::Tree) {
                 continue;
             }
-            let folder = reader.tree(entry.id()).map_err(history)?;
-            if let Some(file) = folder.get_name_bytes(b"ticket.md") {
-                files.insert(entry.name_bytes().to_vec(), entry_version(&file));
+            let file = match self.memo.folder_files.get(&entry.id()) {
+                Some(known) => *known,
+                None => {
+                    let folder = reader.tree(entry.id()).map_err(history)?;
+                    let file = folder
+                        .get_name_bytes(b"ticket.md")
+                        .map(|file| entry_version(&file));
+                    self.memo.folder_files.insert(entry.id(), file);
+                    file
+                }
+            };
+            if let Some(file) = file {
+                files.insert(entry.name_bytes().to_vec(), file);
             }
         }
         let files = Rc::new(files);
@@ -2168,7 +2146,7 @@ impl Judging<'_, '_> {
                 match stack.last_mut() {
                     None => return Ok(summary),
                     Some(parent) if !summary.is_plain() => {
-                        parent.found.nested.push((done.name, done.oid));
+                        parent.found.nested.insert(done.name, done.oid);
                     }
                     Some(_) => {}
                 }
@@ -2185,7 +2163,7 @@ impl Judging<'_, '_> {
             visited(Visit::Special, 1);
             let text = String::from_utf8_lossy(&name);
             if is_special(&text, ".gitattributes") || is_special(&text, ".gitmodules") {
-                level.found.direct.push((name, version));
+                level.found.direct.insert(name, version);
                 continue;
             }
             if version.mode != FOLDER_MODE {
@@ -2194,7 +2172,7 @@ impl Judging<'_, '_> {
             match self.memo.specials.get(&version.id) {
                 Some(known) => {
                     if !known.is_plain() {
-                        level.found.nested.push((name, version.id));
+                        level.found.nested.insert(name, version.id);
                     }
                 }
                 None => {
@@ -2213,10 +2191,22 @@ impl Judging<'_, '_> {
 
     /// Every path in the commit `oid` whose last part is `.gitattributes` or
     /// `.gitmodules`, under any spelling a file system reads as one, has a
-    /// version one of its parents has. The commit's tree is compared with its
-    /// parents' through each tree's summary of special names: only the
-    /// entries so named, and the folders that hold some, are looked at, and
-    /// only in trees whose IDs differ from the parents' there.
+    /// version one of its parents has, absent included. The commit is
+    /// compared with its parents through the trees' summaries of special
+    /// names (`Specials`), never by loading a parent's tree for the pair:
+    /// at each level a special-named entry must equal some parent's at that
+    /// name (an entry a parent has and the commit lacks, likewise, unless some
+    /// parent lacks it too); a folder that holds special names is skipped when
+    /// a parent has the same tree there, refused when no parent holds any
+    /// there (added) or when the commit holds none and every parent does
+    /// (removed), and otherwise compared in turn with the parents' trees that
+    /// hold some. A parent without special names at a route stands for the
+    /// absent version of every path below it.
+    ///
+    /// The new commits are checked parents first, so that the special names a
+    /// new parent holds were each already equal to one of its own parents':
+    /// the descent follows only the routes that published history's special
+    /// names hold. Each (tree, parents' trees) pair is compared once.
     fn check_special_files(&mut self, oid: Oid) -> Result<(), GuardRefusal> {
         let reader = self.reader;
         let refuse = || {
@@ -2230,15 +2220,22 @@ impl Judging<'_, '_> {
         let root = commit.tree_id();
         let mut roots = Vec::new();
         for parent in commit.parent_ids() {
-            roots.push(reader.commit(parent).map_err(history)?.tree_id());
+            roots.push(Some(reader.commit(parent).map_err(history)?.tree_id()));
         }
         let mut pending = vec![(root, roots)];
         while let Some((tree, parents)) = pending.pop() {
-            if parents.contains(&tree) {
+            if parents.contains(&Some(tree)) {
                 continue;
             }
-            let summary = self.specials_of(tree)?;
-            if summary.is_plain() {
+            let mine = self.specials_of(tree)?;
+            let mut theirs = Vec::with_capacity(parents.len());
+            for parent in &parents {
+                theirs.push(match parent {
+                    Some(parent) => self.specials_of(*parent)?,
+                    None => Rc::new(Specials::default()),
+                });
+            }
+            if mine.is_plain() && theirs.iter().all(|summary| summary.is_plain()) {
                 continue;
             }
             let mut ids = parents.clone();
@@ -2247,39 +2244,49 @@ impl Judging<'_, '_> {
             if !self.memo.compared.insert((tree, ids)) {
                 continue;
             }
-            let mut trees = Vec::new();
-            for id in &parents {
-                trees.push(reader.tree(*id).map_err(history)?);
+            visited(Visit::Pairs, 1);
+            // A parent with no parent trees at all (a root commit) is an
+            // empty tree.
+            if theirs.is_empty() {
+                theirs.push(Rc::new(Specials::default()));
             }
-            let there = |name: &[u8]| -> Vec<Option<Version>> {
-                trees
-                    .iter()
-                    .map(|tree| tree.get_name_bytes(name).map(|entry| entry_version(&entry)))
-                    .collect()
-            };
-            for (name, version) in &summary.direct {
+            let names: BTreeSet<&Vec<u8>> = mine
+                .direct
+                .keys()
+                .chain(theirs.iter().flat_map(|summary| summary.direct.keys()))
+                .collect();
+            for name in names {
                 visited(Visit::Special, 1);
-                if !there(name).contains(&Some(*version)) {
+                let here = mine.direct.get(name);
+                if !theirs
+                    .iter()
+                    .any(|summary| summary.direct.get(name) == here)
+                {
                     return Err(refuse());
                 }
             }
-            for (name, child) in &summary.nested {
+            let names: BTreeSet<&Vec<u8>> = mine
+                .nested
+                .keys()
+                .chain(theirs.iter().flat_map(|summary| summary.nested.keys()))
+                .collect();
+            for name in names {
                 visited(Visit::Special, 1);
-                let theirs = there(name);
-                let folder = Version {
-                    id: *child,
-                    mode: FOLDER_MODE,
-                };
-                if theirs.contains(&Some(folder)) {
+                let here = mine.nested.get(name).copied();
+                let there: Vec<Option<Oid>> = theirs
+                    .iter()
+                    .map(|summary| summary.nested.get(name).copied())
+                    .collect();
+                if there.contains(&here) {
                     continue;
                 }
-                let below = theirs
-                    .iter()
-                    .flatten()
-                    .filter(|version| version.mode == FOLDER_MODE)
-                    .map(|version| version.id)
-                    .collect();
-                pending.push((*child, below));
+                match here {
+                    // Removed: the commit holds none, every parent does.
+                    None => return Err(refuse()),
+                    // Added: no parent holds any there.
+                    Some(_) if there.iter().all(Option::is_none) => return Err(refuse()),
+                    Some(child) => pending.push((child, there)),
+                }
             }
         }
         Ok(())

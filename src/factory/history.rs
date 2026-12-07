@@ -23,6 +23,87 @@ use serde_yaml::Mapping;
 use super::paths::special_fold;
 use crate::canonical::{ItemId, front_matter};
 
+/// What the checks count, so that a test can show a check's work follows the
+/// entries it validates and not the routes to them or the number of
+/// commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visit {
+    /// Entries `diff_leaves` looks at.
+    Walk,
+    /// Entries the special-file check scans or compares.
+    Special,
+    /// Entries the other-tickets check scans or compares.
+    Tickets,
+    /// Pairs of a tree and its parents' trees the special-file check
+    /// compares.
+    Pairs,
+    /// Trees the reader loads and parses, whatever for: each load counts one
+    /// and its entries.
+    Loads,
+}
+
+/// Counts `n` entries visited by a check of `kind`; nothing outside tests.
+pub(crate) fn visited(kind: Visit, n: usize) {
+    #[cfg(test)]
+    visits::add(kind, n);
+    #[cfg(not(test))]
+    let _ = (kind, n);
+}
+
+/// The test side of [`Visit`]: counts and limits per thread, so that rows of
+/// one test see only their own run.
+#[cfg(test)]
+pub(crate) mod visits {
+    use std::{cell::RefCell, collections::HashMap};
+
+    use super::Visit;
+
+    thread_local! {
+        static COUNTS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
+        static LIMITS: RefCell<Vec<(Visit, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn name(kind: Visit) -> &'static str {
+        match kind {
+            Visit::Walk => "walk",
+            Visit::Special => "special",
+            Visit::Tickets => "tickets",
+            Visit::Pairs => "pairs",
+            Visit::Loads => "loads",
+        }
+    }
+
+    pub(super) fn add(kind: Visit, n: usize) {
+        COUNTS.with(|counts| *counts.borrow_mut().entry(name(kind)).or_default() += n);
+    }
+
+    /// Forgets the counts, before a run.
+    pub(crate) fn reset() {
+        COUNTS.with(|counts| counts.borrow_mut().clear());
+    }
+
+    /// The entries visited so far.
+    pub(crate) fn count(kind: Visit) -> usize {
+        COUNTS.with(|counts| counts.borrow().get(name(kind)).copied().unwrap_or(0))
+    }
+
+    /// Asks that the run after this call visits at most `most` entries of
+    /// `kind`; [`overruns`] says whether it did.
+    pub(crate) fn limit(kind: Visit, most: usize) {
+        LIMITS.with(|limits| limits.borrow_mut().push((kind, most)));
+    }
+
+    /// The limits the run passed, as lines, and forgets them.
+    pub(crate) fn overruns() -> Vec<String> {
+        let limits = LIMITS.with(|limits| std::mem::take(&mut *limits.borrow_mut()));
+        limits
+            .into_iter()
+            .filter(|(kind, most)| count(*kind) > *most)
+            .map(|(kind, most)| format!("visited {} {kind:?} entries, at most {most}", count(kind)))
+            .collect()
+    }
+}
+
 /// Why the clone or its history cannot be judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryProblem {
@@ -173,6 +254,10 @@ fn exists(path: &Path) -> Result<bool, HistoryProblem> {
     }
 }
 
+/// What a lookup took at a name of a tree: the entry's object and raw mode,
+/// or none.
+type Taken = Option<(Oid, i32)>;
+
 /// Reads the objects of one check, each through its header first, for its
 /// type and its size, and then its content.
 pub(crate) struct Reader<'a> {
@@ -182,6 +267,11 @@ pub(crate) struct Reader<'a> {
     /// The trees whose names, order and repeats a lookup has checked. Not a
     /// counter: a lookup counts toward no bound.
     looked_up: RefCell<HashSet<Oid>>,
+    /// The entry a lookup took at a name of a tree: its object and raw mode,
+    /// or none where the tree has no such entry. Only an answer from a tree
+    /// that passed its checks and an entry that passed its own is kept, so
+    /// that a tree is read for a name once, not once per lookup.
+    taken: RefCell<HashMap<(Oid, Vec<u8>), Taken>>,
 }
 
 /// What a check has read so far. A borrow of it is never held across another
@@ -214,6 +304,7 @@ impl<'a> Reader<'a> {
             bounds,
             counters: RefCell::new(Counters::default()),
             looked_up: RefCell::new(HashSet::new()),
+            taken: RefCell::new(HashMap::new()),
         }
     }
 
@@ -343,14 +434,18 @@ impl<'a> Reader<'a> {
 
     /// `find_tree`, its failures named: a parse failure is a malformed tree.
     fn read_tree(&self, oid: Oid) -> Result<Tree<'a>, HistoryProblem> {
-        self.repository
-            .find_tree(oid)
-            .map_err(|error| match (error.code(), error.class()) {
+        let tree = self.repository.find_tree(oid).map_err(|error| {
+            match (error.code(), error.class()) {
                 (ErrorCode::NotFound, _) => HistoryProblem::MissingObject(oid),
                 // libgit2 reports a tree it cannot parse in the tree class.
                 (_, ErrorClass::Tree) => HistoryProblem::MalformedTree(oid),
                 _ => unreadable(error),
-            })
+            }
+        })?;
+        // libgit2 keeps only small trees in its cache: a tree read again is
+        // parsed again, entry by entry.
+        visited(Visit::Loads, 1 + tree.len());
+        Ok(tree)
     }
 
     /// The type of what an entry names, from its header: a tree for a
@@ -1098,6 +1193,25 @@ impl<'a> Reader<'a> {
     }
 }
 
+impl Reader<'_> {
+    /// The entry named `name` in the tree `tree`, as [`Reader::take`] gives
+    /// it, remembered per tree and name: the tree is read, and its names
+    /// checked, when its name is first asked for, so a run of lookups through
+    /// the same trees (every commit of a chain shares most of its trees)
+    /// parses each tree once per name asked of it. A failure is not
+    /// remembered.
+    fn taken(&self, tree: Oid, name: &[u8]) -> Result<Taken, HistoryProblem> {
+        let key = (tree, name.to_vec());
+        if let Some(answer) = self.taken.borrow().get(&key) {
+            return Ok(*answer);
+        }
+        let loaded = self.lookup_tree(tree)?;
+        let answer = self.take(&loaded, name)?;
+        self.taken.borrow_mut().insert(key, answer);
+        Ok(answer)
+    }
+}
+
 /// The version of `path` (slash-separated, no leading slash) at `commit`: its
 /// entry's object and raw mode, or `None` when no entry is there, a file in
 /// the way included. The path is walked a level at a time (R-15): each tree
@@ -1112,10 +1226,10 @@ pub(crate) fn lookup(
     commit: Oid,
     path: &[u8],
 ) -> Result<Option<Version>, HistoryProblem> {
-    let mut tree = reader.lookup_tree(reader.commit(commit)?.tree_id())?;
+    let mut tree = reader.commit(commit)?.tree_id();
     let mut parts = path.split(|byte| *byte == b'/').peekable();
     while let Some(part) = parts.next() {
-        let Some((id, mode)) = reader.take(&tree, part)? else {
+        let Some((id, mode)) = reader.taken(tree, part)? else {
             return Ok(None);
         };
         if parts.peek().is_none() {
@@ -1127,7 +1241,7 @@ pub(crate) fn lookup(
         if mode != FOLDER {
             return Ok(None);
         }
-        tree = reader.lookup_tree(id)?;
+        tree = id;
     }
     Ok(None)
 }
