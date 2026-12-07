@@ -3,24 +3,28 @@
 //!
 //! The check reads the dispatcher's clone and the store's records (through
 //! [`FactoryRecords`]) and writes nothing. It runs the steps of K-20 in the
-//! order 1, 2, 5, 3; step 4 follows in a later task.
+//! order 1, 2, 5, 3, 4.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
+    path::Path,
     rc::Rc,
 };
 
 use git2::{ErrorCode, Oid, Repository};
+use serde_yaml::{Mapping, Value};
 
 use super::{
     history::{
-        Bounds, HistoryProblem, Reader, StatusMemo, check_repository, reachable, ticket_status,
+        Bounds, HistoryProblem, Reader, Snapshot, StatusMemo, Version, check_repository,
+        is_ancestor, merge_base, reachable, snapshot, ticket_status,
     },
     identity::{DISPATCHER_NAME, FACTORY_EMAIL, is_factory_address},
+    merge::{MergeProblem, is_regular, merge_snapshots},
     workflow::Workflow,
 };
-use crate::canonical::ItemId;
+use crate::canonical::{CanonicalItem, ItemId, front_matter, parse_item};
 
 /// What the dispatcher's store knows about the commits of a ticket.
 pub trait FactoryRecords {
@@ -174,7 +178,7 @@ pub fn approval_check(
 /// The order (K-20): the repository checks; every commit reachable from the
 /// tip, and the ticket's published branch among them; step 1, the approval;
 /// step 2, revocation; step 5, the tip's status; step 3, the close status's
-/// path.
+/// path; step 4, the content.
 ///
 /// The history is read once into nodes (parents, status, author class), and
 /// "descends from A" and "is an ancestor of A" are two sets computed over the
@@ -194,6 +198,7 @@ pub(crate) fn approval_check_with(
     history.check_revocation(a, &after_a, approval)?;
     let close = history.check_tip(input)?;
     history.check_close_path(input, &after_a, approval, close)?;
+    check_content(&reader, input, history.nodes[a].oid)?;
     let commit = reader.commit(history.nodes[a].oid).map_err(problem)?;
     let author = commit.author();
     Ok(ApprovalHolds {
@@ -245,6 +250,267 @@ fn void(step: Option<u8>, reason: ApprovalReason, commit: Option<Oid>) -> Approv
         commit,
         path: None,
     }
+}
+
+/// Step 4 (K-19; decisions 2 and 6): the content T holds is what the person
+/// approved, merged file by file with the primary, and T's merge with the
+/// primary the close will use is clean.
+///
+/// B is the merge base of T and the primary. X, the content the person
+/// approved as the primary has moved it, is A's snapshot when A is B or has B
+/// as an ancestor, and otherwise the file-by-file merge of A's and B's over
+/// their merge base (a conflict is `merge_conflict`). T's snapshot is then
+/// compared with X (`content_changed` at the first path in byte order that
+/// differs), and last T's and the primary's are merged over B (`close_conflict`).
+/// Every snapshot is taken once.
+fn check_content(
+    reader: &Reader<'_>,
+    input: &ApprovalInput<'_>,
+    approval: Oid,
+) -> Result<(), ApprovalVoid> {
+    let b = merge_base(reader, input.tip, input.primary).map_err(problem)?;
+    let at_b = snapshot(reader, b).map_err(problem)?;
+    let merged;
+    let x: &Snapshot = if b == approval {
+        &at_b
+    } else if is_ancestor(reader, b, approval).map_err(problem)? {
+        merged = snapshot(reader, approval).map_err(problem)?;
+        &merged
+    } else {
+        let base = merge_base(reader, approval, b).map_err(problem)?;
+        let at_base = snapshot(reader, base).map_err(problem)?;
+        let at_a = snapshot(reader, approval).map_err(problem)?;
+        merged = merge_snapshots(reader, &at_base, &at_a, &at_b)
+            .map_err(|error| merge_void(error, ApprovalReason::MergeConflict))?;
+        &merged
+    };
+    let at_t = snapshot(reader, input.tip).map_err(problem)?;
+    if let Some(path) = first_difference(reader, input.ticket, x, &at_t).map_err(problem)? {
+        return Err(path_void(ApprovalReason::ContentChanged, &path));
+    }
+    let at_p = snapshot(reader, input.primary).map_err(problem)?;
+    merge_snapshots(reader, &at_b, &at_t, &at_p)
+        .map_err(|error| merge_void(error, ApprovalReason::CloseConflict))?;
+    Ok(())
+}
+
+/// The step-4 answer for a merge that failed: the conflict under `reason`,
+/// with its path, or the history's problem.
+fn merge_void(error: MergeProblem, reason: ApprovalReason) -> ApprovalVoid {
+    match error {
+        MergeProblem::Conflict(path) => path_void(reason, &path),
+        MergeProblem::History(history) => problem(history),
+    }
+}
+
+/// A step-4 answer about a path.
+fn path_void(reason: ApprovalReason, path: &[u8]) -> ApprovalVoid {
+    ApprovalVoid {
+        step: Some(4),
+        reason,
+        commit: None,
+        path: Some(String::from_utf8_lossy(path).into_owned()),
+    }
+}
+
+/// The first path, in byte order, at which the snapshot `t` does not hold what
+/// `x` does (K-19). The ticket's comments that conform are left out of
+/// whichever side has them; the ticket's `ticket.md` matches by
+/// [`ticket_files_match`]; every other path matches only on an equal version.
+fn first_difference(
+    reader: &Reader<'_>,
+    ticket: &ItemId,
+    x: &Snapshot,
+    t: &Snapshot,
+) -> Result<Option<Vec<u8>>, HistoryProblem> {
+    let ticket_file = format!(".manyhands/tickets/{ticket}/ticket.md").into_bytes();
+    let folder = format!(".manyhands/comments/{ticket}/").into_bytes();
+    let mut xs = x.paths.iter().peekable();
+    let mut ts = t.paths.iter().peekable();
+    loop {
+        let (path, in_x, in_t) = match (xs.peek(), ts.peek()) {
+            (None, None) => return Ok(None),
+            (Some((path_x, _)), Some((path_t, _))) => match path_x.cmp(path_t) {
+                std::cmp::Ordering::Equal => {
+                    let (path, in_x) = xs.next().expect("peeked");
+                    let (_, in_t) = ts.next().expect("peeked");
+                    (path, Some(*in_x), Some(*in_t))
+                }
+                std::cmp::Ordering::Less => {
+                    let (path, in_x) = xs.next().expect("peeked");
+                    (path, Some(*in_x), None)
+                }
+                std::cmp::Ordering::Greater => {
+                    let (path, in_t) = ts.next().expect("peeked");
+                    (path, None, Some(*in_t))
+                }
+            },
+            (Some(_), None) => {
+                let (path, in_x) = xs.next().expect("peeked");
+                (path, Some(*in_x), None)
+            }
+            (None, Some(_)) => {
+                let (path, in_t) = ts.next().expect("peeked");
+                (path, None, Some(*in_t))
+            }
+        };
+        if in_x == in_t {
+            continue;
+        }
+        let same = if *path == ticket_file {
+            match (in_x, in_t) {
+                (Some(in_x), Some(in_t)) => ticket_files_match(reader, ticket, path, in_x, in_t)?,
+                _ => false,
+            }
+        } else if path.starts_with(&folder) {
+            let left_out = |version: Option<Version>| -> Result<Option<Version>, HistoryProblem> {
+                match version {
+                    Some(version)
+                        if conforming_comment(reader, ticket, &folder, path, version)? =>
+                    {
+                        Ok(None)
+                    }
+                    other => Ok(other),
+                }
+            };
+            left_out(in_x)? == left_out(in_t)?
+        } else {
+            false
+        };
+        if !same {
+            return Ok(Some(path.clone()));
+        }
+    }
+}
+
+/// Whether the file `version` at `path` is a conforming comment of `ticket`:
+/// in the ticket's comment folder (`folder`), named by an item ID and `.md`,
+/// a regular file of mode `100644` within the item bound, and parsing as a
+/// comment of the ticket. A file over the bound, or one the clone does not
+/// hold (a merged file was only hashed), is not.
+fn conforming_comment(
+    reader: &Reader<'_>,
+    ticket: &ItemId,
+    folder: &[u8],
+    path: &[u8],
+    version: Version,
+) -> Result<bool, HistoryProblem> {
+    let name = &path[folder.len()..];
+    let named = std::str::from_utf8(name)
+        .ok()
+        .filter(|name| !name.contains('/'))
+        .and_then(|name| name.strip_suffix(".md"))
+        .and_then(|name| name.parse::<ItemId>().ok());
+    if named.is_none() || version.mode != 0o100644 {
+        return Ok(false);
+    }
+    let Some(text) = read_text(reader, version)? else {
+        return Ok(false);
+    };
+    let Ok(path) = std::str::from_utf8(path) else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        parse_item(Path::new(path), &text),
+        Ok(CanonicalItem::Comment(comment)) if comment.item_id == *ticket
+    ))
+}
+
+/// The text of the file `version`, within the item bound: `None` when it is
+/// over it, not UTF-8, or not in the clone (a merged file was only hashed).
+fn read_text(reader: &Reader<'_>, version: Version) -> Result<Option<String>, HistoryProblem> {
+    match reader.blob(version.id, reader.item_bytes(), false) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok()),
+        Err(HistoryProblem::TooLarge(_) | HistoryProblem::MissingObject(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+/// The ticket keys a person's approval does not cover: the status, which the
+/// factory moves, and the five fields it keeps (K-19).
+const FACTORY_KEYS: [&str; 6] = [
+    "status",
+    "queue",
+    "priority",
+    "assignee",
+    "worker",
+    "worker_since",
+];
+
+/// Whether the ticket's file differs only as the factory's own commits make
+/// it differ (K-19): the same mode on both and then equal versions; otherwise,
+/// when both blobs can be read and parse, the same raw front matter without
+/// [`FACTORY_KEYS`] and the same body. A null value, and an empty `deps`,
+/// read as an absent key, and `deps` is compared as a set (R-22, F-23).
+fn ticket_files_match(
+    reader: &Reader<'_>,
+    ticket: &ItemId,
+    path: &[u8],
+    x: Version,
+    t: Version,
+) -> Result<bool, HistoryProblem> {
+    if x.mode != t.mode {
+        return Ok(false);
+    }
+    if x == t {
+        return Ok(true);
+    }
+    if !is_regular(x.mode) {
+        return Ok(false);
+    }
+    let (Some(in_x), Some(in_t)) = (read_text(reader, x)?, read_text(reader, t)?) else {
+        return Ok(false);
+    };
+    let Ok(path) = std::str::from_utf8(path) else {
+        return Ok(false);
+    };
+    let parsed = |text: &str| {
+        let front = front_matter(text)?;
+        match parse_item(Path::new(path), text) {
+            Ok(CanonicalItem::Ticket(found)) if found.id == *ticket => {
+                Some((comparable(&front)?, found.body))
+            }
+            _ => None,
+        }
+    };
+    Ok(matches!((parsed(&in_x), parsed(&in_t)), (Some(first), Some(second)) if first == second))
+}
+
+/// A ticket key's value, as the comparison reads it.
+#[derive(PartialEq, Eq)]
+enum Held {
+    /// `deps` as a set of its entries.
+    Set(BTreeSet<String>),
+    /// Any other value, as YAML text.
+    Value(String),
+}
+
+/// The raw front matter `front` as the comparison reads it: without
+/// [`FACTORY_KEYS`] and without null values and an empty `deps`, `deps` as a
+/// set; `None` when a value cannot be written as text.
+fn comparable(front: &Mapping) -> Option<BTreeMap<String, Held>> {
+    let mut held = BTreeMap::new();
+    for (key, value) in front {
+        if key.as_str().is_some_and(|key| FACTORY_KEYS.contains(&key)) || value.is_null() {
+            continue;
+        }
+        let entry = match (key.as_str(), value) {
+            (Some("deps"), Value::Sequence(entries)) => {
+                if entries.is_empty() {
+                    continue;
+                }
+                Held::Set(
+                    entries
+                        .iter()
+                        .map(|entry| serde_yaml::to_string(entry).ok())
+                        .collect::<Option<_>>()?,
+                )
+            }
+            _ => Held::Value(serde_yaml::to_string(value).ok()?),
+        };
+        held.insert(serde_yaml::to_string(key).ok()?, entry);
+    }
+    Some(held)
 }
 
 /// A set of node indices.

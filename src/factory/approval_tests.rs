@@ -226,6 +226,69 @@ impl Hist {
 
 const ADA: &str = "Ada <ada@example.com>";
 
+/// A step-4 answer about `path`: the reason, no commit, and the text that
+/// names the path.
+fn void_at(reason: ApprovalReason, path: &str) -> Expected {
+    Expected::Void(
+        Some(4),
+        reason,
+        None,
+        Some(format!("step 4: {path}: {}", reason.as_str())),
+    )
+}
+
+/// A ticket file at `status` with the front-matter lines `extra` after its
+/// kind.
+fn ticket_with(id: &ItemId, status: &str, extra: &str) -> String {
+    ticket_text(id, status).replace(
+        "manyhands_kind: ticket\n",
+        &format!("manyhands_kind: ticket\n{extra}"),
+    )
+}
+
+impl Hist {
+    /// The base history on a primary that holds `path` as `at_primary`, with
+    /// A changing it to `at_a`: `p0` is the primary, and the tip is `c`.
+    fn file_history(&mut self, path: &str, at_primary: &str, at_a: &str) -> Base {
+        let primary = self.primary;
+        let p0 = self.write(
+            Who::Person(PERSON),
+            "P0",
+            &[primary],
+            &[(path, Some((at_primary.as_bytes(), REGULAR)))],
+        );
+        self.primary = p0;
+        let o = self.person("O", &[p0], PASSED);
+        let text = ticket_text(&self.ticket, APPROVED);
+        let a = self.commit_text(
+            Who::Person(PERSON),
+            "A",
+            &[o],
+            &text,
+            &[(path, Some((at_a.as_bytes(), REGULAR)))],
+        );
+        let c = self.worker("C", &[a], READY, APPROVED);
+        self.tip = c;
+        Base { o, a, c }
+    }
+
+    /// A person's commit on `parents` that leaves the ticket at `merge_ready`
+    /// and makes `edits`.
+    fn ready(&mut self, label: &str, parents: &[Oid], edits: &[Edit<'_>]) -> Oid {
+        let text = ticket_text(&self.ticket, READY);
+        self.commit_text(Who::Person(PERSON), label, parents, &text, edits)
+    }
+}
+
+/// A file the primary and A change in turn, and what each makes of it.
+const LIB: &str = "src/lib.rs";
+const LIB_BASE: &str = "1\n2\n3\n4\n5\n6\n7\n";
+const LIB_A: &str = "one\n2\n3\n4\n5\n6\n7\n";
+const LIB_PRIMARY: &str = "1\n2\n3\n4\n5\n6\nseven\n";
+const LIB_BOTH: &str = "one\n2\n3\n4\n5\n6\nseven\n";
+const LIB_A_LINE_2: &str = "1\ntwo\n3\n4\n5\n6\n7\n";
+const LIB_PRIMARY_LINE_2: &str = "1\nII\n3\n4\n5\n6\n7\n";
+
 type Row = (&'static str, fn(&mut Hist) -> Expected);
 
 /// Steps 1, 2, 5 and 3 of the approval check (design Part C; K-18, K-20), the
@@ -439,14 +502,15 @@ fn steps_1_2_5_and_3() {
             h.tip = h.commit_text(Who::Dispatcher, "D", &[b.c], &text, &[]);
             Expected::Holds(b.a, ADA)
         }),
-        // Task 8 voids this at step 4 (content_changed); step 2 does not.
+        // Not revoked: step 2 passes it, and step 4 voids it as changed
+        // content.
         (
             "a person's commit after A that changes only the body",
             |h| {
                 let b = h.base();
                 let text = ticket_text(&h.ticket, READY).replace("The body.", "Another body.");
                 h.tip = h.commit_text(Who::Person(PERSON), "Body", &[b.c], &text, &[]);
-                Expected::Holds(b.a, ADA)
+                void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
             },
         ),
         // Step 5.
@@ -560,6 +624,12 @@ fn steps_1_2_5_and_3() {
             )
         }),
     ];
+    run_rows(rows);
+}
+
+/// Judges each row on a history of its own and reports every row that is
+/// answered wrongly.
+fn run_rows(rows: Vec<Row>) {
     let mut wrong = Vec::new();
     for (label, setup) in rows {
         let mut hist = Hist::new();
@@ -619,4 +689,284 @@ fn a_void_answer_reads_as_text() {
         path: Some("a\0b".to_owned()),
     };
     assert_eq!(answer.to_string(), "step 4: a\\u{0}b: merge_conflict");
+}
+
+/// Step 4 of the approval check (design Part D; K-19, decisions 2 and 6): the
+/// content T holds is what the person approved, merged file by file with the
+/// primary, and T's merge with the primary the close will use is clean. Every
+/// holding row holds the whole check (P-2).
+#[test]
+fn step_4_content() {
+    let rows: Vec<Row> = vec![
+        // What holds: only what the factory and the person's comments change.
+        ("a person's comment after A", |h| {
+            let b = h.base();
+            let id = item_id(600, 7);
+            let text = comment_text(&id, &h.ticket, None, 600, ADA);
+            let path = comment_path(&h.ticket, &id);
+            h.tip = h.ready("K", &[b.c], &[(&path, Some((text.as_bytes(), REGULAR)))]);
+            Expected::Holds(b.a, ADA)
+        }),
+        (
+            "the factory's changes to the status and the five fields",
+            |h| {
+                let b = h.base();
+                let text = ticket_with(
+                    &h.ticket,
+                    READY,
+                    "queue: implementation\npriority: 3\nassignee: Bob\nworker: implementer-1\n\
+                     worker_since: 2026-12-06T10:00:00Z\n",
+                );
+                h.tip = h.commit_text(Who::Worker(APPROVED), "D", &[b.c], &text, &[]);
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        ("a person's change to fields A held", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            let held = ticket_with(&h.ticket, APPROVED, "priority: 1\nqueue: implementation\n");
+            let a = h.commit_text(Who::Person(PERSON), "A", &[o], &held, &[]);
+            let c = h.worker("C", &[a], READY, APPROVED);
+            let moved = ticket_with(&h.ticket, READY, "priority: 5\nassignee: Bob\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "F", &[c], &moved, &[]);
+            Expected::Holds(a, ADA)
+        }),
+        (
+            "deps reordered and parent: null dropped by a save (F-23)",
+            |h| {
+                let (d1, d2) = (item_id(1, 1), item_id(2, 2));
+                let primary = h.primary;
+                let o = h.person("O", &[primary], PASSED);
+                let held = ticket_with(
+                    &h.ticket,
+                    APPROVED,
+                    &format!("parent: null\ndeps: [{d2}, {d1}]\n"),
+                );
+                let a = h.commit_text(Who::Person(PERSON), "A", &[o], &held, &[]);
+                let saved = ticket_with(&h.ticket, READY, &format!("deps: [{d1}, {d2}]\n"));
+                h.tip = h.commit_text(Who::Worker(APPROVED), "C", &[a], &saved, &[]);
+                Expected::Holds(a, ADA)
+            },
+        ),
+        ("an empty deps dropped by a save", |h| {
+            let primary = h.primary;
+            let o = h.person("O", &[primary], PASSED);
+            let held = ticket_with(&h.ticket, APPROVED, "deps: []\n");
+            let a = h.commit_text(Who::Person(PERSON), "A", &[o], &held, &[]);
+            h.tip = h.worker("C", &[a], READY, APPROVED);
+            Expected::Holds(a, ADA)
+        }),
+        (
+            "a clean merge of a primary that changed another file",
+            |h| {
+                let b = h.base();
+                let primary = h.primary;
+                let other: Edit<'_> = ("src/other.rs", Some((b"other\n", REGULAR)));
+                let p1 = h.write(Who::Person(PERSON), "P1", &[primary], &[other]);
+                h.tip = h.ready("Mx", &[b.c, p1], &[other]);
+                h.primary = p1;
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        (
+            "a clean merge of a primary that changed another line of A's file",
+            |h| {
+                let b = h.file_history(LIB, LIB_BASE, LIB_A);
+                let p0 = h.primary;
+                let moved: Edit<'_> = (LIB, Some((LIB_PRIMARY.as_bytes(), REGULAR)));
+                let p1 = h.write(Who::Person(PERSON), "P1", &[p0], &[moved]);
+                let both: Edit<'_> = (LIB, Some((LIB_BOTH.as_bytes(), REGULAR)));
+                h.tip = h.ready("Mx", &[b.c, p1], &[both]);
+                h.primary = p1;
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        // What is content_changed.
+        ("a title changed", |h| {
+            let b = h.base();
+            let text = ticket_text(&h.ticket, READY).replace("A ticket", "Another ticket");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        ("a body changed", |h| {
+            let b = h.base();
+            let text = ticket_text(&h.ticket, READY).replace("The body.", "The body, changed.");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        ("the members of deps changed", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, &format!("deps: [{}]\n", item_id(3, 3)));
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        ("a key added to the ticket", |h| {
+            let b = h.base();
+            let text = ticket_with(&h.ticket, READY, "customer: acme\n");
+            h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[]);
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        ("the ticket file's mode changed", |h| {
+            let b = h.base();
+            h.mode = EXECUTABLE;
+            h.tip = h.ready("T", &[b.c], &[]);
+            h.mode = REGULAR;
+            void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+        }),
+        (
+            "a file that is not a comment added in the comment folder",
+            |h| {
+                let b = h.base();
+                let path = format!(".manyhands/comments/{}/notes.txt", h.ticket);
+                h.tip = h.ready("T", &[b.c], &[(&path, Some((b"notes\n", REGULAR)))]);
+                void_at(ApprovalReason::ContentChanged, &path)
+            },
+        ),
+        (
+            "a comment of another ticket added in the comment folder",
+            |h| {
+                let b = h.base();
+                let id = item_id(600, 8);
+                let other = item_id(700, 9);
+                let text = comment_text(&id, &other, None, 600, ADA);
+                let path = comment_path(&h.ticket, &id);
+                h.tip = h.ready("T", &[b.c], &[(&path, Some((text.as_bytes(), REGULAR)))]);
+                void_at(ApprovalReason::ContentChanged, &path)
+            },
+        ),
+        ("src/lib.rs changed", |h| {
+            let b = h.file_history(LIB, LIB_BASE, LIB_A);
+            let changed: Edit<'_> = (LIB, Some((b"changed\n", REGULAR)));
+            h.tip = h.ready("T", &[b.c], &[changed]);
+            void_at(ApprovalReason::ContentChanged, LIB)
+        }),
+        (
+            "the first path in byte order is named: the ticket before src/lib.rs",
+            |h| {
+                let b = h.file_history(LIB, LIB_BASE, LIB_A);
+                let changed: Edit<'_> = (LIB, Some((b"changed\n", REGULAR)));
+                let text = ticket_text(&h.ticket, READY).replace("A ticket", "Another ticket");
+                h.tip = h.commit_text(Who::Person(PERSON), "T", &[b.c], &text, &[changed]);
+                void_at(ApprovalReason::ContentChanged, &ticket_path(&h.ticket))
+            },
+        ),
+        ("an ours merge of the primary after A", |h| {
+            let b = h.file_history(LIB, LIB_BASE, LIB_A);
+            let p0 = h.primary;
+            let moved: Edit<'_> = (LIB, Some((LIB_PRIMARY.as_bytes(), REGULAR)));
+            let p1 = h.write(Who::Person(PERSON), "P1", &[p0], &[moved]);
+            h.tip = h.ready("Mo", &[b.c, p1], &[]);
+            h.primary = p1;
+            void_at(ApprovalReason::ContentChanged, LIB)
+        }),
+        // What is merge_conflict.
+        (
+            "A changed a line the primary later changed differently, T holding a resolution",
+            |h| {
+                let b = h.file_history(LIB, LIB_BASE, LIB_A_LINE_2);
+                let p0 = h.primary;
+                let moved: Edit<'_> = (LIB, Some((LIB_PRIMARY_LINE_2.as_bytes(), REGULAR)));
+                let p1 = h.write(Who::Person(PERSON), "P1", &[p0], &[moved]);
+                let resolved: Edit<'_> = (
+                    LIB,
+                    Some((b"1\nresolved\n3\n4\n5\n6\n7\n".as_slice(), REGULAR)),
+                );
+                h.tip = h.ready("Mr", &[b.c, p1], &[resolved]);
+                h.primary = p1;
+                void_at(ApprovalReason::MergeConflict, LIB)
+            },
+        ),
+        (
+            "A edited a file the primary later renamed, T holding git's rename-aware result",
+            |h| {
+                let b = h.file_history("src/old.rs", LIB_BASE, LIB_A);
+                let p0 = h.primary;
+                let renamed: [Edit<'_>; 2] = [
+                    ("src/old.rs", None),
+                    ("src/new.rs", Some((LIB_BASE.as_bytes(), REGULAR))),
+                ];
+                let p1 = h.write(Who::Person(PERSON), "P1", &[p0], &renamed);
+                let result: [Edit<'_>; 2] = [
+                    ("src/old.rs", None),
+                    ("src/new.rs", Some((LIB_A.as_bytes(), REGULAR))),
+                ];
+                h.tip = h.ready("Mx", &[b.c, p1], &result);
+                h.primary = p1;
+                void_at(ApprovalReason::MergeConflict, "src/old.rs")
+            },
+        ),
+        // What is close_conflict (decision 6).
+        (
+            "the primary moved after T's last merge and changed a line T changed",
+            |h| {
+                let b = h.file_history(LIB, LIB_BASE, LIB_A_LINE_2);
+                let p0 = h.primary;
+                let moved: Edit<'_> = (LIB, Some((LIB_PRIMARY_LINE_2.as_bytes(), REGULAR)));
+                h.primary = h.write(Who::Person(PERSON), "P1", &[p0], &[moved]);
+                h.tip = b.c;
+                void_at(ApprovalReason::CloseConflict, LIB)
+            },
+        ),
+        (
+            "the primary moved after T's last merge and changed another line",
+            |h| {
+                let b = h.file_history(LIB, LIB_BASE, LIB_A);
+                let p0 = h.primary;
+                let moved: Edit<'_> = (LIB, Some((LIB_PRIMARY.as_bytes(), REGULAR)));
+                h.primary = h.write(Who::Person(PERSON), "P1", &[p0], &[moved]);
+                h.tip = b.c;
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        // The merge base.
+        ("a primary with no history in common with T", |h| {
+            let b = h.base();
+            h.primary = h.write(
+                Who::Person(PERSON),
+                "U",
+                &[],
+                &[("x", Some((b"x", REGULAR)))],
+            );
+            void(Some(4), ApprovalReason::NoMergeBase, Some(b.c))
+        }),
+    ];
+    run_rows(rows);
+}
+
+/// The merge ignores gitattributes (decision 2, F-9): A changed a line the
+/// primary later changed differently, T holds the union of both, and
+/// `* merge=union` is planted in `info/attributes` and in the clone's
+/// working-tree `.gitattributes`, where libgit2's own merge would resolve the
+/// conflict silently. The check still voids with `merge_conflict`.
+#[test]
+fn the_merge_ignores_gitattributes() {
+    let rows: Vec<Row> = vec![("a union of two changes of one line", |h| {
+        h.world.plant("info/attributes", b"* merge=union\n");
+        let workdir = h.world.repository.workdir().unwrap().to_path_buf();
+        std::fs::write(workdir.join(".gitattributes"), "* merge=union\n").unwrap();
+        // The attribute is in effect for libgit2, so the row shows the check
+        // does not read it.
+        let attribute = h
+            .world
+            .repository
+            .get_attr(
+                std::path::Path::new(LIB),
+                "merge",
+                git2::AttrCheckFlags::FILE_THEN_INDEX,
+            )
+            .unwrap();
+        assert_eq!(attribute, Some("union"));
+        let b = h.file_history(LIB, LIB_BASE, LIB_A_LINE_2);
+        let p0 = h.primary;
+        let moved: Edit<'_> = (LIB, Some((LIB_PRIMARY_LINE_2.as_bytes(), REGULAR)));
+        let p1 = h.write(Who::Person(PERSON), "P1", &[p0], &[moved]);
+        let union: Edit<'_> = (
+            LIB,
+            Some((b"1\ntwo\nII\n3\n4\n5\n6\n7\n".as_slice(), REGULAR)),
+        );
+        h.tip = h.ready("Mu", &[b.c, p1], &[union]);
+        h.primary = p1;
+        void_at(ApprovalReason::MergeConflict, LIB)
+    })];
+    run_rows(rows);
 }

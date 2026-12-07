@@ -12,6 +12,7 @@ mod governance;
 mod guard;
 mod history;
 mod identity;
+mod merge;
 mod paths;
 mod problems;
 mod prompt;
@@ -83,6 +84,8 @@ mod history_fixture;
 mod history_tests;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod paths_tests;
 #[cfg(test)]
