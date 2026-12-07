@@ -169,6 +169,15 @@ pub(super) fn read(backend: &dyn Backend, root: &Root) -> Read {
     let Ok(repo) = backend.resolve(std::path::Path::new(root)) else {
         return Read::Failed;
     };
+    // A registration with publication off is never polled, and nothing else
+    // of it is read (design Part F, R-12).
+    // A setting that cannot be read is a failed read, not a registration
+    // with publication on.
+    match backend.publication(std::path::Path::new(root)) {
+        Ok(Some(manyhands::repository::Publication::Off)) => return Read::NotPolled,
+        Ok(Some(manyhands::repository::Publication::On) | None) => {}
+        Err(_) => return Read::Failed,
+    }
     let setup = backend.pending_setup(std::path::Path::new(root));
     let Ok(remotes) = backend.publication_remotes(&repo) else {
         return Read::Failed;
@@ -226,9 +235,17 @@ fn parsed(stored: Option<&str>) -> Option<OffsetDateTime> {
 
 #[cfg(test)]
 mod tests {
-    use manyhands::repository::RemoteDto;
+    use manyhands::repository::{Publication, RemoteDto};
 
     use super::*;
+    use crate::desktop::{
+        services::{
+            DraftStoreUnavailable, KeyStoreUnavailable,
+            layout::{LayoutStore, LayoutStoreError},
+            resolutions::{ResolutionStore, ResolutionStoreError},
+        },
+        test_support::{fixtures::Fixture, polling::PollingBackend},
+    };
 
     fn list(location: &str) -> RemoteListDto {
         RemoteListDto {
@@ -274,5 +291,81 @@ mod tests {
         let mut other = list("ssh://git@example.com/repo.git");
         other.items[0].selected_for_publication = false;
         assert_eq!(authority_of(&other), None);
+    }
+
+    /// The polling double, with what `publication` answers set by the test.
+    /// Everything else, the remotes read included (which the double counts),
+    /// is the double's.
+    struct Stand {
+        inner: std::sync::Arc<PollingBackend>,
+        /// What `publication` answers: the setting, or a read that failed.
+        publication: Result<Option<Publication>, ()>,
+    }
+
+    impl Backend for Stand {
+        fn service(&self) -> &manyhands::repository::RepositoryService {
+            self.inner.service()
+        }
+        fn key_store(&self) -> Result<manyhands::repository::keys::KeyStore, KeyStoreUnavailable> {
+            self.inner.key_store()
+        }
+        fn drafts(&self) -> Result<&manyhands::drafts::DraftStore, DraftStoreUnavailable> {
+            self.inner.drafts()
+        }
+        fn resolutions(&self) -> Result<&ResolutionStore, ResolutionStoreError> {
+            self.inner.resolutions()
+        }
+        fn layout(&self) -> Result<&LayoutStore, LayoutStoreError> {
+            self.inner.layout()
+        }
+        #[allow(clippy::result_large_err)] // The library's `ReadError`.
+        fn publication_remotes(
+            &self,
+            repo: &manyhands::repository::ResolvedRepository,
+        ) -> Result<RemoteListDto, manyhands::repository::ReadError> {
+            self.inner.publication_remotes(repo)
+        }
+        #[allow(clippy::result_large_err)] // The library's `ReadError`.
+        fn publication(
+            &self,
+            _root: &std::path::Path,
+        ) -> Result<Option<Publication>, manyhands::repository::ReadError> {
+            self.publication.map_err(|()| {
+                manyhands::repository::ReadError::new(manyhands::results::ResultCode::Busy)
+            })
+        }
+    }
+
+    /// PG12 (design Part F, R-12): a registration with publication off reads
+    /// `NotPolled` before its remotes are read; one with it on, or not
+    /// registered, is read as it was; one whose setting cannot be read is a
+    /// failed read.
+    #[test]
+    fn an_off_registration_is_not_polled() {
+        let fixture = Fixture::new();
+        let root = fixture.create_repository("off");
+        let root = root.to_str().unwrap().to_owned();
+        let inner = std::sync::Arc::new(PollingBackend::new(fixture.delaying_backend()));
+        let stand = |publication| Stand {
+            inner: inner.clone(),
+            publication,
+        };
+
+        let off = read(&stand(Ok(Some(Publication::Off))), &root);
+        assert!(matches!(off, Read::NotPolled));
+        assert_eq!(inner.remote_reads(), 0, "the remotes were not read");
+
+        // A setting that cannot be read is a failed read, and the remotes are
+        // not read either (the final review's I-1).
+        let unread = read(&stand(Err(())), &root);
+        assert!(matches!(unread, Read::Failed));
+        assert_eq!(inner.remote_reads(), 0, "the remotes were not read");
+
+        for publication in [Ok(Some(Publication::On)), Ok(None)] {
+            let before = inner.remote_reads();
+            let got = read(&stand(publication), &root);
+            assert!(!matches!(got, Read::Failed), "{publication:?}");
+            assert_eq!(inner.remote_reads(), before + 1, "{publication:?}");
+        }
     }
 }

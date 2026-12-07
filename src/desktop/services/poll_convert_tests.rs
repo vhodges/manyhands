@@ -16,7 +16,9 @@ use manyhands::repository::{
 };
 use time::{Duration, OffsetDateTime};
 
-use super::{Library, ReportParts, TargetParts, attempt_of, check_now_attempt, poll_attempt};
+use super::{
+    Library, ReportParts, TargetParts, attempt_of, check_now_attempt, classify, poll_attempt,
+};
 use crate::desktop::{
     model::polling::{
         Answer, AttemptTarget, Authority, CancelCause, Disposition, NotEligible, TargetKind,
@@ -81,6 +83,36 @@ fn answer_of(library: Library) -> Answer {
         CancelCause::Preemption
     })
     .answer
+}
+
+/// A poll begun on a read made before the root was made off ends as an
+/// ineligible poll, not a failure (design Part F item 2, R-12): the library's
+/// `PublicationOff` is `NotEligible` with no deadline, which the attempt
+/// turns into the model's `Disabled`, whether the poll or the eligibility
+/// said so.
+#[test]
+fn classify_maps_publication_off_to_not_eligible() {
+    let library = classify(&Err(RemotePollError::PublicationOff));
+    assert!(matches!(
+        library,
+        Library::NotEligible {
+            reason: PollIneligibility::PublicationOff,
+            next_eligible_at: None,
+            index_pending: false,
+        }
+    ));
+    assert_eq!(
+        answer_of(library),
+        Answer::NotEligible(NotEligible::Disabled)
+    );
+    let eligibility = RemotePollOutcome::NotEligible {
+        reason: PollIneligibility::PublicationOff,
+        next_eligible_at: None,
+    };
+    assert_eq!(
+        answer_of(classify(&Ok(RemotePollResult::Complete(eligibility)))),
+        Answer::NotEligible(NotEligible::Disabled)
+    );
 }
 
 /// Every library answer reaches the A4 row the design draws for it.

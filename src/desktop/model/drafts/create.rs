@@ -11,18 +11,19 @@
 use std::path::PathBuf;
 
 use manyhands::{
-    canonical::ItemId,
+    canonical::{ItemId, is_valid_identity, is_valid_queue},
     drafts::{
         BaseContext, ContextKind, DraftBase, DraftFields, DraftTarget, ItemKind, is_new_item_base,
+        priority_of,
     },
     repository::{
         ClosureDto, ClosureState, IndexState, IndexStateDto, ItemContextDto, ItemContextKind,
-        ItemDto, ItemDtoKind,
+        ItemDto, ItemDtoKind, TicketFieldsDto,
     },
     results::ResultCode,
 };
 
-use super::save::base_after_save;
+use super::save::{base_after_save, fields_write};
 use crate::desktop::services::requests::Intent;
 
 /// A new ticket's type until its dialog's Type says otherwise (decision 3).
@@ -31,7 +32,8 @@ pub(crate) const DEFAULT_TYPE: &str = "task";
 pub(crate) const DEFAULT_STATUS: &str = "open";
 
 /// A new ticket's fields: `title` and `ticket_type`, the status `open`, no
-/// project, team, dependency or parent, and an empty body.
+/// project, team, queue, priority, assignee, dependency or parent, and an
+/// empty body.
 pub(crate) fn ticket_fields(title: &str, ticket_type: &str) -> DraftFields {
     DraftFields::Ticket {
         title: title.to_owned(),
@@ -39,6 +41,9 @@ pub(crate) fn ticket_fields(title: &str, ticket_type: &str) -> DraftFields {
         status: DEFAULT_STATUS.to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: String::new(),
@@ -96,7 +101,8 @@ pub(crate) fn new_item_draft(
 /// tab reads it (design, Create: the new tab opens editing, with its header
 /// built from the draft's fields): the draft's named fields over its base's
 /// path and context kind, open, with no body, short code, relationship,
-/// readiness, other key or problem. A field left empty is not shown. Once
+/// readiness, other key or problem. A field left empty, and a queue,
+/// priority or assignee that is not valid, is not shown. Once
 /// `created`, its context kind is Active, whatever the base holds: every
 /// create commits in the item's own private context, the one its Create
 /// prepare made ready (Part D fix 2, N2).
@@ -108,13 +114,16 @@ pub(crate) fn shown_new_item(
     created: bool,
 ) -> ItemDto {
     let named = |value: &str| (!value.is_empty()).then(|| value.to_owned());
-    let (title, ticket_type, status, project, team) = match fields {
+    let (title, ticket_type, status, project, team, shown_fields) = match fields {
         DraftFields::Ticket {
             title,
             ticket_type,
             status,
             project,
             team,
+            queue,
+            priority,
+            assignee,
             ..
         } => (
             named(title),
@@ -122,9 +131,23 @@ pub(crate) fn shown_new_item(
             named(status),
             project.clone(),
             team.clone(),
+            TicketFieldsDto {
+                queue: queue.clone().filter(|text| is_valid_queue(text)),
+                priority: priority.as_deref().and_then(priority_of),
+                assignee: assignee.clone().filter(|text| is_valid_identity(text)),
+                worker: None,
+                worker_since: None,
+            },
         ),
-        DraftFields::Document { title, .. } => (named(title), None, None, None, None),
-        DraftFields::Comment { .. } => (None, None, None, None, None),
+        DraftFields::Document { title, .. } => (
+            named(title),
+            None,
+            None,
+            None,
+            None,
+            TicketFieldsDto::default(),
+        ),
+        DraftFields::Comment { .. } => (None, None, None, None, None, TicketFieldsDto::default()),
     };
     let context = &base.context;
     ItemDto {
@@ -136,6 +159,7 @@ pub(crate) fn shown_new_item(
         status,
         project,
         team,
+        fields: shown_fields,
         closure: (kind == ItemDtoKind::Ticket).then_some(ClosureDto {
             state: ClosureState::Open,
             closed_at: None,
@@ -208,6 +232,9 @@ pub(crate) fn create_intent(
                 status,
                 project,
                 team,
+                queue: _,
+                priority: _,
+                assignee: _,
                 deps,
                 parent,
                 body,
@@ -223,6 +250,7 @@ pub(crate) fn create_intent(
             body: body.clone(),
             deps: deps.clone(),
             parent: parent.clone(),
+            fields: fields_write(fields, None)?,
         }),
         _ => None,
     }

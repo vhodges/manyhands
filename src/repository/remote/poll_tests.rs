@@ -515,6 +515,9 @@ fn review_restart_gate(reason: PollIneligibility) {
                 false,
                 Some(OffsetDateTime::now_utc().unix_timestamp() + 60),
             ),
+            PollIneligibility::PublicationOff => {
+                unreachable!("publication is a registration's setting, not a polling policy")
+            }
         };
         f.db().execute("UPDATE remote_polling_state SET enabled=?1,paused=?2,recovery_suspended=?3,next_eligible_at=?4,automatic_backoff_seconds=120,latest_outcome='completed',latest_attempt_at=123",params![enabled,paused,suspended,next]).unwrap();
         let before = f.local.service.remote_snapshot(&f.local.root).unwrap();
@@ -3255,6 +3258,177 @@ fn fixture() -> (
     connection.execute("INSERT INTO repositories(root_path,enabled_at,accessibility,refresh_required) VALUES(?1,123,'accessible',0)", [root.path().canonicalize().unwrap().to_str().unwrap()]).unwrap();
     connection.execute_batch("CREATE TABLE eligibility_writes(n INTEGER NOT NULL); INSERT INTO eligibility_writes VALUES(0); CREATE TRIGGER count_eligibility_writes AFTER UPDATE ON remote_polling_state BEGIN UPDATE eligibility_writes SET n=n+1; END;").unwrap();
     (data, root, service, connection)
+}
+
+/// Every row of every remote table, as values: what "nothing is written"
+/// compares.
+fn remote_tables(db: &Connection) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+    let mut names = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'remote\\_%' ESCAPE '\\' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut statement = db.prepare(&format!("SELECT * FROM {name}")).unwrap();
+            let width = statement.column_count();
+            let rows = statement
+                .query_map([], |row| {
+                    (0..width)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            (name, rows)
+        })
+        .collect()
+}
+
+/// Design PG8 and PG9 (R-11, R-31): a registration with publication off is
+/// never polled, by any entry, and its eligibility says so, with nothing
+/// written: no remote row, and not the `NotDue` clamp. Each row is checked
+/// and the failing ones are named, so one run shows every row.
+#[test]
+fn an_off_registration_is_never_polled() {
+    use crate::repository::{
+        CancellationToken, RequestId,
+        mutation::{Accepted, Position},
+        request_store::ScopeKey,
+    };
+    let (_data, root, service, db) = fixture();
+    // A deadline far enough off that the on registration would be clamped.
+    db.execute_batch(
+        "UPDATE remote_polling_state SET next_eligible_at=100000; UPDATE eligibility_writes SET n=0; UPDATE repositories SET publication='off'",
+    )
+    .unwrap();
+    let before = remote_tables(&db);
+    assert!(
+        before
+            .iter()
+            .any(|(name, _)| name == "remote_polling_state")
+    );
+    let request = |invocation| PollPublicationRemoteRequest {
+        root: root.path().into(),
+        operation_id: crate::repository::OperationId::new(),
+        invocation,
+        approval: None,
+        restart: false,
+    };
+    let probe = || CancellationProbe::new(CancellationToken::new(), RequestId::new());
+    let accepted = Accepted {
+        request_id: RequestId::new(),
+        attempt: 1,
+        scope: ScopeKey::application(),
+        family: None,
+        operation_id: crate::repository::OperationId::new(),
+        position: Position {
+            base_ref: None,
+            base_oid: None,
+        },
+        expected: None,
+    };
+    let mut session = crate::repository::keys::SessionCredentials::new(PanicCredentials);
+    let mut failed = Vec::new();
+    let mut row = |name: &str, held: bool| {
+        if !held {
+            failed.push(name.to_owned());
+        }
+    };
+    for invocation in [
+        RemotePollInvocation::Explicit,
+        RemotePollInvocation::Automatic,
+    ] {
+        row(
+            &format!("poll_publication_remote {invocation:?}"),
+            matches!(
+                service.poll_publication_remote(request(invocation), &mut session),
+                Err(RemotePollError::PublicationOff)
+            ),
+        );
+        row(
+            &format!("poll_publication_remote_observed {invocation:?}"),
+            matches!(
+                service.poll_publication_remote_observed(
+                    request(invocation),
+                    &mut session,
+                    probe()
+                ),
+                Err(RemotePollError::PublicationOff)
+            ),
+        );
+        row(
+            &format!("poll_original_retirement {invocation:?}"),
+            matches!(
+                service.poll_original_retirement(
+                    request(invocation),
+                    &mut session,
+                    probe(),
+                    &accepted
+                ),
+                Err(RemotePollError::PublicationOff)
+            ),
+        );
+    }
+    let history = service.remote_history(
+        root.path(),
+        crate::repository::OperationId::new(),
+        RequestId::new(),
+        CancellationToken::new(),
+        &mut session,
+    );
+    row(
+        "remote_history",
+        matches!(
+            &history,
+            Err(error) if error.result_code() == crate::results::ResultCode::PublicationOff
+        ),
+    );
+    let not_eligible = AutomaticPollEligibility::NotEligible {
+        reason: PollIneligibility::PublicationOff,
+        next_eligible_at: None,
+    };
+    row(
+        "automatic_poll_eligibility_at",
+        matches!(
+            automatic_poll_eligibility_at(&service, root.path(), at(1000)),
+            Ok(found) if found == not_eligible
+        ),
+    );
+    row(
+        "automatic_poll_eligibility",
+        matches!(
+            service.automatic_poll_eligibility(root.path()),
+            Ok(found) if found == not_eligible
+        ),
+    );
+    row("remote tables unchanged", remote_tables(&db) == before);
+    row(
+        "no policy row written",
+        db.query_row("SELECT n FROM eligibility_writes", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 0,
+    );
+    assert!(failed.is_empty(), "rows that were not refused: {failed:?}");
+
+    // The same registration with publication on is clamped and polled as
+    // ever, so the rows above are the setting's doing.
+    db.execute("UPDATE repositories SET publication='on'", [])
+        .unwrap();
+    assert_eq!(
+        automatic_poll_eligibility_at(&service, root.path(), at(1000)).unwrap(),
+        AutomaticPollEligibility::NotEligible {
+            reason: PollIneligibility::NotDue,
+            next_eligible_at: Some(at(1900))
+        }
+    );
 }
 
 #[test]

@@ -120,6 +120,26 @@ impl<T> Envelope<T> {
         )
     }
 
+    /// A completed read that answers with `code` and its data: `ok`, or
+    /// `already_applied` for a read that finds what it was asked to do done
+    /// (`factory approve --digest`). The outcome and message come from `code`.
+    pub fn read_answer(
+        command: impl Into<String>,
+        scope: Scope,
+        code: ResultCode,
+        data: T,
+    ) -> Self {
+        debug_assert!(
+            matches!(code, ResultCode::Ok | ResultCode::AlreadyApplied),
+            "a read answers ok or already_applied with data"
+        );
+        let mut answer = Self::read(command.into(), scope, code, Some(data), Vec::new());
+        // As a mutation's: a code with no failure class is `noop` for
+        // `already_applied` and `success` otherwise.
+        answer.outcome = Outcome::of_mutation(false, code, &answer.effects, false);
+        answer
+    }
+
     /// A read that returned no data. The outcome and message come from
     /// `code`, which must not be `ResultCode::Ok`.
     pub fn failure(
@@ -692,6 +712,10 @@ result_codes! {
         "The request was already applied; nothing changed.";
     AlreadyClosing => "already_closing", None,
         "The ticket's branch already holds a closure.";
+    PublicationOff => "publication_off", Some(FailureClass::Blocked),
+        "Publication is off for this registration.";
+    PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked),
+        "This repository works by pull requests; the command needs a direct repository.";
 }
 
 impl ResultCode {
@@ -838,6 +862,14 @@ problem_codes! {
         "List each dependency once.";
     InvalidSlug => "invalid_slug", Some("invalid-slug"),
         "Correct the short code, or remove it.";
+    InvalidQueue => "invalid_queue", Some("invalid-queue"),
+        "Write the queue as one name without control characters, or remove it.";
+    InvalidPriority => "invalid_priority", Some("invalid-priority"),
+        "Write the priority as a whole number from 0 to 2147483647, without quotes, or remove it.";
+    InvalidAssignee => "invalid_assignee", Some("invalid-assignee"),
+        "Write the assignee as Name <address>, or remove it.";
+    InvalidWorker => "invalid_worker", Some("invalid-worker"),
+        "Give the worker record both worker, as Name <address>, and worker_since, as a UTC time, or remove both.";
     MetadataNotRepresentable => "metadata_not_representable", None,
         "Rewrite the metadata so that it can be represented as JSON.";
     RelationshipNotATicket => "relationship_not_a_ticket", None,

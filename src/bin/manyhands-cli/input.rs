@@ -7,9 +7,14 @@ use serde::{
     de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
 
-use manyhands::canonical::metadata::{
-    MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
+use manyhands::canonical::{
+    is_valid_priority,
+    metadata::{
+        MetadataChange, MetadataKind, MetadataPatch, MetadataProblem, MetadataRefusal, MetadataVerb,
+    },
 };
+use manyhands::factory::MetadataValue;
+use manyhands::repository::RelationshipWrite;
 
 use super::render;
 
@@ -46,6 +51,12 @@ pub enum InputError {
         field: &'static str,
         allowed: &'static [&'static str],
     },
+    /// A string that is not in the form its field takes, such as a `queue`
+    /// that is empty. Names the field and the form, never the value.
+    InvalidForm {
+        field: &'static str,
+        form: &'static str,
+    },
     /// A `metadata` member the library's check refuses: the key, never the
     /// value, and why.
     Metadata {
@@ -81,6 +92,13 @@ impl InputError {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::InvalidForm { field, form } => {
+                format!(
+                    "Input field {} must be {}.",
+                    render::field(field),
+                    render::field(form)
+                )
+            }
             Self::Metadata { key, reason } => format!(
                 "Input field {} is refused: {reason}.",
                 render::field(&format!("metadata.{key}"))
@@ -240,6 +258,41 @@ impl InputObject {
         }
     }
 
+    /// An optional priority: a JSON number that reads as a whole number from
+    /// 0 to `PRIORITY_MAX`. `null` is a type error, as for any optional field.
+    pub fn optional_priority(&self, field: &'static str) -> Result<Option<u32>, InputError> {
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Number(number)) => number
+                .as_u64()
+                .filter(|value| is_valid_priority(*value))
+                .and_then(|value| u32::try_from(value).ok())
+                .map(Some)
+                .ok_or(InputError::WrongType {
+                    field,
+                    expected: PRIORITY_TYPE,
+                }),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: PRIORITY_TYPE,
+            }),
+        }
+    }
+
+    /// A priority a save patches: a missing field leaves it, `null` removes
+    /// it and a number sets it.
+    pub fn tristate_priority(
+        &self,
+        field: &'static str,
+    ) -> Result<RelationshipWrite<u32>, InputError> {
+        if matches!(self.fields.get(field), Some(Json::Null)) {
+            return Ok(RelationshipWrite::Clear);
+        }
+        Ok(self
+            .optional_priority(field)?
+            .map_or(RelationshipWrite::Unchanged, RelationshipWrite::Set))
+    }
+
     pub fn optional_object(&self, field: &'static str) -> Result<Option<InputObject>, InputError> {
         match self.fields.get(field) {
             None => Ok(None),
@@ -331,6 +384,90 @@ impl InputObject {
         }
     }
 
+    /// An optional array of objects, which may be empty. A value that is no
+    /// array and an element that is no object are each `WrongType`, which
+    /// names the field and never a value.
+    pub fn optional_object_array(
+        &self,
+        field: &'static str,
+    ) -> Result<Option<Vec<InputObject>>, InputError> {
+        let wrong_type = || InputError::WrongType {
+            field,
+            expected: "an array of objects",
+        };
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Json::Object(fields) => Ok(InputObject {
+                        fields: fields.clone(),
+                    }),
+                    _ => Err(wrong_type()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(wrong_type()),
+        }
+    }
+
+    pub fn optional_bool(&self, field: &'static str) -> Result<Option<bool>, InputError> {
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: "a boolean",
+            }),
+        }
+    }
+
+    /// An optional array of whole numbers, which may be negative: the
+    /// library judges the range.
+    pub fn optional_integer_list(
+        &self,
+        field: &'static str,
+    ) -> Result<Option<Vec<i64>>, InputError> {
+        let wrong_type = || InputError::WrongType {
+            field,
+            expected: "an array of whole numbers",
+        };
+        match self.fields.get(field) {
+            None => Ok(None),
+            Some(Json::Array(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Json::Number(number) => number.as_i64().ok_or_else(wrong_type),
+                    _ => Err(wrong_type()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(wrong_type()),
+        }
+    }
+
+    /// A required value that is a string, a whole number or a boolean.
+    pub fn scalar(&self, field: &'static str) -> Result<MetadataValue, InputError> {
+        match self.fields.get(field) {
+            None => Err(InputError::Missing(field)),
+            Some(Json::String(value)) => Ok(MetadataValue::Text(value.clone())),
+            Some(Json::Number(number)) => {
+                number
+                    .as_i64()
+                    .map(MetadataValue::Integer)
+                    .ok_or(InputError::WrongType {
+                        field,
+                        expected: "a string, a whole number or a boolean",
+                    })
+            }
+            Some(Json::Bool(value)) => Ok(MetadataValue::Boolean(*value)),
+            Some(_) => Err(InputError::WrongType {
+                field,
+                expected: "a string, a whole number or a boolean",
+            }),
+        }
+    }
+
     pub fn one_of(
         &self,
         field: &'static str,
@@ -344,6 +481,8 @@ impl InputObject {
             .ok_or(InputError::InvalidValue { field, allowed })
     }
 }
+
+const PRIORITY_TYPE: &str = "a whole number from 0 to 2147483647";
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn schema_name(resource: &str, verb: &str) -> String {

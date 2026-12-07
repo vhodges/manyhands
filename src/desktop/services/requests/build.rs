@@ -80,6 +80,7 @@ impl Intent {
                 publication_remote: publication_remote.clone(),
                 integration: *integration,
                 forge: forge.clone(),
+                local_only: false,
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })
@@ -222,6 +223,7 @@ impl Intent {
                 body,
                 deps,
                 parent,
+                fields,
                 observation,
             } => Mutation::TicketSave(TicketSaveInput {
                 root: root.clone(),
@@ -238,6 +240,7 @@ impl Intent {
                 parent: parent.clone(),
                 observation: observation.clone(),
                 metadata: Default::default(),
+                fields: fields.clone(),
             }),
             Self::ContextPrepare {
                 root,
@@ -289,6 +292,7 @@ impl Intent {
                 body,
                 deps,
                 parent,
+                fields,
             } => Mutation::TicketCreate(TicketCreateInput {
                 root: root.clone(),
                 id: id.clone(),
@@ -304,6 +308,7 @@ impl Intent {
                 parent: parent.clone(),
                 initials: None,
                 metadata: Default::default(),
+                fields: fields.clone(),
             }),
             Self::DocumentMove {
                 root,

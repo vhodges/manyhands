@@ -12,7 +12,9 @@ use manyhands::repository::{
     LocalCheckpoint, RepositoryErrorKind, RepositoryOperation, RepositoryService,
     SaveDocumentRequest, SaveOutcome, SaveTicketRequest, SubmitCommentRequest, TicketDraft,
 };
-use manyhands::repository::{DocumentWriteOptions, TicketWriteOptions};
+use manyhands::repository::{
+    DocumentWriteOptions, RelationshipWrite, TicketFieldsWrite, TicketWriteOptions,
+};
 use manyhands::repository::{OperationNextAction, PendingStanding};
 
 mod support;
@@ -1135,15 +1137,40 @@ fn context_rejects_a_real_symlinked_worktree_base_with_existing_leaf_without_mut
     assert_eq!(error.kind, RepositoryErrorKind::MismatchedAuthoringContext);
 }
 
+/// Creates `entries` empty folders under `parent`, named `{prefix}-{n}`.
+fn create_entry_folders(parent: &std::path::Path, prefix: &str, entries: usize) {
+    for entry in 0..entries {
+        fs::create_dir_all(parent.join(format!("{prefix}-{entry}"))).unwrap();
+    }
+}
+
+/// 1,025 entries were once past the traversal's entry limit; they are not
+/// now, and a context is prepared.
+fn assert_context_prepared_with_entry_folders(subdirectory: &str, prefix: &str) {
+    let fixture = support::born_repository();
+    let enabled = support::enabled_repository(&fixture);
+    clean_configuration_index(&fixture);
+    create_entry_folders(&fixture.root.join(subdirectory), prefix, 1_025);
+
+    let result = enabled.service.prepare_context(target(
+        &fixture.root,
+        AuthoringKind::Document,
+        support::document_id(),
+        ContextIntent::Create,
+    ));
+
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
 #[test]
 fn context_rejects_ticket_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/tickets", "ticket");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let tickets = fixture.root.join(".manyhands/tickets");
-    for entry in 0..1025 {
-        fs::create_dir_all(tickets.join(format!("ticket-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&tickets, "ticket", 100_001);
     let sentinel = tickets.join("ticket-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -1182,13 +1209,13 @@ fn context_rejects_ticket_directories_exceeding_the_traversal_depth_without_muta
 
 #[test]
 fn context_rejects_comment_directories_exceeding_the_traversal_entry_limit_without_mutation() {
+    assert_context_prepared_with_entry_folders(".manyhands/comments", "item");
     let fixture = support::born_repository();
     let enabled = support::enabled_repository(&fixture);
     clean_configuration_index(&fixture);
     let comments = fixture.root.join(".manyhands/comments");
-    for entry in 0..1025 {
-        fs::create_dir_all(comments.join(format!("item-{entry}"))).unwrap();
-    }
+    // 100,000 is the limit (MAX_MANAGED_DIRECTORY_ENTRIES).
+    create_entry_folders(&comments, "item", 100_001);
     let sentinel = comments.join("item-0/sentinel");
     fs::write(&sentinel, "sentinel\n").unwrap();
     let before = context_state(&fixture, &enabled.service, Some(&sentinel));
@@ -4096,6 +4123,109 @@ fn ticket_metadata_patch_sets_changes_and_removes_keys_in_place() {
     assert_eq!(
         support::commit_tree_path(&repository, commit_oid, ticket_relative_path()),
         Some(expected.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn ticket_fields_keep_their_place_and_new_ones_follow() {
+    // A save of the fixture ticket, whose file has the `extra` front matter
+    // lines, that writes `options`; the file as it is saved.
+    let save_from = |extra: &str, options: TicketWriteOptions| {
+        let fixture = support::born_repository();
+        let mut source = ticket_with_front_matter(extra);
+        source.push_str("Exact body\n");
+        commit_source(
+            &fixture,
+            &ticket_relative_path().display().to_string(),
+            &source,
+        );
+        let enabled = support::enabled_repository(&fixture);
+        clean_configuration_index(&fixture);
+        let (context, _) = saved_checkpoint(
+            enabled
+                .service
+                .save_ticket_with(
+                    {
+                        let mut request = ticket_request(
+                            &fixture.root,
+                            ContextIntent::Edit,
+                            "Fixture ticket",
+                            "Exact body\n",
+                        );
+                        request.draft.ticket_type = "task".to_owned();
+                        request.draft.project = None;
+                        request.draft.team = None;
+                        request
+                    },
+                    options,
+                )
+                .unwrap(),
+        );
+        fs::read_to_string(ticket_path(&context)).unwrap()
+    };
+    // The same, for the file that has `wave`, `priority` and `cycle`, and a
+    // request that writes only `fields`.
+    let save = |fields: TicketFieldsWrite| {
+        save_from(
+            "wave: '07'\npriority: 3\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields,
+                ..Default::default()
+            },
+        )
+    };
+    let tail = "id: 01ARZ3NDEKTSV4RRFFQ69G5FAW\ntitle: Fixture ticket\ntype: task\nstatus: open\nmanyhands_managed: true\nmanyhands_kind: ticket\n---\nExact body\n";
+
+    // `priority` keeps its place, `queue` follows `cycle`, and a field that
+    // is not written stays out.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("implementation".to_owned()),
+            priority: RelationshipWrite::Set(1),
+            assignee: RelationshipWrite::Unchanged,
+        }),
+        format!("---\nwave: '07'\npriority: 1\ncycle: '01'\nqueue: implementation\n{tail}")
+    );
+    // A clear removes the line and leaves the rest.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            priority: RelationshipWrite::Clear,
+            ..Default::default()
+        }),
+        format!("---\nwave: '07'\ncycle: '01'\n{tail}")
+    );
+    // Queue, priority and assignee follow one another, in that order.
+    assert_eq!(
+        save(TicketFieldsWrite {
+            queue: RelationshipWrite::Set("review".to_owned()),
+            priority: RelationshipWrite::Unchanged,
+            assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+        }),
+        format!(
+            "---\nwave: '07'\npriority: 3\ncycle: '01'\nqueue: review\nassignee: Ada Lovelace <ada@example.com>\n{tail}"
+        )
+    );
+    // A file with none of the three, saved setting all three and a new
+    // `metadata` key: the project-defined keys it has, then queue, priority
+    // and assignee, then the metadata key, all before Manyhands' own keys.
+    assert_eq!(
+        save_from(
+            "wave: '07'\ncycle: '01'\n",
+            TicketWriteOptions {
+                fields: TicketFieldsWrite {
+                    queue: RelationshipWrite::Set("review".to_owned()),
+                    priority: RelationshipWrite::Set(2),
+                    assignee: RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned()),
+                },
+                metadata: MetadataPatch {
+                    entries: vec![metadata_set("component", serde_json::json!("parser"))],
+                },
+                ..Default::default()
+            },
+        ),
+        format!(
+            "---\nwave: '07'\ncycle: '01'\nqueue: review\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\ncomponent: parser\n{tail}"
+        )
     );
 }
 

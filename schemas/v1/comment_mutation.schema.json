@@ -41,9 +41,9 @@
       "type": "string"
     },
     "publication": {
-      "description": "As the envelope's publication effect says: published, current when the remote already held the comment, or pending.",
+      "description": "As the envelope's publication effect says: published, current when the remote already held the comment, pending, or not_requested when the registration's publication is off, where the comment is saved and nothing is pending.",
       "type": "string",
-      "enum": ["published", "current", "pending"]
+      "enum": ["not_requested", "published", "current", "pending"]
     },
     "pending_reason": {
       "description": "Why the publication is pending, set exactly when it is: no_publication_remote for a repository with none, where a later item sync publishes the comment; recovery_required when the comment's own index hand-off, or the proof of its checkpoint, is to be done first; synchronization when its synchronization stopped, as the envelope's code says.",

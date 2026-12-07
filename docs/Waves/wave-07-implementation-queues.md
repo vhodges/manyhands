@@ -18,7 +18,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ### vh-z9tge: Implementation queues: PRD and RFC for the agent factory
 
-- [x] PRD approved and promoted (main `7c016c73`; 0.2 at `2bb450ec`)
+- [x] PRD approved and promoted (main `7c016c73`; 0.2 at `2bb450ec`; 0.3, Cycle 04's amendments, at `f0ad4531`)
 - [x] MVP PRD 0.9 changelog entry (main `1b026249`)
 - [x] RFC approved and promoted (main `032c2ffc`), with the owner's answers to its three open questions (decisions 19 to 21)
 - [x] Wave document and Cycle tickets filed
@@ -30,38 +30,38 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 ### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
 
-- [ ] The five keys read like the relationship keys, with a per-item problem for a bad value
-- [ ] The five keys owned: the `metadata` patch and `--metadata` filter refuse them
-- [ ] `ticket create` and `ticket save` set and clear `queue`, `priority` and `assignee`
-- [ ] Index columns and problem codes
-- [ ] Filters on `list`, `ready`, `blocked` and `plan`, repeatable as "any of"
-- [ ] Ready order: priority, then oldest first, everywhere (decision 21)
-- [ ] `ticket show` and the item schema; the schema, index, CLI contract and relationships RFC amendments; the tickets and finding-work skills
-- [ ] Reviewed and closed
+- [x] The five keys read like the relationship keys, with a per-item problem for a bad value
+- [x] The five keys owned: the `metadata` patch and `--metadata` filter refuse them
+- [x] `ticket create` and `ticket save` set and clear `queue`, `priority` and `assignee`
+- [x] Index columns and problem codes
+- [x] Filters on `list`, `ready`, `blocked` and `plan`, repeatable as "any of"
+- [x] Ready order: priority, then oldest first, everywhere (decision 21)
+- [x] `ticket show` and the item schema; the schema, index, CLI contract and relationships RFC amendments; the tickets and finding-work skills
+- [x] Reviewed and closed (merged 2026-12-05 at `831efe63`)
 
 ### Cycle 02, vh-s86v0: Desktop: edit and filter queue, priority and assignee
 
-- [ ] Queue, Priority and Assignee rows with suggestions; Worker and Since read-only
-- [ ] Queue and assignee filters in the ticket list
-- [ ] Drafts carry the fields (the draft-file version change shared with vh-j39te)
-- [ ] The owner's on-screen check
-- [ ] Reviewed and closed
+- [x] Queue, Priority and Assignee rows with suggestions; Worker and Since read-only
+- [x] Queue and assignee filters in the ticket list
+- [x] Drafts carry the fields (the draft-file version change shared with vh-j39te)
+- [x] The owner's on-screen check
+- [x] Reviewed and closed (merged 2026-12-06 at `bab19a6e`)
 
 ### Cycle 03, vh-fz92n: Local-only registrations
 
-- [ ] `repo enable --local-only` and the registry's `publication` setting
-- [ ] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
-- [ ] Materializing a ticket's worktree from a branch the clone already has
-- [ ] vh-0tcrp updated with what is left of it
-- [ ] Reviewed and closed
+- [x] `repo enable --local-only` and the registry's `publication` setting
+- [x] Local saves and comments with nothing pending; `publication_off` before any reservation; close and promote refuse
+- [x] Materializing a ticket's worktree from a branch the clone already has
+- [x] vh-0tcrp updated with what is left of it
+- [x] Reviewed and closed (merged 2026-12-05 at `37b9855e`)
 
 ### Cycle 04, vh-r0fxr: Factory definitions, agent and queue commands, and definition approval
 
-- [ ] `workflow.toml` and `agents/<name>.md` parsed and validated from the published primary
-- [ ] Definition sets, hubs and conflicts
-- [ ] `agent` and `queue` commands
-- [ ] Definition approval by digest, and `factory approve`
-- [ ] Reviewed and closed
+- [x] `workflow.toml` and `agents/<name>.md` parsed and validated from the published primary
+- [x] Definition sets, hubs and conflicts
+- [x] `agent` and `queue` commands
+- [x] Definition approval by digest, and `factory approve`
+- [x] Reviewed and closed (merged 2026-12-06 at `f0ad4531`)
 
 ### Cycle 05, vh-j4qek: The guard and the approval check
 

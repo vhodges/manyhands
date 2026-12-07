@@ -6,15 +6,23 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Approved by the owner, 2026-12-04, version 0.2 included.
+**Status:** Approved by the owner, 2026-12-04, version 0.2 included. Version 0.3's amendments were approved with Wave 07 Cycle 04's design on 2026-12-05, and the version on 2026-12-06.
 
-**Version:** 0.2
+**Version:** 0.3
 
 **Owner:** The product owner maintains this document. Requirement IDs are stable once published; changes to intent or acceptance criteria require an updated version and changelog entry.
 
 **Sources:** the [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04 (its decision record, decisions 1 to 15, is the authority for this PRD), and the design ticket vh-z9tge (`01M90YXW8DCBMGR0TRP6K05W6P`), which records the owner's later decisions on how this PRD and its RFC are organised.
 
 ## Changelog
+
+### 0.3 - 2026-12-06
+
+- Wave 07 Cycle 04 (vh-r0fxr) amended three requirements, from its design's D-4. Each has a dated note under it.
+- `MH-AGENT-001`: a set's `serves` is stated once, in its workflow, and not for each agent; a set with agent files and no workflow is invalid.
+- `MH-AGENT-002`: narrowed, by the Cycle document's decision 2. A definition written through the CLI is approved by the write only when the file it replaced was absent or was the approved version, so a write never approves a pulled change nobody reviewed.
+- `MH-AGENT-003`: a repository that two sets cover pauses every agent for it, and not only an agent whose name both sets define.
+- Approved by the owner: the amendments with the Cycle's design, 2026-12-05; this version, 2026-12-06.
 
 ### 0.2 - 2026-12-04
 
@@ -272,6 +280,8 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 - Definitions are configuration files committed in the repository they belong to. A person can add and change them with CLI commands, and only what is on the primary branch is used.
 - An agent's prompt template is filled in with the ticket for each run.
 
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr; the Cycle's design D-4): the first bullet's "any other repositories it serves" is stated once for the whole set, in the workflow's `serves`, as the [Implementation Queues RFC](../RFC/implementation-queues.md)'s decision 9 has it, and not once for each agent: an agent file has no `serves`. A set with agent files and no workflow is invalid.
+
 ### MH-AGENT-002: Approve Definitions on This Machine
 
 **Priority:** Must
@@ -287,6 +297,8 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 - Definition approval covers definitions only. Changes to a repository's own content (its agent instructions, skills and build scripts) reach agents as they reach the people who work in the repository, bounded by the sandbox (`MH-WORKER-001`) and the guard (`MH-DISPATCH-003`).
 - A repository that is added, or whose definitions change, is picked up without a separate import step.
 
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr; the Cycle's design D-4, the Cycle document's decision 2): the second bullet is narrowed. A definition the operator adds or changes through the CLI on this machine is approved by doing so only when the file it replaced was absent or was the approved version; when it was not (a change that arrived from the remote and nobody approved), the write commits and says the file still waits, so that a write never approves a pulled change nobody reviewed, and `factory approve` shows the pulled change and the write together against the approved version.
+
 ### MH-AGENT-003: Serve Several Repositories from a Hub
 
 **Priority:** Must
@@ -299,6 +311,8 @@ The [MVP PRD's conventions](mvp.md) apply. This PRD's requirement areas are `FAC
 - The workflow that governs a ticket comes from the same place as the definitions that cover its repository.
 - A repository covered by two definitions of one agent name pauses that agent for that repository. A repository covered by two workflows (its own and a hub's, or two hubs') pauses every agent for that repository. The operator is told why, and other repositories carry on.
 - An agent working in a repository follows that repository's own agent instructions (its AGENTS.md and skills), so a hub's prompt templates can stay generic.
+
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr; the Cycle's design D-4): `serves` is per set, as the first requirement's note says, so a repository that two sets cover pauses every agent for it, the sources named, while other repositories carry on, and not only an agent whose name both sets define: a set without a workflow is invalid, so a repository covered by two sets is covered by two workflows, the third bullet's second case, which the first case, "two definitions of one agent name", falls under.
 
 ### MH-AGENT-004: Choose Which Agents Run Here
 

@@ -4698,6 +4698,7 @@ dependencies = [
  "time",
  "tokio",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "ulid",
  "windows-sys 0.61.2",
  "zeroize",

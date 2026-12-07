@@ -111,7 +111,9 @@
         "transport_unavailable",
         "cancelled",
         "already_applied",
-        "already_closing"
+        "already_closing",
+        "publication_off",
+        "pull_request_mode"
       ]
     },
     "message": {
