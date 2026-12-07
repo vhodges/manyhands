@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 05 design](2026-12-06-wave-07-cycle-05-guard-and-approval-check-design.md) (revision 4), under the [Cycle document](../Cycles/wave-07-cycle-05-guard-and-approval-check.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **approved**, 2026-12-06 (Cycle document decision 8): revision 4 (`5349d3a2`), with the approval's edits in revision 5 (the status). Revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 3 and 7, the security review of Task 9 and the final review. Unplanned edits to existing tests are approved in advance: log each in the execution ledger, and stop for the owner on one that weakens an assertion. Implementation: not yet authorized.
+Status: **approved**, 2026-12-06 (Cycle document decision 8): revision 4 (`5349d3a2`), with the approval's edits in revision 5 and the authorization's in revision 6 (the status). Revisions 4 to 6 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 3 and 7, the security review of Task 9 and the final review. Unplanned edits to existing tests are approved in advance: log each in the execution ledger, and stop for the owner on one that weakens an assertion. Implementation: authorized, 2026-12-06 (Cycle document decision 9), after vh-nm6hs merged at `fc563743`.
 
 ## Global Constraints
 
