@@ -3,7 +3,7 @@
 //! would keep only one, and the special fold that finds the names Git and
 //! Manyhands give a meaning to.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt};
 
 use git2::Tree;
 use icu_normalizer::ComposingNormalizerBorrowed;
@@ -23,6 +23,53 @@ pub(crate) fn fold(name: &str) -> String {
     nfc.normalize(&mapped)
         .trim_end_matches(['.', ' '])
         .to_owned()
+}
+
+/// Whether `character` may not be shown as it is in a refusal's text: a
+/// control character, a line or paragraph separator, or a Unicode format
+/// character (general category `Cf`), among them the bidirectional controls
+/// (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) that make a
+/// path read in another order than it is in.
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            u32::from(character),
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+        )
+}
+
+/// Writes `text` for an operator to read, a worker-chosen path or ref name:
+/// every character [`is_hidden`] says is escaped as Rust escapes it
+/// (`\u{202e}`), the rest as they are.
+pub(crate) fn write_escaped(formatter: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    for character in text.chars() {
+        if is_hidden(character) {
+            write!(formatter, "{}", character.escape_default())?;
+        } else {
+            write!(formatter, "{character}")?;
+        }
+    }
+    Ok(())
 }
 
 /// The code points Git ignores in a name on HFS+.

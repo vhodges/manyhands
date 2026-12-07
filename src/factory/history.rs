@@ -48,6 +48,11 @@ pub(crate) enum Visit {
     /// Children of a folder below a root name that the CI check copies and
     /// keeps.
     CiCopied,
+    /// Questions `is_ancestor` asks libgit2's graph walk, each a walk of the
+    /// history between its two commits.
+    Graph,
+    /// Commits a `reachable` walk reads.
+    Commits,
 }
 
 /// Counts `n` entries visited by a check of `kind`; nothing outside tests.
@@ -81,6 +86,8 @@ pub(crate) mod visits {
             Visit::Ci => "ci",
             Visit::CiNames => "ci_names",
             Visit::CiCopied => "ci_copied",
+            Visit::Graph => "graph",
+            Visit::Commits => "commits",
         }
     }
 
@@ -386,7 +393,11 @@ impl<'a> Reader<'a> {
     /// The content of the blob `oid`: its type is a blob and its size within
     /// `limit` before it is read. A file the agent added or changed that the
     /// check parses is `parsed`: its size counts toward the parsed-bytes
-    /// budget, and one that passes it refuses before it is read.
+    /// budget, and one that passes it refuses before it is read. The charge is
+    /// made on every such call, without a look at what was charged before, so
+    /// a blob read twice as `parsed` counts twice: this fails closed (a
+    /// refusal where the bound would not have been passed), and the blob is
+    /// recorded as charged for [`Reader::charge_parsed`].
     pub(crate) fn blob(
         &self,
         oid: Oid,
@@ -420,9 +431,10 @@ impl<'a> Reader<'a> {
 
     /// Charges the size of the blob `oid`, which a check is about to read as
     /// a ticket file of a commit it parses, to the parsed-bytes budget, once
-    /// per check: a blob already charged, here or by [`Reader::blob`], costs
-    /// nothing more. Past the budget the check is `TooLarge`, naming the
-    /// blob, before it is read.
+    /// per check: a blob already charged, by this function or by an earlier
+    /// [`Reader::blob`] read as `parsed`, costs nothing more here (`blob`
+    /// itself does not look, and charges again). Past the budget the check is
+    /// `TooLarge`, naming the blob, before it is read.
     pub(crate) fn charge_parsed(&self, oid: Oid) -> Result<(), HistoryProblem> {
         let charged = self.counters.borrow().charged.contains(&oid);
         if charged {
@@ -789,6 +801,7 @@ pub(crate) fn is_ancestor(
     if ancestor == commit {
         return Ok(true);
     }
+    visited(Visit::Graph, 1);
     reader
         .repository
         .graph_descendant_of(commit, ancestor)
@@ -821,6 +834,7 @@ pub(crate) fn reachable(
     }
     while let Some(oid) = walk.pending.pop() {
         let commit = reader.commit(oid)?;
+        visited(Visit::Commits, 1);
         walk.commits.push(oid);
         for parent in commit.parent_ids().collect::<Vec<_>>().into_iter().rev() {
             walk.queue(parent)?;
@@ -1151,7 +1165,7 @@ impl<'a> Reader<'a> {
                     });
                 }
             } else if let Some(done) = stack.pop() {
-                let leaves = self.expand(&done.tree);
+                let leaves = self.expand(&done.tree)?;
                 self.counters
                     .borrow_mut()
                     .leaves
@@ -1171,8 +1185,11 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| unreadable("a tree's leaves were not counted"))
     }
 
-    /// One tree's leaves from its entries and its children's leaves.
-    fn expand(&self, tree: &Tree<'_>) -> Leaves {
+    /// One tree's leaves from its entries and its children's leaves. A folder
+    /// child with none counted is `Unreadable` (D-15): every folder child of
+    /// a finished tree has them, and a child taken for empty would drop its
+    /// subtree from a snapshot.
+    fn expand(&self, tree: &Tree<'_>) -> Result<Leaves, HistoryProblem> {
         let paths_cap = self.bounds.snapshot_paths.saturating_add(1);
         let bytes_cap = self.bounds.snapshot_bytes.saturating_add(1);
         let counters = self.counters.borrow();
@@ -1181,9 +1198,8 @@ impl<'a> Reader<'a> {
         for entry in tree.iter() {
             let name = entry.name_bytes().len();
             if entry.filemode_raw() == FOLDER {
-                // Every folder child of a finished tree has its leaves.
                 let Some(child) = counters.leaves.get(&entry.id()) else {
-                    continue;
+                    return Err(unreadable("a tree's leaves were not counted"));
                 };
                 has_empty |= child.count == 0;
                 count = count.saturating_add(child.count);
@@ -1205,7 +1221,7 @@ impl<'a> Reader<'a> {
                     && counters
                         .leaves
                         .get(&entry.id())
-                        .is_none_or(|child| child.count == 0);
+                        .is_some_and(|child| child.count == 0);
                 if empty {
                     continue;
                 }
@@ -1214,11 +1230,11 @@ impl<'a> Reader<'a> {
             }
             Stored { names, entries }
         });
-        Leaves {
+        Ok(Leaves {
             count,
             bytes,
             stored,
-        }
+        })
     }
 
     /// Takes one path of `bytes` bytes into what the check's snapshots hold;

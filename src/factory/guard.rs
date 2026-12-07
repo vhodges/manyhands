@@ -27,7 +27,7 @@ use super::{
     identity::FactoryIdentity,
     paths::{
         PathProblem, check_tree_names, ci_paths_of, ci_seconds, is_ci_path, is_ci_second,
-        is_special, special_fold,
+        is_special, special_fold, write_escaped,
     },
     workflow::Workflow,
 };
@@ -269,20 +269,14 @@ impl fmt::Display for GuardRefusal {
         write!(formatter, ": ")?;
         match &self.subject {
             GuardSubject::Repository => write!(formatter, "repository")?,
-            GuardSubject::Ref(text) | GuardSubject::Path(text) => {
-                for character in text.chars() {
-                    if character.is_control() {
-                        write!(formatter, "{}", character.escape_default())?;
-                    } else {
-                        write!(formatter, "{character}")?;
-                    }
-                }
-            }
+            GuardSubject::Ref(text) | GuardSubject::Path(text) => write_escaped(formatter, text)?,
             GuardSubject::Commit(oid) | GuardSubject::Object(oid) => write!(formatter, "{oid}")?,
         }
         write!(formatter, ": {}", self.reason.as_str())
     }
 }
+
+impl std::error::Error for GuardRefusal {}
 
 /// Judges the run `input` describes against the clone `repository`.
 pub fn guard(repository: &Repository, input: &GuardInput<'_>) -> Result<GuardPass, GuardRefusal> {
@@ -660,7 +654,8 @@ fn enumerate_new_commits(
 
 /// Step 4, rule 2's T: T is S; or a new commit whose own walk reached a
 /// published commit that is S or descends from it; or a published commit of
-/// the ticket's branch that descends from S.
+/// the ticket's branch that descends from S. The check asks libgit2's graph
+/// walk at most once, however many published commits T's walk reached.
 fn check_tip(
     reader: &Reader<'_>,
     bounds: &Bounds,
@@ -674,14 +669,15 @@ fn check_tip(
     } else if new_commits.contains(&t) {
         let (_, reached) = reachable(reader, &[t], &published.commits, Some(bounds.new_commits))
             .map_err(history)?;
-        let mut from_s = false;
-        for commit in reached {
-            if is_ancestor(reader, s, commit).map_err(history)? {
-                from_s = true;
-                break;
-            }
+        // S itself is the common stop. Otherwise one walk down from every
+        // stop, ending at S, answers for all of them: a question per stop
+        // would be a walk of the history each, and the worker chooses how
+        // many stops there are and in which order.
+        reached.contains(&s) || {
+            let (_, found) =
+                reachable(reader, &reached, &BTreeSet::from([s]), None).map_err(history)?;
+            found.contains(&s)
         }
-        from_s
     } else {
         published.ticket.contains(&t) && is_ancestor(reader, s, t).map_err(history)?
     };
@@ -849,12 +845,13 @@ pub(crate) fn agent_changes(
 /// root first and each folder in entry order. A refusal's subject is the
 /// folder's path with the offending name, under `rule`: rule 6 itself for T,
 /// rule 7 for a new ticket's tip. `checked` holds the trees that passed, so
-/// that a tree shared by several tips is judged once.
+/// that a tree shared by several tips is judged once, as a root or as a folder
+/// (K-9's root checks are not made of a folder).
 fn check_paths(
     reader: &Reader<'_>,
     commit: Oid,
     rule: GuardRule,
-    checked: &mut HashSet<Oid>,
+    checked: &mut HashSet<(Oid, bool)>,
 ) -> Result<(), GuardRefusal> {
     struct Frame<'a> {
         tree: Tree<'a>,
@@ -863,7 +860,7 @@ fn check_paths(
         prefix: usize,
     }
     let root = reader.commit(commit).map_err(history)?.tree_id();
-    if !checked.insert(root) {
+    if !checked.insert((root, true)) {
         return Ok(());
     }
     let mut path: Vec<u8> = Vec::new();
@@ -891,7 +888,7 @@ fn check_paths(
             stack.pop();
             continue;
         };
-        if !checked.insert(id) {
+        if !checked.insert((id, false)) {
             continue;
         }
         path.extend_from_slice(&name);
@@ -1007,13 +1004,15 @@ fn ids_at(reader: &Reader<'_>, commit: Oid) -> Result<BTreeSet<ItemId>, HistoryP
     Ok(ids)
 }
 
-/// Which IDs are known (K-13): the caller's, those a ref of the clone names,
-/// the assigned ticket's, each new ticket's, each new comment that passed its
-/// rule (4 or 7), and those S and P name under `.manyhands/`, which are read
-/// the first time they are asked for.
+/// Which IDs are known (K-13): the caller's, those a branch ref of the clone
+/// names (`manyhands/ticket/<ID>` or `manyhands/document/<ID>`, local or under
+/// a remote; no other ref names an item), the assigned ticket's, each new
+/// ticket's, each new comment that passed its rule (4 or 7), the ID of each
+/// changed managed document that rule 5 took in, and those S and P name under
+/// `.manyhands/`, which are read the first time they are asked for.
 struct Known {
-    /// The caller's, the refs', the assigned ticket's, and each new comment
-    /// that passed.
+    /// The caller's, the branch refs', the assigned ticket's, each new
+    /// comment that passed, and each managed document's ID rule 5 took in.
     fixed: BTreeSet<ItemId>,
     /// The new tickets' IDs.
     tickets: BTreeSet<ItemId>,
@@ -1060,8 +1059,10 @@ impl Known {
     }
 }
 
-/// What rules 4 and 5 judge a run with: the snapshots step 6 took and E and
-/// the agent's changes from them, each once.
+/// What rules 4, 5 and 7 and K-14's check of every new commit judge a run
+/// with: the snapshots step 6 took and E and the agent's changes from them,
+/// each once, and what the checks share (the known IDs, the new comments
+/// taken in, the memos).
 struct Judging<'a, 'r> {
     reader: &'r Reader<'a>,
     input: &'r GuardInput<'r>,
@@ -1076,8 +1077,10 @@ struct Judging<'a, 'r> {
     /// The new comments rules 4 and 7 have taken in, in all: K-3's bound
     /// counts them together.
     new_comments: usize,
-    /// The trees whose names rule 6 has judged, for T and each new ticket.
-    names_checked: HashSet<Oid>,
+    /// The trees whose names rule 6 has judged, for T and each new ticket,
+    /// each with whether it was judged as a root: a root has checks a folder
+    /// has not, so a tree judged as a folder is judged again as a root.
+    names_checked: HashSet<(Oid, bool)>,
     memo: Memo,
 }
 
@@ -1392,10 +1395,8 @@ impl Judging<'_, '_> {
         }));
         let context = validate_context(sources);
         let worker = self.input.worker.text();
-        let (first, last) = (
-            self.input.run.began.unix_timestamp(),
-            self.input.run.ended.unix_timestamp(),
-        );
+        let first = self.input.run.began.unix_timestamp();
+        let ended = self.input.run.ended;
         for (path, id, _) in new {
             let refuse = |reason| refusal(rule, path_subject(path), reason);
             let named = PathBuf::from(String::from_utf8_lossy(path).into_owned());
@@ -1412,8 +1413,9 @@ impl Judging<'_, '_> {
             if comment.created_by.as_deref() != Some(worker.as_str()) {
                 return Err(refuse(GuardReason::CommentAuthor));
             }
-            let created = comment.created_at.unix_timestamp();
-            if created < first || created > last {
+            // K-10, "within the run": the start is judged to the second, as
+            // rule 1 judges a committer's time, and the end exactly (D-20).
+            if comment.created_at.unix_timestamp() < first || comment.created_at > ended {
                 return Err(refuse(GuardReason::CommentTime));
             }
             if self.known.knows(reader, id).map_err(history)? {
@@ -2474,9 +2476,11 @@ impl Specials {
     /// special-named entry must equal one parent's at that name (absent
     /// included), and a folder whose projection equals one parent's there
     /// passes; any other is compared in turn, a parent with no specials at
-    /// the route standing for absence. Each (projection, parents'
-    /// projections) triple is compared once for the run, and the names its
-    /// parents hold in common are found once per set of parents.
+    /// the route standing for absence. A triple that passed is compared once
+    /// for the run; one that did not (an answer of `false`, or an error) is
+    /// compared again by a later call (see below). The names its parents hold
+    /// in common are found once per set of parents. The work for one name
+    /// compared is O(parents), at most two.
     ///
     /// The work, in K-3's terms: at most K-3's tree entries in all (Cycle 05
     /// decision 10). Building the projections is one pass over the entries

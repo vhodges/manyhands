@@ -342,12 +342,18 @@ fn the_file_by_file_merge() {
             },
         ),
         (
-            "a file of 1,000,001 lines changed on both sides in different lines (decision 15)",
+            // Decision 15, one side only and by its last line alone: the base
+            // and ours hold 1,000,000 lines, theirs adds a line with no
+            // newline, so a count of one side, or a count of newlines, merges
+            // this cleanly.
+            "a file of which one side has 1,000,001 lines, the last with no newline, changed on both sides in different lines (decision 15)",
             || {
+                let mut theirs = numbered(1_000_000, None, None);
+                theirs.extend_from_slice(b"end");
                 case(
-                    vec![regular("many", numbered(1_000_001, None, None))],
-                    vec![regular("many", numbered(1_000_001, Some("ours"), None))],
-                    vec![regular("many", numbered(1_000_001, None, Some("theirs")))],
+                    vec![regular("many", numbered(1_000_000, None, None))],
+                    vec![regular("many", numbered(1_000_000, Some("ours"), None))],
+                    vec![regular("many", theirs)],
                     Expected::Conflict("many"),
                 )
             },

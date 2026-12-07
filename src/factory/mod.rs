@@ -1,8 +1,18 @@
-//! Factory definitions: the workflow and the agents a repository commits under
-//! `.manyhands/factory/`, read from Git objects at a branch tip and validated.
+//! The factory: its definitions, and the checks that judge what an agent's run
+//! produced.
 //!
-//! Nothing here depends on GPUI. Every fault in a file is a
-//! [`DefinitionProblem`] with its dotted location, not only the first.
+//! The definitions are the workflow and the agents a repository commits under
+//! `.manyhands/factory/`, read from Git objects at a branch tip and validated.
+//! Every fault in a file is a [`DefinitionProblem`] with its dotted location,
+//! not only the first.
+//!
+//! The checks read the clone of a run and judge it from its Git objects:
+//! [`guard`] decides whether a worker's refs and commits may be published
+//! (rules 1 to 7 and the checks of every new commit), and [`approval_check`]
+//! decides whether a person's approval still holds for a ticket about to be
+//! closed. Neither changes the clone.
+//!
+//! Nothing here depends on GPUI.
 
 mod agent;
 mod approval;

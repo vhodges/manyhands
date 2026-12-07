@@ -22,6 +22,7 @@ use super::{
     },
     identity::{DISPATCHER_NAME, FACTORY_EMAIL, is_factory_address},
     merge::{MergeProblem, merge_snapshots},
+    paths::write_escaped,
     workflow::Workflow,
 };
 use crate::canonical::{CanonicalItem, ItemId, front_matter, parse_item};
@@ -140,7 +141,7 @@ impl ApprovalReason {
 
 impl fmt::Display for ApprovalVoid {
     /// `step N` or `repository`, then the commit or the path when there is
-    /// one (control characters escaped), then the reason.
+    /// one (control and format characters escaped), then the reason.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.step {
             Some(step) => write!(formatter, "step {step}: ")?,
@@ -150,18 +151,14 @@ impl fmt::Display for ApprovalVoid {
             write!(formatter, "{commit}: ")?;
         }
         if let Some(path) = &self.path {
-            for character in path.chars() {
-                if character.is_control() {
-                    write!(formatter, "{}", character.escape_default())?;
-                } else {
-                    write!(formatter, "{character}")?;
-                }
-            }
+            write_escaped(formatter, path)?;
             write!(formatter, ": ")?;
         }
         write!(formatter, "{}", self.reason.as_str())
     }
 }
+
+impl std::error::Error for ApprovalVoid {}
 
 /// Judges whether the approval of `input.ticket` holds for the close of
 /// `input.tip`.
@@ -182,8 +179,9 @@ pub fn approval_check(
 ///
 /// The history is read once into nodes (parents, status, author class), and
 /// "descends from A" and "is an ancestor of A" are two sets computed over the
-/// nodes' own parent lists, so no step asks libgit2 a graph question and
-/// every walk is iterative.
+/// nodes' own parent lists, so steps 1 to 3 ask libgit2 no graph question and
+/// every walk is iterative. Step 4 does ask: for merge bases, and once whether
+/// one commit is an ancestor of another.
 pub(crate) fn approval_check_with(
     repository: &Repository,
     input: &ApprovalInput<'_>,
@@ -230,10 +228,11 @@ fn problem(problem: HistoryProblem) -> ApprovalVoid {
         HistoryProblem::SeveralMergeBases(first, _) => {
             (Some(4), ApprovalReason::SeveralMergeBases, Some(first))
         }
-        // The status read takes it as no status, so it is not reached.
-        HistoryProblem::TicketUnreadable | HistoryProblem::Unreadable(_) => {
-            (None, ApprovalReason::Unreadable, None)
-        }
+        // The status read takes a ticket file that cannot be read as no
+        // status, so this one is not reached.
+        HistoryProblem::TicketUnreadable => (None, ApprovalReason::Unreadable, None),
+        // Reached: a repository or graph question that failed (D-31).
+        HistoryProblem::Unreadable(_) => (None, ApprovalReason::Unreadable, None),
     };
     ApprovalVoid {
         step,
@@ -619,12 +618,20 @@ impl History {
             let commit = reader.commit(*oid).map_err(problem)?;
             let author = commit.author();
             let email = String::from_utf8_lossy(author.email_bytes()).into_owned();
+            // Every parent of a commit reachable from the tip is reachable
+            // too; one the index lacks is void (D-33), not dropped.
+            let parents = commit
+                .parent_ids()
+                .map(|parent| {
+                    index
+                        .get(&parent)
+                        .copied()
+                        .ok_or_else(|| void(None, ApprovalReason::Unreadable, Some(parent)))
+                })
+                .collect::<Result<Vec<usize>, ApprovalVoid>>()?;
             nodes.push(Node {
                 oid: *oid,
-                parents: commit
-                    .parent_ids()
-                    .filter_map(|parent| index.get(&parent).copied())
-                    .collect(),
+                parents,
                 status: ticket_status(reader, *oid, input.ticket, &mut memo).map_err(problem)?,
                 factory_address: is_factory_address(&email),
                 dispatcher: author.name_bytes() == DISPATCHER_NAME.as_bytes()
@@ -755,6 +762,8 @@ impl History {
     /// or not), is not A and not an ancestor of A, changes its status and
     /// does not end at the approval status. A commit after A is judged
     /// against its parents after A only (R-28); another against every parent.
+    /// A commit with no parents changes its status only when it has one
+    /// (owner decision 20).
     fn check_revocation(
         &self,
         a: usize,
@@ -781,10 +790,17 @@ impl History {
             } else {
                 &later
             };
-            if judged
-                .iter()
-                .all(|parent| self.nodes[*parent].status != commit.status)
-            {
+            // A commit with no parents sets a status from nothing: it changes
+            // the status only when its ticket file has one (owner decision 20,
+            // which amends K-18 for this check).
+            let changes = if judged.is_empty() {
+                commit.status.is_some()
+            } else {
+                judged
+                    .iter()
+                    .all(|parent| self.nodes[*parent].status != commit.status)
+            };
+            if changes {
                 return Err(void(Some(2), ApprovalReason::Revoked, Some(commit.oid)));
             }
         }

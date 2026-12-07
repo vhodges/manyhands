@@ -2049,6 +2049,34 @@ fn lookups_and_front_matter() {
         }
     }
 
+    // D-21: a lookup's lighter checks never mark a tree validated, so the
+    // tree a lookup passed through is still refused for the `.git` beside the
+    // entry taken when the reader is asked for the tree itself.
+    {
+        let world = World::new();
+        let blob = file(&world, "x");
+        let tree = world.raw_tree(&[(b".git", REGULAR, blob), (b"new", REGULAR, blob)], true);
+        let commit = commit_of(&world, tree, "x");
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, Bounds::DEFAULT);
+        let new = Version {
+            id: blob,
+            mode: REGULAR,
+        };
+        expect(
+            &mut wrong,
+            "a lookup beside a .git",
+            lookup(&reader, commit, b"new"),
+            Ok(Some(new)),
+        );
+        expect(
+            &mut wrong,
+            "the tree after a lookup beside a .git",
+            reader.tree(tree).map(|_| ()),
+            Err(HistoryProblem::GitDirectory(tree)),
+        );
+    }
+
     let id = item_id(500, 1);
     let implementing = ticket_text(&id, "implementing").into_bytes();
     let mut fronts: Vec<FrontRow> = Vec::new();

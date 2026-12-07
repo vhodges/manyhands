@@ -12,6 +12,13 @@ fn factory_addresses_are_never_people() {
         ("x@manyhands.invalid.example", false),
         ("x@sub.manyhands.invalid", false),
         ("manyhands.invalid", false),
+        // D-1: the domain is the text after the last `@`.
+        ("a@manyhands.invalid@example.com", false),
+        ("a@b@manyhands.invalid", true),
+        ("", false),
+        // The text before the `@` is empty, and the domain is the factory's:
+        // the answer is true, a person has no such address.
+        ("@manyhands.invalid", true),
     ];
     let mut wrong = Vec::new();
     for (email, expected) in rows {

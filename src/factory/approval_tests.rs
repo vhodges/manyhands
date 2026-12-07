@@ -479,6 +479,31 @@ fn steps_1_2_5_and_3() {
             h.tip = big;
             void(Some(2), ApprovalReason::Revoked, Some(big))
         }),
+        // Owner decision 20 (amends K-18): a commit with no parents changes
+        // the status only when its `ticket.md` has one.
+        (
+            "a person's parentless commit without the ticket's file, merged after A",
+            |h| {
+                let b = h.base();
+                let root = h.write(
+                    Who::Person(PERSON),
+                    "Root",
+                    &[],
+                    &[("vendor/x.txt", Some((b"x\n", REGULAR)))],
+                );
+                h.tip = h.person("Mg", &[b.c, root], READY);
+                Expected::Holds(b.a, ADA)
+            },
+        ),
+        (
+            "a person's parentless commit with the ticket's file at another status, merged after A",
+            |h| {
+                let b = h.base();
+                let root = h.person("Root", &[], REQUESTED);
+                h.tip = h.person("Mg", &[b.c, root], READY);
+                void(Some(2), ApprovalReason::Revoked, Some(root))
+            },
+        ),
         (
             "a person's comment from a stale checkout at A, merged with C",
             |h| {
@@ -1089,4 +1114,23 @@ fn the_merge_ignores_gitattributes() {
         void_at(ApprovalReason::MergeConflict, LIB)
     })];
     run_rows(rows);
+}
+
+/// A void answer is an error, and its text escapes the control and format
+/// characters of a path as the guard's does (D-32, D-34): the bidirectional
+/// controls, the other format characters, and a NUL; a letter outside ASCII
+/// stays as it is.
+#[test]
+fn a_void_is_an_error_with_escaped_text() {
+    let answer = ApprovalVoid {
+        step: Some(4),
+        reason: ApprovalReason::ContentChanged,
+        commit: None,
+        path: Some("a\u{202e}b\u{2066}c\u{200f}\u{61c}\u{feff}\u{0}\u{e9}/x".to_owned()),
+    };
+    let error: &dyn std::error::Error = &answer;
+    assert_eq!(
+        error.to_string(),
+        "step 4: a\\u{202e}b\\u{2066}c\\u{200f}\\u{61c}\\u{feff}\\u{0}\u{e9}/x: content_changed"
+    );
 }

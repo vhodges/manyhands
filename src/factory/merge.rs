@@ -52,8 +52,10 @@ impl From<HistoryProblem> for MergeProblem {
 /// modes resolve (they are equal, or one side keeps the base's, which takes
 /// the other's), the content is decided by blob IDs first and, when both
 /// differ from the base and each other, by [`file_merge`] of the three blobs,
-/// each at most 16 MiB; a clean result is hashed as a blob, in the resolved
-/// mode. Anything else that both sides changed is a conflict.
+/// each at most 16 MiB and at most 1,000,000 lines on a side (decision 15;
+/// the caps are this function's, since `file_merge` itself reads whatever it
+/// is given); a clean result is hashed as a blob, in the resolved mode.
+/// Anything else that both sides changed is a conflict.
 pub(crate) fn merge_snapshots(
     reader: &Reader<'_>,
     base: &Snapshot,
@@ -154,7 +156,10 @@ fn resolved_mode(base: u32, ours: u32, theirs: u32) -> Option<u32> {
 /// when it is not (a conflict, or binary input: libgit2 reads an input as
 /// binary when a NUL byte is among its first 8,000 bytes, or when it is over
 /// about 1 GiB, and does not merge it). It reads no attribute and runs no
-/// merge driver, and it needs no repository.
+/// merge driver, and it needs no repository. It puts no cap on the size or the
+/// lines of its inputs: decision 15's caps (16 MiB and 1,000,000 lines on a
+/// side) are its caller's, and [`merge_snapshots`] makes a file over either a
+/// conflict before it calls this.
 ///
 /// This is the Cycle's one `unsafe` block. `git2`'s `merge_file_from_index`
 /// reaches the same merge through index entries, and its `MergeFileResult`

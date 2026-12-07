@@ -6,7 +6,7 @@ use std::{
 use git2::Oid;
 
 use super::{
-    GuardPass, GuardReason, GuardRule, GuardSubject,
+    ApprovalReason, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject,
     guard::{Specials, agent_changes, guard_with},
     history::{Bounds, HistoryProblem, Reader, Visit, merge_base, snapshot, visits},
     history_fixture::{
@@ -85,6 +85,21 @@ fn rule_2_refs() {
                 reference("refs/heads/a..b"),
                 GuardReason::InvalidRef,
             )
+        }),
+        ("a name holding a bidirectional override", |run| {
+            // D-34: format characters are escaped too, so a name cannot make
+            // the text read in another order.
+            run.returned
+                .push(("refs/heads/a\u{202e}b\u{2066}c".into(), run.t));
+            Case {
+                bounds: Bounds::DEFAULT,
+                expected: Expected::Refused(
+                    GuardRule::Refs,
+                    reference("refs/heads/a\u{202e}b\u{2066}c"),
+                    GuardReason::RefChanged,
+                    Some("rule 2: refs/heads/a\\u{202e}b\\u{2066}c: ref_changed".to_owned()),
+                ),
+            }
         }),
         ("a name holding NUL", |run| {
             run.returned.push(("refs/heads/a\0b".into(), run.t));
@@ -291,6 +306,20 @@ fn rule_2_refs() {
                 wrong
             })
         }),
+        (
+            "T a new commit whose walk stops at a published commit past S",
+            |run| {
+                let beyond = person_commit(run, run.s, "beyond.txt");
+                run.world.set_ref(&run.published_branch(), beyond);
+                let cut = run.worker_commit(&[beyond], &[WORK]);
+                run.returned = vec![(run.branch(), cut)];
+                passed(|_, pass| {
+                    let mut wrong = Vec::new();
+                    same(&mut wrong, "new commits", &pass.new_commits.len(), &1);
+                    wrong
+                })
+            },
+        ),
         ("a tag and a stash are ignored", |run| {
             let blob = run.world.repository.blob(b"not a commit").unwrap();
             run.returned.push(("refs/tags/x".into(), blob));
@@ -337,6 +366,161 @@ fn rule_2_refs() {
 }
 
 const FOLDER: u32 = 0o040000;
+
+/// The names of the reasons and the numbers of the rules, as the design's
+/// tables give them: Cycle 06 stores and shows them, so a rename is a change
+/// of what is stored. The rows assert the enums, so only this table sees a
+/// misspelled name.
+#[test]
+fn the_vocabulary_is_the_designs() {
+    use GuardReason as G;
+    let guard = [
+        (G::Grafts, "grafts"),
+        (G::Shallow, "shallow"),
+        (G::ReplaceRefs, "replace_refs"),
+        (G::Alternates, "alternates"),
+        (G::CommitGraph, "commit_graph"),
+        (G::MissingObject, "missing_object"),
+        (G::WrongObjectType, "wrong_object_type"),
+        (G::MalformedTree, "malformed_tree"),
+        (G::GitDirectory, "git_directory"),
+        (G::TooLarge, "too_large"),
+        (G::Unreadable, "unreadable"),
+        (G::InvalidRef, "invalid_ref"),
+        (G::RepeatedRef, "repeated_ref"),
+        (G::NotACommit, "not_a_commit"),
+        (G::GivenBranchMissing, "given_branch_missing"),
+        (G::TicketBranchMissing, "ticket_branch_missing"),
+        (G::PrimaryMissing, "primary_missing"),
+        (G::GivenNotPublished, "given_not_published"),
+        (G::NotFromGiven, "not_from_given"),
+        (G::RefChanged, "ref_changed"),
+        (G::TooManyTickets, "too_many_tickets"),
+        (G::AuthorNotWorker, "author_not_worker"),
+        (G::CommitterNotWorker, "committer_not_worker"),
+        (G::TooManyParents, "too_many_parents"),
+        (G::ParentNotAllowed, "parent_not_allowed"),
+        (G::TimeOutsideRun, "time_outside_run"),
+        (G::TooManyCommits, "too_many_commits"),
+        (G::TicketUnreadable, "ticket_unreadable"),
+        (G::StatusNotAllowed, "status_not_allowed"),
+        (G::ReservedFieldChanged, "reserved_field_changed"),
+        (G::OtherTicketChanged, "other_ticket_changed"),
+        (G::PersonOnlyFile, "person_only_file"),
+        (G::NoMergeBase, "no_merge_base"),
+        (G::SeveralMergeBases, "several_merge_bases"),
+        (G::NotUtf8, "not_utf8"),
+        (G::ManyhandsAlias, "manyhands_alias"),
+        (G::ShortName, "short_name"),
+        (G::FoldsAlike, "folds_alike"),
+        (G::TicketNotRegular, "ticket_not_regular"),
+        (G::TicketNotConforming, "ticket_not_conforming"),
+        (G::FieldProblem, "field_problem"),
+        (G::OutsideTheTicket, "outside_the_ticket"),
+        (G::CommentChanged, "comment_changed"),
+        (G::CommentNotRegular, "comment_not_regular"),
+        (G::CommentNotConforming, "comment_not_conforming"),
+        (G::CommentAuthor, "comment_author"),
+        (G::CommentTime, "comment_time"),
+        (G::KnownId, "known_id"),
+        (G::IdTime, "id_time"),
+        (G::TooManyComments, "too_many_comments"),
+        (G::NotFromPrimary, "not_from_primary"),
+        (G::TicketMissing, "ticket_missing"),
+        (G::OutsideTheNewTicket, "outside_the_new_ticket"),
+        (G::ReservedFieldSet, "reserved_field_set"),
+        (G::ClosureSet, "closure_set"),
+        (G::StatusReserved, "status_reserved"),
+    ];
+    use ApprovalReason as A;
+    let approval = [
+        (A::Grafts, "grafts"),
+        (A::Shallow, "shallow"),
+        (A::ReplaceRefs, "replace_refs"),
+        (A::Alternates, "alternates"),
+        (A::CommitGraph, "commit_graph"),
+        (A::MissingObject, "missing_object"),
+        (A::WrongObjectType, "wrong_object_type"),
+        (A::MalformedTree, "malformed_tree"),
+        (A::GitDirectory, "git_directory"),
+        (A::TooLarge, "too_large"),
+        (A::Unreadable, "unreadable"),
+        (A::BehindPublished, "behind_published"),
+        (A::NoApproval, "no_approval"),
+        (A::ConcurrentApprovals, "concurrent_approvals"),
+        (A::Revoked, "revoked"),
+        (A::NoCloseAction, "no_close_action"),
+        (A::NotCloseStatus, "not_close_status"),
+        (A::CloseNotFromApprovedRun, "close_not_from_approved_run"),
+        (A::CloseBeforeApproval, "close_before_approval"),
+        (A::NoMergeBase, "no_merge_base"),
+        (A::SeveralMergeBases, "several_merge_bases"),
+        (A::MergeConflict, "merge_conflict"),
+        (A::ContentChanged, "content_changed"),
+        (A::CloseConflict, "close_conflict"),
+    ];
+    let rules = [
+        (GuardRule::Repository, None),
+        (GuardRule::NewCommits, Some(1)),
+        (GuardRule::Refs, Some(2)),
+        (GuardRule::Origin, Some(3)),
+        (GuardRule::Manyhands, Some(4)),
+        (GuardRule::Elsewhere, Some(5)),
+        (GuardRule::Paths, Some(6)),
+        (GuardRule::NewTickets, Some(7)),
+    ];
+    let mut wrong = Vec::new();
+    for (reason, name) in guard {
+        same(&mut wrong, "a guard reason", reason.as_str(), name);
+    }
+    for (reason, name) in approval {
+        same(&mut wrong, "an approval reason", reason.as_str(), name);
+    }
+    for (rule, number) in rules {
+        same(
+            &mut wrong,
+            &format!("{rule:?}'s number"),
+            rule.number(),
+            number,
+        );
+    }
+    let names: BTreeSet<&str> = guard.iter().map(|(_, name)| *name).collect();
+    same(&mut wrong, "distinct guard names", names.len(), guard.len());
+    let names: BTreeSet<&str> = approval.iter().map(|(_, name)| *name).collect();
+    same(
+        &mut wrong,
+        "distinct approval names",
+        names.len(),
+        approval.len(),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A refusal is an error, and its text escapes what could make a path read in
+/// another order (D-32, D-34): control characters and Unicode format
+/// characters, one escape for the refusal and for the approval's void.
+#[test]
+fn a_refusal_is_an_error_with_escaped_text() {
+    let refusal = GuardRefusal {
+        rule: GuardRule::Elsewhere,
+        subject: GuardSubject::Path("a\u{202e}b/.gitattributes".to_owned()),
+        reason: GuardReason::PersonOnlyFile,
+    };
+    let error: &dyn std::error::Error = &refusal;
+    assert_eq!(
+        error.to_string(),
+        "rule 5: a\\u{202e}b/.gitattributes: person_only_file"
+    );
+}
+
+/// A CI file the rows of `every_new_commit` hold and change.
+const CI_PATH: &str = ".github/workflows/x.yml";
+const CI_FILE: Edit<'static> = (CI_PATH, Some((b"on: push\n", REGULAR)));
+
+/// The CI file with the content `content`, as an edit.
+fn ci_file(content: &[u8]) -> Edit<'_> {
+    (CI_PATH, Some((content, REGULAR)))
+}
 
 /// The one file the worker's commits add.
 const WORK: Edit<'static> = ("src/work.txt", Some((b"work\n", REGULAR)));
@@ -1755,6 +1939,15 @@ fn rule_4_manyhands() {
             tip(run, &[s], &[new.edit()], |spec| spec);
             manyhands(&new.path, GuardReason::CommentTime)
         }),
+        ("a new comment made half a second after the run", |run| {
+            // D-20: the end of the run is compared exactly, not to the second.
+            let mut new = comment(run, (1500, 1), None, 2000, &run.worker.text());
+            assert!(new.text.contains("T00:33:20Z"));
+            new.text = new.text.replace("T00:33:20Z", "T00:33:20.5Z");
+            let s = run.s;
+            tip(run, &[s], &[new.edit()], |spec| spec);
+            manyhands(&new.path, GuardReason::CommentTime)
+        }),
         ("a new comment whose ID the caller knows", |run| {
             let new = by_worker(run, 1);
             run.known_ids.insert(new.id.clone());
@@ -2803,6 +2996,33 @@ fn rule_7_new_tickets() {
                 new_ticket(".Manyhands", GuardReason::ManyhandsAlias)
             },
         ),
+        // D-24: a tree checked as a subfolder of T is not checked again as
+        // the root of a new ticket, where the root-only names are refused.
+        (
+            "a new ticket's root, earlier checked as a subfolder of T, with a short-name shape",
+            |run| {
+                let id = new_id();
+                let text = new_ticket_with(&id, "open", "");
+                let (path, s, p) = (ticket_path(&id), run.s, run.p);
+                let primary = published(run, p, "short name", &[("AB~1", Some((b"x\n", REGULAR)))]);
+                publish_primary(run, primary);
+                let new_tip = add_branch(
+                    run,
+                    &id,
+                    &[primary],
+                    &[(&path, Some((text.as_bytes(), REGULAR)))],
+                );
+                let new_root = run.world.repository.find_commit(new_tip).unwrap().tree_id();
+                let given = run.world.repository.find_commit(s).unwrap().tree_id();
+                let root = with_entry(run, given, "vendored", (FOLDER, new_root));
+                tip(run, &[s], &[], |spec| CommitSpec {
+                    tree: Some(root),
+                    ..spec
+                });
+                run.returned.push((ticket_branch(&id), new_tip));
+                new_ticket("AB~1", GuardReason::ShortName)
+            },
+        ),
     ];
     check_rows(rows);
 }
@@ -3053,6 +3273,44 @@ fn every_new_commit() {
                     |spec| spec,
                 );
                 every_commit(first, GuardReason::PersonOnlyFile)
+            },
+        ),
+        // K-14's CI comparison on a merge: a merge's CI child must be one a
+        // parent holds, and a child a parent holds may be dropped only when
+        // some parent lacks it. The merge is an intermediate commit, and the
+        // tip, a merge of S with it, ends where S does.
+        (
+            "a merge whose CI file differs from both parents' versions",
+            |run| {
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let s = given_with(run, &ticket, REGULAR, &[CI_FILE]);
+                // A later commit of the ticket's published branch, which a
+                // person changed; the primary is as it was.
+                let other = published(run, s, "other", &[ci_file(b"on: pull_request\n")]);
+                run.world.set_ref(&run.published_branch(), other);
+                let merge = run.worker_commit(&[s, other], &[ci_file(b"on: schedule\n")]);
+                tip(run, &[s, merge], &[WORK], |spec| spec);
+                every_commit(merge, GuardReason::PersonOnlyFile)
+            },
+        ),
+        ("a merge that drops a CI file both parents hold", |run| {
+            let ticket = ticket_text(&run.ticket, "implementing");
+            let s = given_with(run, &ticket, REGULAR, &[CI_FILE]);
+            let other = published(run, run.p, "other", &[CI_FILE]);
+            publish_primary(run, other);
+            let merge = run.worker_commit(&[s, other], &[(CI_PATH, None)]);
+            tip(run, &[s, merge], &[WORK], |spec| spec);
+            every_commit(merge, GuardReason::PersonOnlyFile)
+        }),
+        (
+            "a merge that drops a CI file only one parent holds",
+            |run| {
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let s = given_with(run, &ticket, REGULAR, &[CI_FILE]);
+                let p = run.p;
+                let merge = run.worker_commit(&[s, p], &[(CI_PATH, None)]);
+                tip(run, &[s, merge], &[WORK], |spec| spec);
+                passed(exactly_the_runs_commits)
             },
         ),
         (
@@ -4815,8 +5073,61 @@ fn the_walks_stay_bounded() {
                 passed_at(CROSSED_PASSED)
             },
         ),
+        (
+            "worker merges of many distinct published commits, S the last stop of T's walk",
+            |run| {
+                many_stops(run, false);
+                // No question to libgit2's graph walk: S is among the stops.
+                // The commits read are the published history a few times over
+                // (605 of them), not a walk of it for each stop.
+                visits::limit(Visit::Graph, 0);
+                visits::limit(Visit::Commits, 6 * STOPS);
+                passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "worker merges of many distinct published commits, the last stop past S",
+            |run| {
+                many_stops(run, true);
+                // One walk of the published history from the stops finds S,
+                // and no question per stop: the commits read are those of the
+                // row above and the history once more (759 of them).
+                visits::limit(Visit::Graph, 0);
+                visits::limit(Visit::Commits, 6 * STOPS);
+                passed(exactly_the_runs_commits)
+            },
+        ),
     ];
     check_rows(rows);
+}
+
+/// Published commits the worker merges one by one in `many_stops`.
+const STOPS: usize = 150;
+
+/// Rule 2's T for a worker who merges `STOPS` distinct published primary
+/// commits into a chain: T's walk reaches them as stops in the merges' order,
+/// and the base of the chain last, which is S (or, with `past_s`, a
+/// published commit of the ticket's branch past S).
+fn many_stops(run: &mut Run, past_s: bool) {
+    let mut old = run.p;
+    let mut olds = Vec::new();
+    for number in 0..STOPS {
+        old = published(run, old, &format!("old {number}"), &[]);
+        olds.push(old);
+    }
+    publish_primary(run, old);
+    let mut parent = run.s;
+    if past_s {
+        parent = published(run, parent, "beyond", &[]);
+        run.world.set_ref(&run.published_branch(), parent);
+    }
+    for (number, old) in olds.iter().enumerate() {
+        parent = if number + 1 == olds.len() {
+            tip(run, &[parent, *old], &[WORK], |spec| spec)
+        } else {
+            run.worker_commit(&[parent, *old], &[])
+        };
+    }
 }
 
 /// Construction 4 (one merge's names paid once per route): sizes, and the
