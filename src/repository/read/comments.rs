@@ -140,13 +140,15 @@ fn flattened(threads: Vec<canonical::CommentThread>, directory: &str) -> Vec<Com
     // The comments still to list at each depth, the deepest last.
     let mut pending = vec![threads.into_iter()];
     while let Some(level) = pending.last_mut() {
-        let Some(thread) = level.next() else {
+        let Some(mut thread) = level.next() else {
             pending.pop();
             continue;
         };
         let depth = u32::try_from(pending.len() - 1).unwrap_or(u32::MAX);
-        comments.push(comment_dto(thread.comment, depth, directory));
-        pending.push(thread.replies.into_iter());
+        // A thread drops its replies itself, so its fields are not moved out.
+        let replies = std::mem::take(&mut thread.replies);
+        comments.push(comment_dto(thread.comment.clone(), depth, directory));
+        pending.push(replies.into_iter());
     }
     comments
 }
@@ -168,12 +170,19 @@ fn nonconforming_entry(item: &str, path: &str, codes: &[ProblemCode]) -> Comment
 }
 
 /// What the index would hold for these threads, were it refreshed now.
+/// Each chain of replies is walked without recursion, however long it is.
 fn collect_indexed(
     threads: &[canonical::CommentThread],
     directory: &str,
     comments: &mut BTreeSet<IndexedComment>,
 ) {
-    for thread in threads {
+    // The threads still to collect at each depth, the deepest last.
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        let Some(thread) = level.next() else {
+            pending.pop();
+            continue;
+        };
         let comment = &thread.comment;
         comments.insert(IndexedComment {
             path: format!("{directory}{}.md", comment.id),
@@ -181,7 +190,7 @@ fn collect_indexed(
             parent_id: comment.parent_id.as_ref().map(ToString::to_string),
             created_at: comment.created_at.unix_timestamp(),
         });
-        collect_indexed(&thread.replies, directory, comments);
+        pending.push(thread.replies.iter());
     }
 }
 
