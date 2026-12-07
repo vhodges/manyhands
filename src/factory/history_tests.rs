@@ -4,8 +4,13 @@ use git2::{ObjectType, Oid};
 
 use super::{
     history::{Bounds, HistoryProblem, Reader, check_repository, reachable},
-    history_fixture::{CommitSpec, World},
+    history_fixture::{CommitSpec, REGULAR, World},
 };
+
+const EXECUTABLE: u32 = 0o100755;
+const FOLDER: u32 = 0o040000;
+const LINK: u32 = 0o120000;
+const SUBMODULE: u32 = 0o160000;
 
 /// A commit that is the child of each of `parents`, distinct by its message.
 fn commit(world: &World, parents: &[Oid], message: &str) -> Oid {
@@ -292,4 +297,840 @@ fn reachable_and_missing_commits() {
         );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A blob of `text`.
+fn file(world: &World, text: &str) -> Oid {
+    world.repository.blob(text.as_bytes()).unwrap()
+}
+
+/// A tree object that no parser reads: its header says tree, its content is
+/// `size` bytes of `x`, so that only a refusal made from the header can
+/// answer with a size.
+fn unparseable_tree(world: &World, size: usize) -> Oid {
+    world
+        .repository
+        .odb()
+        .unwrap()
+        .write(ObjectType::Tree, &vec![b'x'; size])
+        .unwrap()
+}
+
+/// `levels` nested trees, the root first, each holding the next under `name`;
+/// the last holds `bottom`'s entries as the folder `bottom`, or when `bottom`
+/// is none a file `f`.
+fn nested(world: &World, levels: usize, name: &[u8], bottom: Option<Oid>) -> Vec<Oid> {
+    let mut inner = match bottom {
+        Some(bottom) => bottom,
+        None => world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true),
+    };
+    let mut trees = vec![inner];
+    for _ in 1..levels {
+        inner = world.raw_tree(&[(name, FOLDER, inner)], true);
+        trees.push(inner);
+    }
+    trees.reverse();
+    trees
+}
+
+/// One entry of a tree as its bytes are written, the mode as given text.
+fn raw_entry(mode: &str, name: &[u8], oid: Oid) -> Vec<u8> {
+    let mut bytes = format!("{mode} ").into_bytes();
+    bytes.extend_from_slice(name);
+    bytes.push(0);
+    bytes.extend_from_slice(oid.as_bytes());
+    bytes
+}
+
+type TreeRow = (
+    String,
+    Box<dyn Fn(&World) -> (Oid, Result<(), HistoryProblem>)>,
+);
+
+fn tree_row(
+    label: impl Into<String>,
+    setup: impl Fn(&World) -> (Oid, Result<(), HistoryProblem>) + 'static,
+) -> TreeRow {
+    (label.into(), Box::new(setup))
+}
+
+/// What `Reader::tree` refuses (K-2): a name, a mode, an order or a repeat
+/// that Git does not write, an entry of the wrong type, an entry Git's file
+/// systems read as `.git`, and an object that is gone. Each row writes the
+/// tree it is about with `Odb::write`, which checks nothing, and reads it on
+/// a handle that has not cached anything.
+#[test]
+fn trees_and_their_validation() {
+    let mut rows: Vec<TreeRow> = Vec::new();
+
+    // Names.
+    for name in ["..", ".", "", "a/b", "a\\b", "/", "\\"] {
+        rows.push(tree_row(format!("the name {name:?}"), move |world| {
+            let tree = world.raw_tree(&[(name.as_bytes(), REGULAR, file(world, "x"))], false);
+            (tree, Err(HistoryProblem::MalformedTree(tree)))
+        }));
+    }
+    for name in [
+        ".git",
+        ".GIT.",
+        ".Git ",
+        ".g\u{200c}it",
+        ".git::$INDEX_ALLOCATION",
+        "GIT~1",
+    ] {
+        rows.push(tree_row(format!("the file {name:?}"), move |world| {
+            let tree = world.raw_tree(&[(name.as_bytes(), REGULAR, file(world, "x"))], false);
+            (tree, Err(HistoryProblem::GitDirectory(tree)))
+        }));
+    }
+    rows.push(tree_row("the folder .git", |world| {
+        let empty = world.raw_tree(&[], true);
+        let tree = world.raw_tree(&[(b".git", FOLDER, empty)], true);
+        (tree, Err(HistoryProblem::GitDirectory(tree)))
+    }));
+    for name in [
+        ".gitignore",
+        ".github",
+        ".gitmodules",
+        ".gitattributes",
+        ".manyhands",
+        "git",
+    ] {
+        rows.push(tree_row(
+            format!("the name {name:?} passes"),
+            move |world| {
+                let tree = world.raw_tree(&[(name.as_bytes(), REGULAR, file(world, "x"))], false);
+                (tree, Ok(()))
+            },
+        ));
+    }
+
+    // Modes.
+    for mode in [0o100664, 0o170000] {
+        rows.push(tree_row(format!("the raw mode {mode:o}"), move |world| {
+            let tree = world.raw_tree(&[(b"a", mode, file(world, "x"))], false);
+            (tree, Err(HistoryProblem::MalformedTree(tree)))
+        }));
+    }
+
+    // A mode written as Git does not write it: libgit2 reads both as 100644,
+    // C Git reads neither.
+    for mode in ["+100644", "0100644"] {
+        rows.push(tree_row(format!("the mode written {mode}"), move |world| {
+            let blob = file(world, "x");
+            let tree = world.write_tree_bytes(&raw_entry(mode, b"a", blob));
+            (tree, Err(HistoryProblem::MalformedTree(tree)))
+        }));
+    }
+    rows.push(tree_row("the folder mode written 040000", |world| {
+        let empty = world.raw_tree(&[], true);
+        let tree = world.write_tree_bytes(&raw_entry("040000", b"a", empty));
+        (tree, Err(HistoryProblem::MalformedTree(tree)))
+    }));
+    rows.push(tree_row(
+        "the canonical modes written as Git writes them",
+        |world| {
+            let blob = file(world, "x");
+            let empty = world.raw_tree(&[], true);
+            let mut bytes = raw_entry("100644", b"a", blob);
+            bytes.extend(raw_entry("40000", b"b", empty));
+            let tree = world.write_tree_bytes(&bytes);
+            (tree, Ok(()))
+        },
+    ));
+
+    // Order and repeats.
+    rows.push(tree_row("entries out of order", |world| {
+        let blob = file(world, "x");
+        let tree = world.raw_tree(&[(b"b", REGULAR, blob), (b"a", REGULAR, blob)], false);
+        (tree, Err(HistoryProblem::MalformedTree(tree)))
+    }));
+    rows.push(tree_row("a name twice", |world| {
+        let blob = file(world, "x");
+        let tree = world.raw_tree(&[(b"a", REGULAR, blob), (b"a", REGULAR, blob)], false);
+        (tree, Err(HistoryProblem::MalformedTree(tree)))
+    }));
+    rows.push(tree_row(
+        "a file and a folder of one name, with an entry between them",
+        |world| {
+            let blob = file(world, "x");
+            let empty = world.raw_tree(&[], true);
+            // In Git's order `x`, `x-y` and `x/` rise, and `x` is there twice.
+            let tree = world.raw_tree(
+                &[
+                    (b"x", REGULAR, blob),
+                    (b"x-y", REGULAR, blob),
+                    (b"x", FOLDER, empty),
+                ],
+                true,
+            );
+            (tree, Err(HistoryProblem::MalformedTree(tree)))
+        },
+    ));
+    rows.push(tree_row("a folder before a longer file name", |world| {
+        let blob = file(world, "x");
+        let empty = world.raw_tree(&[], true);
+        // A folder `a` sorts as `a/`, after `a.b`.
+        let tree = world.raw_tree(&[(b"a", FOLDER, empty), (b"a.b", REGULAR, blob)], false);
+        (tree, Err(HistoryProblem::MalformedTree(tree)))
+    }));
+    rows.push(tree_row("a folder after a longer file name", |world| {
+        let blob = file(world, "x");
+        let empty = world.raw_tree(&[], true);
+        let tree = world.raw_tree(&[(b"a", FOLDER, empty), (b"a.b", REGULAR, blob)], true);
+        (tree, Ok(()))
+    }));
+    rows.push(tree_row("an empty tree", |world| {
+        (world.raw_tree(&[], true), Ok(()))
+    }));
+
+    // Types.
+    rows.push(tree_row("a folder entry naming a blob", |world| {
+        let blob = file(world, "x");
+        let tree = world.raw_tree(&[(b"a", FOLDER, blob)], true);
+        (tree, Err(HistoryProblem::WrongObjectType(blob)))
+    }));
+    rows.push(tree_row("a file entry naming a tree", |world| {
+        let empty = world.raw_tree(&[], true);
+        let tree = world.raw_tree(&[(b"a", REGULAR, empty)], true);
+        (tree, Err(HistoryProblem::WrongObjectType(empty)))
+    }));
+    rows.push(tree_row("a link naming a tree", |world| {
+        let empty = world.raw_tree(&[], true);
+        let tree = world.raw_tree(&[(b"a", LINK, empty)], true);
+        (tree, Err(HistoryProblem::WrongObjectType(empty)))
+    }));
+
+    // Objects that are gone.
+    rows.push(tree_row("a blob that was removed", |world| {
+        let blob = file(world, "gone");
+        let tree = world.raw_tree(&[(b"a", REGULAR, blob)], true);
+        world.remove_object(blob);
+        (tree, Err(HistoryProblem::MissingObject(blob)))
+    }));
+    rows.push(tree_row("a subtree that was removed", |world| {
+        let sub = world.raw_tree(&[(b"f", REGULAR, file(world, "x"))], true);
+        let tree = world.raw_tree(&[(b"sub", FOLDER, sub)], true);
+        world.remove_object(sub);
+        (tree, Err(HistoryProblem::MissingObject(sub)))
+    }));
+
+    // A tree Git writes: links and submodules are entries, and a submodule
+    // names a commit outside the clone, which is not read.
+    rows.push(tree_row(
+        "a well-formed tree with a link and a submodule",
+        |world| {
+            let blob = file(world, "x");
+            let empty = world.raw_tree(&[], true);
+            let elsewhere = Oid::from_str("1111111111111111111111111111111111111111").unwrap();
+            let tree = world.raw_tree(
+                &[
+                    (b"file", REGULAR, blob),
+                    (b"run", EXECUTABLE, blob),
+                    (b"link", LINK, blob),
+                    (b"dir", FOLDER, empty),
+                    (b"sub", SUBMODULE, elsewhere),
+                ],
+                true,
+            );
+            (tree, Ok(()))
+        },
+    ));
+
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let world = World::new();
+        let (tree, expected) = setup(&world);
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, Bounds::DEFAULT);
+        expect(&mut wrong, &label, reader.tree(tree).map(|_| ()), expected);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a row of the bounds does to its reader.
+enum Step {
+    /// `Reader::check_trees` from a root tree.
+    Walk(Oid),
+    /// `Reader::tree` on one tree.
+    Read(Oid),
+}
+
+/// What a row expects.
+enum Want {
+    Is(Result<(), HistoryProblem>),
+    /// A `TooLarge`, whichever tree it names.
+    SomeTooLarge,
+}
+
+type BoundRow = (String, Box<dyn Fn(&World) -> (Bounds, Vec<Step>, Want)>);
+
+fn bound_row(
+    label: impl Into<String>,
+    setup: impl Fn(&World) -> (Bounds, Vec<Step>, Want) + 'static,
+) -> BoundRow {
+    (label.into(), Box::new(setup))
+}
+
+fn too_large(oid: Oid) -> Want {
+    Want::Is(Err(HistoryProblem::TooLarge(Some(oid))))
+}
+
+fn passes() -> Want {
+    Want::Is(Ok(()))
+}
+
+/// The size of the object `oid`, as its header gives it.
+fn size_of(world: &World, oid: Oid) -> usize {
+    Reader::new(&world.repository, Bounds::DEFAULT)
+        .header(oid)
+        .unwrap()
+        .0
+}
+
+/// `root = {a: X, b: V, c: C}` with `Y = {f}`, `X = {y: Y}`, `V = {x: X}` and
+/// `C = {v: V}`: X is walked first, V holds it, and C holds V, so `c/v/x/y/f`
+/// is 5 levels. Returns the root and C.
+fn known_holder(world: &World) -> (Oid, Oid) {
+    let y = world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true);
+    let x = world.raw_tree(&[(b"y", FOLDER, y)], true);
+    let v = world.raw_tree(&[(b"x", FOLDER, x)], true);
+    let c = world.raw_tree(&[(b"v", FOLDER, v)], true);
+    let root = world.raw_tree(
+        &[(b"a", FOLDER, x), (b"b", FOLDER, v), (b"c", FOLDER, c)],
+        true,
+    );
+    (root, c)
+}
+
+/// `root = {a: W, bbbbb: X}` with `X = {f}` and `W = {x: X}`: both are new
+/// when the root lists them; X is walked under W (`a/x/f`, 5 bytes), and the
+/// root's own route to it, `bbbbb/f`, is 7.
+fn listed_before_known(world: &World) -> Oid {
+    let x = world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true);
+    let w = world.raw_tree(&[(b"x", FOLDER, x)], true);
+    world.raw_tree(&[(b"a", FOLDER, w), (b"bbbbb", FOLDER, x)], true)
+}
+
+/// Each bound of a tree check at a small limit, with a row at the bound
+/// passing and one past it refusing with `TooLarge` (design R-35), and the
+/// hostile shapes of the adversarial rounds: a deep chain, a long name
+/// chain ending in a wide tree, a tree reused at a greater depth, ten
+/// commits with distinct wide trees, a 40-level tree of `{a: T, b: T}` that
+/// holds a trillion paths and 41 trees. Where a row shows that a walk stops
+/// before it reads, the tree it must not read is not a tree that parses.
+#[test]
+fn the_bounds() {
+    use Step::{Read, Walk};
+
+    let mut rows: Vec<BoundRow> = Vec::new();
+
+    // One tree's size, from its header.
+    rows.push(bound_row("a tree of exactly the size bound", |world| {
+        let tree = world.wide_tree("s", 3);
+        let bounds = Bounds {
+            tree_bytes: size_of(world, tree),
+            ..Bounds::DEFAULT
+        };
+        (bounds, vec![Walk(tree)], passes())
+    }));
+    rows.push(bound_row("a tree one byte over the size bound", |world| {
+        let tree = world.wide_tree("s", 3);
+        let bounds = Bounds {
+            tree_bytes: size_of(world, tree) - 1,
+            ..Bounds::DEFAULT
+        };
+        (bounds, vec![Walk(tree)], too_large(tree))
+    }));
+    rows.push(bound_row(
+        "a tree object one byte over 16 MiB, which is not a tree that parses",
+        |world| {
+            let tree = unparseable_tree(world, 16 * 1024 * 1024 + 1);
+            (Bounds::DEFAULT, vec![Walk(tree)], too_large(tree))
+        },
+    ));
+
+    rows.push(bound_row(
+        "a packed tree object one byte over 16 MiB, which is not a tree that parses",
+        |world| {
+            let tree = unparseable_tree(world, 16 * 1024 * 1024 + 1);
+            world.pack(&[tree]);
+            (Bounds::DEFAULT, vec![Walk(tree)], too_large(tree))
+        },
+    ));
+
+    // Depth, in levels of trees, the root the first.
+    rows.push(bound_row("4 levels within a depth of 4", |world| {
+        let trees = nested(world, 4, b"d", None);
+        let bounds = Bounds {
+            depth: 4,
+            ..Bounds::DEFAULT
+        };
+        (bounds, vec![Walk(trees[0])], passes())
+    }));
+    rows.push(bound_row("5 levels past a depth of 4", |world| {
+        let trees = nested(world, 5, b"d", None);
+        let bounds = Bounds {
+            depth: 4,
+            ..Bounds::DEFAULT
+        };
+        // The fourth tree holds the folder that would be the fifth level.
+        (bounds, vec![Walk(trees[0])], too_large(trees[3]))
+    }));
+    rows.push(bound_row("128 levels within the default depth", |world| {
+        let trees = nested(world, 128, b"d", None);
+        (Bounds::DEFAULT, vec![Walk(trees[0])], passes())
+    }));
+    rows.push(bound_row("a 129-level chain", |world| {
+        let trees = nested(world, 129, b"d", None);
+        (Bounds::DEFAULT, vec![Walk(trees[0])], too_large(trees[127]))
+    }));
+
+    // A path's length: `aaaa/f` is 6 bytes.
+    rows.push(bound_row(
+        "a path of 6 bytes within a limit of 6",
+        |world| {
+            let trees = nested(world, 2, b"aaaa", None);
+            let bounds = Bounds {
+                path_bytes: 6,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(trees[0])], passes())
+        },
+    ));
+    rows.push(bound_row("a path of 6 bytes past a limit of 5", |world| {
+        let trees = nested(world, 2, b"aaaa", None);
+        let bounds = Bounds {
+            path_bytes: 5,
+            ..Bounds::DEFAULT
+        };
+        // The inner tree holds the entry `f` whose path is too long.
+        (bounds, vec![Walk(trees[0])], too_large(trees[1]))
+    }));
+
+    // A tree met again deeper than it was first walked. The root holds `a`
+    // and `b`: X is the folder `a`, three levels (X, Y, Z) with the file at
+    // `a/y/z/f`, 4 levels and 7 bytes; W holds X as `x`, so the same file is
+    // `b/x/y/z/f`, 5 levels and 9 bytes. `a` comes first, so X is walked
+    // first, at the shallower place.
+    fn reused(world: &World) -> (Oid, Oid) {
+        let z = world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true);
+        let y = world.raw_tree(&[(b"z", FOLDER, z)], true);
+        let x = world.raw_tree(&[(b"y", FOLDER, y)], true);
+        let w = world.raw_tree(&[(b"x", FOLDER, x)], true);
+        let root = world.raw_tree(&[(b"a", FOLDER, x), (b"b", FOLDER, w)], true);
+        (root, w)
+    }
+    rows.push(bound_row(
+        "a reused tree, 5 levels within a depth of 5",
+        |world| {
+            let (root, _) = reused(world);
+            let bounds = Bounds {
+                depth: 5,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a reused tree, 5 levels past a depth of 4",
+        |world| {
+            let (root, w) = reused(world);
+            let bounds = Bounds {
+                depth: 4,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], too_large(w))
+        },
+    ));
+    rows.push(bound_row(
+        "a reused tree, 9 bytes within a limit of 9",
+        |world| {
+            let (root, _) = reused(world);
+            let bounds = Bounds {
+                path_bytes: 9,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a reused tree, 9 bytes past a limit of 8",
+        |world| {
+            let (root, w) = reused(world);
+            let bounds = Bounds {
+                path_bytes: 8,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], too_large(w))
+        },
+    ));
+
+    // A deep chain of long names that ends in a wide tree both of two chains
+    // reuse: the path or the entries bound answers, at the default limits.
+    rows.push(bound_row(
+        "two chains of long names ending in one wide tree",
+        |world| {
+            let wide = world.wide_tree("w", 100);
+            let a = nested(world, 20, &[b'a'; 255], Some(wide));
+            let b = nested(world, 20, &[b'b'; 255], Some(wide));
+            let root = world.raw_tree(&[(b"a", FOLDER, a[0]), (b"b", FOLDER, b[0])], true);
+            (Bounds::DEFAULT, vec![Walk(root)], Want::SomeTooLarge)
+        },
+    ));
+
+    // A subtree that is known only by a later route, or only after its
+    // parent listed it, is judged on every route.
+    rows.push(bound_row(
+        "a known subtree makes its holder deep: depth 5 passes",
+        |world| {
+            let (root, _) = known_holder(world);
+            let bounds = Bounds {
+                depth: 5,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a known subtree makes its holder deep: depth 4 refuses at C",
+        |world| {
+            let (root, c) = known_holder(world);
+            let bounds = Bounds {
+                depth: 4,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], too_large(c))
+        },
+    ));
+    rows.push(bound_row(
+        "a child known only after its parent listed it: path 7 passes",
+        |world| {
+            let root = listed_before_known(world);
+            let bounds = Bounds {
+                path_bytes: 7,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a child known only after its parent listed it: path 6 refuses at the root",
+        |world| {
+            let root = listed_before_known(world);
+            let bounds = Bounds {
+                path_bytes: 6,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], too_large(root))
+        },
+    ));
+
+    // Distinct trees. Three: a root and two subtrees.
+    rows.push(bound_row(
+        "three distinct trees within a limit of 3",
+        |world| {
+            let (a, b) = (world.wide_tree("a", 1), world.wide_tree("b", 1));
+            let root = world.raw_tree(&[(b"a", FOLDER, a), (b"b", FOLDER, b)], true);
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a subtree named twice counts once (three trees, limit 3)",
+        |world| {
+            let (a, b) = (world.wide_tree("a", 1), world.wide_tree("b", 1));
+            let root = world.raw_tree(
+                &[(b"a", FOLDER, a), (b"b", FOLDER, a), (b"c", FOLDER, b)],
+                true,
+            );
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a root listing three distinct subtrees past a limit of 3, none of them read",
+        |world| {
+            let subtrees: Vec<Oid> = (1..=3).map(|size| unparseable_tree(world, size)).collect();
+            let root = world.raw_tree(
+                &[
+                    (b"a", FOLDER, subtrees[0]),
+                    (b"b", FOLDER, subtrees[1]),
+                    (b"c", FOLDER, subtrees[2]),
+                ],
+                true,
+            );
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], too_large(root))
+        },
+    ));
+    rows.push(bound_row(
+        "a subtree queued by two trees on the stack counts once (limit 3)",
+        |world| {
+            let x = world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true);
+            let w = world.raw_tree(&[(b"x", FOLDER, x)], true);
+            let root = world.raw_tree(&[(b"a", FOLDER, w), (b"b", FOLDER, x)], true);
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a chain of 3 trees within a limit of 3",
+        |world| {
+            let trees = nested(world, 3, b"d", None);
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(trees[0])], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a chain whose fourth tree is not read past a limit of 3",
+        |world| {
+            let fourth = unparseable_tree(world, 5);
+            // The root, two folders and the fourth tree: the third tree is
+            // the last that parses, and it lists the fourth.
+            let trees = nested(world, 4, b"d", Some(fourth));
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(trees[0])], too_large(trees[2]))
+        },
+    ));
+    rows.push(bound_row(
+        "the same trees read twice count once (limit 3)",
+        |world| {
+            let trees: Vec<Oid> = (0..3)
+                .map(|number| world.wide_tree(&format!("t{number}"), 1))
+                .collect();
+            let bounds = Bounds {
+                distinct_trees: 3,
+                ..Bounds::DEFAULT
+            };
+            let steps = trees
+                .iter()
+                .chain(trees.iter())
+                .map(|oid| Read(*oid))
+                .collect();
+            (bounds, steps, passes())
+        },
+    ));
+    rows.push(bound_row("a fourth tree read past a limit of 3", |world| {
+        let trees: Vec<Oid> = (0..4)
+            .map(|number| world.wide_tree(&format!("t{number}"), 1))
+            .collect();
+        let bounds = Bounds {
+            distinct_trees: 3,
+            ..Bounds::DEFAULT
+        };
+        let steps = vec![
+            Read(trees[0]),
+            Read(trees[1]),
+            Read(trees[2]),
+            Read(trees[0]),
+            Read(trees[3]),
+        ];
+        (bounds, steps, too_large(trees[3]))
+    }));
+
+    // Tree entries in all.
+    rows.push(bound_row(
+        "two trees of 10 entries within a limit of 20",
+        |world| {
+            let (a, b) = (world.wide_tree("a", 10), world.wide_tree("b", 10));
+            let bounds = Bounds {
+                entries_in_all: 20,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(a), Walk(b)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a third tree of 10 entries past a limit of 20",
+        |world| {
+            let trees: Vec<Oid> = (0..3)
+                .map(|number| world.wide_tree(&format!("t{number}"), 10))
+                .collect();
+            let bounds = Bounds {
+                entries_in_all: 20,
+                ..Bounds::DEFAULT
+            };
+            let steps = trees.iter().map(|oid| Walk(*oid)).collect();
+            (bounds, steps, too_large(trees[2]))
+        },
+    ));
+    rows.push(bound_row(
+        "ten commits with distinct wide root trees past a limit of 55",
+        |world| {
+            let trees: Vec<Oid> = (0..10)
+                .map(|number| world.wide_tree(&format!("c{number}"), 10))
+                .collect();
+            for (number, tree) in trees.iter().enumerate() {
+                world.commit(&CommitSpec {
+                    message: format!("commit {number}").as_bytes(),
+                    tree: Some(*tree),
+                    ..CommitSpec::default()
+                });
+            }
+            let bounds = Bounds {
+                entries_in_all: 55,
+                ..Bounds::DEFAULT
+            };
+            let steps = trees.iter().map(|oid| Walk(*oid)).collect();
+            (bounds, steps, too_large(trees[5]))
+        },
+    ));
+    rows.push(bound_row(
+        "a wide tree two roots share counts once (12 entries, limit 12)",
+        |world| {
+            let shared = world.wide_tree("w", 10);
+            let first = world.raw_tree(&[(b"v", FOLDER, shared)], true);
+            let second = world.raw_tree(&[(b"u", FOLDER, shared)], true);
+            let bounds = Bounds {
+                entries_in_all: 12,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(first), Walk(second)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a tree whose entries cross the limit is refused before they are validated",
+        |world| {
+            // Out of order and over the limit: the count answers first.
+            let blob = file(world, "x");
+            let tree = world.raw_tree(
+                &[
+                    (b"f", REGULAR, blob),
+                    (b"e", REGULAR, blob),
+                    (b"d", REGULAR, blob),
+                    (b"c", REGULAR, blob),
+                    (b"b", REGULAR, blob),
+                    (b"a", REGULAR, blob),
+                ],
+                false,
+            );
+            let bounds = Bounds {
+                entries_in_all: 5,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(tree)], too_large(tree))
+        },
+    ));
+
+    // Tree bytes in all.
+    rows.push(bound_row("two trees within the bytes limit", |world| {
+        let (a, b) = (world.wide_tree("a", 3), world.wide_tree("b", 4));
+        let bounds = Bounds {
+            bytes_in_all: size_of(world, a) + size_of(world, b),
+            ..Bounds::DEFAULT
+        };
+        (bounds, vec![Walk(a), Walk(b)], passes())
+    }));
+    rows.push(bound_row(
+        "a second tree one byte past the bytes limit, not read",
+        |world| {
+            let a = world.wide_tree("a", 3);
+            let second = unparseable_tree(world, 40);
+            let bounds = Bounds {
+                bytes_in_all: size_of(world, a) + 39,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(a), Walk(second)], too_large(second))
+        },
+    ));
+
+    // A tree of `{a: T, b: T}` forty levels deep: 2^40 paths, 41 trees.
+    fn doubled(world: &World, levels: usize) -> (Oid, Oid) {
+        let mut tree = world.raw_tree(&[(b"f", REGULAR, file(world, "leaf"))], true);
+        let leaf = tree;
+        for _ in 0..levels {
+            tree = world.raw_tree(&[(b"a", FOLDER, tree), (b"b", FOLDER, tree)], true);
+        }
+        (tree, leaf)
+    }
+    rows.push(bound_row(
+        "a 40-level tree of {a: T, b: T} in 41 trees and 81 entries",
+        |world| {
+            let (root, _) = doubled(world, 40);
+            let bounds = Bounds {
+                distinct_trees: 41,
+                entries_in_all: 81,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], passes())
+        },
+    ));
+    rows.push(bound_row(
+        "a 40-level tree of {a: T, b: T} past 80 entries stops at its leaf",
+        |world| {
+            let (root, leaf) = doubled(world, 40);
+            let bounds = Bounds {
+                entries_in_all: 80,
+                ..Bounds::DEFAULT
+            };
+            (bounds, vec![Walk(root)], too_large(leaf))
+        },
+    ));
+
+    let mut wrong = Vec::new();
+    for (label, setup) in rows {
+        let world = World::new();
+        let (bounds, steps, want) = setup(&world);
+        let repository = world.reopen();
+        let reader = Reader::new(&repository, bounds);
+        let mut result = Ok(());
+        for step in steps {
+            let answer = match step {
+                Walk(oid) => reader.check_trees(oid),
+                Read(oid) => reader.tree(oid).map(|_| ()),
+            };
+            if answer.is_err() {
+                result = answer;
+                break;
+            }
+        }
+        match want {
+            Want::Is(expected) => expect(&mut wrong, &label, result, expected),
+            Want::SomeTooLarge => {
+                if !matches!(result, Err(HistoryProblem::TooLarge(_))) {
+                    wrong.push(format!("{label}: {result:?}, expected some TooLarge"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The defaults are the Cycle document's K-3 table; Tasks 4 and 5 add the
+/// fields they use.
+#[test]
+fn the_default_bounds_are_k3() {
+    assert_eq!(
+        Bounds::DEFAULT,
+        Bounds {
+            commit_bytes: 1024 * 1024,
+            new_commits: 10_000,
+            new_tickets: 100,
+            tree_bytes: 16 * 1024 * 1024,
+            distinct_trees: 1_000_000,
+            entries_in_all: 20_000_000,
+            bytes_in_all: 1024 * 1024 * 1024,
+            depth: 128,
+            path_bytes: 4096,
+        }
+    );
 }

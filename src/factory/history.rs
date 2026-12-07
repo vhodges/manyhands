@@ -6,9 +6,18 @@
 //! file under the Git directory, a ref or an object until it has been
 //! checked, and every walk is iterative.
 
-use std::{collections::BTreeSet, fmt::Display, fs, io, path::Path};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap, HashSet},
+    fmt::Display,
+    fs, io,
+    path::Path,
+};
 
-use git2::{Commit, ErrorCode, ObjectType, Oid, Repository};
+use git2::{Commit, ErrorClass, ErrorCode, ObjectType, Oid, Repository, Tree, TreeEntry};
+
+use super::paths::special_fold;
 
 /// Why the clone or its history cannot be judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +36,11 @@ pub(crate) enum HistoryProblem {
     MissingObject(Oid),
     /// An object of another type than its use requires.
     WrongObjectType(Oid),
+    /// A tree that is not well formed (K-2): a name, a mode, an order or a
+    /// repeat that Git does not write.
+    MalformedTree(Oid),
+    /// A tree holding an entry that Git's file systems read as `.git`.
+    GitDirectory(Oid),
     /// An object over its size bound, or more than a bound allows; with the
     /// object when one is to blame.
     TooLarge(Option<Oid>),
@@ -45,6 +59,18 @@ pub(crate) struct Bounds {
     pub(crate) new_commits: usize,
     /// New tickets.
     pub(crate) new_tickets: usize,
+    /// The size of one tree object, read from its header.
+    pub(crate) tree_bytes: usize,
+    /// Distinct trees validated.
+    pub(crate) distinct_trees: usize,
+    /// Tree entries validated, in all.
+    pub(crate) entries_in_all: usize,
+    /// Tree bytes read, in all.
+    pub(crate) bytes_in_all: usize,
+    /// Levels of trees in a walk.
+    pub(crate) depth: usize,
+    /// The length of a path in a walk.
+    pub(crate) path_bytes: usize,
 }
 
 impl Bounds {
@@ -52,6 +78,12 @@ impl Bounds {
         commit_bytes: 1024 * 1024,
         new_commits: 10_000,
         new_tickets: 100,
+        tree_bytes: 16 * 1024 * 1024,
+        distinct_trees: 1_000_000,
+        entries_in_all: 20_000_000,
+        bytes_in_all: 1024 * 1024 * 1024,
+        depth: 128,
+        path_bytes: 4096,
     };
 }
 
@@ -116,11 +148,32 @@ fn exists(path: &Path) -> Result<bool, HistoryProblem> {
 pub(crate) struct Reader<'a> {
     repository: &'a Repository,
     bounds: Bounds,
+    counters: RefCell<Counters>,
+}
+
+/// What a check has read so far. A borrow of it is never held across another
+/// call on the reader.
+#[derive(Default)]
+struct Counters {
+    /// The distinct trees: validated or queued by a walk.
+    counted: HashSet<Oid>,
+    /// The trees whose validation is done.
+    validated: HashSet<Oid>,
+    /// Tree entries validated, in all.
+    entries: usize,
+    /// Tree bytes read, in all.
+    bytes: usize,
+    /// The extent of each tree a walk has finished.
+    extents: HashMap<Oid, Extent>,
 }
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(repository: &'a Repository, bounds: Bounds) -> Reader<'a> {
-        Reader { repository, bounds }
+        Reader {
+            repository,
+            bounds,
+            counters: RefCell::new(Counters::default()),
+        }
     }
 
     pub(crate) fn repository(&self) -> &'a Repository {
@@ -153,6 +206,289 @@ impl<'a> Reader<'a> {
                 _ => unreadable(error),
             })
     }
+}
+
+impl<'a> Reader<'a> {
+    /// The tree `oid`, validated whole (K-2) once per check. Its header comes
+    /// first, for its type and size; each bound is checked before the work it
+    /// bounds: the size, the distinct and in-all byte counts before the tree
+    /// is read, and the entry count after it is parsed and before any entry is
+    /// looked at. A tree already validated is returned without counting again.
+    pub(crate) fn tree(&self, oid: Oid) -> Result<Tree<'a>, HistoryProblem> {
+        if self.counters.borrow().validated.contains(&oid) {
+            return self.read_tree(oid);
+        }
+        let (size, kind) = self.header(oid)?;
+        if kind != ObjectType::Tree {
+            return Err(HistoryProblem::WrongObjectType(oid));
+        }
+        if size > self.bounds.tree_bytes {
+            return Err(HistoryProblem::TooLarge(Some(oid)));
+        }
+        {
+            let mut counters = self.counters.borrow_mut();
+            if !counters.counted.contains(&oid) {
+                if counters.counted.len() >= self.bounds.distinct_trees {
+                    return Err(HistoryProblem::TooLarge(Some(oid)));
+                }
+                counters.counted.insert(oid);
+            }
+            match counters.bytes.checked_add(size) {
+                Some(total) if total <= self.bounds.bytes_in_all => counters.bytes = total,
+                _ => return Err(HistoryProblem::TooLarge(Some(oid))),
+            }
+        }
+        let tree = self.read_tree(oid)?;
+        {
+            let mut counters = self.counters.borrow_mut();
+            match counters.entries.checked_add(tree.len()) {
+                Some(total) if total <= self.bounds.entries_in_all => counters.entries = total,
+                _ => return Err(HistoryProblem::TooLarge(Some(oid))),
+            }
+        }
+        check_entries(oid, &tree, size)?;
+        for entry in tree.iter() {
+            self.check_entry_type(&entry)?;
+        }
+        self.counters.borrow_mut().validated.insert(oid);
+        Ok(tree)
+    }
+
+    /// `find_tree`, its failures named: a parse failure is a malformed tree.
+    fn read_tree(&self, oid: Oid) -> Result<Tree<'a>, HistoryProblem> {
+        self.repository
+            .find_tree(oid)
+            .map_err(|error| match (error.code(), error.class()) {
+                (ErrorCode::NotFound, _) => HistoryProblem::MissingObject(oid),
+                // libgit2 reports a tree it cannot parse in the tree class.
+                (_, ErrorClass::Tree) => HistoryProblem::MalformedTree(oid),
+                _ => unreadable(error),
+            })
+    }
+
+    /// The type of what an entry names, from its header: a tree for a
+    /// folder, a blob for a file or a link, and nothing for a submodule,
+    /// which names a commit outside the clone.
+    fn check_entry_type(&self, entry: &TreeEntry<'_>) -> Result<(), HistoryProblem> {
+        let expected = match entry.filemode_raw() {
+            FOLDER => ObjectType::Tree,
+            SUBMODULE => return Ok(()),
+            _ => ObjectType::Blob,
+        };
+        let (_, kind) = self.header(entry.id())?;
+        if kind == expected {
+            Ok(())
+        } else {
+            Err(HistoryProblem::WrongObjectType(entry.id()))
+        }
+    }
+
+    /// Validates every tree reachable from `root` through [`Reader::tree`],
+    /// each distinct tree once, and bounds the depth and the path length of
+    /// every route to every entry without walking the routes (K-3).
+    ///
+    /// The walk is a stack of frames, one per tree on the current route, so it
+    /// is never deeper than the depth bound. A tree's extent (its height in
+    /// levels and its longest path below it) is stored when its frame is
+    /// popped. A folder entry is judged when it is taken from its frame's
+    /// list: a child with a stored extent is checked against this route's
+    /// level and prefix and merged into this tree's extent; any other child is
+    /// walked. So a subtree met again on a deeper or longer route is judged on
+    /// that route, and no check waits for a read it could have refused.
+    pub(crate) fn check_trees(&self, root: Oid) -> Result<(), HistoryProblem> {
+        if self.counters.borrow().extents.contains_key(&root) {
+            return Ok(());
+        }
+        let mut stack = vec![self.enter(root, 1, 0)?];
+        while let Some(top) = stack.len().checked_sub(1) {
+            if stack[top].next < stack[top].children.len() {
+                let (child, name) = stack[top].children[stack[top].next];
+                stack[top].next += 1;
+                let known = self.counters.borrow().extents.get(&child).copied();
+                match known {
+                    Some(extent) => self.merge(&mut stack[top], name, extent)?,
+                    None => {
+                        stack[top].current = name;
+                        let level = stack[top].level + 1;
+                        let prefix = stack[top].prefix + name + 1;
+                        stack.push(self.enter(child, level, prefix)?);
+                    }
+                }
+            } else if let Some(done) = stack.pop() {
+                let extent = Extent {
+                    height: done.height,
+                    longest: done.longest,
+                };
+                self.counters.borrow_mut().extents.insert(done.oid, extent);
+                if let Some(parent) = stack.last_mut() {
+                    let name = parent.current;
+                    parent.absorb(name, extent);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the tree `oid` at `level`, its entries' paths starting with
+    /// `prefix` bytes, and lists its folder entries: each distinct child once
+    /// with the longest name that points to it, in entry order. Every entry's
+    /// path and every folder's level is checked here, before any child is
+    /// read, and the children not yet counted are counted as queued.
+    fn enter(&self, oid: Oid, level: usize, prefix: usize) -> Result<Frame, HistoryProblem> {
+        let tree = self.tree(oid)?;
+        let mut children: Vec<(Oid, usize)> = Vec::new();
+        let mut index: HashMap<Oid, usize> = HashMap::new();
+        let mut longest = 0;
+        for entry in tree.iter() {
+            let name = entry.name_bytes().len();
+            if prefix.saturating_add(name) > self.bounds.path_bytes {
+                return Err(HistoryProblem::TooLarge(Some(oid)));
+            }
+            longest = longest.max(name);
+            if entry.filemode_raw() != FOLDER {
+                continue;
+            }
+            if level + 1 > self.bounds.depth {
+                return Err(HistoryProblem::TooLarge(Some(oid)));
+            }
+            match index.get(&entry.id()) {
+                Some(&at) => children[at].1 = children[at].1.max(name),
+                None => {
+                    index.insert(entry.id(), children.len());
+                    children.push((entry.id(), name));
+                }
+            }
+        }
+        {
+            let mut counters = self.counters.borrow_mut();
+            let fresh: Vec<Oid> = children
+                .iter()
+                .map(|(child, _)| *child)
+                .filter(|child| !counters.counted.contains(child))
+                .collect();
+            if counters.counted.len() + fresh.len() > self.bounds.distinct_trees {
+                return Err(HistoryProblem::TooLarge(Some(oid)));
+            }
+            counters.counted.extend(fresh);
+        }
+        Ok(Frame {
+            oid,
+            level,
+            prefix,
+            children,
+            next: 0,
+            current: 0,
+            height: 1,
+            longest,
+        })
+    }
+
+    /// Takes a child whose extent is stored: checks it at `frame`'s level and
+    /// prefix, and merges it into `frame`'s extent.
+    fn merge(&self, frame: &mut Frame, name: usize, extent: Extent) -> Result<(), HistoryProblem> {
+        if frame.level + extent.height > self.bounds.depth
+            || (extent.longest > 0
+                && frame
+                    .prefix
+                    .saturating_add(name)
+                    .saturating_add(1)
+                    .saturating_add(extent.longest)
+                    > self.bounds.path_bytes)
+        {
+            return Err(HistoryProblem::TooLarge(Some(frame.oid)));
+        }
+        frame.absorb(name, extent);
+        Ok(())
+    }
+}
+
+/// How far a tree reaches below itself: the levels of trees from it down
+/// (1 for a tree with no folder in it) and the length of its longest path.
+#[derive(Clone, Copy)]
+struct Extent {
+    height: usize,
+    longest: usize,
+}
+
+/// A tree on the route of a [`Reader::check_trees`] walk.
+struct Frame {
+    oid: Oid,
+    level: usize,
+    /// The bytes of path before this tree's entry names.
+    prefix: usize,
+    /// The folder children, each with the longest name that points to it.
+    children: Vec<(Oid, usize)>,
+    next: usize,
+    /// The name length of the child being walked.
+    current: usize,
+    height: usize,
+    longest: usize,
+}
+
+impl Frame {
+    /// Merges a child's extent, reached under a name of `name` bytes.
+    fn absorb(&mut self, name: usize, child: Extent) {
+        self.height = self.height.max(1 + child.height);
+        if child.longest > 0 {
+            self.longest = self.longest.max(name + 1 + child.longest);
+        }
+    }
+}
+
+const FOLDER: i32 = 0o040000;
+const SUBMODULE: i32 = 0o160000;
+
+/// K-2 for one tree, from its entries alone: names, modes, Git's order, no
+/// name twice (a file and a folder included), no `.git`, and the bytes Git
+/// writes, so that a mode written `+100644` or `0100644`, which libgit2 reads
+/// as `100644`, is refused. `size` is the tree object's size.
+fn check_entries(oid: Oid, tree: &Tree<'_>, size: usize) -> Result<(), HistoryProblem> {
+    let malformed = HistoryProblem::MalformedTree(oid);
+    let mut files: HashSet<Vec<u8>> = HashSet::new();
+    let mut previous: Option<(Vec<u8>, bool)> = None;
+    let mut canonical = 0usize;
+    for entry in tree.iter() {
+        let name = entry.name_bytes();
+        if name.is_empty()
+            || name == b"."
+            || name == b".."
+            || name.contains(&b'/')
+            || name.contains(&b'\\')
+        {
+            return Err(malformed);
+        }
+        let mode = entry.filemode_raw();
+        if !matches!(mode, FOLDER | 0o100644 | 0o100755 | 0o120000 | SUBMODULE) {
+            return Err(malformed);
+        }
+        let folder = mode == FOLDER;
+        // Git's order compares a folder's name as if it ended in `/`.
+        if let Some((before, before_folder)) = &previous {
+            let before_key = before.iter().chain(before_folder.then_some(&b'/'));
+            let key = name.iter().chain(folder.then_some(&b'/'));
+            if before_key.cmp(key) != Ordering::Less {
+                return Err(malformed);
+            }
+        }
+        // A file's key sorts before its folder twin's, so remembering the
+        // files is enough to find the twin.
+        if folder {
+            if files.contains(name) {
+                return Err(malformed);
+            }
+        } else {
+            files.insert(name.to_vec());
+        }
+        if special_fold(name) == ".git" {
+            return Err(HistoryProblem::GitDirectory(oid));
+        }
+        canonical += if folder { 5 } else { 6 } + 1 + name.len() + 1 + 20;
+        previous = Some((name.to_vec(), folder));
+    }
+    if canonical != size {
+        return Err(malformed);
+    }
+    Ok(())
 }
 
 /// Whether `ancestor` is `commit` or one of its ancestors. Both commits have

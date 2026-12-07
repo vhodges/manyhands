@@ -164,6 +164,84 @@ impl World {
         index.write_tree_to(&self.repository).unwrap()
     }
 
+    /// A tree of `entries` (name, raw mode, object), written with `Odb::write`,
+    /// which checks nothing: any name, mode and object goes in, `.git` and `..`
+    /// included. With `ordered` the entries are put in Git's order (a folder's
+    /// name compared as if it ended in `/`); without it they stay as given, for
+    /// a tree that is out of order or names one entry twice.
+    pub(super) fn raw_tree(&self, entries: &[(&[u8], u32, Oid)], ordered: bool) -> Oid {
+        let mut entries = entries.to_vec();
+        if ordered {
+            entries.sort_by_key(|(name, mode, _)| {
+                let mut key = name.to_vec();
+                if *mode == 0o040000 {
+                    key.push(b'/');
+                }
+                key
+            });
+        }
+        let mut bytes = Vec::new();
+        for (name, mode, oid) in entries {
+            write!(bytes, "{mode:o} ").unwrap();
+            bytes.extend_from_slice(name);
+            bytes.push(0);
+            bytes.extend_from_slice(oid.as_bytes());
+        }
+        self.repository
+            .odb()
+            .unwrap()
+            .write(ObjectType::Tree, &bytes)
+            .unwrap()
+    }
+
+    /// A tree object of exactly `bytes`, whatever they say.
+    pub(super) fn write_tree_bytes(&self, bytes: &[u8]) -> Oid {
+        self.repository
+            .odb()
+            .unwrap()
+            .write(ObjectType::Tree, bytes)
+            .unwrap()
+    }
+
+    /// A tree of `count` entries, each naming a blob of its own, so that two
+    /// calls with another `tag` give two distinct trees.
+    pub(super) fn wide_tree(&self, tag: &str, count: usize) -> Oid {
+        let names: Vec<(String, Oid)> = (0..count)
+            .map(|number| {
+                (
+                    format!("n{number:03}"),
+                    self.repository
+                        .blob(format!("{tag}-{number}").as_bytes())
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let entries: Vec<(&[u8], u32, Oid)> = names
+            .iter()
+            .map(|(name, blob)| (name.as_bytes(), REGULAR, *blob))
+            .collect();
+        self.raw_tree(&entries, true)
+    }
+
+    /// Moves the objects `oids` out of their loose files into one pack, as a
+    /// worker's objects arrive in the clone. Reading them afterwards needs a
+    /// handle that has not cached them: [`World::reopen`].
+    pub(super) fn pack(&self, oids: &[Oid]) {
+        let mut builder = self.repository.packbuilder().unwrap();
+        for oid in oids {
+            builder.insert_object(*oid, None).unwrap();
+        }
+        let mut buffer = git2::Buf::new();
+        builder.write_buf(&mut buffer).unwrap();
+        let odb = self.repository.odb().unwrap();
+        let mut writer = odb.packwriter().unwrap();
+        writer.write_all(&buffer).unwrap();
+        writer.commit().unwrap();
+        for oid in oids {
+            self.remove_object(*oid);
+        }
+    }
+
     /// Points the ref `name` at `oid`.
     pub(super) fn set_ref(&self, name: &str, oid: Oid) {
         self.repository
@@ -320,11 +398,15 @@ impl Run {
         format!("refs/remotes/{REMOTE}/manyhands/ticket/{}", self.ticket)
     }
 
-    /// A commit by the worker inside the run, on the first parent with
-    /// `edits`.
-    pub(super) fn worker_commit(&self, parents: &[Oid], edits: &[Edit<'_>]) -> Oid {
+    /// The spec of a commit by the worker inside the run, on the first parent
+    /// with `edits`: a row changes the field it is about.
+    pub(super) fn worker_spec<'a>(
+        &'a self,
+        parents: &'a [Oid],
+        edits: &'a [Edit<'a>],
+    ) -> CommitSpec<'a> {
         let worker = (self.worker.name.as_str(), self.worker.email.as_str());
-        self.world.commit(&CommitSpec {
+        CommitSpec {
             author: worker,
             committer: worker,
             author_time: 1500,
@@ -334,7 +416,13 @@ impl Run {
             base: parents.first().copied(),
             edits,
             tree: None,
-        })
+        }
+    }
+
+    /// A commit by the worker inside the run, on the first parent with
+    /// `edits`.
+    pub(super) fn worker_commit(&self, parents: &[Oid], edits: &[Edit<'_>]) -> Oid {
+        self.world.commit(&self.worker_spec(parents, edits))
     }
 
     /// The tip of a new ticket's branch: a worker's commit on the primary

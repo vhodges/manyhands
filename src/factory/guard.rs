@@ -10,7 +10,7 @@ use std::{
     fmt,
 };
 
-use git2::{ErrorCode, ObjectType, Oid, Reference, Repository};
+use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Signature};
 use time::OffsetDateTime;
 
 use super::{
@@ -280,8 +280,8 @@ pub fn guard(repository: &Repository, input: &GuardInput<'_>) -> Result<GuardPas
 /// [`guard`] with its bounds given, so that a test can show each one at a
 /// small limit.
 ///
-/// Steps 1 to 4 of the order: the repository checks and the published refs;
-/// rule 2's names and S; the new commits; rule 2's T.
+/// Steps 1 to 5 of the order: the repository checks and the published refs;
+/// rule 2's names and S; the new commits; rule 2's T; rule 1.
 pub(crate) fn guard_with(
     repository: &Repository,
     input: &GuardInput<'_>,
@@ -293,6 +293,7 @@ pub(crate) fn guard_with(
     let returned = check_refs(&reader, input, bounds, &published)?;
     let new_commits = enumerate_new_commits(&reader, &returned, bounds, &published)?;
     check_tip(&reader, bounds, &returned, &published, &new_commits)?;
+    check_new_commits(&reader, input, &published, &new_commits)?;
 
     let mut refs = BTreeMap::new();
     if new_commits.contains(&returned.t) {
@@ -341,6 +342,10 @@ fn history(problem: HistoryProblem) -> GuardRefusal {
         HistoryProblem::WrongObjectType(oid) => {
             (GuardSubject::Object(oid), GuardReason::WrongObjectType)
         }
+        HistoryProblem::MalformedTree(oid) => {
+            (GuardSubject::Object(oid), GuardReason::MalformedTree)
+        }
+        HistoryProblem::GitDirectory(oid) => (GuardSubject::Object(oid), GuardReason::GitDirectory),
         HistoryProblem::TooLarge(Some(oid)) => (GuardSubject::Object(oid), GuardReason::TooLarge),
         HistoryProblem::TooLarge(None) => (GuardSubject::Repository, GuardReason::TooLarge),
         HistoryProblem::Unreadable(_) => (GuardSubject::Repository, GuardReason::Unreadable),
@@ -354,6 +359,8 @@ struct Published {
     ticket: BTreeSet<Oid>,
     /// Those reachable from any published ref.
     commits: BTreeSet<Oid>,
+    /// Those reachable from the published primary, P.
+    primary: BTreeSet<Oid>,
 }
 
 /// Step 1, after the repository checks: reads the refs under
@@ -395,6 +402,14 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
     let nothing = BTreeSet::new();
     let all: Vec<Oid> = tips.values().copied().collect();
     let (commits, _) = reachable(reader, &all, &nothing, None).map_err(history)?;
+    let primary = match tips.get(primary.as_bytes()) {
+        Some(tip) => {
+            reachable(reader, &[*tip], &nothing, None)
+                .map_err(history)?
+                .0
+        }
+        None => Vec::new(),
+    };
     let ticket = match tips.get(ticket.as_bytes()) {
         Some(tip) => {
             reachable(reader, &[*tip], &nothing, None)
@@ -406,6 +421,7 @@ fn read_published(reader: &Reader<'_>, input: &GuardInput<'_>) -> Result<Publish
     Ok(Published {
         ticket: ticket.into_iter().collect(),
         commits: commits.into_iter().collect(),
+        primary: primary.into_iter().collect(),
     })
 }
 
@@ -590,4 +606,57 @@ fn check_tip(
             GuardReason::NotFromGiven,
         ))
     }
+}
+
+/// Step 5, rule 1. For each new commit in ID order: the author and the
+/// committer are the worker, at most two parents, each a new commit or one
+/// reachable from the ticket's published branch or from P, and a committer
+/// time within the run, to the second (the author's time is the worker's own
+/// to set). Then, in the same order, every tree each new commit reaches goes
+/// through the reader, each tree once, so that an intermediate commit's tree
+/// is judged as T's is.
+fn check_new_commits(
+    reader: &Reader<'_>,
+    input: &GuardInput<'_>,
+    published: &Published,
+    new_commits: &[Oid],
+) -> Result<(), GuardRefusal> {
+    let new: BTreeSet<Oid> = new_commits.iter().copied().collect();
+    let first = input.run.began.unix_timestamp();
+    let last = input.run.ended.unix_timestamp();
+    let mut trees = Vec::with_capacity(new_commits.len());
+    for &oid in new_commits {
+        let commit = reader.commit(oid).map_err(history)?;
+        let refuse = |reason| refusal(GuardRule::NewCommits, GuardSubject::Commit(oid), reason);
+        let is_worker = |signature: &Signature<'_>| {
+            signature.name_bytes() == input.worker.name.as_bytes()
+                && signature.email_bytes() == input.worker.email.as_bytes()
+        };
+        if !is_worker(&commit.author()) {
+            return Err(refuse(GuardReason::AuthorNotWorker));
+        }
+        if !is_worker(&commit.committer()) {
+            return Err(refuse(GuardReason::CommitterNotWorker));
+        }
+        if commit.parent_count() > 2 {
+            return Err(refuse(GuardReason::TooManyParents));
+        }
+        for parent in commit.parent_ids() {
+            if !(new.contains(&parent)
+                || published.ticket.contains(&parent)
+                || published.primary.contains(&parent))
+            {
+                return Err(refuse(GuardReason::ParentNotAllowed));
+            }
+        }
+        let time = commit.time().seconds();
+        if time < first || time > last {
+            return Err(refuse(GuardReason::TimeOutsideRun));
+        }
+        trees.push(commit.tree_id());
+    }
+    for tree in trees {
+        reader.check_trees(tree).map_err(history)?;
+    }
+    Ok(())
 }
