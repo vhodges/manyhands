@@ -213,6 +213,11 @@ pub(crate) const CI_PATHS: &[&[&str]] = &[
     &["buildkite.json"],
     &[".build.yml"],
     &[".builds"],
+    &["appveyor.yml"],
+    &[".appveyor.yml"],
+    &[".cirrus.yml"],
+    &["azure-pipelines.yaml"],
+    &[".azure-pipelines"],
 ];
 
 /// Whether the root entry `name` is the first part of a CI path

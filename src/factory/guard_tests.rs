@@ -2225,6 +2225,15 @@ fn rule_5_elsewhere() {
         ("buildkite.json", |run| person_only(run, "buildkite.json")),
         (".build.yml", |run| person_only(run, ".build.yml")),
         (".builds/a.yml", |run| person_only(run, ".builds/a.yml")),
+        ("appveyor.yml", |run| person_only(run, "appveyor.yml")),
+        (".appveyor.yml", |run| person_only(run, ".appveyor.yml")),
+        (".cirrus.yml", |run| person_only(run, ".cirrus.yml")),
+        ("azure-pipelines.yaml", |run| {
+            person_only(run, "azure-pipelines.yaml")
+        }),
+        (".azure-pipelines/ci.yml", |run| {
+            person_only(run, ".azure-pipelines/ci.yml")
+        }),
         ("a root file named .github", |run| {
             let s = run.s;
             tip(run, &[s], &[(".github", Some((b"x\n", REGULAR)))], |spec| {
@@ -3125,6 +3134,21 @@ fn every_new_commit() {
         (".builds/a.yml added and removed", |run| {
             ci_added_then_removed(run, ".builds/a.yml")
         }),
+        ("appveyor.yml added and removed", |run| {
+            ci_added_then_removed(run, "appveyor.yml")
+        }),
+        (".appveyor.yml added and removed", |run| {
+            ci_added_then_removed(run, ".appveyor.yml")
+        }),
+        (".cirrus.yml added and removed", |run| {
+            ci_added_then_removed(run, ".cirrus.yml")
+        }),
+        ("azure-pipelines.yaml added and removed", |run| {
+            ci_added_then_removed(run, "azure-pipelines.yaml")
+        }),
+        (".azure-pipelines/ci.yml added and removed", |run| {
+            ci_added_then_removed(run, ".azure-pipelines/ci.yml")
+        }),
         (
             "a root file named .github added in one commit and removed in the next",
             |run| {
@@ -3711,14 +3735,54 @@ const MERGES: usize = 100;
 /// that each hold a special file.
 const WIDE: usize = 300;
 
+/// Commits over a published `.github/workflows` of `LONG_FILES` files that
+/// none of them changes, and the entries-in-all bound they pass under: the
+/// charge follows the commits and their root trees, not their product with
+/// the files (a charge per file and commit is `LONG_COMMITS * LONG_FILES`).
+const LONG_COMMITS: usize = 300;
+const LONG_FILES: usize = 300;
+const LONG_BOUND: usize = 3_000;
+
 /// Root names that fold to `.github` and share one tree, and the entries of
 /// that tree.
 const ALIASES: usize = 20;
 const CHILDREN: usize = 20;
-/// The entries-in-all bound at which the guard just builds the view of
-/// [`aliased_github`] with CI children (found by running it: one entry less
-/// is `too_large`): the `ALIASES * CHILDREN` entries of the view make most of it.
-const ALIASED_BOUND: usize = 492;
+/// The smallest entries-in-all bound under which the guard gets past the
+/// run's counted work and answers by a rule (found by running it, so that it
+/// follows the run's other charges), and the check that the CI comparison is
+/// not charged in proportion to the aliases times the children: that product
+/// alone is more than the whole bound.
+fn smallest_bound(run: &Run) -> usize {
+    let repository = run.world.reopen();
+    let too_large = |bound: usize| {
+        let bounds = Bounds {
+            entries_in_all: bound,
+            ..Bounds::DEFAULT
+        };
+        let result = guard_with(&repository, &run.input(), &bounds);
+        matches!(
+            result,
+            Err(ref refusal) if refusal.rule == GuardRule::Repository
+                && refusal.reason == GuardReason::TooLarge
+        )
+    };
+    assert!(too_large(0) && !too_large(100_000));
+    let (mut low, mut high) = (0, 100_000);
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if too_large(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    assert!(
+        high < ALIASES * CHILDREN,
+        "the smallest bound is {high}, not below {}",
+        ALIASES * CHILDREN
+    );
+    high
+}
 
 /// A worker commit on S whose root has `ALIASES` names that fold to
 /// `.github`, each the one tree of `CHILDREN` names that fold to `workflows`
@@ -3798,10 +3862,11 @@ fn the_walks_stay_bounded() {
         ),
         ("the same aliases past the entries-in-all bound", |run| {
             aliased_github(run, true);
+            let bound = smallest_bound(run);
             visits::limit(Visit::Ci, CHILDREN);
             Case {
                 bounds: Bounds {
-                    entries_in_all: ALIASED_BOUND - 1,
+                    entries_in_all: bound - 1,
                     ..Bounds::DEFAULT
                 },
                 expected: Expected::Refused(
@@ -3814,10 +3879,11 @@ fn the_walks_stay_bounded() {
         }),
         ("the same aliases at the entries-in-all bound", |run| {
             let first = aliased_github(run, true);
+            let bound = smallest_bound(run);
             visits::limit(Visit::Ci, CHILDREN);
             Case {
                 bounds: Bounds {
-                    entries_in_all: ALIASED_BOUND,
+                    entries_in_all: bound,
                     ..Bounds::DEFAULT
                 },
                 expected: Expected::Refused(
@@ -3834,6 +3900,39 @@ fn the_walks_stay_bounded() {
                 aliased_github(run, false);
                 visits::limit(Visit::Ci, CHILDREN);
                 passed(exactly_the_runs_commits)
+            },
+        ),
+        (
+            "many commits over a published .github/workflows of many files, unchanged",
+            |run| {
+                let ticket = ticket_text(&run.ticket, "implementing");
+                let names: Vec<String> = (0..LONG_FILES)
+                    .map(|number| format!(".github/workflows/w{number:04}.yml"))
+                    .collect();
+                let held: Vec<Edit<'_>> = names
+                    .iter()
+                    .map(|name| (name.as_str(), Some((&b"on: push\n"[..], REGULAR))))
+                    .collect();
+                let mut parent = given_with(run, &ticket, REGULAR, &held);
+                let contents: Vec<String> = (0..LONG_COMMITS)
+                    .map(|number| format!("{number}\n"))
+                    .collect();
+                for (index, content) in contents.iter().enumerate() {
+                    let edits = [("src/n.txt", Some((content.as_bytes(), REGULAR)))];
+                    parent = if index + 1 == contents.len() {
+                        tip(run, &[parent], &edits, |spec| spec)
+                    } else {
+                        run.worker_commit(&[parent], &edits)
+                    };
+                }
+                visits::limit(Visit::Ci, LONG_FILES + 10);
+                Case {
+                    bounds: Bounds {
+                        entries_in_all: LONG_BOUND,
+                        ..Bounds::DEFAULT
+                    },
+                    expected: Expected::Passed(stays_implementing),
+                }
             },
         ),
         (
