@@ -103,6 +103,10 @@ These bind every task. They resolve conflicts the pre-flight scan found in the p
 
 - Task 0: complete. Precondition confirmed (decisions 8 and 9); main merged (no-op, `e60a6479`); references re-checked (C-1 to C-6, ruling X-1); pre-flight scan ruled (P-1 to P-16); baseline `cargo check` 57.87 s; this ledger committed.
 - Task 1: complete (commits `f3be3393..cf7012e1`, review clean). `feat(factory): the factory's identities`: `src/factory/identity.rs` (constants, `FactoryIdentity`, `is_factory_address`), re-exports in `mod.rs`; the desktop's `is_person` calls `is_factory_address` and `NOT_A_PERSON` is gone (R-11). Tests run by exact name: `factory::identity_tests::factory_addresses_are_never_people` (green); `desktop::model::edit::fields::tests::queue_and_assignee_suggestions_follow_their_rules` and `identities_are_suggested_from_every_ticket` (green, unchanged). Static gates clean. Task review (Sonnet): spec compliant, approved; 0 Critical, 0 Important, 3 Minor (deferred, below). The implementer's first cold build took about 30 minutes.
+- Task 2: complete (commits `76969aec..ae8f320b`: `7005512a` feat, `ae8f320b` fix; 1 fix round). `feat(factory): repository checks and the guard's rule 2`: `history.rs` (`HistoryProblem`, `check_repository`, `Bounds` with `commit_bytes`, `new_commits`, `new_tickets` and their K-3 defaults, `Reader` with `header` and `commit`, `is_ancestor`, `reachable`), `history_fixture.rs` (`World`, `CommitSpec`, `Run`), `guard.rs` (the public types of design Part B, steps 1 to 4), re-exports in `mod.rs`. Tests by exact name: `factory::history_tests::the_repository_checks` (8 rows), `factory::history_tests::reachable_and_missing_commits` (12 rows after the fix), `factory::guard_tests::rule_2_refs` (27 rows); green. Static gates clean. Implementer's choices, accepted by the review: `given_not_published` names S, `not_from_given` names T, `primary_missing` names the remote-tracking ref; a returned ref whose object is missing is `Repository`/`missing_object`; two extra rows (T cut from P refuses `not_from_given`; T on the published ticket branch past S passes, K-7's third case). Task review (most capable model): spec compliant; 0 Critical, 1 Important, 7 Minor.
+  - Fix round 1/5 (1 addressed, 0 open: `reachable`'s pending stack was unbounded, about 2.2e8 Oids from commits with ~21,800 repeated or distinct parents; now a commit is marked seen when queued, stops are recorded once and never queued, and a commit is refused with `TooLarge(None)` before it is queued once read plus queued would pass the limit; commits `7005512a..ae8f320b`). New row: 11 distinct removed parents with limit 10 refuse `TooLarge`, red against the old code (`MissingObject`). Scoped re-review (Sonnet): ADDRESSED, no new issue above Minor.
+  - Ruling X-2: `too_many_commits` keeps the subject `GuardSubject::Repository`: `reachable` returns `TooLarge(None)` and no single commit is at fault. Carried to Task 3, whose Step 5 says "subject the commit" for rule 1's other reasons. Cost if wrong: one subject in one row.
+  - Ruling X-3: `guard.rs` stays one file, as the plan's File Map has it (593 lines, about 270 of them the public vocabulary); the final review weighs a split.
 
 ## Rulings
 
@@ -111,6 +115,7 @@ These bind every task. They resolve conflicts the pre-flight scan found in the p
 ## Red runs
 
 - Task 1, `factory::identity_tests::factory_addresses_are_never_people` (P-9): stub `is_factory_address` = `false` with `text()` = `"stub"`: FAILED (the true rows and both `text()` rows); stub = `true`: FAILED (the false rows and both `text()` rows). Every row red in one run. Green after the implementation.
+- Task 2 (P-7, stubs of the whole function): `the_repository_checks`: `check_repository` = `Ok(())` red on the 6 refusal rows, = `Err(Unreadable("stub"))` red on all 8. `reachable_and_missing_commits`: `Ok((vec![], vec![]))` and `Err(Unreadable("stub"))` each red on all 10 rows. `rule_2_refs`: `guard_with` = an empty pass red on the 19 refusal rows and the passing rows' content checks; = `Origin`/`no_merge_base` red on all 27. Fix round 1's new row red against the old `reachable`. Every row red in one run of its table.
 
 ## Gate runs
 
@@ -121,3 +126,10 @@ None yet.
 Deferred to the final review's fix wave:
 
 - D-1 (Task 1, Minor): `identity_tests` has no row with several `@` (for example `a@manyhands.invalid@example.com` false, `a@b@manyhands.invalid` true), so "the text after the last `@`" (K-16) is not pinned; the desktop cannot reach it, but Task 7 calls `is_factory_address` on raw commit authors. Also no row for the empty string or `@manyhands.invalid` (empty local part, currently true). The `FACTORY_EMAIL` row duplicates the literal row (harmless).
+- D-2 (Task 2, M2): step 4 calls `is_ancestor` once per published stop, so hostile input can make it O(stops x history); check `reached.contains(&s)` first.
+- D-3 (Task 2, M3): the `given_not_published` row uses an S published nowhere, so checking the wrong published set would stay green; add S on another ticket's published branch.
+- D-4 (Task 2, M4): `check_repository`'s common-directory branch is untested (a linked-worktree row with grafts or shallow in the common directory).
+- D-5 (Task 2, M6): the published ticket branch's history is walked twice and step 4 re-walks T's new commits (performance only, R-13).
+- D-6 (Task 2, M7): two `history_tests` blocks share a `World` across rows; split them (Fixtures rule).
+- D-7 (Task 2, M8): `guard.rs` size (ruling X-3); its local `fn history` shares the module's name.
+- D-8 (Task 2, fix round 1): no row pins `reachable`'s limit on a branching shape (a tip plus `limit - 1` distinct parents passes, plus `limit` refuses); its doc comment could say stops are not counted. Out of scope there: the published-set walks run with no limit, on the repository's own published refs (trusted), noted against K-3.
