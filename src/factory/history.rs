@@ -327,6 +327,21 @@ impl<'a> Reader<'a> {
         (counters.held_paths, counters.held_bytes)
     }
 
+    /// Counts `n` names a check is about to compare toward K-3's tree
+    /// entries in all, beside the entries validated (Cycle 05 decision 10),
+    /// before it compares them: past the bound the check is `TooLarge`, with
+    /// no object to name.
+    pub(crate) fn count_compared(&self, n: usize) -> Result<(), HistoryProblem> {
+        let mut counters = self.counters.borrow_mut();
+        match counters.entries.checked_add(n) {
+            Some(total) if total <= self.bounds.entries_in_all => {
+                counters.entries = total;
+                Ok(())
+            }
+            _ => Err(HistoryProblem::TooLarge(None)),
+        }
+    }
+
     /// The type and the size of `oid`, without reading its content.
     pub(crate) fn header(&self, oid: Oid) -> Result<(usize, ObjectType), HistoryProblem> {
         let odb = self.repository.odb().map_err(unreadable)?;

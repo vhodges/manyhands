@@ -2148,7 +2148,7 @@ pub(super) struct Specials {
     /// The content of the empty projection.
     empty: Rc<Content>,
     /// Projections, with the projections of the parents they were compared
-    /// with, that passed.
+    /// with, below which everything passed.
     compared: HashSet<(usize, Vec<usize>)>,
     /// The names every one of the projections holds, per set of parents'
     /// projections, found once.
@@ -2185,23 +2185,28 @@ impl Specials {
     /// projections) triple is compared once for the run, and the names its
     /// parents hold in common are found once per set of parents.
     ///
-    /// The work, in K-3's terms. Building the projections is one pass over
-    /// the entries of each distinct tree the check meets, the entries it
-    /// validates. A tree with one parent, or whose root projection equals a
+    /// The work, in K-3's terms: at most K-3's tree entries in all (Cycle 05
+    /// decision 10). Building the projections is one pass over the entries
+    /// of each distinct tree the check meets, each tree loaded through the
+    /// reader, which validates it and counts its entries toward that bound
+    /// once. A tree with one parent, or whose root projection equals a
     /// parent's, then costs a comparison of numbers. A merge costs, for each
     /// distinct triple it reaches, the tree's own names in that projection
-    /// plus the names its parents' projections there hold in common, and
-    /// finding those common names costs, once per set of parents'
-    /// projections, the smaller of them. A triple is reached only at a route
-    /// where the parents' projections differ, so where at least one parent
-    /// holds specials, and each route gives at most one; but two parents
-    /// that lay out specials differently along many routes can make the
-    /// triples the product of their layouts (K routes on each side, crossed,
-    /// give K x K triples, each costing its parents' common names). A new
-    /// parent was checked first, so every special path it holds is one its
-    /// own parents hold, down to published history: only a layout people
-    /// published can make that product large. The check sets no bound of
-    /// its own on it.
+    /// plus the names its parents' projections there hold in common and the
+    /// tree lacks, and finding those common names costs, once per set of
+    /// parents' projections, the names of the smallest of them. The triples
+    /// a merge reaches can be as many as the product of its parents' routes
+    /// that hold specials (two parents that keep different parts of one
+    /// layout, crossed, give each pair of their routes a triple), and one
+    /// projection of the tree can be paid for once per route. So every name
+    /// compared and every name scanned for the common names counts toward
+    /// the same bound as the entries validated, before it is looked at, and
+    /// past it the check answers `TooLarge` with no object to name.
+    ///
+    /// A triple is kept in `compared` only when the call that took it
+    /// answers that the tree holds; an answer of `false` or an error leaves
+    /// no triple of its call behind, so the memo holds only triples below
+    /// which everything passed.
     pub(super) fn holds(
         &mut self,
         reader: &Reader<'_>,
@@ -2217,6 +2222,29 @@ impl Specials {
         if there.is_empty() {
             there.push(0);
         }
+        // The triples this call takes into `compared` leave it again unless
+        // the answer is that the tree holds: a triple is remembered only once
+        // everything below it has passed.
+        let mut fresh = Vec::new();
+        let answer = self.compare(reader, root, there, &mut fresh);
+        if !matches!(answer, Ok(true)) {
+            for triple in fresh {
+                self.compared.remove(&triple);
+            }
+        }
+        answer
+    }
+
+    /// The comparison of [`Specials::holds`] from the projection `root` and
+    /// its parents' projections `there`; the triples it takes into
+    /// `compared` are added to `fresh`.
+    fn compare(
+        &mut self,
+        reader: &Reader<'_>,
+        root: usize,
+        there: Vec<usize>,
+        fresh: &mut Vec<(usize, Vec<usize>)>,
+    ) -> Result<bool, HistoryProblem> {
         let mut pending = vec![(root, there)];
         while let Some((here, mut there)) = pending.pop() {
             there.sort();
@@ -2231,10 +2259,11 @@ impl Specials {
             if !self.compared.insert((here, there.clone())) {
                 continue;
             }
+            fresh.push((here, there.clone()));
             visited(Visit::Pairs, 1);
             let mine = self.content(here);
             let theirs: Vec<Rc<Content>> = there.iter().map(|id| self.content(*id)).collect();
-            let common = self.common(&there, &theirs);
+            let common = self.common(reader, &there, &theirs)?;
             let names = mine.direct.keys().chain(
                 common
                     .direct
@@ -2242,6 +2271,7 @@ impl Specials {
                     .filter(|name| !mine.direct.contains_key(*name)),
             );
             for name in names {
+                reader.count_compared(1)?;
                 visited(Visit::Special, 1);
                 let version = mine.direct.get(name);
                 if !theirs
@@ -2258,6 +2288,7 @@ impl Specials {
                     .filter(|name| !mine.nested.contains_key(*name)),
             );
             for name in names {
+                reader.count_compared(1)?;
                 visited(Visit::Special, 1);
                 let child = mine.nested.get(name).copied().unwrap_or(0);
                 let below: Vec<usize> = theirs
@@ -2274,10 +2305,16 @@ impl Specials {
 
     /// The names every one of the projections `there` (sorted, with
     /// contents `theirs`) holds, found once per set: the smallest content's
-    /// names that each other holds.
-    fn common(&mut self, there: &[usize], theirs: &[Rc<Content>]) -> Rc<Common> {
+    /// names that each other holds. The names scanned count toward K-3's
+    /// entries in all first.
+    fn common(
+        &mut self,
+        reader: &Reader<'_>,
+        there: &[usize],
+        theirs: &[Rc<Content>],
+    ) -> Result<Rc<Common>, HistoryProblem> {
         if let Some(known) = self.common.get(there) {
-            return known.clone();
+            return Ok(known.clone());
         }
         let smallest = |size: fn(&Content) -> usize| {
             theirs
@@ -2286,9 +2323,9 @@ impl Specials {
                 .expect("two parents or more")
         };
         let direct = smallest(|content| content.direct.len());
-        visited(Visit::Special, direct.direct.len());
         let nested = smallest(|content| content.nested.len());
-        visited(Visit::Special, nested.nested.len());
+        reader.count_compared(direct.direct.len() + nested.nested.len())?;
+        visited(Visit::Special, direct.direct.len() + nested.nested.len());
         let common = Rc::new(Common {
             direct: direct
                 .direct
@@ -2304,7 +2341,7 @@ impl Specials {
                 .collect(),
         });
         self.common.insert(there.to_vec(), common.clone());
-        common
+        Ok(common)
     }
 
     /// The content of the projection `projection`.

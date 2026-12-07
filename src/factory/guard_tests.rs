@@ -3835,8 +3835,225 @@ fn the_walks_stay_bounded() {
                 passed(exactly_the_runs_commits)
             },
         ),
+        (
+            "one merge whose one tree meets a different parent at each route, past the bound",
+            |run| {
+                one_tree_many_routes(run);
+                too_large_at(ONCE_REFUSED)
+            },
+        ),
+        (
+            "one merge whose one tree meets a different parent at each route, within the bound",
+            |run| {
+                one_tree_many_routes(run);
+                passed_at(ONCE_PASSED)
+            },
+        ),
+        (
+            "a merge of two worker's merges that cross a published layout, past the bound",
+            |run| {
+                crossed_layouts(run);
+                too_large_at(CROSSED_REFUSED)
+            },
+        ),
+        (
+            "a merge of two worker's merges that cross a published layout, within the bound",
+            |run| {
+                crossed_layouts(run);
+                passed_at(CROSSED_PASSED)
+            },
+        ),
     ];
     check_rows(rows);
+}
+
+/// Construction 4 (one merge's names paid once per route): sizes, and the
+/// entries in all under which the run is refused and passes. The count is
+/// 913 before K-14 and 24,764 after it, nearly all names the special-file
+/// check compares (about ROUTES x NAMES).
+const ROUTES: usize = 150;
+const NAMES: usize = 150;
+const ONCE_REFUSED: usize = 3_000;
+const ONCE_PASSED: usize = 26_000;
+/// Construction 3 made by the worker: folders on each of the two levels that
+/// cross, folders below them, and the names every leaf holds besides. The
+/// count is 1,436 before K-14 and 20,940 after it, nearly all names the
+/// special-file check compares or scans (about CROSSED x CROSSED x
+/// (2 x FANNED + BESIDE)).
+const CROSSED: usize = 20;
+const FANNED: usize = 20;
+const BESIDE: usize = 3;
+const CROSSED_REFUSED: usize = 3_000;
+const CROSSED_PASSED: usize = 22_000;
+
+/// A refusal of the run as too large under `entries` in all.
+fn too_large_at(entries: usize) -> Case {
+    Case {
+        bounds: Bounds {
+            entries_in_all: entries,
+            ..Bounds::DEFAULT
+        },
+        ..refused(
+            GuardRule::Repository,
+            GuardSubject::Repository,
+            GuardReason::TooLarge,
+        )
+    }
+}
+
+/// A pass of the run, its new commits the run's, under `entries` in all.
+fn passed_at(entries: usize) -> Case {
+    Case {
+        bounds: Bounds {
+            entries_in_all: entries,
+            ..Bounds::DEFAULT
+        },
+        ..passed(exactly_the_runs_commits)
+    }
+}
+
+/// The name `prefix` and `number`, as bytes.
+fn numbered(prefix: &str, number: usize) -> Vec<u8> {
+    format!("{prefix}{number:05}").into_bytes()
+}
+
+/// A tree with one `.gitattributes`.
+fn special_leaf(run: &Run) -> Oid {
+    let special = run.world.repository.blob(b"g").unwrap();
+    tree_of(run, &[(b".gitattributes".to_vec(), REGULAR, special)])
+}
+
+/// The tree `root` with the folders `<prefix><n>` of `trees` added.
+fn with_folders(run: &Run, root: Oid, prefix: &str, trees: &[Oid]) -> Oid {
+    let mut entries = entries_of(run, root);
+    for (number, tree) in trees.iter().enumerate() {
+        entries.push((numbered(prefix, number), FOLDER, *tree));
+    }
+    tree_of(run, &entries)
+}
+
+/// An older published primary commit with the tree `tree`, and the
+/// published primary on it, which has the old primary's tree again. Returns
+/// the primary and the older commit.
+fn older_primary(run: &mut Run, tree: Oid) -> (Oid, Oid) {
+    let root = run.world.repository.find_commit(run.p).unwrap().tree_id();
+    let older = run.world.commit(&CommitSpec {
+        tree: Some(tree),
+        author_time: 600,
+        commit_time: 600,
+        parents: &[run.p],
+        message: b"older with specials",
+        ..CommitSpec::default()
+    });
+    let primary = run.world.commit(&CommitSpec {
+        tree: Some(root),
+        author_time: 700,
+        commit_time: 700,
+        parents: &[older],
+        message: b"primary without them",
+        ..CommitSpec::default()
+    });
+    publish_primary(run, primary);
+    (primary, older)
+}
+
+/// A worker's commit on `parents` with the tree `tree`, told apart by
+/// `message`.
+fn worker_tree(run: &Run, parents: &[Oid], tree: Oid, message: &str) -> Oid {
+    run.world.commit(&CommitSpec {
+        tree: Some(tree),
+        message: message.as_bytes(),
+        ..run.worker_spec(parents, &[])
+    })
+}
+
+/// Construction 4. An older published primary commit holds `ROUTES`
+/// folders `f`, each one tree of folders `h` (`NAMES`) and `g` (`ROUTES`),
+/// each a leaf with a `.gitattributes`. Two merges of it with the primary
+/// keep, below each `f<r>`, only `g<r>`, and every `h`; a merge of those two
+/// puts every `f` at one tree, the `h` without the first: its names are
+/// compared once per route, against a different parent each time.
+fn one_tree_many_routes(run: &mut Run) {
+    let leaf = special_leaf(run);
+    let h: Vec<(Vec<u8>, u32, Oid)> = (0..NAMES)
+        .map(|number| (numbered("h", number), FOLDER, leaf))
+        .collect();
+    let g: Vec<(Vec<u8>, u32, Oid)> = (0..ROUTES)
+        .map(|number| (numbered("g", number), FOLDER, leaf))
+        .collect();
+    let every = tree_of(run, &[h.clone(), g.clone()].concat());
+    let root = run.world.repository.find_commit(run.p).unwrap().tree_id();
+    let old = with_folders(run, root, "f", &vec![every; ROUTES]);
+    let (primary, older) = older_primary(run, old);
+    let gs: Vec<Oid> = g
+        .iter()
+        .map(|one| tree_of(run, std::slice::from_ref(one)))
+        .collect();
+    let keeps_g = with_folders(run, root, "f", &gs);
+    let keeps_g = worker_tree(run, &[primary, older], keeps_g, "keeps g");
+    let hs = tree_of(run, &h);
+    let keeps_h = with_folders(run, root, "f", &vec![hs; ROUTES]);
+    let keeps_h = worker_tree(run, &[primary, older], keeps_h, "keeps h");
+    let fewer = tree_of(run, &h[1..]);
+    let merged = with_folders(run, root, "f", &vec![fewer; ROUTES]);
+    let merge = worker_tree(run, &[keeps_g, keeps_h], merged, "merge");
+    let s = run.s;
+    tip(run, &[s, merge], &[WORK], |spec| spec);
+}
+
+/// Construction 3 made by the worker. An older published primary commit
+/// holds, below `p<a>/q<b>/r<c>` (`CROSSED`, `CROSSED`, `FANNED`), one tree
+/// of folders `x` and `y` (`CROSSED` each) and `z` (`BESIDE`), each a leaf
+/// with a `.gitattributes`. One merge of it with the primary keeps there
+/// every `z` and `x<a>`, another every `y<b>`; a merge of those two keeps
+/// every `z` but the first: it meets each (a, b) pair once.
+fn crossed_layouts(run: &mut Run) {
+    let leaf = special_leaf(run);
+    let named = |prefix: &str, count: usize| -> Vec<(Vec<u8>, u32, Oid)> {
+        (0..count)
+            .map(|number| (numbered(prefix, number), FOLDER, leaf))
+            .collect()
+    };
+    let (x, y, z) = (named("x", CROSSED), named("y", CROSSED), named("z", BESIDE));
+    let fan = |run: &Run, tree: Oid| {
+        let entries: Vec<(Vec<u8>, u32, Oid)> = (0..FANNED)
+            .map(|number| (numbered("r", number), FOLDER, tree))
+            .collect();
+        tree_of(run, &entries)
+    };
+    let level = |run: &Run, trees: &[Oid]| {
+        let entries: Vec<(Vec<u8>, u32, Oid)> = trees
+            .iter()
+            .enumerate()
+            .map(|(number, tree)| (numbered("q", number), FOLDER, *tree))
+            .collect();
+        tree_of(run, &entries)
+    };
+    let root = run.world.repository.find_commit(run.p).unwrap().tree_id();
+    let full = tree_of(run, &[x.clone(), y.clone(), z.clone()].concat());
+    let full = level(run, &vec![fan(run, full); CROSSED]);
+    let old = with_folders(run, root, "p", &vec![full; CROSSED]);
+    let (primary, older) = older_primary(run, old);
+    let firsts: Vec<Oid> = (0..CROSSED)
+        .map(|a| {
+            let kept = tree_of(run, &[z.clone(), vec![x[a].clone()]].concat());
+            level(run, &vec![fan(run, kept); CROSSED])
+        })
+        .collect();
+    let firsts = with_folders(run, root, "p", &firsts);
+    let firsts = worker_tree(run, &[primary, older], firsts, "keeps x");
+    let seconds: Vec<Oid> = (0..CROSSED)
+        .map(|b| fan(run, tree_of(run, &[y[b].clone()])))
+        .collect();
+    let seconds = level(run, &seconds);
+    let seconds = with_folders(run, root, "p", &vec![seconds; CROSSED]);
+    let seconds = worker_tree(run, &[primary, older], seconds, "keeps y");
+    let fewer = tree_of(run, &z[1..]);
+    let fewer = level(run, &vec![fan(run, fewer); CROSSED]);
+    let merged = with_folders(run, root, "p", &vec![fewer; CROSSED]);
+    let merge = worker_tree(run, &[firsts, seconds], merged, "merge");
+    let s = run.s;
+    tip(run, &[s, merge], &[WORK], |spec| spec);
 }
 
 /// A worker's commit on `parent` with the tree `tree`, with a message ground
@@ -4057,7 +4274,8 @@ impl Fuzz<'_> {
 /// K-14's special-file check answers as the per-path rule does, on random
 /// histories of small trees: each a base, two changes of it, and up to four
 /// merges in a row that mix their parents name by name and sometimes change
-/// the mixture, one check's memo shared along the history.
+/// the mixture, checked against no parent, one, both, or both and the base,
+/// one check's memo shared along the history, a refusal included.
 #[test]
 fn special_files_follow_the_per_path_rule() {
     let world = World::new();
@@ -4074,7 +4292,7 @@ fn special_files_follow_the_per_path_rule() {
         blobs,
         dice: Dice(0x9E37_79B9_7F4A_7C15),
     };
-    let (mut passed, mut refused, mut descended) = (0, 0, 0);
+    let (mut passed, mut refused, mut descended, mut three_parents) = (0, 0, 0, 0);
     let mut wrong = Vec::new();
     for history in 0..FUZZ_HISTORIES {
         let base = fuzz.random(3);
@@ -4088,9 +4306,11 @@ fn special_files_follow_the_per_path_rule() {
             if fuzz.dice.percent(30) {
                 tree = fuzz.mutate(tree, 3);
             }
+            let three = [parents[0], parents[1], base];
             let given: &[Oid] = match fuzz.dice.below(10) {
                 0 => &[],
                 1 => &parents[..1],
+                2 | 3 => &three,
                 _ => &parents,
             };
             let expected = fuzz.per_path(tree, given);
@@ -4106,11 +4326,16 @@ fn special_files_follow_the_per_path_rule() {
                 ));
             }
             if !actual {
+                // The memo goes on to the next merge of the same parents,
+                // so a refusal must leave nothing in it that answers later.
                 refused += 1;
-                break;
+                continue;
             }
             passed += 1;
-            if given.len() == 2
+            if given.len() == 3 {
+                three_parents += 1;
+            }
+            if given.len() >= 2
                 && given
                     .iter()
                     .all(|parent| fuzz.special_paths(*parent) != fuzz.special_paths(tree))
@@ -4121,10 +4346,10 @@ fn special_files_follow_the_per_path_rule() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // The histories reach both answers, and merges that pass while they
-    // differ from both parents.
+    // The histories reach both answers, merges that pass while they differ
+    // from every parent, and merges of three parents that pass.
     assert!(
-        passed > 1000 && refused > 500 && descended > 200,
-        "{passed} {refused} {descended}"
+        passed > 1000 && refused > 500 && descended > 200 && three_parents > 200,
+        "{passed} {refused} {descended} {three_parents}"
     );
 }
