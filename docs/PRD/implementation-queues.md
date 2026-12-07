@@ -6,7 +6,7 @@ manyhands_kind: document
 ---
 # Implementation Queues Product Requirements Document
 
-**Status:** Approved by the owner, 2026-12-04, version 0.2 included. Version 0.3's amendments were approved with Wave 07 Cycle 04's design on 2026-12-05, and the version on 2026-12-06. Version 0.4's amendments were approved with Wave 07 Cycle 05's design on 2026-12-06, and the owner's decisions 11, 16 and 17 to 20 of 2026-12-07 are recorded in it; the version itself is not yet approved.
+**Status:** Approved by the owner, 2026-12-04, version 0.2 included. Version 0.3's amendments were approved with Wave 07 Cycle 04's design on 2026-12-05, and the version on 2026-12-06. Version 0.4's amendments were approved with Wave 07 Cycle 05's design on 2026-12-06, and the owner's decisions 11, 16 and 17 to 20 of 2026-12-07 are recorded in it; the version was approved on 2026-12-07, with the Cycle's review.
 
 **Version:** 0.4
 
@@ -22,7 +22,7 @@ manyhands_kind: document
 - `MH-DISPATCH-002`: the forges' CI configuration is a person's to change, never an agent's (decision 17), so a ticket that needs one is done by a person.
 - `MH-DISPATCH-003`: the third clause, "changes something outside what the agent may publish", is judged on the run's net result, as the RFC's decision 7 says; the status and the reserved fields of the ticket's files are checked in every commit of the run as well, by the Cycle document's decision 1, so a run that sets a reserved status in one commit and restores it in a later one is still refused.
 - `MH-WORKFLOW-002`: a clean merge of the primary branch keeps an approval only when it merges file by file without renames and the close's own merge does not conflict (the Cycle document's decisions 2 and 6); a later approval cures two on parallel lines (decision 11); a key added to the ticket's front matter after the approval voids it (decision 16); a commit with no parents changes the status only when its `ticket.md` has one (decision 20); a commit at the factory's address that the dispatcher did not publish voids it (decision 12).
-- Approved by the owner: the amendments with the Cycle's design, 2026-12-06; decisions 11, 16 and 17 to 20, 2026-12-07. The version itself is not yet approved.
+- Approved by the owner: the amendments with the Cycle's design, 2026-12-06; decisions 11, 16 and 17 to 20, 2026-12-07; the version, 2026-12-07, with the Cycle's review.
 
 ### 0.3 - 2026-12-06
 

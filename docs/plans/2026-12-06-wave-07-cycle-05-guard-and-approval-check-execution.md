@@ -241,3 +241,4 @@ Deferred to the final review's fix wave:
   - D-43 (m-5): `Visit`'s doc and the overrun message call graph questions and commits "entries".
   - D-44 (m-6): a literal backslash in operator text is not escaped, so `\u{202e}` spelled out reads like the escaped character.
   - Noted out of scope: default-ignorable characters outside `Cf` (U+115F, U+3164 and the like) are not escaped in operator text.
+- Review approval (2026-12-07): the owner approved the Cycle for closure ("Approved, close it, and approve PRD 0.4 too"), and PRD version 0.4 with it (decision 22); the PRD's status line and 0.4 changelog record it. The ticket's status is set to `done` and it is closed with `ticket close` after its preview; the Cycle document, design and plan are promoted after it, and Cycle 05 is ticked in the Wave 07 document.
