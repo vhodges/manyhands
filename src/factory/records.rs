@@ -51,11 +51,11 @@ pub struct RunRecord {
 }
 
 /// What the factory holds about a ticket besides its runs. Each reason is the
-/// text the caller wrote; `worker_since` is kept as given.
+/// text the caller wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TicketStateRecord {
     pub worker: Option<String>,
-    pub worker_since: Option<String>,
+    pub worker_since: Option<OffsetDateTime>,
     pub flagged: Option<String>,
     pub parked: Option<String>,
     pub stuck: Option<String>,
@@ -79,12 +79,12 @@ impl StopKind {
 
 /// The kind of a ticket event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventKind {
+pub enum TicketEventKind {
     Comment,
     Change,
 }
 
-impl EventKind {
+impl TicketEventKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Comment => "comment",
@@ -122,7 +122,11 @@ pub fn next_sequence(transaction: &Transaction) -> Result<i64, FactoryStoreError
 
 /// `at` as the store keeps it: UTC with nine fractional digits.
 fn stamp(at: OffsetDateTime) -> Result<String, FactoryStoreError> {
-    let at = at.to_offset(UtcOffset::UTC);
+    let Some(at) = at.checked_to_offset(UtcOffset::UTC) else {
+        return Err(FactoryStoreError::Corrupt(format!(
+            "the time {at}, past UTC's range"
+        )));
+    };
     if !(0..=9999).contains(&at.year()) {
         return Err(FactoryStoreError::Corrupt(format!(
             "the time {at}, outside the years 0 to 9999"
@@ -142,8 +146,9 @@ fn stamp(at: OffsetDateTime) -> Result<String, FactoryStoreError> {
 
 fn unstamp(text: &str) -> Result<OffsetDateTime, FactoryStoreError> {
     OffsetDateTime::parse(text, &Rfc3339)
-        .map(|at| at.to_offset(UtcOffset::UTC))
-        .map_err(|_| FactoryStoreError::Corrupt(format!("the time {text:?}")))
+        .ok()
+        .and_then(|at| at.checked_to_offset(UtcOffset::UTC))
+        .ok_or_else(|| FactoryStoreError::Corrupt(format!("the time {text:?}")))
 }
 
 fn unstamp_option(text: Option<String>) -> Result<Option<OffsetDateTime>, FactoryStoreError> {
@@ -499,23 +504,33 @@ impl FactoryStore {
         if !self.has_dispatcher()? {
             return Ok(None);
         }
-        Ok(self
+        let row = self
             .connection
             .query_row(
                 "SELECT worker, worker_since, flagged, parked, stuck FROM ticket_state
                  WHERE source = ?1 AND ticket = ?2",
                 params![source.as_str(), ticket.to_string()],
                 |row| {
-                    Ok(TicketStateRecord {
-                        worker: row.get(0)?,
-                        worker_since: row.get(1)?,
-                        flagged: row.get(2)?,
-                        parked: row.get(3)?,
-                        stuck: row.get(4)?,
-                    })
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
                 },
             )
-            .optional()?)
+            .optional()?;
+        row.map(|(worker, worker_since, flagged, parked, stuck)| {
+            Ok(TicketStateRecord {
+                worker,
+                worker_since: unstamp_option(worker_since)?,
+                flagged,
+                parked,
+                stuck,
+            })
+        })
+        .transpose()
     }
 
     /// The tickets of `source` that a worker holds, with the worker, by
@@ -545,6 +560,7 @@ impl FactoryStore {
         ticket: &ItemId,
         state: &TicketStateRecord,
     ) -> Result<(), FactoryStoreError> {
+        let worker_since = state.worker_since.map(stamp).transpose()?;
         let transaction = self.write_transaction()?;
         transaction.execute(
             "INSERT OR REPLACE INTO ticket_state
@@ -554,7 +570,7 @@ impl FactoryStore {
                 source.as_str(),
                 ticket.to_string(),
                 state.worker,
-                state.worker_since,
+                worker_since,
                 state.flagged,
                 state.parked,
                 state.stuck
@@ -570,7 +586,7 @@ impl FactoryStore {
         &self,
         source: &RepositoryUrl,
         ticket: &ItemId,
-        kind: EventKind,
+        kind: TicketEventKind,
         sequence: i64,
     ) -> Result<bool, FactoryStoreError> {
         if !self.has_dispatcher()? {

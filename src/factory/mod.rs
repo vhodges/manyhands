@@ -62,7 +62,7 @@ pub use read::{
     read_definition_set, read_definition_tree,
 };
 pub use records::{
-    DispatcherStateRecord, EventKind, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind,
+    DispatcherStateRecord, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind, TicketEventKind,
     TicketStateRecord, next_sequence,
 };
 pub use store::{

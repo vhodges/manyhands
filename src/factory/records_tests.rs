@@ -6,7 +6,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use super::approval::FactoryRecords;
 use super::records::{
-    EventKind, RecordsSnapshot, RepositoryRecord, StopKind, TicketStateRecord, next_sequence,
+    RecordsSnapshot, RepositoryRecord, StopKind, TicketEventKind, TicketStateRecord, next_sequence,
 };
 use super::store::{ApprovedBy, FactoryStore, FactoryStoreError};
 use super::{DefinitionDigest, RepositoryUrl, WORKFLOW_PATH};
@@ -42,6 +42,8 @@ const TABLES: [&str; 14] = [
     "dispatcher_state",
     "repository_polls",
 ];
+
+type Reading = Result<(), FactoryStoreError>;
 
 fn source() -> RepositoryUrl {
     RepositoryUrl::parse("host:org/repo").unwrap()
@@ -106,7 +108,7 @@ fn assert_readers_empty(store: &FactoryStore) {
     assert_eq!(store.last_run(&source(), &ticket(), "agent").unwrap(), None);
     assert_eq!(store.ticket_state(&source(), &ticket()).unwrap(), None);
     assert_eq!(store.held(&source()).unwrap(), vec![]);
-    for kind in [EventKind::Comment, EventKind::Change] {
+    for kind in [TicketEventKind::Comment, TicketEventKind::Change] {
         assert!(!store.events_after(&source(), &ticket(), kind, 0).unwrap());
     }
     assert_eq!(store.take_stop_requests(0).unwrap(), vec![]);
@@ -418,6 +420,42 @@ fn the_order_only_grows() {
         (at(40), None, None)
     );
     assert_eq!(number(&store, "SELECT COUNT(*) FROM dispatcher_state"), 1);
+
+    // A stored time that parses but has no UTC form is corrupt, not a panic;
+    // so is an instant that has none to write.
+    let past_utc = "9999-12-31T23:59:59-01:00";
+    let ticket_state = TicketStateRecord::default();
+    store
+        .set_ticket_state(&source(), &ticket(), &ticket_state)
+        .unwrap();
+    let readers: [(&str, &dyn Fn() -> Reading); 4] = [
+        (
+            "UPDATE factory_repositories SET registered_at = ?1",
+            &|| store.repository(&source()).map(drop),
+        ),
+        ("UPDATE ticket_state SET worker_since = ?1", &|| {
+            store.ticket_state(&source(), &ticket()).map(drop)
+        }),
+        ("UPDATE repository_polls SET polled_at = ?1", &|| {
+            store.polls().map(drop)
+        }),
+        ("UPDATE dispatcher_state SET heartbeat_at = ?1", &|| {
+            store.dispatcher_state().map(drop)
+        }),
+    ];
+    for (sql, read) in readers {
+        store.connection.execute(sql, params![past_utc]).unwrap();
+        assert!(
+            matches!(read(), Err(FactoryStoreError::Corrupt(_))),
+            "{sql}"
+        );
+    }
+    let edge =
+        OffsetDateTime::parse(past_utc, &time::format_description::well_known::Rfc3339).unwrap();
+    assert!(matches!(
+        store.register_repository(&source(), "repo", "/x", edge),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
 }
 
 /// K-4: `FactoryRecords` answers from the rows of one source, and a row it
@@ -709,17 +747,17 @@ fn a_began_status_is_written_once() {
             .events_after(&source(), &ticket(), kind, sequence)
             .unwrap()
     };
-    assert!(after(EventKind::Comment, 4));
-    assert!(!after(EventKind::Comment, 5));
-    assert!(after(EventKind::Change, 8));
-    assert!(!after(EventKind::Change, 9));
-    assert!(!after(EventKind::Comment, 9));
+    assert!(after(TicketEventKind::Comment, 4));
+    assert!(!after(TicketEventKind::Comment, 5));
+    assert!(after(TicketEventKind::Change, 8));
+    assert!(!after(TicketEventKind::Change, 9));
+    assert!(!after(TicketEventKind::Comment, 9));
 
     // Ticket state: absent, written, replaced; `held` lists the workers.
     assert_eq!(store.ticket_state(&source(), &ticket()).unwrap(), None);
     let state = TicketStateRecord {
         worker: Some("worker one".to_owned()),
-        worker_since: Some("2027-01-15T08:00:00Z".to_owned()),
+        worker_since: Some(at(0)),
         flagged: Some("needs a person".to_owned()),
         parked: None,
         stuck: Some("stuck".to_owned()),
