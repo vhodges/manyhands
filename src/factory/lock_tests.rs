@@ -10,10 +10,20 @@ fn mode(path: &std::path::Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+const UMASK_CHILD: &str = "MANYHANDS_LOCK_TEST_UMASK_CHILD";
+
 #[test]
 fn one_holder_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("factory.lock");
+
+    if std::env::var_os(UMASK_CHILD).is_some() {
+        // Run again under a umask that removes the group and other read bits:
+        // the lock file is still created read-only for everyone.
+        let _lock = FactoryLock::acquire(&path).unwrap();
+        assert_eq!(mode(&path), 0o444);
+        return;
+    }
 
     // Absent: no holder, and asking does not create the file.
     assert_eq!(lock_held(&path), Ok(false));
@@ -41,6 +51,18 @@ fn one_holder_at_a_time() {
     assert_eq!(FactoryLock::acquire(&before).unwrap_err(), LockError::Held);
     drop(held);
     assert!(FactoryLock::acquire(&before).is_ok());
+
+    // The same test again, in a child under umask 077 (no `unsafe` needed to
+    // change this process's own umask).
+    let status = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 077; exec \"$0\" --exact factory::lock_tests::one_holder_at_a_time")
+        .arg(std::env::current_exe().unwrap())
+        .env(UMASK_CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "the lock file is 0444 under umask 077");
 }
 
 #[test]

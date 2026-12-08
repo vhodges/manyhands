@@ -24,12 +24,20 @@ fn shell(script: &str, arguments: &[&std::path::Path]) -> Vec<String> {
     command
 }
 
-/// A sleeper that lets a real child run for a moment: the notice's limit is
-/// still counted in the durations passed, not in time.
-fn brief(duration: Duration) {
-    assert_eq!(duration, Duration::from_millis(100));
-    std::thread::sleep(Duration::from_millis(5));
+/// A sleeper for a real child: it yields and counts, and panics past a cap so
+/// that a hung command fails the test. It waits for nothing; give it a limit
+/// that cannot run out.
+fn yielding(calls: &mut u64) -> impl FnMut(Duration) + '_ {
+    move |duration| {
+        assert_eq!(duration, Duration::from_millis(100));
+        *calls += 1;
+        assert!(*calls < 5_000_000, "the command never finished");
+        std::thread::yield_now();
+    }
 }
+
+/// A limit that the cap above is reached long before.
+const NEVER: Duration = Duration::from_secs(1 << 40);
 
 #[test]
 fn values_are_cleaned_and_cut() {
@@ -62,12 +70,13 @@ fn the_command_gets_its_environment_and_standard_input() {
         &[env_file.as_path(), input_file.as_path()],
     );
 
+    let mut calls = 0;
     let outcome = send_notice(
         Some(&command),
         &notice(),
         &log,
-        Duration::from_secs(30),
-        &mut brief,
+        NEVER,
+        &mut yielding(&mut calls),
     );
     assert_eq!(outcome, NoticeOutcome::Sent);
     assert!(!log.exists(), "a command replaces the log");
@@ -128,8 +137,8 @@ fn the_command_gets_its_environment_and_standard_input() {
             Some(&failing),
             &notice(),
             &log,
-            Duration::from_secs(30),
-            &mut brief
+            NEVER,
+            &mut yielding(&mut calls)
         ),
         NoticeOutcome::Failed(Some(1))
     );
@@ -144,8 +153,8 @@ fn the_command_gets_its_environment_and_standard_input() {
             Some(&missing),
             &notice(),
             &log,
-            Duration::from_secs(30),
-            &mut brief
+            NEVER,
+            &mut yielding(&mut calls)
         ),
         NoticeOutcome::SpawnFailed(std::io::ErrorKind::NotFound)
     );

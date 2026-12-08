@@ -126,7 +126,7 @@ pub fn lock_held(path: &Path) -> Result<bool, LockError> {
 mod unix {
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::Path;
 
     use super::LockError;
@@ -153,7 +153,11 @@ mod unix {
             .custom_flags(OPEN_FLAGS | libc::O_CREAT | libc::O_EXCL)
             .open(path)
         {
-            Ok(file) => Ok(Some(file)),
+            // The umask may have removed read bits: make it exactly 0444.
+            Ok(file) => file
+                .set_permissions(std::fs::Permissions::from_mode(0o444))
+                .map(|()| Some(file))
+                .map_err(|e| LockError::Io(e.kind())),
             // Another process made it between the two opens: open it once more.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open_existing(path)
                 .map(Some)
