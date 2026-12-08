@@ -9,7 +9,7 @@ wave: '07'
 id: 01M91AM8JV71BNVYGNJHXTCAPR
 title: 'Wave 07 Cycle 06: The dispatcher: setup, store and choosing work'
 type: cycle
-status: in_progress
+status: review
 project: manyhands
 team: core
 manyhands_managed: true
