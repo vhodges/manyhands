@@ -1908,11 +1908,12 @@ fn every_data_root_describes_the_data_of_a_golden_and_every_data_has_one_root() 
 
 /// The result codes no fixture can produce, each with the reason. Every
 /// other code is the code of a golden envelope.
-const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 4] = [
+const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 6] = [
     (
         ResultCode::CommandUnavailable,
-        "a CLI code for a planned verb, and no verb is planned once poll once is bound \
-         (R-8); startup_tests.rs pins its answer on a test-only planned spec",
+        "a CLI code for a planned verb or flag: `factory run --once` and `--until-idle` and \
+         `factory status --watch` and `--id` answer it until Cycle 06b; startup_tests.rs pins \
+         its answer on a test-only planned spec",
     ),
     (
         ResultCode::RemoteUnavailable,
@@ -1931,6 +1932,17 @@ const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 4] = [
         "a library test pins it (setup::publish_tests): the remote's primary already holds a \
          configuration, a decision a local remote makes as well as an SSH one, so the SSH \
          case does not repeat it",
+    ),
+    (
+        ResultCode::PlatformUnsupported,
+        "the factory's commands answer it off Linux only, and no fixture runs off Linux; the \
+         registry's tables pin its class and message",
+    ),
+    (
+        ResultCode::FactoryRunning,
+        "the factory's commands answer it while a dispatcher holds the machine's lock, which \
+         no mutation fixture takes; a factory library test pins it with a lock in a temporary \
+         directory",
     ),
 ];
 
@@ -1966,7 +1978,7 @@ fn code_differences(
 /// can produce. Every other code is the code of a golden under
 /// `tests/fixtures/mutation_v1`, so that a front end can see what the
 /// boundary's own envelope of it looks like, with the actions it offers.
-const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 8] = [
+const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 10] = [
     (
         ResultCode::UsageError,
         "a CLI parse result; no command of execute or prepare returns it",
@@ -1999,6 +2011,14 @@ const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 8] = [
     ),
     (
         ResultCode::RemoteAlreadySetUp,
+        "no fixture can produce it; see CODES_NO_FIXTURE_CAN_PRODUCE",
+    ),
+    (
+        ResultCode::PlatformUnsupported,
+        "no fixture can produce it; see CODES_NO_FIXTURE_CAN_PRODUCE",
+    ),
+    (
+        ResultCode::FactoryRunning,
         "no fixture can produce it; see CODES_NO_FIXTURE_CAN_PRODUCE",
     ),
 ];

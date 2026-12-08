@@ -91,7 +91,7 @@ pub use records::{
 };
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
-    ServiceSteps, SetupCode, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop,
+    ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop,
     prepare_directory, setup,
 };
 pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status};

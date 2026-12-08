@@ -165,14 +165,6 @@ pub struct RepositorySetup {
     pub clone_command: Option<String>,
 }
 
-/// The code of a setup's answer. `factory_running` is a code of the registry
-/// only once Cycle 06's task 8 adds it, and is its own value until then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupCode {
-    Code(ResultCode),
-    FactoryRunning,
-}
-
 /// What [`setup`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupReport {
@@ -197,23 +189,19 @@ impl SetupReport {
     /// `ok` when every repository is ready; else that of the first one that
     /// is not: `path_not_found` for a missing clone, the refusal's or the
     /// wait's code.
-    pub fn code(&self) -> SetupCode {
+    pub fn code(&self) -> ResultCode {
         match &self.stop {
-            Some(SetupStop::InvalidPath(_)) => SetupCode::Code(ResultCode::InvalidPath),
-            Some(SetupStop::InvalidConfiguration(_)) => {
-                SetupCode::Code(ResultCode::InvalidConfiguration)
-            }
-            Some(SetupStop::FactoryRunning) => SetupCode::FactoryRunning,
-            Some(SetupStop::Failed { code, .. }) => SetupCode::Code(*code),
+            Some(SetupStop::InvalidPath(_)) => ResultCode::InvalidPath,
+            Some(SetupStop::InvalidConfiguration(_)) => ResultCode::InvalidConfiguration,
+            Some(SetupStop::FactoryRunning) => ResultCode::FactoryRunning,
+            Some(SetupStop::Failed { code, .. }) => *code,
             None => self
                 .repositories
                 .iter()
                 .find(|repository| repository.state != RepositoryState::Ready)
-                .map_or(SetupCode::Code(ResultCode::Ok), |repository| {
-                    SetupCode::Code(match repository.state {
-                        RepositoryState::CloneMissing => ResultCode::PathNotFound,
-                        _ => repository.code.unwrap_or(ResultCode::InternalError),
-                    })
+                .map_or(ResultCode::Ok, |repository| match repository.state {
+                    RepositoryState::CloneMissing => ResultCode::PathNotFound,
+                    _ => repository.code.unwrap_or(ResultCode::InternalError),
                 }),
         }
     }

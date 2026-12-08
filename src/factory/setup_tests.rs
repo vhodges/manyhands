@@ -21,8 +21,8 @@ use time::OffsetDateTime;
 use super::setup::clone_command;
 use super::{
     CONFIG_TEMPLATE, Consent, FactoryLock, FactoryRecords, FactoryStore, LockError,
-    RecordsSnapshot, RefusalKind, RepositoryRecord, RepositoryState, RepositoryUrl, SetupCode,
-    SetupOptions, SetupReport, SetupSteps, SetupStop, prepare_directory, running, setup,
+    RecordsSnapshot, RefusalKind, RepositoryRecord, RepositoryState, RepositoryUrl, SetupOptions,
+    SetupReport, SetupSteps, SetupStop, prepare_directory, running, setup,
 };
 use crate::repository::{
     Clock, HostObservationDto, ProcessProbe, RepositoryService, SharedKeyRegistration,
@@ -378,8 +378,7 @@ fn names(path: &Path) -> Vec<String> {
 }
 
 fn expect_code(report: &SetupReport, code: ResultCode) -> Option<String> {
-    (report.code() != SetupCode::Code(code))
-        .then(|| format!("answered {:?}, expected {code:?}", report.code()))
+    (report.code() != code).then(|| format!("answered {:?}, expected {code:?}", report.code()))
 }
 
 fn report_failures(failures: Vec<String>) {
@@ -1227,7 +1226,7 @@ fn setup_refuses_while_a_dispatcher_runs() {
         let mut script = Script::new(Host::Unpinned);
         let key = world.key();
         let report = world.run(Some(&key), &mut script);
-        if report.code() != SetupCode::FactoryRunning
+        if report.code() != ResultCode::FactoryRunning
             || !matches!(report.stop, Some(SetupStop::FactoryRunning))
         {
             failures.push(format!("a held lock: {:?}", report.code()));
@@ -1258,7 +1257,7 @@ fn setup_refuses_while_a_dispatcher_runs() {
         let lock = world.lock();
         let options = world.options(None, &lock, probe);
         let report = setup(&options, &mut script);
-        let answered = report.code() == SetupCode::FactoryRunning;
+        let answered = report.code() == ResultCode::FactoryRunning;
         if answered != refused {
             failures.push(format!("{label}: answered {:?}", report.code()));
         }
