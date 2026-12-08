@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-eqzn3 (`01M91AM8JV71BNVYGNJHXTCAPR`). Cycle document: [Cycle 06](../Cycles/wave-07-cycle-06-dispatcher-foundations.md). Plan: [Cycle 06 implementation plan](2026-12-07-wave-07-cycle-06-dispatcher-foundations-implementation.md).
 
-Status: **draft**, revision 3, 2026-12-07. Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revision 3 has not been independently reviewed.
+Status: **approved**, 2026-12-07 (Cycle document decision 14), at revision 3 (`8892a7ef`), with the approval's edits in revision 4 (this status line). Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 and 4 have not been independently reviewed. Named edits E-1 to E-12 approved; implementation authorized (decision 15).
 
 ## Intent And Approval Boundary
 
