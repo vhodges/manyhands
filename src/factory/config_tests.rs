@@ -289,6 +289,26 @@ fn every_problem_is_reported() {
             vec![("repository[1].url", "duplicate_url")],
         ),
         (
+            "a repeated name whose first holder has an invalid URL",
+            format!(
+                "{OPERATOR}[[repository]]\nname = \"hub\"\nurl = \"https://example.com/org/hub\"\n[[repository]]\nname = \"hub\"\nurl = \"host:o/other\"\n"
+            ),
+            vec![
+                ("repository[0].url", "invalid_url"),
+                ("repository[1].name", "duplicate_name"),
+            ],
+        ),
+        (
+            "a repeated URL whose first holder has a misspelt key",
+            format!(
+                "{OPERATOR}[[repository]]\nname = \"hub\"\nnmae = \"x\"\nurl = \"git@example.com:org/hub.git\"\n[[repository]]\nname = \"other\"\nurl = \"ssh://git@example.com/org/hub\"\n"
+            ),
+            vec![
+                ("repository[0].nmae", "unknown_key"),
+                ("repository[1].url", "duplicate_url"),
+            ],
+        ),
+        (
             "an empty repository list",
             format!("{OPERATOR}repository = []\n"),
             vec![("repository", "empty_list")],

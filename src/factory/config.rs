@@ -310,6 +310,14 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
     }
 }
 
+/// The names and URLs the repository tables so far have, valid ones only,
+/// whatever else is wrong with their tables.
+#[derive(Default)]
+struct Seen {
+    names: Vec<String>,
+    urls: Vec<RepositoryUrl>,
+}
+
 /// The problems found so far, and what the agents' workers have used.
 #[derive(Default)]
 struct Reader {
@@ -415,28 +423,32 @@ impl Reader {
             self.add("repository", ConfigProblemCode::EmptyList);
         }
         let mut entries: Vec<RepositoryEntry> = Vec::new();
+        let mut seen = Seen::default();
         for (index, table) in tables.into_iter().enumerate() {
             let Some(table) = table else {
                 self.add(format!("repository[{index}]"), ConfigProblemCode::WrongType);
                 continue;
             };
-            if let Some(entry) = self.repository(index, table, &entries) {
+            if let Some(entry) = self.repository(index, table, &mut seen) {
                 entries.push(entry);
             }
         }
         entries
     }
 
-    /// One repository, checked against the `earlier` ones.
+    /// One repository, checked against the names and URLs of the tables
+    /// before it, whatever else is wrong with those, which it then joins.
     fn repository(
         &mut self,
         index: usize,
         table: &dyn TableLike,
-        earlier: &[RepositoryEntry],
+        seen: &mut Seen,
     ) -> Option<RepositoryEntry> {
         let location = format!("repository[{index}]");
         let mut name = None;
         let mut url = None;
+        let mut own_name = None;
+        let mut own_url = None;
         let mut failed = false;
         for (key, item) in table.iter() {
             let at = format!("{location}.{key}");
@@ -446,11 +458,15 @@ impl Reader {
                         self.add(at, ConfigProblemCode::InvalidName);
                         failed = true;
                     }
-                    Some(text) if earlier.iter().any(|entry| entry.name == text) => {
-                        self.add(at, ConfigProblemCode::DuplicateName);
-                        failed = true;
+                    Some(text) => {
+                        own_name = Some(text.clone());
+                        if seen.names.contains(&text) {
+                            self.add(at, ConfigProblemCode::DuplicateName);
+                            failed = true;
+                        } else {
+                            name = Some(text);
+                        }
                     }
-                    Some(text) => name = Some(text),
                     None => failed = true,
                 },
                 "url" => match self.string(&at, item) {
@@ -459,11 +475,15 @@ impl Reader {
                             self.add(at, ConfigProblemCode::InvalidUrl);
                             failed = true;
                         }
-                        Some(parsed) if earlier.iter().any(|entry| entry.url == parsed) => {
-                            self.add(at, ConfigProblemCode::DuplicateUrl);
-                            failed = true;
+                        Some(parsed) => {
+                            own_url = Some(parsed.clone());
+                            if seen.urls.contains(&parsed) {
+                                self.add(at, ConfigProblemCode::DuplicateUrl);
+                                failed = true;
+                            } else {
+                                url = Some((parsed, text));
+                            }
                         }
-                        Some(parsed) => url = Some((parsed, text)),
                     },
                     None => failed = true,
                 },
@@ -482,6 +502,8 @@ impl Reader {
                 failed = true;
             }
         }
+        seen.names.extend(own_name);
+        seen.urls.extend(own_url);
         if failed {
             return None;
         }
