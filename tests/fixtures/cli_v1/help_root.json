@@ -3036,6 +3036,84 @@
         ],
         "repository": "refused",
         "summary": "List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest."
+      },
+      {
+        "available": true,
+        "command": "factory setup",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--key",
+            "required": false,
+            "summary": "The private key file the factory registers as its shared key and selects.",
+            "value": "path"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule."
+      },
+      {
+        "available": true,
+        "command": "factory run",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--dry-run",
+            "required": false,
+            "summary": "Run one tick, record what it sees, write no dispatcher state and tell nobody, then stop.",
+            "value": null
+          },
+          {
+            "name": "--once",
+            "required": false,
+            "summary": "Run one tick and stop. Arrives with Cycle 06b.",
+            "value": null
+          },
+          {
+            "name": "--until-idle",
+            "required": false,
+            "summary": "Run until every worker is idle, then stop. Arrives with Cycle 06b.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped."
+      },
+      {
+        "available": true,
+        "command": "factory stop",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--now",
+            "required": false,
+            "summary": "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
+            "value": null
+          }
+        ],
+        "repository": "refused",
+        "summary": "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release."
+      },
+      {
+        "available": true,
+        "command": "factory status",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--watch",
+            "required": false,
+            "summary": "Keep showing the status as it changes. Arrives with Cycle 06b.",
+            "value": null
+          },
+          {
+            "name": "--id",
+            "required": false,
+            "summary": "Show one ticket's history in the factory. Arrives with Cycle 06b.",
+            "value": "ticket"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running."
       }
     ]
   },

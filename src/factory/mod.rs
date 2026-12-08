@@ -16,17 +16,28 @@
 
 mod agent;
 mod approval;
+mod choose;
+mod config;
 mod diff;
 mod digest;
+mod dispatcher;
 mod governance;
 mod guard;
 mod history;
 mod identity;
+mod lock;
 mod merge;
+mod notice;
+mod observe;
 mod paths;
+mod pause;
 mod problems;
 mod prompt;
+mod prompt_gate;
 mod read;
+mod records;
+mod setup;
+mod status;
 mod store;
 mod take;
 mod url;
@@ -37,8 +48,20 @@ pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
 };
+pub use choose::{
+    Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,
+    choose,
+};
+pub use config::{
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
+    RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
+};
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
+pub use dispatcher::{
+    Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
+    ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+};
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
     RepositoryGovernance, governance,
@@ -49,12 +72,29 @@ pub use guard::{
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
+pub use lock::{FactoryLock, LOCK_PATH, LockError, lock_held};
+pub use notice::{NOTICE_ENVIRONMENT, Notice, NoticeOutcome, clean_value, send_notice};
+pub use observe::{FetchRecord, ObserveError, record_fetch};
+pub use pause::{
+    CloneState, PauseInput, PauseReason, RepositoryFacts, Serving, SkipReason, serving,
+};
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};
+pub use prompt_gate::{GateHandle, PromptGate};
 pub use read::{
     AGENTS_DIRECTORY, DefinitionFile, DefinitionSet, FACTORY_DIRECTORY, WORKFLOW_PATH,
     read_definition_set, read_definition_tree,
 };
+pub use records::{
+    DispatcherStateRecord, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind, TicketEventKind,
+    TicketStateRecord, next_sequence, running,
+};
+pub use setup::{
+    Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
+    ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
+    prepare_directory, setup,
+};
+pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status};
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
     WaitingChange, WaitingFile, approved_coverage, waiting,
@@ -83,7 +123,13 @@ mod agent_tests;
 #[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
+mod choose_tests;
+#[cfg(test)]
+mod config_tests;
+#[cfg(test)]
 mod diff_tests;
+#[cfg(test)]
+mod dispatcher_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
@@ -95,17 +141,35 @@ mod history_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod notice_tests;
+#[cfg(test)]
+mod observe_tests;
 #[cfg(test)]
 mod paths_tests;
 #[cfg(test)]
+mod pause_tests;
+#[cfg(test)]
 mod problems_tests;
+#[cfg(test)]
+mod prompt_gate_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+mod records_tests;
+#[cfg(test)]
+mod setup_tests;
+#[cfg(test)]
+mod status_tests;
+#[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod url_tests;
 #[cfg(test)]

@@ -74,7 +74,7 @@ pub use blocker::{Blocker, Sleeper, WaitPolicy};
 pub(crate) use blocker::{BlockerRow, LiveHolder};
 mod liveness;
 #[doc(hidden)]
-pub use liveness::{ProcessProbe, this_host};
+pub use liveness::{ProcessProbe, SystemProbe, this_host};
 mod local_sync;
 mod mutation;
 #[cfg(unix)]
@@ -183,6 +183,11 @@ pub(crate) use remote::conflict_read::{
 #[cfg(test)]
 #[allow(unused_imports)] // Used by the source-included isolated SSH test runner.
 pub(crate) use remote::observation_tests;
+/// The poll's test seam, for the dispatcher's tests in `crate::factory` (Wave 07
+/// Cycle 06, design R-7).
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use remote::synthetic_fetch;
 const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
