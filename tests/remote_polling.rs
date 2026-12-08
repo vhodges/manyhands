@@ -1,7 +1,7 @@
 //! Whole one-shot polling acceptance over real authenticated loopback SSH.
 //! Public library only: no source inclusion, fabricated transport or cfg(test) hooks.
 #![allow(clippy::result_large_err)]
-pub use manyhands::{canonical, repository, runtime};
+pub use manyhands::{canonical, factory, repository, runtime};
 #[path = "support/ssh_harness.rs"]
 mod ssh_harness;
 #[path = "support/ssh_privacy.rs"]
@@ -255,6 +255,10 @@ const CASES: &[ssh_harness::Case] = &[
     (
         "poll_snapshot_detects_name_content_boundary_changes",
         snapshot_boundary_control,
+    ),
+    (
+        "factory_setup_approves_the_host_and_the_first_poll_records",
+        factory_setup_and_first_poll,
     ),
 ];
 
@@ -3481,4 +3485,219 @@ fn capture_controls() -> Result<(), FixtureError> {
     let n = p.no_push_baseline()?;
     p.no_push_since(n)?;
     p.finish()
+}
+
+/// No process of a dispatcher can be alive: the factory's store is new.
+struct NoProcess;
+impl ProcessProbe for NoProcess {
+    fn exists(&self, _: u32) -> bool {
+        false
+    }
+}
+fn factory_commits(
+    store: &factory::FactoryStore,
+    url: &factory::RepositoryUrl,
+    commits: &[git2::Oid],
+) -> Result<Vec<bool>, FixtureError> {
+    let snapshot = fixed(factory::RecordsSnapshot::load(store, url))?;
+    Ok(commits
+        .iter()
+        .map(|oid| factory::FactoryRecords::seen_from_remote(&snapshot, *oid))
+        .collect())
+}
+/// `factory setup` over SSH approves the host from its fingerprint and
+/// records what the remote published; the dispatcher's first tick polls over
+/// SSH again and records the commit a peer pushed since (design Testing, SSH).
+/// The case calls the library, with the lock in a temporary directory.
+fn factory_setup_and_first_poll() -> Result<(), FixtureError> {
+    let server = SshRemoteFixture::start()?;
+    let plain = fixed(std::fs::read(server.client_key_path()))?;
+    let key = fixed(ssh_key::PrivateKey::read_openssh_file(
+        server.client_key_path(),
+    ))?;
+    let mut salt = vec![0; 16];
+    ssh_key::rand_core::RngCore::fill_bytes(&mut ssh_key::rand_core::OsRng, &mut salt);
+    let encrypted = fixed(
+        fixed(key.encrypt_with(
+            ssh_key::Cipher::Aes256Ctr,
+            ssh_key::Kdf::Bcrypt { salt, rounds: 1 },
+            ssh_key::rand_core::RngCore::next_u32(&mut ssh_key::rand_core::OsRng),
+            PASSWORD,
+        ))?
+        .to_openssh(ssh_key::LineEnding::LF),
+    )?;
+    fixed(std::fs::write(
+        server.client_key_path(),
+        encrypted.as_bytes(),
+    ))?;
+    let dir = fixed(tempfile::Builder::new().prefix("f").tempdir())?;
+    let url = server.url();
+    let mut probes = vec![
+        plain.clone(),
+        encrypted.as_bytes().to_vec(),
+        PASSWORD.as_bytes().to_vec(),
+        url.clone().into_bytes(),
+    ];
+    probes.extend(
+        plain
+            .split(|b| *b == b'\n')
+            .filter(|s| s.len() > 40)
+            .map(<[u8]>::to_vec),
+    );
+    ssh_privacy::save(&probes)?;
+    // The store names each repository by its URL, as `factory.toml` does, so
+    // the URL is looked for in the events and the logs and not in the store.
+    let store_probes: Vec<Vec<u8>> = probes
+        .iter()
+        .filter(|probe| probe.as_slice() != url.as_bytes())
+        .cloned()
+        .collect();
+
+    // The remote, as a peer seeds it: the repository's configuration naming
+    // `origin`.
+    let peer_root = dir.path().join("peer");
+    let peer = clone_owned(&server, &peer_root)?;
+    let peer_service = fixed(RepositoryService::open_at(&dir.path().join("peer-data")))?;
+    fixed(peer_service.enable(EnableRepositoryRequest {
+        root: peer_root.clone(),
+        primary_branch: "main".into(),
+        identity: None,
+        operation_id: OperationId::new(),
+    }))?;
+    let mut config = fixed(std::fs::read_to_string(
+        peer_root.join(".manyhands/config.toml"),
+    ))?;
+    config.push_str("publication_remote = \"origin\"\n");
+    let seed = commit(
+        &peer,
+        fixed(peer.refname_to_id(MAIN))?,
+        &[
+            (".manyhands/config.toml", Some((config.as_bytes(), MODE))),
+            (
+                TP,
+                Some((source(T, "Fixture ticket", "seed\n").as_bytes(), MODE)),
+            ),
+        ],
+    )?;
+    install(&peer, MAIN, seed)?;
+    push_peer(&peer, &server, MAIN)?;
+
+    // The operator's side: `factory.toml` and a clone of the remote.
+    let directory = dir.path().join("factory");
+    fixed(factory::prepare_directory(&directory))?;
+    fixed(std::fs::write(
+        directory.join(factory::CONFIG_FILE),
+        format!(
+            "operator = \"Olive Operator <olive@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"{url}\"\n"
+        ),
+    ))?;
+    let clone_root = directory.join("clones/hub");
+    clone_owned(&server, &clone_root)?;
+
+    let lock = dir.path().join("factory.lock");
+    let options = factory::SetupOptions {
+        directory: &directory,
+        key: Some(server.client_key_path()),
+        lock: &lock,
+        probe: &NoProcess,
+        clock: Arc::new(SystemClock),
+    };
+    let report = {
+        let mut credentials = session();
+        let cancel = CancellationToken::new();
+        let mut steps = factory::ServiceSteps::new(
+            &mut credentials,
+            &cancel,
+            |_: factory::ConsentRequest<'_>| factory::Consent::Yes,
+        );
+        factory::setup(&options, &mut steps)
+    };
+    assert!(report.stop.is_none());
+    assert_eq!(report.code(), manyhands::results::ResultCode::Ok);
+    assert_eq!(report.repositories.len(), 1);
+    assert_eq!(
+        report.repositories[0].state,
+        factory::RepositoryState::Ready
+    );
+    assert!(report.key.is_some());
+    ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+
+    // The host is pinned in the factory's own data directory.
+    let data = directory.join("data");
+    let service =
+        fixed(RepositoryService::open_at(&data))?.with_factory_directory(Some(directory.clone()));
+    let observed = {
+        let mut credentials = session();
+        service.observe_host(&clone_root, None, &mut credentials)
+    };
+    assert_eq!(observed.code, manyhands::results::ResultCode::Ok);
+    let observed = observed.data.ok_or(FixtureError)?;
+    let identity = server.host_identity();
+    assert_eq!(observed.presented_algorithm, identity.algorithm);
+    assert_eq!(observed.presented_fingerprint, identity.sha256);
+    assert_eq!(
+        observed.pinned_fingerprint.as_deref(),
+        Some(identity.sha256.as_str())
+    );
+
+    // The store holds what the remote had published, as seen.
+    let store = fixed(factory::FactoryStore::open_or_create(&data))?;
+    let repository_url = factory::RepositoryUrl::parse(&url).ok_or(FixtureError)?;
+    assert_eq!(factory_commits(&store, &repository_url, &[seed])?, [true]);
+
+    // A peer publishes one more commit, and the dispatcher's first tick polls
+    // it over SSH and records it.
+    let pushed = commit(
+        &peer,
+        seed,
+        &[(
+            DP,
+            Some((source(D, "Fixture document", "seed\n").as_bytes(), MODE)),
+        )],
+    )?;
+    install(&peer, MAIN, pushed)?;
+    push_peer(&peer, &server, MAIN)?;
+    assert_eq!(
+        factory_commits(&store, &repository_url, &[pushed])?,
+        [false]
+    );
+    let config = fixed(factory::read_factory_config(&directory).map_err(|_| ()))?;
+    let mut credentials = session();
+    let mut polls = factory::ServicePolls::new(&service, &mut credentials);
+    let mut sleep = |_: std::time::Duration| {};
+    let mut dispatcher = fixed(factory::Dispatcher::new(
+        &service,
+        &store,
+        factory::DispatcherOptions {
+            directory: &directory,
+            config: &config,
+            clock: Arc::new(SystemClock),
+            started_nanos: 0,
+            dry_run: false,
+            prompts: None,
+        },
+        None,
+        &mut polls,
+        &mut sleep,
+    ))?;
+    let tick = dispatcher.tick();
+    assert_eq!(tick.stop, None);
+    assert!(tick.events.iter().any(|event| matches!(
+        &event.kind,
+        factory::EventKind::Polled { repository, code }
+            if repository == "hub" && *code == manyhands::results::ResultCode::Ok
+    )));
+    assert_eq!(
+        factory_commits(&store, &repository_url, &[seed, pushed])?,
+        [true, true]
+    );
+
+    // Nothing private reached the store, the events or the logs.
+    for event in &tick.events {
+        ssh_privacy::clean(event.to_line().as_bytes(), &probes)?;
+        ssh_privacy::clean(event.to_json().as_bytes(), &probes)?;
+    }
+    ssh_privacy::scan(&data, &store_probes)?;
+    ssh_privacy::scan(&directory.join("logs"), &probes)?;
+    Ok(())
 }
