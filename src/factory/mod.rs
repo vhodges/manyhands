@@ -34,6 +34,7 @@ mod problems;
 mod prompt;
 mod read;
 mod records;
+mod setup;
 mod store;
 mod take;
 mod url;
@@ -78,7 +79,12 @@ pub use read::{
 };
 pub use records::{
     DispatcherStateRecord, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind, TicketEventKind,
-    TicketStateRecord, next_sequence,
+    TicketStateRecord, next_sequence, running,
+};
+pub use setup::{
+    Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
+    ServiceSteps, SetupCode, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop,
+    prepare_directory, setup,
 };
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
@@ -143,6 +149,8 @@ mod prompt_tests;
 mod read_tests;
 #[cfg(test)]
 mod records_tests;
+#[cfg(test)]
+mod setup_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

@@ -18,6 +18,7 @@ use super::RepositoryUrl;
 use super::approval::FactoryRecords;
 use super::store::{DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, migrated};
 use crate::canonical::ItemId;
+use crate::repository::ProcessProbe;
 
 /// A repository the factory serves, as setup recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +119,18 @@ pub fn next_sequence(transaction: &Transaction) -> Result<i64, FactoryStoreError
         [],
         |row| row.get(0),
     )?)
+}
+
+/// Whether a dispatcher is running by this store's record: it has started,
+/// has not recorded a stop, and `probe` finds its process. A store that
+/// cannot be read says no, since the machine's lock is what keeps two
+/// dispatchers apart (R-22). A reused process ID reads as running until the
+/// next start fails or the process ends.
+pub fn running(store: &FactoryStore, probe: &dyn ProcessProbe) -> bool {
+    match store.dispatcher_state() {
+        Ok(Some(state)) => state.stopped_at.is_none() && probe.exists(state.pid),
+        Ok(None) | Err(_) => false,
+    }
 }
 
 /// `at` as the store keeps it: UTC with nine fractional digits.
@@ -329,6 +342,20 @@ impl FactoryStore {
         ))?;
         let rows = statement.query_map([], repository_row)?;
         rows.map(|row| repository_record(row?)).collect()
+    }
+
+    /// The order's current place: the last number given by [`next_sequence`],
+    /// 0 when none was given or the `dispatcher` migration is not recorded.
+    /// Nothing recorded so far has a greater place.
+    pub fn current_sequence(&self) -> Result<i64, FactoryStoreError> {
+        if !self.has_dispatcher()? {
+            return Ok(0);
+        }
+        Ok(self.connection.query_row(
+            "SELECT value FROM factory_sequence WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// Records `commits` as published by the factory, by `run` (none for the
