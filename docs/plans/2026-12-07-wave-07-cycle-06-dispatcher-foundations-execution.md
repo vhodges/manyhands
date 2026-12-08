@@ -71,6 +71,8 @@ Each task against itself:
 
 - Decision 16 (2026-12-07): a poll killed mid-way is recovered by the dispatcher itself: it records each poll's request ID before sending it and clears it when the poll answers, and at its start sends a recorded one again with the same ID (ruling T0-2). Lands in Task 7. To be recorded in the Cycle document's decisions, K-10 and the design's Part G at the next document revision.
 
+- Decision 17 (2026-12-07): edit E-13 approved (`factory::store_tests::the_store_is_private_and_migrates_once`, `src/factory/store_tests.rs:307`, expects the migrations `["definition_approvals", "dispatcher"]`), and in advance any edit to an existing test that only adds this Cycle's new names (a migration, a verb, a code, a schema, a golden) to a list it pins, each logged here as E-n; any other kind of edit still stops for the owner.
+
 ## Rulings
 
 - Ruling P-1: `pub fn running(store: &FactoryStore, probe: &dyn ProcessProbe) -> bool` lands in Task 6, in `src/factory/records.rs` beside `dispatcher_state`, with a row in `setup_tests::setup_refuses_while_a_dispatcher_runs`; Task 7's `status` and `factory run` call it from there. Why: setup needs it first (design Part F) and it reads only the store and a probe. Cost if wrong: a move between two files.
@@ -82,11 +84,15 @@ Each task against itself:
 
 ## Tasks
 
+- Task 2: complete (`acfbab43..0b73a0c2`). Implemented at `2e57a9e5` (DONE_WITH_CONCERNS): one pre-existing test red, `store_tests::the_store_is_private_and_migrates_once`, which the owner's decision 17 approved editing as E-13 (`0ab919a2`). Choices where Part B is silent: `take_stop_requests` marks a request taken with `taken_at = requested_at` (the store reads no clock); `told_all` and `polls` return tuples; `begin_run` takes its `began_sequence` from `next_sequence`; writers needing a missing row answer `Corrupt`. Task review (Opus): spec ✅ (one Extra, a public `EventKind`), 0 Critical, 1 Important (that `EventKind` collides with Part G's), 6 Minor. Fix round 1 (`0b73a0c2`): `TicketEventKind`; ruling 2-1 (K-4: a corrupt stored time answers `Corrupt`, never a panic: `checked_to_offset` in `stamp` and `unstamp`, with a row red on the old code); ruling 2-2 (Part B's time rule: `worker_since` is an `Option<OffsetDateTime>`). Scoped re-review: all addressed, no new breakage.
+  - Deferred minors for the final review: refusals of a caller's input labelled `Corrupt`; `taken_at = requested_at` as a marker (Cycle 06b may add `at_nanos`); two test rows prove less than they appear (integer comparison, the `i128::MIN` clamp); commit `2e57a9e5` is red until `0ab919a2` (no bisect point there); red evidence per test, with the empty-answer rows green against the stub; no assertion pins the stored text of `ticket_state.worker_since` (the re-review).
 - Task 1: complete (`65dab3a1..b73ba5a4`). Implemented at `6ff1cf98` (DONE_WITH_CONCERNS: rulings 1-1 and 1-2; `repository = []` is `empty_list` and `repository = [1]` is `wrong_type`). Task review (Opus): spec ❌, 0 Critical, 1 Important (a duplicate repository name or URL went unreported when the earlier repository had another problem), 6 Minor (deferred, below). Fix round 1 (`b73ba5a4`, two rows red on the old code): the scoped re-review found it addressed, with no new breakage.
   - Deferred minors for the final review: `not_regular` names I/O failures too (ruling 1-2); an `unreachable!` in `parse_factory_config` (`config.rs:309`); `notify = ["", 1]` reports only the wrong type; a mid-table `expect` in `reading_the_file`; the uncommented template asserted only as non-empty; no row isolates a repository's missing `url`.
 - Task 0: complete (no code; the ledger and the pre-flight scan; C-1 to C-13; rulings P-1, P-2, T0-1 and T0-2; T0-2 became the owner's decision 16).
 
 ## Red Runs
+
+- Task 2 (`2e57a9e5`): the four `records_tests` red against stubs (first failing assertion per test), then green; Cycle 04's twelve store tests green after E-13; the round-1 fix's corrupt-time rows red on the old `unstamp` (a panic).
 
 - Task 1 (`6ff1cf98`): `config_tests::{the_settings_parse, every_problem_is_reported, worker_names, reading_the_file}` and `paths_tests::format_and_hidden_characters` each red against a stub, then green with Cycle 05's `paths_tests::folds_and_special_folds`; static gates clean (the implementer's report). Two tables stopped at their first failing assertion in the red run; their other rows are red by construction (the stub answers a value no row expects).
 
