@@ -1493,6 +1493,55 @@ fn the_first_tick_is_the_key_check() {
         );
     }
 
+    // The first tick that polls is the key check (K-10 step 2): a first tick
+    // that could not gather sends no poll, so the gate stays open for the
+    // tick that does.
+    {
+        let world = World::ready(&["x", "y"]);
+        let script = Script::new(&world);
+        let handle = gate();
+        script.watch_gate(handle.clone());
+        let options = Options {
+            prompts: Some(handle.clone()),
+            ..Options::default()
+        };
+        let registry = world.data().join(crate::repository::REGISTRY_FILE);
+        let away = world.data().join("registry.away");
+        drive(
+            &world,
+            &world.config,
+            options,
+            &script,
+            Sleeper::new(&world),
+            |d| {
+                fs::rename(&registry, &away).unwrap();
+                let failed = brief(&d.tick().events);
+                rows.equal(
+                    "a first tick that cannot gather sends no poll and leaves the gate open",
+                    (
+                        failed.len(),
+                        count_of(&failed, "error "),
+                        script.polled().len(),
+                        handle.is_open(),
+                    ),
+                    (1, 1, 0, true),
+                );
+                fs::rename(&away, &registry).unwrap();
+                world.clock.set(1);
+                d.tick();
+                rows.equal(
+                    "the next tick polls every repository, with the gate open, and closes it",
+                    (
+                        script.polled(),
+                        script.0.borrow().gate_open.clone(),
+                        handle.is_open(),
+                    ),
+                    (strings(&["x", "y"]), vec![true, true], false),
+                );
+            },
+        );
+    }
+
     {
         let world = World::ready(&["x"]);
         let script = Script::new(&world);
@@ -1552,7 +1601,11 @@ fn the_first_tick_is_the_key_check() {
 
 /// A second connection to the world's store, to plant what a failure needs.
 fn store_connection(world: &World) -> rusqlite::Connection {
-    rusqlite::Connection::open(world.data().join("store.sqlite3")).unwrap()
+    store_connection_at(&world.data())
+}
+
+fn store_connection_at(data: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(data.join("store.sqlite3")).unwrap()
 }
 
 fn has(lines: &[String], line: &str) -> bool {
@@ -2327,6 +2380,52 @@ fn failures_and_what_they_stop() {
         );
     }
 
+    // A store that cannot be read while `run` works out when the next tick is
+    // due stops it with `Store`, as every other store failure does (K-10 step
+    // 4). A poll's answer corrupts an earlier poll's row after the tick has
+    // read the polls and before `run` reads them again.
+    {
+        let world = World::ready(&["x", "y"]);
+        let script = Script::new(&world);
+        let data = world.data();
+        let x = world.url("x");
+        script.on_poll("y", move || {
+            store_connection_at(&data)
+                .execute(
+                    "UPDATE repository_polls SET polled_at = 'garbage' WHERE source = ?1",
+                    [x.as_str()],
+                )
+                .unwrap();
+        });
+        let sleeper = Sleeper::new(&world);
+        let calls = sleeper.calls();
+        let (stop, events) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            sleeper,
+            |d| run(d, &never),
+        );
+        let mut checks = Checks::new();
+        checks.equal("it stops with Store", stop, StopReason::Store);
+        checks.equal(
+            "after the tick, before any wait",
+            (script.polled(), calls.borrow().len()),
+            (strings(&["x", "y"]), 0),
+        );
+        checks.that(
+            "it ends with stopping and stopped",
+            ends_with_stop(&events, "store", "internal_error"),
+        );
+        checks.equal(
+            "told once",
+            world.told(),
+            vec![("dispatcher".to_owned(), "store".to_owned())],
+        );
+        rows.checked("a store that cannot be read between ticks", checks);
+    }
+
     // How each outcome of telling the operator is said, and whether it counts
     // as told (K-12): only a notice that was sent or logged is. A pure table:
     // no dispatcher row runs a real notice command (ruling 7-6).
@@ -2838,6 +2937,61 @@ fn events_change_only_when_state_changes() {
                     (expected, 3),
                 );
             },
+        );
+    }
+
+    // What a poll fetched is what the survey reads: a changed, unapproved
+    // agent file that arrives with the poll pauses its agent in the same tick.
+    {
+        let world = World::build(
+            &[("x", Kind::Ready)],
+            &[("implementer", &["Ada"]), ("reviewer", &["Grace"])],
+            None,
+        );
+        let script = Script::new(&world);
+        let clone = world.clone_path("x");
+        let calls = Rc::new(std::cell::Cell::new(0));
+        script.on_poll("x", move || {
+            calls.set(calls.get() + 1);
+            if calls.get() < 2 {
+                return;
+            }
+            let repository = Repository::open(&clone).unwrap();
+            let tip = repository
+                .refname_to_id("refs/remotes/origin/main")
+                .unwrap();
+            let changed = format!("{AGENT}Take care.\n");
+            commit_files(
+                &repository,
+                Some(tip),
+                Some("refs/remotes/origin/main"),
+                &[(&agent_path("reviewer"), changed.as_bytes())],
+            );
+        });
+        let second = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| {
+                d.tick();
+                world.clock.set(300);
+                sorted(&d.tick().events)
+            },
+        );
+        let mut expected = vec![
+            "polled x ok".to_owned(),
+            "recorded x 1 0 0".to_owned(),
+            "paused reviewer x agent_waiting".to_owned(),
+            "idle Grace reviewer paused".to_owned(),
+            "notice pause:reviewer:x agent_waiting logged".to_owned(),
+        ];
+        expected.sort();
+        rows.equal(
+            "an agent file the poll fetched pauses its agent in the same tick",
+            second,
+            expected,
         );
     }
 

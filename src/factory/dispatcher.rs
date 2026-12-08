@@ -817,7 +817,11 @@ pub struct Dispatcher<'a> {
     sleep: &'a mut dyn FnMut(Duration),
     /// The last survey that was gathered whole.
     survey: Option<Survey>,
+    /// No tick has sent a poll yet: the next that does polls every
+    /// repository and is the key check.
     first_tick: bool,
+    /// The tick in progress has sent a poll.
+    sent_poll: bool,
     /// `run` has written its start to the store, so ticks write heartbeats.
     running: bool,
     last_tick: Option<OffsetDateTime>,
@@ -842,17 +846,21 @@ impl<'a> Dispatcher<'a> {
             sleep,
             survey: None,
             first_tick: true,
+            sent_poll: false,
             running: false,
             last_tick: None,
         })
     }
 
     /// One tick: the seven steps of design Part G. The prompt gate closes
-    /// when the first tick ends (R-13).
+    /// when the first tick that sent a poll ends (K-10 step 2, R-13): a first
+    /// tick that could not gather polls nothing, and the key is still to be
+    /// checked.
     pub fn tick(&mut self) -> TickResult {
         let first = self.first_tick;
+        self.sent_poll = false;
         let result = self.tick_steps(first);
-        if first {
+        if first && self.sent_poll {
             self.first_tick = false;
             if let Some(gate) = &self.options.prompts {
                 gate.close();
@@ -923,6 +931,24 @@ impl<'a> Dispatcher<'a> {
                 }
                 Some(Polled::Key(code)) => stop = Some(StopReason::Key(code)),
                 Some(Polled::Went) | None => {}
+            }
+        }
+        // What the polls fetched is what the survey reads: the definitions are
+        // read again after them (K-3, K-10 step 3). The facts that decided
+        // which repositories to poll were gathered before.
+        if let Some(found) = gathered.as_mut() {
+            match self.service.definition_sets(DefinitionTip::Published) {
+                Ok(sets) => found.sets = sets,
+                Err(error) => {
+                    events.push(self.event(
+                        now,
+                        EventKind::Error {
+                            repository: None,
+                            code: error.code(),
+                        },
+                    ));
+                    gathered = None;
+                }
             }
         }
 
@@ -1081,6 +1107,7 @@ impl<'a> Dispatcher<'a> {
         answers: &mut Vec<(String, ResultCode)>,
         overrides: &mut Overrides,
     ) -> Polled {
+        self.sent_poll = true;
         let code = self.polls.poll(root, request);
         events.push(self.event(
             now,
@@ -1375,28 +1402,29 @@ impl Dispatcher<'_> {
     /// When the next tick is due: the interval after this tick, or earlier
     /// when a repository's own last poll is due sooner (a repository left
     /// unpolled keeps its old poll, which is then not in the future).
-    fn next_tick(&self, tick: OffsetDateTime) -> OffsetDateTime {
+    fn next_tick(&self, tick: OffsetDateTime) -> Result<OffsetDateTime, FactoryStoreError> {
         let config = self.options.config;
         let interval =
             time::Duration::try_from(config.poll_interval).unwrap_or(time::Duration::MAX);
         let mut next = tick.saturating_add(interval);
-        if let Ok(polls) = self.store.polls() {
-            for (source, polled, _) in polls {
-                if config.repositories.iter().any(|entry| entry.url == source) {
-                    let due = polled.saturating_add(interval);
-                    if due > tick && due < next {
-                        next = due;
-                    }
+        for (source, polled, _) in self.store.polls()? {
+            if config.repositories.iter().any(|entry| entry.url == source) {
+                let due = polled.saturating_add(interval);
+                if due > tick && due < next {
+                    next = due;
                 }
             }
         }
-        next
+        Ok(next)
     }
 
     /// Between ticks, in steps of one second: the interrupt, the stop
     /// requests and the lock at each. `None` when the next tick is due.
     fn wait(&mut self, interrupted: &dyn Fn() -> bool) -> Option<StopReason> {
-        let next = self.next_tick(self.last_tick.unwrap_or_else(|| self.options.clock.now()));
+        let tick = self.last_tick.unwrap_or_else(|| self.options.clock.now());
+        let Ok(next) = self.next_tick(tick) else {
+            return Some(StopReason::Store);
+        };
         loop {
             (self.sleep)(STEP);
             if interrupted() {
