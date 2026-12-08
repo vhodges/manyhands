@@ -63,6 +63,20 @@ pub(crate) fn is_hidden(character: char) -> bool {
     character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') || is_format(character)
 }
 
+/// Whether `character` hides text in a definition file (R-6), so that a
+/// person who approves the file cannot see what the agent will read: the
+/// format characters ([`is_format`]), the variation selectors (U+FE00 to
+/// U+FE0F, U+E0100 to U+E01EF), U+180B to U+180D and U+180F, and the Hangul
+/// fillers (U+115F, U+1160, U+3164, U+FFA0).
+pub(crate) fn is_definition_hidden(character: char) -> bool {
+    is_format(character)
+        || matches!(
+            u32::from(character),
+            0x115F | 0x1160 | 0x180B..=0x180D | 0x180F | 0x3164 | 0xFE00..=0xFE0F | 0xFFA0
+                | 0xE0100..=0xE01EF
+        )
+}
+
 /// Writes `text` for an operator to read, a worker-chosen path or ref name:
 /// every character [`is_hidden`] says is escaped as Rust escapes it
 /// (`\u{202e}`), the rest as they are.

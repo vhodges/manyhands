@@ -16,6 +16,7 @@
 
 mod agent;
 mod approval;
+mod choose;
 mod config;
 mod diff;
 mod digest;
@@ -26,6 +27,7 @@ mod identity;
 mod merge;
 mod observe;
 mod paths;
+mod pause;
 mod problems;
 mod prompt;
 mod read;
@@ -39,6 +41,10 @@ mod write;
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
+};
+pub use choose::{
+    Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,
+    choose,
 };
 pub use config::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
@@ -57,6 +63,9 @@ pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
 pub use observe::{FetchRecord, ObserveError, record_fetch};
+pub use pause::{
+    CloneState, PauseInput, PauseReason, RepositoryFacts, Serving, SkipReason, serving,
+};
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};
 pub use read::{
@@ -95,6 +104,8 @@ mod agent_tests;
 #[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
+mod choose_tests;
+#[cfg(test)]
 mod config_tests;
 #[cfg(test)]
 mod diff_tests;
@@ -114,6 +125,8 @@ mod merge_tests;
 mod observe_tests;
 #[cfg(test)]
 mod paths_tests;
+#[cfg(test)]
+mod pause_tests;
 #[cfg(test)]
 mod problems_tests;
 #[cfg(test)]
