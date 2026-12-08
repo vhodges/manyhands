@@ -11,6 +11,7 @@ use super::records::{
 use super::store::{ApprovedBy, FactoryStore, FactoryStoreError};
 use super::{DefinitionDigest, RepositoryUrl, WORKFLOW_PATH};
 use crate::canonical::ItemId;
+use crate::repository::RequestId;
 
 /// Cycle 04's migration, as it ran then, frozen here.
 const CYCLE_04_SQL: &str = "CREATE TABLE IF NOT EXISTS store_migrations (name TEXT PRIMARY KEY);
@@ -26,7 +27,7 @@ const CYCLE_04_SQL: &str = "CREATE TABLE IF NOT EXISTS store_migrations (name TE
      );
      INSERT INTO store_migrations (name) VALUES ('definition_approvals');";
 
-const TABLES: [&str; 14] = [
+const TABLES: [&str; 15] = [
     "factory_sequence",
     "factory_repositories",
     "seen_commits",
@@ -41,6 +42,7 @@ const TABLES: [&str; 14] = [
     "notices_told",
     "dispatcher_state",
     "repository_polls",
+    "pending_polls",
 ];
 
 type Reading = Result<(), FactoryStoreError>;
@@ -116,6 +118,7 @@ fn assert_readers_empty(store: &FactoryStore) {
     assert_eq!(store.told_all().unwrap(), vec![]);
     assert_eq!(store.dispatcher_state().unwrap(), None);
     assert_eq!(store.polls().unwrap(), vec![]);
+    assert_eq!(store.pending_polls().unwrap(), vec![]);
     let snapshot = RecordsSnapshot::load(store, &source()).unwrap();
     assert!(!snapshot.seen_from_remote(oid(1)));
     assert!(!snapshot.published_by_factory(oid(1)));
@@ -454,6 +457,74 @@ fn the_order_only_grows() {
         OffsetDateTime::parse(past_utc, &time::format_description::well_known::Rfc3339).unwrap();
     assert!(matches!(
         store.register_repository(&source(), "repo", "/x", edge),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
+}
+
+/// Decision 16: a poll is recorded before it is sent and cleared when it
+/// answers; a row left by a killed process names the request to send again.
+/// One row per source, the latest begin replacing the earlier, and a stored
+/// time that cannot be read is corrupt.
+#[test]
+fn pending_polls_are_kept_until_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let request = |text: &str| RequestId::parse(text).unwrap();
+    let first = request("01M91AM8JV71BNVYGNJHXTCAPR");
+    let second = request("01M999J875TP4688RBGRS8NT7W");
+    let third = request("01M999J779MM7KKNHYNEGR7VHZ");
+    assert_eq!(store.pending_polls().unwrap(), vec![]);
+
+    store.begin_poll(&source(), first, at(1)).unwrap();
+    store.begin_poll(&other_source(), second, at(2)).unwrap();
+    assert_eq!(
+        store.pending_polls().unwrap(),
+        vec![(other_source(), second, at(2)), (source(), first, at(1)),]
+    );
+    assert_eq!(
+        text(
+            &store,
+            "SELECT started_at FROM pending_polls WHERE source = 'host/org/repo'"
+        ),
+        "2027-01-15T08:00:01.123456789Z"
+    );
+
+    // A new begin for a source replaces its row: one pending poll each.
+    store.begin_poll(&source(), third, at(3)).unwrap();
+    assert_eq!(
+        store.pending_polls().unwrap(),
+        vec![(other_source(), second, at(2)), (source(), third, at(3)),]
+    );
+
+    // Ending clears one source and nothing else; ending a clear one is
+    // nothing.
+    store.end_poll(&source()).unwrap();
+    store.end_poll(&source()).unwrap();
+    assert_eq!(
+        store.pending_polls().unwrap(),
+        vec![(other_source(), second, at(2))]
+    );
+
+    store
+        .connection
+        .execute(
+            "UPDATE pending_polls SET started_at = ?1",
+            params!["9999-12-31T23:59:59-01:00"],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.pending_polls(),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
+    store
+        .connection
+        .execute(
+            "UPDATE pending_polls SET started_at = ?1, request_id = 'not a ULID'",
+            params!["2027-01-15T08:00:02.123456789Z"],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.pending_polls(),
         Err(FactoryStoreError::Corrupt(_))
     ));
 }

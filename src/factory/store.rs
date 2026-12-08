@@ -571,6 +571,7 @@ const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEGER PRIMARY 
              CREATE TABLE dispatcher_state (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL,
                started_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, stopped_at TEXT, stop_reason TEXT);
              CREATE TABLE repository_polls (source TEXT PRIMARY KEY, polled_at TEXT NOT NULL, code TEXT NOT NULL);
+             CREATE TABLE pending_polls (source TEXT PRIMARY KEY, request_id TEXT NOT NULL, started_at TEXT NOT NULL);
              INSERT INTO store_migrations (name) VALUES ('dispatcher');";
 
 /// The migrations in the order they apply (R-2). Each one's SQL records it.

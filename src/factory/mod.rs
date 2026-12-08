@@ -20,6 +20,7 @@ mod choose;
 mod config;
 mod diff;
 mod digest;
+mod dispatcher;
 mod governance;
 mod guard;
 mod history;
@@ -32,9 +33,11 @@ mod paths;
 mod pause;
 mod problems;
 mod prompt;
+mod prompt_gate;
 mod read;
 mod records;
 mod setup;
+mod status;
 mod store;
 mod take;
 mod url;
@@ -55,6 +58,10 @@ pub use config::{
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
+pub use dispatcher::{
+    Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
+    ServicePolls, StopReason, Survey, TickResult, survey,
+};
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
     RepositoryGovernance, governance,
@@ -73,6 +80,7 @@ pub use pause::{
 };
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};
+pub use prompt_gate::{GateHandle, PromptGate};
 pub use read::{
     AGENTS_DIRECTORY, DefinitionFile, DefinitionSet, FACTORY_DIRECTORY, WORKFLOW_PATH,
     read_definition_set, read_definition_tree,
@@ -86,6 +94,7 @@ pub use setup::{
     ServiceSteps, SetupCode, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop,
     prepare_directory, setup,
 };
+pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status};
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
     WaitingChange, WaitingFile, approved_coverage, waiting,
@@ -120,6 +129,8 @@ mod config_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
+mod dispatcher_tests;
+#[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
 mod guard_tests;
@@ -144,6 +155,8 @@ mod pause_tests;
 #[cfg(test)]
 mod problems_tests;
 #[cfg(test)]
+mod prompt_gate_tests;
+#[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
 mod read_tests;
@@ -152,7 +165,11 @@ mod records_tests;
 #[cfg(test)]
 mod setup_tests;
 #[cfg(test)]
+mod status_tests;
+#[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod url_tests;
 #[cfg(test)]

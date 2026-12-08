@@ -18,7 +18,7 @@ use super::RepositoryUrl;
 use super::approval::FactoryRecords;
 use super::store::{DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, migrated};
 use crate::canonical::ItemId;
-use crate::repository::ProcessProbe;
+use crate::repository::{ProcessProbe, RequestId};
 
 /// A repository the factory serves, as setup recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -840,6 +840,63 @@ impl FactoryStore {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Records that a poll of `source` is about to be sent under `request`
+    /// (decision 16), replacing a row an earlier poll left.
+    pub fn begin_poll(
+        &self,
+        source: &RepositoryUrl,
+        request: RequestId,
+        at: OffsetDateTime,
+    ) -> Result<(), FactoryStoreError> {
+        let at = stamp(at)?;
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO pending_polls (source, request_id, started_at) VALUES (?1, ?2, ?3)",
+            params![source.as_str(), request.to_string(), at],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Clears the pending poll of `source`: it answered. Nothing happens when
+    /// there is none.
+    pub fn end_poll(&self, source: &RepositoryUrl) -> Result<(), FactoryStoreError> {
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "DELETE FROM pending_polls WHERE source = ?1",
+            params![source.as_str()],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Each poll that was begun and never ended, by source: the request it
+    /// was sent under and when it began.
+    pub fn pending_polls(
+        &self,
+    ) -> Result<Vec<(RepositoryUrl, RequestId, OffsetDateTime)>, FactoryStoreError> {
+        if !self.has_dispatcher()? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self
+            .connection
+            .prepare("SELECT source, request_id, started_at FROM pending_polls ORDER BY source")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (source, request, started_at) = row?;
+            let request = RequestId::parse(&request)
+                .map_err(|_| FactoryStoreError::Corrupt(format!("the request ID {request:?}")))?;
+            Ok((read_source(&source)?, request, unstamp(&started_at)?))
+        })
+        .collect()
     }
 
     /// The last poll of each repository polled: its time and code, by source.
