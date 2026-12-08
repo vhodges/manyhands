@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06 design](2026-12-07-wave-07-cycle-06-dispatcher-foundations-design.md), under the [Cycle document](../Cycles/wave-07-cycle-06-dispatcher-foundations.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 3, 2026-12-07. Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revision 3 has not been independently reviewed. Nothing run. Tasks 3 and 7 are test-first with a design checkpoint (design, Design Checkpoint Obligations).
+Status: **approved**, 2026-12-07 (Cycle document decision 14), at revision 3 (`adb6e8b6`), with the approval's edits in revision 4 (this status line). Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for the design checkpoints of Tasks 3 and 7 and the final review. Implementation: authorized, 2026-12-07 (decision 15). Named edits E-1 to E-12 are approved; any other edit to an existing test stops for the owner. Tasks 3 and 7 are test-first with a design checkpoint (design, Design Checkpoint Obligations).
 
 ## Global Constraints
 
@@ -43,7 +43,7 @@ Status: **draft**, revision 3, 2026-12-07. Revision 1 had three independent revi
 
 **Fixtures.** Repositories in temporary directories; commits with fixed `git2::Signature`s and times, never `Signature::now` or `Repository::signature`; stores and data directories in temporary directories; no test sets an environment variable (edition 2024 makes `set_var` unsafe): a pass-through is asserted on `PATH`.
 
-**Test edits.** Only the named edits E-1 to E-12 of the design, as Task 0 confirms them. Any other pre-existing test that fails is logged in the ledger as E-13 onward with its reason, under the owner's test-edit approval; an edit that removes, weakens or reverses an assertion's intent stops for the owner.
+**Test edits.** Only the named edits E-1 to E-12 of the design, as Task 0 confirms them. Any other pre-existing test that fails is logged in the ledger as E-13 onward with its reason, and its edit waits for the owner's approval.
 
 **Intermediate commits.** Every commit compiles and passes the static gates and the tests it changed. A crate-private item lands in the task that first uses it in production code, so that `dead_code` never fires under `clippy --all-targets -D warnings`; an item a later task first calls (`next_sequence`, `candidates`, the writers for Cycle 06b) is `pub` and re-exported from `src/factory/mod.rs`.
 
