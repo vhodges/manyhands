@@ -1279,6 +1279,34 @@ fn setup_runs_inside_the_interrupt_window() {
     assert_eq!(value["code"], "path_not_found", "{value}");
 }
 
+/// The window's token reaches the steps: setup under a token that is already
+/// cancelled reaches no repository, and says so (R-21, C-9).
+#[test]
+fn setup_stops_when_the_window_is_cancelled() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("setup.lock");
+    let own = tempfile::tempdir().unwrap();
+    let answered = answer_setup(
+        &service_for(own.path(), &directory),
+        &mut session(true),
+        &matches(&["setup"]),
+        Some(&lock),
+        &Probe(false),
+        &|work| {
+            let token = CancellationToken::new();
+            token.cancel();
+            work(&token)
+        },
+    );
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "cancelled", "{value}");
+    let repository = &value["data"]["repositories"][0];
+    assert_eq!(repository["state"], "waiting", "{value}");
+    assert_eq!(repository["code"], "cancelled", "{value}");
+    assert_eq!(repository["clone_command"], Value::Null, "{value}");
+}
+
 /// A refusal after the lock creates nothing (K-10 step 1): when the data
 /// directory's service cannot be opened, the store is not made.
 #[cfg(unix)]

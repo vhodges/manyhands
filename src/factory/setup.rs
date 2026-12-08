@@ -85,6 +85,11 @@ pub trait SetupSteps {
 
     /// Asks whether the CI rule holds for the remote at `url`.
     fn consent_ci(&mut self, repository: &str, url: &str) -> Consent;
+
+    /// Whether the person asked to stop (the first Ctrl-C). Setup looks
+    /// before each repository and before each consent, and asks nothing more
+    /// once it is true.
+    fn cancelled(&self) -> bool;
 }
 
 /// What a caller gives [`setup`].
@@ -532,6 +537,15 @@ enum Halt {
     Waiting(ResultCode, String),
 }
 
+/// A repository setup did not reach, or a consent it did not ask, because
+/// the person asked to stop.
+fn interrupted() -> Halt {
+    Halt::Waiting(
+        ResultCode::Cancelled,
+        "setup was stopped; run `factory setup` again to go on".to_owned(),
+    )
+}
+
 fn refuse(code: ResultCode, reason: impl Into<String>) -> Halt {
     Halt::Refused(code, reason.into())
 }
@@ -587,7 +601,12 @@ impl Adopter<'_> {
             reason: None,
             clone_command: None,
         };
-        match self.adopt_clone(entry, &clone, steps) {
+        let adopted = if steps.cancelled() {
+            Err(interrupted())
+        } else {
+            self.adopt_clone(entry, &clone, steps)
+        };
+        match adopted {
             Ok(()) => {}
             Err(Halt::Missing) => {
                 row.state = RepositoryState::CloneMissing;
@@ -718,6 +737,9 @@ impl Adopter<'_> {
                 ));
             }
             None => {
+                if steps.cancelled() {
+                    return Err(interrupted());
+                }
                 match steps.consent_host(&entry.name, &observed) {
                     Consent::Yes => {}
                     Consent::No | Consent::Unavailable => {
@@ -749,6 +771,9 @@ impl Adopter<'_> {
             .as_ref()
             .is_some_and(|record| record.ci_confirmed_at.is_some());
         if !confirmed {
+            if steps.cancelled() {
+                return Err(interrupted());
+            }
             match steps.consent_ci(&entry.name, &entry.url_text) {
                 Consent::Yes => self
                     .store
@@ -1283,5 +1308,9 @@ impl<P: SessionCredentialProvider, C: FnMut(ConsentRequest<'_>) -> Consent> Setu
 
     fn consent_ci(&mut self, repository: &str, url: &str) -> Consent {
         (self.consent)(ConsentRequest::Ci { repository, url })
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 }

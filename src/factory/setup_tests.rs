@@ -266,6 +266,8 @@ struct Script {
     pending_in_poll: Vec<Vec<RequestId>>,
     /// What the first poll answers instead of `poll`, when it is set.
     first_poll: Option<ResultCode>,
+    /// The step after which the person has asked to stop, when it is set.
+    cancel_after: Option<&'static str>,
 }
 
 impl Script {
@@ -286,6 +288,7 @@ impl Script {
             factory: None,
             pending_in_poll: Vec::new(),
             first_poll: None,
+            cancel_after: None,
         }
     }
 
@@ -396,6 +399,11 @@ impl SetupSteps for Script {
     fn consent_ci(&mut self, _repository: &str, _url: &str) -> Consent {
         self.log.push("consent_ci".into());
         self.consent_ci
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel_after
+            .is_some_and(|step| self.log.iter().any(|done| done == step))
     }
 }
 
@@ -1179,6 +1187,76 @@ fn setup_resends_a_pending_poll_before_its_own() {
     }
     if !world.store().unwrap().pending_polls().unwrap().is_empty() {
         failures.push("a refused poll is still pending".into());
+    }
+    report_failures(failures);
+}
+
+/// After the first Ctrl-C setup asks nothing more (R-21): a repository it has
+/// not reached is waiting with `cancelled`, and no consent is asked before or
+/// between the steps of the one it is in.
+#[test]
+fn setup_stops_asking_once_cancelled() {
+    let mut failures = Vec::new();
+
+    // The first repository is adopted; the person stops before the second,
+    // which is neither observed nor asked.
+    let world = World::new(&[("alpha", URL_X), ("beta", URL_Y)]);
+    world.clone("alpha", URL_X);
+    world.clone("beta", URL_Y);
+    let key = world.key();
+    let mut script = Script::new(Host::Unpinned);
+    script.cancel_after = Some("poll");
+    let report = world.run(Some(&key), &mut script);
+    let states: Vec<_> = report
+        .repositories
+        .iter()
+        .map(|row| (row.state, row.code))
+        .collect();
+    if states
+        != [
+            (RepositoryState::Ready, None),
+            (RepositoryState::Waiting, Some(ResultCode::Cancelled)),
+        ]
+    {
+        failures.push(format!("the repositories: {states:?}"));
+    }
+    failures.extend(expect_code(&report, ResultCode::Cancelled));
+    let alpha = ["observe", "consent_host", "approve", "consent_ci", "poll"];
+    if script.log != alpha {
+        failures.push(format!(
+            "the steps with the second repository: {:?}",
+            script.log
+        ));
+    }
+    if world
+        .record(URL_Y)
+        .is_some_and(|record| record.set_up_at.is_some())
+    {
+        failures.push("the second repository was set up".into());
+    }
+
+    // The person stops after the host is observed: neither consent is asked,
+    // and nothing is pinned or confirmed.
+    for (stop, expected) in [
+        ("observe", vec!["observe"]),
+        ("approve", vec!["observe", "consent_host", "approve"]),
+    ] {
+        let world = World::new(&[("alpha", URL_X)]);
+        world.clone("alpha", URL_X);
+        let key = world.key();
+        let mut script = Script::new(Host::Unpinned);
+        script.cancel_after = Some(stop);
+        let report = world.run(Some(&key), &mut script);
+        failures.extend(expect_code(&report, ResultCode::Cancelled));
+        if script.log != expected {
+            failures.push(format!("after {stop}: {:?}", script.log));
+        }
+        if world
+            .record(URL_X)
+            .is_some_and(|record| record.ci_confirmed_at.is_some())
+        {
+            failures.push(format!("after {stop}: the CI rule was confirmed"));
+        }
     }
     report_failures(failures);
 }
