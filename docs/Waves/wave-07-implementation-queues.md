@@ -75,11 +75,11 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 
 Split on 2026-12-07 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle builds the dispatcher's foundations, and Cycle 06b runs workers, checks and publishes their work, and closes tickets.
 
-- [ ] The factory directory, `factory.toml`, the store and its records, and `factory setup`
-- [ ] Choosing work and pausing agents
-- [ ] A resident `factory run` that polls, records and notifies but starts no worker, `--dry-run`, `factory stop` and `factory status`
-- [ ] One SSH case: setup approves the host and the first poll records
-- [ ] Reviewed and closed
+- [x] The factory directory, `factory.toml`, the store and its records, and `factory setup`
+- [x] Choosing work and pausing agents
+- [x] A resident `factory run` that polls, records and notifies but starts no worker, `--dry-run`, `factory stop` and `factory status`
+- [x] One SSH case: setup approves the host and the first poll records
+- [x] Reviewed and closed (merged 2026-12-08 at `a0905bbb`)
 
 ### Cycle 06b, vh-ydygm: The dispatcher: running, checking and publishing
 
