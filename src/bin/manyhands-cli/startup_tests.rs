@@ -693,3 +693,35 @@ fn unlocking_reads_decide_mode_without_mutation_arguments() {
         assert_eq!(output.status, 5);
     }
 }
+
+/// `factory setup` and `factory run` ask on the terminal device even with
+/// `--json`, since their prompts never go to standard output; only
+/// `--non-interactive` turns the prompts off (decision 11). No other verb
+/// changes: the other tests here keep `--json` from opening a terminal.
+#[test]
+fn factory_setup_and_run_open_the_terminal_with_json_unless_non_interactive() {
+    for verb in ["setup", "run"] {
+        let command = catalog::find("factory", verb).unwrap();
+        for (json, args, opens) in [
+            (false, vec![], true),
+            (true, vec![], true),
+            (false, vec!["--non-interactive"], false),
+            (true, vec!["--non-interactive"], false),
+        ] {
+            let mut startup = FakeStartup {
+                terminal_present: true,
+                ..FakeStartup::default()
+            };
+            run(prompting_invocation(command, &args, json), &mut startup);
+            let expected: &[&str] = if opens {
+                &["terminal", "transport", "service"]
+            } else {
+                &["transport", "service"]
+            };
+            assert_eq!(
+                startup.calls, expected,
+                "factory {verb}, json {json}, {args:?}"
+            );
+        }
+    }
+}
