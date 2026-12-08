@@ -9,22 +9,37 @@
 //! temporary paths and a fake probe and no CLI row reaches the machine's lock
 //! (R-15).
 
-use std::path::Path;
+use std::{
+    cell::{Cell, RefCell},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use clap::ArgMatches;
 use manyhands::{
     factory::{
-        Candidate, FactoryStatus, FactoryStore, LOCK_PATH, StopKind, quote_text, running, status,
+        Candidate, ConfigProblem, Consent as SetupConsent, ConsentRequest, Dispatcher,
+        DispatcherOptions, Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore,
+        LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
+        SetupStop, StopKind, StopReason, quote_text, read_factory_config, running, setup, status,
     },
-    repository::{ProcessProbe, ReadError, RepositoryService},
+    repository::{
+        CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
+        keys::{PassphraseResponse, SessionCredentialProvider, SessionCredentials, UnlockRequest},
+    },
     results::{Envelope, ResultCode, Scope},
 };
 use serde::Serialize;
 use time::OffsetDateTime;
 
 use crate::{
+    interrupt,
     mutate::Session,
+    prompt::{self, TerminalProvider},
     render::{self, Human, Output, envelope_output, failure_output},
+    terminal::Terminal,
 };
 
 /// The machine's lock file where it can be tested (K-11).
@@ -46,21 +61,565 @@ fn unavailable(session: &Session, command: &str, sentence: String) -> Output {
     )
 }
 
-/// `factory setup`: not available until its handler lands.
-pub fn factory_setup(session: &Session) -> Output {
-    unavailable(
-        session,
-        "factory setup",
-        "factory setup is not available yet.".to_owned(),
+/// A refusal in the ordinary envelope, with the lines the human form adds.
+fn refusal(json: bool, command: &str, code: ResultCode, extra: Option<String>) -> Output {
+    failure_output(
+        json,
+        &Envelope::failure(command, Scope::default(), code, Vec::new()),
+        extra,
     )
 }
 
-/// `factory run`: not available until its handler lands.
-pub fn factory_run(session: &Session) -> Output {
-    unavailable(
+/// `platform_unsupported`: the factory runs only on Linux in this release
+/// (K-15, R-14).
+fn unsupported(json: bool, command: &str) -> Output {
+    refusal(json, command, ResultCode::PlatformUnsupported, None)
+}
+
+/// The session's terminal, owned in one place: it serves the consents of
+/// setup (through `prompt::consent`) and, lent to each prompt in turn, the
+/// passphrase of the session's credentials, so that `ServiceSteps` and
+/// `SessionCredentials` can share it (R-12). Without a terminal every consent
+/// is `Unavailable` and every passphrase request unavailable.
+pub struct TerminalSetup {
+    terminal: RefCell<Option<Box<dyn Terminal>>>,
+    /// Evidence for R-18 that `TerminalProvider` keeps; nothing here reads it.
+    supplied: Cell<bool>,
+}
+
+impl TerminalSetup {
+    pub fn new(terminal: Option<Box<dyn Terminal>>) -> Self {
+        Self {
+            terminal: RefCell::new(terminal),
+            supplied: Cell::new(false),
+        }
+    }
+
+    /// What `request` asks, in the words the person reads before the
+    /// question.
+    fn preview(request: &ConsentRequest<'_>) -> String {
+        match request {
+            ConsentRequest::Host {
+                repository,
+                observed,
+            } => format!(
+                "The host {}:{} of repository {} presents this key:\n  algorithm: {}\n  fingerprint: {}\nApproving pins this key for the host in the factory's data directory.\n",
+                render::definition_field(&observed.host),
+                observed.port,
+                render::definition_field(repository),
+                render::definition_field(&observed.presented_algorithm),
+                render::definition_field(&observed.presented_fingerprint),
+            ),
+            ConsentRequest::Ci { repository, url } => format!(
+                "Repository {}, remote {}.\nThe remote must run no CI with the repository's secrets or a write token on `manyhands/ticket/*` branches. Confirming records that it holds.\n",
+                render::definition_field(repository),
+                render::definition_field(url),
+            ),
+        }
+    }
+
+    /// The person's answer to `request`; a cancelled answer is a no, and no
+    /// terminal is `Unavailable`.
+    pub fn consent_to(&self, request: ConsentRequest<'_>) -> SetupConsent {
+        let mut terminal = self.terminal.borrow_mut();
+        let Some(terminal) = terminal.as_deref_mut() else {
+            return SetupConsent::Unavailable;
+        };
+        match prompt::consent(terminal, &Self::preview(&request)) {
+            prompt::Consent::Yes => SetupConsent::Yes,
+            prompt::Consent::No => SetupConsent::No,
+        }
+    }
+
+    /// A passphrase provider that borrows the terminal for each request.
+    pub fn provider(&self) -> LentTerminal<'_> {
+        LentTerminal(self)
+    }
+}
+
+/// The passphrase provider of a `TerminalSetup`: each request borrows the
+/// terminal, asks, and gives it back.
+pub struct LentTerminal<'a>(&'a TerminalSetup);
+
+impl SessionCredentialProvider for LentTerminal<'_> {
+    fn request_passphrase(&mut self, request: &UnlockRequest) -> PassphraseResponse {
+        let mut terminal = self.0.terminal.borrow_mut();
+        let terminal = terminal
+            .as_deref_mut()
+            .map(|terminal| terminal as &mut dyn Terminal);
+        TerminalProvider::new(terminal, &self.0.supplied).request_passphrase(request)
+    }
+}
+
+/// One event as one line, flushed at once: a JSON object with `--json`, the
+/// human line without it. An error means the reader has gone, which stops the
+/// run (ruling 7-3).
+pub fn write_event(out: &mut dyn Write, json: bool, event: &Event) -> io::Result<()> {
+    let mut line = if json {
+        event.to_json()
+    } else {
+        event.to_line()
+    };
+    line.push('\n');
+    out.write_all(line.as_bytes())?;
+    out.flush()
+}
+
+fn problem_dto(problem: &ConfigProblem) -> ProblemDto {
+    ProblemDto {
+        key: problem.key.clone(),
+        code: problem.code.as_str(),
+    }
+}
+
+/// The lines of a configuration's problems, for the human form.
+fn problem_lines(problems: &[ConfigProblem]) -> String {
+    problems
+        .iter()
+        .map(|problem| {
+            format!(
+                "problem key={} code={}\n",
+                quote_text(&problem.key),
+                problem.code.as_str()
+            )
+        })
+        .collect()
+}
+
+/// The data of `factory setup`: what the report holds.
+#[derive(Debug, Serialize)]
+pub struct SetupDto {
+    pub directory: String,
+    pub created: bool,
+    pub modes_ok: bool,
+    pub template_written: bool,
+    pub key: Option<String>,
+    pub repositories: Vec<RepositorySetupDto>,
+    pub stop: Option<SetupStopDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RepositorySetupDto {
+    pub name: String,
+    pub url: String,
+    pub state: &'static str,
+    pub code: Option<&'static str>,
+    pub reason: Option<String>,
+    pub clone_command: Option<String>,
+}
+
+/// Why setup went no further than the directory, the file, the lock or the
+/// key.
+#[derive(Debug, Serialize)]
+pub struct SetupStopDto {
+    pub code: &'static str,
+    pub path: Option<String>,
+    pub reason: Option<String>,
+    pub problems: Vec<ProblemDto>,
+}
+
+fn stop_data(stop: &SetupStop) -> SetupStopDto {
+    let (code, path, reason, problems) = match stop {
+        SetupStop::InvalidPath(refusal) => (
+            ResultCode::InvalidPath,
+            Some(refusal.path.to_string_lossy().into_owned()),
+            Some(refusal.reason.clone()),
+            Vec::new(),
+        ),
+        SetupStop::InvalidConfiguration(problems) => (
+            ResultCode::InvalidConfiguration,
+            None,
+            None,
+            problems.iter().map(problem_dto).collect(),
+        ),
+        SetupStop::FactoryRunning => (ResultCode::FactoryRunning, None, None, Vec::new()),
+        SetupStop::Failed { code, reason } => (*code, None, Some(reason.clone()), Vec::new()),
+    };
+    SetupStopDto {
+        code: code.as_str(),
+        path,
+        reason,
+        problems,
+    }
+}
+
+/// `report` as the answer publishes it.
+pub fn setup_data(report: &SetupReport) -> SetupDto {
+    SetupDto {
+        directory: report.directory.to_string_lossy().into_owned(),
+        created: report.created,
+        modes_ok: report.modes_ok,
+        template_written: report.template_written,
+        key: report.key.map(|key| key.to_string()),
+        repositories: report
+            .repositories
+            .iter()
+            .map(|repository| RepositorySetupDto {
+                name: repository.name.clone(),
+                url: repository.url.clone(),
+                state: repository.state.as_str(),
+                code: repository.code.map(ResultCode::as_str),
+                reason: repository.reason.clone(),
+                clone_command: repository.clone_command.clone(),
+            })
+            .collect(),
+        stop: report.stop.as_ref().map(stop_data),
+    }
+}
+
+/// `report` in words, one line for each fact, as `factory status` writes its
+/// own: a word and `name=value` pairs, text quoted and escaped, the published
+/// enumerations and booleans bare, none as `null`.
+pub fn setup_text(report: &SetupReport) -> Human {
+    let mut out = format!(
+        "factory directory={} created={} modes_ok={} template_written={} key={}\n",
+        quote_text(&report.directory.to_string_lossy()),
+        report.created,
+        report.modes_ok,
+        report.template_written,
+        quoted_or_null(report.key.map(|key| key.to_string()).as_deref()),
+    );
+    match &report.stop {
+        None => {}
+        Some(SetupStop::InvalidPath(refusal)) => out.push_str(&format!(
+            "stop code=invalid_path path={} reason={}\n",
+            quote_text(&refusal.path.to_string_lossy()),
+            quote_text(&refusal.reason)
+        )),
+        Some(SetupStop::InvalidConfiguration(problems)) => {
+            out.push_str("stop code=invalid_configuration\n");
+            out.push_str(&problem_lines(problems));
+        }
+        Some(SetupStop::FactoryRunning) => out.push_str("stop code=factory_running\n"),
+        Some(SetupStop::Failed { code, reason }) => out.push_str(&format!(
+            "stop code={} reason={}\n",
+            code.as_str(),
+            quote_text(reason)
+        )),
+    }
+    for repository in &report.repositories {
+        out.push_str(&format!(
+            "repository name={} url={} state={} code={} reason={} clone_command={}\n",
+            quote_text(&repository.name),
+            quote_text(&repository.url),
+            repository.state.as_str(),
+            repository.code.map_or("null", ResultCode::as_str),
+            quoted_or_null(repository.reason.as_deref()),
+            quoted_or_null(repository.clone_command.as_deref()),
+        ));
+    }
+    let mut notes = Vec::new();
+    if report.template_written {
+        notes
+            .push("factory.toml was written. Fill it in, then run factory setup again.".to_owned());
+    }
+    Human { stdout: out, notes }
+}
+
+/// The answer of `factory setup` for `report`: `ok` when every repository is
+/// ready, else the report's code with the report as the data, so that a
+/// failure keeps what was done. In words a failure and its report go to
+/// standard error.
+fn setup_output(json: bool, report: &SetupReport) -> Output {
+    let code = report.code();
+    let data = setup_data(report);
+    let envelope = if code == ResultCode::Ok {
+        Envelope::read_success("factory setup", Scope::default(), data)
+    } else {
+        Envelope::mutation("factory setup", Scope::default(), code.outcome(), code).with_data(data)
+    };
+    let human = setup_text(report);
+    if json || envelope.failure_class().is_none() {
+        envelope_output(json, &envelope, |_| human)
+    } else {
+        let mut extra = human.stdout;
+        extra.push_str(&render::note_lines(&human.notes));
+        failure_output(
+            false,
+            &render::refusal_of(&envelope, Vec::new()),
+            Some(extra),
+        )
+    }
+}
+
+/// `factory setup`, past the platform check: sets the factory up with the
+/// session's terminal for its consents and its passphrase, at the lock path
+/// it is given (K-5).
+fn answer_setup(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    let command = "factory setup";
+    let (Some(directory), Some(lock)) = (service.factory_directory(), lock) else {
+        let code = if lock.is_some() {
+            ResultCode::InvalidPath
+        } else {
+            ResultCode::PlatformUnsupported
+        };
+        return refusal(session.json, command, code, None);
+    };
+    let key = args.get_one::<String>("key").map(PathBuf::from);
+    let terminal = TerminalSetup::new(session.terminal.take());
+    let mut credentials = SessionCredentials::new(terminal.provider());
+    let cancel = CancellationToken::new();
+    let mut steps = ServiceSteps::new(&mut credentials, &cancel, |request: ConsentRequest<'_>| {
+        terminal.consent_to(request)
+    });
+    let options = SetupOptions {
+        directory,
+        key: key.as_deref(),
+        lock,
+        probe,
+        clock: Arc::new(SystemClock),
+    };
+    let report = setup(&options, &mut steps);
+    setup_output(session.json, &report)
+}
+
+/// `factory setup [--key <path>]`: creates the factory directory and its
+/// folders, writes the `factory.toml` template, imports the key, and adopts
+/// each repository's clone, asking on the terminal device for consent at the
+/// host and the CI rule, even with `--json` (decision 11).
+pub fn factory_setup(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    if !cfg!(target_os = "linux") {
+        return unsupported(session.json, "factory setup");
+    }
+    answer_setup(service, session, args, lock, probe)
+}
+
+/// The dispatcher's run, as the window is given it: it takes the question
+/// whether Ctrl-C was pressed, and answers why the run stopped.
+pub type Run<'a> = dyn FnMut(&dyn Fn() -> bool) -> StopReason + 'a;
+
+/// What `factory run` is given by the machine: where its events go, how it
+/// waits, and the window in which Ctrl-C is seen, so that its unit tests give
+/// it a buffer, no sleep and a window that is shut or open (R-15).
+pub struct RunEnvironment<'a> {
+    /// The locked standard output, in production.
+    pub out: &'a mut dyn Write,
+    /// The dispatcher's sleeper.
+    pub sleep: &'a mut dyn FnMut(Duration),
+    /// Opens the interrupt window around the dispatcher's run, and hands the
+    /// run the question whether Ctrl-C was pressed.
+    pub window: &'a dyn Fn(&mut Run<'_>) -> StopReason,
+}
+
+/// Why a folder of the factory directory is refused, naming the path.
+fn directory_problem(directory: &Path) -> Option<(PathBuf, String)> {
+    let paths = [
+        directory.to_owned(),
+        directory.join("data"),
+        directory.join("clones"),
+        directory.join("logs"),
+    ];
+    for path in paths {
+        let reason = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => "is a symbolic link".to_owned(),
+            Ok(metadata) if !metadata.file_type().is_dir() => "is not a directory".to_owned(),
+            Ok(metadata) if others_can_access(&metadata) => {
+                "can be accessed by its group or others; it must be private (mode 0700)".to_owned()
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                "is missing; factory setup makes it".to_owned()
+            }
+            Err(error) => format!("cannot be read: {error}"),
+        };
+        return Some((path, reason));
+    }
+    None
+}
+
+#[cfg(unix)]
+fn others_can_access(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o077 != 0
+}
+
+#[cfg(not(unix))]
+fn others_can_access(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// What `factory run` needs of a directory it will run in: its
+/// `factory.toml` and its folders (K-1, K-10 step 1). Nothing is created.
+fn run_directory(directory: &Path, json: bool) -> Result<FactoryConfig, Output> {
+    let command = "factory run";
+    let config = read_factory_config(directory).map_err(|problems| {
+        refusal(
+            json,
+            command,
+            ResultCode::InvalidConfiguration,
+            Some(problem_lines(&problems)),
+        )
+    })?;
+    if let Some((path, reason)) = directory_problem(directory) {
+        return Err(refusal(
+            json,
+            command,
+            ResultCode::InvalidPath,
+            Some(format!(
+                "{} {reason}",
+                render::field(&path.to_string_lossy())
+            )),
+        ));
+    }
+    Ok(config)
+}
+
+/// `factory run`, past the platform check, in the order of K-10 step 1:
+/// the flags, `factory.toml` and the directory, the time, the lock, the store
+/// and the data directory; each answer is the ordinary envelope, before any
+/// event, and creates nothing. Then the dispatcher runs in one interrupt
+/// window and its events go to the environment's output, each one a line,
+/// flushed. The answer has no standard output, and the exit status of the
+/// code of its `stopped` event (ruling 7-3).
+fn answer_run(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    environment: &mut RunEnvironment<'_>,
+) -> Output {
+    let command = "factory run";
+    let json = session.json;
+    let (dry_run, once, until_idle) = (
+        args.get_flag("dry-run"),
+        args.get_flag("once"),
+        args.get_flag("until-idle"),
+    );
+    if [dry_run, once, until_idle]
+        .into_iter()
+        .filter(|given| *given)
+        .count()
+        > 1
+    {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some("Give at most one of --dry-run, --once and --until-idle.".to_owned()),
+        );
+    }
+    for (flag, given) in [("--once", once), ("--until-idle", until_idle)] {
+        if given {
+            return unavailable(
+                session,
+                command,
+                format!("factory run {flag} arrives with Cycle 06b."),
+            );
+        }
+    }
+    let Some(directory) = service.factory_directory() else {
+        return refusal(json, command, ResultCode::InvalidPath, None);
+    };
+    let config = match run_directory(directory, json) {
+        Ok(config) => config,
+        Err(output) => return output,
+    };
+    let Some(lock_file) = lock else {
+        return unsupported(json, command);
+    };
+    // Noted before the lock, so that a stop request made from now on is this
+    // dispatcher's (K-10 step 1).
+    let started_nanos = OffsetDateTime::now_utc().unix_timestamp_nanos();
+    let held = match FactoryLock::acquire(lock_file) {
+        Ok(held) => held,
+        Err(LockError::Held) => return refusal(json, command, ResultCode::FactoryRunning, None),
+        Err(LockError::Unsupported) => return unsupported(json, command),
+        Err(_) => return refusal(json, command, ResultCode::InvalidPath, None),
+    };
+    let data = directory.join("data");
+    let internal = || refusal(json, command, ResultCode::InternalError, None);
+    match FactoryStore::open_existing(&data) {
+        Ok(Some(store)) if running(&store, probe) => {
+            return refusal(json, command, ResultCode::FactoryRunning, None);
+        }
+        Ok(_) => {}
+        Err(_) => return internal(),
+    }
+    let Ok(store) = FactoryStore::open_or_create(&data) else {
+        return internal();
+    };
+    let own = match RepositoryService::open_at(&data) {
+        Ok(own) => own.with_factory_directory(Some(directory.to_owned())),
+        Err(error) => {
+            return failure_output(json, &ReadError::from(error).to_envelope(command), None);
+        }
+    };
+
+    let terminal = TerminalSetup::new(session.terminal.take());
+    let gate = PromptGate::new(terminal.provider());
+    let prompts = gate.handle();
+    let mut credentials = SessionCredentials::new(gate);
+    let mut polls = ServicePolls::new(&own, &mut credentials);
+    let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let options = DispatcherOptions {
+        directory: &directory,
+        config: &config,
+        clock: Arc::new(SystemClock),
+        started_nanos,
+        dry_run,
+        prompts: Some(prompts),
+    };
+    let RunEnvironment { out, sleep, window } = environment;
+    let Ok(mut dispatcher) =
+        Dispatcher::new(&own, &store, options, Some(&held), &mut polls, &mut **sleep)
+    else {
+        return internal();
+    };
+    let reason = window(&mut |interrupted| {
+        dispatcher.run(
+            &mut |event| write_event(&mut **out, json, event),
+            interrupted,
+        )
+    });
+    Output {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: render::exit_status(reason.code().failure_class()),
+    }
+}
+
+/// `factory run [--dry-run]`: runs the dispatcher in the foreground and
+/// writes one event per line on standard output until it is stopped. A key's
+/// passphrase is asked for at most once, in the first tick, on the terminal
+/// device, even with `--json` (decision 11).
+pub fn factory_run(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    if !cfg!(target_os = "linux") {
+        return unsupported(session.json, "factory run");
+    }
+    interrupt::reset();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sleep = std::thread::sleep;
+    answer_run(
+        service,
         session,
-        "factory run",
-        "factory run is not available yet.".to_owned(),
+        args,
+        lock,
+        probe,
+        &mut RunEnvironment {
+            out: &mut out,
+            sleep: &mut sleep,
+            window: &|work: &mut Run<'_>| interrupt::during(|token| work(&|| token.is_cancelled())),
+        },
     )
 }
 

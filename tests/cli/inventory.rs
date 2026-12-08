@@ -375,8 +375,8 @@ const DATA: &[(&str, &[&str])] = &[
     ("queue show", &["queue_show"]),
     ("factory approve", &["factory_approve"]),
     // Wave 07 Cycle 06: setup's answer is a report, and run's are events and
-    // an envelope with no data; Task 10 gives setup its schema.
-    ("factory setup", &[]),
+    // an envelope with no data.
+    ("factory setup", &["factory_setup"]),
     ("factory run", &[]),
     ("factory stop", &["factory_stop"]),
     ("factory status", &["factory_status"]),

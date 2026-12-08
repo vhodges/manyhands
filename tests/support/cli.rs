@@ -462,6 +462,7 @@ pub const CLI_CASES: &[&str] = &[
     "queue_show",
     "factory_approve_list",
     "factory_approve",
+    "factory_setup",
     "factory_status",
     "factory_stop",
 ];

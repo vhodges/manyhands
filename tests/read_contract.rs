@@ -854,6 +854,18 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             StopKind::ALL.map(StopKind::as_str).to_vec(),
         ),
         (
+            "factory_setup.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "stop.problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
             "factory_status.schema.json",
             "problems.items.code",
             ConfigProblemCode::ALL

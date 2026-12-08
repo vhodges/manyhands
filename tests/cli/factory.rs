@@ -2276,3 +2276,171 @@ fn factory_verbs_refuse_repo() {
     }
     assert!(!env.home.path().join("no-factory-directory").exists());
 }
+
+/// What `factory run` and `factory setup` leave when they refuse before the
+/// lock: the factory directory as it was.
+#[cfg(target_os = "linux")]
+fn listing(directory: &std::path::Path) -> Vec<String> {
+    let mut found: Vec<String> = match fs::read_dir(directory) {
+        Ok(entries) => entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect(),
+        Err(_) => return Vec::new(),
+    };
+    found.sort();
+    found
+}
+
+/// `factory setup` in a directory that is not there makes it and its three
+/// folders, private, writes the template with mode 0600, and answers
+/// `invalid_configuration` with the report as the data (K-1, K-5, C-13); a
+/// second run answers the same without writing the template again. Both
+/// stop before the machine's lock (R-15). This answer is the golden that
+/// carries the schema's root.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_setup_writes_the_template() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let directory = fs::canonicalize(parent.path()).unwrap().join("factory");
+    let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+    let answered = checked(
+        &["factory", "setup", "--json"],
+        &env,
+        &[],
+        3,
+        "invalid_configuration",
+        Some("factory_setup.schema.json"),
+    );
+    let data = &answered["data"];
+    assert_eq!(data["directory"], directory.to_str().unwrap(), "{answered}");
+    assert_eq!(data["created"], true, "{answered}");
+    assert_eq!(data["modes_ok"], true, "{answered}");
+    assert_eq!(data["template_written"], true, "{answered}");
+    assert_eq!(data["key"], Value::Null, "{answered}");
+    assert_eq!(data["repositories"], json!([]), "{answered}");
+    assert_eq!(data["stop"]["code"], "invalid_configuration", "{answered}");
+    assert!(
+        !data["stop"]["problems"].as_array().unwrap().is_empty(),
+        "{answered}"
+    );
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for folder in ["", "data", "clones", "logs"] {
+        assert_eq!(mode(&directory.join(folder)), 0o700, "{folder}");
+    }
+    let template = directory.join("factory.toml");
+    assert_eq!(mode(&template), 0o600);
+    assert_eq!(
+        fs::read_to_string(&template).unwrap(),
+        manyhands::factory::CONFIG_TEMPLATE
+    );
+    cli::assert_cli_golden(
+        "factory_setup",
+        &answered,
+        &[(directory.to_str().unwrap(), "<factory>")],
+    );
+
+    let again = checked(
+        &["factory", "setup", "--json"],
+        &env,
+        &[],
+        3,
+        "invalid_configuration",
+        Some("factory_setup.schema.json"),
+    );
+    assert_eq!(again["data"]["created"], false, "{again}");
+    assert_eq!(again["data"]["template_written"], false, "{again}");
+
+    // In words, the failure and the report are on standard error.
+    let text = run(&["factory", "setup"], &env, &[]);
+    assert_eq!(text.status, 3);
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("code: invalid_configuration\n"), "{stderr}");
+    assert!(stderr.contains("problem key="), "{stderr}");
+}
+
+/// `--once` and `--until-idle` are catalogued and answer `command_unavailable`
+/// until Cycle 06b, before the directory is read: nothing is created.
+#[cfg(target_os = "linux")]
+fn factory_run_flag_is_not_available_yet(flag: &str) {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let refused = factory_verb_cli(&env, "run", &[flag], 2, "command_unavailable", "");
+    assert_eq!(refused["command"], "factory run", "{refused}");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    let text = run(&["factory", "run", flag], &env, &[]);
+    assert_eq!(text.status, 2);
+    assert!(text.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert!(!absent.exists(), "the factory directory was made");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_run_once_is_not_available_yet() {
+    factory_run_flag_is_not_available_yet("--once");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_run_until_idle_is_not_available_yet() {
+    factory_run_flag_is_not_available_yet("--until-idle");
+}
+
+/// With no `factory.toml`, `factory run` answers `invalid_configuration` in
+/// one envelope: no event is written, and nothing is created, in a directory
+/// that is there or one that is not. It stops before the lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_run_without_a_configuration() {
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let there = parent.join("there");
+    fs::create_dir(&there).unwrap();
+    let absent = parent.join("absent");
+    for directory in [&there, &absent] {
+        let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+        let before = listing(&parent);
+        let out = run(&["factory", "run", "--json"], &env, &[]);
+        let answered = cli::json(&out);
+        assert_eq!(out.status, 3, "{answered}");
+        assert_eq!(answered["code"], "invalid_configuration", "{answered}");
+        assert_eq!(answered["command"], "factory run", "{answered}");
+        assert_eq!(answered["data"], Value::Null, "{answered}");
+        assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+        assert!(listing(directory).is_empty());
+        assert_eq!(listing(&parent), before);
+        let text = run(&["factory", "run", "--dry-run"], &env, &[]);
+        assert_eq!(text.status, 3);
+        assert!(text.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&text.stderr).contains("code: invalid_configuration\n"));
+    }
+}
+
+/// Off Linux both verbs answer `platform_unsupported` before anything else,
+/// and create nothing.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn factory_setup_and_run_off_linux() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    for (verb, extra) in [
+        ("setup", &[][..]),
+        ("run", &[][..]),
+        ("run", &["--once"][..]),
+    ] {
+        let refused = factory_verb_cli(&env, verb, extra, 3, "platform_unsupported", "");
+        assert_eq!(refused["command"], format!("factory {verb}"), "{refused}");
+        assert_eq!(refused["data"], Value::Null, "{refused}");
+    }
+    assert!(!absent.exists(), "the factory directory was made");
+}

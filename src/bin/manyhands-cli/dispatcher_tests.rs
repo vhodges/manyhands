@@ -557,17 +557,10 @@ fn status_watch_and_id_answer_command_unavailable_before_reading() {
     );
 }
 
-/// The two verbs whose handlers have not landed answer `command_unavailable`.
+/// What the four verbs ask for: setup and run take the terminal as an
+/// unlocking read does, stop and status are plain reads (decision 11).
 #[test]
-fn setup_and_run_answer_command_unavailable_until_its_handler_lands() {
-    for (verb, output) in [
-        ("factory setup", factory_setup(&session(true))),
-        ("factory run", factory_run(&session(true))),
-    ] {
-        let value = envelope(&output);
-        assert_eq!(value["code"], "command_unavailable", "{value}");
-        assert_eq!(value["command"], verb);
-    }
+fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
     let kinds: Vec<_> = ["setup", "run", "stop", "status"]
         .map(|verb| catalog::find("factory", verb).unwrap().kind)
         .to_vec();
@@ -580,4 +573,770 @@ fn setup_and_run_answer_command_unavailable_until_its_handler_lands() {
             catalog::Kind::Read
         ]
     );
+}
+
+// --- the terminal setup ---
+
+/// A terminal the test can look into after `TerminalSetup` owns it.
+struct Scripted(std::rc::Rc<std::cell::RefCell<crate::terminal::FakeTerminal>>);
+
+impl Terminal for Scripted {
+    fn write(&mut self, text: &str) -> std::io::Result<()> {
+        self.0.borrow_mut().write(text)
+    }
+
+    fn ask(
+        &mut self,
+        prompt: &str,
+        echo: bool,
+    ) -> std::io::Result<Option<zeroize::Zeroizing<String>>> {
+        self.0.borrow_mut().ask(prompt, echo)
+    }
+}
+
+fn scripted(
+    answers: &[Option<&str>],
+) -> (
+    std::rc::Rc<std::cell::RefCell<crate::terminal::FakeTerminal>>,
+    TerminalSetup,
+) {
+    let fake = std::rc::Rc::new(std::cell::RefCell::new(crate::terminal::FakeTerminal {
+        answers: answers.iter().map(|line| line.map(str::to_owned)).collect(),
+        ..Default::default()
+    }));
+    let setup = TerminalSetup::new(Some(Box::new(Scripted(fake.clone()))));
+    (fake, setup)
+}
+
+fn observed() -> manyhands::repository::HostObservationDto {
+    manyhands::repository::HostObservationDto {
+        host: "git.example.com".to_owned(),
+        port: 22,
+        fetch: true,
+        push: true,
+        presented_algorithm: "ssh-ed25519".to_owned(),
+        presented_fingerprint: "SHA256:abc".to_owned(),
+        pinned_algorithm: None,
+        pinned_fingerprint: None,
+        reapproval_required: false,
+    }
+}
+
+fn unlock_request() -> UnlockRequest {
+    use manyhands::repository::{
+        SharedKeyId,
+        keys::{KeySourceToken, UnlockReason},
+    };
+    let source = tempfile::NamedTempFile::new().unwrap();
+    UnlockRequest {
+        key_id: SharedKeyId::parse("01M4CC0VMTTNKVYS6XWQG4CK1N").unwrap(),
+        label: "work".to_owned(),
+        source: KeySourceToken::observe(source.path()).unwrap(),
+        reason: UnlockReason::ProtectedKey,
+    }
+}
+
+const PROCEED: &str = "Proceed? [y/N] ";
+
+/// One object owns the session's terminal: it answers `y` as `Yes` and `n`
+/// (or a cancelled answer) as `No`, serves a passphrase request between two
+/// consents from the same terminal, and, with no terminal, answers every
+/// consent and the passphrase as unavailable (R-12).
+#[test]
+fn the_terminal_setup_serves_consents_and_a_passphrase_from_one_terminal() {
+    let (fake, setup) = scripted(&[Some("y"), Some("hunter2"), Some("n"), None]);
+    let host = observed();
+    assert_eq!(
+        setup.consent_to(ConsentRequest::Host {
+            repository: "hub",
+            observed: &host
+        }),
+        SetupConsent::Yes
+    );
+    let response = setup.provider().request_passphrase(&unlock_request());
+    assert!(matches!(response, PassphraseResponse::Supplied(_)));
+    let ci = ConsentRequest::Ci {
+        repository: "hub",
+        url: "git@example.com:org/hub.git",
+    };
+    assert_eq!(setup.consent_to(ci), SetupConsent::No);
+    let ci = ConsentRequest::Ci {
+        repository: "hub",
+        url: "git@example.com:org/hub.git",
+    };
+    // A cancelled answer is not a yes.
+    assert_eq!(setup.consent_to(ci), SetupConsent::No);
+
+    let terminal = fake.borrow();
+    assert_eq!(
+        terminal.asks,
+        [
+            (PROCEED.to_owned(), true),
+            ("Passphrase for key \"work\": ".to_owned(), false),
+            (PROCEED.to_owned(), true),
+            (PROCEED.to_owned(), true),
+        ]
+    );
+    // What the person is asked about is shown, and the passphrase is not.
+    for shown in [
+        "git.example.com",
+        "ssh-ed25519",
+        "SHA256:abc",
+        "git@example.com:org/hub.git",
+    ] {
+        assert!(
+            terminal.written.contains(shown),
+            "{shown}: {}",
+            terminal.written
+        );
+    }
+    assert!(!terminal.written.contains("hunter2"));
+
+    let none = TerminalSetup::new(None);
+    let host = observed();
+    assert_eq!(
+        none.consent_to(ConsentRequest::Host {
+            repository: "hub",
+            observed: &host
+        }),
+        SetupConsent::Unavailable
+    );
+    assert_eq!(
+        none.consent_to(ConsentRequest::Ci {
+            repository: "hub",
+            url: "u"
+        }),
+        SetupConsent::Unavailable
+    );
+    let response = none.provider().request_passphrase(&unlock_request());
+    assert!(matches!(response, PassphraseResponse::Unavailable));
+}
+
+// --- the event writer ---
+
+/// A writer that logs each call, so that a flush per event can be seen.
+#[derive(Default)]
+struct Recorder {
+    bytes: Vec<u8>,
+    log: Vec<&'static str>,
+}
+
+impl std::io::Write for Recorder {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        self.log.push("write");
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.log.push("flush");
+        Ok(())
+    }
+}
+
+/// A writer whose reader has gone.
+struct Closed;
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+/// A writer that takes bytes and fails to flush them.
+struct FlushFails;
+
+impl std::io::Write for FlushFails {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+fn an_event(repository: &str) -> Event {
+    Event {
+        at: OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        kind: manyhands::factory::EventKind::Skipped {
+            repository: repository.to_owned(),
+            reason: manyhands::factory::SkipReason::ALL[0],
+        },
+    }
+}
+
+/// One event is one line, flushed at once: a JSON object with `--json`, a
+/// human line without it; a writer that is closed, or cannot flush, is an
+/// error, which stops the run (ruling 7-3).
+#[test]
+fn the_event_writer_writes_one_flushed_line_for_each_event() {
+    let mut out = Recorder::default();
+    let first = an_event("hub");
+    let second = an_event("a \"quoted\"\nname");
+    for (json, event) in [
+        (true, &first),
+        (true, &second),
+        (false, &first),
+        (false, &second),
+    ] {
+        let before = out.bytes.len();
+        write_event(&mut out, json, event).unwrap();
+        assert_eq!(out.log.last(), Some(&"flush"), "flushed after the line");
+        let line = std::str::from_utf8(&out.bytes[before..]).unwrap();
+        assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+        let line = line.strip_suffix('\n').unwrap();
+        if json {
+            assert_eq!(line, event.to_json());
+            let value: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(value["event"], "skipped", "{line}");
+        } else {
+            assert_eq!(line, event.to_line());
+        }
+    }
+    let flushes = out.log.iter().filter(|call| **call == "flush").count();
+    assert_eq!(flushes, 4, "one flush for each event: {:?}", out.log);
+
+    for json in [false, true] {
+        assert!(write_event(&mut Closed, json, &first).is_err());
+        assert!(write_event(&mut FlushFails, json, &first).is_err());
+    }
+}
+
+// --- the handlers ---
+
+/// `factory.toml` as setup's operator fills it in: one repository, no agent.
+const CONFIGURATION: &str = "\
+operator = \"Ada Lovelace <ada@example.com>\"
+
+[[repository]]
+name = \"hub\"
+url = \"git@example.com:org/hub.git\"
+";
+
+/// A factory directory made the way setup makes it, `name` under a parent
+/// that holds a space, with `CONFIGURATION` in it.
+fn made_factory(parent: &Path) -> PathBuf {
+    let directory = parent.join("my factory");
+    for path in [
+        directory.clone(),
+        directory.join("data"),
+        directory.join("clones"),
+        directory.join("logs"),
+    ] {
+        std::fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    std::fs::write(directory.join("factory.toml"), CONFIGURATION).unwrap();
+    directory
+}
+
+/// A run that writes its events to `out` and never waits or is interrupted.
+fn run_with(
+    directory: &Path,
+    flags: &[&str],
+    json: bool,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    out: &mut dyn std::io::Write,
+) -> Output {
+    let own = tempfile::tempdir().unwrap();
+    let mut args = vec!["run"];
+    args.extend_from_slice(flags);
+    let mut sleep = |_: std::time::Duration| panic!("a handler under test waited");
+    answer_run(
+        &service_for(own.path(), directory),
+        &mut session(json),
+        &matches(&args),
+        lock,
+        probe,
+        &mut RunEnvironment {
+            out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| false),
+        },
+    )
+}
+
+fn lines(bytes: &[u8]) -> Vec<Value> {
+    std::str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// `factory run` refuses before the lock, in the order of K-10 step 1, in one
+/// envelope with no event, and creates nothing: not the directory, not its
+/// folders, not the lock file.
+#[test]
+fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
+    let parent = tempfile::tempdir().unwrap();
+    let lock = parent.path().join("run.lock");
+    let absent = parent.path().join("absent");
+    let empty = parent.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let holder = parent.path().join("holder");
+    std::fs::create_dir(&holder).unwrap();
+    let missing_folder = made_factory(&holder);
+    std::fs::remove_dir(missing_folder.join("logs")).unwrap();
+
+    // Every row: (directory, flags, code, exit status, the human sentence).
+    let rows: Vec<(&Path, Vec<&str>, &str, i32, &str)> = vec![
+        (
+            absent.as_path(),
+            vec!["--once"],
+            "command_unavailable",
+            2,
+            "factory run --once arrives with Cycle 06b.",
+        ),
+        (
+            absent.as_path(),
+            vec!["--until-idle"],
+            "command_unavailable",
+            2,
+            "factory run --until-idle arrives with Cycle 06b.",
+        ),
+        (
+            absent.as_path(),
+            vec!["--dry-run", "--once"],
+            "usage_error",
+            2,
+            "at most one",
+        ),
+        (
+            absent.as_path(),
+            vec!["--once", "--until-idle"],
+            "usage_error",
+            2,
+            "at most one",
+        ),
+        (
+            absent.as_path(),
+            vec![],
+            "invalid_configuration",
+            3,
+            "factory.toml",
+        ),
+        (
+            empty.as_path(),
+            vec!["--dry-run"],
+            "invalid_configuration",
+            3,
+            "factory.toml",
+        ),
+        (missing_folder.as_path(), vec![], "invalid_path", 2, "logs"),
+    ];
+    for (directory, flags, code, status, sentence) in rows {
+        let before = (entries(parent.path()), entries(directory.parent().unwrap()));
+        let inside = directory.is_dir().then(|| entries(directory));
+        let mut out = Recorder::default();
+        let json = run_with(
+            directory,
+            &flags,
+            true,
+            Some(&lock),
+            &Probe(false),
+            &mut out,
+        );
+        let value = envelope(&json);
+        assert_eq!(value["code"], code, "{flags:?}: {value}");
+        assert_eq!(value["command"], "factory run", "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
+        assert_eq!(json.status, status, "{flags:?}");
+        assert!(out.bytes.is_empty(), "an event was written for {flags:?}");
+        let human = run_with(
+            directory,
+            &flags,
+            false,
+            Some(&lock),
+            &Probe(false),
+            &mut out,
+        );
+        assert_eq!(human.status, status, "{flags:?}");
+        assert!(human.stdout.is_empty());
+        let stderr = String::from_utf8(human.stderr).unwrap();
+        assert!(stderr.contains(&format!("code: {code}\n")), "{stderr}");
+        assert!(stderr.contains(sentence), "{flags:?}: {stderr}");
+        assert!(out.bytes.is_empty());
+        assert!(!lock.exists(), "{flags:?} reached the lock");
+        assert_eq!(
+            (entries(parent.path()), entries(directory.parent().unwrap())),
+            before,
+            "{flags:?} created something"
+        );
+        assert_eq!(directory.is_dir().then(|| entries(directory)), inside);
+    }
+}
+
+/// The directory and each folder must be a private directory and no link
+/// (K-1), and a folder that is missing is refused, not made.
+#[cfg(unix)]
+#[test]
+fn run_refuses_a_folder_that_is_a_link_a_file_or_open_to_others() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let parent = tempfile::tempdir().unwrap();
+    let lock = parent.path().join("run.lock");
+    for (label, wrong) in ["a link", "a file", "open to others", "the directory itself"]
+        .into_iter()
+        .enumerate()
+    {
+        let root = parent.path().join(format!("case{label}"));
+        std::fs::create_dir(&root).unwrap();
+        let directory = made_factory(&root);
+        let named = match label {
+            0 => {
+                let target = root.join("elsewhere");
+                std::fs::create_dir(&target).unwrap();
+                std::fs::remove_dir(directory.join("clones")).unwrap();
+                symlink(&target, directory.join("clones")).unwrap();
+                "clones"
+            }
+            1 => {
+                std::fs::remove_dir(directory.join("data")).unwrap();
+                std::fs::write(directory.join("data"), "").unwrap();
+                "data"
+            }
+            2 => {
+                std::fs::set_permissions(
+                    directory.join("logs"),
+                    std::fs::Permissions::from_mode(0o750),
+                )
+                .unwrap();
+                "logs"
+            }
+            _ => {
+                std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+                "my factory"
+            }
+        };
+        let mut out = Recorder::default();
+        let value = envelope(&run_with(
+            &directory,
+            &["--dry-run"],
+            true,
+            Some(&lock),
+            &Probe(false),
+            &mut out,
+        ));
+        assert_eq!(value["code"], "invalid_path", "{wrong}: {value}");
+        let human = run_with(&directory, &[], false, Some(&lock), &Probe(false), &mut out);
+        let stderr = String::from_utf8(human.stderr).unwrap();
+        assert!(stderr.contains(named), "{wrong}: {stderr}");
+        assert!(!lock.exists() && out.bytes.is_empty(), "{wrong}");
+    }
+}
+
+/// With a lock another process holds, `factory run` answers `factory_running`,
+/// and with one that is no regular file, `invalid_path`; neither writes an
+/// event, and a store that shows a running dispatcher is `factory_running`
+/// too, with the lock released again (K-10 step 1, K-11).
+#[cfg(unix)]
+#[test]
+fn run_answers_factory_running_for_a_held_lock_and_invalid_path_for_a_fifo() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("held.lock");
+    let held = manyhands::factory::FactoryLock::acquire(&lock).unwrap();
+    let mut out = Recorder::default();
+    let answered = run_with(&directory, &[], true, Some(&lock), &Probe(false), &mut out);
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "factory_running", "{value}");
+    assert_eq!(value["data"], Value::Null, "{value}");
+    assert_eq!(answered.status, 3);
+    assert!(out.bytes.is_empty());
+    drop(held);
+
+    let fifo = parent.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let answered = run_with(&directory, &[], true, Some(&fifo), &Probe(false), &mut out);
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "invalid_path", "{value}");
+    assert_eq!(answered.status, 2);
+    assert!(out.bytes.is_empty());
+
+    // A store that shows a dispatcher running, with its process alive.
+    let store = FactoryStore::open_or_create(&directory.join("data")).unwrap();
+    store
+        .dispatcher_started(
+            4242,
+            OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    let answered = run_with(&directory, &[], true, Some(&lock), &Probe(true), &mut out);
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "factory_running", "{value}");
+    assert!(out.bytes.is_empty());
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+    // The same store with its process gone is no dispatcher: the run goes on.
+    let answered = run_with(
+        &directory,
+        &["--dry-run"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert_eq!(answered.status, 0);
+    assert!(!out.bytes.is_empty());
+}
+
+/// A dry run is one tick: its events are written as the dispatcher makes
+/// them, `started` first and `stopped` last with the code that is the exit
+/// status, standard output is left empty for the answer, no dispatcher state
+/// is written, and the lock is released.
+#[cfg(unix)]
+#[test]
+fn a_dry_run_writes_its_events_and_exits_with_the_stopped_code() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let mut out = Recorder::default();
+    let answered = run_with(
+        &directory,
+        &["--dry-run"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert!(answered.stdout.is_empty() && answered.stderr.is_empty());
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    let names: Vec<_> = events.iter().map(|event| event["event"].clone()).collect();
+    assert_eq!(names.first(), Some(&json!("started")), "{events:?}");
+    assert_eq!(names.last(), Some(&json!("stopped")), "{events:?}");
+    assert_eq!(events[0]["dry_run"], true);
+    let stopped = events.last().unwrap();
+    assert_eq!(stopped["reason"], "dry_run");
+    assert_eq!(stopped["code"], "ok");
+    let flushes = out.log.iter().filter(|call| **call == "flush").count();
+    assert_eq!(flushes, events.len(), "one flush for each event");
+
+    let store = FactoryStore::open_existing(&directory.join("data"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        store.dispatcher_state().unwrap().is_none(),
+        "a dry run writes no state"
+    );
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+
+    // In words, without `--json`: lines, not objects.
+    let mut out = Recorder::default();
+    let answered = run_with(
+        &directory,
+        &["--dry-run"],
+        false,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert_eq!(answered.status, 0);
+    let text = String::from_utf8(out.bytes).unwrap();
+    assert!(text.lines().next().unwrap().contains(" started "), "{text}");
+    assert!(text.lines().last().unwrap().contains(" stopped "), "{text}");
+    assert!(text.lines().all(|line| !line.starts_with('{')), "{text}");
+
+    // An event that cannot be written stops the run, and its status is that of
+    // `internal_error` (ruling 7-3); nothing more is written.
+    let answered = run_with(
+        &directory,
+        &["--dry-run"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut Closed,
+    );
+    assert_eq!(answered.status, 1);
+    assert!(answered.stdout.is_empty());
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+}
+
+/// Interrupt, lock and sleeper are the handler's parameters: a window that
+/// cancels at once stops a run that is not a dry run after its first tick,
+/// with a request-free stop that exits 0 and no dispatcher left running.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_stops_a_run_after_its_first_tick() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let own = tempfile::tempdir().unwrap();
+    let mut out = Recorder::default();
+    let slept = std::cell::Cell::new(0);
+    let mut sleep = |_: std::time::Duration| slept.set(slept.get() + 1);
+    let answered = answer_run(
+        &service_for(own.path(), &directory),
+        &mut session(true),
+        &matches(&["run"]),
+        Some(&lock),
+        &Probe(false),
+        &mut RunEnvironment {
+            out: &mut out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| true),
+        },
+    );
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    let stopped = events.last().unwrap();
+    assert_eq!(stopped["event"], "stopped", "{events:?}");
+    assert_eq!(stopped["reason"], "interrupt");
+    assert_eq!(slept.get(), 1, "one wait step, then the interrupt is seen");
+    let store = FactoryStore::open_existing(&directory.join("data"))
+        .unwrap()
+        .unwrap();
+    let state = store.dispatcher_state().unwrap().unwrap();
+    assert!(state.stopped_at.is_some(), "the stop is recorded");
+}
+
+fn setup_with(directory: &Path, json: bool, lock: Option<&Path>) -> Output {
+    let own = tempfile::tempdir().unwrap();
+    answer_setup(
+        &service_for(own.path(), directory),
+        &mut session(json),
+        &matches(&["setup"]),
+        lock,
+        &Probe(false),
+    )
+}
+
+/// A set-up directory whose clone is missing: `path_not_found`, with the
+/// command that makes the clone quoted for a shell, nothing registered, and
+/// the report as the data (K-5).
+#[cfg(unix)]
+#[test]
+fn setup_reports_a_missing_clone_with_its_quoted_command_and_registers_nothing() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("setup.lock");
+    let value = envelope(&setup_with(&directory, true, Some(&lock)));
+    assert_eq!(value["code"], "path_not_found", "{value}");
+    assert_eq!(value["command"], "factory setup", "{value}");
+    let data = &value["data"];
+    let reason = data["repositories"][0]["reason"].clone();
+    assert!(reason.is_string(), "{value}");
+    let expected = format!(
+        "git clone git@example.com:org/hub.git '{}'",
+        directory.join("clones/hub").display()
+    );
+    assert_eq!(
+        data["repositories"],
+        json!([{
+            "name": "hub",
+            "url": "git@example.com:org/hub.git",
+            "state": "clone_missing",
+            "code": "path_not_found",
+            "reason": reason,
+            "clone_command": expected,
+        }]),
+        "{value}"
+    );
+    assert_eq!(data["directory"], directory.to_str().unwrap());
+    assert_eq!(data["created"], false);
+    assert_eq!(data["modes_ok"], true);
+    assert_eq!(data["template_written"], false);
+    assert_eq!(data["key"], Value::Null);
+    assert_eq!(data["stop"], Value::Null);
+    assert!(!directory.join("clones/hub").exists());
+    let store = FactoryStore::open_existing(&directory.join("data"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        store.repositories().unwrap().is_empty(),
+        "nothing is registered"
+    );
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+
+    // In words: the failure on standard error, with the command to run.
+    let human = setup_with(&directory, false, Some(&lock));
+    assert_eq!(human.status, 2);
+    assert!(human.stdout.is_empty());
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(stderr.contains("code: path_not_found\n"), "{stderr}");
+    assert!(stderr.contains(&expected), "{stderr}");
+    assert!(stderr.contains("repository name=\"hub\""), "{stderr}");
+}
+
+/// A lock another process holds is `factory_running`, and its answer still
+/// carries the report, which says where setup stopped.
+#[cfg(unix)]
+#[test]
+fn setup_answers_factory_running_with_its_report_when_the_lock_is_held() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("held.lock");
+    let held = manyhands::factory::FactoryLock::acquire(&lock).unwrap();
+    let answered = setup_with(&directory, true, Some(&lock));
+    assert_eq!(answered.status, 3);
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "factory_running", "{value}");
+    assert_eq!(value["data"]["stop"]["code"], "factory_running", "{value}");
+    assert_eq!(value["data"]["repositories"], json!([]), "{value}");
+    drop(held);
+
+    // The same is a failure on standard error in words, with the report.
+    let held = manyhands::factory::FactoryLock::acquire(&lock).unwrap();
+    let human = setup_with(&directory, false, Some(&lock));
+    assert_eq!(human.status, 3);
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(stderr.contains("code: factory_running\n"), "{stderr}");
+    assert!(stderr.contains("stop code=factory_running"), "{stderr}");
+    drop(held);
+}
+
+/// A directory that is not there is made, the template is written, and the
+/// answer is `invalid_configuration` with the report and the problems of the
+/// template as the data, before any lock.
+#[test]
+fn setup_makes_the_directory_and_writes_the_template() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = parent.path().join("new factory");
+    let lock = parent.path().join("never.lock");
+    let answered = setup_with(&directory, true, Some(&lock));
+    assert_eq!(answered.status, 3);
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    let data = &value["data"];
+    assert_eq!(data["created"], true, "{value}");
+    assert_eq!(data["template_written"], true, "{value}");
+    assert_eq!(data["stop"]["code"], "invalid_configuration", "{value}");
+    assert!(
+        data["stop"]["problems"]
+            .as_array()
+            .is_some_and(|problems| !problems.is_empty()),
+        "{value}"
+    );
+    assert!(directory.join("factory.toml").is_file());
+    assert!(!lock.exists(), "the lock comes after the configuration");
+}
+
+/// Off Linux both verbs answer `platform_unsupported` and nothing else
+/// (R-14); the answer is the same wherever it is built.
+#[test]
+fn platform_unsupported_is_one_blocked_envelope() {
+    for verb in ["factory setup", "factory run"] {
+        let output = unsupported(true, verb);
+        let value = envelope(&output);
+        assert_eq!(value["code"], "platform_unsupported", "{value}");
+        assert_eq!(value["command"], verb, "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
+        assert_eq!(output.status, 3);
+    }
 }
