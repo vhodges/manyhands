@@ -46,21 +46,21 @@ fn unavailable(session: &Session, command: &str, sentence: String) -> Output {
     )
 }
 
-/// `factory setup`: Task 10 fills it in.
+/// `factory setup`: not available until its handler lands.
 pub fn factory_setup(session: &Session) -> Output {
     unavailable(
         session,
         "factory setup",
-        "factory setup arrives with Task 10.".to_owned(),
+        "factory setup is not available yet.".to_owned(),
     )
 }
 
-/// `factory run`: Task 10 fills it in.
+/// `factory run`: not available until its handler lands.
 pub fn factory_run(session: &Session) -> Output {
     unavailable(
         session,
         "factory run",
-        "factory run arrives with Task 10.".to_owned(),
+        "factory run is not available yet.".to_owned(),
     )
 }
 
@@ -85,7 +85,7 @@ fn stop_answer(
     directory: Option<&Path>,
     kind: StopKind,
     probe: &dyn ProcessProbe,
-    now: OffsetDateTime,
+    now: &dyn Fn() -> OffsetDateTime,
 ) -> Result<Envelope<FactoryStopDto>, ReadError> {
     let directory = directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath))?;
     let store = FactoryStore::open_existing(&directory.join("data")).map_err(|_| internal())?;
@@ -100,8 +100,11 @@ fn stop_answer(
             },
         ));
     };
+    // The time is taken after the read of `running`, so that a dispatcher that
+    // started in between, whose start is after the request, does not ignore it
+    // while this answers `ok` (K-13).
     store
-        .request_stop(kind, now.unix_timestamp_nanos())
+        .request_stop(kind, now().unix_timestamp_nanos())
         .map_err(|_| internal())?;
     Ok(Envelope::read_success(
         "factory stop",
@@ -115,7 +118,6 @@ fn stop_answer(
 
 fn stop_text(data: &FactoryStopDto) -> Human {
     let stdout = match data.requested {
-        Some("stop_now") => "Stop requested: the dispatcher stops at its next step.\n",
         Some(_) => "Stop requested: the dispatcher stops after its tick.\n",
         None => "No dispatcher is running.\n",
     };
@@ -126,7 +128,8 @@ fn stop_text(data: &FactoryStopDto) -> Human {
 }
 
 /// `factory stop [--now]`: asks the running dispatcher to stop, by one row in
-/// its store. It reads whether one runs and nothing else.
+/// its store. It reads whether one runs and nothing else. In this release
+/// `--now` stops as `stop` does, after the tick in progress.
 pub fn factory_stop(
     service: &RepositoryService,
     session: &Session,
@@ -142,7 +145,7 @@ pub fn factory_stop(
         service.factory_directory(),
         kind,
         probe,
-        OffsetDateTime::now_utc(),
+        &OffsetDateTime::now_utc,
     ) {
         Ok(envelope) => envelope_output(session.json, &envelope, stop_text),
         Err(error) => failure_output(session.json, &error.to_envelope("factory stop"), None),

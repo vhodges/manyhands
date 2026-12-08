@@ -134,7 +134,7 @@ const NOW: OptionSpec = option(
     "--now",
     None,
     false,
-    "Stop at the next step, without letting the tick in progress finish.",
+    "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
 );
 const WATCH: OptionSpec = option(
     "--watch",
@@ -1542,7 +1542,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         resource: "factory",
         verb: "stop",
-        summary: "Ask the running dispatcher to stop after its tick, or at once with --now.",
+        summary: "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release.",
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[NOW],

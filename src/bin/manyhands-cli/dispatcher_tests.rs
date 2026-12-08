@@ -476,6 +476,42 @@ fn stop_without_a_store_or_a_dispatcher_creates_and_writes_nothing() {
     assert_eq!(store.take_stop_requests(0).unwrap(), Vec::new());
 }
 
+/// The request is timed after `running` is read (K-13): a dispatcher that
+/// starts between the two would otherwise have a start after the request and
+/// ignore it while `factory stop` answered `ok`. A probe and a clock log into
+/// one list, and the clock is not read at all when nothing runs.
+#[test]
+fn stop_times_its_request_after_it_reads_whether_a_dispatcher_runs() {
+    use std::sync::Mutex;
+
+    struct Logged<'a>(&'a Mutex<Vec<&'static str>>, bool);
+    impl ProcessProbe for Logged<'_> {
+        fn exists(&self, _pid: u32) -> bool {
+            self.0.lock().unwrap().push("read running");
+            self.1
+        }
+    }
+    for (alive, expected) in [
+        (true, vec!["read running", "take the time"]),
+        (false, vec!["read running"]),
+    ] {
+        let (directory, _store) = factory_with_dispatcher(false);
+        let log = Mutex::new(Vec::new());
+        let clock = || {
+            log.lock().unwrap().push("take the time");
+            OffsetDateTime::from_unix_timestamp(1_800_000_100).unwrap()
+        };
+        stop_answer(
+            Some(directory.path()),
+            StopKind::Stop,
+            &Logged(&log, alive),
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(*log.lock().unwrap(), expected, "alive: {alive}");
+    }
+}
+
 fn entries_of_data(directory: &Path) -> Vec<String> {
     let data = directory.join("data");
     if data.is_dir() {
@@ -521,9 +557,9 @@ fn status_watch_and_id_answer_command_unavailable_before_reading() {
     );
 }
 
-/// The two verbs Task 10 fills in answer `command_unavailable` until then.
+/// The two verbs whose handlers have not landed answer `command_unavailable`.
 #[test]
-fn setup_and_run_answer_command_unavailable_until_task_10() {
+fn setup_and_run_answer_command_unavailable_until_its_handler_lands() {
     for (verb, output) in [
         ("factory setup", factory_setup(&session(true))),
         ("factory run", factory_run(&session(true))),

@@ -3087,12 +3087,12 @@
           {
             "name": "--now",
             "required": false,
-            "summary": "Stop at the next step, without letting the tick in progress finish.",
+            "summary": "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
             "value": null
           }
         ],
         "repository": "refused",
-        "summary": "Ask the running dispatcher to stop after its tick, or at once with --now."
+        "summary": "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release."
       },
       {
         "available": true,

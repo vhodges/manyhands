@@ -126,7 +126,7 @@ Command catalog:
   factory approve  List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest. Available now.
   factory setup  Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule. Available now.
   factory run  Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped. Available now.
-  factory stop  Ask the running dispatcher to stop after its tick, or at once with --now. Available now.
+  factory stop  Ask the running dispatcher to stop after the tick in progress; --now does the same in this release. Available now.
   factory status  Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.
