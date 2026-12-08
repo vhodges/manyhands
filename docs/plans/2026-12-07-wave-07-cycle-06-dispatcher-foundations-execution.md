@@ -67,18 +67,28 @@ Each task against itself:
 | 11 | consistent |
 | 12 | consistent |
 
+## Owner Decisions In Execution
+
+- Decision 16 (2026-12-07): a poll killed mid-way is recovered by the dispatcher itself: it records each poll's request ID before sending it and clears it when the poll answers, and at its start sends a recorded one again with the same ID (ruling T0-2). Lands in Task 7. To be recorded in the Cycle document's decisions, K-10 and the design's Part G at the next document revision.
+
 ## Rulings
 
 - Ruling P-1: `pub fn running(store: &FactoryStore, probe: &dyn ProcessProbe) -> bool` lands in Task 6, in `src/factory/records.rs` beside `dispatcher_state`, with a row in `setup_tests::setup_refuses_while_a_dispatcher_runs`; Task 7's `status` and `factory run` call it from there. Why: setup needs it first (design Part F) and it reads only the store and a probe. Cost if wrong: a move between two files.
 - Ruling T0-1: Task 8 adds the two codes to the API audit's lists of codes but not to its "C5 bindings and result-set key" table, so `tests/cli/recovery_tables.rs` (15 verbs) and `tests/cli/collaboration_exits.rs` (53 and 56) stay as they are. Why: the factory's verbs are not C5's request verbs, and Cycle 04 kept its verbs out the same way (`docs/RFC/cli-contract.md:1606`). Cost if wrong: the audit's C5 table does not list codes the CLI can now answer; the CLI contract's amendment paragraph names where they are pinned.
-- Ruling T0-2 (pending the owner): the dispatcher records each poll's request ID in the store before sending it and clears it when the poll answers; at its start, before its first tick, it sends any recorded request ID again with the same input, which takes over the row a killed dispatcher left (Manyhands' own recovery, as the RFC's "Restart" asks). A `busy` that persists is an event, as any transient answer is. Why: C-9; without it, a dispatcher killed mid-poll leaves its repository answering `busy` at every later poll, with no notice. Cost if wrong: Task 7 gains a column and a step at start. Lands in Task 7.
+- Ruling T0-2, made the owner's decision 16 (2026-12-07, as recommended, over skipping the repository after repeated `busy` answers and telling the operator): the dispatcher records each poll's request ID in the store before sending it and clears it when the poll answers; at its start, before its first tick, it sends any recorded request ID again with the same input, which takes over the row a killed dispatcher left (Manyhands' own recovery, as the RFC's "Restart" asks). A `busy` that persists is an event, as any transient answer is. Why: C-9; without it, a dispatcher killed mid-poll leaves its repository answering `busy` at every later poll, with no notice. Cost if wrong: Task 7 gains a column and a step at start. Lands in Task 7.
+- Ruling 1-1: `factory.toml` is parsed with `toml_edit::DocumentMut` rather than design Part A's `toml::Table`, since `toml` 0.8 here has no `preserve_order` and K-2 reports problems and agents in file order; `toml_edit` is already a dependency. Cost if wrong: none outside `config.rs`.
+- Ruling 1-2: an I/O error opening or reading `factory.toml` (such as permission denied) is reported as `not_regular`, since the closed list has no I/O code. Cost if wrong: a misleading code for an unreadable file; the task review may ask for a new code.
 - Ruling P-2: Task 9 Step 2a's handler tests cover what the binary can build through the public library: the status of a directory with an invalid `factory.toml`, and the rendering of a `FactoryStatus` built by hand with a repository, a worker and a pause; the status of a set-up factory is proved by Task 7's `status_tests::status_of_a_factory`. Why: a binary's tests cannot reach the library's test fixtures, and a set-up factory needs a registered clone with an SSH remote. Cost if wrong: the handler's wiring of a set-up factory is covered only by the library and the SSH case.
 
 ## Tasks
 
-- Task 0: complete (no code; the ledger and the pre-flight scan; C-1 to C-13; rulings P-1, P-2, T0-1 and T0-2, the last pending the owner).
+- Task 1: complete (`65dab3a1..b73ba5a4`). Implemented at `6ff1cf98` (DONE_WITH_CONCERNS: rulings 1-1 and 1-2; `repository = []` is `empty_list` and `repository = [1]` is `wrong_type`). Task review (Opus): spec ❌, 0 Critical, 1 Important (a duplicate repository name or URL went unreported when the earlier repository had another problem), 6 Minor (deferred, below). Fix round 1 (`b73ba5a4`, two rows red on the old code): the scoped re-review found it addressed, with no new breakage.
+  - Deferred minors for the final review: `not_regular` names I/O failures too (ruling 1-2); an `unreachable!` in `parse_factory_config` (`config.rs:309`); `notify = ["", 1]` reports only the wrong type; a mid-table `expect` in `reading_the_file`; the uncommented template asserted only as non-empty; no row isolates a repository's missing `url`.
+- Task 0: complete (no code; the ledger and the pre-flight scan; C-1 to C-13; rulings P-1, P-2, T0-1 and T0-2; T0-2 became the owner's decision 16).
 
 ## Red Runs
+
+- Task 1 (`6ff1cf98`): `config_tests::{the_settings_parse, every_problem_is_reported, worker_names, reading_the_file}` and `paths_tests::format_and_hidden_characters` each red against a stub, then green with Cycle 05's `paths_tests::folds_and_special_folds`; static gates clean (the implementer's report). Two tables stopped at their first failing assertion in the red run; their other rows are red by construction (the stub answers a value no row expects).
 
 ## Gate Runs
 
