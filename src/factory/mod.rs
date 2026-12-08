@@ -24,6 +24,7 @@ mod guard;
 mod history;
 mod identity;
 mod merge;
+mod observe;
 mod paths;
 mod problems;
 mod prompt;
@@ -55,6 +56,7 @@ pub use guard::{
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
+pub use observe::{FetchRecord, ObserveError, record_fetch};
 pub use problems::{DefinitionProblem, DefinitionProblemCode};
 pub use prompt::{PromptTemplate, PromptValues};
 pub use read::{
@@ -108,6 +110,8 @@ mod history_tests;
 mod identity_tests;
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod observe_tests;
 #[cfg(test)]
 mod paths_tests;
 #[cfg(test)]
