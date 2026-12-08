@@ -112,6 +112,12 @@ fn status_of_a_factory() {
             names(&directory.join("data")),
             Vec::<String>::new(),
         );
+        checks.that(
+            "no store was created in the factory directory",
+            !names(&directory)
+                .iter()
+                .any(|name| name.starts_with("store.sqlite3")),
+        );
         rows.checked("an invalid factory.toml", checks);
     }
 

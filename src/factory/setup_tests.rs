@@ -371,6 +371,14 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).map_or(0, |metadata| metadata.permissions().mode() & 0o777)
 }
 
+/// Whether the factory directory holds a store file or one of SQLite's side
+/// files.
+fn has_store(directory: &Path) -> bool {
+    names(directory)
+        .iter()
+        .any(|name| name.starts_with("store.sqlite3"))
+}
+
 fn names(path: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(path)
         .map(|entries| {
@@ -435,6 +443,9 @@ fn the_directory_and_template() {
         }
         if !names(&factory.join("data")).is_empty() {
             failures.push("the data folder was opened".into());
+        }
+        if has_store(&factory) {
+            failures.push("the store was created".into());
         }
         if !script.log.is_empty() {
             failures.push(format!("steps were taken: {:?}", script.log));
@@ -1276,6 +1287,9 @@ fn setup_refuses_while_a_dispatcher_runs() {
         }
         if !names(&world.data()).is_empty() || !script.log.is_empty() {
             failures.push("a held lock: something was done".into());
+        }
+        if has_store(&world.factory()) {
+            failures.push("a held lock: the store was created".into());
         }
         drop(held);
     }
