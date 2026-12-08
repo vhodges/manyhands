@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-eqzn3 (`01M91AM8JV71BNVYGNJHXTCAPR`). Cycle document: [Cycle 06](../Cycles/wave-07-cycle-06-dispatcher-foundations.md). Plan: [Cycle 06 implementation plan](2026-12-07-wave-07-cycle-06-dispatcher-foundations-implementation.md).
 
-Status: **approved**, 2026-12-07 (Cycle document decision 14), at revision 3 (`8892a7ef`), with the approval's edits in revision 4 (this status line). Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 and 4 have not been independently reviewed. Named edits E-1 to E-12 approved; implementation authorized (decision 15).
+Status: **approved**, 2026-12-07 (Cycle document decision 14), at revision 3 (`8892a7ef`), with the approval's edits in revision 4 (this status line). Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 and 4 have not been independently reviewed. Named edits E-1 to E-12 approved; implementation authorized (decision 15). Revision 5 adds the amendments made during execution (section Amendments In Execution; the owner's decisions 16 to 18 are in the Cycle document); not independently reviewed.
 
 ## Intent And Approval Boundary
 
@@ -478,7 +478,18 @@ Tasks 3 and 7 are test-first with a design checkpoint: recording (K-3, Part C) a
 
 ## Amendments In Execution
 
-None yet.
+Recorded 2026-12-08, at review-ready. The execution ledger, `docs/plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-execution.md` on the ticket branch, holds every correction, ruling and task record; the ones below change what this design says.
+
+1. **A killed poll recovers itself** (Part G; the owner's decision 16; rulings T0-2, 7-1 and 7-2). The `dispatcher` migration gains `pending_polls (source, request_id, started_at)`, with `begin_poll`, `end_poll` and `pending_polls` on `FactoryStore`, and `Polls::poll` takes the request ID. Before a repository is polled, a pending row for it is sent again under its recorded ID and handled like any poll, then cleared; a fresh poll follows under a new ID. U-1 is settled by correction C-9: after a killed poll, a new request answers `busy` until the same request ID is sent again.
+2. **Setup's poll recovers itself too** (Part F; ruling 12-2, from the final review). `SetupSteps::poll` takes the request ID; setup records it before its baseline poll and clears it on any answer, and a later setup resends a pending row first.
+3. **The store's place** (Parts B, F and G; ruling 11-1). The store is `<factory>/store.sqlite3`, at the factory directory's root, as the RFC's directory layout and Cycle 04's `factory approve` have it; `RepositoryService::open_at` takes `<factory>/data`. Where Part F names the store beside `open_at(<directory>/data)`, the store's directory is the factory directory.
+4. **`factory.toml` is parsed with `toml_edit`** (Part A; ruling 1-1), not `toml::Table`, so problems and agents are reported in file order.
+5. **`factory run`'s answers before it starts carry data** (Part H; ruling 10-2): a `factory_run` schema with `code`, `path`, `reason` and `problems`. E-2's `DATA` row for `factory run` is `&["factory_run"]`, not `&[]`, and E-5 gains a third root.
+6. **Setup's code** (Part F; ruling 6-2): `SetupReport::code()` answers a `ResultCode`.
+7. **Published reasons** (Parts F and H; rulings 10-3 and 10-5): a reason says in plain words what failed and ends at most with git2's `Error::message()` or an io error's kind in words; a store failure is a plain phrase; no `Debug` output, no parser text. `factory run` checks its directory with setup's checks, in a form that creates nothing.
+8. **Setup and Ctrl-C** (Part F; Task 10's review and the final review). Setup runs inside the CLI's interrupt window with its token passed to `ServiceSteps`; at the first Ctrl-C it asks nothing more, and repositories it did not reach are `waiting` with `cancelled`.
+9. **Named edits added** (decisions 17 and 18): E-13, `factory::store_tests::the_store_is_private_and_migrates_once` expects the migrations `["definition_approvals", "dispatcher"]`; E-14, `tests/cli/collaboration_exits.rs`'s `C5_REASONS` reason for `command_unavailable`. Decision 17 also approved in advance the edits that only add this Cycle's names to a list a test pins; each is logged in the ledger's task record.
+10. **Smaller rulings** settle what this design left open: 1-2, 2-1, 2-2, 3-1 to 3-4, 4-1 to 4-5, 5-1, 5-2, 6-1, 6-3, 6-4, 7-3 to 7-9, 9-1 to 9-3, 10-1, 10-4, P-1 and P-2, each in the ledger with its cost if wrong.
 
 ## Review Record
 
