@@ -971,6 +971,12 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
                         .is_some_and(|reason| reason.contains("missing")),
                     "{value}"
                 );
+                assert!(
+                    data["reason"]
+                        .as_str()
+                        .is_some_and(|reason| !reason.contains("os error")),
+                    "{value}"
+                );
             }
             "command_unavailable" | "usage_error" => {
                 assert!(

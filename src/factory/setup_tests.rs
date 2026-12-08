@@ -22,7 +22,8 @@ use super::setup::clone_command;
 use super::{
     CONFIG_TEMPLATE, Consent, FactoryLock, FactoryRecords, FactoryStore, LockError,
     RecordsSnapshot, RefusalKind, RepositoryRecord, RepositoryState, RepositoryUrl, SetupOptions,
-    SetupReport, SetupSteps, SetupStop, prepare_directory, running, setup,
+    SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory, prepare_directory, running,
+    setup,
 };
 use crate::repository::{
     Clock, HostObservationDto, ProcessProbe, RepositoryService, RequestId, SharedKeyRegistration,
@@ -629,6 +630,115 @@ fn the_directory_and_template() {
         }
         if lock.exists() || report.template_written {
             failures.push(format!("{label}: went on past the refusal"));
+        }
+    }
+    report_failures(failures);
+}
+
+/// `check_directory` is `prepare_directory` that makes nothing: the same
+/// refusals with the same plain reasons, a folder that is not there refused
+/// where `prepare_directory` would make it, and no operating system text in
+/// any reason (ruling 10-5).
+#[cfg(unix)]
+#[test]
+fn check_directory_refuses_as_prepare_does_and_makes_nothing() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let mut failures = Vec::new();
+    type Prepare = fn(&Path, &Path);
+    let rows: Vec<(&str, Prepare)> = vec![
+        ("a file at the directory", |factory, _| {
+            fs::write(factory, "file").unwrap();
+        }),
+        ("a link to a folder", |factory, elsewhere| {
+            symlink(elsewhere, factory).unwrap();
+        }),
+        ("a directory that others can read", |factory, _| {
+            fs::create_dir(factory).unwrap();
+            fs::set_permissions(factory, fs::Permissions::from_mode(0o755)).unwrap();
+        }),
+        ("a data folder that others can read", |factory, _| {
+            prepare_directory(factory).unwrap();
+            fs::set_permissions(factory.join("data"), fs::Permissions::from_mode(0o755)).unwrap();
+        }),
+        ("a clones folder that is a link", |factory, elsewhere| {
+            prepare_directory(factory).unwrap();
+            fs::remove_dir(factory.join("clones")).unwrap();
+            symlink(elsewhere, factory.join("clones")).unwrap();
+        }),
+        ("a logs folder that is a file", |factory, _| {
+            prepare_directory(factory).unwrap();
+            fs::remove_dir(factory.join("logs")).unwrap();
+            fs::write(factory.join("logs"), "file").unwrap();
+        }),
+    ];
+    for (label, prepare) in rows {
+        let root = tempfile::tempdir().unwrap();
+        let factory = root.path().join("factory");
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        prepare(&factory, &elsewhere);
+        let before = (
+            names(&elsewhere),
+            fs::read_dir(&factory).map(|_| names(&factory)).ok(),
+        );
+        let checked = check_directory(&factory);
+        let after = (
+            names(&elsewhere),
+            fs::read_dir(&factory).map(|_| names(&factory)).ok(),
+        );
+        if before != after {
+            failures.push(format!("{label}: the check made something"));
+        }
+        if checked.is_ok() || checked != prepare_directory(&factory).map(|_| ()) {
+            failures.push(format!("{label}: checked as {checked:?}"));
+        }
+    }
+
+    // What is not there is refused, not made; what is there and private is
+    // fine.
+    let root = tempfile::tempdir().unwrap();
+    let factory = root.path().join("factory");
+    let missing = |path: PathBuf| {
+        Err(SetupRefusal {
+            path,
+            kind: RefusalKind::Missing,
+            reason: "is missing; factory setup makes it".to_owned(),
+        })
+    };
+    if check_directory(&factory) != missing(factory.clone()) || factory.exists() {
+        failures.push("an absent directory".into());
+    }
+    prepare_directory(&factory).unwrap();
+    if check_directory(&factory) != Ok(()) {
+        failures.push("a prepared directory".into());
+    }
+    fs::remove_dir(factory.join("logs")).unwrap();
+    if check_directory(&factory) != missing(factory.join("logs")) || factory.join("logs").exists() {
+        failures.push("an absent logs folder".into());
+    }
+
+    // A path that cannot be read: its reason says so in words. (A process
+    // that may read anything cannot show it.)
+    fs::set_permissions(&factory, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::symlink_metadata(factory.join("data")).is_ok();
+    let checked = check_directory(&factory);
+    fs::set_permissions(&factory, fs::Permissions::from_mode(0o700)).unwrap();
+    if !readable {
+        match checked {
+            Err(SetupRefusal {
+                kind: RefusalKind::Io,
+                path,
+                reason,
+            }) => {
+                if path != factory.join("data")
+                    || reason != "cannot be read: permission denied"
+                    || reason.contains("os error")
+                {
+                    failures.push(format!("the unreadable path: {path:?} {reason:?}"));
+                }
+            }
+            other => failures.push(format!("an unreadable directory: {other:?}")),
         }
     }
     report_failures(failures);

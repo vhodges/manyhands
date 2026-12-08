@@ -124,6 +124,9 @@ pub enum RefusalKind {
     Mode,
     /// A path that cannot be read or made.
     Io,
+    /// A path that is not there, where [`check_directory`] looks and does not
+    /// make it.
+    Missing,
 }
 
 /// A path that cannot be used, and why: `invalid_path`, naming the path.
@@ -232,43 +235,76 @@ impl SetupReport {
     }
 }
 
+/// The factory directory and the folders it holds, in the order they are
+/// looked at.
+fn directory_paths(directory: &Path) -> Vec<PathBuf> {
+    std::iter::once(directory.to_owned())
+        .chain(["data", "clones", "logs"].map(|name| directory.join(name)))
+        .collect()
+}
+
+/// What looking at one path of the factory directory found.
+enum Inspected {
+    /// A private directory, not a link.
+    Fine,
+    /// Nothing is there.
+    Missing,
+}
+
+/// Looks at `path` without making anything: a path that is there must be a
+/// directory and not a link, and neither its group nor others may access it.
+fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(refusal(path, RefusalKind::Link, "is a symbolic link"))
+        }
+        Ok(metadata) if !metadata.file_type().is_dir() => Err(refusal(
+            path,
+            RefusalKind::NotDirectory,
+            "is not a directory",
+        )),
+        Ok(metadata) if others_can_access(&metadata) => Err(refusal(
+            path,
+            RefusalKind::Mode,
+            "can be accessed by its group or others; it must be private (mode 0700)",
+        )),
+        Ok(_) => Ok(Inspected::Fine),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Inspected::Missing),
+        Err(error) => Err(refusal(
+            path,
+            RefusalKind::Io,
+            &format!("cannot be read: {}", io_words(&error)),
+        )),
+    }
+}
+
+/// What [`prepare_directory`] checks, and nothing more: the factory directory
+/// and its `data/`, `clones/` and `logs/` must all be there and pass the same
+/// checks. Nothing is made; the first path that is missing or refused is the
+/// answer, with the reasons [`prepare_directory`] gives.
+pub fn check_directory(directory: &Path) -> Result<(), SetupRefusal> {
+    for path in directory_paths(directory) {
+        if let Inspected::Missing = inspect(&path)? {
+            return Err(refusal(
+                &path,
+                RefusalKind::Missing,
+                "is missing; factory setup makes it",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Makes or checks the factory directory and its `data/`, `clones/` and
 /// `logs/` (K-1). Each that exists must be a directory and not a link, and
 /// neither its group nor others may access it; nothing is made unless all
 /// that exist pass. Each that is missing is made with mode 0700.
 pub fn prepare_directory(directory: &Path) -> Result<DirectoryState, SetupRefusal> {
-    let paths: Vec<PathBuf> = std::iter::once(directory.to_owned())
-        .chain(["data", "clones", "logs"].map(|name| directory.join(name)))
-        .collect();
+    let paths = directory_paths(directory);
     let mut missing = Vec::new();
     for path in &paths {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(refusal(path, RefusalKind::Link, "is a symbolic link"));
-            }
-            Ok(metadata) if !metadata.file_type().is_dir() => {
-                return Err(refusal(
-                    path,
-                    RefusalKind::NotDirectory,
-                    "is not a directory",
-                ));
-            }
-            Ok(metadata) if others_can_access(&metadata) => {
-                return Err(refusal(
-                    path,
-                    RefusalKind::Mode,
-                    "can be accessed by its group or others; it must be private (mode 0700)",
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(path),
-            Err(error) => {
-                return Err(refusal(
-                    path,
-                    RefusalKind::Io,
-                    &format!("cannot be read: {}", io_words(&error)),
-                ));
-            }
+        if let Inspected::Missing = inspect(path)? {
+            missing.push(path);
         }
     }
     let created = missing.first().is_some_and(|path| **path == *directory);

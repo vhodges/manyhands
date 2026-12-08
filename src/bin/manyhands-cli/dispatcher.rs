@@ -24,7 +24,8 @@ use manyhands::{
         Candidate, ConfigProblem, Consent as SetupConsent, ConsentRequest, Dispatcher,
         DispatcherOptions, Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore,
         LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
-        SetupStop, StopKind, StopReason, quote_text, read_factory_config, running, setup, status,
+        SetupStop, StopKind, StopReason, check_directory, quote_text, read_factory_config, running,
+        setup, status,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -462,43 +463,6 @@ pub struct RunEnvironment<'a> {
     pub window: &'a dyn Fn(&mut Run<'_>) -> StopReason,
 }
 
-/// Why a folder of the factory directory is refused, naming the path.
-fn directory_problem(directory: &Path) -> Option<(PathBuf, String)> {
-    let paths = [
-        directory.to_owned(),
-        directory.join("data"),
-        directory.join("clones"),
-        directory.join("logs"),
-    ];
-    for path in paths {
-        let reason = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => "is a symbolic link".to_owned(),
-            Ok(metadata) if !metadata.file_type().is_dir() => "is not a directory".to_owned(),
-            Ok(metadata) if others_can_access(&metadata) => {
-                "can be accessed by its group or others; it must be private (mode 0700)".to_owned()
-            }
-            Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                "is missing; factory setup makes it".to_owned()
-            }
-            Err(error) => format!("cannot be read: {error}"),
-        };
-        return Some((path, reason));
-    }
-    None
-}
-
-#[cfg(unix)]
-fn others_can_access(metadata: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    metadata.permissions().mode() & 0o077 != 0
-}
-
-#[cfg(not(unix))]
-fn others_can_access(_: &std::fs::Metadata) -> bool {
-    false
-}
-
 /// What `factory run` needs of a directory it will run in: its
 /// `factory.toml` and its folders (K-1, K-10 step 1). Nothing is created.
 fn run_directory(directory: &Path, json: bool) -> Result<FactoryConfig, Output> {
@@ -511,12 +475,12 @@ fn run_directory(directory: &Path, json: bool) -> Result<FactoryConfig, Output> 
             &problems,
         )
     })?;
-    if let Some((path, reason)) = directory_problem(directory) {
+    if let Err(refused) = check_directory(directory) {
         return Err(run_refusal(
             json,
             ResultCode::InvalidPath,
-            Some(path.to_string_lossy().into_owned()),
-            Some(reason),
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
             &[],
         ));
     }
