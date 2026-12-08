@@ -24,7 +24,9 @@ mod governance;
 mod guard;
 mod history;
 mod identity;
+mod lock;
 mod merge;
+mod notice;
 mod observe;
 mod paths;
 mod pause;
@@ -62,6 +64,8 @@ pub use guard::{
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
+pub use lock::{FactoryLock, LOCK_PATH, LockError, lock_held};
+pub use notice::{NOTICE_ENVIRONMENT, Notice, NoticeOutcome, clean_value, send_notice};
 pub use observe::{FetchRecord, ObserveError, record_fetch};
 pub use pause::{
     CloneState, PauseInput, PauseReason, RepositoryFacts, Serving, SkipReason, serving,
@@ -120,7 +124,11 @@ mod history_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod notice_tests;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]
