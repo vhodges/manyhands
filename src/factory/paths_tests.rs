@@ -359,3 +359,79 @@ fn tree_names() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The format characters (general category `Cf`, by the ranges `is_hidden`
+/// has always named), one of each range, and what else is hidden: a control
+/// character and the line and paragraph separators, which are not format
+/// characters.
+#[test]
+fn format_and_hidden_characters() {
+    use super::paths::{is_format, is_hidden};
+
+    let format: [(&str, char); 26] = [
+        ("soft hyphen", '\u{ad}'),
+        ("Arabic number sign", '\u{600}'),
+        ("Arabic subtend mark", '\u{605}'),
+        ("Arabic letter mark", '\u{61c}'),
+        ("Arabic end of ayah", '\u{6dd}'),
+        ("Syriac abbreviation mark", '\u{70f}'),
+        ("Arabic pound mark", '\u{890}'),
+        ("Arabic disputed end of ayah", '\u{8e2}'),
+        ("Mongolian vowel separator", '\u{180e}'),
+        ("zero width space", '\u{200b}'),
+        ("right-to-left mark", '\u{200f}'),
+        ("left-to-right embedding", '\u{202a}'),
+        ("right-to-left override", '\u{202e}'),
+        ("word joiner", '\u{2060}'),
+        ("invisible plus", '\u{2064}'),
+        ("left-to-right isolate", '\u{2066}'),
+        ("nominal digit shapes", '\u{206f}'),
+        ("byte order mark", '\u{feff}'),
+        ("interlinear annotation anchor", '\u{fff9}'),
+        ("interlinear annotation terminator", '\u{fffb}'),
+        ("Kaithi number sign", '\u{110bd}'),
+        ("Kaithi number sign above", '\u{110cd}'),
+        ("Egyptian hieroglyph format", '\u{13430}'),
+        ("shorthand format letter overlap", '\u{1bca0}'),
+        ("musical symbol begin beam", '\u{1d173}'),
+        ("language tag", '\u{e0001}'),
+    ];
+    let more: [(&str, char); 2] = [("tag space", '\u{e0020}'), ("cancel tag", '\u{e007f}')];
+    let not_format: [(&str, char); 5] = [
+        ("a letter", 'a'),
+        ("an accented letter", '\u{e9}'),
+        ("the line separator", '\u{2028}'),
+        ("the paragraph separator", '\u{2029}'),
+        ("an escape", '\u{1b}'),
+    ];
+    let mut wrong = Vec::new();
+    for (label, character) in format.into_iter().chain(more) {
+        if !is_format(character) {
+            wrong.push(format!("{label}: is_format is false"));
+        }
+        if !is_hidden(character) {
+            wrong.push(format!("{label}: is_hidden is false"));
+        }
+    }
+    for (label, character) in not_format {
+        if is_format(character) {
+            wrong.push(format!("{label}: is_format is true"));
+        }
+    }
+    for (label, character) in [
+        ("an escape", '\u{1b}'),
+        ("the line separator", '\u{2028}'),
+        ("the paragraph separator", '\u{2029}'),
+        ("a line feed", '\n'),
+    ] {
+        if !is_hidden(character) {
+            wrong.push(format!("{label}: is_hidden is false"));
+        }
+    }
+    for (label, character) in [("a letter", 'a'), ("an accented letter", '\u{e9}')] {
+        if is_hidden(character) {
+            wrong.push(format!("{label}: is_hidden is true"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
