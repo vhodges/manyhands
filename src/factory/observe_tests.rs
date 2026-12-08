@@ -9,11 +9,12 @@ use git2::Oid;
 use rusqlite::types::Value;
 use tempfile::TempDir;
 
+use super::history::Bounds;
 use super::history_fixture::{
     CommitSpec, Edit, REGULAR, REMOTE, World, comment_path, comment_text, document_text, item_id,
     ticket_path, ticket_text,
 };
-use super::observe::record_fetch_in_batches;
+use super::observe::record_fetch_with;
 use super::{FactoryStore, FetchRecord, ObserveError, RepositoryUrl, record_fetch};
 use crate::canonical::ItemId;
 
@@ -182,13 +183,33 @@ impl Fixture {
     }
 
     fn record_in_batches(&self, batch: usize) -> Result<FetchRecord, ObserveError> {
-        record_fetch_in_batches(
+        self.record_with(&self.source, batch, Bounds::DEFAULT)
+    }
+
+    /// A recording under the bounds `bounds` of each ticket's judgement.
+    fn record_bounded(&self, bounds: Bounds) -> Result<FetchRecord, ObserveError> {
+        self.record_with(&self.source, 10_000, bounds)
+    }
+
+    /// The same clone recorded as the repository `source`.
+    fn record_as(&self, source: &RepositoryUrl) -> Result<FetchRecord, ObserveError> {
+        self.record_with(source, 10_000, Bounds::DEFAULT)
+    }
+
+    fn record_with(
+        &self,
+        source: &RepositoryUrl,
+        batch: usize,
+        bounds: Bounds,
+    ) -> Result<FetchRecord, ObserveError> {
+        record_fetch_with(
             &self.store,
             &self.world.reopen(),
-            &self.source,
+            source,
             REMOTE,
             "main",
             batch,
+            bounds,
         )
     }
 
@@ -441,6 +462,9 @@ fn refs_outside_the_remote() {
     let other = fixture.save(&[fixture.p], &[file("src/other.rs", "o\n")]);
     fixture.world.set_ref("refs/heads/main", other);
     fixture.world.set_ref("refs/remotes/upstream/main", other);
+    fixture
+        .world
+        .set_ref(&format!("refs/remotes/{REMOTE}x/main"), other);
     fixture.world.set_ref("refs/tags/v1", other);
     fixture.world.set_ref("refs/stash", other);
     assert_eq!(fixture.record_ok(), counts(1, 0, 0));
@@ -470,6 +494,17 @@ fn refs_that_are_not_a_tickets_branch() {
     fixture.push("manyhands/ticket/not-an-id", on_odd);
     let blob = fixture.world.repository.blob(b"not a commit").unwrap();
     fixture.world.set_ref(&tracking("blob"), blob);
+    // A ref at an annotated tag object is skipped, not peeled: its target
+    // commit is not recorded either.
+    let tagged = fixture.save(&[fixture.p], &[file("src/tagged.rs", "t\n")]);
+    let tagger = git2::Signature::new("Ada", "ada@example.com", &git2::Time::new(0, 0)).unwrap();
+    let target = fixture.world.repository.find_object(tagged, None).unwrap();
+    let tag = fixture
+        .world
+        .repository
+        .tag("v2", &target, &tagger, "a tag", false)
+        .unwrap();
+    fixture.world.set_ref(&tracking("tag"), tag);
     // Their commits are recorded and their tips written; no event is.
     assert_eq!(fixture.record_ok(), counts(2, 0, 0));
     assert_eq!(
@@ -635,6 +670,68 @@ fn grafts_in_the_clone() {
     assert!(fixture.commits_seen().is_empty());
 }
 
+fn a_failure_writing_the_tip_rolls_back_the_events() {
+    let fixture = with_primary();
+    let a = ticket_a();
+    let tip = fixture.save(
+        &[fixture.p],
+        &[
+            ticket_file(&a, "open"),
+            comment_file(&a, 1, ADA),
+            file("src/x.rs", "x\n"),
+        ],
+    );
+    fixture.push_ticket(&a, tip);
+    let name = tracking(&branch(&a));
+    for (event, trigger) in [("INSERT", "refuse_insert"), ("UPDATE", "refuse_update")] {
+        fixture.execute(&format!(
+            "CREATE TRIGGER {trigger} BEFORE {event} ON seen_tips WHEN NEW.ref = '{name}'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ));
+    }
+    let result = fixture.record();
+    assert!(matches!(result, Err(ObserveError::Store(_))), "{result:?}");
+    // The events went with the tip they were recorded for.
+    assert!(fixture.event_places(&a).is_empty());
+    assert!(fixture.comments_seen(&a).is_empty());
+    assert_eq!(fixture.tips(), tips(&[("main", fixture.p)]));
+    fixture.execute("DROP TRIGGER refuse_insert; DROP TRIGGER refuse_update");
+    assert_eq!(fixture.record_ok(), counts(0, 1, 1));
+    assert_eq!(fixture.events(&a, "comment").len(), 1);
+    assert_eq!(fixture.events(&a, "change").len(), 1);
+}
+
+fn each_repository_has_its_own_records() {
+    let fixture = Fixture::new();
+    let a = ticket_a();
+    let tip = fixture.save(
+        &[fixture.p],
+        &[
+            ticket_file(&a, "open"),
+            comment_file(&a, 1, ADA),
+            comment_file(&a, 2, ADA),
+            file("src/x.rs", "x\n"),
+        ],
+    );
+    fixture.push_ticket(&a, tip);
+    fixture
+        .store
+        .record_published_comments(&fixture.source, &a, None, &[comment_id(2)])
+        .unwrap();
+    assert_eq!(fixture.record_ok(), counts(2, 1, 1));
+    let commits = fixture.commits_seen();
+    let first_tips = fixture.tips();
+    let events = fixture.events(&a, "comment");
+    // The same clone as another repository: nothing is seen yet, and nothing
+    // was published, there.
+    let fork = RepositoryUrl::parse("host:org/fork").unwrap();
+    assert_eq!(fixture.record_as(&fork).unwrap(), counts(2, 2, 1));
+    assert_eq!(fixture.commits_seen(), commits);
+    assert_eq!(fixture.tips(), first_tips);
+    assert_eq!(fixture.events(&a, "comment"), events);
+    assert_eq!(fixture.record_as(&fork).unwrap(), counts(0, 0, 0));
+}
+
 #[test]
 fn a_fetch_records_each_commit_once() {
     check_rows(vec![
@@ -671,6 +768,14 @@ fn a_fetch_records_each_commit_once() {
             a_failure_at_the_second_ticket_keeps_the_first,
         ),
         ("grafts in the clone", grafts_in_the_clone),
+        (
+            "a failure writing the tip rolls back the events",
+            a_failure_writing_the_tip_rolls_back_the_events,
+        ),
+        (
+            "each repository has its own records",
+            each_repository_has_its_own_records,
+        ),
     ]);
 }
 
@@ -761,18 +866,6 @@ fn a_comment_removed_and_added_back() {
     assert_eq!(fixture.comments_seen(&a), [comment_id(1).to_string()]);
 }
 
-fn a_tip_that_moves_without_a_new_comment() {
-    let (fixture, s0) = with_branch();
-    let a = ticket_a();
-    let s1 = fixture.save(&[s0], &[comment_file(&a, 1, ADA)]);
-    fixture.push_ticket(&a, s1);
-    assert_eq!(fixture.record_ok(), counts(1, 1, 0));
-    let s2 = fixture.save(&[s1], &[file("src/x.rs", "x\n")]);
-    fixture.push_ticket(&a, s2);
-    assert_eq!(fixture.record_ok(), counts(1, 0, 1));
-    assert_eq!(fixture.events(&a, "comment").len(), 1);
-}
-
 fn a_branch_deleted_and_pushed_again() {
     let (fixture, s0) = with_branch();
     let a = ticket_a();
@@ -799,14 +892,26 @@ fn a_file_that_does_not_parse() {
     let (fixture, s0) = with_branch();
     let a = ticket_a();
     let broken = comment_id(1);
+    // A well-formed comment of another ticket, in this ticket's folder under
+    // its own ID, is not a comment of this one.
+    let another = comment_id(2);
     let s1 = fixture.save(
         &[s0],
-        &[file(comment_path(&a, &broken), "---\nid: [unclosed\n")],
+        &[
+            file(comment_path(&a, &broken), "---\nid: [unclosed\n"),
+            file(
+                comment_path(&a, &another),
+                comment_text(&another, &ticket_b(), None, 1_800_000_002, ADA),
+            ),
+        ],
     );
     fixture.push_ticket(&a, s1);
     assert_eq!(fixture.record_ok(), counts(1, 0, 0));
     assert!(fixture.event_places(&a).is_empty());
-    assert_eq!(fixture.comments_seen(&a), [broken.to_string()]);
+    assert_eq!(
+        fixture.comments_seen(&a),
+        [broken.to_string(), another.to_string()]
+    );
 }
 
 fn files_that_are_not_comments() {
@@ -833,9 +938,12 @@ fn files_that_are_not_comments() {
         ],
     );
     fixture.push_ticket(&a, s1);
-    assert_eq!(fixture.record_ok(), counts(1, 0, 0));
+    // A file in the other ticket's comment folder is not this ticket's own:
+    // it is a change, and no comment.
+    assert_eq!(fixture.record_ok(), counts(1, 0, 1));
     assert!(fixture.comments_seen(&a).is_empty());
-    assert!(fixture.event_places(&a).is_empty());
+    assert!(fixture.comments_seen(&b).is_empty());
+    assert!(fixture.events(&a, "comment").is_empty());
 }
 
 fn a_first_sighting_with_two_comments() {
@@ -858,6 +966,18 @@ fn a_first_sighting_with_two_comments() {
     assert_eq!(fixture.comments_seen(&a).len(), 2);
 }
 
+fn a_comment_added_and_removed_between_two_fetches() {
+    let (fixture, s0) = with_branch();
+    let a = ticket_a();
+    let s1 = fixture.save(&[s0], &[comment_file(&a, 1, ADA)]);
+    let s2 = fixture.save(&[s1], &[gone(comment_path(&a, &comment_id(1)))]);
+    fixture.push_ticket(&a, s2);
+    // Only the tip's files are read, never the commits between two tips.
+    assert_eq!(fixture.record_ok(), counts(2, 0, 0));
+    assert!(fixture.comments_seen(&a).is_empty());
+    assert!(fixture.event_places(&a).is_empty());
+}
+
 #[test]
 fn comment_events() {
     check_rows(vec![
@@ -877,10 +997,6 @@ fn comment_events() {
         ("a comment that names nobody", a_comment_that_names_nobody),
         ("removed and added back", a_comment_removed_and_added_back),
         (
-            "a tip that moves without a new comment",
-            a_tip_that_moves_without_a_new_comment,
-        ),
-        (
             "deleted and pushed again",
             a_branch_deleted_and_pushed_again,
         ),
@@ -889,6 +1005,10 @@ fn comment_events() {
         (
             "a first sighting with two",
             a_first_sighting_with_two_comments,
+        ),
+        (
+            "added and removed between two fetches",
+            a_comment_added_and_removed_between_two_fetches,
         ),
     ]);
 }
@@ -979,12 +1099,16 @@ fn a_merge_that_also_changes_a_file() {
 fn a_first_sighting_with_only_its_own_files() {
     let fixture = Fixture::new();
     let a = ticket_a();
+    // The primary has moved on since the branch left it: what it brought is
+    // not the branch's.
+    let p2 = fixture.save(&[fixture.p], &[file("src/y.rs", "fn y() {}\n")]);
+    fixture.push("main", p2);
     let tip = fixture.save(
         &[fixture.p],
         &[ticket_file(&a, "open"), comment_file(&a, 1, ADA)],
     );
     fixture.push_ticket(&a, tip);
-    assert_eq!(fixture.record_ok(), counts(2, 1, 0));
+    assert_eq!(fixture.record_ok(), counts(3, 1, 0));
     assert!(fixture.events(&a, "change").is_empty());
 }
 
@@ -1104,6 +1228,38 @@ fn a_branch_with_several_merge_bases() {
     assert_eq!(fixture.record_ok(), counts(2, 0, 1));
 }
 
+fn a_bound_reached_is_a_change_and_each_ticket_has_its_own() {
+    let fixture = Fixture::new();
+    let (a, b) = (ticket_a(), ticket_b());
+    let tip_a = fixture.save(&[fixture.p], &[ticket_file(&a, "open")]);
+    let tip_b = fixture.save(&[fixture.p], &[ticket_file(&b, "open")]);
+    fixture.push_ticket(&a, tip_a);
+    fixture.push_ticket(&b, tip_b);
+    assert_eq!(fixture.record_ok(), counts(3, 0, 0));
+    // One judgement holds 6 paths (O, N, B and M: 2, 2, 1 and 1). Two on one
+    // reader would pass 8.
+    let status = |id: &ItemId, status: &str| ticket_file(id, status);
+    let next_a = fixture.save(&[tip_a], &[status(&a, "waiting")]);
+    let next_b = fixture.save(&[tip_b], &[status(&b, "waiting")]);
+    fixture.push_ticket(&a, next_a);
+    fixture.push_ticket(&b, next_b);
+    let bounds = Bounds {
+        snapshot_paths: 8,
+        ..Bounds::DEFAULT
+    };
+    assert_eq!(fixture.record_bounded(bounds).unwrap(), counts(2, 0, 0));
+    // A judgement that passes its bound is a change event, not an error.
+    let last_a = fixture.save(&[next_a], &[status(&a, "review_ready")]);
+    fixture.push_ticket(&a, last_a);
+    let bounds = Bounds {
+        snapshot_paths: 1,
+        ..Bounds::DEFAULT
+    };
+    assert_eq!(fixture.record_bounded(bounds).unwrap(), counts(1, 0, 1));
+    assert_eq!(fixture.events(&a, "change").len(), 1);
+    assert_eq!(fixture.tips().get(&tracking(&branch(&a))), Some(&last_a));
+}
+
 #[test]
 fn change_events_are_the_tickets_own_work() {
     check_rows(vec![
@@ -1149,6 +1305,10 @@ fn change_events_are_the_tickets_own_work() {
         (
             "a branch with several merge bases",
             a_branch_with_several_merge_bases,
+        ),
+        (
+            "a bound reached is a change; each ticket has its own",
+            a_bound_reached_is_a_change_and_each_ticket_has_its_own,
         ),
     ]);
 }
