@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-eqzn3 (`01M91AM8JV71BNVYGNJHXTCAPR`), branch `manyhands/ticket/01M91AM8JV71BNVYGNJHXTCAPR`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 06 design](../plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-implementation.md).
 
-Status: **approved**, 2026-12-07 (decision 14): revision 3 (Cycle document `3eff7819`, design `8892a7ef`, plan `adb6e8b6`), with the approval's edits in revision 4. Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 to 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints, the task reviews and the final review. Implementation: authorized, 2026-12-07 (decision 15); **review-ready**, 2026-12-08, at `a1628834` on the ticket branch, after the design checkpoints of plan Tasks 3 and 7, a review of each task, the final whole-branch review with a security lens, its one fix wave and a scoped re-review (execution ledger `docs/plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-execution.md` on the ticket branch). Revision 5 records the owner's decisions 16 to 18, made during execution, the contract text they and the execution's rulings change, and the acceptance evidence.
+Status: **approved**, 2026-12-07 (decision 14): revision 3 (Cycle document `3eff7819`, design `8892a7ef`, plan `adb6e8b6`), with the approval's edits in revision 4. Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 to 6 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints, the task reviews and the final review. Implementation: authorized, 2026-12-07 (decision 15); **review-ready**, 2026-12-08, at `a1628834` on the ticket branch, after the design checkpoints of plan Tasks 3 and 7, a review of each task, the final whole-branch review with a security lens, its one fix wave and a scoped re-review; **review approved** by the owner on 2026-12-08 (decision 19), and closed with `ticket close`, merged at `a0905bbb` (execution ledger `docs/plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-execution.md`). Revision 5 records the owner's decisions 16 to 18, made during execution, the contract text they and the execution's rulings change, and the acceptance evidence; revision 6 records the review approval and the closure.
 
 Revision history:
 
@@ -20,6 +20,8 @@ Revision history:
 - Revision 4: the approval's edits only: decisions 14 and 15, the status lines and the Open Questions. Not independently reviewed.
 - Revision 4 (Cycle document `ed7cf7dc`, design `b3d2790e`, plan `1e063249`).
 - Revision 5: the execution: decisions 16 to 18 of 2026-12-07 and 2026-12-08; the contract text the execution changed (K-1's store, K-5's Ctrl-C, K-6's baseline poll and K-10's start and polls, from decision 16 and rulings 10-4, 11-1 and 12-2); Known Limits found by the final review and carried to Cycle 06b; the acceptance evidence; Review Record rows for the execution; review-ready; and the design's Amendments In Execution. Not independently reviewed.
+- Revision 5 (Cycle document `1df8b97a`, design `550aee37`, plan `1e063249`).
+- Revision 6: the review approval and the closure only: decision 19, the status line and the Open Questions. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -186,7 +188,7 @@ Run on 2026-12-08 at `6d145db4` (ticket branch); results in the last column, the
 
 ## Product-Owner Decisions
 
-Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 to 13 of 2026-12-07, after the reviews of revision 1; decision 14 of 2026-12-07, the approval; decision 15 of 2026-12-07, the authorization; decisions 16 to 18 of 2026-12-07 and 2026-12-08, made during execution:
+Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 to 13 of 2026-12-07, after the reviews of revision 1; decision 14 of 2026-12-07, the approval; decision 15 of 2026-12-07, the authorization; decisions 16 to 18 of 2026-12-07 and 2026-12-08, made during execution; decision 19 of 2026-12-08, the review approval:
 
 1. **Two Cycles** (2026-12-07). This ticket builds the dispatcher's foundations; Cycle 06b (vh-ydygm, `01M998ZXJGAAEKNPAT1NB1WRF9`), filed the same day, runs workers, checks and publishes their work, parks and closes, and carries the end-to-end and SSH acceptance of the publishing and closing. Cycles 07 and 08 depend on Cycle 06b. Chosen over one Cycle of about 22 tasks, the foundations on a new ticket first, and three Cycles.
 2. **The operator clones** (2026-12-07). `factory setup` prints the `git clone` command for each missing clone and adopts a clone that is there after checking it (K-6). Chosen over a library clone over Manyhands' transport, which needs new fetch code and a first-contact host check before any registration exists.
@@ -206,6 +208,7 @@ Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 t
 16. **A killed poll is resent at start** (2026-12-07, during Task 0). The dispatcher records each poll's request ID before sending it and clears it when the poll answers, and sends a recorded one again under the same ID before polling that repository afresh, which takes over the row a killed dispatcher left. Chosen over skipping the repository after repeated `busy` answers and telling the operator. Setup's own poll does the same (ruling 12-2).
 17. **E-13, and edits that only add this Cycle's names** (2026-12-07, during Task 2). The owner approved E-13 (`factory::store_tests::the_store_is_private_and_migrates_once` expects the migrations `["definition_approvals", "dispatcher"]`), and in advance any edit to an existing test that only adds this Cycle's new names (a migration, verb, code, schema or golden) to a list the test pins, each logged in the execution ledger. Any other edit to an existing test stops for the owner.
 18. **E-14** (2026-12-08, during Task 8). The owner approved the rewrite of `tests/cli/collaboration_exits.rs`'s `C5_REASONS` reason for `command_unavailable`, which would otherwise say falsely that no verb answers that code.
+19. **The review is approved** (2026-12-08): "Approved", then "yes, close it" at the close's preview. The Cycle is closed with `ticket close`, which merged the ticket's branch into main at `a0905bbb`; the seven Minor findings carried to Cycle 06b (rulings 12-3 and 12-4) are in a note on its ticket, vh-ydygm.
 
 ## Known Limits
 
@@ -234,7 +237,7 @@ Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 t
 
 ## Open Questions
 
-None. The owner answered thirteen on 2026-12-07 (decisions 1 to 13), approved the documents, the two new result codes, the named test edits and the execution method (decision 14), and authorized implementation (decision 15). During execution the owner settled three more (decisions 16 to 18).
+None. The owner answered thirteen on 2026-12-07 (decisions 1 to 13), approved the documents, the two new result codes, the named test edits and the execution method (decision 14), and authorized implementation (decision 15). During execution the owner settled three more (decisions 16 to 18), and approved the review (decision 19).
 
 **Notes for other records at approval** (the planning skill's step 9): Cycle 06b's ticket (vh-ydygm) gets the obligations above, the test seam (decision 9) and `factory clear` (decision 6), and its body is corrected where it says this Cycle builds them; Cycle 07's (vh-pwd36) gets the obligation on its sandbox; Cycle 08's (vh-pv168) gets decision 5; the Wave 07 document's Cycle 06 section is split into Cycles 06 and 06b; and a follow-up ticket is filed for pruning request records (decision 12).
 
