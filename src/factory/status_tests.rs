@@ -14,8 +14,8 @@ use std::path::Path;
 use super::dispatcher_tests::{AGENT, Kind, TestClock, World, agent_path};
 use super::table_tests::{Checks, Rows};
 use super::{
-    Candidate, FactoryLock, FactoryStore, IdleReason, PauseReason, SkipReason, prepare_directory,
-    read_factory_config, running, status,
+    Candidate, FactoryLock, FactoryStore, IdleReason, PauseReason, RepositoryState, SkipReason,
+    prepare_directory, read_factory_config, running, status,
 };
 use crate::repository::ProcessProbe;
 
@@ -72,6 +72,11 @@ fn status_of_a_factory() {
         let mut checks = Checks::new();
         checks.equal("the modes are not ok", status.modes_ok, false);
         checks.equal(
+            "the factory path exists, so it is set up",
+            status.set_up,
+            true,
+        );
+        checks.equal(
             "nothing was created in it",
             names(&directory),
             Vec::<String>::new(),
@@ -95,8 +100,44 @@ fn status_of_a_factory() {
         checks.that("it has problems", !expected.is_empty());
         checks.equal("they are the file's", status.problems, expected);
         checks.equal("the modes are ok", status.modes_ok, true);
+        checks.equal(
+            "the factory path exists, so it is set up",
+            status.set_up,
+            true,
+        );
         checks.equal("no repositories", status.repositories.len(), 0);
+        // K-1: neither the store nor the registry is ever created by a status.
+        checks.equal(
+            "nothing was created in data/",
+            names(&directory.join("data")),
+            Vec::<String>::new(),
+        );
         rows.checked("an invalid factory.toml", checks);
+    }
+
+    // K-1's other refusals are reported: a folder inside that others can
+    // enter, and a factory path that is a link. Nothing is created through
+    // either.
+    {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("factory");
+        prepare_directory(&directory).unwrap();
+        fs::set_permissions(directory.join("data"), fs::Permissions::from_mode(0o755)).unwrap();
+        let seen = status(&directory, None, &Pids(vec![]));
+        let mut checks = Checks::new();
+        checks.equal("data/ at 0755: the modes are not ok", seen.modes_ok, false);
+        rows.checked("a folder inside that others can enter", checks);
+
+        let real = root.path().join("real");
+        prepare_directory(&real).unwrap();
+        let before = names(&real);
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let seen = status(&link, None, &Pids(vec![]));
+        let mut checks = Checks::new();
+        checks.equal("a link: the modes are not ok", seen.modes_ok, false);
+        checks.equal("nothing is created through it", names(&real), before);
+        rows.checked("a factory path that is a link", checks);
     }
 
     // A factory that is set up: one repository ready, one whose clone is
@@ -158,6 +199,14 @@ fn status_of_a_factory() {
                 ("x", "ssh://git@example.invalid/x.git"),
                 ("y", "ssh://git@example.invalid/y.git"),
             ],
+        );
+        checks.equal(
+            "x is ready; y's clone is missing",
+            seen.repositories
+                .iter()
+                .map(|r| r.state)
+                .collect::<Vec<_>>(),
+            vec![RepositoryState::Ready, RepositoryState::CloneMissing],
         );
         checks.equal(
             "x is served; y is skipped for its clone",
@@ -343,6 +392,45 @@ fn running_or_not() {
         (false, false),
     );
     rows.checked("the lock free", checks);
+
+    // R-22: a running dispatcher is running whatever the lock file does: free
+    // or removed, it does not hide it.
+    store.dispatcher_started(LIVE, TestClock::at(0)).unwrap();
+    FactoryLock::acquire(&lock_path).unwrap();
+    let seen = look(Some(&lock_path));
+    let mut checks = Checks::new();
+    checks.equal(
+        "a free lock file: running",
+        (seen.running, seen.lock_held_elsewhere),
+        (true, false),
+    );
+    fs::remove_file(&lock_path).unwrap();
+    let seen = look(Some(&lock_path));
+    checks.equal(
+        "a removed lock file: running",
+        (seen.running, seen.lock_held_elsewhere),
+        (true, false),
+    );
+    rows.checked("a running dispatcher with a free or missing lock", checks);
+
+    // K-11: a lock path that cannot be tested is reported, and the store
+    // alone decides whether a dispatcher runs.
+    fs::create_dir(&lock_path).unwrap();
+    let seen = look(Some(&lock_path));
+    let mut checks = Checks::new();
+    checks.equal(
+        "a folder at the lock path: invalid, not held elsewhere, running by the store",
+        (seen.lock_invalid, seen.lock_held_elsewhere, seen.running),
+        (true, false, true),
+    );
+    fs::remove_dir(&lock_path).unwrap();
+    let seen = look(Some(&lock_path));
+    checks.equal(
+        "no file at the lock path: not invalid",
+        seen.lock_invalid,
+        false,
+    );
+    rows.checked("a lock path that cannot be tested", checks);
 
     // Where the lock cannot be tested, the store alone decides.
     store.dispatcher_started(LIVE, TestClock::at(0)).unwrap();

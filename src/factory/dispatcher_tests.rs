@@ -29,13 +29,14 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::FactoryRecords;
+use super::history_fixture::{comment_path, comment_text, item_id};
 use super::table_tests::{Checks, Rows};
 use super::{
     AGENTS_DIRECTORY, ApprovedBy, DefinitionDigest, Dispatcher, DispatcherOptions, Event,
-    EventKind, FactoryConfig, FactoryLock, FactoryStore, GateHandle, IdleReason, NoticeResult,
-    ObserveError, PauseReason, Polls, PriorState, PromptGate, RecordsSnapshot, RepositoryUrl,
-    ServicePolls, SkipReason, StopReason, WORKFLOW_PATH, parse_factory_config, prepare_directory,
-    record_fetch,
+    EventKind, FactoryConfig, FactoryLock, FactoryStore, GateHandle, IdleReason, NoticeOutcome,
+    NoticeResult, ObserveError, PauseReason, Polls, PriorState, PromptGate, RecordsSnapshot,
+    RepositoryUrl, ServicePolls, SkipReason, StopReason, WORKFLOW_PATH, parse_factory_config,
+    prepare_directory, record_fetch,
 };
 use crate::canonical::ItemId;
 use crate::repository::keys::{
@@ -45,7 +46,7 @@ use crate::repository::{
     Clock, CommitIdentity, EnableRepositoryOutcome, EnableRepositoryRequest, OperationId,
     RefreshRepositoryRequest, RepositoryService, RequestId,
 };
-use crate::results::ResultCode;
+use crate::results::{FailureClass, ResultCode};
 
 const OPERATOR: &str = "Olive Operator <olive@example.com>";
 const T0: i64 = 1_800_000_000;
@@ -248,6 +249,36 @@ impl Polls for Script {
     }
 }
 
+/// A `Polls` that logs the request of each poll and hands it on.
+struct Logging<P> {
+    inner: P,
+    seen: Rc<RefCell<Vec<RequestId>>>,
+}
+
+impl<P: Polls> Polls for Logging<P> {
+    fn poll(&mut self, root: &Path, request: &RequestId) -> ResultCode {
+        self.seen.borrow_mut().push(*request);
+        self.inner.poll(root, request)
+    }
+}
+
+/// An effect for a poll: a new commit on `clone`'s published primary, as a
+/// fetch brings one.
+fn install_commit(clone: PathBuf) -> impl FnMut() + 'static {
+    move || {
+        let repository = Repository::open(&clone).unwrap();
+        let tip = repository
+            .refname_to_id("refs/remotes/origin/main")
+            .unwrap();
+        commit_files(
+            &repository,
+            Some(tip),
+            Some("refs/remotes/origin/main"),
+            &[("late.txt", b"late\n")],
+        );
+    }
+}
+
 /// A passphrase provider nobody answers.
 struct Nobody;
 
@@ -352,6 +383,9 @@ pub(super) enum Kind {
     Ready,
     /// Listed in `factory.toml` and nothing more.
     Missing,
+    /// Cloned, registered and CI confirmed, but setup did not finish: no
+    /// baseline, no `set_up`.
+    NotSetUp,
 }
 
 /// A factory in a temporary directory: its `factory.toml`, its repositories as
@@ -365,6 +399,8 @@ pub(super) struct World {
     pub(super) clock: Arc<TestClock>,
     pub(super) repositories: Vec<(String, Kind)>,
     config_text: String,
+    /// The text of an agent's file when it is not `AGENT`.
+    agent_texts: HashMap<String, String>,
 }
 
 impl World {
@@ -380,6 +416,16 @@ impl World {
         repositories: &[(&str, Kind)],
         agents: &[(&str, &[&str])],
         notify: Option<&str>,
+    ) -> World {
+        World::build_with(repositories, agents, notify, &[])
+    }
+
+    /// As `build`, with the file text of some agents given.
+    pub(super) fn build_with(
+        repositories: &[(&str, Kind)],
+        agents: &[(&str, &[&str])],
+        notify: Option<&str>,
+        agent_texts: &[(&str, &str)],
     ) -> World {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let directory = root.path().join("factory");
@@ -419,11 +465,15 @@ impl World {
                 .map(|(name, kind)| ((*name).to_owned(), *kind))
                 .collect(),
             config_text: text,
+            agent_texts: agent_texts
+                .iter()
+                .map(|(agent, text)| ((*agent).to_owned(), (*text).to_owned()))
+                .collect(),
         };
         for (index, (name, kind)) in repositories.iter().enumerate() {
-            if *kind == Kind::Ready {
+            if *kind != Kind::Missing {
                 let agent_names: Vec<&str> = agents.iter().map(|(agent, _)| *agent).collect();
-                world.make_ready(name, index, &agent_names);
+                world.make_ready(name, index, &agent_names, *kind == Kind::Ready);
             }
         }
         world
@@ -458,6 +508,10 @@ impl World {
         ticket_id(index)
     }
 
+    fn agent_text(&self, agent: &str) -> &str {
+        self.agent_texts.get(agent).map_or(AGENT, String::as_str)
+    }
+
     /// The same `factory.toml` with no `notify`.
     fn config_without_notify(&self) -> FactoryConfig {
         let text: String = self
@@ -484,7 +538,10 @@ impl World {
             (ticket_path(&ticket_id(index)), ticket.into_bytes()),
         ];
         for agent in agents {
-            edits.push((agent_path(agent), AGENT.as_bytes().to_vec()));
+            edits.push((
+                agent_path(agent),
+                self.agent_text(agent).as_bytes().to_vec(),
+            ));
         }
         let edits: Vec<(&str, &[u8])> = edits
             .iter()
@@ -495,7 +552,7 @@ impl World {
     }
 
     /// The operator's clone of `name`, registered and set up.
-    fn make_ready(&self, name: &str, index: usize, agents: &[&str]) {
+    fn make_ready(&self, name: &str, index: usize, agents: &[&str], set_up: bool) {
         let upstream = self.upstream(name, index, agents);
         let clone = self.clone_path(name);
         let repository = RepoBuilder::new()
@@ -516,7 +573,10 @@ impl World {
             format!("{WORKFLOW}serves = [{:?}]\n", url_text(name)).into_bytes(),
         )];
         for agent in agents {
-            files.push((agent_path(agent), AGENT.as_bytes().to_vec()));
+            files.push((
+                agent_path(agent),
+                self.agent_text(agent).as_bytes().to_vec(),
+            ));
         }
         for (path, bytes) in &files {
             self.store
@@ -531,9 +591,11 @@ impl World {
                 )
                 .unwrap();
         }
-        record_fetch(&self.store, &repository, &source, "origin", "main").unwrap();
-        let baseline = self.store.current_sequence().unwrap();
-        self.store.set_up(&source, baseline, now).unwrap();
+        if set_up {
+            record_fetch(&self.store, &repository, &source, "origin", "main").unwrap();
+            let baseline = self.store.current_sequence().unwrap();
+            self.store.set_up(&source, baseline, now).unwrap();
+        }
         self.check_fixture(name, index);
     }
 
@@ -789,12 +851,12 @@ fn sorted(events: &[Event]) -> Vec<String> {
 }
 
 /// Whether the last two events are `stopping` and `stopped`, both for `reason`.
-fn ends_with_stop(events: &[Event], reason: &str) -> bool {
+fn ends_with_stop(events: &[Event], reason: &str, code: &str) -> bool {
     let lines = brief(events);
     let [.., stopping, stopped] = &lines[..] else {
         return false;
     };
-    *stopping == format!("stopping {reason}") && stopped.starts_with(&format!("stopped {reason} "))
+    *stopping == format!("stopping {reason}") && *stopped == format!("stopped {reason} {code}")
 }
 
 fn strings(lines: &[&str]) -> Vec<String> {
@@ -822,7 +884,11 @@ fn a_tick_polls_records_and_chooses() {
     crate::repository::synthetic_fetch(vec![("refs/heads/main".to_owned(), incoming)]);
 
     let mut credentials = SessionCredentials::new(PromptGate::new(Nobody));
-    let mut polls = ServicePolls::new(&world.service, &mut credentials);
+    let logged = Rc::new(RefCell::new(Vec::new()));
+    let mut polls = Logging {
+        inner: ServicePolls::new(&world.service, &mut credentials),
+        seen: logged.clone(),
+    };
     let mut sleep = Sleeper::new(&world).into_fn();
     let lock = FactoryLock::acquire(&world.lock_path()).unwrap();
     let mut dispatcher = Dispatcher::new(
@@ -881,6 +947,17 @@ fn a_tick_polls_records_and_chooses() {
         ),
         (true, 0),
     );
+    // The request the dispatcher gives is the one `execute` runs under, so a
+    // resend (decision 16) reaches the same operation.
+    let shown = logged
+        .borrow()
+        .first()
+        .map(|request| world.service.show_request(*request));
+    rows.equal(
+        "ServicePolls polls under the request it is given",
+        shown.map(|shown| (shown.code, shown.data.map(|data| data.command))),
+        Some((ResultCode::Ok, Some("poll once".to_owned()))),
+    );
     let would_take = result.events.iter().find_map(|event| match &event.kind {
         EventKind::WouldTake { ticket, title, .. } => Some((ticket.to_string(), title.clone())),
         _ => None,
@@ -893,6 +970,79 @@ fn a_tick_polls_records_and_chooses() {
             vec![],
         ),
     );
+
+    // What a poll fetched is recorded before anything reads the records
+    // (K-3, K-10 step 3): a person's comment that arrives with the poll wakes
+    // an agent that takes on one, in the same tick.
+    {
+        let responder = format!(
+            "---\nharness: claude\ntake:\n  - queue: [build]\n    person_commented_since: true\n---\nWork on {{ticket}}.\n"
+        );
+        let world = World::build_with(
+            &[("x", Kind::Ready)],
+            &[("responder", &["Rae"])],
+            None,
+            &[("responder", &responder)],
+        );
+        let script = Script::new(&world);
+        let ticket: ItemId = world.first_ticket("x").parse().unwrap();
+        let clone = world.clone_path("x");
+        let polls_made = Rc::new(std::cell::Cell::new(0));
+        script.on_poll("x", {
+            let ticket = ticket.clone();
+            move || {
+                polls_made.set(polls_made.get() + 1);
+                if polls_made.get() < 2 {
+                    return;
+                }
+                let repository = Repository::open(&clone).unwrap();
+                let tip = repository
+                    .refname_to_id("refs/remotes/origin/main")
+                    .unwrap();
+                let comment = item_id(1_800_000_100, 1);
+                let path = comment_path(&ticket, &comment);
+                let text = comment_text(
+                    &comment,
+                    &ticket,
+                    None,
+                    1_800_000_100,
+                    "Pat <pat@example.com>",
+                );
+                commit_files(
+                    &repository,
+                    Some(tip),
+                    Some(&format!("refs/remotes/origin/manyhands/ticket/{ticket}")),
+                    &[(&path, text.as_bytes())],
+                );
+            }
+        });
+        let (first, second) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| {
+                let first = brief(&d.tick().events);
+                world.clock.set(300);
+                (first, sorted(&d.tick().events))
+            },
+        );
+        rows.equal(
+            "a first tick with nothing to answer: the worker is idle",
+            first.contains(&"idle Rae responder nothing_matches".to_owned()),
+            true,
+        );
+        rows.equal(
+            "a comment the poll fetched wakes its agent in the same tick",
+            second,
+            vec![
+                "polled x ok".to_owned(),
+                "recorded x 1 1 0".to_owned(),
+                format!("would_take Rae responder x {ticket} Build it"),
+            ],
+        );
+    }
     rows.finish();
 }
 
@@ -951,12 +1101,14 @@ fn the_interval_and_the_stop_request() {
         );
     }
 
-    // A poll recorded a moment ago does not spare the first tick.
+    // A poll recorded a moment ago does not spare the first tick, and a last
+    // poll that answered `recovery_required` does not either: only a poll
+    // lifts that skip (K-9).
     {
         let world = World::ready(&["x", "y"]);
         world
             .store
-            .repository_polled(&world.url("x"), TestClock::at(-10), "ok")
+            .repository_polled(&world.url("x"), TestClock::at(-10), "recovery_required")
             .unwrap();
         let script = Script::new(&world);
         drive(
@@ -1012,9 +1164,41 @@ fn the_interval_and_the_stop_request() {
             strings(&["stopping interrupt", "stopped interrupt ok"]),
         );
         checks.equal(
-            "the first event is started",
-            brief(&events).first().cloned(),
-            Some("started dry_run=false".to_owned()),
+            "the first event is started, with its members",
+            events.first().map(|event| event.kind.clone()),
+            Some(EventKind::Started {
+                pid: std::process::id(),
+                directory: world.directory.display().to_string(),
+                repositories: vec!["x".to_owned(), "y".to_owned()],
+                workers: vec!["Ada".to_owned()],
+                dry_run: false,
+            }),
+        );
+        let stamped: Vec<(String, OffsetDateTime)> = events
+            .iter()
+            .map(|event| (brief_one(event), event.at))
+            .collect();
+        let at_of = |prefix: &str| {
+            stamped
+                .iter()
+                .filter(|(line, _)| line.starts_with(prefix))
+                .map(|(_, at)| *at)
+                .collect::<Vec<_>>()
+        };
+        checks.equal(
+            "every event is stamped by the clock: started and the first tick at T0",
+            (at_of("started"), at_of("polled x ok").first().copied()),
+            (vec![TestClock::at(0)], Some(TestClock::at(0))),
+        );
+        checks.equal(
+            "the second tick's poll at T0+300",
+            at_of("polled y ok").get(1).copied(),
+            Some(TestClock::at(300)),
+        );
+        checks.equal(
+            "stopping and stopped at T0+301",
+            (at_of("stopping"), at_of("stopped")),
+            (vec![TestClock::at(301)], vec![TestClock::at(301)]),
         );
         let state = world.store.dispatcher_state().unwrap();
         checks.equal(
@@ -1064,8 +1248,8 @@ fn the_interval_and_the_stop_request() {
         checks.equal("no second poll", script.polled().len(), 2);
         checks.equal("at the step after the removal", calls.borrow().len(), 2);
         checks.equal(
-            "the events end with stopping and stopped",
-            ends_with_stop(&events, "lock_lost"),
+            "the events end with stopping and stopped, with the code of a lock that cannot be used",
+            ends_with_stop(&events, "lock_lost", "invalid_path"),
             true,
         );
         checks.equal(
@@ -1076,6 +1260,11 @@ fn the_interval_and_the_stop_request() {
                 .unwrap()
                 .and_then(|state| state.stop_reason),
             Some("lock_lost".to_owned()),
+        );
+        checks.equal(
+            "told once under the dispatcher, with one line in the log",
+            (world.told(), world.notices().len()),
+            (vec![("dispatcher".to_owned(), "lock_lost".to_owned())], 1),
         );
         rows.checked("run: a lock removed between ticks", checks);
     }
@@ -1204,6 +1393,57 @@ fn the_interval_and_the_stop_request() {
         );
         rows.checked("run: an interrupt", checks);
     }
+
+    // A stop request made while it waits stops it at that step (K-10 step 3);
+    // `--now` is the same as `stop` in this Cycle.
+    {
+        let world = World::ready(&["x", "y"]);
+        let script = Script::new(&world);
+        let data = world.data();
+        let clock = world.clock.clone();
+        let sleeper = Sleeper::new(&world).hook(move |count| {
+            if count == 5 {
+                let store = FactoryStore::open_existing(&data).unwrap().unwrap();
+                let nanos = clock.now().unix_timestamp_nanos();
+                store.request_stop(super::StopKind::StopNow, nanos).unwrap();
+            }
+        });
+        let calls = sleeper.calls();
+        let (stop, events) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            sleeper,
+            |d| run(d, &never),
+        );
+        let mut checks = Checks::new();
+        checks.equal("it stops with Request", stop, StopReason::Request);
+        checks.equal(
+            "at the step of the request, after the first tick's polls",
+            (calls.borrow().len(), script.polled().len()),
+            (5, 2),
+        );
+        checks.equal(
+            "the events end with stopping and stopped",
+            brief(&events)
+                .into_iter()
+                .rev()
+                .take(2)
+                .rev()
+                .collect::<Vec<_>>(),
+            strings(&["stopping request", "stopped request ok"]),
+        );
+        checks.equal(
+            "no notice, and the request is taken",
+            (
+                world.notices().len(),
+                world.store.take_stop_requests(t0_nanos()).unwrap(),
+            ),
+            (0, vec![]),
+        );
+        rows.checked("run: a stop request made while it waits", checks);
+    }
     rows.finish();
 }
 
@@ -1303,7 +1543,7 @@ fn the_first_tick_is_the_key_check() {
         );
         checks.that(
             "the events end with stopping and stopped",
-            ends_with_stop(&events, "unlock_required"),
+            ends_with_stop(&events, "unlock_required", "unlock_required"),
         );
         rows.checked("a key code at the second tick stops run", checks);
     }
@@ -1311,6 +1551,11 @@ fn the_first_tick_is_the_key_check() {
 }
 
 // -- Step 4 -----------------------------------------------------------------
+
+/// A second connection to the world's store, to plant what a failure needs.
+fn store_connection(world: &World) -> rusqlite::Connection {
+    rusqlite::Connection::open(world.data().join("store.sqlite3")).unwrap()
+}
 
 fn has(lines: &[String], line: &str) -> bool {
     lines.iter().any(|seen| seen == line)
@@ -1343,6 +1588,9 @@ fn failures_and_what_they_stop() {
             .unwrap();
         let script = Script::new(&world);
         script.set("x", code);
+        // What the poll fetched is recorded whatever it answered, a key code
+        // included, before the polling ends.
+        script.on_poll("x", install_commit(world.clone_path("x")));
         let (stop, events) = drive(
             &world,
             &world.config,
@@ -1362,6 +1610,15 @@ fn failures_and_what_they_stop() {
         checks.that(
             "the answer is an event",
             has(&lines, &format!("polled x {}", code.as_str())),
+        );
+        checks.that(
+            "and what it fetched is recorded",
+            has(&lines, "recorded x 1 0 0"),
+        );
+        checks.equal(
+            "the poll is held with its answer",
+            world.polls_of("x"),
+            Some((TestClock::at(0), code.as_str().to_owned())),
         );
         checks.equal(
             "one notice, the stop's",
@@ -1394,7 +1651,7 @@ fn failures_and_what_they_stop() {
         );
         checks.that(
             "it ends with stopping and stopped",
-            ends_with_stop(&events, code.as_str()),
+            ends_with_stop(&events, code.as_str(), code.as_str()),
         );
         checks.equal(
             "the store has the reason",
@@ -1414,12 +1671,14 @@ fn failures_and_what_they_stop() {
     {
         let world = World::ready(&["x", "y"]);
         let script = Script::new(&world);
-        let transient = [
-            ResultCode::TransportUnavailable,
-            ResultCode::DiscoveryPending,
-            ResultCode::IndexUnavailable,
-            ResultCode::Busy,
-        ];
+        // Every code of the transient class, and the two that K-12 names.
+        let transient: Vec<ResultCode> = ResultCode::ALL
+            .iter()
+            .copied()
+            .filter(|code| code.failure_class() == Some(FailureClass::Transient))
+            .chain([ResultCode::DiscoveryPending, ResultCode::IndexUnavailable])
+            .collect();
+        assert!(transient.len() >= 6, "{transient:?}");
         script.queue("x", &transient);
         // (the answer, the notice it gives, what is told after, lines in the log)
         type Told = Vec<(&'static str, &'static str)>;
@@ -1427,6 +1686,13 @@ fn failures_and_what_they_stop() {
             (
                 ResultCode::HostReplacementRequired,
                 Some("notice poll:x host_replacement_required logged"),
+                vec![("poll:x", "host_replacement_required")],
+                1,
+            ),
+            // A transient answer neither tells nor ends the telling.
+            (
+                ResultCode::TransportUnavailable,
+                None,
                 vec![("poll:x", "host_replacement_required")],
                 1,
             ),
@@ -1448,6 +1714,14 @@ fn failures_and_what_they_stop() {
                 Some("notice poll:x host_replacement_required logged"),
                 vec![("poll:x", "host_replacement_required")],
                 3,
+            ),
+            // Every failure that neither skips nor stops is told, not only a
+            // host's.
+            (
+                ResultCode::RemotePrimaryMissing,
+                Some("notice poll:x remote_primary_missing logged"),
+                vec![("poll:x", "remote_primary_missing")],
+                4,
             ),
         ];
         script.queue(
@@ -1705,9 +1979,16 @@ fn failures_and_what_they_stop() {
         );
     }
 
-    // A lock whose path is removed stops `run`, before any poll.
+    // A lock whose path is removed stops `run`, before any poll: the tick ends
+    // at the lock, so no survey is said, and a poll that a killed dispatcher
+    // left pending is not sent again (the resend is part of the poll step).
     {
         let world = World::ready(&["x", "y"]);
+        let left = RequestId::parse("01M91AM8JV71BNVYGNJHXTCAPR").unwrap();
+        world
+            .store
+            .begin_poll(&world.url("x"), left, TestClock::at(-5))
+            .unwrap();
         let script = Script::new(&world);
         let lock = world.lock_path();
         let (stop, events) = drive(
@@ -1724,26 +2005,42 @@ fn failures_and_what_they_stop() {
         let mut checks = Checks::new();
         checks.equal("it stops with LockLost", stop, StopReason::LockLost);
         checks.equal("nothing is polled", script.polled(), Vec::<String>::new());
-        checks.that(
-            "it ends with stopping and stopped",
-            ends_with_stop(&events, "lock_lost"),
+        checks.equal(
+            "the events are the start, the stop's notice and the stop",
+            brief(&events),
+            strings(&[
+                "started dry_run=false",
+                "notice dispatcher lock_lost logged",
+                "stopping lock_lost",
+                "stopped lock_lost invalid_path",
+            ]),
         );
         checks.equal(
             "told once under the dispatcher",
             world.told(),
             vec![("dispatcher".to_owned(), "lock_lost".to_owned())],
         );
+        checks.equal(
+            "the pending poll is still there",
+            world.store.pending_polls().unwrap(),
+            vec![(world.url("x"), left, TestClock::at(-5))],
+        );
         rows.checked("a lock removed before the first tick", checks);
     }
 
-    // A table dropped from the store stops `run`; the poll that came first
-    // was made, and the rest are not.
+    // A store that cannot be written stops `run`; the poll that came first was
+    // made, and the rest are not. A trigger refuses the write after a poll and
+    // leaves every read working, so the row does not depend on when the
+    // dispatcher reads.
     {
         let world = World::ready(&["x", "y"]);
         let script = Script::new(&world);
-        rusqlite::Connection::open(world.data().join("store.sqlite3"))
-            .unwrap()
-            .execute("DROP TABLE repository_polls", [])
+        store_connection(&world)
+            .execute(
+                "CREATE TRIGGER planted BEFORE INSERT ON repository_polls \
+                 BEGIN SELECT RAISE(ABORT, 'planted'); END",
+                [],
+            )
             .unwrap();
         let (stop, events) = drive(
             &world,
@@ -1762,7 +2059,7 @@ fn failures_and_what_they_stop() {
         );
         checks.that(
             "it ends with stopping and stopped",
-            ends_with_stop(&events, "store"),
+            ends_with_stop(&events, "store", "internal_error"),
         );
         checks.equal(
             "the store, whose other tables work, has the reason",
@@ -1773,7 +2070,12 @@ fn failures_and_what_they_stop() {
                 .and_then(|state| state.stop_reason),
             Some("store".to_owned()),
         );
-        rows.checked("a dropped store table", checks);
+        checks.equal(
+            "told once, with one line in the log",
+            (world.told(), world.notices().len()),
+            (vec![("dispatcher".to_owned(), "store".to_owned())], 1),
+        );
+        rows.checked("a store that cannot be written", checks);
     }
 
     // A sink that answers an error stops `run` after its tick.
@@ -1812,6 +2114,20 @@ fn failures_and_what_they_stop() {
         );
         checks.equal("no second tick, nothing waited", calls.borrow().len(), 0);
         checks.equal("the sink is not asked again", *written.borrow(), 2);
+        let notices = world.notices();
+        checks.equal(
+            "the stop is told, though its event is not written: one line, told once",
+            (
+                notices.first().map(|notice| notice["reason"].clone()),
+                notices.len(),
+                world.told(),
+            ),
+            (
+                Some(json!("output")),
+                1,
+                vec![("dispatcher".to_owned(), "output".to_owned())],
+            ),
+        );
         checks.equal(
             "the store has the reason",
             world
@@ -1982,7 +2298,28 @@ fn failures_and_what_they_stop() {
                     checks.that("y was still polled", has(&lines, "polled y ok"));
                     if index == 0 {
                         checks.that("and recorded", has(&lines, "recorded y 1 0 0"));
+                        // K-10 step 3: x is skipped for the tick, so its
+                        // ticket is not chosen, and nothing is said of a skip.
+                        checks.that(
+                            "x's ticket is left out of the choices: y's is chosen",
+                            has(&lines, &would_take(&world, "Ada", "implementer", "y")),
+                        );
+                        checks.that(
+                            "and x's is not",
+                            !has(&lines, &would_take(&world, "Ada", "implementer", "x")),
+                        );
+                    } else {
+                        checks.equal(
+                            "the choice is unchanged, so nothing is said of it",
+                            count_of(&lines, "would_take ") + count_of(&lines, "idle "),
+                            0,
+                        );
                     }
+                    checks.equal(
+                        "no skip event and nothing told",
+                        (count_of(&lines, "skipped "), world.told()),
+                        (0, vec![]),
+                    );
                     rows.checked(
                         &format!("a Git error in recording, poll {}", index + 1),
                         checks,
@@ -1990,6 +2327,147 @@ fn failures_and_what_they_stop() {
                 }
             },
         );
+    }
+
+    // How each outcome of telling the operator is said, and whether it counts
+    // as told (K-12): only a notice that was sent or logged is. A pure table:
+    // no dispatcher row runs a real notice command (ruling 7-6).
+    for (outcome, text, told) in [
+        (NoticeOutcome::Sent, "sent", true),
+        (NoticeOutcome::Failed(Some(1)), "failed", false),
+        (NoticeOutcome::Killed, "killed", false),
+        (
+            NoticeOutcome::SpawnFailed(std::io::ErrorKind::NotFound),
+            "spawn_failed",
+            false,
+        ),
+        (NoticeOutcome::Logged, "logged", true),
+        (NoticeOutcome::LogFailed, "log_failed", false),
+    ] {
+        let result = NoticeResult::from(outcome);
+        rows.equal(
+            &format!("notice outcome {text}"),
+            (result.as_str(), result.delivered()),
+            (text, told),
+        );
+    }
+    rows.equal(
+        "a notice a dry run does not send",
+        (
+            NoticeResult::NotSent.as_str(),
+            NoticeResult::NotSent.delivered(),
+        ),
+        ("not_sent", false),
+    );
+
+    // `ObserveError::Store` is a store failure (R-20), not a Git error: a
+    // store that refuses what recording writes stops the dispatcher.
+    {
+        let world = World::ready(&["x", "y"]);
+        let script = Script::new(&world);
+        world.publish("x", &[("incoming.txt", b"incoming\n")]);
+        store_connection(&world)
+            .execute(
+                "CREATE TRIGGER planted BEFORE INSERT ON seen_commits \
+                 BEGIN SELECT RAISE(ABORT, 'planted'); END",
+                [],
+            )
+            .unwrap();
+        let (stop, events) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| run(d, &never),
+        );
+        let lines = brief(&events);
+        let mut checks = Checks::new();
+        checks.equal("it stops with Store", stop, StopReason::Store);
+        checks.equal("after x's poll", script.polled(), strings(&["x"]));
+        checks.equal("it is not an error event", count_of(&lines, "error "), 0);
+        checks.equal(
+            "told once",
+            world.told(),
+            vec![("dispatcher".to_owned(), "store".to_owned())],
+        );
+        checks.that(
+            "it ends with stopping and stopped",
+            ends_with_stop(&events, "store", "internal_error"),
+        );
+        rows.checked("a store failure in recording stops with Store", checks);
+    }
+
+    // A store failure in the survey stops the dispatcher; the polls came
+    // first (K-10 step 3), and the failed pass says nothing.
+    {
+        let world = World::ready(&["x", "y"]);
+        let script = Script::new(&world);
+        store_connection(&world)
+            .execute(
+                "UPDATE definition_approvals SET content = x'00' WHERE path = ?1",
+                [WORKFLOW_PATH],
+            )
+            .unwrap();
+        let (stop, events) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| run(d, &never),
+        );
+        let lines = brief(&events);
+        let mut checks = Checks::new();
+        checks.equal("it stops with Store", stop, StopReason::Store);
+        checks.equal("after both polls", script.polled(), strings(&["x", "y"]));
+        checks.equal(
+            "no skip, pause or choice is said",
+            ["skipped ", "paused ", "would_take ", "idle "]
+                .iter()
+                .map(|prefix| count_of(&lines, prefix))
+                .sum::<usize>(),
+            0,
+        );
+        checks.equal(
+            "told once",
+            world.told(),
+            vec![("dispatcher".to_owned(), "store".to_owned())],
+        );
+        rows.checked("a store failure in the survey stops with Store", checks);
+    }
+
+    // A store error inside the choice (`first_error`, ruling 4-2) stops the
+    // dispatcher, and its pass is discarded.
+    {
+        let world = World::ready(&["x", "y"]);
+        let script = Script::new(&world);
+        store_connection(&world)
+            .execute("DROP TABLE ticket_state", [])
+            .unwrap();
+        let (stop, events) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| run(d, &never),
+        );
+        let lines = brief(&events);
+        let mut checks = Checks::new();
+        checks.equal("it stops with Store", stop, StopReason::Store);
+        checks.equal("after both polls", script.polled(), strings(&["x", "y"]));
+        checks.equal(
+            "no choice is said",
+            count_of(&lines, "would_take ") + count_of(&lines, "idle "),
+            0,
+        );
+        checks.equal(
+            "told once",
+            world.told(),
+            vec![("dispatcher".to_owned(), "store".to_owned())],
+        );
+        rows.checked("a store error in the choice stops with Store", checks);
     }
     rows.finish();
 }
@@ -2255,6 +2733,15 @@ fn events_change_only_when_state_changes() {
                 // The reviewer's file changes at the published primary and waits.
                 let changed = format!("{AGENT}Take care.\n");
                 world.publish("x", &[(&agent_path("reviewer"), changed.as_bytes())]);
+                // (an earlier poll of the world's own recorded it)
+                record_fetch(
+                    &world.store,
+                    &world.git("x"),
+                    &world.url("x"),
+                    "origin",
+                    "main",
+                )
+                .unwrap();
                 world.clock.set(2);
                 let paused = d.tick();
                 let mut expected = vec![
@@ -2302,6 +2789,56 @@ fn events_change_only_when_state_changes() {
                     world.told(),
                     vec![("skip:y".to_owned(), "clone_missing".to_owned())],
                 );
+
+                // A tick that polls and finds nothing new says only its poll.
+                world.clock.set(300);
+                rows.equal(
+                    "a polling tick with nothing changed gives only its poll",
+                    brief(&d.tick().events),
+                    strings(&["polled x ok"]),
+                );
+
+                // A skip whose reason changes is one event, and is told again.
+                fs::create_dir(world.clone_path("y")).unwrap();
+                world.clock.set(301);
+                rows.equal(
+                    "a skip whose reason changes is one event and one notice",
+                    sorted(&d.tick().events),
+                    strings(&[
+                        "notice skip:y not_registered logged",
+                        "skipped y not_registered",
+                    ]),
+                );
+                rows.equal(
+                    "told again with the new reason, the log has three lines",
+                    (world.told(), world.notices().len()),
+                    (vec![("skip:y".to_owned(), "not_registered".to_owned())], 3),
+                );
+            },
+        );
+
+        // A second dispatcher over the same store gives every event again and
+        // tells what was not told (K-12: the telling lasts across runs).
+        drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| {
+                world.clock.set(302);
+                let mut expected = vec![
+                    "polled x ok".to_owned(),
+                    "skipped y not_registered".to_owned(),
+                    would_take(&world, "Ada", "implementer", "x"),
+                    "idle Grace reviewer nothing_matches".to_owned(),
+                ];
+                expected.sort();
+                rows.equal(
+                    "a second dispatcher tells nothing already told",
+                    (sorted(&d.tick().events), world.notices().len()),
+                    (expected, 3),
+                );
             },
         );
     }
@@ -2319,7 +2856,8 @@ fn events_change_only_when_state_changes() {
         rows.checked(&format!("to_json: {name}"), checks);
     }
     {
-        let title = "a\u{202e}b\u{e0001}c\u{1b}d\u{2028}e\u{200b}f".to_owned();
+        let title =
+            "a\u{202e}b\u{e0001}c\u{1b}d\u{2028}e\u{200b}f\u{fe0f}g\u{3164}h\u{2029}i".to_owned();
         let json = event(EventKind::WouldTake {
             worker: "Ada".to_owned(),
             agent: "implementer".to_owned(),
@@ -2338,12 +2876,22 @@ fn events_change_only_when_state_changes() {
         checks.that("ESC as \\u001b", json.contains("\\u001b"));
         checks.that("U+2028 as \\u2028", json.contains("\\u2028"));
         checks.that("U+200B as \\u200b", json.contains("\\u200b"));
+        checks.that("a variation selector as \\ufe0f", json.contains("\\ufe0f"));
+        checks.that("a Hangul filler as \\u3164", json.contains("\\u3164"));
+        checks.that("U+2029 as \\u2029", json.contains("\\u2029"));
         checks.that(
             "no hidden character is left in it",
             !json.chars().any(|c| {
                 matches!(
                     c,
-                    '\u{202e}' | '\u{e0001}' | '\u{1b}' | '\u{2028}' | '\u{200b}'
+                    '\u{202e}'
+                        | '\u{e0001}'
+                        | '\u{1b}'
+                        | '\u{2028}'
+                        | '\u{200b}'
+                        | '\u{fe0f}'
+                        | '\u{3164}'
+                        | '\u{2029}'
                 )
             }),
         );
@@ -2462,15 +3010,18 @@ fn events_change_only_when_state_changes() {
             repository: "x".to_owned(),
             ticket: "01ARZ3NDEKTSV4RRFFQ69G5FD0".parse().unwrap(),
             slug: None,
-            title: Some("one\ntwo\r\u{2028}three\u{e0001}".to_owned()),
+            title: Some("one\ntwo\r\u{2028}three\u{e0001}\u{fe0f}\u{3164}".to_owned()),
         })
         .to_line();
         let mut checks = Checks::new();
         checks.that(
             "no line break or hidden character is left",
-            !line
-                .chars()
-                .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{e0001}')),
+            !line.chars().any(|c| {
+                matches!(
+                    c,
+                    '\n' | '\r' | '\u{2028}' | '\u{e0001}' | '\u{fe0f}' | '\u{3164}'
+                )
+            }),
         );
         checks.equal(
             "they read back as the title",
@@ -2478,10 +3029,76 @@ fn events_change_only_when_state_changes() {
                 .and_then(|(_, _, pairs)| pairs.into_iter().find(|pair| pair.0 == "title")),
             Some((
                 "title".to_owned(),
-                "one\ntwo\r\u{2028}three\u{e0001}".to_owned(),
+                "one\ntwo\r\u{2028}three\u{e0001}\u{fe0f}\u{3164}".to_owned(),
             )),
         );
         rows.checked("to_line: breaks and hidden characters", checks);
+    }
+
+    // `to_line` writes none as bare `null` and a list as quoted items.
+    {
+        let mut checks = Checks::new();
+        checks.equal(
+            "a repository that is none",
+            event(EventKind::Error {
+                repository: None,
+                code: ResultCode::IndexUnavailable,
+            })
+            .to_line(),
+            format!("{AT_TEXT} error repository=null code=\"index_unavailable\""),
+        );
+        checks.equal(
+            "a slug that is none",
+            event(EventKind::WouldTake {
+                worker: "Ada".to_owned(),
+                agent: "implementer".to_owned(),
+                repository: "x".to_owned(),
+                ticket: "01ARZ3NDEKTSV4RRFFQ69G5FD0".parse().unwrap(),
+                slug: None,
+                title: Some("Build it".to_owned()),
+            })
+            .to_line(),
+            format!(
+                "{AT_TEXT} would_take worker=\"Ada\" agent=\"implementer\" repository=\"x\" ticket=\"01ARZ3NDEKTSV4RRFFQ69G5FD0\" slug=null title=\"Build it\""
+            ),
+        );
+        checks.equal(
+            "started: a number, text, lists and a boolean",
+            event(EventKind::Started {
+                pid: 4242,
+                directory: "/factory".to_owned(),
+                repositories: vec!["x".to_owned(), "y".to_owned()],
+                workers: vec!["Ada".to_owned()],
+                dry_run: false,
+            })
+            .to_line(),
+            format!(
+                "{AT_TEXT} started pid=4242 directory=\"/factory\" repositories=[\"x\",\"y\"] workers=[\"Ada\"] dry_run=false"
+            ),
+        );
+        rows.checked("to_line: none and lists", checks);
+    }
+
+    // What each stop is called, and the code it answers with, from which the
+    // command's exit status comes (ruling 7-3).
+    for (reason, text, code) in [
+        (StopReason::Request, "request", "ok"),
+        (StopReason::Interrupt, "interrupt", "ok"),
+        (
+            StopReason::Key(ResultCode::UnlockRequired),
+            "unlock_required",
+            "unlock_required",
+        ),
+        (StopReason::LockLost, "lock_lost", "invalid_path"),
+        (StopReason::Store, "store", "internal_error"),
+        (StopReason::Output, "output", "internal_error"),
+        (StopReason::DryRun, "dry_run", "ok"),
+    ] {
+        rows.equal(
+            &format!("stop reason {text}"),
+            (reason.as_str(), reason.code().as_str()),
+            (text, code),
+        );
     }
     rows.finish();
 }
@@ -2493,10 +3110,27 @@ fn events_change_only_when_state_changes() {
 #[test]
 fn a_dry_run_tells_nobody() {
     let world = World::build(
-        &[("x", Kind::Ready), ("y", Kind::Missing)],
+        &[
+            ("x", Kind::Ready),
+            ("y", Kind::Missing),
+            ("z", Kind::NotSetUp),
+        ],
         &[("implementer", &["Ada"])],
         None,
     );
+    // Tellings an earlier run left: a dry run neither clears nor adds to them,
+    // and does not tell again what is told with the same reason.
+    world
+        .store
+        .tell("dispatcher", "unlock_required", TestClock::at(-100))
+        .unwrap();
+    world
+        .store
+        .tell("skip:y", "clone_missing", TestClock::at(-100))
+        .unwrap();
+    let told_before = world.told();
+    // A commit its poll will have fetched.
+    let fetched = world.publish("x", &[("incoming.txt", b"incoming\n")]);
     let script = Script::new(&world);
     let sleeper = Sleeper::new(&world);
     let calls = sleeper.calls();
@@ -2526,7 +3160,10 @@ fn a_dry_run_tells_nobody() {
         Some("started dry_run=true".to_owned()),
     );
     rows.row("it says what it polled", has(&lines, "polled x ok"));
-    rows.row("and what it skips", has(&lines, "skipped y clone_missing"));
+    rows.row(
+        "and what it skips: a missing clone and a repository not set up",
+        has(&lines, "skipped y clone_missing") && has(&lines, "skipped z not_set_up"),
+    );
     rows.row(
         "and what it would take",
         has(&lines, &would_take(&world, "Ada", "implementer", "x")),
@@ -2538,21 +3175,33 @@ fn a_dry_run_tells_nobody() {
             .filter(|line| line.starts_with("notice "))
             .cloned()
             .collect::<Vec<_>>(),
-        strings(&["notice skip:y clone_missing not_sent"]),
+        strings(&["notice skip:z not_set_up not_sent"]),
     );
     rows.row(
         "it ends with stopping and stopped",
-        ends_with_stop(&events, "dry_run"),
+        ends_with_stop(&events, "dry_run", "ok"),
     );
     rows.equal(
-        "it tells nobody, writes no notice and no dispatcher state",
+        "it tells nobody, clears nothing, writes no notice and no dispatcher state",
         (
-            has(&lines, "notice skip:y clone_missing not_sent"),
-            world.told(),
+            has(&lines, "notice skip:z not_set_up not_sent"),
+            world.told() == told_before,
             world.store.dispatcher_state().unwrap(),
             world.notices().len(),
         ),
-        (true, vec![], None, 0),
+        (true, true, None, 0),
+    );
+    rows.equal(
+        "it records what its poll fetched",
+        (
+            has(&lines, "recorded x 1 0 0"),
+            RecordsSnapshot::load(&world.store, &world.url("x"))
+                .unwrap()
+                .seen_from_remote(fetched),
+            world.polls_of("x"),
+            world.store.pending_polls().unwrap().len(),
+        ),
+        (true, true, Some((TestClock::at(0), "ok".to_owned())), 0),
     );
     rows.finish();
 }
@@ -2629,9 +3278,61 @@ fn a_killed_poll_is_resent_at_start() {
                 .is_some_and(|rows| rows.iter().any(|row| row.1 == requests[2])),
     );
     rows.equal(
-        "every row is cleared, whatever the answer, and the unlisted one without a poll",
-        world.store.pending_polls().unwrap().len(),
-        0,
+        "the listed rows are cleared, whatever the answer; the unlisted one is left",
+        world
+            .store
+            .pending_polls()
+            .unwrap()
+            .into_iter()
+            .map(|(source, request, _)| (source, request))
+            .collect::<Vec<_>>(),
+        vec![(source("gone"), gone)],
     );
+
+    // A resend that answers a key code stops `run`: it is a poll (K-10 step
+    // 4); no fresh poll follows, and the row is cleared all the same.
+    {
+        let world = World::ready(&["x", "y"]);
+        world
+            .store
+            .begin_poll(&world.url("x"), left, TestClock::at(-5))
+            .unwrap();
+        let script = Script::new(&world);
+        script.queue("x", &[ResultCode::UnlockRequired]);
+        let (stop, events) = drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| run(d, &never),
+        );
+        let mut checks = Checks::new();
+        checks.equal(
+            "it stops with the key code",
+            stop,
+            StopReason::Key(ResultCode::UnlockRequired),
+        );
+        checks.equal(
+            "x was polled once, under the recorded request; y not at all",
+            (script.polled(), script.requests()),
+            (strings(&["x"]), vec![left]),
+        );
+        checks.equal(
+            "the row is cleared",
+            world.store.pending_polls().unwrap().len(),
+            0,
+        );
+        checks.equal(
+            "told once under the dispatcher",
+            world.told(),
+            vec![("dispatcher".to_owned(), "unlock_required".to_owned())],
+        );
+        checks.that(
+            "it ends with stopping and stopped",
+            ends_with_stop(&events, "unlock_required", "unlock_required"),
+        );
+        rows.checked("a resend that answers a key code stops run", checks);
+    }
     rows.finish();
 }

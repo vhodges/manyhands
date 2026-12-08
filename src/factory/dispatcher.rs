@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use super::RepositoryFacts;
 use super::{
     FactoryConfig, FactoryLock, FactoryStore, FactoryStoreError, GateHandle, IdleReason,
-    PauseReason, Serving, SkipReason, WorkerChoice,
+    NoticeOutcome, PauseReason, Serving, SkipReason, WorkerChoice,
 };
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
@@ -156,6 +156,12 @@ impl StopReason {
     pub fn as_str(self) -> &'static str {
         "stub"
     }
+
+    /// The result code the stop answers with; the command's exit status comes
+    /// from it.
+    pub fn code(self) -> ResultCode {
+        ResultCode::InternalError
+    }
 }
 
 /// How a told notice came out, as the `notice` event says it.
@@ -174,6 +180,17 @@ pub enum NoticeResult {
 impl NoticeResult {
     pub fn as_str(self) -> &'static str {
         "stub"
+    }
+
+    /// Whether the notice counts as told: it was sent or logged.
+    pub fn delivered(self) -> bool {
+        true
+    }
+}
+
+impl From<NoticeOutcome> for NoticeResult {
+    fn from(_: NoticeOutcome) -> Self {
+        Self::NotSent
     }
 }
 

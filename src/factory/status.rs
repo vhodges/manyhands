@@ -45,6 +45,8 @@ pub struct FactoryStatus {
     /// The machine's lock is held, and this directory's store shows no
     /// dispatcher running.
     pub lock_held_elsewhere: bool,
+    /// The machine's lock path cannot be tested (K-11).
+    pub lock_invalid: bool,
     pub problems: Vec<ConfigProblem>,
     pub repositories: Vec<RepositoryStatus>,
     /// The registrations in `<factory>/data` that `factory.toml` does not list.
@@ -67,6 +69,7 @@ pub fn status(directory: &Path, _lock: Option<&Path>, _probe: &dyn ProcessProbe)
         stopped_cleanly: Some(true),
         started_at: None,
         lock_held_elsewhere: true,
+        lock_invalid: false,
         problems: Vec::new(),
         repositories: Vec::new(),
         others: Vec::new(),
