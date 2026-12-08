@@ -386,15 +386,16 @@ fn skips_and_pauses() {
         }),
         want: skipped(SkipReason::PullRequestMode),
     });
-    // A skipped repository serves nothing and pauses nothing, whatever governs it.
+    // A hub skipped for a reason other than its clone still governs: the
+    // repository it serves is served.
     rows.push(Row {
-        label: "a skipped repository is neither served nor paused while the other is",
+        label: "a hub skipped for its CI rule still governs the repository it serves",
         got: served(
             &config(&["alpha", "beta"]),
             &[
                 {
                     let mut one = facts("alpha");
-                    one.clone = CloneState::Missing;
+                    one.record.as_mut().unwrap().ci_confirmed_at = None;
                     one
                 },
                 facts("beta"),
@@ -406,13 +407,53 @@ fn skips_and_pauses() {
             &none,
             &unwaiting,
         ),
-        // beta is governed by alpha, whose set is read although alpha is skipped.
         want: expect(
-            &[("alpha", SkipReason::CloneMissing)],
+            &[("alpha", SkipReason::CiUnconfirmed)],
             &[],
             &[("implementer", &["beta"]), ("reviewer", &["beta"])],
         ),
     });
+    // A hub skipped for its clone cannot be trusted to govern: unreadable.
+    for (label, reason, change) in [
+        (
+            "a hub skipped as clone_changed pauses the repository it serves as unreadable",
+            SkipReason::CloneChanged,
+            (|facts: &mut RepositoryFacts| {
+                facts.clone = CloneState::Changed("the URL differs".to_owned())
+            }) as fn(&mut RepositoryFacts),
+        ),
+        (
+            "a hub skipped as clone_missing pauses the repository it serves as unreadable",
+            SkipReason::CloneMissing,
+            |facts: &mut RepositoryFacts| facts.clone = CloneState::Missing,
+        ),
+        (
+            "a hub skipped as not_registered pauses the repository it serves as unreadable",
+            SkipReason::NotRegistered,
+            |facts: &mut RepositoryFacts| facts.registered = false,
+        ),
+    ] {
+        let mut hub = facts("alpha");
+        change(&mut hub);
+        rows.push(Row {
+            label,
+            got: served(
+                &config(&["alpha", "beta"]),
+                &[hub, facts("beta")],
+                &[
+                    registered("alpha", Ok(Some(full_set(&["beta"])))),
+                    registered("beta", Ok(None)),
+                ],
+                &none,
+                &unwaiting,
+            ),
+            want: expect(
+                &[("alpha", reason)],
+                &both("beta", PauseReason::Unreadable),
+                &[],
+            ),
+        });
+    }
 
     // Conflict: two sources cover gamma.
     rows.push(Row {
@@ -461,6 +502,28 @@ fn skips_and_pauses() {
             &[],
         ),
     });
+    rows.push(Row {
+        label: "incomplete governance pauses a repository governed by none",
+        got: served(
+            &config(&["alpha", "beta"]),
+            &[facts("alpha"), facts("beta")],
+            &[
+                registered("alpha", Err(ResultCode::InvalidConfiguration)),
+                registered("beta", Ok(None)),
+            ],
+            &none,
+            &unwaiting,
+        ),
+        want: expect(
+            &[],
+            &[
+                both("alpha", PauseReason::Unreadable),
+                both("beta", PauseReason::Incomplete),
+            ]
+            .concat(),
+            &[],
+        ),
+    });
     // The hub in pull-request mode keeps its approved coverage and its
     // repositories wait; the hub itself is skipped.
     {
@@ -472,6 +535,31 @@ fn skips_and_pauses() {
         alpha.pull_request = true;
         rows.push(Row {
             label: "hub_pull_request",
+            got: served(
+                &config(&["alpha", "beta"]),
+                &[alpha, facts("beta")],
+                &[hub, registered("beta", Ok(None))],
+                &approved,
+                &unwaiting,
+            ),
+            want: expect(
+                &[("alpha", SkipReason::PullRequestMode)],
+                &both("beta", PauseReason::HubPullRequest),
+                &[],
+            ),
+        });
+    }
+    // A hub in pull-request mode with no set at its tip: both apply, and the
+    // hub's mode comes first.
+    {
+        let mut approved = ApprovedCoverage::new();
+        approved.insert(url("alpha"), vec![url("beta")]);
+        let mut hub = registered("alpha", Ok(None));
+        hub.pull_request = true;
+        let mut alpha = facts("alpha");
+        alpha.pull_request = true;
+        rows.push(Row {
+            label: "hub_pull_request before workflow_missing",
             got: served(
                 &config(&["alpha", "beta"]),
                 &[alpha, facts("beta")],

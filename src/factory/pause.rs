@@ -182,7 +182,6 @@ pub fn serving(input: &PauseInput<'_>) -> Serving {
             }
         };
         match governed.state {
-            GovernanceState::None => continue,
             GovernanceState::Conflict => {
                 pause_all(&mut serving, PauseReason::Conflict);
                 continue;
@@ -191,30 +190,44 @@ pub fn serving(input: &PauseInput<'_>) -> Serving {
                 pause_all(&mut serving, PauseReason::Unreadable);
                 continue;
             }
-            GovernanceState::Governed if !governed.complete => {
+            // Incomplete governance pauses whatever the state: an unreadable
+            // registration may be the one that would cover this repository.
+            _ if !governed.complete => {
                 pause_all(&mut serving, PauseReason::Incomplete);
                 continue;
             }
+            GovernanceState::None => continue,
             GovernanceState::Governed => {}
         }
-        let source = governed
-            .sources
-            .first()
-            .and_then(|root| input.sets.iter().find(|set| set.root == *root));
-        let set = match source {
-            Some(RegisteredSet {
-                set: Ok(Some(set)), ..
-            }) if set.workflow.is_some() => set,
+        let hub = governed.sources.first();
+        // A governing repository of the factory whose clone is skipped cannot
+        // be trusted to say what governs.
+        let hub_clone_skipped = hub
+            .and_then(|root| input.repositories.iter().find(|other| other.root == *root))
+            .and_then(skip_reason)
+            .is_some_and(|reason| {
+                matches!(
+                    reason,
+                    SkipReason::CloneMissing | SkipReason::NotRegistered | SkipReason::CloneChanged
+                )
+            });
+        if hub_clone_skipped {
+            pause_all(&mut serving, PauseReason::Unreadable);
+            continue;
+        }
+        let source = hub.and_then(|root| input.sets.iter().find(|set| set.root == *root));
+        if source.is_some_and(|source| source.pull_request) {
+            pause_all(&mut serving, PauseReason::HubPullRequest);
+            continue;
+        }
+        let set = match source.map(|source| &source.set) {
+            Some(Ok(Some(set))) if set.workflow.is_some() => set,
             _ => {
                 pause_all(&mut serving, PauseReason::WorkflowMissing);
                 continue;
             }
         };
         let source = source.expect("a source with a set");
-        if source.pull_request {
-            pause_all(&mut serving, PauseReason::HubPullRequest);
-            continue;
-        }
         let waits = |path: &str| {
             source
                 .url

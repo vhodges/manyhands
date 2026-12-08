@@ -129,7 +129,8 @@ pub enum WorkerChoice {
 /// One choice per worker, in `factory.toml`'s order (K-7).
 ///
 /// A worker takes the ticket it holds when that is still a candidate whose
-/// alternative's factory conditions hold, and otherwise the first candidate,
+/// alternative's factory conditions hold and that is not excluded (flagged,
+/// parked or stuck), and otherwise the first candidate,
 /// across the repositories its agent serves, in the order of a priority (none
 /// last) and then the ticket's ID, that is not excluded, not held by another
 /// worker `factory.toml` lists and not chosen earlier in the pass, whatever the
@@ -195,6 +196,7 @@ pub fn choose(input: &ChoiceInput<'_>) -> Vec<WorkerChoice> {
                             candidate.repository == repository
                                 && candidate.ticket == ticket
                                 && !taken.contains(&ticket)
+                                && !input.state.excluded(&repository, &ticket)
                                 && matches(candidate)
                         })
                         .copied()

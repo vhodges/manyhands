@@ -794,6 +794,23 @@ fn a_held_ticket_comes_first() {
             take("Bob", "implementer", candidate("alpha", 1, Some(1), 0)),
         ],
     );
+    for kind in ["flagged", "parked", "stuck"] {
+        row(
+            &format!("a {kind} held ticket falls through to the first other candidate"),
+            &serving,
+            Fake {
+                held: vec![("Ada", "alpha", 2)],
+                holders: vec![("alpha", 2, "Ada")],
+                excluded: vec![("alpha", 2)],
+                ..Fake::default()
+            },
+            found(),
+            vec![
+                take("Ada", "implementer", candidate("alpha", 1, Some(1), 0)),
+                idle("Bob", "implementer", IdleReason::NothingMatches),
+            ],
+        );
+    }
     row(
         "a ticket held by a worker factory.toml no longer lists is free",
         &serving,
