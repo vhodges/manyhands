@@ -1,0 +1,85 @@
+# Wave 07 Cycle 06 Execution Ledger: The Dispatcher's Foundations
+
+Ticket: vh-eqzn3 (`01M91AM8JV71BNVYGNJHXTCAPR`), branch `manyhands/ticket/01M91AM8JV71BNVYGNJHXTCAPR`. Plan: document `01M999J972RWMFD8Y3J9GHES7D` (`docs/plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-implementation.md`, on its own document branch), approved at revision 3 (`adb6e8b6`), its approval recorded in revision 4 (`1e063249`). Design: document `01M999J875TP4688RBGRS8NT7W` (revision 4, `b3d2790e`). Cycle document: `01M999J779MM7KKNHYNEGR7VHZ` (revision 4, `ed7cf7dc`).
+
+Authority: the owner approved the documents, the two new result codes, the named test edits E-1 to E-12 and subagent-driven execution, and authorized implementation, on 2026-12-07 (Cycle document decisions 14 and 15). Implementers: Sonnet 5.5 at high effort. Design checkpoints (Tasks 3 and 7) and the final review: the most capable model. Any edit to an existing test other than E-1 to E-12 waits for the owner. Pushing beyond the ticket branch, closing, promoting and native CI each need the owner's word.
+
+## Baseline
+
+- Task 0, 2026-12-07: `origin/main` `42fd4ff0`, already merged into the branch (`56a9e0e9`); `git merge-base --is-ancestor origin/main HEAD` holds, so the merge is a no-op. HEAD `0d3bfc44` before this ledger, equal to `origin/manyhands/ticket/01M91AM8JV71BNVYGNJHXTCAPR`. Ticket status saved `in_progress` (`845cabd0`).
+- Baseline `cargo check --all-features --locked`: clean, 58 s (cargo's time), 2026-12-07.
+
+## Corrections
+
+Task 0's re-check of design F-1 to F-25 at `845cabd0` (a read-only agent; no cargo): no cited path, name, signature or visibility is wrong. Corrections:
+
+- C-1. F-1: `Transaction::new_unchecked` is at `src/factory/store.rs:360`, not `:359`.
+- C-2. F-8: the public `open_at` is at `src/repository.rs:1745`; it delegates to `open_at_with_registry_observer` (`:5780`), whose `create_dir_all` is `:5783`. `RegisterSharedKeyRequest.public_key_path` is `Option<PathBuf>`.
+- C-3. F-13: the poll's conflict check is `src/repository/remote/poll.rs:1937-1939`, its `ConflictPending` answer `:1944-1946`.
+- C-4. F-22: `ssh_privacy::save` is `tests/support/ssh_privacy.rs:43` (`:19-41` is `load`); `SshRemoteFixture::start` is `tests/support/ssh_remote.rs:285`; `Pair::new` is `tests/remote_polling.rs:455`; `run_with_short_output_privacy` is defined at `tests/support/ssh_harness.rs:61`.
+- C-5. F-16 omits `src/repository/mutation/outcome.rs`: an exhaustive `match` on `ResultCode` (arms at `:1010`, `:1035`, the completeness comment at `:1045`) fails to compile until Task 8 adds the two codes; `outcome_tests.rs`'s loops over `ResultCode::ALL` then cover them. Production code, in Task 8's scope.
+- C-6. F-21 omits `CLI_TEXT_CASES` (`tests/support/cli.rs:466`) and `tests/cli.rs:107-120` (`fixture_directory_is_exactly_the_registered_cases`), which a new `.txt` golden must join: named edit E-11 (below).
+- C-7. The named edits, confirmed by grep: E-1 to E-8 as the design gives them, with these limits. E-5's `CODES_NO_FIXTURE_CAN_PRODUCE` is a sized array (`[..; 4]`). E-8's `collaboration_exits.rs` count (53, 56) and `tests/cli/recovery_tables.rs`'s `verbs.len() == 15` change only if the API audit's C5 table changes, so Task 8 edits the audit's code lists and leaves its "C5 bindings and result-set key" table alone (ruling T0-1). E-9 matches nothing: no test asserts that `factory` has `approve` only, so E-9 is unused. E-10: `tests/read_contract.rs:1253` and `:1520` pin the `code` enums of `envelope.schema.json` and `request.schema.json` to `ResultCode::ALL`; Task 8 edits the two schemas and these tests need no edit. E-11: `CLI_TEXT_CASES` and `tests/cli.rs`'s fixture list, for each new `.txt` golden (Tasks 9 and 10). E-12: unused.
+- C-8. `src/bin/manyhands-cli/startup_tests.rs` loops over the catalog: `every_available_run_starts_transport_before_service_and_maps_open_failure` (`:221`) holds every available `Kind::Read` verb (`factory stop`, `factory status`) to the transport-then-service start and exit 5 on an open failure, and `no_read_opens_the_terminal` (`:573`) keeps their terminal closed. Neither needs an edit; both bind Task 9's handlers.
+- C-9. U-1 settled: a poll killed in the middle leaves its remote row active, and a new `poll once` with a new request ID answers `busy` (transient), not `recovery_required`, until the same request ID is sent again (which takes the row over) or a person runs `operation abandon` (`src/repository/remote/reservation.rs:1771-1786`, `:2130-2211`; `src/repository/mutation/bind/poll.rs:11-17`, `:737`; `src/repository/liveness.rs:1-17`: liveness never leads to a takeover). Design R-8 assumed `recovery_required`. Ruling T0-2, pending the owner's word.
+- C-10. `--test remote_polling <name> -- --exact` with a name that matches no case runs nothing and exits 0 ("0 SSH cases passed"): Task 11 checks that the output says one case passed.
+- C-11. The binary's test module for `dispatcher.rs` is mounted by `dispatcher.rs` itself (`#[cfg(test)] #[path = "dispatcher_tests.rs"] mod tests;`, as `approve.rs:395-397` does), so its tests run as `dispatcher::tests::<test>`.
+- C-12. Cycle 04's store tests that open stores, for Task 2 Step 7 (`src/factory/store_tests.rs`): `a_changed_digest_waits_until_approved`, `one_version_per_file_and_a_revert_waits`, `absent_files_and_missing_stores`, `the_store_is_private_and_migrates_once`, `a_batch_of_approvals_is_one_transaction`, `approved_coverage_reads_each_approved_workflow_s_serves`, `a_row_whose_digest_is_not_its_content_s_is_corrupt`, `an_approval_expects_the_row_it_was_reviewed_against`, `an_approval_records_only_the_content_that_was_reviewed`, `approved_coverage_reads_odd_sources_and_refuses_corrupt_rows`, `the_store_says_whether_it_holds_a_digest`, `a_waiting_file_carries_the_row_it_was_read_against`.
+- C-13. Task 10's `factory_setup` schema root needs a golden whose data validates without SSH: the answer of a setup that wrote the template (`invalid_configuration`) carries `SetupReport` data, so that golden carries the root.
+
+## Pre-flight Scan
+
+Pairs of tasks that share a file or an interface:
+
+| Tasks | Shared | Producer against consumer | Found |
+| --- | --- | --- | --- |
+| 1, 4 | `src/factory/paths.rs` | Task 1 adds `is_format` and widens `is_hidden`; Task 4 adds `is_definition_hidden` over `is_format` | consistent |
+| 1; 4, 6, 7, 9, 10 | `FactoryConfig` | Task 1 produces it; the others read it | consistent |
+| 2, 3 | `next_sequence`, `seen_*` tables | `pub` in Task 2, first called in Task 3 | consistent |
+| 2; 4, 6, 7 | the store's functions | Task 2 produces all of design Part B's table | consistent |
+| 3; 6, 7 | `record_fetch` | Task 3 produces; setup's baseline and each poll call it | consistent |
+| 3 | `src/factory/guard.rs` | Task 3 widens `judge`, `Judged` and `changes` (R-3) | consistent |
+| 4, 7 | `serving`, `candidates`, `choose`, `StoreChoiceState` | Task 4 produces; Task 7's `survey` calls | consistent |
+| 5; 6, 7 | `FactoryLock`, `lock_held`, `send_notice` | Task 5 produces | consistent |
+| 6, 7 | `running(store, probe)` | Task 6's setup refuses "a dispatcher shown running by the store" (design Part F), but the plan has `running` produced by Task 7 | conflict: ruling P-1 |
+| 6, 10 | `SetupSteps`, `setup` | Task 6 produces; Task 10's `TerminalSetup` implements the steps | consistent |
+| 7; 9, 10 | `status`, `FactoryStatus`, `Dispatcher`, `ServicePolls`, `PromptGate`, `SystemProbe` re-export | Task 7 produces; the CLI consumes | consistent |
+| 8, 9, 10 | result codes; schemas and their pins (E-2, E-5, E-6, E-7) | Task 8 the codes; Task 9 the stop and status schemas, `DATA` `&[]` for setup and run; Task 10 the setup schema | consistent |
+| 9, 10 | `src/bin/manyhands-cli/dispatcher.rs` | Task 9 creates it with stop, status and placeholders for setup and run; Task 10 fills those | consistent |
+| 9 | handler unit tests of a set-up factory's status | a test in the binary sees only the public library, and building a set-up factory needs the library's test fixtures | conflict: ruling P-2 |
+| 6, 11 | `setup`, `Dispatcher::tick` from `tests/remote_polling.rs` | both `pub` and re-exported; Task 11 adds `factory` to the target's `pub use` | consistent |
+
+Each task against itself:
+
+| Task | Found |
+| --- | --- |
+| 0 | consistent |
+| 1 | consistent: `is_format` has a production caller (`is_hidden`, used by `write_escaped`) |
+| 2 | consistent |
+| 3 | consistent: test-first with its design checkpoint at Step 5 |
+| 4 | consistent: `is_definition_hidden` lands with its first production caller, `pause.rs` |
+| 5 | consistent |
+| 6 | needs `running` (P-1) |
+| 7 | consistent: test-first with its design checkpoint at Step 10 |
+| 8 | consistent |
+| 9 | Step 2a's set-up-factory status row (P-2) |
+| 10 | consistent |
+| 11 | consistent |
+| 12 | consistent |
+
+## Rulings
+
+- Ruling P-1: `pub fn running(store: &FactoryStore, probe: &dyn ProcessProbe) -> bool` lands in Task 6, in `src/factory/records.rs` beside `dispatcher_state`, with a row in `setup_tests::setup_refuses_while_a_dispatcher_runs`; Task 7's `status` and `factory run` call it from there. Why: setup needs it first (design Part F) and it reads only the store and a probe. Cost if wrong: a move between two files.
+- Ruling T0-1: Task 8 adds the two codes to the API audit's lists of codes but not to its "C5 bindings and result-set key" table, so `tests/cli/recovery_tables.rs` (15 verbs) and `tests/cli/collaboration_exits.rs` (53 and 56) stay as they are. Why: the factory's verbs are not C5's request verbs, and Cycle 04 kept its verbs out the same way (`docs/RFC/cli-contract.md:1606`). Cost if wrong: the audit's C5 table does not list codes the CLI can now answer; the CLI contract's amendment paragraph names where they are pinned.
+- Ruling T0-2 (pending the owner): the dispatcher records each poll's request ID in the store before sending it and clears it when the poll answers; at its start, before its first tick, it sends any recorded request ID again with the same input, which takes over the row a killed dispatcher left (Manyhands' own recovery, as the RFC's "Restart" asks). A `busy` that persists is an event, as any transient answer is. Why: C-9; without it, a dispatcher killed mid-poll leaves its repository answering `busy` at every later poll, with no notice. Cost if wrong: Task 7 gains a column and a step at start. Lands in Task 7.
+- Ruling P-2: Task 9 Step 2a's handler tests cover what the binary can build through the public library: the status of a directory with an invalid `factory.toml`, and the rendering of a `FactoryStatus` built by hand with a repository, a worker and a pause; the status of a set-up factory is proved by Task 7's `status_tests::status_of_a_factory`. Why: a binary's tests cannot reach the library's test fixtures, and a set-up factory needs a registered clone with an SSH remote. Cost if wrong: the handler's wiring of a set-up factory is covered only by the library and the SSH case.
+
+## Tasks
+
+- Task 0: complete (no code; the ledger and the pre-flight scan; C-1 to C-13; rulings P-1, P-2, T0-1 and T0-2, the last pending the owner).
+
+## Red Runs
+
+## Gate Runs
+
+## Review And Closure
