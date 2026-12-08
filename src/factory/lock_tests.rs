@@ -54,15 +54,18 @@ fn one_holder_at_a_time() {
 
     // The same test again, in a child under umask 077 (no `unsafe` needed to
     // change this process's own umask).
-    let status = Command::new("/bin/sh")
+    let output = Command::new("/bin/sh")
         .arg("-c")
         .arg("umask 077; exec \"$0\" --exact factory::lock_tests::one_holder_at_a_time")
         .arg(std::env::current_exe().unwrap())
         .env(UMASK_CHILD, "1")
-        .stdout(std::process::Stdio::null())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "the lock file is 0444 under umask 077");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    // A renamed test would run nothing and still exit 0.
+    assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
 }
 
 #[test]

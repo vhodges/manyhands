@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{NOTICE_ENVIRONMENT, Notice, NoticeOutcome, clean_value, send_notice};
 
@@ -24,19 +24,21 @@ fn shell(script: &str, arguments: &[&std::path::Path]) -> Vec<String> {
     command
 }
 
-/// A sleeper for a real child: it yields and counts, and panics past a cap so
-/// that a hung command fails the test. It waits for nothing; give it a limit
-/// that cannot run out.
-fn yielding(calls: &mut u64) -> impl FnMut(Duration) + '_ {
+/// A sleeper for a real child: it yields, and panics once `started` is more
+/// than a minute old, so that a hung command fails the test instead of
+/// hanging it. It waits for nothing; give it a limit that cannot run out.
+fn yielding(started: Instant) -> impl FnMut(Duration) {
     move |duration| {
         assert_eq!(duration, Duration::from_millis(100));
-        *calls += 1;
-        assert!(*calls < 5_000_000, "the command never finished");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the command never finished"
+        );
         std::thread::yield_now();
     }
 }
 
-/// A limit that the cap above is reached long before.
+/// A limit that the deadline above is reached long before.
 const NEVER: Duration = Duration::from_secs(1 << 40);
 
 #[test]
@@ -70,13 +72,13 @@ fn the_command_gets_its_environment_and_standard_input() {
         &[env_file.as_path(), input_file.as_path()],
     );
 
-    let mut calls = 0;
+    let started = Instant::now();
     let outcome = send_notice(
         Some(&command),
         &notice(),
         &log,
         NEVER,
-        &mut yielding(&mut calls),
+        &mut yielding(started),
     );
     assert_eq!(outcome, NoticeOutcome::Sent);
     assert!(!log.exists(), "a command replaces the log");
@@ -138,7 +140,7 @@ fn the_command_gets_its_environment_and_standard_input() {
             &notice(),
             &log,
             NEVER,
-            &mut yielding(&mut calls)
+            &mut yielding(started)
         ),
         NoticeOutcome::Failed(Some(1))
     );
@@ -154,7 +156,7 @@ fn the_command_gets_its_environment_and_standard_input() {
             &notice(),
             &log,
             NEVER,
-            &mut yielding(&mut calls)
+            &mut yielding(started)
         ),
         NoticeOutcome::SpawnFailed(std::io::ErrorKind::NotFound)
     );
