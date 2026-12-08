@@ -10,7 +10,7 @@ manyhands_kind: document
 
 `scripts/ticket-loop` runs one harness over a hand-written list of tickets, in one clone, and has the agent hand-edit Manyhands files. This Wave replaces it with an optional, configurable factory in Manyhands. People put tickets in queues and give them a priority and an assignee. Agents defined in the repository take work from those queues and run in sandboxed workers that hold no key. A dispatcher checks every run's work, publishes it, and closes a ticket only after a person has approved it. A repository without factory definitions is unchanged, apart from the new optional fields and the ready order.
 
-Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
+Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, nine since Cycle 06 was split in two on 2026-12-07. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
 
 Each ticket is one Cycle with its own branch and worktree, and carries `wave: "07"` and its `cycle` number as front-matter fields. Tick a ticket's last box when `ticket close` has merged it.
 
@@ -26,7 +26,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Implementation Cycles
 
-Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 07 on Cycle 06, and Cycle 08 on Cycles 02, 06 and 07.
+Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycle 07 on Cycle 06b, and Cycle 08 on Cycles 02, 06b and 07.
 
 ### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
 
@@ -71,12 +71,21 @@ Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 h
 - [x] A security-focused review of the code
 - [x] Reviewed and closed (merged 2026-12-07 at `636be147`)
 
-### Cycle 06, vh-eqzn3: The dispatcher
+### Cycle 06, vh-eqzn3: The dispatcher: setup, store and choosing work
 
-- [ ] The factory directory, `factory.toml`, the store and `factory setup`
-- [ ] `factory run`: choosing work, the worker record, the exchange, the guard and publishing
+Split on 2026-12-07 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle builds the dispatcher's foundations, and Cycle 06b runs workers, checks and publishes their work, and closes tickets.
+
+- [x] The factory directory, `factory.toml`, the store and its records, and `factory setup`
+- [x] Choosing work and pausing agents
+- [x] A resident `factory run` that polls, records and notifies but starts no worker, `--dry-run`, `factory stop` and `factory status`
+- [x] One SSH case: setup approves the host and the first poll records
+- [x] Reviewed and closed (merged 2026-12-08 at `a0905bbb`)
+
+### Cycle 06b, vh-ydygm: The dispatcher: running, checking and publishing
+
+- [ ] The worker record, the exchange, the fake harness, the guard and publishing
 - [ ] The `close` and `notify` actions, notices and rails
-- [ ] Parked tickets, restart recovery, `factory stop`, `status` and `clear`
+- [ ] Parked tickets, restart recovery, `factory clear`, `status --watch` and `--id`, and the test seam for publication
 - [ ] The end-to-end library test with a fake harness, and one SSH case
 - [ ] Reviewed and closed
 
