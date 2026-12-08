@@ -16,6 +16,7 @@
 
 mod agent;
 mod approval;
+mod config;
 mod diff;
 mod digest;
 mod governance;
@@ -36,6 +37,10 @@ mod write;
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
+};
+pub use config::{
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
+    RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
@@ -82,6 +87,8 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
 mod agent_tests;
 #[cfg(test)]
 mod approval_tests;
+#[cfg(test)]
+mod config_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]

@@ -25,37 +25,42 @@ pub(crate) fn fold(name: &str) -> String {
         .to_owned()
 }
 
+/// Whether `character` is a Unicode format character (general category `Cf`),
+/// among them the bidirectional controls (U+202A to U+202E, U+2066 to U+2069,
+/// U+200E, U+200F, U+061C) that make a path read in another order than it is
+/// in.
+pub(crate) fn is_format(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
 /// Whether `character` may not be shown as it is in a refusal's text: a
-/// control character, a line or paragraph separator, or a Unicode format
-/// character (general category `Cf`), among them the bidirectional controls
-/// (U+202A to U+202E, U+2066 to U+2069, U+200E, U+200F, U+061C) that make a
-/// path read in another order than it is in.
-fn is_hidden(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            u32::from(character),
-            0x00AD
-                | 0x0600..=0x0605
-                | 0x061C
-                | 0x06DD
-                | 0x070F
-                | 0x0890..=0x0891
-                | 0x08E2
-                | 0x180E
-                | 0x200B..=0x200F
-                | 0x2028..=0x202E
-                | 0x2060..=0x2064
-                | 0x2066..=0x206F
-                | 0xFEFF
-                | 0xFFF9..=0xFFFB
-                | 0x110BD
-                | 0x110CD
-                | 0x13430..=0x1343F
-                | 0x1BCA0..=0x1BCA3
-                | 0x1D173..=0x1D17A
-                | 0xE0001
-                | 0xE0020..=0xE007F
-        )
+/// control character, a line or paragraph separator (U+2028, U+2029), or a
+/// format character ([`is_format`]).
+pub(crate) fn is_hidden(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') || is_format(character)
 }
 
 /// Writes `text` for an operator to read, a worker-chosen path or ref name:
