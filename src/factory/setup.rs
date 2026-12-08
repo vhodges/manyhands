@@ -676,7 +676,13 @@ impl Adopter<'_> {
                 steps
                     .approve(self.service, root, &observed)
                     .map_err(|code| {
-                        Halt::Waiting(code, "the host could not be approved".to_owned())
+                        let reason = "the host could not be approved".to_owned();
+                        if code == ResultCode::HostReplacementRequired {
+                            // It was pinned to another key since it was observed.
+                            Halt::Refused(code, reason)
+                        } else {
+                            Halt::Waiting(code, reason)
+                        }
                     })?;
             }
         }
@@ -837,6 +843,15 @@ fn check_clone(
     if !same(repository.workdir(), clone) || !same(Some(repository.path()), &git_directory) {
         return Err(invalid(format!(
             "{} does not hold its own working tree and Git directory",
+            clone.display()
+        )));
+    }
+    // No `commondir` shares another repository's objects and configuration.
+    if fs::symlink_metadata(git_directory.join("commondir")).is_ok()
+        || !same(Some(repository.commondir()), repository.path())
+    {
+        return Err(invalid(format!(
+            "{} shares its Git directory with another repository (a commondir)",
             clone.display()
         )));
     }

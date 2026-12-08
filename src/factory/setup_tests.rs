@@ -6,6 +6,10 @@
 //! against a stub shows each row red. Clones are made from a local bare
 //! repository and given an SSH URL that is never contacted: the scripted
 //! steps stand in for the network.
+//!
+//! The machine's lock is Unix-only, so the whole module is.
+
+#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -237,6 +241,8 @@ struct Script {
     consent_host: Consent,
     consent_ci: Consent,
     poll: ResultCode,
+    /// What `approve` answers.
+    approve: Result<(), ResultCode>,
     /// The poll makes a commit on the tracking ref of the primary.
     install: bool,
     /// A lock path the poll tries to take.
@@ -254,6 +260,7 @@ impl Script {
             consent_host: Consent::Yes,
             consent_ci: Consent::Yes,
             poll: ResultCode::Ok,
+            approve: Ok(()),
             install: true,
             lock: None,
             pinned: None,
@@ -303,6 +310,7 @@ impl SetupSteps for Script {
         observed: &HostObservationDto,
     ) -> Result<(), ResultCode> {
         self.log.push("approve".into());
+        self.approve?;
         self.pinned = Some((
             observed.presented_algorithm.clone(),
             observed.presented_fingerprint.clone(),
@@ -710,6 +718,25 @@ fn the_clone_checks() {
             ResultCode::InvalidPath,
         ),
         (
+            "a commondir file naming another Git directory",
+            Box::new(|world, clone| {
+                let other = world.root.path().join("other");
+                RepoBuilder::new()
+                    .clone(
+                        world.root.path().join("upstream.git").to_str().unwrap(),
+                        &other,
+                    )
+                    .unwrap();
+                fs::write(
+                    clone.join(".git/commondir"),
+                    format!("{}\n", other.join(".git").display()),
+                )
+                .unwrap();
+                config_of(clone)
+            }),
+            ResultCode::InvalidPath,
+        ),
+        (
             "a .git file pointing elsewhere",
             Box::new(|world, clone| {
                 let moved = world.root.path().join("moved-git");
@@ -1009,6 +1036,7 @@ struct Wait {
     consent_host: Consent,
     consent_ci: Consent,
     poll: ResultCode,
+    approve: Result<(), ResultCode>,
     state: RepositoryState,
     code: ResultCode,
     log: &'static [&'static str],
@@ -1030,6 +1058,7 @@ fn consents_and_keys_wait() {
         consent_host: Yes,
         consent_ci: Yes,
         poll: ResultCode::Ok,
+        approve: Ok(()),
         state: Waiting,
         code: ResultCode::Ok,
         log: &[],
@@ -1072,6 +1101,13 @@ fn consents_and_keys_wait() {
             ..base("a host pinned to another key")
         },
         Wait {
+            approve: Err(ResultCode::HostReplacementRequired),
+            state: Refused,
+            code: ResultCode::HostReplacementRequired,
+            log: &["observe", "consent_host", "approve"],
+            ..base("the host is pinned to another key before the approval")
+        },
+        Wait {
             consent_ci: Unavailable,
             code: ResultCode::ConfirmationRequired,
             log: &["observe", "consent_host", "approve", "consent_ci"],
@@ -1111,6 +1147,7 @@ fn consents_and_keys_wait() {
         script.consent_host = row.consent_host;
         script.consent_ci = row.consent_ci;
         script.poll = row.poll;
+        script.approve = row.approve;
         let report = world.run(row.key.then_some(key.as_path()), &mut script);
         let got = report.repositories.first().map(|r| (r.state, r.code));
         let want_code = (row.code != ResultCode::Ok).then_some(row.code);
