@@ -106,6 +106,48 @@ const DIGEST: OptionSpec = option(
     false,
     "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
 );
+const KEY_PATH: OptionSpec = option(
+    "--key",
+    Some("path"),
+    false,
+    "The private key file the factory registers as its shared key and selects.",
+);
+const DRY_RUN: OptionSpec = option(
+    "--dry-run",
+    None,
+    false,
+    "Run one tick, record what it sees, write no dispatcher state and tell nobody, then stop.",
+);
+const ONCE: OptionSpec = option(
+    "--once",
+    None,
+    false,
+    "Run one tick and stop. Arrives with Cycle 06b.",
+);
+const UNTIL_IDLE: OptionSpec = option(
+    "--until-idle",
+    None,
+    false,
+    "Run until every worker is idle, then stop. Arrives with Cycle 06b.",
+);
+const NOW: OptionSpec = option(
+    "--now",
+    None,
+    false,
+    "Stop at the next step, without letting the tick in progress finish.",
+);
+const WATCH: OptionSpec = option(
+    "--watch",
+    None,
+    false,
+    "Keep showing the status as it changes. Arrives with Cycle 06b.",
+);
+const FACTORY_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    false,
+    "Show one ticket's history in the factory. Arrives with Cycle 06b.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1477,6 +1519,42 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[DIGEST],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "setup",
+        summary: "Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[KEY_PATH],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "run",
+        summary: "Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[DRY_RUN, ONCE, UNTIL_IDLE],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "stop",
+        summary: "Ask the running dispatcher to stop after its tick, or at once with --now.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[NOW],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "status",
+        summary: "Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[WATCH, FACTORY_TICKET],
         kind: Kind::Read,
     },
 ];

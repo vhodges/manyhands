@@ -130,6 +130,11 @@ const DESIGN: &[(&str, &[&str])] = &[
             "queue show",
             // ... and the owner's approval of what waits.
             "factory approve",
+            // Wave 07 Cycle 06: the dispatcher's four verbs.
+            "factory setup",
+            "factory run",
+            "factory stop",
+            "factory status",
         ],
     ),
 ];
@@ -174,7 +179,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("id", "new")
                         | ("request", "show" | "cancel")
                         | ("queue", "list" | "show")
-                        | ("factory", "approve")
+                        | ("factory", "approve" | "setup" | "run" | "stop" | "status")
                 );
                 assert_eq!(
                     command.repo,

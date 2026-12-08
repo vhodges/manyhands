@@ -70,7 +70,10 @@ pub enum StopKind {
 }
 
 impl StopKind {
-    fn as_str(self) -> &'static str {
+    pub const ALL: [Self; 2] = [Self::Stop, Self::StopNow];
+
+    /// The published text: what the store keeps and `factory stop` answers.
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Stop => "stop",
             Self::StopNow => "stop_now",

@@ -2142,3 +2142,137 @@ fn the_reads_change_nothing() {
     }
     assert!(after == before, "a read changed what it must not");
 }
+
+/// One of the dispatcher's verbs in JSON mode, with the data checked against
+/// its schema when the answer succeeds.
+fn factory_verb_cli(
+    env: &CliEnv,
+    verb: &str,
+    extra: &[&str],
+    status: i32,
+    code: &str,
+    schema: &str,
+) -> Value {
+    let mut args = vec!["factory", verb];
+    args.extend_from_slice(extra);
+    args.push("--json");
+    checked(
+        &args,
+        env,
+        &[],
+        status,
+        code,
+        (status == 0).then_some(schema),
+    )
+}
+
+/// `factory stop` in JSON mode.
+fn factory_stop_cli(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    factory_verb_cli(env, "stop", extra, status, code, "factory_stop.schema.json")
+}
+
+/// `factory status` in JSON mode.
+fn factory_status_cli(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    factory_verb_cli(
+        env,
+        "status",
+        extra,
+        status,
+        code,
+        "factory_status.schema.json",
+    )
+}
+
+/// With no factory directory `factory status` answers `ok` with nothing set
+/// up and one JSON line, and creates nothing (K-1). It stops before the
+/// machine's lock, which a directory that is there would reach (R-15).
+#[test]
+fn factory_status_without_a_directory() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let answered = factory_status_cli(&env, &[], 0, "ok");
+    let data = &answered["data"];
+    assert_eq!(data["directory"], absent.to_str().unwrap(), "{answered}");
+    assert_eq!(data["set_up"], false, "{answered}");
+    assert_eq!(data["running"], false, "{answered}");
+    assert_eq!(data["stopped_cleanly"], Value::Null, "{answered}");
+    for list in [
+        "problems",
+        "repositories",
+        "others",
+        "workers",
+        "paused",
+        "told",
+    ] {
+        assert_eq!(data[list], json!([]), "{list}: {answered}");
+    }
+    assert!(!absent.exists(), "the directory was created");
+    cli::assert_cli_golden(
+        "factory_status",
+        &answered,
+        &[(absent.to_str().unwrap(), "<factory>")],
+    );
+}
+
+/// The two flags the watching status takes are catalogued and answer
+/// `command_unavailable` until Cycle 06b, before anything is read.
+#[test]
+fn factory_status_watch_is_not_available_yet() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    for extra in [&["--watch"][..], &["--id", "01M4CC0VMTTNKVYS6XWQG4CK2A"]] {
+        let refused = factory_status_cli(&env, extra, 2, "command_unavailable");
+        assert_eq!(refused["data"], Value::Null, "{refused}");
+    }
+    let text = run(&["factory", "status", "--watch"], &env, &[]);
+    assert_eq!(text.status, 2);
+    assert!(
+        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert!(!env.home.path().join("no-factory-directory").exists());
+}
+
+/// With no factory directory there is no dispatcher to stop: `factory stop`
+/// answers `already_applied` and writes nothing.
+#[test]
+fn factory_stop_without_a_directory() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    for extra in [&[][..], &["--now"]] {
+        let answered = factory_stop_cli(&env, extra, 0, "already_applied");
+        assert_eq!(
+            answered["data"],
+            json!({"running": false, "requested": null}),
+            "{answered}"
+        );
+        assert!(!absent.exists(), "the directory was created");
+    }
+    let answered = factory_stop_cli(&env, &[], 0, "already_applied");
+    cli::assert_cli_golden("factory_stop", &answered, &[]);
+}
+
+/// The factory's verbs read the factory directory and no repository:
+/// `--repo` on each is a usage error, with nothing run.
+#[test]
+fn factory_verbs_refuse_repo() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let repository = env.home.path().join("repository");
+    let repository = repository.to_str().unwrap();
+    for verb in ["setup", "run", "stop", "status"] {
+        let refused = factory_verb_cli(
+            &env,
+            verb,
+            &["--repo", repository],
+            2,
+            "usage_error",
+            "factory_stop.schema.json",
+        );
+        assert_eq!(refused["command"], format!("factory {verb}"), "{refused}");
+    }
+    assert!(!env.home.path().join("no-factory-directory").exists());
+}

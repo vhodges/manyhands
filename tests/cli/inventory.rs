@@ -108,6 +108,11 @@ const NO_INPUT: &[&str] = &[
     "queue show",
     // ... and the owner's approval of what waits.
     "factory approve",
+    // Wave 07 Cycle 06's four verbs of the dispatcher.
+    "factory setup",
+    "factory run",
+    "factory stop",
+    "factory status",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
@@ -369,6 +374,12 @@ const DATA: &[(&str, &[&str])] = &[
     ("queue list", &["queue_list"]),
     ("queue show", &["queue_show"]),
     ("factory approve", &["factory_approve"]),
+    // Wave 07 Cycle 06: setup's answer is a report, and run's are events and
+    // an envelope with no data; Task 10 gives setup its schema.
+    ("factory setup", &[]),
+    ("factory run", &[]),
+    ("factory stop", &["factory_stop"]),
+    ("factory status", &["factory_status"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -502,7 +513,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 95);
+    assert_eq!(catalogued.len(), 99);
 }
 
 #[test]

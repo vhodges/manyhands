@@ -681,6 +681,13 @@ fn at_text(at: OffsetDateTime) -> String {
     stamp(at).unwrap_or_else(|_| at.to_string())
 }
 
+/// `text` as an event's line writes a value: in quotes, `"` and `\` escaped by
+/// `\`, each hidden character as `\u{..}`. `factory status` writes its text
+/// the same way.
+pub fn quote_text(text: &str) -> String {
+    quoted(text)
+}
+
 /// `text` in quotes: `"` and `\` escaped by `\`, each hidden character as
 /// `\u{..}`.
 fn quoted(text: &str) -> String {

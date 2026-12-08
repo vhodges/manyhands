@@ -60,7 +60,7 @@ pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
-    ServicePolls, StopReason, Survey, TickResult, survey,
+    ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
 };
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,

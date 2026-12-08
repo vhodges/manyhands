@@ -151,6 +151,25 @@ pub enum RepositoryState {
     Waiting,
 }
 
+impl RepositoryState {
+    pub const ALL: [Self; 4] = [
+        Self::Ready,
+        Self::CloneMissing,
+        Self::Refused,
+        Self::Waiting,
+    ];
+
+    /// The published snake-case text.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::CloneMissing => "clone_missing",
+            Self::Refused => "refused",
+            Self::Waiting => "waiting",
+        }
+    }
+}
+
 /// One repository's result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepositorySetup {
