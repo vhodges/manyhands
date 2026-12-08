@@ -178,7 +178,9 @@ impl HistoryProblem {
             Self::TicketUnreadable => "a ticket file cannot be read".to_owned(),
             Self::NoMergeBase(..) => "two commits have no merge base".to_owned(),
             Self::SeveralMergeBases(..) => "two commits have several merge bases".to_owned(),
-            Self::Unreadable(reason) => format!("the history cannot be read: {reason}"),
+            Self::Unreadable(reason) => {
+                format!("the history cannot be read: {}", plain_text(reason))
+            }
         }
     }
 }
@@ -239,6 +241,19 @@ impl Bounds {
         snapshot_paths: 8_000_000,
         snapshot_bytes: 512 * 1024 * 1024,
     };
+}
+
+/// `text` without what a backend adds for programmers: git2's `; class=..;
+/// code=..` suffix and an operating system's ` (os error N)`.
+pub(crate) fn plain_text(text: &str) -> String {
+    let mut plain = text.split("; class=").next().unwrap_or(text).to_owned();
+    while let Some(start) = plain.find(" (os error ") {
+        match plain[start..].find(')') {
+            Some(end) => plain.replace_range(start..start + end + 1, ""),
+            None => break,
+        }
+    }
+    plain
 }
 
 pub(crate) fn unreadable(error: impl Display) -> HistoryProblem {

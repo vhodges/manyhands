@@ -57,6 +57,18 @@ pub enum ObserveError {
     Store(FactoryStoreError),
 }
 
+impl ObserveError {
+    /// Why the recording failed, in plain words: git's message without its
+    /// class and code, and no database text.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::Repository(problem) => format!("the clone cannot be read: {problem}"),
+            Self::Git(error) => format!("git: {}", error.message()),
+            Self::Store(error) => error.describe().to_owned(),
+        }
+    }
+}
+
 impl fmt::Display for ObserveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

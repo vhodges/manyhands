@@ -1325,4 +1325,38 @@ fn reasons_are_plain_words() {
             "{words}"
         );
     }
+
+    // What the backends say is cut to words: git's message without its class
+    // and code, an I/O error as its kind, a store failure as a phrase, and an
+    // unreadable history without either suffix (ruling 10-5).
+    let plain = |words: &str| {
+        for forbidden in ["class=", "code=", "os error", "Io(", "Sqlite(", "Kind"] {
+            assert!(!words.contains(forbidden), "{forbidden}: {words}");
+        }
+    };
+    let git = Repository::open(world.root.path().join("nowhere"))
+        .err()
+        .unwrap();
+    assert!(
+        git.to_string().contains("class="),
+        "the fixture has a suffix"
+    );
+    let io = fs::read(world.root.path().join("nowhere")).unwrap_err();
+    assert!(
+        io.to_string().contains("os error"),
+        "the fixture has a code"
+    );
+    let words = super::setup::git_words(&git);
+    assert!(words.starts_with("git: "), "{words}");
+    plain(&words);
+    let words = super::setup::io_words(&io);
+    assert_eq!(words, "entity not found");
+    plain(&words);
+    plain(&HistoryProblem::Unreadable(git.to_string()).describe());
+    plain(&HistoryProblem::Unreadable(io.to_string()).describe());
+    let store =
+        super::FactoryStoreError::Io(fs::read(world.root.path().join("nowhere")).unwrap_err());
+    plain(store.describe());
+    plain(&super::ObserveError::Git(git).describe());
+    plain(&super::ObserveError::Store(store).describe());
 }

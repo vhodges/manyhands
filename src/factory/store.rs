@@ -42,6 +42,20 @@ pub enum FactoryStoreError {
     },
 }
 
+impl FactoryStoreError {
+    /// What could not be done, in a phrase an operator reads: no database or
+    /// file system text.
+    pub(crate) fn describe(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "the factory's store file cannot be read or written",
+            Self::Sqlite(_) => "the factory's store cannot be read or written",
+            Self::Corrupt(_) => "the factory's store holds something it cannot read",
+            Self::Diff(_) => "the change of a waiting file cannot be worked out",
+            Self::Conflict { .. } => "a file changed in the factory's store since it was read",
+        }
+    }
+}
+
 impl fmt::Display for FactoryStoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 factory run",
-  "description": "Why factory run answered before it started: the data of every answer it gives as an envelope. After started it writes events on standard output and no envelope. The members are those of the stop of factory setup's report.",
+  "description": "Why factory run answered before it started: the data of every answer it gives as an envelope before the dispatcher starts, except a usage error from the parser (an unknown option), which carries no data. After started it writes events on standard output and no envelope. The members are those of the stop of factory setup's report.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -12,7 +12,7 @@
   ],
   "properties": {
     "code": {
-      "description": "The result code of the answer: usage_error, command_unavailable, platform_unsupported, invalid_configuration, invalid_path, factory_running or internal_error.",
+      "description": "The result code of the answer: usage_error, command_unavailable, platform_unsupported, invalid_configuration, invalid_path, factory_running, internal_error, or the code of a failing open of the factory's data directory (such as busy or recovery_required).",
       "type": "string"
     },
     "path": {

@@ -23,8 +23,8 @@ use time::OffsetDateTime;
 
 use super::{
     ConfigProblem, DISPATCHER_NAME, FACTORY_EMAIL, FactoryConfig, FactoryLock, FactoryStore,
-    LockError, ObserveError, RepositoryEntry, RepositoryUrl, read_factory_config, record_fetch,
-    running,
+    FactoryStoreError, LockError, ObserveError, RepositoryEntry, RepositoryUrl,
+    read_factory_config, record_fetch, running,
 };
 use crate::canonical::{self, ItemId};
 use crate::repository::{
@@ -260,15 +260,20 @@ pub fn prepare_directory(directory: &Path) -> Result<DirectoryState, SetupRefusa
                 return Err(refusal(
                     path,
                     RefusalKind::Io,
-                    &format!("cannot be read: {error}"),
+                    &format!("cannot be read: {}", io_words(&error)),
                 ));
             }
         }
     }
     let created = missing.first().is_some_and(|path| **path == *directory);
     for path in missing {
-        make_private_directory(path)
-            .map_err(|error| refusal(path, RefusalKind::Io, &format!("cannot be made: {error}")))?;
+        make_private_directory(path).map_err(|error| {
+            refusal(
+                path,
+                RefusalKind::Io,
+                &format!("cannot be made: {}", io_words(&error)),
+            )
+        })?;
     }
     Ok(DirectoryState { created })
 }
@@ -333,7 +338,7 @@ fn write_template(path: &Path) -> Result<bool, SetupRefusal> {
                     refusal(
                         path,
                         RefusalKind::Io,
-                        &format!("cannot be written: {error}"),
+                        &format!("cannot be written: {}", io_words(&error)),
                     )
                 },
             )?;
@@ -343,7 +348,7 @@ fn write_template(path: &Path) -> Result<bool, SetupRefusal> {
         Err(error) => Err(refusal(
             path,
             RefusalKind::Io,
-            &format!("cannot be written: {error}"),
+            &format!("cannot be written: {}", io_words(&error)),
         )),
     }
 }
@@ -415,11 +420,23 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
             return report;
         }
         Ok(_) => {}
-        Err(error) => return failed(report, ResultCode::InternalError, error.to_string()),
+        Err(error) => {
+            return failed(
+                report,
+                ResultCode::InternalError,
+                error.describe().to_owned(),
+            );
+        }
     }
     let store = match FactoryStore::open_or_create(&data) {
         Ok(store) => store,
-        Err(error) => return failed(report, ResultCode::InternalError, error.to_string()),
+        Err(error) => {
+            return failed(
+                report,
+                ResultCode::InternalError,
+                error.describe().to_owned(),
+            );
+        }
     };
     let service = match RepositoryService::open_at(&data) {
         Ok(service) => service.with_factory_directory(Some(directory.clone())),
@@ -458,6 +475,16 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
 /// the backend's text, which names operations and kinds.
 fn reason_of(error: &RepositoryError) -> String {
     repository_error_code(error.kind).message().to_owned()
+}
+
+/// An I/O failure in words: its kind, with no operating system code.
+pub(super) fn io_words(error: &io::Error) -> String {
+    error.kind().to_string()
+}
+
+/// A git failure: git's own message, without its class and code.
+pub(super) fn git_words(error: &git2::Error) -> String {
+    format!("git: {}", error.message())
 }
 
 /// Why the lock cannot be used, in words.
@@ -523,8 +550,12 @@ fn halt_for_error(error: &RepositoryError) -> Halt {
     halt_for(repository_error_code(error.kind), reason_of(error))
 }
 
-fn waiting_on_store(error: impl std::fmt::Display) -> Halt {
-    Halt::Waiting(ResultCode::InternalError, error.to_string())
+fn waiting_on_store(error: FactoryStoreError) -> Halt {
+    Halt::Waiting(ResultCode::InternalError, error.describe().to_owned())
+}
+
+fn waiting_on_observe(error: ObserveError) -> Halt {
+    Halt::Waiting(ResultCode::InternalError, error.describe())
 }
 
 /// What step 1 found out about a clone.
@@ -742,7 +773,7 @@ impl Adopter<'_> {
             ));
         }
         let repository = Repository::open(root)
-            .map_err(|error| refuse(ResultCode::InvalidPath, format!("git: {error}")))?;
+            .map_err(|error| refuse(ResultCode::InvalidPath, git_words(&error)))?;
         record_fetch(
             self.store,
             &repository,
@@ -755,7 +786,7 @@ impl Adopter<'_> {
                 ResultCode::InvalidPath,
                 format!("the clone cannot be read: {problem}"),
             ),
-            other => waiting_on_store(other),
+            other => waiting_on_observe(other),
         })?;
         let baseline = self.store.current_sequence().map_err(waiting_on_store)?;
         self.store
@@ -776,7 +807,7 @@ impl Adopter<'_> {
                 expected: None,
             })
             .map_err(|error| halt_for_error(&error))?;
-        let git = |error: git2::Error| refuse(ResultCode::InvalidPath, format!("git: {error}"));
+        let git = |error: git2::Error| refuse(ResultCode::InvalidPath, git_words(&error));
         let repository = Repository::open(root).map_err(git)?;
         let mut local = repository
             .config()
@@ -849,8 +880,9 @@ fn check_clone(
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Halt::Missing),
             Err(error) => {
                 return Err(invalid(format!(
-                    "{} cannot be read: {error}",
-                    path.display()
+                    "{} cannot be read: {}",
+                    path.display(),
+                    io_words(&error)
                 )));
             }
         }
@@ -879,7 +911,7 @@ fn check_clone(
             )));
         }
     }
-    let git = |error: git2::Error| invalid(format!("git: {error}"));
+    let git = |error: git2::Error| invalid(git_words(&error));
     let repository = Repository::open(clone).map_err(git)?;
     if repository.is_bare() {
         return Err(invalid(format!("{} is a bare repository", clone.display())));
@@ -956,7 +988,7 @@ fn check_clone(
     // `pushInsteadOf` at any level rewrote either.
     let found = repository
         .find_remote(&remote)
-        .map_err(|error| invalid_remote(format!("the remote `{remote}`: {error}")))?;
+        .map_err(|error| invalid_remote(format!("the remote `{remote}`: {}", error.message())))?;
     if found.url() != Some(url.as_str()) || found.pushurl() != push_url.as_deref() {
         return Err(invalid_remote(format!(
             "the remote `{remote}` is rewritten by an insteadOf or pushInsteadOf setting; setup adopts a clone whose URLs are used as written"
@@ -996,7 +1028,7 @@ fn check_clone(
 /// The one value of `key` as the configuration writes it, none when it is
 /// not set; a key set more than once is refused.
 fn written(config: &git2::Config, key: &str) -> Result<Option<String>, Halt> {
-    let git = |error: git2::Error| refuse(ResultCode::InvalidRemote, format!("git: {error}"));
+    let git = |error: git2::Error| refuse(ResultCode::InvalidRemote, git_words(&error));
     let mut entries = config.multivar(key, None).map_err(git)?;
     let mut values = Vec::new();
     while let Some(entry) = entries.next() {
@@ -1017,7 +1049,7 @@ fn written(config: &git2::Config, key: &str) -> Result<Option<String>, Halt> {
 /// and without blocking, at most 64 KiB.
 fn read_manyhands_config(path: &Path) -> Result<canonical::RepositoryConfig, String> {
     let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        .map_err(|error| format!("{} cannot be read: {}", path.display(), io_words(&error)))?;
     if !metadata.file_type().is_file() {
         return Err(format!("{} is not a regular file", path.display()));
     }
@@ -1030,11 +1062,11 @@ fn read_manyhands_config(path: &Path) -> Result<canonical::RepositoryConfig, Str
     }
     let file = options
         .open(path)
-        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        .map_err(|error| format!("{} cannot be read: {}", path.display(), io_words(&error)))?;
     let mut bytes = Vec::new();
     file.take(CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        .map_err(|error| format!("{} cannot be read: {}", path.display(), io_words(&error)))?;
     if bytes.len() as u64 > CONFIG_BYTES {
         return Err(format!("{} is too large", path.display()));
     }
@@ -1047,7 +1079,7 @@ fn read_manyhands_config(path: &Path) -> Result<canonical::RepositoryConfig, Str
 /// `poll once` does not keep (R-18): any but the primary and the ticket and
 /// document branches, `HEAD` included.
 fn prune(root: &Path, remote: &str, primary: &str) -> Result<(), Halt> {
-    let git = |error: git2::Error| refuse(ResultCode::InvalidPath, format!("git: {error}"));
+    let git = |error: git2::Error| refuse(ResultCode::InvalidPath, git_words(&error));
     let repository = Repository::open(root).map_err(git)?;
     let prefix = format!("refs/remotes/{remote}/");
     let primary = format!("{prefix}{primary}");
