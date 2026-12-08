@@ -199,7 +199,7 @@ impl World {
     }
 
     fn store(&self) -> Option<FactoryStore> {
-        FactoryStore::open_existing(&self.data()).ok().flatten()
+        FactoryStore::open_existing(&self.factory()).ok().flatten()
     }
 
     /// The repositories the store holds, none when there is no store.
@@ -903,6 +903,43 @@ fn local_value(clone: &Path, key: &str) -> Option<String> {
     local.get_string(key).ok()
 }
 
+/// The store is the file Cycle 04's `factory approve` writes, `store.sqlite3`
+/// in the factory directory itself, and never part of `data/` (the RFC's
+/// layout): setup makes that file, the one `factory approve` opens holds the
+/// repository setup recorded, and nothing of the store is in `data/`.
+#[test]
+fn setup_keeps_the_store_in_the_factory_directory() {
+    let mut failures = Vec::new();
+    let world = World::new(&[("alpha", URL_X)]);
+    world.clone("alpha", URL_X);
+    let key = world.key();
+    let mut script = Script::new(Host::Unpinned);
+    script.lock = Some(world.lock());
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Ok));
+    if !world.factory().join("store.sqlite3").is_file() {
+        failures.push("no store in the factory directory".into());
+    }
+    if names(&world.data())
+        .iter()
+        .any(|name| name.starts_with("store.sqlite3"))
+    {
+        failures.push("a store in data/".into());
+    }
+    // Opened as `factory approve` opens it.
+    match FactoryStore::open_or_create(&world.factory()) {
+        Ok(store) => {
+            let recorded =
+                RepositoryUrl::parse(URL_X).and_then(|url| store.repository(&url).ok().flatten());
+            if recorded.is_none_or(|record| record.set_up_at.is_none()) {
+                failures.push("the approvals' store lacks the set-up repository".into());
+            }
+        }
+        Err(error) => failures.push(format!("the store: {error:?}")),
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[test]
 fn adoption_registers_and_records() {
     let mut failures = Vec::new();
@@ -1253,7 +1290,7 @@ fn setup_refuses_while_a_dispatcher_runs() {
         let world = World::new(&[("alpha", URL_X)]);
         world.clone("alpha", URL_X);
         {
-            let store = FactoryStore::open_or_create(&world.data()).unwrap();
+            let store = FactoryStore::open_or_create(&world.factory()).unwrap();
             store.dispatcher_started(4242, at).unwrap();
             if stopped {
                 store.dispatcher_stopped(at, "stopped").unwrap();

@@ -3,7 +3,8 @@
 //!
 //! `factory stop` and `factory status` are catalogued as reads, as
 //! `factory approve` is. Neither creates anything: the factory directory's
-//! `data/` store is opened only when its file exists (K-1). Each handler
+//! store, `store.sqlite3` in the factory directory, is opened only when its
+//! file exists (K-1). Each handler
 //! takes what the machine supplies as a parameter, the lock path (`status`)
 //! and the process probe (`status` and `stop`), so the unit tests give them
 //! temporary paths and a fake probe and no CLI row reaches the machine's lock
@@ -590,7 +591,7 @@ fn answer_run(
     };
     let data = directory.join("data");
     let internal = || run_plain(json, ResultCode::InternalError);
-    match FactoryStore::open_existing(&data) {
+    match FactoryStore::open_existing(directory) {
         Ok(Some(store)) if running(&store, probe) => {
             return run_plain(json, ResultCode::FactoryRunning);
         }
@@ -608,7 +609,7 @@ fn answer_run(
             return run_plain(json, code);
         }
     };
-    let Ok(store) = FactoryStore::open_or_create(&data) else {
+    let Ok(store) = FactoryStore::open_or_create(directory) else {
         return internal();
     };
 
@@ -701,7 +702,7 @@ fn stop_answer(
     now: &dyn Fn() -> OffsetDateTime,
 ) -> Result<Envelope<FactoryStopDto>, ReadError> {
     let directory = directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath))?;
-    let store = FactoryStore::open_existing(&directory.join("data")).map_err(|_| internal())?;
+    let store = FactoryStore::open_existing(directory).map_err(|_| internal())?;
     let Some(store) = store.filter(|store| running(store, probe)) else {
         return Ok(Envelope::read_answer(
             "factory stop",

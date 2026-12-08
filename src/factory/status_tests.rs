@@ -299,7 +299,7 @@ fn running_or_not() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("factory");
     prepare_directory(&directory).unwrap();
-    let store = FactoryStore::open_or_create(&directory.join("data")).unwrap();
+    let store = FactoryStore::open_or_create(&directory).unwrap();
     let lock_path = root.path().join("lock");
     let probe = Pids(vec![LIVE]);
     let first = "2027-01-15T08:00:00.000000000Z";

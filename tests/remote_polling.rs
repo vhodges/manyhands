@@ -3641,7 +3641,7 @@ fn factory_setup_and_first_poll() -> Result<(), FixtureError> {
     );
 
     // The store holds what the remote had published, as seen.
-    let store = fixed(factory::FactoryStore::open_or_create(&data))?;
+    let store = fixed(factory::FactoryStore::open_or_create(&directory))?;
     let repository_url = factory::RepositoryUrl::parse(&url).ok_or(FixtureError)?;
     assert_eq!(factory_commits(&store, &repository_url, &[seed])?, [true]);
 
@@ -3697,7 +3697,7 @@ fn factory_setup_and_first_poll() -> Result<(), FixtureError> {
         ssh_privacy::clean(event.to_line().as_bytes(), &probes)?;
         ssh_privacy::clean(event.to_json().as_bytes(), &probes)?;
     }
-    ssh_privacy::scan(&data, &store_probes)?;
+    ssh_privacy::scan(&directory, &store_probes)?;
     ssh_privacy::scan(&directory.join("logs"), &probes)?;
     Ok(())
 }

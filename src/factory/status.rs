@@ -1,5 +1,6 @@
 //! `factory status` (K-13, design Part G): what the factory is, from its
-//! directory, its store and its data, without a lock and without polling.
+//! directory, its store (`store.sqlite3` in that directory) and its data,
+//! without a lock and without polling.
 //!
 //! A status creates nothing: the store is opened only when it exists, and the
 //! data directory's registry only when its file exists. What is running is
@@ -128,7 +129,7 @@ pub fn status(directory: &Path, lock: Option<&Path>, probe: &dyn ProcessProbe) -
     status.modes_ok = modes_ok(directory);
 
     let data = directory.join("data");
-    let store = FactoryStore::open_existing(&data).ok().flatten();
+    let store = FactoryStore::open_existing(directory).ok().flatten();
     if let Some(store) = &store {
         status.running = running(store, probe);
         if let Ok(Some(state)) = store.dispatcher_state() {

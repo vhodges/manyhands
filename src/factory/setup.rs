@@ -411,10 +411,12 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
         }
     };
 
-    // 4. Only now the store and the data directory. A store that shows a
+    // 4. Only now the store and the data directory. The store is the file
+    // `store.sqlite3` in the factory directory itself, as Cycle 04's
+    // approvals are, never part of the data directory. A store that shows a
     // dispatcher running is looked at without creating anything.
     let data = directory.join("data");
-    match FactoryStore::open_existing(&data) {
+    match FactoryStore::open_existing(&directory) {
         Ok(Some(store)) if running(&store, options.probe) => {
             report.stop = Some(SetupStop::FactoryRunning);
             return report;
@@ -428,7 +430,7 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
             );
         }
     }
-    let store = match FactoryStore::open_or_create(&data) {
+    let store = match FactoryStore::open_or_create(&directory) {
         Ok(store) => store,
         Err(error) => {
             return failed(

@@ -162,7 +162,7 @@ struct Script(Rc<RefCell<ScriptState>>);
 impl Script {
     fn new(world: &World) -> Self {
         Self(Rc::new(RefCell::new(ScriptState {
-            data: world.data(),
+            data: world.directory.clone(),
             queued: HashMap::new(),
             fallback: HashMap::new(),
             log: Vec::new(),
@@ -455,7 +455,7 @@ impl World {
             service: RepositoryService::open_at(&data)
                 .unwrap()
                 .with_factory_directory(Some(directory.clone())),
-            store: FactoryStore::open_or_create(&data).unwrap(),
+            store: FactoryStore::open_or_create(&directory).unwrap(),
             root,
             directory,
             config,
@@ -1397,7 +1397,7 @@ fn the_interval_and_the_stop_request() {
     {
         let world = World::ready(&["x", "y"]);
         let script = Script::new(&world);
-        let data = world.data();
+        let data = world.directory.clone();
         let clock = world.clock.clone();
         let sleeper = Sleeper::new(&world).hook(move |count| {
             if count == 5 {
@@ -1601,7 +1601,7 @@ fn the_first_tick_is_the_key_check() {
 
 /// A second connection to the world's store, to plant what a failure needs.
 fn store_connection(world: &World) -> rusqlite::Connection {
-    store_connection_at(&world.data())
+    store_connection_at(&world.directory)
 }
 
 fn store_connection_at(data: &Path) -> rusqlite::Connection {
@@ -2387,7 +2387,7 @@ fn failures_and_what_they_stop() {
     {
         let world = World::ready(&["x", "y"]);
         let script = Script::new(&world);
-        let data = world.data();
+        let data = world.directory.clone();
         let x = world.url("x");
         script.on_poll("y", move || {
             store_connection_at(&data)

@@ -340,7 +340,7 @@ fn factory_with_dispatcher(stopped: bool) -> (tempfile::TempDir, FactoryStore) {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("data");
     std::fs::create_dir(&data).unwrap();
-    let store = FactoryStore::open_or_create(&data).unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
     let started = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     store.dispatcher_started(4242, started).unwrap();
     if stopped {
@@ -464,7 +464,7 @@ fn stop_without_a_store_or_a_dispatcher_creates_and_writes_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path().join("data");
     std::fs::create_dir(&data).unwrap();
-    let store = FactoryStore::open_or_create(&data).unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
     let value = stop(directory.path(), &[], true);
     assert_eq!(value["code"], "already_applied", "{value}");
     store
@@ -1109,7 +1109,7 @@ fn run_answers_factory_running_for_a_held_lock_and_invalid_path_for_a_fifo() {
     assert!(out.bytes.is_empty());
 
     // A store that shows a dispatcher running, with its process alive.
-    let store = FactoryStore::open_or_create(&directory.join("data")).unwrap();
+    let store = FactoryStore::open_or_create(&directory).unwrap();
     store
         .dispatcher_started(
             4242,
@@ -1166,9 +1166,7 @@ fn a_dry_run_writes_its_events_and_exits_with_the_stopped_code() {
     let flushes = out.log.iter().filter(|call| **call == "flush").count();
     assert_eq!(flushes, events.len(), "one flush for each event");
 
-    let store = FactoryStore::open_existing(&directory.join("data"))
-        .unwrap()
-        .unwrap();
+    let store = FactoryStore::open_existing(&directory).unwrap().unwrap();
     assert!(
         store.dispatcher_state().unwrap().is_none(),
         "a dry run writes no state"
@@ -1237,9 +1235,7 @@ fn an_interrupt_stops_a_run_after_its_first_tick() {
     assert_eq!(stopped["event"], "stopped", "{events:?}");
     assert_eq!(stopped["reason"], "interrupt");
     assert_eq!(slept.get(), 1, "one wait step, then the interrupt is seen");
-    let store = FactoryStore::open_existing(&directory.join("data"))
-        .unwrap()
-        .unwrap();
+    let store = FactoryStore::open_existing(&directory).unwrap().unwrap();
     let state = store.dispatcher_state().unwrap().unwrap();
     assert!(state.stopped_at.is_some(), "the stop is recorded");
 }
@@ -1293,7 +1289,7 @@ fn run_makes_no_store_when_the_data_directory_cannot_be_opened() {
     let lock = parent.path().join("run.lock");
     // A folder where the registry file belongs: it cannot be opened.
     std::fs::create_dir(directory.join("data").join("manyhands.sqlite3")).unwrap();
-    let before = entries(&directory.join("data"));
+    let before = entries(&directory);
     let mut out = Recorder::default();
     let answered = run_with(
         &directory,
@@ -1305,7 +1301,7 @@ fn run_makes_no_store_when_the_data_directory_cannot_be_opened() {
     );
     assert_ne!(answered.status, 0);
     assert!(out.bytes.is_empty());
-    let after = entries(&directory.join("data"));
+    let after = entries(&directory);
     assert!(
         !after.iter().any(|name| name.starts_with("store.sqlite3")),
         "a store was made: {after:?} after {before:?}"
@@ -1351,9 +1347,7 @@ fn setup_reports_a_missing_clone_with_its_quoted_command_and_registers_nothing()
     assert_eq!(data["key"], Value::Null);
     assert_eq!(data["stop"], Value::Null);
     assert!(!directory.join("clones/hub").exists());
-    let store = FactoryStore::open_existing(&directory.join("data"))
-        .unwrap()
-        .unwrap();
+    let store = FactoryStore::open_existing(&directory).unwrap().unwrap();
     assert!(
         store.repositories().unwrap().is_empty(),
         "nothing is registered"
