@@ -950,7 +950,38 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
         let value = envelope(&json);
         assert_eq!(value["code"], code, "{flags:?}: {value}");
         assert_eq!(value["command"], "factory run", "{value}");
-        assert_eq!(value["data"], Value::Null, "{value}");
+        // The data says what the human form says (K-1, K-2, ruling 10-2).
+        let data = &value["data"];
+        assert_eq!(data["code"], code, "{flags:?}: {value}");
+        match code {
+            "invalid_configuration" => {
+                assert_eq!(data["problems"][0]["key"], "factory.toml", "{value}");
+                assert_eq!(data["problems"][0]["code"], "missing_file", "{value}");
+            }
+            "invalid_path" => {
+                assert!(
+                    data["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with("logs")),
+                    "{value}"
+                );
+                assert!(
+                    data["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("missing")),
+                    "{value}"
+                );
+            }
+            "command_unavailable" | "usage_error" => {
+                assert!(
+                    data["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains(sentence)),
+                    "{value}"
+                );
+            }
+            _ => {}
+        }
         assert_eq!(json.status, status, "{flags:?}");
         assert!(out.bytes.is_empty(), "an event was written for {flags:?}");
         let human = run_with(
@@ -1029,6 +1060,12 @@ fn run_refuses_a_folder_that_is_a_link_a_file_or_open_to_others() {
             &mut out,
         ));
         assert_eq!(value["code"], "invalid_path", "{wrong}: {value}");
+        assert!(
+            value["data"]["path"]
+                .as_str()
+                .is_some_and(|path| path.contains(named)),
+            "{wrong}: {value}"
+        );
         let human = run_with(&directory, &[], false, Some(&lock), &Probe(false), &mut out);
         let stderr = String::from_utf8(human.stderr).unwrap();
         assert!(stderr.contains(named), "{wrong}: {stderr}");
@@ -1051,7 +1088,8 @@ fn run_answers_factory_running_for_a_held_lock_and_invalid_path_for_a_fifo() {
     let answered = run_with(&directory, &[], true, Some(&lock), &Probe(false), &mut out);
     let value = envelope(&answered);
     assert_eq!(value["code"], "factory_running", "{value}");
-    assert_eq!(value["data"], Value::Null, "{value}");
+    assert_eq!(value["data"]["code"], "factory_running", "{value}");
+    assert_eq!(value["data"]["problems"], json!([]), "{value}");
     assert_eq!(answered.status, 3);
     assert!(out.bytes.is_empty());
     drop(held);
@@ -1214,7 +1252,65 @@ fn setup_with(directory: &Path, json: bool, lock: Option<&Path>) -> Output {
         &matches(&["setup"]),
         lock,
         &Probe(false),
+        &|work| work(&CancellationToken::new()),
     )
+}
+
+/// `factory setup` runs inside the Ctrl-C window and gives the window's token
+/// to its steps, so that a press during the poll stops it at a safe point
+/// instead of killing the process mid-request, which would leave the
+/// repository `busy` at every later run (C-9, K-5's "safe to run again").
+#[test]
+fn setup_runs_inside_the_interrupt_window() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("setup.lock");
+    let own = tempfile::tempdir().unwrap();
+    let opened = std::cell::Cell::new(0);
+    let answered = answer_setup(
+        &service_for(own.path(), &directory),
+        &mut session(true),
+        &matches(&["setup"]),
+        Some(&lock),
+        &Probe(false),
+        &|work| {
+            opened.set(opened.get() + 1);
+            work(&CancellationToken::new())
+        },
+    );
+    assert_eq!(opened.get(), 1, "one window around the whole of setup");
+    let value = envelope(&answered);
+    assert_eq!(value["code"], "path_not_found", "{value}");
+}
+
+/// A refusal after the lock creates nothing (K-10 step 1): when the data
+/// directory's service cannot be opened, the store is not made.
+#[cfg(unix)]
+#[test]
+fn run_makes_no_store_when_the_data_directory_cannot_be_opened() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    // A folder where the registry file belongs: it cannot be opened.
+    std::fs::create_dir(directory.join("data").join("manyhands.sqlite3")).unwrap();
+    let before = entries(&directory.join("data"));
+    let mut out = Recorder::default();
+    let answered = run_with(
+        &directory,
+        &["--dry-run"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert_ne!(answered.status, 0);
+    assert!(out.bytes.is_empty());
+    let after = entries(&directory.join("data"));
+    assert!(
+        !after.iter().any(|name| name.starts_with("store.sqlite3")),
+        "a store was made: {after:?} after {before:?}"
+    );
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
 }
 
 /// A set-up directory whose clone is missing: `path_not_found`, with the

@@ -76,6 +76,39 @@ fn unsupported(json: bool, command: &str) -> Output {
     refusal(json, command, ResultCode::PlatformUnsupported, None)
 }
 
+/// An answer of `factory run` before it started, in the ordinary envelope:
+/// its data says what the human form says, the code, the path that cannot be
+/// used, the sentence, and the problems of `factory.toml` (K-1, K-2).
+fn run_refusal(
+    json: bool,
+    code: ResultCode,
+    path: Option<String>,
+    reason: Option<String>,
+    problems: &[ConfigProblem],
+) -> Output {
+    let data = StopDto {
+        code: code.as_str(),
+        path,
+        reason,
+        problems: problems.iter().map(problem_dto).collect(),
+    };
+    let mut extra = match (&data.path, &data.reason) {
+        (Some(path), Some(reason)) => format!("{} {reason}\n", render::field(path)),
+        (None, Some(reason)) => format!("{reason}\n"),
+        _ => String::new(),
+    };
+    extra.push_str(&problem_lines(problems));
+    let envelope =
+        Envelope::<serde_json::Value>::failure("factory run", Scope::default(), code, Vec::new())
+            .with_data(serde_json::to_value(&data).unwrap_or(serde_json::Value::Null));
+    failure_output(json, &envelope, (!extra.is_empty()).then_some(extra))
+}
+
+/// `run_refusal` for a code that needs nothing said.
+fn run_plain(json: bool, code: ResultCode) -> Output {
+    run_refusal(json, code, None, None, &[])
+}
+
 /// The session's terminal, owned in one place: it serves the consents of
 /// setup (through `prompt::consent`) and, lent to each prompt in turn, the
 /// passphrase of the session's credentials, so that `ServiceSteps` and
@@ -195,7 +228,7 @@ pub struct SetupDto {
     pub template_written: bool,
     pub key: Option<String>,
     pub repositories: Vec<RepositorySetupDto>,
-    pub stop: Option<SetupStopDto>,
+    pub stop: Option<StopDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -209,16 +242,16 @@ pub struct RepositorySetupDto {
 }
 
 /// Why setup went no further than the directory, the file, the lock or the
-/// key.
+/// key; and the data of every answer of `factory run` before it started.
 #[derive(Debug, Serialize)]
-pub struct SetupStopDto {
+pub struct StopDto {
     pub code: &'static str,
     pub path: Option<String>,
     pub reason: Option<String>,
     pub problems: Vec<ProblemDto>,
 }
 
-fn stop_data(stop: &SetupStop) -> SetupStopDto {
+fn stop_data(stop: &SetupStop) -> StopDto {
     let (code, path, reason, problems) = match stop {
         SetupStop::InvalidPath(refusal) => (
             ResultCode::InvalidPath,
@@ -235,7 +268,7 @@ fn stop_data(stop: &SetupStop) -> SetupStopDto {
         SetupStop::FactoryRunning => (ResultCode::FactoryRunning, None, None, Vec::new()),
         SetupStop::Failed { code, reason } => (*code, None, Some(reason.clone()), Vec::new()),
     };
-    SetupStopDto {
+    StopDto {
         code: code.as_str(),
         path,
         reason,
@@ -342,6 +375,11 @@ fn setup_output(json: bool, report: &SetupReport) -> Output {
     }
 }
 
+/// Opens the interrupt window around the whole of setup and hands its token to
+/// the steps, so that a press during a poll or a host step stops it at a safe
+/// point, as it does every other `poll once` at the CLI (R-21, C-9).
+pub type SetupWindow<'a> = dyn Fn(&mut dyn FnMut(&CancellationToken)) + 'a;
+
 /// `factory setup`, past the platform check: sets the factory up with the
 /// session's terminal for its consents and its passphrase, at the lock path
 /// it is given (K-5).
@@ -351,6 +389,7 @@ fn answer_setup(
     args: &ArgMatches,
     lock: Option<&Path>,
     probe: &dyn ProcessProbe,
+    window: &SetupWindow<'_>,
 ) -> Output {
     let command = "factory setup";
     let (Some(directory), Some(lock)) = (service.factory_directory(), lock) else {
@@ -364,10 +403,6 @@ fn answer_setup(
     let key = args.get_one::<String>("key").map(PathBuf::from);
     let terminal = TerminalSetup::new(session.terminal.take());
     let mut credentials = SessionCredentials::new(terminal.provider());
-    let cancel = CancellationToken::new();
-    let mut steps = ServiceSteps::new(&mut credentials, &cancel, |request: ConsentRequest<'_>| {
-        terminal.consent_to(request)
-    });
     let options = SetupOptions {
         directory,
         key: key.as_deref(),
@@ -375,8 +410,18 @@ fn answer_setup(
         probe,
         clock: Arc::new(SystemClock),
     };
-    let report = setup(&options, &mut steps);
-    setup_output(session.json, &report)
+    let mut report = None;
+    window(&mut |cancel| {
+        let mut steps =
+            ServiceSteps::new(&mut credentials, cancel, |request: ConsentRequest<'_>| {
+                terminal.consent_to(request)
+            });
+        report = Some(setup(&options, &mut steps));
+    });
+    match report {
+        Some(report) => setup_output(session.json, &report),
+        None => refusal(session.json, command, ResultCode::InternalError, None),
+    }
 }
 
 /// `factory setup [--key <path>]`: creates the factory directory and its
@@ -393,7 +438,10 @@ pub fn factory_setup(
     if !cfg!(target_os = "linux") {
         return unsupported(session.json, "factory setup");
     }
-    answer_setup(service, session, args, lock, probe)
+    interrupt::reset();
+    answer_setup(service, session, args, lock, probe, &|work| {
+        interrupt::during(|token| work(token))
+    })
 }
 
 /// The dispatcher's run, as the window is given it: it takes the question
@@ -453,24 +501,22 @@ fn others_can_access(_: &std::fs::Metadata) -> bool {
 /// What `factory run` needs of a directory it will run in: its
 /// `factory.toml` and its folders (K-1, K-10 step 1). Nothing is created.
 fn run_directory(directory: &Path, json: bool) -> Result<FactoryConfig, Output> {
-    let command = "factory run";
     let config = read_factory_config(directory).map_err(|problems| {
-        refusal(
+        run_refusal(
             json,
-            command,
             ResultCode::InvalidConfiguration,
-            Some(problem_lines(&problems)),
+            None,
+            None,
+            &problems,
         )
     })?;
     if let Some((path, reason)) = directory_problem(directory) {
-        return Err(refusal(
+        return Err(run_refusal(
             json,
-            command,
             ResultCode::InvalidPath,
-            Some(format!(
-                "{} {reason}",
-                render::field(&path.to_string_lossy())
-            )),
+            Some(path.to_string_lossy().into_owned()),
+            Some(reason),
+            &[],
         ));
     }
     Ok(config)
@@ -504,58 +550,66 @@ fn answer_run(
         .count()
         > 1
     {
-        return refusal(
+        return run_refusal(
             json,
-            command,
             ResultCode::UsageError,
+            None,
             Some("Give at most one of --dry-run, --once and --until-idle.".to_owned()),
+            &[],
         );
     }
     for (flag, given) in [("--once", once), ("--until-idle", until_idle)] {
         if given {
-            return unavailable(
-                session,
-                command,
-                format!("factory run {flag} arrives with Cycle 06b."),
+            return run_refusal(
+                json,
+                render::UNAVAILABLE_CODE,
+                None,
+                Some(format!("factory run {flag} arrives with Cycle 06b.")),
+                &[],
             );
         }
     }
     let Some(directory) = service.factory_directory() else {
-        return refusal(json, command, ResultCode::InvalidPath, None);
+        return run_plain(json, ResultCode::InvalidPath);
     };
     let config = match run_directory(directory, json) {
         Ok(config) => config,
         Err(output) => return output,
     };
     let Some(lock_file) = lock else {
-        return unsupported(json, command);
+        return run_plain(json, ResultCode::PlatformUnsupported);
     };
     // Noted before the lock, so that a stop request made from now on is this
     // dispatcher's (K-10 step 1).
     let started_nanos = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let held = match FactoryLock::acquire(lock_file) {
         Ok(held) => held,
-        Err(LockError::Held) => return refusal(json, command, ResultCode::FactoryRunning, None),
-        Err(LockError::Unsupported) => return unsupported(json, command),
-        Err(_) => return refusal(json, command, ResultCode::InvalidPath, None),
+        Err(LockError::Held) => return run_plain(json, ResultCode::FactoryRunning),
+        Err(LockError::Unsupported) => return run_plain(json, ResultCode::PlatformUnsupported),
+        Err(_) => return run_plain(json, ResultCode::InvalidPath),
     };
     let data = directory.join("data");
-    let internal = || refusal(json, command, ResultCode::InternalError, None);
+    let internal = || run_plain(json, ResultCode::InternalError);
     match FactoryStore::open_existing(&data) {
         Ok(Some(store)) if running(&store, probe) => {
-            return refusal(json, command, ResultCode::FactoryRunning, None);
+            return run_plain(json, ResultCode::FactoryRunning);
         }
         Ok(_) => {}
         Err(_) => return internal(),
     }
-    let Ok(store) = FactoryStore::open_or_create(&data) else {
-        return internal();
-    };
+    // The service first: a refusal that follows must not leave a new store
+    // behind (K-10 step 1).
     let own = match RepositoryService::open_at(&data) {
         Ok(own) => own.with_factory_directory(Some(directory.to_owned())),
         Err(error) => {
-            return failure_output(json, &ReadError::from(error).to_envelope(command), None);
+            let code = ReadError::from(error)
+                .to_envelope::<serde_json::Value>(command)
+                .code;
+            return run_plain(json, code);
         }
+    };
+    let Ok(store) = FactoryStore::open_or_create(&data) else {
+        return internal();
     };
 
     let terminal = TerminalSetup::new(session.terminal.take());
@@ -603,7 +657,7 @@ pub fn factory_run(
     probe: &dyn ProcessProbe,
 ) -> Output {
     if !cfg!(target_os = "linux") {
-        return unsupported(session.json, "factory run");
+        return run_plain(session.json, ResultCode::PlatformUnsupported);
     }
     interrupt::reset();
     let stdout = io::stdout();

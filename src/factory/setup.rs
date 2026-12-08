@@ -400,7 +400,7 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
             report.stop = Some(SetupStop::InvalidPath(refusal(
                 options.lock,
                 RefusalKind::Io,
-                &format!("cannot be used as the lock: {error:?}"),
+                &format!("cannot be used as the lock: {}", lock_words(error)),
             )));
             return report;
         }
@@ -424,7 +424,7 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
     let service = match RepositoryService::open_at(&data) {
         Ok(service) => service.with_factory_directory(Some(directory.clone())),
         Err(error) => {
-            return failed(report, repository_error_code(error.kind), error.to_string());
+            return failed(report, repository_error_code(error.kind), reason_of(&error));
         }
     };
 
@@ -433,7 +433,7 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
         match import_key(&service, path) {
             Ok(id) => report.key = Some(id),
             Err(error) => {
-                return failed(report, repository_error_code(error.kind), error.to_string());
+                return failed(report, repository_error_code(error.kind), reason_of(&error));
             }
         }
     }
@@ -452,6 +452,22 @@ pub fn setup(options: &SetupOptions<'_>, steps: &mut dyn SetupSteps) -> SetupRep
         .map(|entry| adopter.adopt(entry, steps))
         .collect();
     report
+}
+
+/// What a service error says to the operator: its code's own sentence, not
+/// the backend's text, which names operations and kinds.
+fn reason_of(error: &RepositoryError) -> String {
+    repository_error_code(error.kind).message().to_owned()
+}
+
+/// Why the lock cannot be used, in words.
+fn lock_words(error: LockError) -> String {
+    match error {
+        LockError::Held => "another process holds it".to_owned(),
+        LockError::NotRegular => "it is not a regular file".to_owned(),
+        LockError::Io(kind) => format!("it cannot be opened or locked ({kind})"),
+        LockError::Unsupported => "this platform has no such lock".to_owned(),
+    }
 }
 
 fn failed(mut report: SetupReport, code: ResultCode, reason: String) -> SetupReport {
@@ -504,7 +520,7 @@ fn halt_for(code: ResultCode, reason: String) -> Halt {
 }
 
 fn halt_for_error(error: &RepositoryError) -> Halt {
-    halt_for(repository_error_code(error.kind), error.to_string())
+    halt_for(repository_error_code(error.kind), reason_of(error))
 }
 
 fn waiting_on_store(error: impl std::fmt::Display) -> Halt {
@@ -892,7 +908,7 @@ fn check_clone(
 
     // Cycle 05's repository checks, and not a partial clone.
     super::history::check_repository(&repository)
-        .map_err(|problem| invalid(format!("the clone cannot be read: {problem:?}")))?;
+        .map_err(|problem| invalid(format!("the clone cannot be read: {}", problem.describe())))?;
     let config = repository.config().map_err(git)?;
     if config.get_string("extensions.partialclone").is_ok() {
         return Err(invalid(

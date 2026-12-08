@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 factory setup",
-  "description": "What factory setup did: the factory directory, whether it made the directory and wrote the factory.toml template, the key it imported, and where each repository of factory.toml stands. It is the data of every answer of factory setup, a failure included, so that an answer that is not ok still says what was done. stop says why setup went no further than the directory, the file, the lock or the key; it is null when setup reached the repositories.",
+  "description": "What factory setup did: the factory directory, whether it made the directory and wrote the factory.toml template, the key it imported, and where each repository of factory.toml stands. It is the data of every answer of factory setup once setup has begun, a failure included, so that an answer that is not ok still says what was done. stop says why setup went no further than the directory, the file, the lock or the key; it is null when setup reached the repositories.",
   "type": "object",
   "additionalProperties": false,
   "required": [

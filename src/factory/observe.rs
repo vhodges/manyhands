@@ -121,8 +121,7 @@ pub(super) fn record_fetch_with(
     batch: usize,
     bounds: Bounds,
 ) -> Result<FetchRecord, ObserveError> {
-    check_repository(repository)
-        .map_err(|problem| ObserveError::Repository(format!("{problem:?}")))?;
+    check_repository(repository).map_err(|problem| ObserveError::Repository(problem.describe()))?;
     let listed = list_refs(repository, remote)?;
     let previous = read_tips(store, source)?;
     let mut record = FetchRecord {

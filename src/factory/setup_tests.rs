@@ -192,6 +192,12 @@ impl World {
         setup(&options, script)
     }
 
+    /// One run of `setup` with `lock` as the lock path and no dispatcher.
+    fn run_with_lock(&self, lock: &Path) -> SetupReport {
+        let options = self.options(None, lock, &Gone);
+        setup(&options, &mut Script::new(Host::Unpinned))
+    }
+
     fn store(&self) -> Option<FactoryStore> {
         FactoryStore::open_existing(&self.data()).ok().flatten()
     }
@@ -1270,4 +1276,53 @@ fn setup_refuses_while_a_dispatcher_runs() {
         }
     }
     report_failures(failures);
+}
+
+/// What setup publishes as a reason is a sentence, not the backend's `Debug`
+/// text: a lock that is no regular file says so in words, and a history
+/// problem is described, never printed as its variant (ruling 10-3).
+#[test]
+fn reasons_are_plain_words() {
+    use super::history::HistoryProblem;
+    let world = World::new(&[("alpha", URL_X)]);
+    let lock = world.root.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&lock)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let report = world.run_with_lock(&lock);
+    match &report.stop {
+        Some(SetupStop::InvalidPath(refusal)) => assert_eq!(
+            refusal.reason,
+            "cannot be used as the lock: it is not a regular file"
+        ),
+        other => panic!("stopped as {other:?}"),
+    }
+    let oid = Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
+    assert_eq!(HistoryProblem::Shallow.describe(), "the clone is shallow");
+    for problem in [
+        HistoryProblem::Grafts,
+        HistoryProblem::Shallow,
+        HistoryProblem::ReplaceRefs,
+        HistoryProblem::Alternates,
+        HistoryProblem::CommitGraph,
+        HistoryProblem::MissingObject(oid),
+        HistoryProblem::WrongObjectType(oid),
+        HistoryProblem::MalformedTree(oid),
+        HistoryProblem::GitDirectory(oid),
+        HistoryProblem::TooLarge(Some(oid)),
+        HistoryProblem::TooLarge(None),
+        HistoryProblem::TicketUnreadable,
+        HistoryProblem::NoMergeBase(oid, oid),
+        HistoryProblem::SeveralMergeBases(oid, oid),
+    ] {
+        let words = problem.describe();
+        assert!(
+            !words.contains(&format!("{problem:?}")) && !words.contains("::"),
+            "{words}"
+        );
+    }
 }

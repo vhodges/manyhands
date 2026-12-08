@@ -2368,9 +2368,20 @@ fn factory_run_flag_is_not_available_yet(flag: &str) {
     let own = tempfile::tempdir().unwrap();
     let env = CliEnv::new(own.path().to_owned());
     let absent = env.home.path().join("no-factory-directory");
-    let refused = factory_verb_cli(&env, "run", &[flag], 2, "command_unavailable", "");
+    let refused = checked(
+        &["factory", "run", flag, "--json"],
+        &env,
+        &[],
+        2,
+        "command_unavailable",
+        Some("factory_run.schema.json"),
+    );
     assert_eq!(refused["command"], "factory run", "{refused}");
-    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["data"]["code"], "command_unavailable", "{refused}");
+    assert!(
+        refused["data"]["reason"].as_str().unwrap().contains(flag),
+        "{refused}"
+    );
     let text = run(&["factory", "run", flag], &env, &[]);
     assert_eq!(text.status, 2);
     assert!(text.stdout.is_empty());
@@ -2414,7 +2425,19 @@ fn factory_run_without_a_configuration() {
         assert_eq!(out.status, 3, "{answered}");
         assert_eq!(answered["code"], "invalid_configuration", "{answered}");
         assert_eq!(answered["command"], "factory run", "{answered}");
-        assert_eq!(answered["data"], Value::Null, "{answered}");
+        support::schema::check_published("factory_run.schema.json", &answered["data"]).unwrap();
+        assert_eq!(
+            answered["data"]["code"], "invalid_configuration",
+            "{answered}"
+        );
+        assert_eq!(
+            answered["data"]["problems"],
+            json!([{"key": "factory.toml", "code": "missing_file"}]),
+            "{answered}"
+        );
+        if directory == &absent {
+            cli::assert_cli_golden("factory_run", &answered, &[]);
+        }
         assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
         assert!(listing(directory).is_empty());
         assert_eq!(listing(&parent), before);
@@ -2440,7 +2463,12 @@ fn factory_setup_and_run_off_linux() {
     ] {
         let refused = factory_verb_cli(&env, verb, extra, 3, "platform_unsupported", "");
         assert_eq!(refused["command"], format!("factory {verb}"), "{refused}");
-        assert_eq!(refused["data"], Value::Null, "{refused}");
+        if verb == "run" {
+            support::schema::check_published("factory_run.schema.json", &refused["data"]).unwrap();
+            assert_eq!(refused["data"]["code"], "platform_unsupported", "{refused}");
+        } else {
+            assert_eq!(refused["data"], Value::Null, "{refused}");
+        }
     }
     assert!(!absent.exists(), "the factory directory was made");
 }
