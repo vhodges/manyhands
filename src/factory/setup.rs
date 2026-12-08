@@ -1154,8 +1154,14 @@ fn read_manyhands_config(path: &Path) -> Result<canonical::RepositoryConfig, Str
         return Err(format!("{} is too large", path.display()));
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))?;
-    canonical::parse_repository_config(&text)
-        .map_err(|problem| format!("the configuration is not valid: {}", problem.message))
+    // The first line of the problem only: for a file that is not TOML the
+    // parser's message goes on with a snippet of the file and a caret.
+    canonical::parse_repository_config(&text).map_err(|problem| {
+        format!(
+            "the configuration is not valid: {}",
+            problem.message.lines().next().unwrap_or_default()
+        )
+    })
 }
 
 /// Step 6's first half: deletes the refs under `refs/remotes/<remote>/` that

@@ -1641,6 +1641,35 @@ fn reasons_are_plain_words() {
         ),
         other => panic!("stopped as {other:?}"),
     }
+
+    // A clone's configuration that is not TOML: the reason says where, in one
+    // line, with none of the parser's snippet of the file or its caret.
+    let broken = World::new(&[("alpha", URL_X)]);
+    let clone = broken.clone("alpha", URL_X);
+    fs::write(
+        clone.join(".manyhands/config.toml"),
+        "format_version = = 1\nsecret_value = \"kept private\"\n",
+    )
+    .unwrap();
+    let key = broken.key();
+    let report = broken.run(Some(&key), &mut Script::new(Host::Unpinned));
+    let row = &report.repositories[0];
+    assert_eq!(
+        (row.state, row.code),
+        (
+            RepositoryState::Refused,
+            Some(ResultCode::InvalidConfiguration)
+        )
+    );
+    let reason = row.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("TOML parse error at line 1, column 18"),
+        "{reason}"
+    );
+    for forbidden in ["\n", "secret_value", "kept private", "|", "^"] {
+        assert!(!reason.contains(forbidden), "{forbidden:?}: {reason}");
+    }
+
     let oid = Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
     assert_eq!(HistoryProblem::Shallow.describe(), "the clone is shallow");
     for problem in [
