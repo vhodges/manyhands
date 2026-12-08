@@ -279,7 +279,7 @@ pub fn serving(input: &PauseInput<'_>) -> Serving {
 /// The first reason to skip the repository, in [`SkipReason`]'s order. A
 /// repository with no record has no confirmed CI rule, which comes before
 /// setup.
-fn skip_reason(facts: &RepositoryFacts) -> Option<SkipReason> {
+pub(super) fn skip_reason(facts: &RepositoryFacts) -> Option<SkipReason> {
     let record = facts.record.as_ref();
     if facts.clone == CloneState::Missing {
         Some(SkipReason::CloneMissing)

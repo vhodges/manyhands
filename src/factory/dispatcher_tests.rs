@@ -975,14 +975,12 @@ fn a_tick_polls_records_and_chooses() {
     // (K-3, K-10 step 3): a person's comment that arrives with the poll wakes
     // an agent that takes on one, in the same tick.
     {
-        let responder = format!(
-            "---\nharness: claude\ntake:\n  - queue: [build]\n    person_commented_since: true\n---\nWork on {{ticket}}.\n"
-        );
+        let responder = "---\nharness: claude\ntake:\n  - queue: [build]\n    person_commented_since: true\n---\nWork on {ticket}.\n";
         let world = World::build_with(
             &[("x", Kind::Ready)],
             &[("responder", &["Rae"])],
             None,
-            &[("responder", &responder)],
+            &[("responder", responder)],
         );
         let script = Script::new(&world);
         let ticket: ItemId = world.first_ticket("x").parse().unwrap();

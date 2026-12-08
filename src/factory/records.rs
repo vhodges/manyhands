@@ -134,7 +134,7 @@ pub fn running(store: &FactoryStore, probe: &dyn ProcessProbe) -> bool {
 }
 
 /// `at` as the store keeps it: UTC with nine fractional digits.
-fn stamp(at: OffsetDateTime) -> Result<String, FactoryStoreError> {
+pub(super) fn stamp(at: OffsetDateTime) -> Result<String, FactoryStoreError> {
     let Some(at) = at.checked_to_offset(UtcOffset::UTC) else {
         return Err(FactoryStoreError::Corrupt(format!(
             "the time {at}, past UTC's range"

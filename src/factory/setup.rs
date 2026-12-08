@@ -775,6 +775,33 @@ impl Adopter<'_> {
     }
 }
 
+/// What the dispatcher needs of a clone that passes step 1's checks.
+pub(super) struct CloneFacts {
+    /// The publication remote's name.
+    pub(super) remote: String,
+    /// The primary branch.
+    pub(super) primary: String,
+}
+
+/// Step 1's checks other than cleanliness, at a tick (K-9): the clone, or why
+/// it is missing or changed.
+pub(super) fn clone_state(
+    directory: &Path,
+    entry: &RepositoryEntry,
+    clone: &Path,
+) -> Result<CloneFacts, super::CloneState> {
+    match check_clone(directory, entry, clone, true) {
+        Ok(facts) => Ok(CloneFacts {
+            remote: facts.remote,
+            primary: facts.primary,
+        }),
+        Err(Halt::Missing) => Err(super::CloneState::Missing),
+        Err(Halt::Refused(code, reason) | Halt::Waiting(code, reason)) => Err(
+            super::CloneState::Changed(format!("{}: {reason}", code.as_str())),
+        ),
+    }
+}
+
 /// Step 1 (K-6): whether `clone` is a clone the factory may work in, and what
 /// the dispatcher needs to know of it. Writes nothing.
 fn check_clone(
