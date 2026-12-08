@@ -74,9 +74,10 @@ pub trait SetupSteps {
         observed: &HostObservationDto,
     ) -> Result<(), ResultCode>;
 
-    /// Polls the repository once, as an ordinary operation, and answers its
-    /// code.
-    fn poll(&mut self, service: &RepositoryService, root: &Path) -> ResultCode;
+    /// Polls the repository once, as an ordinary operation under `request`,
+    /// and answers its code.
+    fn poll(&mut self, service: &RepositoryService, root: &Path, request: &RequestId)
+    -> ResultCode;
 
     /// Asks whether `observed`, the key of the host of `repository`, may be
     /// pinned.
@@ -767,7 +768,26 @@ impl Adopter<'_> {
 
         // Step 6: the baseline.
         prune(root, &facts.remote, &facts.primary)?;
-        let code = steps.poll(self.service, root);
+        // A poll a killed setup left pending (decision 16) is sent again under
+        // its own request, so that its operation does not leave the
+        // repository busy; any answer clears it, and the baseline goes on.
+        let left = self
+            .store
+            .pending_polls()
+            .map_err(waiting_on_store)?
+            .into_iter()
+            .find(|(pending, _, _)| pending == source)
+            .map(|(_, request, _)| request);
+        if let Some(request) = left {
+            steps.poll(self.service, root, &request);
+            self.store.end_poll(source).map_err(waiting_on_store)?;
+        }
+        let request = RequestId::new();
+        self.store
+            .begin_poll(source, request, self.now())
+            .map_err(waiting_on_store)?;
+        let code = steps.poll(self.service, root, &request);
+        self.store.end_poll(source).map_err(waiting_on_store)?;
         if code != ResultCode::Ok {
             return Err(Halt::Waiting(
                 code,
@@ -1155,7 +1175,7 @@ pub enum ConsentRequest<'a> {
 /// The real [`SetupSteps`] over the service: `observe` is `host observe`,
 /// `approve` is `host approve` prepared and executed with its confirmation
 /// and a new request ID (an end state that already holds counts as done), and
-/// `poll` is `poll once` under a new request ID. The two consents go to the
+/// `poll` is `poll once` under the request ID it is given. The two consents go to the
 /// caller's closure. The network steps are proved by the SSH case.
 pub struct ServiceSteps<'a, P, C> {
     credentials: &'a mut SessionCredentials<P>,
@@ -1232,11 +1252,16 @@ impl<P: SessionCredentialProvider, C: FnMut(ConsentRequest<'_>) -> Consent> Setu
         }
     }
 
-    fn poll(&mut self, service: &RepositoryService, root: &Path) -> ResultCode {
+    fn poll(
+        &mut self,
+        service: &RepositoryService,
+        root: &Path,
+        request: &RequestId,
+    ) -> ResultCode {
         service
             .execute(
                 MutationCall {
-                    request_id: RequestId::new(),
+                    request_id: *request,
                     confirmation: None,
                     mutation: Mutation::PollOnce(PollOnceInput {
                         root: root.to_owned(),

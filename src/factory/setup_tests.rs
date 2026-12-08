@@ -25,7 +25,7 @@ use super::{
     SetupReport, SetupSteps, SetupStop, prepare_directory, running, setup,
 };
 use crate::repository::{
-    Clock, HostObservationDto, ProcessProbe, RepositoryService, SharedKeyRegistration,
+    Clock, HostObservationDto, ProcessProbe, RepositoryService, RequestId, SharedKeyRegistration,
 };
 use crate::results::ResultCode;
 
@@ -257,6 +257,15 @@ struct Script {
     log: Vec<String>,
     installed: Option<Oid>,
     lock_held_in_poll: Option<bool>,
+    /// The request each poll was sent under, in order.
+    requests: Vec<RequestId>,
+    /// The factory directory whose store each poll reads the pending rows
+    /// of, when it is set.
+    factory: Option<PathBuf>,
+    /// The request IDs the store held pending at each poll's start.
+    pending_in_poll: Vec<Vec<RequestId>>,
+    /// What the first poll answers instead of `poll`, when it is set.
+    first_poll: Option<ResultCode>,
 }
 
 impl Script {
@@ -273,6 +282,10 @@ impl Script {
             log: Vec::new(),
             installed: None,
             lock_held_in_poll: None,
+            requests: Vec::new(),
+            factory: None,
+            pending_in_poll: Vec::new(),
+            first_poll: None,
         }
     }
 
@@ -324,8 +337,26 @@ impl SetupSteps for Script {
         Ok(())
     }
 
-    fn poll(&mut self, _service: &RepositoryService, root: &Path) -> ResultCode {
+    fn poll(
+        &mut self,
+        _service: &RepositoryService,
+        root: &Path,
+        request: &RequestId,
+    ) -> ResultCode {
         self.log.push("poll".into());
+        self.requests.push(*request);
+        if let Some(directory) = &self.factory
+            && let Some(store) = FactoryStore::open_existing(directory).ok().flatten()
+        {
+            self.pending_in_poll.push(
+                store
+                    .pending_polls()
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.1)
+                    .collect(),
+            );
+        }
         if let Some(lock) = &self.lock {
             self.lock_held_in_poll = Some(matches!(
                 FactoryLock::acquire(lock).map(|_| ()),
@@ -351,7 +382,10 @@ impl SetupSteps for Script {
                 .unwrap();
             self.installed = Some(oid);
         }
-        self.poll
+        match self.first_poll.take() {
+            Some(code) if self.requests.len() == 1 => code,
+            _ => self.poll,
+        }
     }
 
     fn consent_host(&mut self, _repository: &str, _observed: &HostObservationDto) -> Consent {
@@ -1078,6 +1112,73 @@ fn adoption_registers_and_records() {
     }
     if world.record(URL_X).and_then(|record| record.baseline) != baseline {
         failures.push("the second run moved the baseline".into());
+    }
+    report_failures(failures);
+}
+
+/// A setup killed during its first poll leaves its request pending in the
+/// store (decision 16): the next setup sends it again under its own ID
+/// before the fresh poll, which goes under a new ID, and each is recorded
+/// before it goes and cleared once it is answered, whatever the answer.
+#[test]
+fn setup_resends_a_pending_poll_before_its_own() {
+    let mut failures = Vec::new();
+    let world = World::new(&[("alpha", URL_X)]);
+    world.clone("alpha", URL_X);
+    let key = world.key();
+    let source = RepositoryUrl::parse(URL_X).unwrap();
+    let left = RequestId::new();
+    FactoryStore::open_or_create(&world.factory())
+        .unwrap()
+        .begin_poll(
+            &source,
+            left,
+            OffsetDateTime::from_unix_timestamp(NOW - 60).unwrap(),
+        )
+        .unwrap();
+
+    // The killed run's poll is still busy when it is sent again; the fresh
+    // poll answers `ok`.
+    let mut script = Script::new(Host::Unpinned);
+    script.factory = Some(world.factory());
+    script.first_poll = Some(ResultCode::Busy);
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Ok));
+    match &script.requests[..] {
+        [resent, fresh] => {
+            if *resent != left {
+                failures.push(format!("the first poll went under {resent}, not {left}"));
+            }
+            if *fresh == left {
+                failures.push("the fresh poll reused the recorded ID".into());
+            }
+            if script.pending_in_poll != [vec![left], vec![*fresh]] {
+                failures.push(format!(
+                    "pending at each poll: {:?}",
+                    script.pending_in_poll
+                ));
+            }
+        }
+        other => failures.push(format!("the polls: {other:?}")),
+    }
+    if !world.store().unwrap().pending_polls().unwrap().is_empty() {
+        failures.push("a pending poll is left after both were answered".into());
+    }
+
+    // A fresh poll that does not succeed is cleared too, and answered.
+    let world = World::new(&[("alpha", URL_X)]);
+    world.clone("alpha", URL_X);
+    let key = world.key();
+    let mut script = Script::new(Host::Unpinned);
+    script.factory = Some(world.factory());
+    script.poll = ResultCode::Busy;
+    let report = world.run(Some(&key), &mut script);
+    failures.extend(expect_code(&report, ResultCode::Busy));
+    if script.requests.len() != 1 || script.pending_in_poll != [vec![script.requests[0]]] {
+        failures.push(format!("the polls: {:?}", script.pending_in_poll));
+    }
+    if !world.store().unwrap().pending_polls().unwrap().is_empty() {
+        failures.push("a refused poll is still pending".into());
     }
     report_failures(failures);
 }
