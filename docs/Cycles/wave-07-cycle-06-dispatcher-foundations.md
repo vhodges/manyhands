@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-eqzn3 (`01M91AM8JV71BNVYGNJHXTCAPR`), branch `manyhands/ticket/01M91AM8JV71BNVYGNJHXTCAPR`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 06 design](../plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-design.md). Plan: [Cycle 06 implementation plan](../plans/2026-12-07-wave-07-cycle-06-dispatcher-foundations-implementation.md).
 
-Status: **draft**, revision 3, 2026-12-07. Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revision 3 has not been independently reviewed. Nothing has been built or run.
+Status: **approved**, 2026-12-07 (decision 14): revision 3 (Cycle document `3eff7819`, design `8892a7ef`, plan `adb6e8b6`), with the approval's edits in revision 4. Revision 1 had three independent reviews and revision 2 a scoped re-review with an adversarial lens; revisions 3 and 4 have not been independently reviewed, and the plan's design checkpoints (Tasks 3 and 7) and final review come later. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints and the final review. Implementation: authorized, 2026-12-07 (decision 15).
 
 Revision history:
 
@@ -16,6 +16,8 @@ Revision history:
 - Revision 2: three independent reviews of revision 1 (source and feasibility: 2 Blocking, 6 Important, 22 Minor; contract, consistency and completeness: 3 Blocking, 20 Important, 27 Minor, 11 owner questions; adversarial: 1 Blocking, 11 Important, 22 Minor), each finding checked against the source or its authority before it was applied, and the owner's decisions 10 to 13.
 - Revision 2 (Cycle document `4892ee5f`, design `daa60cdf`, plan `15a126fe`).
 - Revision 3: a scoped re-review of revision 2 with an adversarial lens (0 Blocking, 8 Important, 24 Minor), each finding checked against the source before it was applied. Recording and the dispatcher's loop drew findings in both rounds, so plan Tasks 3 and 7 are test-first with a design checkpoint. Not independently reviewed.
+- Revision 3 (Cycle document `3eff7819`, design `8892a7ef`, plan `adb6e8b6`) was approved by the owner (decision 14), and implementation authorized (decision 15).
+- Revision 4: the approval's edits only: decisions 14 and 15, the status lines and the Open Questions. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -180,7 +182,7 @@ K-16. **No change for anyone else.** No existing command changes its answer, apa
 
 ## Product-Owner Decisions
 
-Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 to 13 of 2026-12-07, after the reviews of revision 1:
+Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 to 13 of 2026-12-07, after the reviews of revision 1; decision 14 of 2026-12-07, the approval; decision 15 of 2026-12-07, the authorization:
 
 1. **Two Cycles** (2026-12-07). This ticket builds the dispatcher's foundations; Cycle 06b (vh-ydygm, `01M998ZXJGAAEKNPAT1NB1WRF9`), filed the same day, runs workers, checks and publishes their work, parks and closes, and carries the end-to-end and SSH acceptance of the publishing and closing. Cycles 07 and 08 depend on Cycle 06b. Chosen over one Cycle of about 22 tasks, the foundations on a new ticket first, and three Cycles.
 2. **The operator clones** (2026-12-07). `factory setup` prints the `git clone` command for each missing clone and adopts a clone that is there after checking it (K-6). Chosen over a library clone over Manyhands' transport, which needs new fetch code and a first-contact host check before any registration exists.
@@ -195,6 +197,8 @@ Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 t
 11. **`--json` keeps the terminal's prompts for `factory setup` and `factory run`** (2026-12-07). They ask on the terminal device even with `--json`, since their prompts never go to standard output; only `--non-interactive` turns prompts off. A departure from the CLI's rule that `--json` means no prompts, recorded in the CLI contract (D-2). Chosen over keeping the rule, under which a protected key would need ssh-agent and setup could not be answered with `--json`.
 12. **Polls' request records are accepted** (2026-12-07). Each poll is an ordinary request and leaves a request record, which Manyhands never deletes: about 288 a day per repository at the default interval. A follow-up ticket prunes finished request records for every front end. Chosen over the library's direct poll, which leaves none but needs the dispatcher to finish the index's hand-off itself, and over a longer default interval.
 13. **A factory directory others can read is refused** (2026-12-07). `factory setup` and `factory run` refuse a factory directory, or its `data/`, `clones/` or `logs/`, that its group or others can access, with `invalid_path` and the fix; `factory status` reports it (K-1). Chosen over a report only.
+14. **Approval** (2026-12-07). The owner approved the three documents at revision 3, the two new result codes (`platform_unsupported` and `factory_running`, K-14), the named edits to existing tests E-1 to E-12 of the design, and subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 3 and 7 and the final review.
+15. **Implementation authorized** (2026-12-07).
 
 ## Known Limits
 
@@ -219,7 +223,7 @@ Decisions 1 to 9 of 2026-12-07, answering the planning questions; decisions 10 t
 
 ## Open Questions
 
-None now: the owner answered thirteen on 2026-12-07 (decisions 1 to 13). The documents' approval, the two new result codes (K-14), the named test edits, the execution method and the authorization of implementation are asked for when the documents are presented.
+None. The owner answered thirteen on 2026-12-07 (decisions 1 to 13), approved the documents, the two new result codes, the named test edits and the execution method (decision 14), and authorized implementation (decision 15).
 
 **Notes for other records at approval** (the planning skill's step 9): Cycle 06b's ticket (vh-ydygm) gets the obligations above, the test seam (decision 9) and `factory clear` (decision 6), and its body is corrected where it says this Cycle builds them; Cycle 07's (vh-pwd36) gets the obligation on its sandbox; Cycle 08's (vh-pv168) gets decision 5; the Wave 07 document's Cycle 06 section is split into Cycles 06 and 06b; and a follow-up ticket is filed for pruning request records (decision 12).
 
