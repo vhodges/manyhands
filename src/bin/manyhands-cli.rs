@@ -25,6 +25,8 @@ mod conflict;
 mod discussion;
 #[path = "manyhands-cli/dispatch.rs"]
 mod dispatch;
+#[path = "manyhands-cli/dispatcher.rs"]
+mod dispatcher;
 #[path = "manyhands-cli/factory.rs"]
 mod factory;
 #[path = "manyhands-cli/fill.rs"]

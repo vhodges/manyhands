@@ -92,7 +92,15 @@ pub fn run(invocation: Invocation, startup: &mut dyn Startup) -> Output {
         Action::Run { command, args } => {
             // Read commands may have no clap arguments at all. Check their kind
             // before looking up the prompting-only flag.
-            let terminal = if command.prompts() && !json && !args.get_flag("non-interactive") {
+            // Their prompts never go to standard output, so `--json` keeps them
+            // for the factory's two verbs; only `--non-interactive` turns
+            // them off (decision 11).
+            let asks_under_json =
+                command.resource == "factory" && matches!(command.verb, "setup" | "run");
+            let terminal = if command.prompts()
+                && (!json || asks_under_json)
+                && !args.get_flag("non-interactive")
+            {
                 startup.open_terminal()
             } else {
                 None
