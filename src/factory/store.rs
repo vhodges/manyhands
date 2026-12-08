@@ -24,6 +24,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// The migration that creates `definition_approvals`.
 const APPROVALS_MIGRATION: &str = "definition_approvals";
 
+/// The migration that creates the dispatcher's tables.
+pub(super) const DISPATCHER_MIGRATION: &str = "dispatcher";
+
 /// What can go wrong with the store.
 #[derive(Debug)]
 pub enum FactoryStoreError {
@@ -253,7 +256,7 @@ pub struct WaitingFile {
 
 /// The factory's store over `<dir>/store.sqlite3`.
 pub struct FactoryStore {
-    connection: Connection,
+    pub(super) connection: Connection,
 }
 
 impl FactoryStore {
@@ -505,7 +508,7 @@ impl Row {
 }
 
 /// Whether the migration `name` is recorded.
-fn migrated(connection: &Connection, name: &str) -> Result<bool, FactoryStoreError> {
+pub(super) fn migrated(connection: &Connection, name: &str) -> Result<bool, FactoryStoreError> {
     let table: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master
                        WHERE type = 'table' AND name = 'store_migrations')",
@@ -522,16 +525,8 @@ fn migrated(connection: &Connection, name: &str) -> Result<bool, FactoryStoreErr
     )?)
 }
 
-/// Creates what is missing: check, then take the write lock, check again,
-/// create, as the registry does.
-fn migrate(connection: &mut Connection) -> Result<(), FactoryStoreError> {
-    if migrated(connection, APPROVALS_MIGRATION)? {
-        return Ok(());
-    }
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !migrated(&transaction, APPROVALS_MIGRATION)? {
-        transaction.execute_batch(
-            "CREATE TABLE IF NOT EXISTS store_migrations (name TEXT PRIMARY KEY);
+/// The SQL of the `definition_approvals` migration, with its own record.
+const APPROVALS_SQL: &str = "CREATE TABLE IF NOT EXISTS store_migrations (name TEXT PRIMARY KEY);
              CREATE TABLE definition_approvals (
                source TEXT NOT NULL,
                path TEXT NOT NULL,
@@ -542,10 +537,61 @@ fn migrate(connection: &mut Connection) -> Result<(), FactoryStoreError> {
                removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
                PRIMARY KEY (source, path)
              );
-             INSERT INTO store_migrations (name) VALUES ('definition_approvals');",
-        )?;
+             INSERT INTO store_migrations (name) VALUES ('definition_approvals');";
+
+/// The SQL of the `dispatcher` migration (Cycle 06), with its own record.
+const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);
+             INSERT INTO factory_sequence (id, value) VALUES (1, 0);
+             CREATE TABLE factory_repositories (
+               source TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL,
+               registered_at TEXT NOT NULL, set_up_at TEXT, baseline INTEGER,
+               ci_confirmed_at TEXT, ci_confirmed_by TEXT);
+             CREATE TABLE seen_commits (source TEXT NOT NULL, oid TEXT NOT NULL, sequence INTEGER NOT NULL,
+               PRIMARY KEY (source, oid));
+             CREATE TABLE seen_tips (source TEXT NOT NULL, ref TEXT NOT NULL, oid TEXT NOT NULL,
+               PRIMARY KEY (source, ref));
+             CREATE TABLE seen_comments (source TEXT NOT NULL, ticket TEXT NOT NULL, comment TEXT NOT NULL,
+               sequence INTEGER NOT NULL, PRIMARY KEY (source, ticket, comment));
+             CREATE TABLE ticket_events (id INTEGER PRIMARY KEY, source TEXT NOT NULL, ticket TEXT NOT NULL,
+               kind TEXT NOT NULL CHECK (kind IN ('comment', 'change')), subject TEXT NOT NULL,
+               sequence INTEGER NOT NULL);
+             CREATE TABLE runs (id INTEGER PRIMARY KEY, source TEXT NOT NULL, ticket TEXT NOT NULL,
+               agent TEXT NOT NULL, worker TEXT NOT NULL, began_at TEXT NOT NULL, began_sequence INTEGER NOT NULL,
+               ended_at TEXT, result TEXT);
+             CREATE TABLE published_commits (source TEXT NOT NULL, oid TEXT NOT NULL, run INTEGER,
+               began TEXT, began_conflict INTEGER NOT NULL DEFAULT 0 CHECK (began_conflict IN (0, 1)),
+               PRIMARY KEY (source, oid));
+             CREATE TABLE published_comments (source TEXT NOT NULL, ticket TEXT NOT NULL, comment TEXT NOT NULL,
+               run INTEGER, PRIMARY KEY (source, ticket, comment));
+             CREATE TABLE ticket_state (source TEXT NOT NULL, ticket TEXT NOT NULL, worker TEXT,
+               worker_since TEXT, flagged TEXT, parked TEXT, stuck TEXT, PRIMARY KEY (source, ticket));
+             CREATE TABLE control_requests (id INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN ('stop', 'stop_now')), requested_at INTEGER NOT NULL, taken_at INTEGER);
+             CREATE TABLE notices_told (subject TEXT PRIMARY KEY, reason TEXT NOT NULL, told_at TEXT NOT NULL);
+             CREATE TABLE dispatcher_state (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL,
+               started_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, stopped_at TEXT, stop_reason TEXT);
+             CREATE TABLE repository_polls (source TEXT PRIMARY KEY, polled_at TEXT NOT NULL, code TEXT NOT NULL);
+             INSERT INTO store_migrations (name) VALUES ('dispatcher');";
+
+/// The migrations in the order they apply (R-2). Each one's SQL records it.
+const MIGRATIONS: [(&str, &str); 2] = [
+    (APPROVALS_MIGRATION, APPROVALS_SQL),
+    (DISPATCHER_MIGRATION, DISPATCHER_SQL),
+];
+
+/// Creates what is missing, one migration at a time: check, then take the
+/// write lock, check again, create, as the registry does.
+fn migrate(connection: &mut Connection) -> Result<(), FactoryStoreError> {
+    for (name, sql) in MIGRATIONS {
+        if migrated(connection, name)? {
+            continue;
+        }
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !migrated(&transaction, name)? {
+            transaction.execute_batch(sql)?;
+        }
+        transaction.commit()?;
     }
-    transaction.commit()?;
     Ok(())
 }
 

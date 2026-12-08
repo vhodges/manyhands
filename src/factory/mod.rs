@@ -28,6 +28,7 @@ mod paths;
 mod problems;
 mod prompt;
 mod read;
+mod records;
 mod store;
 mod take;
 mod url;
@@ -59,6 +60,10 @@ pub use prompt::{PromptTemplate, PromptValues};
 pub use read::{
     AGENTS_DIRECTORY, DefinitionFile, DefinitionSet, FACTORY_DIRECTORY, WORKFLOW_PATH,
     read_definition_set, read_definition_tree,
+};
+pub use records::{
+    DispatcherStateRecord, EventKind, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind,
+    TicketStateRecord, next_sequence,
 };
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
@@ -111,6 +116,8 @@ mod problems_tests;
 mod prompt_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod records_tests;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
