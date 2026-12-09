@@ -960,6 +960,8 @@ struct Telling {
     title: String,
     reason: String,
     detail: String,
+    /// Not a notice: the subject is forgotten (ruling 9-6).
+    forget: bool,
 }
 
 /// What a call into a run's steps said: its events (at `now`) go on, its
@@ -968,7 +970,7 @@ fn absorb(
     report: run::Report,
     now: OffsetDateTime,
     events: &mut Vec<Event>,
-    told: &mut Vec<run::Told>,
+    told: &mut Vec<run::Voiced>,
 ) -> Option<StopReason> {
     events.extend(
         report
@@ -1135,7 +1137,7 @@ impl<'a> Dispatcher<'a> {
         let mut answers: Vec<(String, ResultCode)> = Vec::new();
         let mut overrides = Overrides::default();
         let mut gathered = None;
-        let mut told: Vec<run::Told> = Vec::new();
+        let mut told: Vec<run::Voiced> = Vec::new();
         let mut counts = run::Counts::default();
         let mut halted = false;
         match gather(self.service, self.store, config, directory) {
@@ -1727,7 +1729,7 @@ impl Dispatcher<'_> {
         &mut self,
         survey: Option<&Survey>,
         answers: &[(String, ResultCode)],
-        runs: &[run::Told],
+        runs: &[run::Voiced],
         now: OffsetDateTime,
         events: &mut Vec<Event>,
     ) -> Result<(), FactoryStoreError> {
@@ -1786,7 +1788,18 @@ impl Dispatcher<'_> {
         // A run that waits on an answer, once per reason (K-14), and every
         // flag and park the store holds, once each, so that a stop before the
         // telling loses none.
-        for told in runs {
+        for voiced in runs {
+            let told = match voiced {
+                run::Voiced::Tell(told) => told,
+                run::Voiced::Forget(subject) => {
+                    tellings.push(Telling {
+                        subject: subject.clone(),
+                        forget: true,
+                        ..Telling::default()
+                    });
+                    continue;
+                }
+            };
             let (slug, title) = self.labels(survey, &told.repository, &told.ticket);
             tellings.push(Telling {
                 subject: told.subject.clone(),
@@ -1796,6 +1809,7 @@ impl Dispatcher<'_> {
                 title,
                 reason: told.reason.clone(),
                 detail: told.detail.clone(),
+                forget: false,
             });
         }
         for (source, ticket, state) in self.store.marked_tickets()? {
@@ -1832,11 +1846,18 @@ impl Dispatcher<'_> {
                         entry.name,
                         if kind == "flag" { "flagged" } else { "parked" }
                     ),
+                    forget: false,
                 });
             }
         }
         for telling in &tellings {
-            self.deliver(telling, now, events, false)?;
+            if telling.forget {
+                if !dry {
+                    self.store.untell(&telling.subject)?;
+                }
+            } else {
+                self.deliver(telling, now, events, false)?;
+            }
         }
         Ok(())
     }

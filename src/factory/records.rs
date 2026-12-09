@@ -380,13 +380,14 @@ pub struct PassRecords {
     pub commits: Vec<Oid>,
     /// The status the run began at, for the commits.
     pub began: Option<String>,
-    /// The comments of the run's ticket to record as published.
-    pub comments: Vec<ItemId>,
+    /// The comments to record as published, by the ticket they are on: the
+    /// run's ticket and each new ticket (R-13).
+    pub comments: Vec<(ItemId, Vec<ItemId>)>,
 }
 
 impl PassRecords {
     /// The records of `pass`: its new commits with the status it began at.
-    pub fn of(pass: &GuardPass, comments: Vec<ItemId>) -> Self {
+    pub fn of(pass: &GuardPass, comments: Vec<(ItemId, Vec<ItemId>)>) -> Self {
         Self {
             commits: pass.new_commits.clone(),
             began: Some(pass.began.clone()),
@@ -741,13 +742,9 @@ impl FactoryStore {
                 &records.commits,
                 records.began.as_deref(),
             )?;
-            record_published_comments_in(
-                &transaction,
-                &source,
-                &ticket,
-                Some(run),
-                &records.comments,
-            )?;
+            for (on, comments) in &records.comments {
+                record_published_comments_in(&transaction, &source, on, Some(run), comments)?;
+            }
         }
         transaction.commit()?;
         Ok(())
@@ -916,6 +913,27 @@ impl FactoryStore {
         change_ticket_state_in(&transaction, source, ticket, change)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The agent of `worker`'s last run on `ticket`, when it had one.
+    pub fn last_agent(
+        &self,
+        source: &RepositoryUrl,
+        ticket: &ItemId,
+        worker: &str,
+    ) -> Result<Option<String>, FactoryStoreError> {
+        if !self.has_dispatcher()? {
+            return Ok(None);
+        }
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT agent FROM runs WHERE source = ?1 AND ticket = ?2 AND worker = ?3
+                 ORDER BY id DESC LIMIT 1",
+                params![source.as_str(), ticket.to_string(), worker],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Whether a run of `ticket` is not ended (its step is not `ended`).

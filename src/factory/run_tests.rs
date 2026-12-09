@@ -895,6 +895,25 @@ impl WorkerHost for RefusingHost {
     }
 }
 
+/// A run that does something when it reports its end: the world changes
+/// between the tick's checks and the reading of the run's results.
+struct HookedRun {
+    inner: Box<dyn WorkerRun>,
+    hook: Option<Box<dyn FnOnce()>>,
+}
+
+impl WorkerRun for HookedRun {
+    fn finished(&mut self) -> Option<RunEnd> {
+        let end = self.inner.finished();
+        if end.is_some()
+            && let Some(hook) = self.hook.take()
+        {
+            hook();
+        }
+        end
+    }
+}
+
 /// What a test does to the files of a run just after its host ran it.
 type Tamper = Box<dyn FnMut(&RunRequest)>;
 
@@ -903,6 +922,8 @@ type Tamper = Box<dyn FnMut(&RunRequest)>;
 /// files a run returned.
 struct SpyHost {
     inner: Box<dyn WorkerHost>,
+    /// Runs once, when the first run it starts reports its end.
+    at_the_end: Option<Box<dyn FnOnce()>>,
     starts: Rc<RefCell<Vec<RunRequest>>>,
     packs: Rc<Cell<usize>>,
     pack_failures: usize,
@@ -916,7 +937,13 @@ impl WorkerHost for SpyHost {
         if let Some(tamper) = self.tamper.as_mut() {
             tamper(run);
         }
-        started
+        match (started, self.at_the_end.take()) {
+            (Ok(inner), Some(hook)) => Ok(Box::new(HookedRun {
+                inner,
+                hook: Some(hook),
+            })),
+            (started, _) => started,
+        }
     }
 
     fn pack_out(&mut self, run: &RunRequest) -> Result<(), super::HostFailure> {
@@ -948,6 +975,7 @@ struct Opts {
     /// How many of the first asks to pack out fail.
     pack_failures: usize,
     tamper: Option<Tamper>,
+    at_the_end: Option<Box<dyn FnOnce()>>,
 }
 
 /// What a harness does in the worker's clone.
@@ -966,7 +994,15 @@ impl Opts {
             packs: Rc::default(),
             pack_failures: 0,
             tamper: None,
+            at_the_end: None,
         }
+    }
+
+    /// `hook` runs when the first run reports its end, which is after the
+    /// tick checked its repositories and before it reads the run's results.
+    fn at_the_end(mut self, hook: impl FnOnce() + 'static) -> Self {
+        self.at_the_end = Some(Box::new(hook));
+        self
     }
 
     /// The harness runs `script`.
@@ -1048,6 +1084,7 @@ fn drive<R>(rw: &RunWorld, opts: Opts, body: impl FnOnce(&mut Dispatcher<'_>) ->
         packs: opts.packs.clone(),
         pack_failures: opts.pack_failures,
         tamper: opts.tamper,
+        at_the_end: opts.at_the_end,
     };
     let mut never = NeverPolls;
     let counted = Cell::new(0usize);
@@ -1667,10 +1704,18 @@ fn the_wait_ends_when_a_run_does(checks: &mut Checks) {
         stop,
         StopReason::LockLost,
     );
-    checks.equal("the host was started once", starts.borrow().len(), 1);
-    checks.that(
-        "the run is past holding",
-        rw.run(run).step != RunStep::Holding,
+    // The run's end is taken at the second step, and the ticket still matches
+    // its agent, so its worker chooses it again in that tick (rulings 9-2 and
+    // 8-10): the host is asked for a second run.
+    checks.equal(
+        "the host was started for the run and for the run the next choice made",
+        starts.borrow().len(),
+        2,
+    );
+    checks.equal(
+        "the run is over: its end was taken",
+        rw.run(run).step,
+        RunStep::Ended,
     );
     let beats = heartbeats.borrow().clone();
     // The second tick, at the second step, is the heartbeat the third step
@@ -2852,7 +2897,12 @@ fn push_rejected_loops(checks: &mut Checks) {
 fn closed_by_the_publication(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded();
     let (wire, starts) = (WireHandle::default(), Rc::default());
+    // The ticket is open in the published files, so its worker chooses it
+    // again in the same tick (ruling 9-2), and that run's publication is
+    // answered `ticket_closed` too.
     wire.answer([
+        Answer::Instead(ResultCode::TicketClosed),
+        Answer::Instead(ResultCode::Cancelled),
         Answer::Instead(ResultCode::TicketClosed),
         Answer::Instead(ResultCode::Cancelled),
     ]);
@@ -2860,9 +2910,16 @@ fn closed_by_the_publication(checks: &mut Checks) {
         vec![dispatcher.tick()]
     });
     checks.equal(
-        "sent, cancelled, sent once more",
+        "sent, cancelled, sent once more, for each of the two runs",
         sends(&wire),
-        vec![("sync", 1), ("cancel", 1), ("sync", 1)],
+        vec![
+            ("sync", 1),
+            ("cancel", 1),
+            ("sync", 1),
+            ("sync", 2),
+            ("cancel", 2),
+            ("sync", 2),
+        ],
     );
     let progress = rw.run(run);
     checks.equal(
@@ -3428,6 +3485,14 @@ fn the_run_tip_is_not_published(checks: &mut Checks, rw: &RunWorld, ticket: &Ite
     let Ok(returned) = clone.refname_to_id(&name) else {
         return;
     };
+    // A worker that changed nothing returns the tip it was given.
+    if rw
+        .run(run)
+        .given
+        .is_some_and(|given| given.get(&branch_ref(ticket)) == Some(&returned))
+    {
+        return;
+    }
     checks.that(
         "the published ticket branch does not reach what the run returned for it",
         rw.bare_tip(&branch_ref(ticket)).is_none_or(|published| {
@@ -3805,6 +3870,7 @@ fn run_commits(rw: &RunWorld) -> i64 {
 }
 
 fn one_failing_write(checks: &mut Checks, table: &str) {
+    calls::forget();
     let (rw, ticket, run, _) = seeded_with_a_comment(true);
     let made = MadeHandle::default();
     let script = comments_and_makes_a_ticket(&ticket, &made);
@@ -4150,10 +4216,16 @@ fn a_clone_that_cannot_be_judged(checks: &mut Checks) {
         .clone()
         .path()
         .join("objects/info/commit-graphs/commit-graph-chain");
-    let (waiting, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
+    // A commit-graph in the dispatcher's clone makes the tick skip the whole
+    // repository, so it has to appear between the tick's checks and the
+    // guard: when the run reports its end.
+    let planted = chain.clone();
+    let opts = Opts::new().harness(script).at_the_end(move || {
+        fs::create_dir_all(planted.parent().unwrap()).unwrap();
+        fs::write(&planted, b"").unwrap();
+    });
+    let (waiting, passed) = drive(&rw, opts, |dispatcher| {
         dispatcher.tick();
-        fs::create_dir_all(chain.parent().unwrap()).unwrap();
-        fs::write(&chain, b"").unwrap();
         dispatcher.tick();
         let waiting = (
             rw.run(run),
@@ -4694,7 +4766,10 @@ fn released(
             Some(RunOutcome::Released),
         ),
     );
-    checks.equal("the hold is released", rw.holder(ticket), None);
+    checks.that(
+        "the hold is released (another worker may have taken the ticket since, in the same tick)",
+        rw.holder(ticket).as_deref() != Some(worker),
+    );
     checks.that(
         "the record is gone from the published branch",
         rw.published_file(ticket)
@@ -4761,7 +4836,6 @@ fn an_idle_worker(checks: &mut Checks) {
         let rw = RunWorld::new(&["Ada"]);
         let ticket = rw.ticket(0);
         let base = rw.with_branch(&ticket, OTHER_QUEUE, Some("Ada"));
-        rw.person().takes_off_the_queue_on_primary(&ticket);
         rw.world
             .store
             .update_ticket_state(

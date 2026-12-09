@@ -9,9 +9,10 @@
 //! done in order, and every call's answer has the effect K-12 gives it.
 //!
 //! Task 8 builds the rows `(begin)`, `holding`, `started` and `parked` (for a
-//! run with no pass). Letting go ([`release`], [`let_go`]) is Task 9's: its
-//! stubs only record the call. A run's results (`running` on) are Tasks 9 and
-//! 10's.
+//! run with no pass). Task 9 builds, in the `after` submodule, the rows
+//! `running`, `returned`, `refused` and `letting_go` ([`release`], [`let_go`])
+//! and the guard's one call, [`check`]. A pass's own rows (`passed` on) are
+//! Task 10's.
 //!
 //! Nothing here depends on GPUI.
 
@@ -26,10 +27,10 @@ use super::records::stamp;
 use super::setup::CloneFacts;
 use super::{
     Candidate, ChoiceState, DISPATCHER_NAME, FACTORY_EMAIL, FactoryConfig, FactoryIdentity,
-    FactoryLock, FactoryStore, GuardInput, GuardPass, GuardRefusal, ObserveError, OwedKind,
-    PromptValues, RepositoryUrl, RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep,
-    Serving, StepChange, StoreChoiceState, TakeAlternative, TicketChange, TicketPark, WorkerHost,
-    WorkerRun, prepare_folders, record_fetch, write_pack_in,
+    FactoryLock, FactoryStore, ObserveError, OwedKind, PromptValues, RepositoryUrl, RunEnded,
+    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, Serving, StepChange, StoreChoiceState,
+    TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun, prepare_folders,
+    record_fetch, write_pack_in,
 };
 use super::{WorkerFolders, setup::clone_state};
 use crate::canonical::{
@@ -135,6 +136,15 @@ pub(super) struct Told {
     pub detail: String,
 }
 
+/// What the operator is told, or no longer remembered to have been told
+/// (ruling 9-6): the notices of a tick are applied in the order they
+/// happened in.
+pub(super) enum Voiced {
+    Tell(Told),
+    /// The subject is forgotten: a later wait for the same reason is told.
+    Forget(String),
+}
+
 /// What a call into this module says: the events to print, the notices to
 /// tell, and a stop the dispatcher must take (a key code, a lost lock, the
 /// store). After a stop, nothing more of the tick's runs happens (ruling
@@ -142,7 +152,7 @@ pub(super) struct Told {
 #[derive(Default)]
 pub(super) struct Report {
     pub events: Vec<EventKind>,
-    pub told: Vec<Told>,
+    pub told: Vec<Voiced>,
     pub stop: Option<StopReason>,
 }
 
@@ -205,13 +215,24 @@ fn store_failed<T, E>(report: &mut Report, result: Result<T, E>) -> Option<T> {
 
 /// The operator is told, once per reason, that `ticket`'s run waits.
 fn waits_on(report: &mut Report, repo: &Repo, ticket: &ItemId, reason: &str) {
-    report.told.push(Told {
-        subject: format!("run:{}:{ticket}", repo.name),
+    report.told.push(Voiced::Tell(Told {
+        subject: run_subject(repo, ticket),
         repository: repo.name.clone(),
         ticket: ticket.clone(),
         reason: reason.to_owned(),
         detail: format!("a run on {ticket} in {} waits: {reason}", repo.name),
-    });
+    }));
+}
+
+fn run_subject(repo: &Repo, ticket: &ItemId) -> String {
+    format!("run:{}:{ticket}", repo.name)
+}
+
+/// A run of `ticket` published something, or the ticket was let go: what it
+/// waited for is over, so a later wait for the same reason is told again
+/// (ruling 9-6).
+fn forgets_the_waits(report: &mut Report, repo: &Repo, ticket: &ItemId) {
+    report.told.push(Voiced::Forget(run_subject(repo, ticket)));
 }
 
 fn lock_lost(env: &RunEnv<'_>) -> bool {
@@ -417,6 +438,14 @@ fn candidacy(env: &RunEnv<'_>, agent: &str, ticket: &ItemId, repo: &Repo) -> Can
     };
     let fields: TicketFields = ticket_fields(&file);
     if !fields.problems.is_empty() || fields.queue.is_none() || file.closed_at.is_some() {
+        return Candidacy::No;
+    }
+    // `ticket close` leaves the closure on the published primary and the
+    // ticket's own branch open: the ticket is closed all the same.
+    if file_at(&git, &repo.published_primary(), &ticket_path(ticket))
+        .and_then(|text| parse_ticket(ticket, &text))
+        .is_some_and(|primary| primary.closed_at.is_some())
+    {
         return Candidacy::No;
     }
     let Ok(resolved) = env.service.resolve_repository(&repo.root) else {
@@ -631,28 +660,32 @@ fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
     ) else {
         return Recorded::Waits;
     };
-    send_record(env, run, repo, seq, operation, identity, since, report)
+    send_record(
+        env,
+        run,
+        repo,
+        seq,
+        operation,
+        Some((identity, since)),
+        report,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Sends an owed `worker_record` with its record, or with none to remove it.
 fn send_record(
     env: &RunEnv<'_>,
     run: &RunProgress,
     repo: &Repo,
     seq: i64,
     operation: OperationId,
-    identity: String,
-    since: OffsetDateTime,
+    record: Option<(String, OffsetDateTime)>,
     report: &mut Report,
 ) -> Recorded {
     let written = env.service.write_worker_record(WorkerRecordRequest {
         root: repo.root.clone(),
         ticket: run.ticket.clone(),
         operation_id: operation,
-        record: Some(WorkerRecordValue {
-            worker: identity,
-            since,
-        }),
+        record: record.map(|(worker, since)| WorkerRecordValue { worker, since }),
     });
     let paid = |report: &mut Report| {
         store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_some()
@@ -807,6 +840,10 @@ fn send_sync(
         let code = env.publisher.sync(&repo.root, &run.ticket, &request);
         match code {
             ResultCode::Ok | ResultCode::AlreadyApplied => {
+                if code == ResultCode::Ok {
+                    // Something was published: what a run waited for is over.
+                    forgets_the_waits(report, repo, &run.ticket);
+                }
                 recorded(env, repo, report);
                 return if store_failed(report, env.store.paid(run.run, seq, env.clock.now()))
                     .is_some()
@@ -817,7 +854,11 @@ fn send_sync(
                 };
             }
             ResultCode::DiscoveryPending => {
-                // Published: the same request is sent again.
+                // Published: the same request is sent again. A request sent
+                // again after an earlier tick published at its first sending.
+                if !carried {
+                    forgets_the_waits(report, repo, &run.ticket);
+                }
                 recorded(env, repo, report);
                 pending = true;
             }
@@ -949,32 +990,30 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
             let arguments = &owed.arguments;
             match owed.kind {
                 OwedKind::WorkerRecord => {
-                    let record = arguments.get("record").filter(|record| !record.is_null());
-                    let (Some(worker), Some(since), Ok(operation)) = (
-                        record.and_then(|record| record["worker"].as_str()),
-                        record
-                            .and_then(|record| record["since"].as_str())
-                            .and_then(|text| {
-                                OffsetDateTime::parse(
-                                    text,
-                                    &time::format_description::well_known::Rfc3339,
-                                )
-                                .ok()
-                            }),
-                        OperationId::parse(&owed.id),
-                    ) else {
+                    let Ok(operation) = OperationId::parse(&owed.id) else {
                         continue;
                     };
-                    send_record(
-                        env,
-                        run,
-                        repo,
-                        owed.seq,
-                        operation,
-                        worker.to_owned(),
-                        since,
-                        report,
-                    );
+                    // A removal of the record is journaled with a null record.
+                    let record = arguments.get("record").filter(|record| !record.is_null());
+                    let record = match record {
+                        None => None,
+                        Some(record) => {
+                            let (Some(worker), Some(since)) = (
+                                record["worker"].as_str(),
+                                record["since"].as_str().and_then(|text| {
+                                    OffsetDateTime::parse(
+                                        text,
+                                        &time::format_description::well_known::Rfc3339,
+                                    )
+                                    .ok()
+                                }),
+                            ) else {
+                                continue;
+                            };
+                            Some((worker.to_owned(), since))
+                        }
+                    };
+                    send_record(env, run, repo, owed.seq, operation, record, report);
                 }
                 OwedKind::BringIn => {
                     let oid =
@@ -1029,9 +1068,12 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
             }
         }
         RunStep::Started => started(env, run, repo, report),
+        RunStep::Running => running(env, run, repo, report),
+        RunStep::Returned => returned(env, run, repo, report),
+        RunStep::Refused => refused(env, run, repo, report),
         RunStep::Parked => parked(env, run, repo, None, report),
         RunStep::LettingGo => let_go(env, run, report),
-        // `running` on is Tasks 9 and 10's.
+        // `passed` on is Task 10's.
         _ => {}
     }
 }
@@ -1062,12 +1104,12 @@ fn holding(
     }
     match write_record(env, run, repo, report) {
         Recorded::Done => {}
-        Recorded::Closed => return not_started(env, run, report),
+        Recorded::Closed => return closed_before_a_run(env, run, report),
         Recorded::Waits => return Flow::Wait,
     }
     match publish(env, run, repo, report) {
         Published::Done => {}
-        Published::Closed => return not_started(env, run, report),
+        Published::Closed => return closed_before_a_run(env, run, report),
         Published::Deleted => return park(env, run, "remote_branch_deleted", None, report),
         Published::Conflict(path) => return park(env, run, "conflict", Some(path), report),
         Published::Waits => return Flow::Wait,
@@ -1409,50 +1451,13 @@ pub(super) fn begin(
     }
 }
 
-/// Tick step 6: starts the `release` run of `worker`, which lets go of
-/// `ticket` in `source` through no host (K-9, R-24). Task 9 fills it.
-pub(super) fn release(
-    _env: &mut RunEnv<'_>,
-    worker: &str,
-    _agent: &str,
-    _source: &RepositoryUrl,
-    ticket: &ItemId,
-    _report: &mut Report,
-) {
-    #[cfg(test)]
-    calls::record(calls::Call::Release {
-        worker: worker.to_owned(),
-        ticket: ticket.clone(),
-    });
-    #[cfg(not(test))]
-    let _ = (worker, ticket);
-}
+mod after;
 
-/// A run's `letting_go` step (K-11): the ticket is let go of when it is
-/// flagged or closed, or matches no `take` alternative of the run's agent, or
-/// always in a `release` run. Task 9 fills it.
-pub(super) fn let_go(_env: &mut RunEnv<'_>, run: &RunProgress, _report: &mut Report) {
-    #[cfg(test)]
-    calls::record(calls::Call::LetGo { run: run.run });
-    #[cfg(not(test))]
-    let _ = run;
-}
+pub(super) use after::release;
+use after::{closed_before_a_run, let_go, refused, returned, running};
 
-/// The guard, which only this function calls (R-20); under test it counts its
-/// calls. Phase B's `returned` row is its first caller.
-#[expect(dead_code, reason = "the `returned` row of Task 9's Phase B calls it")]
-pub(super) fn check(
-    repository: &Repository,
-    input: &GuardInput<'_>,
-) -> Result<GuardPass, GuardRefusal> {
-    #[cfg(test)]
-    calls::record_guard();
-    super::guard(repository, input)
-}
-
-/// The calls the stubs of Task 9's code record, for Task 8's tables to ask
-/// whether letting go was called (and for whom), until Task 9 builds it.
-/// Task 9's real `let_go` and `release` keep recording here.
+/// The calls `let_go` and `release` record, for the tables to ask whether
+/// letting go was called (and for whom), and how many times the guard was.
 #[cfg(test)]
 pub(super) mod calls {
     use std::cell::RefCell;

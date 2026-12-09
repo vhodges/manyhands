@@ -772,6 +772,22 @@ fn a_began_status_is_written_once() {
         store.last_run(&source(), &ticket(), "nobody").unwrap(),
         None
     );
+    // The agent of a worker's last run on a ticket (a release run's, ruling
+    // 9-7); `worker` ran two agents on `ticket` and the later is the reviewer.
+    assert_eq!(
+        store.last_agent(&source(), &ticket(), "worker").unwrap(),
+        Some("reviewer".to_owned())
+    );
+    assert_eq!(
+        store
+            .last_agent(&source(), &ticket(), "worker one")
+            .unwrap(),
+        Some("agent".to_owned())
+    );
+    assert_eq!(
+        store.last_agent(&source(), &ticket(), "nobody").unwrap(),
+        None
+    );
     // Each run began at a place of its own that only grows.
     let places: Vec<i64> = [first, second, elsewhere, another_agent]
         .iter()
@@ -1437,6 +1453,7 @@ fn owed_writes_and_atomic_steps() {
         subject: Some(FlagSubject::Commit(oid(7))),
     };
     let comment: ItemId = "01M999J972RWMFD8Y3J9GHES7D".parse().unwrap();
+    let new_ticket_comment: ItemId = "01M967SNG0AHFBB202NQJX61R6".parse().unwrap();
     store
         .advance(
             run,
@@ -1446,7 +1463,13 @@ fn owed_writes_and_atomic_steps() {
                 ended: Some(RunEnded::Exited(0)),
                 outcome: Some(RunOutcome::Refused),
                 ticket: vec![TicketChange::Flag(flag), TicketChange::Release],
-                records: Some(PassRecords::of(&pass(), vec![comment.clone()])),
+                records: Some(PassRecords::of(
+                    &pass(),
+                    vec![
+                        (ticket(), vec![comment.clone()]),
+                        (other_ticket(), vec![new_ticket_comment.clone()]),
+                    ],
+                )),
                 pass: Some(pass()),
                 ..StepChange::default()
             },
@@ -1470,7 +1493,7 @@ fn owed_writes_and_atomic_steps() {
     if !snapshot.published_by_factory(oid(1)) || !snapshot.published_by_factory(oid(3)) {
         wrong.push("the commits of the pass are recorded".to_owned());
     }
-    if count(&store, "published_comments") != 1
+    if count(&store, "published_comments") != 2
         || number(
             &store,
             "SELECT COUNT(*) FROM published_commits WHERE began = 'open'",
@@ -1577,7 +1600,7 @@ fn owed_writes_and_atomic_steps() {
         records: Some(PassRecords {
             commits: vec![oid(8)],
             began: Some("open".to_owned()),
-            comments: vec![comment.clone()],
+            comments: vec![(other_ticket(), vec![comment.clone()])],
         }),
         ..StepChange::default()
     };
