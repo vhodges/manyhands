@@ -21,6 +21,7 @@ mod config;
 mod diff;
 mod digest;
 mod dispatcher;
+mod exchange;
 mod governance;
 mod guard;
 mod history;
@@ -36,11 +37,13 @@ mod prompt;
 mod prompt_gate;
 mod read;
 mod records;
+mod run;
 mod setup;
 mod status;
 mod store;
 mod take;
 mod url;
+mod worker;
 mod workflow;
 mod write;
 
@@ -60,7 +63,11 @@ pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
-    ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+    Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+};
+pub use exchange::{
+    ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
+    delete_run_refs, index_returned, prepare_folders, read_returned, write_pack_in,
 };
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
@@ -86,8 +93,10 @@ pub use read::{
     read_definition_set, read_definition_tree,
 };
 pub use records::{
-    DispatcherStateRecord, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind, TicketEventKind,
-    TicketStateRecord, next_sequence, running,
+    DispatcherStateRecord, FlagSubject, OwedKind, OwedWrite, PassRecords, RecordsSnapshot,
+    RepositoryRecord, RunEnded, RunKind, RunOutcome, RunProgress, RunRecord, RunStep, StepChange,
+    StopKind, TicketChange, TicketEventKind, TicketFlag, TicketPark, TicketStateRecord,
+    next_sequence, running,
 };
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
@@ -101,6 +110,12 @@ pub use store::{
 };
 pub use take::TakeAlternative;
 pub use url::RepositoryUrl;
+#[cfg(test)]
+pub use worker::{FailAt, FakeHarness, SlowHost, TestHost};
+pub use worker::{
+    Harness, HarnessEnd, HarnessInvocation, HostFailure, RunEnd, RunRequest, WorkerHost, WorkerRun,
+    pack_worker, prepare_worker,
+};
 pub use workflow::{Action, QueueDefinition, Workflow, parse_workflow};
 pub use write::{
     AgentFields, AgentPatch, DefinitionWrite, DefinitionWriteRefusal, MetadataPair, MetadataValue,
@@ -130,6 +145,10 @@ mod config_tests;
 mod diff_tests;
 #[cfg(test)]
 mod dispatcher_tests;
+#[cfg(test)]
+mod end_to_end_tests;
+#[cfg(test)]
+mod exchange_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
@@ -163,6 +182,10 @@ mod read_tests;
 #[cfg(test)]
 mod records_tests;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod run_tests;
+#[cfg(test)]
 mod setup_tests;
 #[cfg(test)]
 mod status_tests;
@@ -172,6 +195,8 @@ mod store_tests;
 mod table_tests;
 #[cfg(test)]
 mod url_tests;
+#[cfg(test)]
+mod worker_tests;
 #[cfg(test)]
 mod workflow_tests;
 #[cfg(test)]

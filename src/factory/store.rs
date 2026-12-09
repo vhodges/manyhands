@@ -27,6 +27,9 @@ const APPROVALS_MIGRATION: &str = "definition_approvals";
 /// The migration that creates the dispatcher's tables.
 pub(super) const DISPATCHER_MIGRATION: &str = "dispatcher";
 
+/// The migration that creates the runs' progress and owed writes (Cycle 06b).
+pub(super) const RUNS_MIGRATION: &str = "runs";
+
 /// What can go wrong with the store.
 #[derive(Debug)]
 pub enum FactoryStoreError {
@@ -554,7 +557,7 @@ const APPROVALS_SQL: &str = "CREATE TABLE IF NOT EXISTS store_migrations (name T
              INSERT INTO store_migrations (name) VALUES ('definition_approvals');";
 
 /// The SQL of the `dispatcher` migration (Cycle 06), with its own record.
-const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);
+pub(super) const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);
              INSERT INTO factory_sequence (id, value) VALUES (1, 0);
              CREATE TABLE factory_repositories (
                source TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL,
@@ -588,10 +591,40 @@ const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEGER PRIMARY 
              CREATE TABLE pending_polls (source TEXT PRIMARY KEY, request_id TEXT NOT NULL, started_at TEXT NOT NULL);
              INSERT INTO store_migrations (name) VALUES ('dispatcher');";
 
+/// The SQL of the `runs` migration (Cycle 06b, R-6): a run's progress and the
+/// writes it owes, in tables of their own so that Cycle 06's rows stay as they
+/// were. `ended` is `exited:<status>`, `failed:<reason>`, `interrupted` or
+/// `not_started`; `given` is a JSON object of full ref name to object ID and
+/// `pass` the persisted guard pass; an owed write's `arguments` are JSON.
+const RUNS_SQL: &str = "CREATE TABLE run_progress (
+               run INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN ('run', 'release')),
+               step TEXT NOT NULL CHECK (step IN ('holding', 'started', 'running', 'returned', 'passed',
+                 'refused', 'integrated', 'parked', 'published', 'letting_go', 'ended')),
+               ended TEXT,
+               outcome TEXT CHECK (outcome IS NULL OR outcome IN
+                 ('published', 'no_change', 'refused', 'parked', 'released')),
+               window_began TEXT,
+               pack_owed INTEGER NOT NULL DEFAULT 0 CHECK (pack_owed IN (0, 1)),
+               window_ended TEXT,
+               given TEXT,
+               pass TEXT,
+               updated_at TEXT NOT NULL);
+             CREATE TABLE run_owed (
+               run INTEGER NOT NULL,
+               seq INTEGER NOT NULL,
+               kind TEXT NOT NULL CHECK (kind IN ('sync', 'worker_record', 'bring_in')),
+               id TEXT NOT NULL,
+               arguments TEXT NOT NULL,
+               paid_at TEXT,
+               PRIMARY KEY (run, seq));
+             INSERT INTO store_migrations (name) VALUES ('runs');";
+
 /// The migrations in the order they apply (R-2). Each one's SQL records it.
-const MIGRATIONS: [(&str, &str); 2] = [
+const MIGRATIONS: [(&str, &str); 3] = [
     (APPROVALS_MIGRATION, APPROVALS_SQL),
     (DISPATCHER_MIGRATION, DISPATCHER_SQL),
+    (RUNS_MIGRATION, RUNS_SQL),
 ];
 
 /// Creates what is missing, one migration at a time: check, then take the
