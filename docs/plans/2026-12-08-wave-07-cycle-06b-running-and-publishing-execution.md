@@ -52,7 +52,11 @@ Pairs of tasks that share a file or an interface, and each task against itself:
 
 ## Tasks
 
+- Task 1: complete (commits `303161d8..49f667bc`, review clean: spec ✅, approved, 0 Critical, 0 Important, 8 Minor). The seam (`src/repository/transport/local_remote.rs`, six `#[cfg(test)]` places in `operation.rs` and `remote.rs`) and `RemoteWorld`; tests `repository::transport::local_remote_tests::{a_poll_fetches_through_the_seam, item_sync_publishes_and_verifies_through_the_seam, the_seam_fails_closed}`, 1 passed each; check, fmt and clippy clean. Minor findings: place 6 (`download_push_target`) is reached by no test yet (only `acquire_push_target` reaches it); its same-host check answers itself; `LocalRemoteGuard` lacks `#[must_use]`; `RemoteWorld` drops its tempdir before its service (a Windows leak); `host_trust` is `pub(in super::super)`; a mid-file `use` block; the place 1, 3 and 4 code written twice; a shallow red run. Ruling 1-1: Minors 2 to 4 (synthetic host at place 6, `#[must_use]`, drop order) are carried into Task 2's dispatch as fixture fixes, since Task 2 is the first to build on `RemoteWorld`; the rest are parked for the final review — cheap now, and the guard's `#[must_use]` closes the one way the seam fails open — costs a few lines in Task 2's diff if wrong.
+
 ## Red Runs
+
+- Task 1: the three tests against `redirect` and `redirected` stubs that panic: each 1 test, FAILED at the stub (the fixture calls `redirect`, so the run shows the tests stand on the seam; the review found that a missing hook at places 1 to 5 turns each `ok` assertion red).
 
 ## Gate Runs
 
