@@ -10,7 +10,7 @@ manyhands_kind: document
 
 `scripts/ticket-loop` runs one harness over a hand-written list of tickets, in one clone, and has the agent hand-edit Manyhands files. This Wave replaces it with an optional, configurable factory in Manyhands. People put tickets in queues and give them a priority and an assignee. Agents defined in the repository take work from those queues and run in sandboxed workers that hold no key. A dispatcher checks every run's work, publishes it, and closes a ticket only after a person has approved it. A repository without factory definitions is unchanged, apart from the new optional fields and the ready order.
 
-Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, nine since Cycle 06 was split in two on 2026-12-07. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
+Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, ten since Cycle 06 was split in two on 2026-12-07 and Cycle 06b on 2026-12-08. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
 
 Each ticket is one Cycle with its own branch and worktree, and carries `wave: "07"` and its `cycle` number as front-matter fields. Tick a ticket's last box when `ticket close` has merged it.
 
@@ -26,7 +26,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Implementation Cycles
 
-Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycle 07 on Cycle 06b, and Cycle 08 on Cycles 02, 06b and 07.
+Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycles 06c and 07 on Cycle 06b, and Cycle 08 on Cycles 02, 06b, 06c and 07.
 
 ### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
 
@@ -83,10 +83,20 @@ Split on 2026-12-07 by the owner's decision, made while the Cycle was planned (i
 
 ### Cycle 06b, vh-ydygm: The dispatcher: running, checking and publishing
 
-- [ ] The worker record, the exchange, the fake harness, the guard and publishing
-- [ ] The `close` and `notify` actions, notices and rails
-- [ ] Parked tickets, restart recovery, `factory clear`, `status --watch` and `--id`, and the test seam for publication
-- [ ] The end-to-end library test with a fake harness, and one SSH case
+Split on 2026-12-08 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle runs workers, checks and publishes their work, flags and parks tickets; Cycle 06c closes, notifies, applies the rails and clears. Cycle 07 can run alongside Cycle 06c.
+
+- [ ] The test seam for publication, the factory's synchronization, the worker record, bringing in and adoption
+- [ ] The store's runs, the exchange, the worker host and the fake harness
+- [ ] Runs in the tick: the guard, publishing, flags, parks, letting go and restart
+- [ ] The end-to-end library test with a fake harness
+- [ ] Reviewed and closed
+
+### Cycle 06c, vh-0z35y: The dispatcher: closing, notices, rails and operating commands
+
+- [ ] The `close` action, with a close that stops when the ticket or the primary moved, and the `notify` action
+- [ ] Notices about tickets to their people, and the rails
+- [ ] `factory stop --now`, `factory clear`, `factory status --watch` and `--id`, and the findings carried from Cycle 06
+- [ ] One SSH case: the dispatcher publishes and closes
 - [ ] Reviewed and closed
 
 ### Cycle 07, vh-pwd36: Workers: sandbox, network, harnesses and logins
