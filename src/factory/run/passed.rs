@@ -11,8 +11,8 @@ use git2::Repository;
 use super::super::dispatcher::EventKind;
 use super::super::{RunOutcome, RunProgress, RunStep, StepChange, delete_run_refs};
 use super::{
-    Brought, Published, Repo, Report, RunEnv, bring_in, forgets_the_waits, letting_go, park,
-    poll_run, publish, store_failed, waits_on,
+    Brought, Published, Repo, Report, RunEnv, after::reload, bring_in, forgets_the_waits,
+    letting_go, park, poll_run, publish, store_failed, waits_on,
 };
 use crate::canonical::ItemId;
 use crate::repository::repository_error_code;
@@ -81,6 +81,19 @@ pub(super) fn passed(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repor
         let Some(tip) = pass.refs.get(&Repo::branch(&new)) else {
             continue;
         };
+        // A branch that already holds the pass's tip (an earlier tick adopted
+        // it) is not adopted again.
+        let adopted = Repository::open(&repo.root)
+            .ok()
+            .and_then(|git| {
+                git.refname_to_id(&Repo::branch(&new)).ok().map(|local| {
+                    local == *tip || git.graph_descendant_of(local, *tip).unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if adopted {
+            continue;
+        }
         if let Err(error) = env.service.adopt_context(&repo.root, &new, *tip) {
             waits_on(
                 report,
@@ -127,7 +140,7 @@ pub(super) fn passed(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repor
         &StepChange::default(),
     );
     if store_failed(report, advanced).is_some() {
-        let Some(Some(progress)) = store_failed(report, env.store.run_progress(run.run)) else {
+        let Some(progress) = reload(env, run.run, report) else {
             return;
         };
         integrated(env, &progress, repo, report);
@@ -197,15 +210,18 @@ pub(super) fn integrated(
         run: run.run,
         commits: pass.new_commits.len(),
     });
-    finish_published(env, run, report);
+    finish_published(env, run, repo, report);
 }
 
 /// The `published` row: what the run waited for is over, and the run goes to
 /// letting go with outcome `published`.
-pub(super) fn finish_published(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) {
-    if let Some(repo) = super::repo_of(env, &run.source) {
-        forgets_the_waits(report, repo, &run.ticket);
-    }
+pub(super) fn finish_published(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) {
+    forgets_the_waits(report, repo, &run.ticket);
     let advanced = env.store.advance(
         run.run,
         RunStep::LettingGo,
@@ -221,9 +237,9 @@ pub(super) fn finish_published(env: &mut RunEnv<'_>, run: &RunProgress, report: 
 }
 
 /// A parked run's new tickets are still brought in and published (K-11), in ID
-/// order. Whether the park can go on: a branch that waits holds the park for
-/// the next tick; one that cannot be published at all (a conflict, a closure)
-/// is left with its work on its local branch.
+/// order. Whether the park can go on: a branch that waits holds the park at
+/// `parked` for the next tick, and a conflict is told once under `run:`, as at
+/// `passed` and `integrated` (ruling 10-18).
 pub(super) fn publish_new_tickets(
     env: &mut RunEnv<'_>,
     run: &RunProgress,
@@ -233,11 +249,19 @@ pub(super) fn publish_new_tickets(
     for new in new_tickets(run) {
         match bring_in(env, run, repo, &new, None, report) {
             Brought::Done => {}
-            Brought::Conflict(_) => continue,
+            Brought::Conflict(_) => {
+                waits_on(report, repo, &run.ticket, "conflict");
+                return false;
+            }
             Brought::Waits => return false,
         }
-        if publish(env, run, repo, &new, report) == Published::Waits {
-            return false;
+        match publish(env, run, repo, &new, report) {
+            Published::Done => {}
+            Published::Conflict(_) => {
+                waits_on(report, repo, &run.ticket, "conflict");
+                return false;
+            }
+            Published::Closed | Published::Deleted | Published::Waits => return false,
         }
     }
     true

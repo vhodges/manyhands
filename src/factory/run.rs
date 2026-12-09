@@ -105,6 +105,12 @@ pub(super) struct Counts {
     /// How many requests each branch's publication sent, by run and ticket
     /// (ruling 10-15).
     publications: HashMap<(i64, String), usize>,
+    /// What a synchronization `pay_owed` sent again was stopped by, by run and
+    /// ticket, for the run's step to carry out (K-12): `merge_required` and
+    /// `push_rejected` poll, record and bring in again before a new request;
+    /// `ticket_closed` and `remote_branch_deleted` park (or end the run before
+    /// it) without a second request.
+    stopped: HashMap<(i64, String), Synced>,
 }
 
 /// What a run's steps read and write: the library, the store, the host that
@@ -808,6 +814,7 @@ fn nothing_to_publish(git: &Repository, repo: &Repo, ticket: &ItemId) -> bool {
 }
 
 /// How a synchronization ended, once K-12's effect of its answers is done.
+#[derive(Clone, Copy)]
 enum Synced {
     /// Published (or already so), paid.
     Done,
@@ -935,6 +942,14 @@ enum Published {
     Waits,
 }
 
+/// Whether `run` has already sent `ticket`'s branch a synchronization request.
+fn sent_before(run: &RunProgress, ticket: &ItemId) -> bool {
+    run.owed.iter().any(|owed| {
+        owed.kind == OwedKind::Sync
+            && owed.arguments["ticket"].as_str() == Some(&ticket.to_string())
+    })
+}
+
 /// "Publish" (Part G) `ticket`'s branch: record the dispatcher's commits,
 /// check the lock, `owe(sync)`, send, and give each answer its effect. A
 /// request that stops at `merge_required` is followed by a poll, a bring-in
@@ -949,7 +964,41 @@ fn publish(
     ticket: &ItemId,
     report: &mut Report,
 ) -> Published {
-    let mut looked = *ticket == run.ticket;
+    // What a resend of this branch's owed request was stopped by (K-12).
+    if let Some(stopped) = env.counts.stopped.remove(&(run.run, ticket.to_string())) {
+        match stopped {
+            Synced::Closed | Synced::Deleted => {
+                let code = if matches!(stopped, Synced::Closed) {
+                    ResultCode::TicketClosed
+                } else {
+                    ResultCode::RemoteBranchDeleted
+                };
+                if *ticket != run.ticket {
+                    waits_on(report, repo, &run.ticket, code.as_str());
+                    return Published::Waits;
+                }
+                return if matches!(stopped, Synced::Closed) {
+                    Published::Closed
+                } else {
+                    Published::Deleted
+                };
+            }
+            _ => {
+                if !poll_run(env, repo, &run.ticket, report) {
+                    return Published::Waits;
+                }
+                match bring_in(env, run, repo, ticket, None, report) {
+                    Brought::Done => {}
+                    Brought::Conflict(path) => return Published::Conflict(path),
+                    Brought::Waits => return Published::Waits,
+                }
+            }
+        }
+    }
+    // A branch the clone has no tracking ref for is polled for only when this
+    // run already sent it a request, so that what an earlier tick sent and no
+    // poll brought in is not sent again (ruling 10-17).
+    let mut looked = *ticket == run.ticket || !sent_before(run, ticket);
     loop {
         if !record_dispatcher_commits(env, run, repo, ticket, report) {
             return Published::Waits;
@@ -1034,12 +1083,22 @@ fn publish(
 // -- the tick's calls -------------------------------------------------------
 
 /// The ticket an owed write was owed for: the one its arguments name, which is
-/// a new ticket's for a write of a new ticket's branch, else the run's.
-fn owed_ticket(arguments: &serde_json::Value, run: &RunProgress) -> ItemId {
-    arguments["ticket"]
+/// a new ticket's for a write of a new ticket's branch. Arguments that name no
+/// readable ticket fail closed (ruling 10-19): nothing is sent, and the run
+/// waits and tells `owed_write_unreadable`.
+fn owed_ticket(
+    arguments: &serde_json::Value,
+    repo: &Repo,
+    run: &RunProgress,
+    report: &mut Report,
+) -> Option<ItemId> {
+    let ticket = arguments["ticket"]
         .as_str()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or_else(|| run.ticket.clone())
+        .and_then(|text| text.parse().ok());
+    if ticket.is_none() {
+        waits_on(report, repo, &run.ticket, "owed_write_unreadable");
+    }
+    ticket
 }
 
 /// Tick step 2: every write an unended run owes is sent again under its ID
@@ -1088,8 +1147,9 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                 OwedKind::BringIn => {
                     let oid =
                         |name: &str| arguments[name].as_str().and_then(|t| Oid::from_str(t).ok());
-                    if let (Some(from), Some(to)) = (oid("from"), oid("to")) {
-                        let ticket = owed_ticket(arguments, run);
+                    if let (Some(from), Some(to)) = (oid("from"), oid("to"))
+                        && let Some(ticket) = owed_ticket(arguments, repo, run, report)
+                    {
                         apply_owed_bring_in(env, run, repo, &ticket, owed.seq, from, to, report);
                     }
                 }
@@ -1112,8 +1172,22 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
             let Ok(request) = RequestId::parse(&owed.id) else {
                 continue;
             };
-            let ticket = owed_ticket(&owed.arguments, run);
-            send_sync(env, run, repo, &ticket, owed.seq, request, true, report);
+            let Some(ticket) = owed_ticket(&owed.arguments, repo, run, report) else {
+                continue;
+            };
+            // The resend is a sending of the branch's publication in this
+            // tick (ruling 10-15), and what stopped it is carried into the
+            // run's step (K-12).
+            *env.counts
+                .publications
+                .entry((run.run, ticket.to_string()))
+                .or_default() += 1;
+            let sent = send_sync(env, run, repo, &ticket, owed.seq, request, true, report);
+            if matches!(sent, Synced::Retry | Synced::Closed | Synced::Deleted) {
+                env.counts
+                    .stopped
+                    .insert((run.run, ticket.to_string()), sent);
+            }
         }
     }
 }
@@ -1123,12 +1197,13 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
 /// its step. `polled`: the repository was just polled for this run (by
 /// `begin`), so `holding` does not poll again (ruling 8-6).
 pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, report: &mut Report) {
-    if report.stop.is_some() || run.owed.iter().any(|owed| owed.paid_at.is_none()) {
+    if report.stop.is_some() {
         return;
     }
     let Some(repo) = repo_of(env, &run.source) else {
         // A repository `factory.toml` still lists but the tick skips is Cycle
-        // 06's to tell (`skip:`); one it no longer lists is this run's (10-5).
+        // 06's to tell (`skip:`); one it no longer lists is this run's (10-5),
+        // whether or not the run owes a write.
         if !env
             .config
             .repositories
@@ -1139,6 +1214,9 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         }
         return;
     };
+    if run.owed.iter().any(|owed| owed.paid_at.is_none()) {
+        return;
+    }
     if run.kind == RunKind::Release {
         let_go(env, run, report);
         return;
@@ -1156,7 +1234,7 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         RunStep::Parked => parked(env, run, repo, None, report),
         RunStep::Passed => passed(env, run, repo, report),
         RunStep::Integrated => integrated(env, run, repo, report),
-        RunStep::Published => finish_published(env, run, report),
+        RunStep::Published => finish_published(env, run, repo, report),
         RunStep::LettingGo => let_go(env, run, report),
         RunStep::Ended => {}
     }
@@ -1500,6 +1578,8 @@ fn parked(
     if store_failed(report, advanced).is_none() {
         return;
     }
+    // A park releases the hold: what the run waited for is over (ruling 10-16).
+    forgets_the_waits(report, repo, &run.ticket);
     if let Some(reason) = reason {
         report.events.push(EventKind::Parked {
             repository: repo.name.clone(),

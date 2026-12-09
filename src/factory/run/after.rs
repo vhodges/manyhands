@@ -55,7 +55,7 @@ fn request_of(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo) -> RunRequest {
     }
 }
 
-fn reload(env: &RunEnv<'_>, run: i64, report: &mut Report) -> Option<RunProgress> {
+pub(super) fn reload(env: &RunEnv<'_>, run: i64, report: &mut Report) -> Option<RunProgress> {
     store_failed(report, env.store.run_progress(run)).flatten()
 }
 

@@ -6127,6 +6127,30 @@ fn after_a_run_publishes() {
             "a pass that names only a new ticket: nothing is brought into or published for the ticket's own branch",
             a_pass_that_names_only_a_new_ticket,
         ),
+        (
+            "a run that owes a write when its repository leaves factory.toml: waits, told once with repository_not_listed, nothing sent",
+            a_delisted_repository_with_an_owed_write,
+        ),
+        (
+            "an owed synchronization whose resend answers merge_required: cancelled, sent once more, then polled, brought in again and published under a new request, with no stopped second request",
+            an_owed_resend_answers_merge_required,
+        ),
+        (
+            "owed arguments that name no ticket fail closed: nothing sent, the run waits, told once with owed_write_unreadable",
+            owed_arguments_with_no_ticket,
+        ),
+        (
+            "a lost lock between a new ticket's publication and the ticket's: nothing more is sent that tick, and the next goes on without publishing the new ticket twice",
+            a_lost_lock_between_two_branches,
+        ),
+        (
+            "a person's local commit and a person's published commit during the run: both merges, the worker's tip as Merge factory run and the published branch as Merge published ticket branch",
+            a_local_and_a_published_commit,
+        ),
+        (
+            "a park forgets the run: subject of a wait the run told earlier, so that a later wait is told again",
+            a_park_forgets_the_run_subject,
+        ),
     ]);
 }
 
@@ -6222,10 +6246,22 @@ fn a_pass_with_a_new_ticket(checks: &mut Checks) {
             .wire(&wire)
             .at_the_end(move || moved.set(Some(person.moves_primary("other.txt", "other\n"))))
     };
-    let ticks = drive(&rw, opts, |dispatcher| {
-        vec![dispatcher.tick(), dispatcher.tick()]
+    let (ticks, mark) = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        let mark = wire.log().len();
+        (vec![first, dispatcher.tick()], mark)
     });
     let events = events_of(&ticks);
+    let before_the_first_request = wire.log()[mark..]
+        .iter()
+        .take_while(|sent| !matches!(sent, Sent::Sync { .. }))
+        .filter(|sent| matches!(sent, Sent::Poll { .. }))
+        .count();
+    checks.equal(
+        "one poll, the passed row's, before the first request: a first publication is not preceded by another (10-17)",
+        before_the_first_request,
+        1,
+    );
     ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
     let (Some(pass), Some(moved)) = (rw.run(run).pass, moved.get()) else {
         checks.that("a pass is stored and the primary moved", false);
@@ -6737,9 +6773,24 @@ fn merge_required_four_times_at_publication(checks: &mut Checks) {
             rw.run_refs(run).is_empty(),
         );
         the_run_tip_is_not_published(checks, &rw, &ticket, run);
+        let log = wire.log();
+        let polled_in_tick_2 = log
+            .iter()
+            .rposition(|sent| matches!(sent, Sent::Sync { .. }))
+            .is_some_and(|last| {
+                log[last..]
+                    .iter()
+                    .any(|sent| matches!(sent, Sent::Poll { .. }))
+            });
         let third = dispatcher.tick();
-        (after_second, vec![first, second, third])
+        ((after_second, polled_in_tick_2), vec![first, second, third])
     });
+    let (after_second, polled_in_tick_2) = after_second;
+    checks.equal(
+        "the poll before the fifth request was the run's own, made in tick 2 after the fourth request's resend, not one of tick 3's",
+        polled_in_tick_2,
+        true,
+    );
     checks.equal(
         "four requests, four cancellations, the run waiting at integrated with nothing owed and its refs kept",
         after_second,
@@ -7731,5 +7782,296 @@ fn a_pass_that_names_only_a_new_ticket(checks: &mut Checks) {
         "the new ticket's comment is recorded as the factory's",
         rw.recorded_comments(),
         comments_of(&made, run),
+    );
+}
+
+fn a_delisted_repository_with_an_owed_write(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let (starts, wire) = (Rc::default(), WireHandle::default());
+    rw.world
+        .store
+        .owe(
+            run,
+            OwedKind::Sync,
+            &RequestId::new().to_string(),
+            &serde_json::json!({ "ticket": ticket.to_string() }),
+        )
+        .unwrap();
+    let mut config = rw.world.config.clone();
+    config.repositories.clear();
+    drive(
+        &rw,
+        Opts::new().config(config).starts(&starts).wire(&wire),
+        |dispatcher| {
+            dispatcher.tick();
+            dispatcher.tick();
+        },
+    );
+    checks.equal(
+        "the run waits at its step with its write still owed",
+        (rw.run(run).step, unpaid(&rw.run(run), OwedKind::Sync)),
+        (RunStep::Holding, 1),
+    );
+    checks.equal(
+        "nothing was sent and no host was started",
+        (wire.syncs().len(), starts.borrow().len()),
+        (0, 0),
+    );
+    checks.equal(
+        "the operator is told once, in two ticks, with repository_not_listed",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (
+            vec![(rw.run_subject(&ticket), "repository_not_listed".to_owned())],
+            vec!["repository_not_listed".to_owned()],
+        ),
+    );
+}
+
+fn owed_arguments_with_no_ticket(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let wire = WireHandle::default();
+    rw.world
+        .store
+        .owe(
+            run,
+            OwedKind::Sync,
+            &RequestId::new().to_string(),
+            &serde_json::json!({}),
+        )
+        .unwrap();
+    drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        dispatcher.tick();
+        dispatcher.tick();
+    });
+    checks.equal(
+        "nothing is sent, and the run waits at its step with the write owed",
+        (
+            wire.syncs().len(),
+            rw.run(run).step,
+            unpaid(&rw.run(run), OwedKind::Sync),
+        ),
+        (0, RunStep::Holding, 1),
+    );
+    checks.equal(
+        "the operator is told once, in two ticks, with owed_write_unreadable",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (
+            vec![(rw.run_subject(&ticket), "owed_write_unreadable".to_owned())],
+            vec!["owed_write_unreadable".to_owned()],
+        ),
+    );
+}
+
+fn an_owed_resend_answers_merge_required(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    // The first request answers busy and stays owed; before its resend in
+    // tick 3 a person publishes, so the resend finds the branch diverged.
+    wire.answer([Answer::Instead(ResultCode::Busy)]);
+    let late = Rc::new(Cell::new(None));
+    {
+        let (person, ticket, late) = (rw.person(), ticket.clone(), late.clone());
+        wire.before_sync(2, move || {
+            late.set(Some(person.pushes_file(
+                &ticket,
+                "late-1.txt",
+                "A late word.\n",
+            )));
+        });
+    }
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "tick 2 sent the first request (busy); tick 3 sent it again, cancelled it, sent it once more, and then sent one new request: no request of the step went out before the poll and the bring-in",
+        sends(&wire),
+        vec![
+            ("sync", 1),
+            ("sync", 1),
+            ("cancel", 1),
+            ("sync", 1),
+            ("sync", 2),
+        ],
+    );
+    let requests = wire.sync_requests();
+    checks.that(
+        "a poll came between the resend and the new request",
+        requests.len() == 2 && polled_between(&wire, requests[0], requests[1]),
+    );
+    let bare = rw.bare_repository();
+    checks.that(
+        "the published branch holds the late commit",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| late.get().is_some_and(|late| reaches(&bare, tip, late))),
+    );
+}
+
+fn a_lost_lock_between_two_branches(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
+    // The lock is taken during the new ticket's request, which is made: the
+    // ticket's own request is not sent.
+    {
+        let person = rw.person();
+        wire.before_sync(1, move || person.takes_the_lock());
+    }
+    let (stopped, after_stop) = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        dispatcher.tick();
+        let second = dispatcher.tick();
+        (second.stop, (rw.run(run).step, wire.syncs().len()))
+    });
+    checks.equal(
+        "the dispatcher stops for the lock, the run stays at integrated, and only the new ticket was sent",
+        (stopped, after_stop),
+        (Some(StopReason::LockLost), (RunStep::Integrated, 1)),
+    );
+    // A new dispatcher takes the lock again and goes on.
+    let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        vec![dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    let Some(new) = made.borrow().tickets.first().cloned() else {
+        checks.that("the worker made a ticket", false);
+        return;
+    };
+    checks.equal(
+        "the next tick publishes the ticket only: the new ticket is not sent twice",
+        wire.syncs()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![new.clone(), ticket.clone()],
+    );
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "published and run_ended are printed by the tick that finished it",
+        run_events(&events, run, &ticket),
+        vec!["published", "run_ended"],
+    );
+    if let Some(pass) = rw.run(run).pass {
+        branch_holds_the_run(checks, &rw, &new, &pass);
+        branch_holds_the_run(checks, &rw, &ticket, &pass);
+    }
+}
+
+fn a_local_and_a_published_commit(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let person = rw.person();
+    let theirs = Rc::new(Cell::new(None));
+    let local = Rc::new(Cell::new(None));
+    let opts = {
+        let (theirs, local, ticket) = (theirs.clone(), local.clone(), ticket.clone());
+        Opts::new().harness(script).wire(&wire).at_the_end(move || {
+            // The clone's own commit keeps a poll from moving its branch to
+            // the published one, so both merges are the dispatcher's.
+            local.set(Some(person.commits_locally(
+                &ticket,
+                &ticket_text(&ticket, "build", "Body.\nA local word.\n", Some("Ada")),
+            )));
+            theirs.set(Some(person.pushes_file(
+                &ticket,
+                "person.txt",
+                "A person's word.\n",
+            )));
+        })
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    let (Some(pass), Some(local), Some(theirs)) = (rw.run(run).pass, local.get(), theirs.get())
+    else {
+        checks.that("a pass is stored and the person committed twice", false);
+        return;
+    };
+    let bare = rw.bare_repository();
+    branch_holds_the_run(checks, &rw, &ticket, &pass);
+    checks.that(
+        "the published branch holds both of the person's commits",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| reaches(&bare, tip, local) && reaches(&bare, tip, theirs)),
+    );
+    for message in [
+        format!("Merge factory run {run} into ticket {ticket}"),
+        format!("Merge published ticket branch into ticket {ticket}"),
+    ] {
+        checks.that(
+            "a merge of the dispatcher's with this message is published, recorded as the factory's",
+            merge_made(&rw, &ticket, base, &message).is_some_and(|merge| is_recorded(&rw, merge)),
+        );
+    }
+    checks.equal(
+        "one request, with no cancellation",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+}
+
+fn a_park_forgets_the_run_subject(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let wire = WireHandle::default();
+    let script = once(edits_the_body(&ticket, WORKER_BODY));
+    let person = rw.person();
+    // When the results are read the clone has lost its identity, so the run
+    // waits at `passed` and tells identity_required; a person's conflicting
+    // edit has landed too, so that with the identity back the run parks.
+    let opts = {
+        let (person, ticket) = (person.clone(), ticket.clone());
+        Opts::new().harness(script).wire(&wire).at_the_end(move || {
+            person.changes_identity(false);
+            person.pushes_ticket(&ticket, "build", PERSON_BODY, true);
+        })
+    };
+    let (told_while_waiting, ticks) = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        let told = rw.told(&rw.run_subject(&ticket));
+        person.changes_identity(true);
+        (told, vec![first, second, dispatcher.tick()])
+    });
+    let events = events_of(&ticks);
+    checks.equal(
+        "fixture: the run told identity_required while it waited at passed",
+        told_while_waiting,
+        Some("identity_required".to_owned()),
+    );
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Parked);
+    checks.equal(
+        "the ticket is parked for the conflict and its hold released",
+        (
+            rw.parked(&ticket).map(|parked| parked["reason"].clone()),
+            rw.holder(&ticket),
+        ),
+        (Some(serde_json::json!("conflict")), None),
+    );
+    checks.equal(
+        "the run: subject is forgotten with the hold (10-16): only the park is held as told; both notices were written, once each",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (
+            vec![(
+                format!("park:{REPOSITORY}:{ticket}:{run}"),
+                "conflict".to_owned(),
+            )],
+            vec!["identity_required".to_owned(), "conflict".to_owned()],
+        ),
+    );
+    checks.equal(
+        "parked and run_ended are printed",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "parked", "run_ended"],
     );
 }
