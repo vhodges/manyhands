@@ -11,6 +11,12 @@
 //! synchronization refuses `repo sync` before it would merge or push the
 //! primary, which it only fast-forwards there.
 //!
+//! The factory's binding (`SyncBinding::factory`) is the exception: it
+//! makes the same request as `item sync` but does not merge. It refuses
+//! divergent history, which is answered `merge_required`, and the
+//! dispatcher brings the branch up to date itself before it sends the
+//! request again (K-2, R-2).
+//!
 //! A merge that conflicts is left in the target worktree, with the
 //! branch where the merge began and the reservation released. The
 //! request is `recovery_required` with the integration pending, and its
@@ -151,8 +157,10 @@ impl From<RepoSyncInput> for SyncBinding {
     }
 }
 
-/// How the bindings synchronize: divergent history is merged, and a
-/// synchronization that holds a merge of its own is continued.
+/// How `item sync` and `repo sync` synchronize: divergent history is
+/// merged, and a synchronization that holds a merge of its own is
+/// continued. The factory's binding (`SyncBinding::factory`) does not use
+/// it: it refuses divergence, and is answered `merge_required`.
 pub(super) const MERGING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: false,
 };
