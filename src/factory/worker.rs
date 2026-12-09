@@ -1,0 +1,557 @@
+//! The worker's side of a run (K-8): the host and the harness a run goes
+//! through, and the two library calls a host makes in the worker's folders.
+//!
+//! A [`WorkerHost`] starts a run without blocking the dispatcher and reports
+//! its end, the same end at every asking once it has one. A [`Harness`] runs a
+//! filled prompt in a worktree. Nothing outside tests implements either in
+//! this release: Cycle 07's host does, with [`prepare_worker`] and
+//! [`pack_worker`] as its two calls on the worker's side.
+//!
+//! [`prepare_worker`] makes `workers/<worker>/repo`, a local-only clone of
+//! the pack the dispatcher wrote in, with the ticket's worktree open and the
+//! worker's identity in its own configuration, and last writes
+//! `exchange/<worker>/out/run`. [`pack_worker`] writes `out/pack` and
+//! `out/refs` from the clone's branches, in the form the exchange's reader
+//! takes, and refuses unless `out/run` names the run.
+//!
+//! The module compiles on every platform: nothing in it needs Unix, and the
+//! folders it works in come from the exchange, which refuses elsewhere (R-28).
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use git2::{BranchType, Oid, Repository};
+
+use super::{FactoryIdentity, WorkerFolders};
+use crate::{
+    canonical::ItemId,
+    repository::{
+        AuthoringKind, AuthoringTarget, ContextIntent, EnableRepositoryOutcome,
+        EnableRepositoryRequest, InitialsChange, OperationId, Publication, RepositoryService,
+        SetLocalIdentityRequest,
+    },
+};
+
+/// The folders of a worker's work kept from one run to the next (R-22).
+const KEPT: [&str; 2] = ["build", "cache"];
+
+/// The most bytes of `out/run` that are read: a run's ID is a number.
+const RUN_FILE_BYTES: u64 = 64;
+
+/// Everything a host needs to run one worker once.
+#[derive(Clone, Debug)]
+pub struct RunRequest {
+    /// The run's ID, as the store gives it.
+    pub run: i64,
+    /// The worker's name.
+    pub worker: String,
+    /// The identity the worker commits under: [`FactoryIdentity::worker`].
+    pub identity: FactoryIdentity,
+    /// The worker's folders, from [`prepare_folders`](super::prepare_folders).
+    pub folders: WorkerFolders,
+    /// The ticket the run works on.
+    pub ticket: ItemId,
+    /// The primary branch's short name, such as `main`.
+    pub primary: String,
+    /// The filled prompt.
+    pub prompt: String,
+}
+
+impl RunRequest {
+    /// The worker's clone: `workers/<worker>/repo`.
+    pub fn clone_root(&self) -> PathBuf {
+        self.folders.work.join("repo")
+    }
+
+    /// The worker's data directory: `workers/<worker>/data`.
+    pub fn data_directory(&self) -> PathBuf {
+        self.folders.work.join("data")
+    }
+
+    /// The ticket's worktree in the worker's clone.
+    pub fn worktree(&self) -> PathBuf {
+        self.clone_root()
+            .join(".manyhands/worktrees")
+            .join(self.ticket.to_string())
+    }
+
+    /// What a harness is given once [`prepare_worker`] has run.
+    pub fn invocation(&self) -> HarnessInvocation {
+        HarnessInvocation {
+            root: self.clone_root(),
+            worktree: self.worktree(),
+            data: self.data_directory(),
+            prompt: self.prompt.clone(),
+            identity: self.identity.clone(),
+        }
+    }
+
+    fn run_file(&self) -> PathBuf {
+        self.folders.output.join("run")
+    }
+}
+
+/// What a harness is given.
+#[derive(Clone, Debug)]
+pub struct HarnessInvocation {
+    /// The worker clone's root.
+    pub root: PathBuf,
+    /// The ticket's worktree: where the harness works.
+    pub worktree: PathBuf,
+    /// The worker's data directory: where its registry is.
+    pub data: PathBuf,
+    /// The filled prompt.
+    pub prompt: String,
+    /// The identity the worker commits under.
+    pub identity: FactoryIdentity,
+}
+
+/// How a harness ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessEnd {
+    /// It exited with this status.
+    Exited(i32),
+    /// It could not run, or did not end by exiting.
+    Failed,
+}
+
+/// Runs a filled prompt in a worktree.
+pub trait Harness {
+    /// Runs the invocation to its end.
+    fn run(&mut self, invocation: &HarnessInvocation) -> HarnessEnd;
+}
+
+/// Why the worker's side failed: a closed list, in snake case. The dispatcher
+/// reads it as the result `failed:<code>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostFailure {
+    /// [`prepare_worker`] did not finish.
+    PrepareFailed,
+    /// The harness could not run.
+    HarnessFailed,
+    /// [`pack_worker`] did not finish.
+    PackFailed,
+    /// `out/run` does not name the run.
+    NotThisRun,
+}
+
+impl HostFailure {
+    /// The failure's code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::PrepareFailed => "prepare_failed",
+            Self::HarnessFailed => "harness_failed",
+            Self::PackFailed => "pack_failed",
+            Self::NotThisRun => "not_this_run",
+        }
+    }
+}
+
+impl fmt::Display for HostFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.code())
+    }
+}
+
+impl std::error::Error for HostFailure {}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunEnd {
+    /// The harness exited with this status, after the host packed the
+    /// results out.
+    Exited(i32),
+    /// The host failed, with this reason. The dispatcher then calls
+    /// [`WorkerHost::pack_out`].
+    Failed(HostFailure),
+}
+
+/// A run in progress.
+pub trait WorkerRun {
+    /// The run's end, or `None` while it goes on. Once there is an end, every
+    /// asking answers the same one.
+    fn finished(&mut self) -> Option<RunEnd>;
+}
+
+/// Starts runs.
+pub trait WorkerHost {
+    /// Starts the run without blocking. An error means the run did not start.
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, HostFailure>;
+
+    /// Packs the worker's results out after a failed run.
+    fn pack_out(&mut self, run: &RunRequest) -> Result<(), HostFailure>;
+}
+
+/// Makes the worker's clone from the pack and refs the dispatcher wrote in,
+/// and last writes `out/run` (K-8, R-22).
+///
+/// In order: `out/run` is removed; `workers/<worker>/` is emptied apart from
+/// `build/` and `cache/`; `repo` is initialised with its `HEAD` set to the
+/// primary explicitly (a global `init.defaultBranch` would otherwise name
+/// it); `in/pack` is indexed into it and each ref of `in/refs` set; the
+/// primary is checked out; the worker's identity is written to the clone's own
+/// configuration; the clone is registered in `data` with publication off; the
+/// ticket's worktree is opened; and `out/run` is written with the run's ID.
+/// A call that stops before its end leaves no `out/run`.
+pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
+    let failure = HostFailure::PrepareFailed;
+    match fs::remove_file(request.run_file()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(failure),
+    }
+    empty_work(&request.folders.work).map_err(failed(failure))?;
+
+    let root = request.clone_root();
+    let clone = Repository::init(&root).map_err(failed(failure))?;
+    let primary = format!("refs/heads/{}", request.primary);
+    clone.set_head(&primary).map_err(failed(failure))?;
+    index_pack(&clone, &request.folders.input.join("pack")).map_err(failed(failure))?;
+    let given = read_refs_in(&request.folders.input.join("refs")).map_err(failed(failure))?;
+    if !given.iter().any(|(name, _)| *name == primary) {
+        return Err(failure);
+    }
+    for (name, oid) in &given {
+        clone
+            .reference(name, *oid, true, "manyhands factory: given")
+            .map_err(failed(failure))?;
+    }
+    clone
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .map_err(failed(failure))?;
+    drop(clone);
+
+    let data = request.data_directory();
+    let service = RepositoryService::open_at(&data).map_err(failed(failure))?;
+    service
+        .set_local_identity(SetLocalIdentityRequest {
+            root: root.clone(),
+            name: request.identity.name.clone(),
+            email: request.identity.email.clone(),
+            initials: InitialsChange::Unchanged,
+            expected: None,
+        })
+        .map_err(failed(failure))?;
+    let enabled = service
+        .enable_direct_with(
+            EnableRepositoryRequest {
+                root: root.clone(),
+                primary_branch: request.primary.clone(),
+                identity: None,
+                operation_id: OperationId::new(),
+            },
+            None,
+            None,
+            None,
+            Publication::Off,
+        )
+        .map_err(failed(failure))?;
+    if !matches!(
+        enabled,
+        EnableRepositoryOutcome::Enabled { .. } | EnableRepositoryOutcome::AlreadyEnabled
+    ) {
+        return Err(failure);
+    }
+    service
+        .prepare_context(AuthoringTarget {
+            root,
+            kind: AuthoringKind::Ticket,
+            item_id: request.ticket.clone(),
+            intent: ContextIntent::Materialize,
+            operation_id: OperationId::new(),
+        })
+        .map_err(failed(failure))?;
+
+    fs::write(request.run_file(), request.run.to_string()).map_err(failed(failure))
+}
+
+/// Writes `out/pack` and `out/refs` from the worker's clone (K-8): one ref
+/// line `<id> <ref>` per branch of `repo`, in name order, and the pack of
+/// every object those branches reach that the refs in do not. Refuses with
+/// [`HostFailure::NotThisRun`], writing nothing, unless `out/run` names the
+/// run.
+pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
+    let failure = HostFailure::PackFailed;
+    let named = match File::open(request.run_file()) {
+        Ok(file) => {
+            let mut text = String::new();
+            match file.take(RUN_FILE_BYTES).read_to_string(&mut text) {
+                Ok(_) => text,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => String::new(),
+                Err(_) => return Err(failure),
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(_) => return Err(failure),
+    };
+    if named.trim() != request.run.to_string() {
+        return Err(HostFailure::NotThisRun);
+    }
+
+    let clone = Repository::open(request.clone_root()).map_err(failed(failure))?;
+    let mut branches = BTreeMap::new();
+    for branch in clone
+        .branches(Some(BranchType::Local))
+        .map_err(failed(failure))?
+    {
+        let (branch, _) = branch.map_err(failed(failure))?;
+        let name = branch.get().name().ok_or(failure)?.to_owned();
+        let tip = branch
+            .get()
+            .resolve()
+            .and_then(|resolved| resolved.peel_to_commit())
+            .map_err(failed(failure))?;
+        branches.insert(name, tip.id());
+    }
+    let given = read_refs_in(&request.folders.input.join("refs")).map_err(failed(failure))?;
+
+    let mut walk = clone.revwalk().map_err(failed(failure))?;
+    for oid in branches.values() {
+        walk.push(*oid).map_err(failed(failure))?;
+    }
+    for (_, oid) in &given {
+        walk.hide(*oid).map_err(failed(failure))?;
+    }
+    let mut builder = clone.packbuilder().map_err(failed(failure))?;
+    builder.insert_walk(&mut walk).map_err(failed(failure))?;
+
+    let pack_path = request.folders.output.join("pack");
+    let mut pack = create_fresh(&pack_path).map_err(failed(failure))?;
+    let mut written = Ok(());
+    let built = builder.foreach(|chunk| match pack.write_all(chunk) {
+        Ok(()) => true,
+        Err(error) => {
+            written = Err(error);
+            false
+        }
+    });
+    written.map_err(failed(failure))?;
+    built.map_err(failed(failure))?;
+    pack.flush().map_err(failed(failure))?;
+
+    let list: String = branches
+        .iter()
+        .map(|(name, oid)| format!("{oid} {name}\n"))
+        .collect();
+    create_fresh(&request.folders.output.join("refs"))
+        .and_then(|mut refs| refs.write_all(list.as_bytes()))
+        .map_err(failed(failure))
+}
+
+/// The conversion of any error into `failure`.
+fn failed<E>(failure: HostFailure) -> impl FnOnce(E) -> HostFailure {
+    move |_| failure
+}
+
+/// Removes everything in `work` but the real folders `build` and `cache`,
+/// links as links; makes `work` when it is not there.
+fn empty_work(work: &Path) -> io::Result<()> {
+    fs::create_dir_all(work)?;
+    for entry in fs::read_dir(work)? {
+        let entry = entry?;
+        let is_folder = entry.file_type()?.is_dir();
+        if is_folder && KEPT.iter().any(|kept| entry.file_name() == *kept) {
+            continue;
+        }
+        if is_folder {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Streams the pack file `pack` into the clone's object database.
+fn index_pack(clone: &Repository, pack: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let odb = clone.odb()?;
+    let mut writer = odb.packwriter()?;
+    io::copy(&mut File::open(pack)?, &mut writer)?;
+    writer.commit()?;
+    Ok(())
+}
+
+/// Reads a ref list the dispatcher wrote: one line `<id> <ref>` each.
+fn read_refs_in(path: &Path) -> Result<Vec<(String, Oid)>, Box<dyn std::error::Error>> {
+    fs::read_to_string(path)?
+        .lines()
+        .map(|line| {
+            let (id, name) = line.split_once(' ').ok_or("a ref line has no name")?;
+            Ok((name.to_owned(), Oid::from_str(id)?))
+        })
+        .collect()
+}
+
+/// A file at `path`, made new: one left by an earlier call is removed first.
+fn create_fresh(path: &Path) -> io::Result<File> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// A run whose end is known: it answers `None` until it has been asked
+/// `after` times.
+#[cfg(test)]
+struct ScriptedRun {
+    end: RunEnd,
+    after: u32,
+    asked: u32,
+}
+
+#[cfg(test)]
+impl WorkerRun for ScriptedRun {
+    fn finished(&mut self) -> Option<RunEnd> {
+        self.asked = self.asked.saturating_add(1);
+        (self.asked >= self.after).then_some(self.end)
+    }
+}
+
+/// Where a test host fails.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailAt {
+    Prepare,
+    Harness,
+    Pack,
+}
+
+/// A host that runs the worker's side within `start`, in the test: the run it
+/// returns finishes when first asked.
+#[cfg(test)]
+pub struct TestHost {
+    harness: Box<dyn Harness>,
+    fail_at: Option<FailAt>,
+    after: u32,
+}
+
+#[cfg(test)]
+impl TestHost {
+    pub fn new(harness: impl Harness + 'static) -> Self {
+        Self {
+            harness: Box::new(harness),
+            fail_at: None,
+            after: 1,
+        }
+    }
+
+    /// Fails at `point`.
+    pub fn failing_at(mut self, point: FailAt) -> Self {
+        self.fail_at = Some(point);
+        self
+    }
+
+    /// The end of the run `request`: prepare, harness, pack.
+    fn end_of(&mut self, request: &RunRequest) -> RunEnd {
+        let failed = |failure| RunEnd::Failed(failure);
+        if self.fail_at == Some(FailAt::Prepare) {
+            return failed(HostFailure::PrepareFailed);
+        }
+        if let Err(failure) = prepare_worker(request) {
+            return failed(failure);
+        }
+        if self.fail_at == Some(FailAt::Harness) {
+            return failed(HostFailure::HarnessFailed);
+        }
+        let status = match self.harness.run(&request.invocation()) {
+            HarnessEnd::Exited(status) => status,
+            HarnessEnd::Failed => return failed(HostFailure::HarnessFailed),
+        };
+        match self.pack_out(request) {
+            Ok(()) => RunEnd::Exited(status),
+            Err(failure) => failed(failure),
+        }
+    }
+}
+
+#[cfg(test)]
+impl WorkerHost for TestHost {
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, HostFailure> {
+        let end = self.end_of(run);
+        Ok(Box::new(ScriptedRun {
+            end,
+            after: self.after,
+            asked: 0,
+        }))
+    }
+
+    fn pack_out(&mut self, run: &RunRequest) -> Result<(), HostFailure> {
+        if self.fail_at == Some(FailAt::Pack) {
+            return Err(HostFailure::PackFailed);
+        }
+        pack_worker(run)
+    }
+}
+
+/// A [`TestHost`] whose run finishes at the second asking, for the wait.
+#[cfg(test)]
+pub struct SlowHost(TestHost);
+
+#[cfg(test)]
+impl SlowHost {
+    pub fn new(harness: impl Harness + 'static) -> Self {
+        let mut host = TestHost::new(harness);
+        host.after = 2;
+        Self(host)
+    }
+
+    /// Fails at `point`.
+    pub fn failing_at(mut self, point: FailAt) -> Self {
+        self.0 = self.0.failing_at(point);
+        self
+    }
+}
+
+#[cfg(test)]
+impl WorkerHost for SlowHost {
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, HostFailure> {
+        self.0.start(run)
+    }
+
+    fn pack_out(&mut self, run: &RunRequest) -> Result<(), HostFailure> {
+        self.0.pack_out(run)
+    }
+}
+
+/// What a [`FakeHarness`] runs.
+#[cfg(test)]
+type Script = Box<dyn FnMut(&HarnessInvocation, &RepositoryService) -> HarnessEnd>;
+
+/// A harness that makes scripted library calls in the worker's clone: its
+/// closure gets the invocation and a service opened at the worker's data
+/// directory.
+#[cfg(test)]
+pub struct FakeHarness {
+    script: Script,
+}
+
+#[cfg(test)]
+impl FakeHarness {
+    pub fn new(
+        script: impl FnMut(&HarnessInvocation, &RepositoryService) -> HarnessEnd + 'static,
+    ) -> Self {
+        Self {
+            script: Box::new(script),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Harness for FakeHarness {
+    fn run(&mut self, invocation: &HarnessInvocation) -> HarnessEnd {
+        match RepositoryService::open_at(&invocation.data) {
+            Ok(service) => (self.script)(invocation, &service.with_agent_socket_for_testing(None)),
+            Err(_) => HarnessEnd::Failed,
+        }
+    }
+}
