@@ -79,6 +79,7 @@ impl Ended {
             root: root.path().to_owned(),
             target,
             republish: None,
+            settings: MERGING,
         };
         Self {
             _data: data,
@@ -312,6 +313,7 @@ fn a_synchronization_refused_for_another_s_unanswered_push_names_it() {
         root: root.path().to_owned(),
         target,
         republish: None,
+        settings: MERGING,
     };
     let watch = Watch::new(
         &accepted,
@@ -470,6 +472,7 @@ impl Closing {
             root: self.root.path().to_owned(),
             target,
             republish: None,
+            settings: MERGING,
         }
     }
 
@@ -701,6 +704,7 @@ impl Documented {
             root: self.root.path().to_owned(),
             target: Self::target(),
             republish: None,
+            settings: MERGING,
         }
     }
 
@@ -828,4 +832,322 @@ fn item_sync_gives_an_outstanding_document_link() {
         Documented::new(DIRECT, false, Some(7)),
         Some(7),
     );
+}
+
+// The factory's synchronization (K-2): `item sync` that never merges.
+
+use crate::{
+    repository::{
+        NoProgress,
+        keys::SessionCredentials,
+        mutation::{
+            CancellationToken, ItemSyncInput, Mutation, MutationCall, MutationDataDto,
+            PollOnceInput, TicketCreateInput,
+        },
+        transport::local_remote::{NoPassphrase, RemoteWorld},
+    },
+    results::Envelope,
+};
+
+const FACTORY_TICKET: &str = "01ARZ3NDEKTSV4RRFFQ69G5FD0";
+
+fn factory_ticket() -> ItemId {
+    FACTORY_TICKET.parse().unwrap()
+}
+
+fn factory_branch() -> String {
+    format!("refs/heads/manyhands/ticket/{FACTORY_TICKET}")
+}
+
+fn signed() -> git2::Signature<'static> {
+    git2::Signature::new(
+        "Factory Test",
+        "factory-test@manyhands.invalid",
+        &git2::Time::new(1_700_000_100, 0),
+    )
+    .unwrap()
+}
+
+/// A world whose ticket is created and published by the ordinary `item
+/// sync`, so that its branch and the remote's copy are the same commit.
+fn published_ticket() -> RemoteWorld {
+    let world = RemoteWorld::new();
+    let created = world.execute(Mutation::TicketCreate(TicketCreateInput {
+        root: world.root.clone(),
+        id: factory_ticket(),
+        draft: crate::repository::TicketDraft {
+            title: "Synchronized by the factory".into(),
+            ticket_type: "task".into(),
+            status: "open".into(),
+            project: None,
+            team: None,
+            body: "Body.\n".into(),
+        },
+        deps: Vec::new(),
+        parent: None,
+        initials: None,
+        metadata: Default::default(),
+        fields: Default::default(),
+    }));
+    assert_eq!(created.code, ResultCode::Ok, "{created:?}");
+    let published = world.execute(Mutation::ItemSync(ItemSyncInput {
+        root: world.root.clone(),
+        kind: AuthoringKind::Ticket,
+        id: factory_ticket(),
+    }));
+    assert_eq!(published.code, ResultCode::Ok, "{published:?}");
+    assert_eq!(
+        world.bare_tip(&factory_branch()),
+        world.clone_tip(&factory_branch())
+    );
+    world
+}
+
+/// The ticket's worktree in the world's clone.
+fn ticket_worktree(world: &RemoteWorld) -> std::path::PathBuf {
+    let repository = world.service.resolve_repository(&world.root).unwrap();
+    std::path::PathBuf::from(
+        world
+            .service
+            .show_item(&repository, &factory_ticket())
+            .unwrap()
+            .context
+            .worktree,
+    )
+}
+
+/// The clone commits `name` on the ticket's branch, in its worktree.
+fn clone_commits(world: &RemoteWorld, name: &str) -> git2::Oid {
+    let worktree = ticket_worktree(world);
+    let repository = git2::Repository::open(&worktree).unwrap();
+    std::fs::write(worktree.join(name), "from the clone\n").unwrap();
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(name)).unwrap();
+    index.write().unwrap();
+    let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repository.head().unwrap().peel_to_commit().unwrap();
+    let signature = signed();
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "The clone's commit",
+            &tree,
+            &[&parent],
+        )
+        .unwrap()
+}
+
+/// The peer commits `name` on the ticket's published branch and pushes it.
+fn peer_commits(world: &RemoteWorld, name: &str) -> git2::Oid {
+    let repository = git2::Repository::open(&world.peer).unwrap();
+    let branch = factory_branch();
+    let mut remote = repository.find_remote("origin").unwrap();
+    remote
+        .fetch(&[format!("+{branch}:refs/peer/ticket")], None, None)
+        .unwrap();
+    let parent = repository
+        .find_reference("refs/peer/ticket")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    let blob = repository.blob(b"from the peer\n").unwrap();
+    let mut tree = repository
+        .treebuilder(Some(&parent.tree().unwrap()))
+        .unwrap();
+    tree.insert(name, blob, 0o100644).unwrap();
+    let tree = repository.find_tree(tree.write().unwrap()).unwrap();
+    let signature = signed();
+    let oid = repository
+        .commit(
+            Some("refs/peer/ticket"),
+            &signature,
+            &signature,
+            "The peer's commit",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
+    remote
+        .push(&[format!("refs/peer/ticket:{branch}")], None)
+        .unwrap();
+    oid
+}
+
+fn factory_sync(world: &RemoteWorld, request: RequestId) -> Envelope<MutationDataDto> {
+    world.service.factory_item_sync(
+        request,
+        &world.root,
+        &factory_ticket(),
+        &mut SessionCredentials::new(NoPassphrase),
+    )
+}
+
+fn ordinary_sync(world: &RemoteWorld, request: RequestId) -> Envelope<MutationDataDto> {
+    world.service.execute(
+        MutationCall {
+            request_id: request,
+            confirmation: None,
+            mutation: Mutation::ItemSync(ItemSyncInput {
+                root: world.root.clone(),
+                kind: AuthoringKind::Ticket,
+                id: factory_ticket(),
+            }),
+        },
+        &mut SessionCredentials::new(NoPassphrase),
+        &mut NoProgress,
+        &CancellationToken::new(),
+    )
+}
+
+fn poll_once(world: &RemoteWorld) -> Envelope<MutationDataDto> {
+    world.execute(Mutation::PollOnce(PollOnceInput {
+        root: world.root.clone(),
+    }))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Divergence {
+    Behind,
+    Ahead,
+    Diverged,
+    PrimaryMoved,
+}
+
+/// One row of `the_factory_sync_never_merges`, in a world of its own.
+fn the_factory_sync_answers(row: Divergence, expected: ResultCode) {
+    {
+        let world = published_ticket();
+        let (clone_before, bare_before) = match row {
+            Divergence::Behind => (
+                world.clone_tip(&factory_branch()),
+                Some(peer_commits(&world, "peer-ticket.txt")),
+            ),
+            Divergence::Ahead => (
+                Some(clone_commits(&world, "clone-ticket.txt")),
+                world.bare_tip(&factory_branch()),
+            ),
+            Divergence::Diverged => {
+                let peer = peer_commits(&world, "peer-ticket.txt");
+                (Some(clone_commits(&world, "clone-ticket.txt")), Some(peer))
+            }
+            Divergence::PrimaryMoved => {
+                world.peer_pushes("peer.txt", "from the peer\n");
+                (
+                    world.clone_tip(&factory_branch()),
+                    world.bare_tip(&factory_branch()),
+                )
+            }
+        };
+        let main_before = world.bare_tip("refs/heads/main");
+        let worktree = ticket_worktree(&world);
+        let head_before = git2::Repository::open(&worktree)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target();
+
+        let answer = factory_sync(&world, RequestId::new());
+
+        assert_eq!(answer.code, expected, "{row:?}: {answer:?}");
+        let clone_after = world.clone_tip(&factory_branch());
+        let bare_after = world.bare_tip(&factory_branch());
+        match row {
+            // Fast-forwarded to the published copy.
+            Divergence::Behind => {
+                assert_eq!(clone_after, bare_before, "{row:?}");
+                assert_eq!(bare_after, bare_before, "{row:?}");
+                assert!(worktree.join("peer-ticket.txt").exists(), "{row:?}");
+            }
+            // Published as it was.
+            Divergence::Ahead => {
+                assert_eq!(clone_after, clone_before, "{row:?}");
+                assert_eq!(bare_after, clone_before, "{row:?}");
+            }
+            // Refused with the branch, the worktree and the remote unchanged,
+            // and nothing of a merge begun.
+            Divergence::Diverged | Divergence::PrimaryMoved => {
+                assert_eq!(clone_after, clone_before, "{row:?}");
+                assert_eq!(bare_after, bare_before, "{row:?}");
+                assert_eq!(world.bare_tip("refs/heads/main"), main_before, "{row:?}");
+                let repository = git2::Repository::open(&worktree).unwrap();
+                assert_eq!(repository.head().unwrap().target(), head_before, "{row:?}");
+                assert_eq!(repository.state(), git2::RepositoryState::Clean, "{row:?}");
+                assert!(
+                    repository
+                        .statuses(None)
+                        .unwrap()
+                        .iter()
+                        .all(|entry| entry.status().is_ignored()),
+                    "{row:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_factory_sync_never_merges() {
+    // Every row runs, so that a failure names each row it fails.
+    let failed: Vec<_> = [
+        // A fast-forward publishes nothing, which `item sync` answers as
+        // it answers one: `already_applied`.
+        (Divergence::Behind, ResultCode::AlreadyApplied),
+        (Divergence::Ahead, ResultCode::Ok),
+        (Divergence::Diverged, ResultCode::MergeRequired),
+        (Divergence::PrimaryMoved, ResultCode::MergeRequired),
+    ]
+    .into_iter()
+    .filter(|&(row, expected)| {
+        std::panic::catch_unwind(|| the_factory_sync_answers(row, expected)).is_err()
+    })
+    .map(|(row, _)| row)
+    .collect();
+    assert!(failed.is_empty(), "rows failed: {failed:?}");
+}
+
+/// Whether a synchronization of a branch that needs none was answered, as
+/// `item sync` answers one: done or already done.
+fn settled(code: ResultCode) -> bool {
+    matches!(code, ResultCode::Ok | ResultCode::AlreadyApplied)
+}
+
+#[test]
+fn the_factory_sync_has_its_own_digest() {
+    let world = published_ticket();
+
+    // The factory's request, then the same ID as `item sync`.
+    let factory = RequestId::new();
+    assert!(settled(factory_sync(&world, factory).code));
+    assert_eq!(
+        ordinary_sync(&world, factory).code,
+        ResultCode::RequestMismatch
+    );
+
+    // `item sync`'s request, then the same ID as the factory's.
+    let ordinary = RequestId::new();
+    assert!(settled(ordinary_sync(&world, ordinary).code));
+    assert_eq!(
+        factory_sync(&world, ordinary).code,
+        ResultCode::RequestMismatch
+    );
+}
+
+#[test]
+fn a_cancelled_sync_frees_the_reservation() {
+    let world = published_ticket();
+    world.peer_pushes("peer.txt", "from the peer\n");
+    let request = RequestId::new();
+    let refused = factory_sync(&world, request);
+    assert_eq!(refused.code, ResultCode::MergeRequired, "{refused:?}");
+
+    let asked = world.service.cancel_request(request);
+    assert_eq!(asked.code, ResultCode::Ok, "{asked:?}");
+    // The reservation is held until the request is sent again.
+    assert_eq!(poll_once(&world).code, ResultCode::Busy);
+
+    let cancelled = factory_sync(&world, request);
+    assert_eq!(cancelled.code, ResultCode::Cancelled, "{cancelled:?}");
+    assert_eq!(poll_once(&world).code, ResultCode::Ok);
 }

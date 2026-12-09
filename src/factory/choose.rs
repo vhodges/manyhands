@@ -75,8 +75,14 @@ pub trait ChoiceState {
     /// The worker that holds the ticket; none for a worker `factory.toml` does
     /// not list.
     fn holder(&self, repository: &str, ticket: &ItemId) -> Option<String>;
-    /// Whether the ticket is flagged, parked or stuck.
+    /// Whether the ticket is flagged, parked or stuck, or has a run not ended
+    /// (K-9: a ticket with an unended run is chosen by no worker).
     fn excluded(&self, repository: &str, ticket: &ItemId) -> bool;
+    /// Whether the worker has a run not ended: it then makes no choice (K-9).
+    /// A state that keeps no runs answers no.
+    fn has_unended_run(&self, _worker: &str) -> bool {
+        false
+    }
     /// Whether a comment event lies after `agent`'s last run on the ticket.
     fn person_commented_since(&self, repository: &str, ticket: &ItemId, agent: &str) -> bool;
     /// Whether a change event lies after `agent`'s last run on the ticket.
@@ -126,7 +132,8 @@ pub enum WorkerChoice {
     },
 }
 
-/// One choice per worker, in `factory.toml`'s order (K-7).
+/// One choice per worker, in `factory.toml`'s order (K-7), except a worker
+/// with a run not ended, which makes none (K-9).
 ///
 /// A worker takes the ticket it holds when that is still a candidate whose
 /// alternative's factory conditions hold and that is not excluded (flagged,
@@ -186,6 +193,9 @@ pub fn choose(input: &ChoiceInput<'_>) -> Vec<WorkerChoice> {
                     .is_none_or(|other| input.state.changed_since(repository, ticket, other))
         };
         for worker in &agent.workers {
+            if input.state.has_unended_run(worker) {
+                continue;
+            }
             let held = input
                 .state
                 .held_by(worker)
@@ -354,13 +364,22 @@ impl ChoiceState for StoreChoiceState<'_> {
         let Some(source) = self.sources.get(repository) else {
             return true;
         };
-        match self.read(self.store.ticket_state(source, ticket)) {
+        let marked = match self.read(self.store.ticket_state(source, ticket)) {
             Some(Some(state)) => {
                 state.flagged.is_some() || state.parked.is_some() || state.stuck.is_some()
             }
             Some(None) => false,
-            None => true,
-        }
+            None => return true,
+        };
+        marked
+            || self
+                .read(self.store.ticket_has_unended_run(source, ticket))
+                .unwrap_or(true)
+    }
+
+    fn has_unended_run(&self, worker: &str) -> bool {
+        self.read(self.store.worker_has_unended_run(worker))
+            .unwrap_or(true)
     }
 
     fn person_commented_since(&self, repository: &str, ticket: &ItemId, agent: &str) -> bool {
