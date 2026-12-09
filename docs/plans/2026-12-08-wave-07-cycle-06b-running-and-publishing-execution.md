@@ -198,3 +198,6 @@ All at `0485a862` (the tree after the fix wave and the controller's text correct
 - Native CI: not dispatched (it runs after merge, on main, with the owner's approval).
 
 ## Review And Closure
+
+- Review-ready 2026-12-09 at `a56fb207`: the Cycle document (revision 6, `6ab5febd`) and the design (Amendments In Execution, `f1562f0a`) saved and published; the ticket's status `review`; the review-ready comment `01M9EBRQW49Q5KJ41MSKHMCM7Q`.
+- Owner approval, 2026-12-09: the owner reviewed and approved the Cycle ("Looks good, all approved"). Next: status `done`, then `ticket close` and the promotes, each shown first.
