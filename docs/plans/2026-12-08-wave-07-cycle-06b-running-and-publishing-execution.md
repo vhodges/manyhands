@@ -48,6 +48,19 @@ Pairs of tasks that share a file or an interface, and each task against itself:
 - P-1. `RemoteWorld` and the seam's guard live in `src/repository/transport/local_remote.rs` (`#[cfg(test)]`), reachable as `crate::repository::transport::local_remote::{redirect, RemoteWorld}` from any test in the crate; the transport module path is made visible to the crate under `cfg(test)` as needed — the design places `RemoteWorld` "in `local_remote_tests.rs`", but other modules' tests cannot reach a test module's items cleanly — costs nothing if wrong but a move.
 - P-2. `RemoteWorld`'s clone has `Manyhands Factory <noreply@manyhands.invalid>` in its own Git configuration, since every factory write needs it (R-23); a test that needs another identity sets its own — the plan's fixtures say "a local Git identity in every clone" without naming it — costs a fixture parameter if wrong.
 
+- Task 8's design checkpoint (the most capable model, `task-8-checkpoint.md` in the SDD workspace): 15 required changes to the two tables, and the rulings below.
+- 8-1: a ticket with no local branch gets one first through `adopt_context`: at the published ticket branch's tip when it has one (a materialization that did not finish), else at the published primary's tip (the tracking ref); then the bring-in and the record. `adopt_context`'s first caller is Task 8 (remove its `expect(dead_code)`); `repository.rs` gains the `pub(crate) use` re-exports the factory needs.
+- 8-2: `begin` starts the run (`start_run`, `holding`) and carries it in the same tick as far as `running`; it does not ask the host whether the run finished. A started run's end is looked at by `advance` at step (4) of a later tick, or when the wait ends (R-10).
+- 8-3: K-12's "at most three times in a tick" is the first attempt plus at most three more: for `merge_required` (and `push_rejected`), at most four requests and four cancellations in a tick, then the run waits; for `discovery_pending`, one request sent at most four times in a tick, then the run waits.
+- 8-4: a run that ends `not_started` has outcome `no_change`, or `parked` when it parked; a host that fails to start ends `failed:<the host's code>` with outcome `no_change`.
+- 8-5: `begin` always polls the ticket's repository (K-10), even when the tick polled it at step (3).
+- 8-6: the `holding` row polls and records the ticket's repository at every tick it runs, except right after `(begin)`'s poll in the same tick (K-10 "check again, after the poll").
+- 8-7: "Publish" sends nothing when, after the poll, the branch holds nothing its published copy lacks; so a synchronization resent and paid by `pay_owed` is not followed by a new request.
+- 8-8: every sending of a request in a tick counts toward its "at most three more", `pay_owed`'s resend included: a request is sent at most four times in a tick.
+- 8-9: Task 8 builds the `parked` row for a run with no pass (the park's state with run, reason and path; the `parked` event; one `park:` notice; the hold released; the run ended with outcome `parked` and `run_ended`); Task 10 adds the new tickets' bring-in and publication to it.
+- 8-10: a host that fails to start sends the run to `letting_go` (K-11's letting go then decides the hold: a ticket that still matches stays held), then `ended` with `run_ended`.
+- 8-11: after a stop for a key answer (`unlock_required`, `unlock_failed`, `no_selected_key`, `key_unavailable`, `key_rejected`) or a lost lock, nothing more happens in that tick: no further step of any run and no run begins.
+
 ## Dead Code
 
 - `SyncBinding::factory` (`src/repository/mutation/bind/sync.rs:749`) and `RepositoryService::factory_item_sync` (`src/repository/mutation/execute.rs:75`): `#[cfg_attr(not(test), expect(dead_code))]` from Task 2; Task 8 removes both when `ServicePolls` calls `factory_item_sync`.
