@@ -6148,6 +6148,10 @@ fn after_a_run_publishes() {
             a_local_and_a_published_commit,
         ),
         (
+            "a new ticket whose branch was adopted but whose worktree is missing (an adoption interrupted between the two) is adopted again, and the run publishes",
+            a_new_ticket_without_its_worktree,
+        ),
+        (
             "a park forgets the run: subject of a wait the run told earlier, so that a later wait is told again",
             a_park_forgets_the_run_subject,
         ),
@@ -8073,5 +8077,75 @@ fn a_park_forgets_the_run_subject(checks: &mut Checks) {
         "parked and run_ended are printed",
         run_events(&events, run, &ticket),
         vec!["run_started", "parked", "run_ended"],
+    );
+}
+
+fn a_new_ticket_without_its_worktree(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
+    let person = rw.person();
+    // The clone has lost its identity when the results are read: the new
+    // ticket is adopted, then the run waits at `passed` for the bring-in.
+    let opts = {
+        let person = person.clone();
+        Opts::new()
+            .harness(script)
+            .wire(&wire)
+            .at_the_end(move || person.changes_identity(false))
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        let Some(new) = made.borrow().tickets.first().cloned() else {
+            checks.that("the worker made a ticket", false);
+            return vec![first, second];
+        };
+        // What an adoption interrupted between its branch and its worktree
+        // leaves: the branch, and no worktree, folder or registration.
+        let clone = rw.clone();
+        let folder = rw
+            .world
+            .clone_path(REPOSITORY)
+            .join(".manyhands/worktrees")
+            .join(new.to_string());
+        checks.equal(
+            "fixture: the new ticket was adopted whole, and the run waits at passed",
+            (
+                rw.local_tip(&branch_ref(&new)).is_some(),
+                folder.is_dir(),
+                rw.run(run).step,
+            ),
+            (true, true, RunStep::Passed),
+        );
+        fs::remove_dir_all(&folder).unwrap();
+        fs::remove_dir_all(clone.path().join("worktrees").join(new.to_string())).unwrap();
+        person.changes_identity(true);
+        vec![first, second, dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    let Some(new) = made.borrow().tickets.first().cloned() else {
+        return;
+    };
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    if let Some(pass) = rw.run(run).pass {
+        branch_holds_the_run(checks, &rw, &new, &pass);
+        branch_holds_the_run(checks, &rw, &ticket, &pass);
+    }
+    checks.equal(
+        "the new ticket was adopted again: its worktree is back",
+        rw.world
+            .clone_path(REPOSITORY)
+            .join(".manyhands/worktrees")
+            .join(new.to_string())
+            .is_dir(),
+        true,
+    );
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
     );
 }

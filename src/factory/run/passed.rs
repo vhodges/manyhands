@@ -81,16 +81,20 @@ pub(super) fn passed(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repor
         let Some(tip) = pass.refs.get(&Repo::branch(&new)) else {
             continue;
         };
-        // A branch that already holds the pass's tip (an earlier tick adopted
-        // it) is not adopted again.
-        let adopted = Repository::open(&repo.root)
-            .ok()
-            .and_then(|git| {
-                git.refname_to_id(&Repo::branch(&new)).ok().map(|local| {
-                    local == *tip || git.graph_descendant_of(local, *tip).unwrap_or(false)
-                })
-            })
-            .unwrap_or(false);
+        // A new ticket whose branch holds the pass's tip and whose worktree
+        // is there (an earlier tick adopted it whole) is not adopted again:
+        // the library makes the branch first and the worktree after, so an
+        // adoption interrupted between the two is made again.
+        let adopted = Repository::open(&repo.root).ok().is_some_and(|git| {
+            let branch_holds_the_tip = git.refname_to_id(&Repo::branch(&new)).is_ok_and(|local| {
+                local == *tip || git.graph_descendant_of(local, *tip).unwrap_or(false)
+            });
+            branch_holds_the_tip
+                && git
+                    .find_worktree(&new.to_string())
+                    .and_then(|worktree| worktree.validate())
+                    .is_ok()
+        });
         if adopted {
             continue;
         }

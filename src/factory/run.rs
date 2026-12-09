@@ -964,6 +964,10 @@ fn publish(
     ticket: &ItemId,
     report: &mut Report,
 ) -> Published {
+    // A branch the clone has no tracking ref for is polled for only when this
+    // run already sent it a request, so that what an earlier tick sent and no
+    // poll brought in is not sent again (ruling 10-17).
+    let mut looked = *ticket == run.ticket || !sent_before(run, ticket);
     // What a resend of this branch's owed request was stopped by (K-12).
     if let Some(stopped) = env.counts.stopped.remove(&(run.run, ticket.to_string())) {
         match stopped {
@@ -987,6 +991,8 @@ fn publish(
                 if !poll_run(env, repo, &run.ticket, report) {
                     return Published::Waits;
                 }
+                // That poll is the one the loop would make.
+                looked = true;
                 match bring_in(env, run, repo, ticket, None, report) {
                     Brought::Done => {}
                     Brought::Conflict(path) => return Published::Conflict(path),
@@ -995,10 +1001,6 @@ fn publish(
             }
         }
     }
-    // A branch the clone has no tracking ref for is polled for only when this
-    // run already sent it a request, so that what an earlier tick sent and no
-    // poll brought in is not sent again (ruling 10-17).
-    let mut looked = *ticket == run.ticket || !sent_before(run, ticket);
     loop {
         if !record_dispatcher_commits(env, run, repo, ticket, report) {
             return Published::Waits;
