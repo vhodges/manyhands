@@ -83,6 +83,7 @@ pub(super) fn synthetic_host() -> super::HostKeyIdentity {
 }
 
 /// Keeps the seam on for one URL; dropping it turns the seam off again.
+#[must_use = "the seam is on only while the guard is held"]
 pub(crate) struct LocalRemoteGuard {
     key: String,
 }
@@ -124,8 +125,9 @@ impl SessionCredentialProvider for NoPassphrase {
 /// A publication remote, a registered clone of it and a peer's clone, with
 /// the seam on. It belongs to the thread that made it.
 pub(crate) struct RemoteWorld {
-    /// The seam, first so it turns off before the files go away.
-    _guard: LocalRemoteGuard,
+    /// First: fields drop in declaration order, and the service must drop
+    /// before the files it holds open are removed.
+    pub(crate) service: RepositoryService,
     _pretend: Box<dyn std::any::Any>,
     _directory: tempfile::TempDir,
     /// The bare repository the clone's publication remote stands for.
@@ -134,7 +136,8 @@ pub(crate) struct RemoteWorld {
     pub(crate) root: PathBuf,
     /// A person's clone of the bare repository, which pushes to it directly.
     pub(crate) peer: PathBuf,
-    pub(crate) service: RepositoryService,
+    /// The seam, last so that it stays on until everything else is gone.
+    _guard: LocalRemoteGuard,
 }
 
 fn signature() -> git2::Signature<'static> {

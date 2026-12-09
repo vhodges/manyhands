@@ -449,7 +449,7 @@ impl<'repo, 'a> AuthenticatedSshRemote<'repo, 'a> {
         let key_submissions = attempt.key_submissions();
         #[cfg(test)]
         let observed = if redirected {
-            Some(self.observed.clone())
+            Some(super::local_remote::synthetic_host())
         } else {
             observed
         };
