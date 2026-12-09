@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-ydygm (`01M998ZXJGAAEKNPAT1NB1WRF9`). Cycle document: [Cycle 06b](../Cycles/wave-07-cycle-06b-running-and-publishing.md). Plan: [Cycle 06b implementation plan](2026-12-08-wave-07-cycle-06b-running-and-publishing-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-08. Revision 1 had three independent reviews, revision 2 a scoped re-review and an adversarial re-review, and revision 3 a scoped re-review with an adversarial lens; revision 4 is not independently reviewed.
+Status: **approved**, 2026-12-08 (decision 4): revision 4 (Cycle document `1b7499ff`, design `b11c30cf`, plan `59c87489`), with the approval's edits in revision 5. Revision 1 had three independent reviews, revision 2 a scoped re-review and an adversarial re-review, and revision 3 a scoped re-review with an adversarial lens; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 8 to 10 and the final review. Implementation: authorized, 2026-12-08 (decision 5). Named edits E-1 to E-4 are approved, and in advance any edit that only adds this Cycle's names to a list a test pins; any other edit to an existing test stops for the owner.
 
 ## Intent And Approval Boundary
 
