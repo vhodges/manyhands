@@ -52,6 +52,9 @@ mod coordination;
 mod definition_write;
 #[cfg(test)]
 mod definition_write_tests;
+mod factory_writes;
+#[cfg(test)]
+mod factory_writes_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
@@ -118,6 +121,11 @@ use discovery::{
     ContextKey, ContextObservation, ListedContext, ObservedActivity, ObservedCommentThread,
     ObservedContexts, RootConfiguration, RootObservation, RootObservationProblem, migrate_registry,
     observe_contexts, open_registry, open_registry_read_only,
+};
+use factory_writes::WorkerWrite;
+pub(crate) use factory_writes::{
+    BringIn, BringInApplied, BringInPlan, WorkerRecordOutcome, WorkerRecordRequest,
+    WorkerRecordValue,
 };
 pub use keys::{
     GeneratedKeyDeletionPreflight, PrivateKeySourceState, PublicKeyMetadataState,
@@ -260,7 +268,11 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
-fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: TicketWriteOptions) {
+fn apply_ticket_write_options(
+    unknown: &mut serde_yaml::Mapping,
+    options: TicketWriteOptions,
+    worker: WorkerWrite,
+) {
     if let Some(slug) = options.slug
         && unknown.get("slug").is_none_or(serde_yaml::Value::is_null)
     {
@@ -287,6 +299,7 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
     write_field(unknown, "assignee", options.fields.assignee, |assignee| {
         assignee.into()
     });
+    worker.apply(unknown);
     options.metadata.apply(unknown);
 }
 
@@ -2860,6 +2873,22 @@ impl RepositoryService {
         item_id: &canonical::ItemId,
         commit: git2::Oid,
     ) -> Result<ItemContext, RepositoryError> {
+        self.context_at_commit_or_ahead(root, kind, item_id, commit, false)
+    }
+
+    /// `context_at_commit`, which with `ahead_ok` also keeps a branch that is
+    /// ahead of `commit` (one that has `commit` in its history): the worktree
+    /// is then made at the branch's tip, and a worktree already made must be
+    /// at it. A branch that is behind `commit` or has diverged from it is
+    /// refused as the branch anywhere else is.
+    fn context_at_commit_or_ahead(
+        &self,
+        root: &Path,
+        kind: AuthoringKind,
+        item_id: &canonical::ItemId,
+        commit: git2::Oid,
+        ahead_ok: bool,
+    ) -> Result<ItemContext, RepositoryError> {
         let operation = RepositoryOperation::PrepareContext;
         let (repository, root) = canonical_repository_root(root, operation)?;
         let configuration = match read_configuration_for(&root, operation)? {
@@ -2935,13 +2964,22 @@ impl RepositoryService {
             Err(error) if error.code() == git2::ErrorCode::NotFound => None,
             Err(error) => return Err(git(error)),
         };
-        if existing
-            .as_ref()
-            .is_some_and(|existing| existing.get().target() != Some(commit))
-        {
-            return Err(mismatched(
-                "the deterministic authoring branch exists at another commit",
-            ));
+        // Where the branch must be for the context to be this call's: at
+        // `commit`, or with `ahead_ok` anywhere that holds it.
+        let mut expected = commit;
+        if let Some(existing) = existing.as_ref() {
+            let at = existing.get().target();
+            let keeps = at == Some(commit)
+                || (ahead_ok
+                    && at.is_some_and(|tip| {
+                        repository.graph_descendant_of(tip, commit).unwrap_or(false)
+                    }));
+            if !keeps {
+                return Err(mismatched(
+                    "the deterministic authoring branch exists at another commit",
+                ));
+            }
+            expected = at.unwrap_or(commit);
         }
         if directory != registered {
             return Err(mismatched(
@@ -2962,7 +3000,7 @@ impl RepositoryService {
                 .head()
                 .and_then(|head| head.peel_to_commit())
                 .map_err(git)?;
-            if head.id() != commit {
+            if head.id() != expected {
                 return Err(mismatched(
                     "the deterministic worktree is not at the commit",
                 ));
@@ -3444,7 +3482,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_ticket_with_effective_config(request, options, None)
+        self.save_ticket_with_effective_config(request, options, None, WorkerWrite::Unchanged)
     }
 
     #[doc(hidden)]
@@ -3457,6 +3495,7 @@ impl RepositoryService {
             request,
             TicketWriteOptions::default(),
             Some(effective_config),
+            WorkerWrite::Unchanged,
         )
     }
 
@@ -3465,6 +3504,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
         effective_config: Option<&Config>,
+        worker: WorkerWrite,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveTicket;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -3613,7 +3653,7 @@ impl RepositoryService {
                     {
                         unknown.insert("slug".into(), slug.clone());
                     }
-                    apply_ticket_write_options(&mut unknown, options);
+                    apply_ticket_write_options(&mut unknown, options, worker);
                     canonical::Ticket {
                         id: context.item_id.clone(),
                         title: request.draft.title,
@@ -3652,7 +3692,7 @@ impl RepositoryService {
                     ticket.project = request.draft.project;
                     ticket.team = request.draft.team;
                     ticket.body = request.draft.body;
-                    apply_ticket_write_options(&mut ticket.unknown, options);
+                    apply_ticket_write_options(&mut ticket.unknown, options, worker);
                     ticket
                 }
                 // Refused before the operation began.
