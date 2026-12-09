@@ -85,11 +85,11 @@ Split on 2026-12-07 by the owner's decision, made while the Cycle was planned (i
 
 Split on 2026-12-08 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle runs workers, checks and publishes their work, flags and parks tickets; Cycle 06c closes, notifies, applies the rails and clears. Cycle 07 can run alongside Cycle 06c.
 
-- [ ] The test seam for publication, the factory's synchronization, the worker record, bringing in and adoption
-- [ ] The store's runs, the exchange, the worker host and the fake harness
-- [ ] Runs in the tick: the guard, publishing, flags, parks, letting go and restart
-- [ ] The end-to-end library test with a fake harness
-- [ ] Reviewed and closed
+- [x] The test seam for publication, the factory's synchronization, the worker record, bringing in and adoption
+- [x] The store's runs, the exchange, the worker host and the fake harness
+- [x] Runs in the tick: the guard, publishing, flags, parks, letting go and restart
+- [x] The end-to-end library test with a fake harness
+- [x] Reviewed and closed (merged 2026-12-09 at `889cc515`)
 
 ### Cycle 06c, vh-0z35y: The dispatcher: closing, notices, rails and operating commands
 
