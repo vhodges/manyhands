@@ -424,6 +424,8 @@ Amended 2026-12-07 by Wave 07 Cycle 05 (vh-j4qek; the Cycle's design D-3, the Cy
 - The operator resolves the conflict with Manyhands' conflict recovery in the dispatcher's copy of the repository, and then clears the park.
 - A parked ticket is not taken again until its park is cleared. Other tickets carry on.
 
+Amended 2026-12-09 by Wave 07 Cycle 06b (vh-ydygm; the Cycle document's decision 2, and the Cycle's design D-4): the second bullet is narrowed. The dispatcher makes its own merges and publishes with a synchronization that never merges, so it leaves no Manyhands conflict in its copy of the repository. When publishing an agent's work meets a conflict, the ticket is parked, its worker record stays, and the work is kept aside under the run's refs in the dispatcher's copy, so no agent's work is lost. The operator resolves the park with Git, in the ticket's worktree in the dispatcher's copy of the repository (not with Manyhands' conflict recovery), and then clears the park with `factory clear` (Cycle 06c). The third bullet stands, and an unfinished resolution in the parked ticket's worktree does not stop the other tickets of the repository.
+
 ## Workers
 
 ### MH-WORKER-001: Isolated Worker Environments
