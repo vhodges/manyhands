@@ -50,19 +50,20 @@ use super::run::{self, calls};
 use super::table_tests::{Checks, Rows};
 use super::worker::{FailAt, FakeHarness, HarnessEnd, HarnessInvocation, SlowHost, TestHost};
 use super::{
-    Dispatcher, DispatcherOptions, Event, EventKind, FactoryIdentity, FactoryLock, GuardPass,
-    OwedKind, Polls, Publisher, RecordsSnapshot, RepositoryUrl, RunEnd, RunEnded, RunKind,
-    RunOutcome, RunProgress, RunRequest, RunStep, ServicePolls, StepChange, StopKind, StopReason,
-    TickResult, TicketChange, TicketFlag, WorkerHost, WorkerRun,
+    Dispatcher, DispatcherOptions, Event, EventKind, FactoryConfig, FactoryIdentity, FactoryLock,
+    GuardPass, OwedKind, Polls, Publisher, RecordsSnapshot, RepositoryUrl, RunEnd, RunEnded,
+    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, ServicePolls, StepChange, StopKind,
+    StopReason, TickResult, TicketChange, TicketFlag, WorkerHost, WorkerRun,
 };
 use crate::canonical::ItemId;
 use crate::repository::keys::SessionCredentials;
 use crate::repository::transport::local_remote::{LocalRemoteGuard, NoPassphrase, redirect};
 use crate::repository::{
-    AuthoringKind, CancellationToken, Clock, CommentAddInput, Mutation, MutationCall, NoProgress,
-    OperationId, PollOnceInput, RefreshRepositoryRequest, RegisterSharedKeyOutcome,
-    RegisterSharedKeyRequest, RelationshipWrite, RepositoryService, RequestId, SharedKeyOwnership,
-    SystemClock, TicketCreateInput, TicketDraft, TicketFieldsWrite, TicketSaveInput,
+    AuthoringKind, BringIn, BringInPlan, CancellationToken, Clock, CommentAddInput, Mutation,
+    MutationCall, NoProgress, OperationId, PollOnceInput, RefreshRepositoryRequest,
+    RegisterSharedKeyOutcome, RegisterSharedKeyRequest, RelationshipWrite, RepositoryService,
+    RequestId, SharedKeyOwnership, SystemClock, TicketCreateInput, TicketDraft, TicketFieldsWrite,
+    TicketSaveInput,
 };
 use crate::results::ResultCode;
 
@@ -89,7 +90,17 @@ impl RunWorld {
     /// `ticket(0)`, is on the published primary, in queue `build`, with no
     /// branch of its own.
     fn new(workers: &[&str]) -> Self {
-        let mut world = World::build(&[(REPOSITORY, Kind::Ready)], &[(AGENT, workers)], None);
+        Self::with_agent(workers, AGENT_TEXT)
+    }
+
+    /// As `new`, with `agent` the text of the agent's file.
+    fn with_agent(workers: &[&str], agent: &str) -> Self {
+        let mut world = World::build_with(
+            &[(REPOSITORY, Kind::Ready)],
+            &[(AGENT, workers)],
+            None,
+            &[(AGENT, agent)],
+        );
         // Every service of a test is told there is no agent to ask for keys.
         let throwaway =
             crate::repository::RepositoryService::open_at(&world.root.path().join("throwaway"))
@@ -976,6 +987,12 @@ struct Opts {
     pack_failures: usize,
     tamper: Option<Tamper>,
     at_the_end: Option<Box<dyn FnOnce()>>,
+    /// The `factory.toml` the dispatcher reads, when it is not the world's.
+    config: Option<FactoryConfig>,
+    /// The wall clock moved forward by what the sleeper skips, so that a wait
+    /// takes no time and the library's commit times still fall inside a run's
+    /// window.
+    skewed: bool,
 }
 
 /// What a harness does in the worker's clone.
@@ -995,7 +1012,21 @@ impl Opts {
             pack_failures: 0,
             tamper: None,
             at_the_end: None,
+            config: None,
+            skewed: false,
         }
+    }
+
+    /// The dispatcher reads `config` instead of the world's `factory.toml`.
+    fn config(mut self, config: FactoryConfig) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// The clock is the wall clock plus what the sleeper skipped.
+    fn skewed(mut self) -> Self {
+        self.skewed = true;
+        self
     }
 
     /// `hook` runs when the first run reports its end, which is after the
@@ -1092,8 +1123,11 @@ fn drive<R>(rw: &RunWorld, opts: Opts, body: impl FnOnce(&mut Dispatcher<'_>) ->
     let mut hook = opts.sleeper;
     let test_clock = opts.test_clock;
     let moved = world.clock.clone();
+    let skew = Arc::new(SkewClock::default());
+    let skipped = skew.clone();
     let mut sleep = move |duration: Duration| {
         counted.set(counted.get() + 1);
+        skipped.skip(i64::try_from(duration.as_secs()).unwrap());
         if test_clock {
             elapsed.set(elapsed.get() + i64::try_from(duration.as_secs()).unwrap());
             moved.set(elapsed.get());
@@ -1104,15 +1138,18 @@ fn drive<R>(rw: &RunWorld, opts: Opts, body: impl FnOnce(&mut Dispatcher<'_>) ->
     };
     let clock: Arc<dyn Clock> = if opts.test_clock {
         world.clock.clone()
+    } else if opts.skewed {
+        skew
     } else {
         Arc::new(SystemClock)
     };
+    let config = opts.config.as_ref().unwrap_or(&world.config);
     let mut dispatcher = Dispatcher::new(
         &world.service,
         &world.store,
         DispatcherOptions {
             directory: &world.directory,
-            config: &world.config,
+            config,
             clock,
             started_nanos: TestClock::at(0).unix_timestamp_nanos(),
             dry_run: opts.dry_run,
@@ -1125,6 +1162,26 @@ fn drive<R>(rw: &RunWorld, opts: Opts, body: impl FnOnce(&mut Dispatcher<'_>) ->
     .unwrap()
     .with_host(&mut host, &mut wire);
     body(&mut dispatcher)
+}
+
+/// The wall clock, moved forward by what the sleeper skipped: no wait takes
+/// time, and commit times made through the library still fall inside a run's
+/// window.
+#[derive(Default)]
+struct SkewClock(std::sync::atomic::AtomicI64);
+
+impl SkewClock {
+    fn skip(&self, seconds: i64) {
+        self.0
+            .fetch_add(seconds, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Clock for SkewClock {
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
+            + time::Duration::seconds(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// Whether some event of `events` satisfies `matches`.
@@ -3359,37 +3416,119 @@ fn comments(ticket: &ItemId, made: &MadeHandle, end: HarnessEnd) -> Script {
     })
 }
 
+/// A ticket made through the library in the worker's clone, with a comment of
+/// its own.
+fn make_a_ticket(service: &RepositoryService, invocation: &HarnessInvocation, made: &MadeHandle) {
+    let new = ItemId::generate();
+    let code = work(
+        service,
+        Mutation::TicketCreate(TicketCreateInput {
+            root: invocation.root.clone(),
+            id: new.clone(),
+            draft: TicketDraft {
+                title: "A ticket the worker found".to_owned(),
+                ticket_type: "task".to_owned(),
+                status: "open".to_owned(),
+                project: None,
+                team: None,
+                body: "Body.\n".to_owned(),
+            },
+            deps: Vec::new(),
+            parent: None,
+            initials: None,
+            metadata: Default::default(),
+            fields: Default::default(),
+        }),
+    );
+    assert_eq!(code, ResultCode::Ok, "the worker's new ticket (fixture)");
+    made.borrow_mut().tickets.push(new.clone());
+    comment_on(service, invocation, &new, made);
+}
+
 /// A worker that comments on its ticket, makes a ticket of its own and
 /// comments on that.
 fn comments_and_makes_a_ticket(ticket: &ItemId, made: &MadeHandle) -> Script {
     let (ticket, made) = (ticket.clone(), made.clone());
     Box::new(move |invocation, service| {
         comment_on(service, invocation, &ticket, &made);
-        let new = ItemId::generate();
+        make_a_ticket(service, invocation, &made);
+        HarnessEnd::Exited(0)
+    })
+}
+
+/// A worker that makes a ticket of its own and comments on that.
+fn makes_a_ticket(made: &MadeHandle) -> Script {
+    let made = made.clone();
+    Box::new(move |invocation, service| {
+        make_a_ticket(service, invocation, &made);
+        HarnessEnd::Exited(0)
+    })
+}
+
+/// A worker that saves its ticket with `status` and `body`.
+fn saves(ticket: &ItemId, status: &'static str, body: &'static str) -> Script {
+    let ticket = ticket.clone();
+    Box::new(move |invocation, service| {
+        let repository = service.resolve_repository(&invocation.root).unwrap();
+        let observation = service
+            .show_item(&repository, &ticket)
+            .unwrap()
+            .observation
+            .unwrap();
         let code = work(
             service,
-            Mutation::TicketCreate(TicketCreateInput {
+            Mutation::TicketSave(TicketSaveInput {
                 root: invocation.root.clone(),
-                id: new.clone(),
+                id: ticket.clone(),
                 draft: TicketDraft {
-                    title: "A ticket the worker found".to_owned(),
+                    title: "Build it".to_owned(),
                     ticket_type: "task".to_owned(),
-                    status: "open".to_owned(),
+                    status: status.to_owned(),
                     project: None,
                     team: None,
-                    body: "Body.\n".to_owned(),
+                    body: body.to_owned(),
                 },
-                deps: Vec::new(),
-                parent: None,
-                initials: None,
+                deps: RelationshipWrite::Unchanged,
+                parent: RelationshipWrite::Unchanged,
+                observation,
                 metadata: Default::default(),
-                fields: Default::default(),
+                fields: TicketFieldsWrite::default(),
             }),
         );
-        assert_eq!(code, ResultCode::Ok, "the worker's new ticket (fixture)");
-        made.borrow_mut().tickets.push(new.clone());
-        comment_on(service, invocation, &new, &made);
+        assert_eq!(code, ResultCode::Ok, "the worker's save (fixture)");
         HarnessEnd::Exited(0)
+    })
+}
+
+/// A worker that changes its ticket's body.
+fn edits_the_body(ticket: &ItemId, body: &'static str) -> Script {
+    saves(ticket, "open", body)
+}
+
+/// A worker that leaves its ticket at `status`.
+fn sets_the_status(ticket: &ItemId, status: &'static str) -> Script {
+    saves(ticket, status, "Body.\n")
+}
+
+/// `first`, then `second`, which ends the run.
+fn then(mut first: Script, mut second: Script) -> Script {
+    Box::new(move |invocation, service| {
+        first(invocation, service);
+        second(invocation, service)
+    })
+}
+
+/// `script` the first time the worker runs, and a worker that changes nothing
+/// at every run after: the ticket still matches its agent when the run ends,
+/// so its worker chooses it again in the same tick (ruling 9-2).
+fn once(mut script: Script) -> Script {
+    let mut done = false;
+    Box::new(move |invocation, service| {
+        if done {
+            return HarnessEnd::Exited(0);
+        }
+        done = true;
+        script(invocation, service)
     })
 }
 
@@ -5622,5 +5761,1690 @@ fn a_nul_in_a_header(checks: &mut Checks) {
         "the run does not wait: nothing is told under run:",
         rw.told(&rw.run_subject(&ticket)),
         None,
+    );
+}
+
+// -- after a run: adoption, bringing in, publishing and parks ---------------
+
+/// The agent that takes tickets in queue `build` that are `open` only, and may
+/// set `review_ready`.
+const AGENT_TAKING_OPEN: &str = "---\nharness: claude\nmay_set: [review_ready]\ntake:\n  - queue: [build]\n    status: [open]\n---\nWork on {ticket}.\n";
+
+/// A world whose ticket is published on its own branch naming `worker`, so
+/// that the run's first tick writes and publishes nothing, with a run of the
+/// worker's at `holding`. With `own_branch_only` the ticket is as `ticket
+/// create` leaves it, on its own published branch and not on the published
+/// primary (decision 6: the guard passes a run that makes a new ticket only
+/// then); otherwise it is on both.
+fn assigned_in(rw: RunWorld, worker: &str, own_branch_only: bool) -> (RunWorld, ItemId, i64, Oid) {
+    let ticket = rw.ticket(0);
+    if own_branch_only {
+        rw.person().removes_from_primary(&ticket_file(&ticket));
+    }
+    let base = rw.with_branch(&ticket, "build", Some(worker));
+    let run = rw.seed_run(worker, &ticket);
+    (rw, ticket, run, base)
+}
+
+fn assigned(own_branch_only: bool) -> (RunWorld, ItemId, i64, Oid) {
+    assigned_in(RunWorld::new(&["Ada"]), "Ada", own_branch_only)
+}
+
+/// The run's step, end and outcome.
+fn ended_as(checks: &mut Checks, rw: &RunWorld, run: i64, end: RunEnded, outcome: RunOutcome) {
+    let progress = rw.run(run);
+    checks.equal(
+        "the run is over, with the host's end and the outcome",
+        (progress.step, progress.ended, progress.outcome),
+        (RunStep::Ended, Some(end), Some(outcome)),
+    );
+}
+
+/// No write of the run is owed.
+fn nothing_owed(checks: &mut Checks, rw: &RunWorld, run: i64) {
+    checks.equal(
+        "no write is owed",
+        rw.run(run)
+            .owed
+            .iter()
+            .filter(|owed| owed.paid_at.is_none())
+            .count(),
+        0,
+    );
+}
+
+/// The run's refs are kept for a person to look at, or deleted.
+fn refs_are(checks: &mut Checks, rw: &RunWorld, run: i64, kept: bool) {
+    checks.equal(
+        if kept {
+            "the run's refs are kept"
+        } else {
+            "the run's refs are deleted"
+        },
+        !rw.run_refs(run).is_empty(),
+        kept,
+    );
+}
+
+/// The notices written so far, by reason.
+fn notice_reasons(rw: &RunWorld) -> Vec<String> {
+    rw.world
+        .notices()
+        .iter()
+        .map(|notice| notice["reason"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// What the store holds as told under a `flag:`, `park:` or `run:` subject.
+fn told_runs(rw: &RunWorld) -> Vec<(String, String)> {
+    rw.world
+        .told()
+        .into_iter()
+        .filter(|(subject, _)| {
+            ["flag:", "park:", "run:"]
+                .iter()
+                .any(|prefix| subject.starts_with(prefix))
+        })
+        .collect()
+}
+
+/// What `events` print about `run` and its ticket, as a word each, in order.
+fn run_events(events: &[Event], run: i64, ticket: &ItemId) -> Vec<&'static str> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::RunStarted { run: number, .. } if *number == run => Some("run_started"),
+            EventKind::Published { run: number, .. } if *number == run => Some("published"),
+            EventKind::RunEnded { run: number, .. } if *number == run => Some("run_ended"),
+            EventKind::Parked { run: number, .. } if *number == run => Some("parked"),
+            EventKind::Flagged { run: number, .. } if *number == run => Some("flagged"),
+            EventKind::LetGo { ticket: id, .. } if id == ticket => Some("let_go"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `commits` of the `published` event of `run`.
+fn published_commits(events: &[Event], run: i64) -> Option<usize> {
+    events.iter().find_map(|event| match &event.kind {
+        EventKind::Published {
+            run: number,
+            commits,
+            ..
+        } if *number == run => Some(*commits),
+        _ => None,
+    })
+}
+
+/// The `parked` event of `run`'s reason.
+fn parked_reason(events: &[Event], run: i64) -> Option<String> {
+    events.iter().find_map(|event| match &event.kind {
+        EventKind::Parked {
+            run: number,
+            reason,
+            ..
+        } if *number == run => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+/// The published branch holds what the run returned for the ticket, and the
+/// clone's branch is the published one.
+fn branch_holds_the_run(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId, pass: &GuardPass) {
+    let bare = rw.bare_repository();
+    let tip = rw.bare_tip(&branch_ref(ticket));
+    checks.that(
+        "the published branch holds the tip the run returned for the ticket",
+        tip.is_some_and(|tip| {
+            pass.refs
+                .get(&branch_ref(ticket))
+                .is_some_and(|returned| reaches(&bare, tip, *returned))
+        }),
+    );
+    checks.equal(
+        "and the clone's branch is the published one",
+        rw.local_tip(&branch_ref(ticket)),
+        tip,
+    );
+}
+
+/// The published branch holds a merge the dispatcher made with `message`,
+/// beyond `since`, with two parents and the dispatcher as its author.
+fn merge_made(rw: &RunWorld, ticket: &ItemId, since: Oid, message: &str) -> Option<Oid> {
+    let bare = rw.bare_repository();
+    let tip = rw.bare_tip(&branch_ref(ticket))?;
+    commits_beyond(&bare, tip, since)
+        .into_iter()
+        .find(|commit| {
+            commit.message() == Some(message)
+                && commit.parent_count() == 2
+                && commit.author().name() == Some(super::DISPATCHER_NAME)
+        })
+        .map(|commit| commit.id())
+}
+
+/// Whether the store records `commit` as the factory's.
+fn is_recorded(rw: &RunWorld, commit: Oid) -> bool {
+    RecordsSnapshot::load(&rw.world.store, &rw.source())
+        .unwrap()
+        .published_by_factory(commit)
+}
+
+/// The comments the store records as the factory's, as `(ticket, comment)`
+/// for `run`, sorted.
+fn comments_of(made: &MadeHandle, run: i64) -> Vec<(String, String, i64)> {
+    let mut expected: Vec<(String, String, i64)> = made
+        .borrow()
+        .comments
+        .iter()
+        .map(|(item, comment)| (item.to_string(), comment.to_string(), run))
+        .collect();
+    expected.sort();
+    expected
+}
+
+/// What a run that parked left behind, for the reason and the path: the park
+/// in the store, the hold released, the park told once, the run ended with the
+/// host's end and outcome `parked`, and the events in their order.
+#[allow(clippy::too_many_arguments)]
+fn parked_run(
+    checks: &mut Checks,
+    rw: &RunWorld,
+    ticket: &ItemId,
+    run: i64,
+    events: &[Event],
+    reason: &str,
+    path: Option<&str>,
+) {
+    ended_as(checks, rw, run, RunEnded::Exited(0), RunOutcome::Parked);
+    checks.equal(
+        "the ticket is parked by this run, for the reason and the path",
+        rw.parked(ticket).map(|parked| {
+            (
+                parked["run"].clone(),
+                parked["reason"].clone(),
+                parked["path"].clone(),
+            )
+        }),
+        Some((
+            serde_json::json!(run),
+            serde_json::json!(reason),
+            path.map_or(serde_json::Value::Null, |path| serde_json::json!(path)),
+        )),
+    );
+    checks.equal("its hold is released", rw.holder(ticket), None);
+    checks.equal(
+        "parked and run_ended are printed, after run_started and nothing else of the run",
+        run_events(events, run, ticket),
+        vec!["run_started", "parked", "run_ended"],
+    );
+    checks.equal(
+        "the parked event has the reason",
+        parked_reason(events, run),
+        Some(reason.to_owned()),
+    );
+    checks.equal(
+        "the operator is told once, under park:, with the reason, and nothing else",
+        (told_runs(rw), notice_reasons(rw)),
+        (
+            vec![(
+                format!("park:{REPOSITORY}:{ticket}:{run}"),
+                reason.to_owned(),
+            )],
+            vec![reason.to_owned()],
+        ),
+    );
+    checks.equal(
+        "the pass stays in the store",
+        rw.run(run).pass.is_some(),
+        true,
+    );
+    refs_are(checks, rw, run, true);
+    nothing_owed(checks, rw, run);
+    checks.equal(
+        "the ticket is parked: no other run begins",
+        rw.runs().len(),
+        1,
+    );
+    checks.equal(
+        "the clone's branch holds no conflict",
+        file_at(&rw.clone(), &branch_ref(ticket), &ticket_file(ticket))
+            .is_none_or(|text| !text.contains("<<<<<<<") && !text.contains(">>>>>>>")),
+        true,
+    );
+}
+
+#[test]
+fn after_a_run_publishes() {
+    table(&[
+        (
+            "the ticket's branch unmoved: the run's tip fast-forwards the clone's branch, published under one request, the refs deleted, step published then ended with outcome published, the hold kept",
+            a_branch_that_did_not_move,
+        ),
+        (
+            "a pass with a new ticket, the primary having moved: the new ticket adopted, the primary brought into both, each branch published under its own request, the refs deleted",
+            a_pass_with_a_new_ticket,
+        ),
+        (
+            "a person's clean edit on the published branch during the run: merged with the run's work, published under one request",
+            a_clean_edit_by_a_person,
+        ),
+        (
+            "a person's own commit in the clone's branch during the run: the worker's tip merged as Merge factory run, the person's commit published and not recorded as the factory's",
+            a_local_commit_by_a_person,
+        ),
+        (
+            "a person's conflicting edit during the run: parked with the conflict and its path, nothing of the ticket written or published, the refs kept, the record kept, the hold released, one park: notice, outcome parked",
+            a_conflicting_edit,
+        ),
+        (
+            "a parked run with a new ticket: the new ticket is brought in and published, the ticket's own work is not",
+            a_parked_run_with_a_new_ticket,
+        ),
+        (
+            "the primary moved during the run: brought into the ticket's branch as a merge of the dispatcher's, recorded as the factory's, then published",
+            the_primary_moved_during_the_run,
+        ),
+        (
+            "merge_required once: cancelled, sent again, polled, brought in again, published under a new request",
+            merge_required_at_publication,
+        ),
+        (
+            "merge_required four times: four requests and four cancellations, the run waits at integrated with nothing owed, the next tick publishes",
+            merge_required_four_times_at_publication,
+        ),
+        (
+            "push_rejected: the same loop as merge_required",
+            push_rejected_at_publication,
+        ),
+        (
+            "discovery_pending once: the same request is sent again, with no cancellation, then ok",
+            discovery_pending_at_publication,
+        ),
+        (
+            "discovery_pending at every answer: four sendings a tick, the run waits at integrated, told once under run: at the next tick",
+            discovery_pending_every_time_at_publication,
+        ),
+        (
+            "ticket_closed from the publication: cancelled and sent once more, paid, parked with that reason, the work at the run's refs",
+            closed_at_publication,
+        ),
+        (
+            "remote_branch_deleted from the publication: cancelled and sent once more, paid, parked with that reason, the work at the run's refs",
+            deleted_at_publication,
+        ),
+        (
+            "cancelled as the first answer (an operator's request cancel): paid, the run waits, told once, published with a new request at the next tick",
+            cancelled_at_publication,
+        ),
+        (
+            "a conflict met when bringing in again after merge_required: parked, nothing of the ticket published",
+            a_conflict_after_merge_required,
+        ),
+        (
+            "an owed bring_in whose branch a person's poll moved: paid, and the step brings in again",
+            an_owed_bring_in_the_branch_moved_under,
+        ),
+        (
+            "a pass with no new commit: nothing published, the refs deleted, outcome no_change, the hold kept",
+            a_pass_with_no_new_commit,
+        ),
+        (
+            "a stop request taken while a run is running: the run is finished and published, then the dispatcher stops",
+            a_stop_while_a_run_is_running,
+        ),
+        (
+            "a run whose repository factory.toml no longer lists waits at its step, and the operator is told once",
+            a_repository_no_longer_listed,
+        ),
+        (
+            "a run that ends with a status its agent does not take: published, the ticket let go, and that tick does not start a run again",
+            a_status_the_agent_does_not_take,
+        ),
+        (
+            "a run whose worker factory.toml no longer lists is carried to its end and its ticket let go",
+            a_worker_no_longer_listed,
+        ),
+        (
+            "a run with a persisted pass never reaches the guard again, however many ticks it waits",
+            a_persisted_pass_is_never_checked_again,
+        ),
+    ]);
+}
+
+fn a_branch_that_did_not_move(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let main = rw.bare_tip("refs/heads/main");
+    let (after_first, ticks) = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        let first = dispatcher.tick();
+        let after_first = rw.bare_tip(&branch_ref(&ticket));
+        (after_first, vec![first, dispatcher.tick()])
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    let Some(pass) = rw.run(run).pass else {
+        checks.that("a pass is stored", false);
+        return;
+    };
+    let bare = rw.bare_repository();
+    let tip = rw.bare_tip(&branch_ref(&ticket));
+    branch_holds_the_run(checks, &rw, &ticket, &pass);
+    let mut beyond: Vec<Oid> = tip.map_or_else(Vec::new, |tip| {
+        commits_beyond(&bare, tip, after_first.unwrap())
+            .into_iter()
+            .map(|commit| commit.id())
+            .collect()
+    });
+    beyond.sort();
+    let mut expected = pass.new_commits.clone();
+    expected.sort();
+    checks.equal(
+        "a fast-forward: the published branch is the tip the record was published at plus the run's commits, no merge of the dispatcher's among them",
+        beyond,
+        expected,
+    );
+    checks.equal(
+        "the primary is as it was",
+        rw.bare_tip("refs/heads/main"),
+        main,
+    );
+    checks.equal(
+        "one request for the record, one for the run's work, no cancellation",
+        sends(&wire),
+        vec![("sync", 1), ("sync", 2)],
+    );
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+    checks.equal(
+        "the published event counts the pass's commits",
+        published_commits(&events, run),
+        Some(pass.new_commits.len()),
+    );
+    checks.equal(
+        "the comment the run added is recorded as the factory's",
+        rw.recorded_comments(),
+        comments_of(&made, run),
+    );
+    checks.equal(
+        "Ada keeps the ticket, which still matches her agent",
+        rw.holder(&ticket),
+        Some("Ada".to_owned()),
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+    checks.that(
+        "every commit the dispatcher published is recorded as the factory's",
+        pass.new_commits
+            .iter()
+            .all(|commit| is_recorded(&rw, *commit)),
+    );
+}
+
+fn a_pass_with_a_new_ticket(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
+    let person = rw.person();
+    let moved = Rc::new(Cell::new(None));
+    let opts = {
+        let moved = moved.clone();
+        Opts::new()
+            .harness(script)
+            .wire(&wire)
+            .at_the_end(move || moved.set(Some(person.moves_primary("other.txt", "other\n"))))
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    let (Some(pass), Some(moved)) = (rw.run(run).pass, moved.get()) else {
+        checks.that("a pass is stored and the primary moved", false);
+        return;
+    };
+    let Some(new) = made.borrow().tickets.first().cloned() else {
+        checks.that("the worker made a ticket", false);
+        return;
+    };
+    let bare = rw.bare_repository();
+    checks.equal(
+        "the pass names the new ticket",
+        pass.new_tickets.clone(),
+        vec![new.clone()],
+    );
+    branch_holds_the_run(checks, &rw, &ticket, &pass);
+    branch_holds_the_run(checks, &rw, &new, &pass);
+    for item in [&ticket, &new] {
+        checks.that(
+            "the primary is brought into the branch, which holds its newest commit",
+            rw.bare_tip(&branch_ref(item))
+                .is_some_and(|tip| reaches(&bare, tip, moved)),
+        );
+        checks.that(
+            "as a merge of the dispatcher's, recorded as the factory's",
+            merge_made(
+                &rw,
+                item,
+                base,
+                &format!("Merge primary into ticket {item}"),
+            )
+            .is_some_and(|merge| is_recorded(&rw, merge)),
+        );
+    }
+    checks.equal(
+        "the primary is as the person left it",
+        rw.bare_tip("refs/heads/main"),
+        Some(moved),
+    );
+    let mut synced: Vec<ItemId> = wire.syncs().into_iter().map(|(id, _)| id).collect();
+    synced.sort();
+    let mut expected = vec![ticket.clone(), new.clone()];
+    expected.sort();
+    checks.equal(
+        "each branch is published once, under a request of its own, with no cancellation",
+        (synced, wire.sync_requests().len(), wire.cancels()),
+        (expected, 2, 0),
+    );
+    checks.equal("nobody holds the new ticket", rw.holder(&new), None);
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published and run_ended, once each for the run",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+    checks.equal(
+        "the published event counts every commit of the pass",
+        published_commits(&events, run),
+        Some(pass.new_commits.len()),
+    );
+    checks.equal(
+        "the comments of both tickets are recorded as the factory's",
+        rw.recorded_comments(),
+        comments_of(&made, run),
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn a_clean_edit_by_a_person(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let person = rw.person();
+    let late = Rc::new(Cell::new(None));
+    let opts = {
+        let (late, ticket) = (late.clone(), ticket.clone());
+        Opts::new().harness(script).wire(&wire).at_the_end(move || {
+            late.set(Some(person.pushes_file(
+                &ticket,
+                "person.txt",
+                "A person's word.\n",
+            )));
+        })
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    let (Some(pass), Some(late)) = (rw.run(run).pass, late.get()) else {
+        checks.that("a pass is stored and the person pushed", false);
+        return;
+    };
+    let bare = rw.bare_repository();
+    branch_holds_the_run(checks, &rw, &ticket, &pass);
+    checks.that(
+        "the published branch holds the person's commit",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| reaches(&bare, tip, late)),
+    );
+    checks.that(
+        "joined to the run's work by a merge of the dispatcher's, recorded as the factory's",
+        merge_made(
+            &rw,
+            &ticket,
+            base,
+            &format!("Merge published ticket branch into ticket {ticket}"),
+        )
+        .is_some_and(|merge| is_recorded(&rw, merge)),
+    );
+    checks.equal(
+        "the person's commit is not recorded as the factory's",
+        is_recorded(&rw, late),
+        false,
+    );
+    checks.equal(
+        "one request, with no cancellation",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn a_local_commit_by_a_person(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let person = rw.person();
+    let local = Rc::new(Cell::new(None));
+    let opts = {
+        let (local, ticket) = (local.clone(), ticket.clone());
+        Opts::new().harness(script).wire(&wire).at_the_end(move || {
+            local.set(Some(person.commits_locally(
+                &ticket,
+                &ticket_text(&ticket, "build", "Body.\nA local word.\n", Some("Ada")),
+            )));
+        })
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    let (Some(pass), Some(local)) = (rw.run(run).pass, local.get()) else {
+        checks.that("a pass is stored and the person committed", false);
+        return;
+    };
+    let bare = rw.bare_repository();
+    branch_holds_the_run(checks, &rw, &ticket, &pass);
+    checks.that(
+        "the published branch holds the person's commit",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| reaches(&bare, tip, local)),
+    );
+    checks.that(
+        "the worker's tip is merged by the dispatcher as Merge factory run, recorded as the factory's",
+        merge_made(
+            &rw,
+            &ticket,
+            base,
+            &format!("Merge factory run {run} into ticket {ticket}"),
+        )
+        .is_some_and(|merge| is_recorded(&rw, merge)),
+    );
+    checks.equal(
+        "the person's own commit is published and not recorded as the factory's",
+        is_recorded(&rw, local),
+        false,
+    );
+    checks.equal(
+        "one request, with no cancellation",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+}
+
+/// The ticket's file as the worker leaves it and a person's conflicting edit
+/// leaves it.
+const WORKER_BODY: &str = "Words of the worker's.\n";
+const PERSON_BODY: &str = "Words of the person's.\n";
+
+fn a_conflicting_edit(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let wire = WireHandle::default();
+    let script = once(edits_the_body(&ticket, WORKER_BODY));
+    let person = rw.person();
+    let theirs = Rc::new(Cell::new(None));
+    let opts = {
+        let (theirs, ticket) = (theirs.clone(), ticket.clone());
+        Opts::new().harness(script).wire(&wire).at_the_end(move || {
+            theirs.set(Some(person.pushes_ticket(
+                &ticket,
+                "build",
+                PERSON_BODY,
+                true,
+            )));
+        })
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    parked_run(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &events,
+        "conflict",
+        Some(&ticket_file(&ticket)),
+    );
+    checks.equal(
+        "nothing of the ticket is published: its branch is the person's",
+        rw.bare_tip(&branch_ref(&ticket)),
+        theirs.get(),
+    );
+    checks.that(
+        "and still names the worker: the record stays",
+        rw.published_file(&ticket)
+            .is_some_and(|text| text.contains("worker: Ada <noreply@manyhands.invalid>")),
+    );
+    checks.equal("nothing was sent", wire.syncs().len(), 0);
+}
+
+fn a_parked_run_with_a_new_ticket(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(then(
+        edits_the_body(&ticket, WORKER_BODY),
+        makes_a_ticket(&made),
+    ));
+    let person = rw.person();
+    let theirs = Rc::new(Cell::new(None));
+    let opts = {
+        let (theirs, ticket) = (theirs.clone(), ticket.clone());
+        Opts::new().harness(script).wire(&wire).at_the_end(move || {
+            theirs.set(Some(person.pushes_ticket(
+                &ticket,
+                "build",
+                PERSON_BODY,
+                true,
+            )));
+        })
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    parked_run(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &events,
+        "conflict",
+        Some(&ticket_file(&ticket)),
+    );
+    checks.equal(
+        "nothing of the ticket is published: its branch is the person's",
+        rw.bare_tip(&branch_ref(&ticket)),
+        theirs.get(),
+    );
+    let (Some(pass), Some(new)) = (rw.run(run).pass, made.borrow().tickets.first().cloned()) else {
+        checks.that("a pass is stored and the worker made a ticket", false);
+        return;
+    };
+    branch_holds_the_run(checks, &rw, &new, &pass);
+    checks.equal(
+        "the new ticket alone is published, under one request",
+        (
+            wire.syncs()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            wire.cancels(),
+        ),
+        (vec![new.clone()], 0),
+    );
+    checks.equal("nobody holds the new ticket", rw.holder(&new), None);
+    checks.equal(
+        "the comment on the new ticket is recorded as the factory's",
+        rw.recorded_comments(),
+        comments_of(&made, run),
+    );
+}
+
+fn the_primary_moved_during_the_run(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let person = rw.person();
+    let moved = Rc::new(Cell::new(None));
+    let opts = {
+        let moved = moved.clone();
+        Opts::new()
+            .harness(script)
+            .wire(&wire)
+            .at_the_end(move || moved.set(Some(person.moves_primary("other.txt", "other\n"))))
+    };
+    let ticks = drive(&rw, opts, |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    let (Some(pass), Some(moved)) = (rw.run(run).pass, moved.get()) else {
+        checks.that("a pass is stored and the primary moved", false);
+        return;
+    };
+    let bare = rw.bare_repository();
+    branch_holds_the_run(checks, &rw, &ticket, &pass);
+    checks.that(
+        "the published branch holds the new primary",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| reaches(&bare, tip, moved)),
+    );
+    checks.that(
+        "through a merge of the dispatcher's, recorded as the factory's",
+        merge_made(
+            &rw,
+            &ticket,
+            base,
+            &format!("Merge primary into ticket {ticket}"),
+        )
+        .is_some_and(|merge| is_recorded(&rw, merge)),
+    );
+    checks.equal(
+        "the primary is as the person left it",
+        rw.bare_tip("refs/heads/main"),
+        Some(moved),
+    );
+    checks.equal(
+        "one request, with no cancellation",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+}
+
+/// What a run that published after the stops of its first requests left
+/// behind: ended published, its branch published and its refs deleted.
+fn published_after(
+    checks: &mut Checks,
+    rw: &RunWorld,
+    ticket: &ItemId,
+    run: i64,
+    events: &[Event],
+) -> Option<GuardPass> {
+    ended_as(checks, rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    nothing_owed(checks, rw, run);
+    refs_are(checks, rw, run, false);
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(events, run, ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+    let pass = rw.run(run).pass;
+    if let Some(pass) = &pass {
+        branch_holds_the_run(checks, rw, ticket, pass);
+    } else {
+        checks.that("a pass is stored", false);
+    }
+    pass
+}
+
+/// Whether a poll came between the resend of the first request and the next
+/// request.
+fn polled_before_the_new_request(wire: &WireHandle) -> bool {
+    let log = wire.log();
+    log.iter()
+        .rposition(|sent| matches!(sent, Sent::Sync { .. }))
+        .is_some_and(|last| {
+            log[..last]
+                .iter()
+                .rposition(|sent| matches!(sent, Sent::Sync { .. }))
+                .is_some_and(|before| {
+                    log[before..last]
+                        .iter()
+                        .any(|sent| matches!(sent, Sent::Poll { .. }))
+                })
+        })
+}
+
+fn merge_required_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let late = Rc::new(Cell::new(None));
+    {
+        let (person, ticket, late) = (rw.person(), ticket.clone(), late.clone());
+        wire.before_sync(1, move || {
+            late.set(Some(person.pushes_file(
+                &ticket,
+                "late-1.txt",
+                "A late word.\n",
+            )));
+        });
+    }
+    // When the second request is sent, everything the branch holds that no
+    // published ref reaches is recorded (R-27).
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    {
+        let (directory, clone, source, seen) = (
+            rw.world.directory.clone(),
+            rw.world.clone_path(REPOSITORY),
+            rw.source(),
+            seen.clone(),
+        );
+        let branch = branch_ref(&ticket);
+        wire.before_sync(3, move || {
+            *seen.borrow_mut() = recorded_beyond(&directory, &clone, &source, &branch);
+        });
+    }
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "sent, cancelled, sent again under the same request, then a new request",
+        sends(&wire),
+        vec![("sync", 1), ("cancel", 1), ("sync", 1), ("sync", 2)],
+    );
+    checks.equal(
+        "a poll came between the resend and the new request",
+        polled_before_the_new_request(&wire),
+        true,
+    );
+    let seen = seen.borrow().clone();
+    checks.that(
+        "when the new request is sent, the merge of the late commit is the dispatcher's and everything the branch holds beyond the published refs is recorded",
+        seen.iter().any(|(factory, _)| *factory) && seen.iter().all(|(_, recorded)| *recorded),
+    );
+    let bare = rw.bare_repository();
+    checks.that(
+        "the published branch holds the late commit",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| late.get().is_some_and(|late| reaches(&bare, tip, late))),
+    );
+    checks.equal(
+        "nobody is told anything: a stop of this kind is not told",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn merge_required_four_times_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    // Each request's first sending finds the branch diverged from a commit a
+    // person published just before: calls 1, 3, 5 and 7.
+    for (position, nth) in [1, 3, 5, 7].into_iter().enumerate() {
+        let (person, ticket) = (rw.person(), ticket.clone());
+        wire.before_sync(nth, move || {
+            person.pushes_file(
+                &ticket,
+                &format!("late-{}.txt", position + 1),
+                "A late word.\n",
+            );
+        });
+    }
+    let (after_second, ticks) = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        let after_second = (
+            wire.sync_requests().len(),
+            wire.cancels(),
+            rw.run(run).step,
+            rw.run(run)
+                .owed
+                .iter()
+                .filter(|o| o.paid_at.is_none())
+                .count(),
+            rw.run_refs(run).is_empty(),
+        );
+        the_run_tip_is_not_published(checks, &rw, &ticket, run);
+        let third = dispatcher.tick();
+        (after_second, vec![first, second, third])
+    });
+    checks.equal(
+        "four requests, four cancellations, the run waiting at integrated with nothing owed and its refs kept",
+        after_second,
+        (4, 4, RunStep::Integrated, 0, false),
+    );
+    let events = events_of(&ticks);
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "the next tick publishes under a fifth request, the reservation free",
+        (wire.sync_requests().len(), wire.cancels()),
+        (5, 4),
+    );
+    let bare = rw.bare_repository();
+    checks.that(
+        "and the published branch holds every late commit",
+        ["late-1.txt", "late-2.txt", "late-3.txt", "late-4.txt"]
+            .iter()
+            .all(|name| file_at(&bare, &branch_ref(&ticket), name).is_some()),
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn push_rejected_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    wire.answer([
+        Answer::Instead(ResultCode::PushRejected),
+        Answer::Instead(ResultCode::Cancelled),
+    ]);
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "sent, cancelled, sent again, then a new request",
+        sends(&wire),
+        vec![("sync", 1), ("cancel", 1), ("sync", 1), ("sync", 2)],
+    );
+    checks.equal(
+        "a poll came between the resend and the new request",
+        polled_before_the_new_request(&wire),
+        true,
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn discovery_pending_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    wire.answer([Answer::AfterReal(ResultCode::DiscoveryPending)]);
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "the same request is sent again, with no cancellation",
+        sends(&wire),
+        vec![("sync", 1), ("sync", 1)],
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn discovery_pending_every_time_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    wire.always_after_real(ResultCode::DiscoveryPending);
+    let (seen, ticks) = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        let mut seen = Vec::new();
+        let mut ticks = Vec::new();
+        for _ in 0..4 {
+            let before = wire.syncs().len();
+            ticks.push(dispatcher.tick());
+            seen.push((
+                wire.syncs().len() - before,
+                rw.run(run).step,
+                rw.notices_of("discovery_pending"),
+            ));
+        }
+        (seen, ticks)
+    });
+    checks.equal(
+        "tick 1 carries the run to running and sends nothing",
+        seen[0],
+        (0, RunStep::Running, 0),
+    );
+    checks.equal(
+        "tick 2: four sendings of one request, the run waits at integrated, nobody is told",
+        seen[1],
+        (4, RunStep::Integrated, 0),
+    );
+    checks.equal(
+        "tick 3: the owed request is sent four times, still waiting, told once under run:",
+        seen[2],
+        (4, RunStep::Integrated, 1),
+    );
+    checks.equal(
+        "tick 4: four sendings, still waiting, not told again",
+        seen[3],
+        (4, RunStep::Integrated, 1),
+    );
+    checks.equal(
+        "one request throughout, and no cancellation",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+    checks.equal(
+        "told under run:, with the answer's code",
+        rw.told(&rw.run_subject(&ticket)),
+        Some("discovery_pending".to_owned()),
+    );
+    let events = events_of(&ticks);
+    checks.equal(
+        "the run neither published nor ended in the event stream",
+        run_events(&events, run, &ticket),
+        vec!["run_started"],
+    );
+    if let Some(pass) = rw.run(run).pass {
+        branch_holds_the_run(checks, &rw, &ticket, &pass);
+    } else {
+        checks.that("a pass is stored", false);
+    }
+    refs_are(checks, &rw, run, true);
+}
+
+fn closed_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    // The finished request's answer is replayed at the second sending.
+    wire.answer([
+        Answer::Instead(ResultCode::TicketClosed),
+        Answer::Instead(ResultCode::TicketClosed),
+    ]);
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    parked_run(checks, &rw, &ticket, run, &events, "ticket_closed", None);
+    checks.equal(
+        "sent, cancelled, sent once more, and no new request",
+        sends(&wire),
+        vec![("sync", 1), ("cancel", 1), ("sync", 1)],
+    );
+    checks.equal(
+        "nothing of the run is published",
+        rw.bare_tip(&branch_ref(&ticket)),
+        Some(base),
+    );
+}
+
+fn deleted_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    {
+        let (person, ticket) = (rw.person(), ticket.clone());
+        wire.before_sync(1, move || person.deletes_ticket_branch(&ticket));
+    }
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    parked_run(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &events,
+        "remote_branch_deleted",
+        None,
+    );
+    checks.equal(
+        "sent, cancelled, sent once more (the finished request's answer replayed), and no new request",
+        sends(&wire),
+        vec![("sync", 1), ("cancel", 1), ("sync", 1)],
+    );
+    checks.equal(
+        "the published branch is gone and the run did not make it again",
+        rw.bare_tip(&branch_ref(&ticket)),
+        None,
+    );
+}
+
+fn cancelled_at_publication(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    // An operator's `request cancel` marks the request; both the first
+    // sending and the resend after the cancellation answer `cancelled`.
+    wire.answer([
+        Answer::Instead(ResultCode::Cancelled),
+        Answer::Instead(ResultCode::Cancelled),
+    ]);
+    let (after_second, ticks) = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        let after_second = (
+            sends(&wire),
+            rw.run(run).step,
+            rw.run(run)
+                .owed
+                .iter()
+                .filter(|o| o.paid_at.is_none())
+                .count(),
+            rw.told(&rw.run_subject(&ticket)),
+            rw.holder(&ticket),
+        );
+        let third = dispatcher.tick();
+        (after_second, vec![first, second, third])
+    });
+    checks.equal(
+        "tick 2: sent, cancelled, sent once more; paid; the run waits at integrated; told once under run: with the answer's code; the hold kept",
+        after_second,
+        (
+            vec![("sync", 1), ("cancel", 1), ("sync", 1)],
+            RunStep::Integrated,
+            0,
+            Some("cancelled".to_owned()),
+            Some("Ada".to_owned()),
+        ),
+    );
+    let events = events_of(&ticks);
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "tick 3 publishes under a new request",
+        sends(&wire),
+        vec![("sync", 1), ("cancel", 1), ("sync", 1), ("sync", 2)],
+    );
+    checks.equal(
+        "the operator was told once, and not again",
+        notice_reasons(&rw),
+        vec!["cancelled".to_owned()],
+    );
+}
+
+fn a_conflict_after_merge_required(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let wire = WireHandle::default();
+    let script = once(edits_the_body(&ticket, WORKER_BODY));
+    let theirs = Rc::new(Cell::new(None));
+    {
+        let (person, ticket, theirs) = (rw.person(), ticket.clone(), theirs.clone());
+        wire.before_sync(1, move || {
+            theirs.set(Some(person.pushes_ticket(
+                &ticket,
+                "build",
+                PERSON_BODY,
+                true,
+            )));
+        });
+    }
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    parked_run(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &events,
+        "conflict",
+        Some(&ticket_file(&ticket)),
+    );
+    checks.equal(
+        "sent, cancelled, sent once more, and nothing after",
+        sends(&wire),
+        vec![("sync", 1), ("cancel", 1), ("sync", 1)],
+    );
+    checks.equal(
+        "nothing of the ticket is published: its branch is the person's",
+        rw.bare_tip(&branch_ref(&ticket)),
+        theirs.get(),
+    );
+    checks.that(
+        "and still names the worker: the record stays",
+        rw.published_file(&ticket)
+            .is_some_and(|text| text.contains("worker: Ada <noreply@manyhands.invalid>")),
+    );
+}
+
+fn an_owed_bring_in_the_branch_moved_under(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let person = rw.person();
+    // The dispatcher's clone has lost the identity it commits under when the
+    // run's results are read, so that the run waits at `passed` with its pass
+    // stored and a bring-in not yet made.
+    let opts = {
+        let person = person.clone();
+        Opts::new()
+            .harness(script)
+            .wire(&wire)
+            .at_the_end(move || person.changes_identity(false))
+    };
+    let late = Rc::new(Cell::new(None));
+    let ticks = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        checks.equal(
+            "fixture: the run waits at passed, with its pass stored",
+            (rw.run(run).step, rw.run(run).pass.is_some()),
+            (RunStep::Passed, true),
+        );
+        person.changes_identity(true);
+        // What bringing the worker's tip in would do, owed and not done.
+        let service = &rw.world.service;
+        let root = rw.world.clone_path(REPOSITORY);
+        let Some(pass) = rw.run(run).pass else {
+            return vec![first, second];
+        };
+        let worker_tip = pass.refs[&branch_ref(&ticket)];
+        let primary = rw.local_tip("refs/remotes/origin/main").unwrap();
+        let plan = service
+            .prepare_bring_in(BringIn {
+                root,
+                ticket: ticket.clone(),
+                commits: vec![
+                    (
+                        worker_tip,
+                        format!("Merge factory run {run} into ticket {ticket}"),
+                    ),
+                    (primary, format!("Merge primary into ticket {ticket}")),
+                ],
+            })
+            .unwrap();
+        let BringInPlan::Ready { from, to, merges } = plan else {
+            checks.that("fixture: a bring-in is planned", false);
+            return vec![first, second];
+        };
+        rw.world
+            .store
+            .owe(
+                run,
+                OwedKind::BringIn,
+                &OperationId::new().to_string(),
+                &serde_json::json!({
+                    "ticket": ticket.to_string(),
+                    "from": from.to_string(),
+                    "to": to.to_string(),
+                    "merges": merges.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                }),
+            )
+            .unwrap();
+        // A person publishes, and a poll brings it in: the branch is at
+        // neither commit of the owed bring-in.
+        late.set(Some(person.pushes_file(
+            &ticket,
+            "late.txt",
+            "A late word.\n",
+        )));
+        rw.poll();
+        checks.that(
+            "fixture: the clone's branch is at neither commit of the owed bring-in",
+            rw.local_tip(&branch_ref(&ticket))
+                .is_some_and(|tip| tip != from && tip != to),
+        );
+        vec![first, second, dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    let progress = rw.run(run);
+    let bring_ins: Vec<&super::OwedWrite> = progress
+        .owed
+        .iter()
+        .filter(|owed| owed.kind == OwedKind::BringIn)
+        .collect();
+    checks.that(
+        "the owed bring-in is paid and the step brought in again: a second one was owed, and every write is paid",
+        bring_ins.len() >= 2 && bring_ins.iter().all(|owed| owed.paid_at.is_some()),
+    );
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    refs_are(checks, &rw, run, false);
+    nothing_owed(checks, &rw, run);
+    let bare = rw.bare_repository();
+    if let Some(pass) = &progress.pass {
+        branch_holds_the_run(checks, &rw, &ticket, pass);
+    }
+    checks.that(
+        "the published branch holds the person's commit, which the poll brought in",
+        rw.bare_tip(&branch_ref(&ticket))
+            .is_some_and(|tip| late.get().is_some_and(|late| reaches(&bare, tip, late))),
+    );
+    checks.equal(
+        "the run's work is published once, under one request",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+}
+
+fn a_pass_with_no_new_commit(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let (packs, wire) = (Rc::default(), WireHandle::default());
+    let (after_first, ticks) = drive(&rw, Opts::new().packs(&packs).wire(&wire), |dispatcher| {
+        let first = dispatcher.tick();
+        let after_first = rw.bare_tip(&branch_ref(&ticket));
+        (after_first, vec![first, dispatcher.tick()])
+    });
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::NoChange);
+    checks.equal(
+        "the pass names no commit, no ticket and no ref",
+        rw.run(run).pass.map(|pass| {
+            (
+                pass.new_commits.len(),
+                pass.new_tickets.len(),
+                pass.refs.len(),
+            )
+        }),
+        Some((0, 0, 0)),
+    );
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "nothing is published: the one request is the record's, in tick 1",
+        (sends(&wire), rw.bare_tip(&branch_ref(&ticket))),
+        (vec![("sync", 1)], after_first),
+    );
+    checks.equal(
+        "run_started and run_ended are printed, and not published",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "run_ended"],
+    );
+    checks.equal(
+        "the run's outcome is no_change in run_ended",
+        events.iter().any(|event| {
+            matches!(&event.kind, EventKind::RunEnded { run: number, outcome, .. }
+                if *number == run && *outcome == RunOutcome::NoChange)
+        }),
+        true,
+    );
+    nothing_owed(checks, &rw, run);
+    checks.equal(
+        "no comment and no commit of the run is recorded",
+        (rw.recorded_comments().len(), run_commits(&rw)),
+        (0, 0),
+    );
+    checks.equal("pack_out was not asked", packs.get(), 0);
+    checks.equal(
+        "Ada keeps the ticket, which still matches her agent",
+        rw.holder(&ticket),
+        Some("Ada".to_owned()),
+    );
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn a_stop_while_a_run_is_running(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let mut opts = Opts::new().harness(script).wire(&wire).skewed();
+    {
+        // The stop is requested at the first step of the wait, after tick 1
+        // left the run at running.
+        let directory = rw.world.directory.clone();
+        opts.sleeper = Some(Box::new(move |count| {
+            if count == 1 {
+                open_store(&directory)
+                    .request_stop(StopKind::Stop, TestClock::at(0).unix_timestamp_nanos())
+                    .unwrap();
+            }
+        }));
+    }
+    let (stop, events) = drive(&rw, opts, |dispatcher| {
+        let mut events = Vec::new();
+        let stop = dispatcher.run(
+            &mut |event| {
+                events.push(event.clone());
+                Ok(())
+            },
+            &|| false,
+        );
+        (stop, events)
+    });
+    checks.equal(
+        "the dispatcher stops for the request",
+        stop,
+        StopReason::Request,
+    );
+    published_after(checks, &rw, &ticket, run, &events);
+    let stopping = events
+        .iter()
+        .position(|event| matches!(event.kind, EventKind::Stopping { .. }));
+    let ended = events.iter().position(
+        |event| matches!(&event.kind, EventKind::RunEnded { run: number, .. } if *number == run),
+    );
+    checks.that(
+        "the run was published and ended before the dispatcher said it stops",
+        matches!((ended, stopping), (Some(ended), Some(stopping)) if ended < stopping),
+    );
+    checks.equal("no run began after the stop", rw.runs().len(), 1);
+    checks.equal(
+        "one request, with no cancellation",
+        (wire.sync_requests().len(), wire.cancels()),
+        (1, 0),
+    );
+}
+
+fn a_repository_no_longer_listed(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let (starts, wire) = (Rc::default(), WireHandle::default());
+    let mut config = rw.world.config.clone();
+    config.repositories.clear();
+    drive(
+        &rw,
+        Opts::new().config(config).starts(&starts).wire(&wire),
+        |dispatcher| {
+            dispatcher.tick();
+            dispatcher.tick();
+        },
+    );
+    checks.equal(
+        "the run waits at its step",
+        rw.run(run).step,
+        RunStep::Holding,
+    );
+    checks.equal(
+        "nothing was sent and no host was started",
+        (wire.syncs().len(), starts.borrow().len()),
+        (0, 0),
+    );
+    checks.equal(
+        "Ada keeps the ticket and nothing is flagged",
+        (rw.holder(&ticket), rw.flagged(&ticket)),
+        (Some("Ada".to_owned()), None),
+    );
+    let told = told_runs(&rw);
+    checks.equal(
+        "the operator is told once under run:, in two ticks",
+        (
+            told.len(),
+            told.iter().all(|(subject, _)| subject.starts_with("run:")),
+            rw.world.notices().len(),
+        ),
+        (1, true, 1),
+    );
+    checks.that(
+        "with a reason that is a closed snake-case code",
+        notice_reasons(&rw).iter().all(|reason| {
+            !reason.is_empty()
+                && reason
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
+        }),
+    );
+    checks.equal(
+        "about the ticket",
+        rw.world
+            .notices()
+            .iter()
+            .map(|notice| notice["ticket"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>(),
+        vec![ticket.to_string()],
+    );
+}
+
+fn a_status_the_agent_does_not_take(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned_in(
+        RunWorld::with_agent(&["Ada"], AGENT_TAKING_OPEN),
+        "Ada",
+        false,
+    );
+    let (wire, starts) = (WireHandle::default(), Rc::default());
+    let script = once(sets_the_status(&ticket, "review_ready"));
+    let ticks = drive(
+        &rw,
+        Opts::new().harness(script).wire(&wire).starts(&starts),
+        |dispatcher| vec![dispatcher.tick(), dispatcher.tick()],
+    );
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published, let_go and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "let_go", "run_ended"],
+    );
+    checks.equal(
+        "the published ticket is at the status the run left, and the record is gone",
+        rw.published_file(&ticket).map(|text| {
+            (
+                text.contains("status: review_ready"),
+                text.contains("worker:"),
+            )
+        }),
+        Some((true, false)),
+    );
+    checks.equal(
+        "the clone's branch is the published one",
+        rw.local_tip(&branch_ref(&ticket)),
+        rw.bare_tip(&branch_ref(&ticket)),
+    );
+    checks.equal("its hold is released", rw.holder(&ticket), None);
+    checks.equal(
+        "that tick starts no run again: the host was started once, and no run was made",
+        (starts.borrow().len(), rw.runs().len()),
+        (1, 1),
+    );
+    checks.equal(
+        "one request for the run's work and one for the removal of the record",
+        (wire.sync_requests().len(), wire.cancels()),
+        (2, 0),
+    );
+    dispatcher_commits_are_recorded(checks, &rw, &ticket, base);
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn a_worker_no_longer_listed(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned_in(RunWorld::new(&["Zed"]), "Zed", false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    // `factory.toml` lists no worker now: nobody chooses, and Zed's run is
+    // carried to its end.
+    let mut config = rw.world.config.clone();
+    for agent in &mut config.agents {
+        agent.workers.clear();
+    }
+    let ticks = drive(
+        &rw,
+        Opts::new().config(config).harness(script).wire(&wire),
+        |dispatcher| vec![dispatcher.tick(), dispatcher.tick()],
+    );
+    let events = events_of(&ticks);
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    nothing_owed(checks, &rw, run);
+    refs_are(checks, &rw, run, false);
+    checks.equal(
+        "run_started, published, let_go and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "let_go", "run_ended"],
+    );
+    checks.equal(
+        "the work is published and the record is gone from the published branch",
+        rw.published_file(&ticket)
+            .map(|text| text.contains("worker:")),
+        Some(false),
+    );
+    if let Some(pass) = rw.run(run).pass {
+        branch_holds_the_run(checks, &rw, &ticket, &pass);
+    } else {
+        checks.that("a pass is stored", false);
+    }
+    checks.equal("its hold is released", rw.holder(&ticket), None);
+    checks.equal(
+        "two requests: the run's work and the removal of the record; no release run began",
+        (wire.sync_requests().len(), rw.runs().len()),
+        (2, 1),
+    );
+    dispatcher_commits_are_recorded(checks, &rw, &ticket, base);
+}
+
+fn a_persisted_pass_is_never_checked_again(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(false);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
+    let person = rw.person();
+    // As above: the identity is gone when the results are read, so the run
+    // waits at `passed` with its pass stored.
+    let opts = {
+        let person = person.clone();
+        Opts::new()
+            .harness(script)
+            .wire(&wire)
+            .at_the_end(move || person.changes_identity(false))
+    };
+    let (waiting, guards, ticks) = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        let third = dispatcher.tick();
+        let waiting = (rw.run(run).step, rw.run(run).pass.is_some());
+        let guards = calls::guards();
+        person.changes_identity(true);
+        let fourth = dispatcher.tick();
+        (waiting, guards, vec![first, second, third, fourth])
+    });
+    let events = events_of(&ticks);
+    checks.equal(
+        "fixture: two ticks after the results, the run still waits at passed with its pass",
+        waiting,
+        (RunStep::Passed, true),
+    );
+    checks.equal(
+        "the guard was asked once, by the tick that read the results",
+        guards,
+        1,
+    );
+    checks.equal(
+        "and still once when the run went on to its end",
+        calls::guards(),
+        1,
+    );
+    ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
+    checks.equal(
+        "run_started, published and run_ended are printed, in that order",
+        run_events(&events, run, &ticket),
+        vec!["run_started", "published", "run_ended"],
+    );
+    checks.equal(
+        "the wait was told once under run:, with the answer's code, and forgotten when the run published",
+        (notice_reasons(&rw), told_runs(&rw)),
+        (vec!["identity_required".to_owned()], Vec::new()),
     );
 }
