@@ -190,4 +190,11 @@ Pairs of tasks that share a file or an interface, and each task against itself:
 
 ## Gate Runs
 
+All at `0485a862` (the tree after the fix wave and the controller's text corrections), 2026-12-09, through Devenv.
+
+- Static gates: `cargo check --all-features --locked`, `cargo fmt --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings` clean (also after the fix wave, at `e7fcd069`); `git merge-tree --write-tree HEAD origin/main` clean.
+- The fast tier, AGENTS.md's command with `--no-fail-fast` (10:36 to 12:52, 2 h 16 min): 30 test binaries, 6,928 passed, 4 failed, 1 ignored (`read_credentials`). The library 2,235 passed (167 filtered out by `--skip repository::local_sync::`), 4,059 s; the desktop binary 2,095 passed and 4 failed, 2,107 s. The four are the desktop scheduler tests known to fail under load (`desktop::services::scheduler::{entity_tests::the_stored_outcome_and_shared_copy_are_kept, attention_answer_tests::check_now_failure_becomes_attention, loop_tests::user_job_waits_for_retirement, attention_tests::unlock_after_cancelled_prompt}`); run alone by exact name right after, 4 passed in 14 s. This Cycle changed nothing under `src/desktop/`. All 31 tests the Cycle document's acceptance rows A1 to A11 name passed.
+- Every SSH-harness target once (`cargo test --all-features --locked --test <target>`), 1 h 41 min, 1,534 cases, all passed: `ssh_fixture` 35 (246 s), `cli_remote` 167 (791 s), `ssh_transport` 124 (154 s), `remote_observation` 15 (12 s), `remote_synchronization` 70 (329 s), `remote_merge_recovery` 29 (185 s), `mutation_remote` 811 (3,114 s), `comment_publication` 41 (169 s), `remote_polling` 87 (255 s), `document_promotion` 78 (428 s), `ticket_closure` 77 (405 s).
+- Native CI: not dispatched (it runs after merge, on main, with the owner's approval).
+
 ## Review And Closure
