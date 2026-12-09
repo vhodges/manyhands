@@ -237,6 +237,13 @@ impl RunWorld {
         published
     }
 
+    /// `ticket` as `ticket create` leaves it while it is open: on its own
+    /// published branch, naming no worker, and not on the published primary.
+    fn on_its_own_branch(&self, ticket: &ItemId) -> Oid {
+        self.person().removes_from_primary(&ticket_file(ticket));
+        self.with_branch(ticket, "build", None)
+    }
+
     /// The ticket's flag, as the store keeps it.
     fn flagged(&self, ticket: &ItemId) -> Option<serde_json::Value> {
         self.world
@@ -1479,7 +1486,8 @@ fn letting_go_is_wired(checks: &mut Checks) {
             )
             .unwrap();
         rw.person().takes_off_the_queue_on_primary(&ticket);
-        drive(&rw, Opts::new(), |dispatcher| {
+        let wire = WireHandle::default();
+        drive(&rw, Opts::new().wire(&wire), |dispatcher| {
             dispatcher.tick();
         });
         checks.that(
@@ -1489,7 +1497,23 @@ fn letting_go_is_wired(checks: &mut Checks) {
                 ticket: ticket.clone(),
             }),
         );
-        checks.equal("and takes nothing", rw.runs().len(), 0);
+        // Ruling 9-10: the release is a run now, and the only one.
+        checks.equal(
+            "and takes nothing: the only run is the release run, ended not_started with the outcome released",
+            rw.runs()
+                .iter()
+                .map(|run| (run.kind, run.ended.clone(), run.outcome))
+                .collect::<Vec<_>>(),
+            vec![(
+                RunKind::Release,
+                Some(RunEnded::NotStarted),
+                Some(RunOutcome::Released),
+            )],
+        );
+        // The ticket has no branch of its own, so there is no record to
+        // remove and nothing to publish (ruling 9-12).
+        checks.equal("nothing was synchronized", wire.syncs().len(), 0);
+        checks.equal("its hold is released", rw.holder(&ticket), None);
     }
     // Paused: the agent's file waits for approval; the hold is kept.
     {
@@ -2160,10 +2184,7 @@ fn taken_out_of_the_queue(checks: &mut Checks) {
         progress.outcome,
         Some(RunOutcome::NoChange),
     );
-    checks.that(
-        "and goes on to letting go",
-        matches!(progress.step, RunStep::LettingGo | RunStep::Ended),
-    );
+    checks.equal("and the run is over", progress.step, RunStep::Ended);
     checks.that(
         "its ticket was let go",
         calls::made().contains(&calls::Call::LetGo { run }),
@@ -2621,10 +2642,6 @@ fn the_ticket_is_closed(checks: &mut Checks) {
         Some(RunOutcome::NoChange),
     );
     checks.that(
-        "and goes on to letting go",
-        matches!(progress.step, RunStep::LettingGo | RunStep::Ended),
-    );
-    checks.that(
         "the owed record is paid",
         progress
             .owed
@@ -2638,6 +2655,14 @@ fn the_ticket_is_closed(checks: &mut Checks) {
         "the hold was let go",
         calls::made().contains(&calls::Call::LetGo { run }),
     );
+    checks.equal("the hold is released", rw.holder(&ticket), None);
+    checks.that(
+        "let_go is printed",
+        any_event(&events_of(&ticks), |kind| {
+            matches!(kind, EventKind::LetGo { .. })
+        }),
+    );
+    checks.equal("the run is over", progress.step, RunStep::Ended);
     checks.equal(
         "the operator is told nothing",
         rw.told(&rw.run_subject(&ticket)),
@@ -2688,7 +2713,7 @@ fn a_lost_lock_stops(checks: &mut Checks) {
 fn a_host_that_fails_to_start(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded();
     let starts = Rc::default();
-    let (ended, held, ticks, second, asked) = drive(
+    let (ended, held, ticks, asked, second) = drive(
         &rw,
         Opts::new().host(HostKind::Refusing).starts(&starts),
         |dispatcher| {
@@ -2696,20 +2721,11 @@ fn a_host_that_fails_to_start(checks: &mut Checks) {
             let ended = rw.run(run);
             let held = rw.holder(&ticket);
             let asked = starts.borrow().len();
-            // What Task 9's letting go does to a run that ended before it
-            // started: the run is over. The ticket still matches its agent,
-            // so its worker keeps the hold, and its next choice is the ticket.
-            rw.world
-                .store
-                .advance(
-                    run,
-                    RunStep::Ended,
-                    OffsetDateTime::now_utc(),
-                    &super::StepChange::default(),
-                )
-                .unwrap();
+            // Letting go ended the run in tick 1: the ticket still matches its
+            // agent, so its worker keeps the hold and chooses the ticket again
+            // in the same tick (rulings 9-2 and 8-10); that run fails too.
             dispatcher.tick();
-            (ended, held, vec![first], rw.runs().len(), asked)
+            (ended, held, vec![first], asked, rw.runs().len())
         },
     );
     checks.equal(
@@ -2720,7 +2736,11 @@ fn a_host_that_fails_to_start(checks: &mut Checks) {
             Some(RunOutcome::NoChange),
         ),
     );
-    checks.equal("and went on to letting go", ended.step, RunStep::LettingGo);
+    checks.equal(
+        "and went through letting go to its end",
+        ended.step,
+        RunStep::Ended,
+    );
     checks.that(
         "which was called",
         calls::made().contains(&calls::Call::LetGo { run }),
@@ -2732,13 +2752,21 @@ fn a_host_that_fails_to_start(checks: &mut Checks) {
             matches!(kind, EventKind::RunStarted { .. })
         }),
     );
-    checks.equal("the host was asked to start it once", asked, 1);
+    checks.equal(
+        "the host was asked to start the run, and the run the choice made in the same tick",
+        asked,
+        2,
+    );
     checks.equal(
         "the operator is told once under run:, with the host's code",
         rw.told(&rw.run_subject(&ticket)),
         Some("prepare_failed".to_owned()),
     );
-    checks.equal("the next tick's choice takes the ticket again", second, 2);
+    checks.equal(
+        "each tick's choice takes the ticket again: three runs after two ticks",
+        second,
+        3,
+    );
     checks.equal("telling nothing new", rw.notices_of("prepare_failed"), 1);
 }
 
@@ -2828,8 +2856,8 @@ fn closed_by_the_publication(checks: &mut Checks) {
         Answer::Instead(ResultCode::TicketClosed),
         Answer::Instead(ResultCode::Cancelled),
     ]);
-    drive(&rw, Opts::new().wire(&wire).starts(&starts), |dispatcher| {
-        dispatcher.tick();
+    let ticks = drive(&rw, Opts::new().wire(&wire).starts(&starts), |dispatcher| {
+        vec![dispatcher.tick()]
     });
     checks.equal(
         "sent, cancelled, sent once more",
@@ -2855,6 +2883,14 @@ fn closed_by_the_publication(checks: &mut Checks) {
     checks.that(
         "its ticket was let go",
         calls::made().contains(&calls::Call::LetGo { run }),
+    );
+    checks.equal("the hold is released", rw.holder(&ticket), None);
+    checks.equal("the run is over", progress.step, RunStep::Ended);
+    checks.that(
+        "let_go is printed",
+        any_event(&events_of(&ticks), |kind| {
+            matches!(kind, EventKind::LetGo { .. })
+        }),
     );
     checks.equal(
         "the operator is told nothing",
@@ -3366,9 +3402,76 @@ fn first_at(ticks: &[TickResult], matches: impl Fn(&EventKind) -> bool) -> Optio
         .position(|event| matches(&event.kind))
 }
 
+/// The published repository holds no branch but the primary and `ticket`'s.
+fn only_the_ticket_is_published(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId) {
+    let bare = rw.bare_repository();
+    let mut names: Vec<String> = bare
+        .references_glob("refs/heads/*")
+        .unwrap()
+        .map(|reference| reference.unwrap().name().unwrap().to_owned())
+        .collect();
+    names.sort();
+    let mut expected = vec!["refs/heads/main".to_owned(), branch_ref(ticket)];
+    expected.sort();
+    checks.equal(
+        "the published repository holds only the primary and the ticket's branch",
+        names,
+        expected,
+    );
+}
+
+/// The published ticket branch does not reach the tip the run returned for it,
+/// which the dispatcher's clone keeps under the run's refs.
+fn the_run_tip_is_not_published(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId, run: i64) {
+    let clone = rw.clone();
+    let name = format!("refs/manyhands-factory/runs/{run}/{}", branch_ref(ticket));
+    let Ok(returned) = clone.refname_to_id(&name) else {
+        return;
+    };
+    checks.that(
+        "the published ticket branch does not reach what the run returned for it",
+        rw.bare_tip(&branch_ref(ticket)).is_none_or(|published| {
+            published != returned
+                && !clone
+                    .graph_descendant_of(published, returned)
+                    .unwrap_or(false)
+        }),
+    );
+}
+
+/// Every commit the published ticket branch holds beyond `base` and the
+/// published primary that is authored as the dispatcher is recorded as the
+/// factory's (R-27), whatever published it.
+fn dispatcher_commits_are_recorded(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId, base: Oid) {
+    let bare = rw.bare_repository();
+    let Some(tip) = rw.bare_tip(&branch_ref(ticket)) else {
+        return;
+    };
+    let mut walk = bare.revwalk().unwrap();
+    walk.push(tip).unwrap();
+    walk.hide(base).unwrap();
+    if let Some(main) = rw.bare_tip("refs/heads/main") {
+        walk.hide(main).unwrap();
+    }
+    let snapshot = RecordsSnapshot::load(&rw.world.store, &rw.source()).unwrap();
+    let unrecorded: Vec<Oid> = walk
+        .map(|oid| oid.unwrap())
+        .filter(|oid| {
+            bare.find_commit(*oid).unwrap().author().name() == Some(super::DISPATCHER_NAME)
+                && !snapshot.published_by_factory(*oid)
+        })
+        .collect();
+    checks.equal(
+        "every commit the dispatcher published is recorded as the factory's",
+        unrecorded,
+        Vec::new(),
+    );
+}
+
 /// What a run that was refused has left behind: the flag told once, the
 /// ticket let go (its record removed and published, its hold released) and
-/// the run ended `refused`, each printed in its order.
+/// the run ended `refused`, each printed in its order; nothing of the run is
+/// published. `base` is the published ticket branch before the run.
 fn refused_and_let_go(
     checks: &mut Checks,
     rw: &RunWorld,
@@ -3376,6 +3479,7 @@ fn refused_and_let_go(
     run: i64,
     ticks: &[TickResult],
     flag: (&str, &str),
+    base: Oid,
 ) {
     let progress = rw.run(run);
     checks.equal(
@@ -3441,6 +3545,9 @@ fn refused_and_let_go(
             flag.1.to_owned(),
         )],
     );
+    only_the_ticket_is_published(checks, rw, ticket);
+    the_run_tip_is_not_published(checks, rw, ticket, run);
+    dispatcher_commits_are_recorded(checks, rw, ticket, base);
 }
 
 #[test]
@@ -3455,12 +3562,20 @@ fn after_a_run_checks() {
             a_guard_refusal,
         ),
         (
-            "a pass: step passed, the pass, its comment IDs and its commits written together, the old comment left out",
+            "a pass: step passed, the pass, its comment IDs (for the ticket and the new ticket) and its commits written together, the old comment left out",
             a_pass,
         ),
         (
-            "a pass whose records cannot be written leaves nothing of it; the next tick checks again and writes it",
+            "a pass whose commits, or whose comments, cannot be written leaves nothing of it; the next tick checks again and writes all of it",
             a_pass_whose_records_fail,
+        ),
+        (
+            "Known Limit of Cycle 06b (decision 6): an assigned ticket on the published primary and a run that makes a new ticket is flagged reserved_field_changed, on the new ticket's commit",
+            the_known_limit,
+        ),
+        (
+            "a worker that changes nothing returns a zero-object pack: read, indexed and passed, with no new commit",
+            a_zero_object_pack,
         ),
         (
             "a host that fails: pack_out is called, the work is checked, the end is failed",
@@ -3502,7 +3617,7 @@ fn after_a_run_checks() {
 }
 
 fn an_exchange_refusal(checks: &mut Checks) {
-    let (rw, ticket, run, _) = seeded();
+    let (rw, ticket, run, base) = seeded();
     let ticks = drive(
         &rw,
         Opts::new().tampering(corrupts_the_refs),
@@ -3515,6 +3630,12 @@ fn an_exchange_refusal(checks: &mut Checks) {
         run,
         &ticks,
         ("exchange", "refs_malformed"),
+        base,
+    );
+    checks.that(
+        "the flag has no subject",
+        rw.flagged(&ticket)
+            .is_some_and(|state| state["subject"].is_null()),
     );
     checks.equal(
         "the run's end is what the host reported",
@@ -3529,7 +3650,7 @@ fn an_exchange_refusal(checks: &mut Checks) {
 }
 
 fn a_guard_refusal(checks: &mut Checks) {
-    let (rw, ticket, run, _) = seeded();
+    let (rw, ticket, run, base) = seeded();
     let script = commits_as(FactoryIdentity::worker("Mallory"));
     let ticks = drive(&rw, Opts::new().harness(script), |dispatcher| {
         vec![dispatcher.tick(), dispatcher.tick()]
@@ -3541,6 +3662,7 @@ fn a_guard_refusal(checks: &mut Checks) {
         run,
         &ticks,
         ("1", "author_not_worker"),
+        base,
     );
     checks.equal("the guard was asked once", calls::guards(), 1);
     checks.that(
@@ -3552,24 +3674,19 @@ fn a_guard_refusal(checks: &mut Checks) {
         "the run's refs are kept for a person to look at",
         !rw.run_refs(run).is_empty(),
     );
-    checks.equal("nothing was published for the run", rw.run(run).pass, None);
+    checks.equal("no pass is stored", rw.run(run).pass, None);
 }
 
 /// A world whose ticket has a person's comment on its published branch, and
-/// a run of Ada's at `holding` on it. With `named_on_primary`, the ticket's
-/// file on the published primary names Ada as the branch's does: a new ticket
-/// is built on the primary, and the guard refuses a commit in which the
-/// assigned ticket's worker record differs from the one it was given (see the
-/// report: question 1).
-fn seeded_with_a_comment(named_on_primary: bool) -> (RunWorld, ItemId, i64, ItemId) {
+/// a run of Ada's at `holding` on it. With `own_branch_only` the ticket is as
+/// `ticket create` leaves it, on its own published branch and not on the
+/// primary (decision 6: the guard passes a run that makes a new ticket only
+/// then); otherwise it is on both.
+fn seeded_with_a_comment(own_branch_only: bool) -> (RunWorld, ItemId, i64, ItemId) {
     let rw = RunWorld::new(&["Ada"]);
     let ticket = rw.ticket(0);
-    if named_on_primary {
-        rw.person().moves_primary(
-            &ticket_file(&ticket),
-            &ticket_text(&ticket, "build", "Body.\n", Some("Ada")),
-        );
-        rw.with_branch(&ticket, "build", Some("Ada"));
+    if own_branch_only {
+        rw.on_its_own_branch(&ticket);
     } else {
         rw.with_published_branch(&ticket);
     }
@@ -3606,6 +3723,10 @@ fn a_pass(checks: &mut Checks) {
     let progress = rw.run(run);
     checks.equal("the run passed", progress.step, RunStep::Passed);
     checks.equal("the guard was asked once", calls::guards(), 1);
+    checks.that(
+        "the window is kept in the store, its end not before its start",
+        matches!((progress.window_began, progress.window_ended), (Some(began), Some(ended)) if ended >= began),
+    );
     let made = made.borrow();
     let pass: Option<GuardPass> = progress.pass.clone();
     checks.equal(
@@ -3663,47 +3784,180 @@ fn a_pass(checks: &mut Checks) {
 }
 
 fn a_pass_whose_records_fail(checks: &mut Checks) {
-    let (rw, ticket, run, _) = seeded_with_a_comment(false);
+    // The pass, its comments of each ticket and its commits are one
+    // transaction: a failing part of either kind leaves none of it.
+    for table in ["published_commits", "published_comments"] {
+        one_failing_write(checks, table);
+    }
+}
+
+/// The recorded commits of runs (not the dispatcher's own, which have no run).
+fn run_commits(rw: &RunWorld) -> i64 {
+    rw.world
+        .store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM published_commits WHERE run IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn one_failing_write(checks: &mut Checks, table: &str) {
+    let (rw, ticket, run, _) = seeded_with_a_comment(true);
     let made = MadeHandle::default();
-    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    let script = comments_and_makes_a_ticket(&ticket, &made);
     let connection = &rw.world.store.connection;
     let (failed, stopped, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
         connection
-            .execute_batch(
-                "CREATE TRIGGER no_commits BEFORE INSERT ON published_commits
-                 BEGIN SELECT RAISE(ABORT, 'no'); END;",
-            )
+            .execute_batch(&format!(
+                "CREATE TRIGGER failing BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;"
+            ))
             .unwrap();
         let second = dispatcher.tick();
-        let failed = (rw.run(run), rw.recorded_comments());
-        connection.execute_batch("DROP TRIGGER no_commits").unwrap();
+        let failed = (rw.run(run), rw.recorded_comments(), run_commits(&rw));
+        connection.execute_batch("DROP TRIGGER failing").unwrap();
         dispatcher.tick();
-        (failed, second.stop, (rw.run(run), rw.recorded_comments()))
+        (
+            failed,
+            second.stop,
+            (rw.run(run), rw.recorded_comments(), run_commits(&rw)),
+        )
     });
+    let when = format!("(failing in {table})");
     checks.equal(
-        "a failed write leaves the run at returned",
+        &format!("a failed write leaves the run at returned {when}"),
         failed.0.step,
         RunStep::Returned,
     );
-    checks.equal("with no pass", failed.0.pass.clone(), None);
-    checks.equal("and no comment recorded", failed.1.len(), 0);
+    checks.equal(&format!("with no pass {when}"), failed.0.pass.clone(), None);
     checks.equal(
-        "the tick stops for the store",
+        &format!("no comment of either ticket and no commit of the pass recorded {when}"),
+        (failed.1.len(), failed.2),
+        (0, 0),
+    );
+    checks.equal(
+        &format!("the tick stops for the store {when}"),
         stopped,
         Some(StopReason::Store),
     );
-    checks.equal("nothing is flagged", rw.flagged(&ticket), None);
     checks.equal(
-        "the next tick writes the pass",
+        &format!("nothing is flagged {when}"),
+        rw.flagged(&ticket),
+        None,
+    );
+    checks.equal(
+        &format!("the next tick writes the pass {when}"),
         passed.0.step,
         RunStep::Passed,
     );
-    checks.equal("with its comment", passed.1.len(), 1);
     checks.equal(
-        "after checking the work again, as it was never persisted",
+        &format!("with the comments of both tickets and every commit {when}"),
+        (passed.1.len(), passed.2 as usize),
+        (
+            2,
+            passed
+                .0
+                .pass
+                .as_ref()
+                .map_or(0, |pass| pass.new_commits.len()),
+        ),
+    );
+    checks.equal(
+        &format!("after checking the work again, as it was never persisted {when}"),
         calls::guards(),
         2,
+    );
+}
+
+fn the_known_limit(checks: &mut Checks) {
+    // `ticket(0)` is on the published primary and on its own branch, with no
+    // record; tick 1's `holding` writes and publishes Ada's.
+    let (rw, ticket, run, base) = seeded();
+    let made = MadeHandle::default();
+    let script = comments_and_makes_a_ticket(&ticket, &made);
+    let ticks = drive(&rw, Opts::new().harness(script), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    refused_and_let_go(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &ticks,
+        ("1", "reserved_field_changed"),
+        base,
+    );
+    checks.equal("the guard was asked once", calls::guards(), 1);
+    checks.equal("no pass is stored", rw.run(run).pass, None);
+    checks.that("the run's refs are kept", !rw.run_refs(run).is_empty());
+    // The commit is the new ticket's, not the assigned ticket's: it is the
+    // primary's older copy of the assigned ticket's file that is refused.
+    let clone = rw.clone();
+    let subject = rw
+        .flagged(&ticket)
+        .and_then(|state| state["subject"]["commit"].as_str().map(str::to_owned))
+        .and_then(|text| Oid::from_str(&text).ok());
+    let tip = |ticket: &ItemId| {
+        clone
+            .refname_to_id(&format!(
+                "refs/manyhands-factory/runs/{run}/{}",
+                branch_ref(ticket)
+            ))
+            .ok()
+    };
+    let new = made.borrow().tickets.first().cloned();
+    checks.that(
+        "the flag's commit is reached from the new ticket's returned ref and not from the assigned ticket's",
+        matches!(
+            (subject, new.as_ref().and_then(tip), tip(&ticket)),
+            (Some(subject), Some(new_tip), Some(assigned_tip))
+                if reaches(&clone, new_tip, subject) && !reaches(&clone, assigned_tip, subject)
+        ),
+    );
+}
+
+fn a_zero_object_pack(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let packs = Rc::default();
+    drive(&rw, Opts::new().packs(&packs), |dispatcher| {
+        dispatcher.tick();
+        dispatcher.tick();
+    });
+    let progress = rw.run(run);
+    // Task 10 builds the rest: a pass with no new commit goes on to letting
+    // go with the outcome no_change.
+    checks.equal("the run passed", progress.step, RunStep::Passed);
+    checks.equal(
+        "its end is the host's, and pack_out was not asked",
+        (progress.ended.clone(), packs.get()),
+        (Some(RunEnded::Exited(0)), 0),
+    );
+    checks.equal("the guard was asked once", calls::guards(), 1);
+    checks.equal(
+        "the pass is empty: no commit, no ticket, no ref, the status as it was",
+        progress.pass,
+        Some(GuardPass {
+            refs: Default::default(),
+            new_commits: Vec::new(),
+            new_tickets: Vec::new(),
+            began: "open".to_owned(),
+            status: "open".to_owned(),
+        }),
+    );
+    checks.equal(
+        "no comment and no commit of the run is recorded",
+        (rw.recorded_comments().len(), run_commits(&rw)),
+        (0, 0),
+    );
+    checks.equal("nothing is flagged", rw.flagged(&ticket), None);
+    checks.equal(
+        "and nothing is told under run:",
+        rw.told(&rw.run_subject(&ticket)),
+        None,
     );
 }
 
@@ -3757,6 +4011,11 @@ fn a_host_that_never_prepared(checks: &mut Checks) {
     checks.equal("pack_out was asked once", packs.get(), 1);
     checks.equal("the guard was not asked", calls::guards(), 0);
     checks.equal("nothing is flagged", rw.flagged(&ticket), None);
+    checks.equal(
+        "nothing is told under run:",
+        rw.told(&rw.run_subject(&ticket)),
+        None,
+    );
     checks.that(
         "run_ended is printed with the end and the outcome",
         printed(&ticks, |kind| {
@@ -3772,44 +4031,32 @@ fn a_host_that_never_prepared(checks: &mut Checks) {
 }
 
 fn an_agent_no_longer_defined(checks: &mut Checks) {
-    let (rw, ticket, run, _) = seeded();
+    let (rw, ticket, run, base) = seeded();
     let ticks = drive(&rw, Opts::new(), |dispatcher| {
         let first = dispatcher.tick();
         rw.person().removes_from_primary(&agent_path(AGENT));
         rw.poll();
         vec![first, dispatcher.tick()]
     });
-    let progress = rw.run(run);
-    checks.equal(
-        "the run ended with the outcome refused",
-        (progress.step, progress.outcome),
-        (RunStep::Ended, Some(RunOutcome::Refused)),
-    );
-    let flag = rw.flagged(&ticket);
-    checks.equal(
-        "the ticket is flagged agent_gone by this run",
-        flag.as_ref()
-            .map(|state| (state["run"].clone(), state["reason"].clone())),
-        Some((serde_json::json!(run), serde_json::json!("agent_gone"))),
+    refused_and_let_go(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &ticks,
+        ("agent", "agent_gone"),
+        base,
     );
     checks.that(
-        "under a rule of its own",
-        flag.as_ref()
-            .is_some_and(|state| state["rule"].as_str().is_some_and(|rule| !rule.is_empty())),
+        "the flag has no subject",
+        rw.flagged(&ticket)
+            .is_some_and(|state| state["subject"].is_null()),
     );
     checks.equal("the guard was not asked", calls::guards(), 0);
-    checks.equal("the ticket's hold is released", rw.holder(&ticket), None);
-    checks.that(
-        "flagged is printed",
-        printed(&ticks, |kind| {
-            matches!(kind, EventKind::Flagged { run: number, reason, .. }
-                if *number == run && reason == "agent_gone")
-        }),
-    );
 }
 
 fn a_pack_with_a_missing_object(checks: &mut Checks) {
-    let (rw, ticket, run, _) = seeded();
+    let (rw, ticket, run, base) = seeded();
     let script = commits_as(FactoryIdentity::worker("Ada"));
     let ticks = drive(
         &rw,
@@ -3823,12 +4070,14 @@ fn a_pack_with_a_missing_object(checks: &mut Checks) {
         run,
         &ticks,
         ("repository", "missing_object"),
+        base,
     );
     checks.that(
         "the flag's subject is an object",
         rw.flagged(&ticket)
             .is_some_and(|state| state["subject"]["object"].is_string()),
     );
+    checks.that("the run's refs are kept", !rw.run_refs(run).is_empty());
     checks.equal(
         "the run does not wait: the operator is told nothing under run:",
         rw.told(&rw.run_subject(&ticket)),
@@ -3851,6 +4100,7 @@ fn a_pack_out_that_fails(checks: &mut Checks) {
                 packs.get(),
                 calls::guards(),
                 rw.told(&rw.run_subject(&ticket)),
+                rw.holder(&ticket),
             );
             dispatcher.tick();
             (waiting, (rw.run(run), packs.get(), calls::guards()))
@@ -3873,6 +4123,11 @@ fn a_pack_out_that_fails(checks: &mut Checks) {
         Some("pack_failed".to_owned()),
     );
     checks.equal("nothing is flagged", rw.flagged(&ticket), None);
+    checks.equal(
+        "Ada keeps the ticket while the run waits",
+        waiting.4,
+        Some("Ada".to_owned()),
+    );
     checks.equal("pack_out was asked once so far", waiting.1, 1);
     checks.equal(
         "the next tick asks again, and the run is then checked",
@@ -3904,6 +4159,7 @@ fn a_clone_that_cannot_be_judged(checks: &mut Checks) {
             rw.run(run),
             calls::guards(),
             rw.told(&rw.run_subject(&ticket)),
+            rw.holder(&ticket),
         );
         fs::remove_dir_all(chain.parent().unwrap()).unwrap();
         dispatcher.tick();
@@ -3923,6 +4179,11 @@ fn a_clone_that_cannot_be_judged(checks: &mut Checks) {
     checks.equal("nothing is flagged", rw.flagged(&ticket), None);
     checks.equal("nothing is persisted", waiting.0.pass.clone(), None);
     checks.equal(
+        "Ada keeps the ticket while the run waits",
+        waiting.3,
+        Some("Ada".to_owned()),
+    );
+    checks.equal(
         "when the clone is put right the run is checked again and passes",
         (passed.0.step, passed.1),
         (RunStep::Passed, 2),
@@ -3939,7 +4200,7 @@ fn an_exchange_that_fails_here(checks: &mut Checks) {
     let lock = rw.clone().path().join(format!(
         "refs/manyhands-factory/runs/{run}/refs/heads/main.lock"
     ));
-    let (waiting, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
+    let (waiting, passed, notices) = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
         fs::write(&lock, b"").unwrap();
@@ -3952,10 +4213,11 @@ fn an_exchange_that_fails_here(checks: &mut Checks) {
                 .into_iter()
                 .filter(|(subject, _)| *subject == rw.run_subject(&ticket))
                 .collect::<Vec<_>>(),
+            rw.holder(&ticket),
         );
         fs::remove_file(&lock).unwrap();
         dispatcher.tick();
-        (waiting, rw.run(run))
+        (waiting, rw.run(run), rw.notices_of("exchange_unavailable"))
     });
     checks.equal(
         "the run waits at returned",
@@ -3963,22 +4225,23 @@ fn an_exchange_that_fails_here(checks: &mut Checks) {
         RunStep::Returned,
     );
     checks.equal("the guard was not asked", waiting.1, 0);
-    checks.equal("one notice under run:", waiting.2.len(), 1);
-    checks.that(
-        "its reason is a code in snake case",
-        waiting.2.first().is_some_and(|(_, reason)| {
-            !reason.is_empty()
-                && reason
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        }),
+    checks.equal(
+        "one notice under run:, with the reason exchange_unavailable",
+        waiting.2,
+        vec![(rw.run_subject(&ticket), "exchange_unavailable".to_owned())],
     );
     checks.equal("nothing is flagged", rw.flagged(&ticket), None);
+    checks.equal(
+        "Ada keeps the ticket while the run waits",
+        waiting.3,
+        Some("Ada".to_owned()),
+    );
     checks.equal(
         "the next tick, with the lock gone, goes on to a pass",
         passed.step,
         RunStep::Passed,
     );
+    checks.equal("and there is still one notice", notices, 1);
 }
 
 fn an_agent_paused(checks: &mut Checks) {
@@ -3991,7 +4254,12 @@ fn an_agent_paused(checks: &mut Checks) {
         rw.person().moves_primary(&agent_path(AGENT), AGENT_CHANGED);
         rw.poll();
         dispatcher.tick();
-        let waiting = (rw.run(run), calls::guards());
+        let waiting = (
+            rw.run(run),
+            calls::guards(),
+            rw.told(&rw.run_subject(&ticket)),
+            rw.holder(&ticket),
+        );
         // The person puts the file back as it was approved.
         rw.person().moves_primary(&agent_path(AGENT), AGENT_TEXT);
         rw.poll();
@@ -4006,6 +4274,16 @@ fn an_agent_paused(checks: &mut Checks) {
     checks.equal("the guard was not asked", waiting.1, 0);
     checks.equal("nothing is flagged", rw.flagged(&ticket), None);
     checks.equal(
+        "nothing is told under run: (Cycle 06's pause: notice tells the operator)",
+        waiting.2,
+        None,
+    );
+    checks.equal(
+        "Ada keeps the ticket while the run waits",
+        waiting.3,
+        Some("Ada".to_owned()),
+    );
+    checks.equal(
         "when the agent runs again the run is checked and passes",
         (passed.0.step, passed.1),
         (RunStep::Passed, 1),
@@ -4013,23 +4291,25 @@ fn an_agent_paused(checks: &mut Checks) {
 }
 
 /// A run that makes a new ticket, beside another run (Grace's) at `step`
-/// whose pass names that very ticket. What came of the first: its step and
-/// its flag.
-fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>) {
+/// whose pass names that very ticket. What came of the first: its step, its
+/// flag and how many runs there were after the first tick.
+fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>, usize) {
     let rw = RunWorld::new(&["Ada", "Grace"]);
     let (first, second) = (rw.ticket(0), rw.ticket(1));
+    // Ada's ticket is as `ticket create` leaves it (decision 6); Grace has
+    // nothing to take, so that her run in this world is the one seeded.
+    rw.on_its_own_branch(&first);
     rw.person().moves_primary(
-        &ticket_file(&first),
-        &ticket_text(&first, "build", "Body.\n", Some("Ada")),
+        &ticket_file(&second),
+        &ticket_text(&second, OTHER_QUEUE, "Body.\n", None),
     );
-    rw.with_branch(&first, "build", Some("Ada"));
-    rw.person().adds_ticket(&second);
     rw.poll();
     let run = rw.seed_run("Ada", &first);
     let made = MadeHandle::default();
     let script = comments_and_makes_a_ticket(&first, &made);
-    drive(&rw, Opts::new().harness(script), |dispatcher| {
+    let after_first = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
+        let after_first = rw.runs().len();
         // Grace's run, at `step`, with a pass that names the ticket Ada's
         // worker just made.
         let new = made
@@ -4059,18 +4339,21 @@ fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>) {
             )
             .unwrap();
         dispatcher.tick();
+        after_first
     });
-    (rw.run(run).step, rw.flagged(&first))
+    (rw.run(run).step, rw.flagged(&first), after_first)
 }
 
 fn known_ids(checks: &mut Checks) {
-    let (step, flag) = a_run_beside_another(RunStep::Passed);
+    let (step, flag, runs) = a_run_beside_another(RunStep::Passed);
+    checks.equal("Ada's run is the only run after tick 1", runs, 1);
     checks.equal(
         "another run's persisted pass names the new ticket: the run is refused",
         (step, flag.as_ref().map(|state| state["reason"].clone())),
         (RunStep::Ended, Some(serde_json::json!("known_id"))),
     );
-    let (step, flag) = a_run_beside_another(RunStep::Published);
+    let (step, flag, runs) = a_run_beside_another(RunStep::Published);
+    checks.equal("Ada's run is the only run after tick 1", runs, 1);
     checks.equal(
         "a pass that is published is the index's to say: the run passes",
         (step, flag),
@@ -4080,20 +4363,14 @@ fn known_ids(checks: &mut Checks) {
 
 // -- letting go -------------------------------------------------------------
 
-/// A world whose ticket has a published branch in `queue` naming Ada, a local
-/// context, and a run of Ada's at `letting_go` as a run that ended `exited:0`
-/// leaves it.
-fn at_letting_go(queue: &str, outcome: RunOutcome) -> (RunWorld, ItemId, i64) {
+fn at_letting_go(queue: &str, outcome: RunOutcome) -> (RunWorld, ItemId, i64, Oid) {
     let rw = RunWorld::new(&["Ada"]);
     let ticket = rw.ticket(0);
-    rw.with_branch(&ticket, queue, Some("Ada"));
+    let base = rw.with_branch(&ticket, queue, Some("Ada"));
     let run = rw.seed_letting_go("Ada", &ticket, outcome);
-    (rw, ticket, run)
+    (rw, ticket, run, base)
 }
 
-/// What letting go of a ticket that is still named leaves: its record removed
-/// and published, in one request; its hold released; the run ended; `let_go`
-/// and `run_ended` printed.
 fn record_removed(
     checks: &mut Checks,
     rw: &RunWorld,
@@ -4101,6 +4378,7 @@ fn record_removed(
     run: i64,
     wire: &WireHandle,
     ticks: &[TickResult],
+    base: Oid,
 ) {
     let progress = rw.run(run);
     checks.equal("the run ended", progress.step, RunStep::Ended);
@@ -4141,27 +4419,26 @@ fn record_removed(
             .count(),
         0,
     );
-    checks.that(
-        "let_go is printed",
-        printed(ticks, |kind| {
-            matches!(kind, EventKind::LetGo { worker, repository, ticket: id }
-                if worker == "Ada" && repository == REPOSITORY && id == ticket)
-        }),
+    let let_go = first_at(ticks, |kind| {
+        matches!(kind, EventKind::LetGo { worker, repository, ticket: id }
+            if worker == "Ada" && repository == REPOSITORY && id == ticket)
+    });
+    let ended = first_at(
+        ticks,
+        |kind| matches!(kind, EventKind::RunEnded { run: number, .. } if *number == run),
     );
     checks.that(
-        "and run_ended",
-        printed(
-            ticks,
-            |kind| matches!(kind, EventKind::RunEnded { run: number, .. } if *number == run),
-        ),
+        "let_go is printed, and before run_ended",
+        matches!((let_go, ended), (Some(a), Some(b)) if a < b),
     );
     checks.that("the letting go was called", {
         calls::made().contains(&calls::Call::LetGo { run })
     });
+    dispatcher_commits_are_recorded(checks, rw, ticket, base);
 }
 
-fn closed_text(ticket: &ItemId, worker: &str) -> String {
-    ticket_text(ticket, "build", "Body.\n", Some(worker)).replacen(
+fn closed_text(ticket: &ItemId, worker: Option<&str>) -> String {
+    ticket_text(ticket, "build", "Body.\n", worker).replacen(
         "\n---\n",
         "\nclosed_at: 2026-10-02T12:34:56Z\nclosed_by: Fixture <fixture@example.invalid>\n---\n",
         1,
@@ -4180,7 +4457,7 @@ fn blocked_text(ticket: &ItemId, worker: Option<&str>, on: &ItemId) -> String {
 fn letting_go() {
     table(&[
         (
-            "a closed ticket: the hold is released, no record write",
+            "a ticket closed as ticket close leaves it (the primary holds the closure, the branch is open): the hold is released, no record write, nothing published, no other run",
             a_closed_ticket,
         ),
         (
@@ -4232,8 +4509,16 @@ fn letting_go() {
             a_run_that_did_not_start,
         ),
         (
-            "a ticket's run: subject is forgotten when its run ends, so a later run's wait is told",
+            "a run: subject is forgotten when a run of the ticket publishes or the ticket is let go, in the order they happened, so a later wait is told and one let go after its telling is not",
             a_later_run_is_told,
+        ),
+        (
+            "a lost lock before the removal's publication: the tick stops, nothing is sent, the run stays at letting_go and the hold is kept",
+            a_lost_lock_at_letting_go,
+        ),
+        (
+            "a busy answer to the removal's publication: it stays owed, the hold is kept, and the next tick sends it again before its polls, then releases the hold",
+            a_busy_removal,
         ),
     ]);
 }
@@ -4241,10 +4526,11 @@ fn letting_go() {
 fn a_closed_ticket(checks: &mut Checks) {
     let rw = RunWorld::new(&["Ada"]);
     let ticket = rw.ticket(0);
-    let published = rw.person().commit(
-        &branch_ref(&ticket),
-        &[(ticket_file(&ticket), closed_text(&ticket, "Ada"))],
-    );
+    // As `ticket close` leaves it: the closure is on the published primary,
+    // and the published branch is at its open tip, naming the worker.
+    let branch = rw.with_branch(&ticket, "build", Some("Ada"));
+    rw.person()
+        .moves_primary(&ticket_file(&ticket), &closed_text(&ticket, None));
     rw.poll();
     let run = rw.seed_letting_go("Ada", &ticket, RunOutcome::Published);
     let wire = WireHandle::default();
@@ -4267,8 +4553,9 @@ fn a_closed_ticket(checks: &mut Checks) {
     checks.equal(
         "the published branch is as it was",
         rw.bare_tip(&branch_ref(&ticket)),
-        Some(published),
+        Some(branch),
     );
+    checks.equal("no release run and no other run began", rw.runs().len(), 1);
     checks.that(
         "let_go is printed",
         printed(&ticks, |kind| matches!(kind, EventKind::LetGo { .. })),
@@ -4276,7 +4563,7 @@ fn a_closed_ticket(checks: &mut Checks) {
 }
 
 fn a_flagged_ticket(checks: &mut Checks) {
-    let (rw, ticket, run) = at_letting_go("build", RunOutcome::Refused);
+    let (rw, ticket, run, base) = at_letting_go("build", RunOutcome::Refused);
     rw.world
         .store
         .update_ticket_state(
@@ -4294,7 +4581,7 @@ fn a_flagged_ticket(checks: &mut Checks) {
     let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
         vec![dispatcher.tick()]
     });
-    record_removed(checks, &rw, &ticket, run, &wire, &ticks);
+    record_removed(checks, &rw, &ticket, run, &wire, &ticks, base);
     checks.that(
         "the flag stays for a person to clear",
         rw.flagged(&ticket).is_some(),
@@ -4302,23 +4589,28 @@ fn a_flagged_ticket(checks: &mut Checks) {
 }
 
 fn a_ticket_that_matches_nothing(checks: &mut Checks) {
-    let (rw, ticket, run) = at_letting_go(OTHER_QUEUE, RunOutcome::Published);
+    let (rw, ticket, run, base) = at_letting_go(OTHER_QUEUE, RunOutcome::Published);
     let wire = WireHandle::default();
     let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
         vec![dispatcher.tick()]
     });
-    record_removed(checks, &rw, &ticket, run, &wire, &ticks);
+    record_removed(checks, &rw, &ticket, run, &wire, &ticks, base);
 }
 
 fn a_ticket_that_is_not_ready(checks: &mut Checks) {
     let rw = RunWorld::new(&["Ada"]);
     let (ticket, blocker) = (rw.ticket(0), rw.ticket(1));
-    rw.person().adds_ticket(&blocker);
+    // The blocker is open, in another queue: it blocks, and Ada's choice is
+    // not it.
+    rw.person().moves_primary(
+        &ticket_file(&blocker),
+        &ticket_text(&blocker, OTHER_QUEUE, "Body.\n", None),
+    );
     rw.person().moves_primary(
         &ticket_file(&ticket),
         &blocked_text(&ticket, None, &blocker),
     );
-    rw.person().commit(
+    let base = rw.person().commit(
         &branch_ref(&ticket),
         &[(
             ticket_file(&ticket),
@@ -4331,11 +4623,11 @@ fn a_ticket_that_is_not_ready(checks: &mut Checks) {
     let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
         vec![dispatcher.tick()]
     });
-    record_removed(checks, &rw, &ticket, run, &wire, &ticks);
+    record_removed(checks, &rw, &ticket, run, &wire, &ticks, base);
 }
 
 fn a_ticket_that_still_matches(checks: &mut Checks) {
-    let (rw, ticket, run) = at_letting_go("build", RunOutcome::Published);
+    let (rw, ticket, run, _base) = at_letting_go("build", RunOutcome::Published);
     let published = rw.bare_tip(&branch_ref(&ticket));
     let wire = WireHandle::default();
     let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
@@ -4373,15 +4665,13 @@ fn a_ticket_that_still_matches(checks: &mut Checks) {
     );
 }
 
-/// What a `release` run leaves: it is Ada's, ended `not_started` with the
-/// outcome `released`, its ticket's record removed and published, its hold
-/// released.
 fn released(
     checks: &mut Checks,
     rw: &RunWorld,
-    worker: &str,
+    (worker, agent): (&str, &str),
     ticket: &ItemId,
     ticks: &[TickResult],
+    base: Oid,
 ) {
     let runs: Vec<RunProgress> = rw
         .runs()
@@ -4391,9 +4681,9 @@ fn released(
     checks.equal("one release run", runs.len(), 1);
     let Some(run) = runs.first() else { return };
     checks.equal(
-        "of this worker and ticket",
-        (run.worker.clone(), run.ticket.clone()),
-        (worker.to_owned(), ticket.clone()),
+        "of this worker and ticket, with the agent of the worker's last run on it",
+        (run.worker.clone(), run.ticket.clone(), run.agent.clone()),
+        (worker.to_owned(), ticket.clone(), agent.to_owned()),
     );
     checks.equal(
         "it ended not_started, with the outcome released",
@@ -4408,24 +4698,27 @@ fn released(
     checks.that(
         "the record is gone from the published branch",
         rw.published_file(ticket)
-            .is_some_and(|text| !text.contains("worker:")),
+            .is_some_and(|text| !text.contains(&format!("worker: {worker}"))),
     );
+    let let_go = first_at(ticks, |kind| {
+        matches!(kind, EventKind::LetGo { worker: who, ticket: id, .. }
+            if who == worker && id == ticket)
+    });
+    let ended = first_at(ticks, |kind| {
+        matches!(kind, EventKind::RunEnded { run: number, outcome, .. }
+            if *number == run.run && *outcome == RunOutcome::Released)
+    });
     checks.that(
-        "let_go and run_ended are printed",
-        printed(ticks, |kind| {
-            matches!(kind, EventKind::LetGo { worker: who, ticket: id, .. }
-                if who == worker && id == ticket)
-        }) && printed(ticks, |kind| {
-            matches!(kind, EventKind::RunEnded { run: number, outcome, .. }
-                if *number == run.run && *outcome == RunOutcome::Released)
-        }),
+        "let_go and run_ended are printed, in that order",
+        matches!((let_go, ended), (Some(a), Some(b)) if a < b),
     );
+    dispatcher_commits_are_recorded(checks, rw, ticket, base);
 }
 
 fn a_choice_of_another_ticket(checks: &mut Checks) {
     let rw = RunWorld::new(&["Ada"]);
     let (first, second) = (rw.ticket(0), rw.ticket(1));
-    rw.with_branch(&first, OTHER_QUEUE, Some("Ada"));
+    let base = rw.with_branch(&first, OTHER_QUEUE, Some("Ada"));
     rw.person().adds_ticket(&second);
     rw.world
         .store
@@ -4448,7 +4741,7 @@ fn a_choice_of_another_ticket(checks: &mut Checks) {
             (rw.runs().len(), rw.holder(&second)),
         )
     });
-    released(checks, &rw, "Ada", &first, &ticks);
+    released(checks, &rw, ("Ada", AGENT), &first, &ticks, base);
     checks.equal(
         "Ada took nothing in the tick that let go: no run but the release, no hold on the other ticket",
         after_first,
@@ -4467,7 +4760,7 @@ fn an_idle_worker(checks: &mut Checks) {
     {
         let rw = RunWorld::new(&["Ada"]);
         let ticket = rw.ticket(0);
-        rw.with_branch(&ticket, OTHER_QUEUE, Some("Ada"));
+        let base = rw.with_branch(&ticket, OTHER_QUEUE, Some("Ada"));
         rw.person().takes_off_the_queue_on_primary(&ticket);
         rw.world
             .store
@@ -4481,7 +4774,7 @@ fn an_idle_worker(checks: &mut Checks) {
             )
             .unwrap();
         let ticks = drive(&rw, Opts::new(), |dispatcher| vec![dispatcher.tick()]);
-        released(checks, &rw, "Ada", &ticket, &ticks);
+        released(checks, &rw, ("Ada", AGENT), &ticket, &ticks, base);
         checks.equal(
             "she took nothing: the release is the only run",
             rw.runs().len(),
@@ -4548,25 +4841,52 @@ fn an_idle_worker(checks: &mut Checks) {
 }
 
 fn an_unlisted_worker(checks: &mut Checks) {
-    let rw = RunWorld::new(&["Ada"]);
-    let ticket = rw.ticket(0);
-    rw.with_branch(&ticket, OTHER_QUEUE, Some("Zed"));
-    rw.world
-        .store
-        .update_ticket_state(
-            &rw.source(),
-            &ticket,
-            &TicketChange::Hold {
-                worker: "Zed".to_owned(),
-                since: OffsetDateTime::now_utc(),
-            },
-        )
-        .unwrap();
-    let ticks = drive(&rw, Opts::new(), |dispatcher| {
-        vec![dispatcher.tick(), dispatcher.tick(), dispatcher.tick()]
-    });
-    released(checks, &rw, "Zed", &ticket, &ticks);
-    checks.equal("only once: no other run ever began", rw.runs().len(), 1);
+    // A ticket Zed holds that matches nothing, and Zed has no run on it: the
+    // release run's agent is the empty name.
+    {
+        let rw = RunWorld::new(&["Ada"]);
+        let ticket = rw.ticket(0);
+        let base = rw.with_branch(&ticket, OTHER_QUEUE, Some("Zed"));
+        rw.world
+            .store
+            .update_ticket_state(
+                &rw.source(),
+                &ticket,
+                &TicketChange::Hold {
+                    worker: "Zed".to_owned(),
+                    since: OffsetDateTime::now_utc(),
+                },
+            )
+            .unwrap();
+        let ticks = drive(&rw, Opts::new(), |dispatcher| {
+            vec![dispatcher.tick(), dispatcher.tick(), dispatcher.tick()]
+        });
+        released(checks, &rw, ("Zed", ""), &ticket, &ticks, base);
+        checks.equal("only once: no other run ever began", rw.runs().len(), 1);
+    }
+    // A ticket Zed holds that still matches the agent of his last run on it:
+    // a release run lets go always.
+    {
+        let rw = RunWorld::new(&["Ada"]);
+        let ticket = rw.ticket(0);
+        let base = rw.with_branch(&ticket, "build", Some("Zed"));
+        let last = rw.seed_run("Zed", &ticket);
+        rw.world
+            .store
+            .advance(
+                last,
+                RunStep::Ended,
+                OffsetDateTime::now_utc(),
+                &StepChange {
+                    ended: Some(RunEnded::Exited(0)),
+                    outcome: Some(RunOutcome::Published),
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+        let ticks = drive(&rw, Opts::new(), |dispatcher| vec![dispatcher.tick()]);
+        released(checks, &rw, ("Zed", AGENT), &ticket, &ticks, base);
+    }
 }
 
 fn an_unlisted_worker_with_a_run(checks: &mut Checks) {
@@ -4597,7 +4917,7 @@ fn an_unlisted_worker_with_a_run(checks: &mut Checks) {
 }
 
 fn a_conflict_before_the_removal(checks: &mut Checks) {
-    let (rw, ticket, run) = at_letting_go("build", RunOutcome::Refused);
+    let (rw, ticket, run, _base) = at_letting_go("build", RunOutcome::Refused);
     rw.world
         .store
         .update_ticket_state(
@@ -4654,7 +4974,7 @@ fn a_conflict_before_the_removal(checks: &mut Checks) {
 }
 
 fn closed_by_the_removal(checks: &mut Checks) {
-    let (rw, ticket, run) = at_letting_go("build", RunOutcome::Refused);
+    let (rw, ticket, run, _base) = at_letting_go("build", RunOutcome::Refused);
     rw.world
         .store
         .update_ticket_state(
@@ -4705,7 +5025,7 @@ fn closed_by_the_removal(checks: &mut Checks) {
 }
 
 fn an_owed_removal(checks: &mut Checks) {
-    let (rw, ticket, run) = at_letting_go("build", RunOutcome::Refused);
+    let (rw, ticket, run, _) = at_letting_go("build", RunOutcome::Refused);
     rw.world
         .store
         .update_ticket_state(
@@ -4760,14 +5080,135 @@ fn an_owed_removal(checks: &mut Checks) {
         !file.contains("worker:"),
     );
     checks.equal("and the write is paid", paid, Some(true));
+    // The removal `pay_owed` made is still published, in one request, once
+    // the file no longer names Ada.
+    checks.that(
+        "the removal is published at the end of the tick",
+        rw.published_file(&ticket)
+            .is_some_and(|text| !text.contains("worker:")),
+    );
+    checks.equal("in one request", wire.sync_requests().len(), 1);
+    checks.equal(
+        "the hold is released and the run ended",
+        (rw.holder(&ticket), rw.run(run).step),
+        (None, RunStep::Ended),
+    );
+    checks.equal(
+        "and no second removal was written",
+        rw.run(run)
+            .owed
+            .iter()
+            .filter(|owed| owed.kind == OwedKind::WorkerRecord)
+            .count(),
+        1,
+    );
+}
+
+fn a_lost_lock_at_letting_go(checks: &mut Checks) {
+    let (rw, ticket, run, base) = at_letting_go("build", RunOutcome::Refused);
+    rw.world
+        .store
+        .update_ticket_state(
+            &rw.source(),
+            &ticket,
+            &TicketChange::Flag(TicketFlag {
+                run,
+                rule: "1".to_owned(),
+                reason: "author_not_worker".to_owned(),
+                subject: None,
+            }),
+        )
+        .unwrap();
+    let wire = WireHandle::default();
+    // The tick's polls are two: its own, and the letting go's.
+    {
+        let person = rw.person();
+        wire.before_poll(2, move || person.takes_the_lock());
+    }
+    let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        vec![dispatcher.tick()]
+    });
+    checks.equal(
+        "the tick stops: the lock is lost",
+        ticks.first().and_then(|tick| tick.stop),
+        Some(StopReason::LockLost),
+    );
+    checks.equal("no synchronization is sent", wire.syncs().len(), 0);
+    checks.equal(
+        "the run stays at letting_go",
+        rw.run(run).step,
+        RunStep::LettingGo,
+    );
+    checks.equal(
+        "Ada still holds the ticket",
+        rw.holder(&ticket),
+        Some("Ada".to_owned()),
+    );
+    checks.equal(
+        "the published branch is as it was",
+        rw.bare_tip(&branch_ref(&ticket)),
+        Some(base),
+    );
+}
+
+fn a_busy_removal(checks: &mut Checks) {
+    let (rw, ticket, run, _) = at_letting_go("build", RunOutcome::Refused);
+    rw.world
+        .store
+        .update_ticket_state(
+            &rw.source(),
+            &ticket,
+            &TicketChange::Flag(TicketFlag {
+                run,
+                rule: "1".to_owned(),
+                reason: "author_not_worker".to_owned(),
+                subject: None,
+            }),
+        )
+        .unwrap();
+    let wire = WireHandle::default();
+    wire.answer([Answer::Instead(ResultCode::Busy)]);
+    let (waiting, mark) = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        dispatcher.tick();
+        let waiting = (
+            rw.run(run).step,
+            rw.holder(&ticket),
+            unpaid(&rw.run(run), OwedKind::Sync),
+        );
+        let mark = wire.log().len();
+        dispatcher.tick();
+        (waiting, mark)
+    });
+    checks.equal(
+        "after a busy answer the run waits at letting_go with the synchronization owed and the hold kept",
+        waiting,
+        (RunStep::LettingGo, Some("Ada".to_owned()), 1),
+    );
+    let log = wire.log();
+    checks.that(
+        "the next tick sends the same request again before any poll",
+        matches!(log.get(mark), Some(Sent::Sync { .. })),
+    );
+    checks.equal("under one request", wire.sync_requests().len(), 1);
+    checks.equal(
+        "then the run ends and the hold is released",
+        (rw.run(run).step, rw.holder(&ticket)),
+        (RunStep::Ended, None),
+    );
+    checks.that(
+        "with the record gone from the published branch",
+        rw.published_file(&ticket)
+            .is_some_and(|text| !text.contains("worker:")),
+    );
 }
 
 fn a_run_that_did_not_start(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded();
     rw.person().moves_primary(&agent_path(AGENT), AGENT_CHANGED);
     rw.poll();
-    let starts = Rc::default();
-    let ticks = drive(&rw, Opts::new().starts(&starts), |dispatcher| {
+    let (starts, wire) = (Rc::default(), WireHandle::default());
+    let before = rw.local_tip(&branch_ref(&ticket));
+    let ticks = drive(&rw, Opts::new().starts(&starts).wire(&wire), |dispatcher| {
         vec![dispatcher.tick()]
     });
     let progress = rw.run(run);
@@ -4790,19 +5231,66 @@ fn a_run_that_did_not_start(checks: &mut Checks) {
         printed(&ticks, |kind| matches!(kind, EventKind::LetGo { .. })),
     );
     checks.equal("no host was started", starts.borrow().len(), 0);
+    // There was no record to remove, and the branch holds nothing its
+    // published copy lacks: letting go only releases the hold (ruling 9-12).
+    checks.equal("nothing was synchronized", wire.syncs().len(), 0);
+    checks.equal(
+        "and the clone's branch is unchanged",
+        rw.local_tip(&branch_ref(&ticket)),
+        before,
+    );
 }
 
 fn a_later_run_is_told(checks: &mut Checks) {
-    let (rw, _, _, _) = seeded();
-    let counts = drive(&rw, Opts::new().host(HostKind::Refusing), |dispatcher| {
-        dispatcher.tick();
-        let first = rw.notices_of("prepare_failed");
-        dispatcher.tick();
-        (first, rw.notices_of("prepare_failed"))
-    });
-    checks.equal(
-        "the first run's failure to start is told once; the second run's, a run of its own, is told again",
-        counts,
-        (1, 2),
-    );
+    // (a) A run of the ticket publishes, and a later run's wait for the same
+    // reason is told again.
+    {
+        let (rw, ticket, _, _) = seeded();
+        let counts = drive(&rw, Opts::new().host(HostKind::Refusing), |dispatcher| {
+            dispatcher.tick();
+            let first = rw.notices_of("prepare_failed");
+            // A person removes Ada's record on the published branch: the next
+            // run writes and publishes it again, then fails to start.
+            rw.person()
+                .pushes_ticket(&ticket, "build", "Body.\n", false);
+            dispatcher.tick();
+            (first, rw.notices_of("prepare_failed"))
+        });
+        checks.equal(
+            "a wait told once; after a run of the ticket publishes, the same wait is told again",
+            counts,
+            (1, 2),
+        );
+    }
+    // (b) The order inside one tick: the run's wait is told, then its ticket
+    // is let go, which forgets the subject: one notice, and nothing is
+    // remembered as told.
+    {
+        let (rw, ticket, _, _) = seeded();
+        let wire = WireHandle::default();
+        {
+            // The tick's polls: its own, the run's at `holding`, and the
+            // letting go's: a person takes the ticket out of the queue just
+            // before the last.
+            let person = rw.person();
+            let ticket = ticket.clone();
+            wire.before_poll(3, move || {
+                person.pushes_ticket(&ticket, OTHER_QUEUE, "Body.\n", false);
+            });
+        }
+        drive(
+            &rw,
+            Opts::new().host(HostKind::Refusing).wire(&wire),
+            |dispatcher| {
+                dispatcher.tick();
+            },
+        );
+        checks.equal("the wait was told once", rw.notices_of("prepare_failed"), 1);
+        checks.equal(
+            "and the subject is forgotten after it, as the ticket was let go after the telling",
+            rw.told(&rw.run_subject(&ticket)),
+            None,
+        );
+        checks.equal("the hold is released", rw.holder(&ticket), None);
+    }
 }
