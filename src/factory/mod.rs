@@ -21,6 +21,7 @@ mod config;
 mod diff;
 mod digest;
 mod dispatcher;
+mod exchange;
 mod governance;
 mod guard;
 mod history;
@@ -61,6 +62,10 @@ pub use digest::DefinitionDigest;
 pub use dispatcher::{
     Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
     ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+};
+pub use exchange::{
+    ExchangeBounds, ExchangeError, ExchangeRefusal, Returned, WorkerFolders, delete_run_refs,
+    index_returned, prepare_folders, read_returned, write_pack_in,
 };
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
@@ -132,6 +137,8 @@ mod config_tests;
 mod diff_tests;
 #[cfg(test)]
 mod dispatcher_tests;
+#[cfg(test)]
+mod exchange_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
