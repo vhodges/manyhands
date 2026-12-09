@@ -20,6 +20,7 @@ Revision history:
 - Revision 4: a scoped re-review of revision 3 with an adversarial lens (3 Blocking, 8 Important, 19 Minor; of revision 2's 19 Blocking and Important findings, 9 resolved, 7 partly and 3 not), each finding checked against the source before it was applied. A stopped synchronization is cancelled and sent once more, then paid, and published again with a new request, so a finished request is never sent for ever (K-12); the tests that check a run's work use the wall clock (design R-29); only the guard's five clone-state reasons wait (K-11); letting go at a tick follows the RFC's rules (K-9). Not independently reviewed: the owner may ask for a fourth round, and Tasks 8 to 11 are test-first with a design checkpoint on each table.
 - Revision 4 (Cycle document `1b7499ff`, design `b11c30cf`, plan `59c87489`) was approved by the owner (decision 4), and implementation authorized (decision 5).
 - Revision 5: the approval's edits only: decisions 4 and 5, the status lines and the Open Questions. Not independently reviewed.
+- Revision 6: the execution: decision 6 of 2026-12-09; the acceptance results; the Review Record's execution rows; the Known Limits and the obligation on Cycle 07 found in execution; the design's Amendments In Execution. Not independently reviewed; the execution ledger on the ticket branch holds every ruling and review.
 
 ## Purpose And Authority
 
@@ -79,6 +80,8 @@ Authorities, in order:
 8. **A run that waits for a person** at `returned` (K-11: a `pack_out` that keeps failing), or for a repository `factory.toml` no longer lists (K-9), is ended `failed` by `factory clear` of its ticket, once the operator has looked.
 
 **An obligation on Cycle 07:** K-8's worker host runs `prepare_worker` and `pack_worker` in a fresh sandbox with no network, before the harness and after it, and reports the run's end; the harness cannot write `exchange/<worker>/out/run`; a `pack_out` after the dispatcher stopped first ends any harness still running for that worker; K-7's reading stays the dispatcher's, outside any sandbox; and the obligation 9 bounds of decision 3.
+
+**A second obligation on Cycle 07, found in execution** (the final review's Minor 4): no process on the worker's side may write `exchange/<worker>/` itself or outlive its run; otherwise Cycle 07 makes the exchange's traversal fd-relative (each level opened without following links) before the dispatcher empties or reads it.
 
 **Cycle 06's obligations on this Cycle** are met as follows: 1 (records) by K-6 and K-11; 2 (comments the factory published) by K-11; 3 (fetches outside `poll once`) by K-10 and K-11, which record after every synchronization; 4 (held tickets) by K-9 to K-11; 5 (the worker's identity) by K-8; 6 (the lock) by K-10 and K-11; 7 (an agent whose `changed_since` names itself) stays a Known Limit.
 
@@ -140,33 +143,34 @@ K-14. **Notices and events.** A flag, a park and a run that waits on an answer o
 
 ## Acceptance And Exit Evidence
 
-Planned; nothing has been run.
+Run on 2026-12-09 at `0485a862` (ticket branch); results in the last column, the commands, counts and times in the execution ledger's Task 13 record.
 
-| ID | Requirement | Proof |
-| --- | --- | --- |
-| A1 | K-1 | `repository::transport::local_remote_tests::{a_poll_fetches_through_the_seam, item_sync_publishes_and_verifies_through_the_seam, the_seam_fails_closed}` |
-| A2 | K-2 | `repository::mutation::bind::sync::tests::{the_factory_sync_never_merges, the_factory_sync_has_its_own_digest, a_cancelled_sync_frees_the_reservation}`, with the named edit E-4 of the design |
-| A3 | K-3, K-5 | `repository::factory_writes_tests::{the_record_is_written_and_removed, the_record_changes_only_its_keys, the_record_refuses, adopting_a_branch_at_a_commit}` |
-| A4 | K-4 | `repository::factory_writes_tests::{bringing_in_each_kind_of_step, a_conflict_writes_no_ref, applying_moves_once}` |
-| A5 | K-6, K-9 | `factory::records_tests::{runs_steps_ends_and_outcomes, owed_writes_and_atomic_steps, the_runs_migration_upgrades_cycle_06s_store}` and `factory::choose_tests::a_ticket_with_an_unended_run_is_not_chosen`, with the named edits E-1 and E-2 |
-| A6 | K-7 | `factory::exchange_tests::{the_pack_in_holds_the_given_refs, the_reading_refuses, missing_objects_refuse_and_refs_are_quarantined, the_folders}` |
-| A7 | K-8 | `factory::worker_tests::{the_clone_is_local_only_and_commits_as_the_worker, the_pack_out_holds_only_new_objects, the_run_file_names_the_run}` |
-| A8 | K-9, K-10, K-12 | `factory::run_tests::{the_tick_with_runs, before_a_run}`, tables written first, with a design checkpoint; the named edit E-3 |
-| A9 | K-11, K-12, K-14 | `factory::run_tests::{after_a_run_checks, after_a_run_publishes, letting_go}`, tables written first, with a design checkpoint |
-| A10 | K-13 | `factory::restart_tests::each_step_finishes_once`, one row per step and per owed write |
-| A11 | Scope 8, `MH-DISPATCH-006` | `factory::end_to_end_tests::implement_refuse_and_park`: through the test seam, a worker's run publishes its commits, a comment and a new ticket and lets go; a run the guard refuses flags its ticket and publishes nothing; a run that meets a person's conflicting push parks its ticket and keeps its worker record, and with an unfinished operator's merge left in that ticket's worktree another ticket of the same repository is then taken, run and published, while the parked one is not taken again |
-| A12 | Scope 11 | The amendments D-1 to D-5 |
-| A13 | AGENTS.md gates | Static gates; the fast tier; every SSH-harness target once, since the seam touches `src/repository/transport/` |
+| ID | Requirement | Proof | Result |
+| --- | --- | --- | --- |
+| A1 | K-1 | `repository::transport::local_remote_tests::{a_poll_fetches_through_the_seam, item_sync_publishes_and_verifies_through_the_seam, the_seam_fails_closed}` | Passed (fast tier) |
+| A2 | K-2 | `repository::mutation::bind::sync::tests::{the_factory_sync_never_merges, the_factory_sync_has_its_own_digest, a_cancelled_sync_frees_the_reservation}`, with the named edit E-4 of the design | Passed (fast tier) |
+| A3 | K-3, K-5 | `repository::factory_writes_tests::{the_record_is_written_and_removed, the_record_changes_only_its_keys, the_record_refuses, adopting_a_branch_at_a_commit}` | Passed (fast tier) |
+| A4 | K-4 | `repository::factory_writes_tests::{bringing_in_each_kind_of_step, a_conflict_writes_no_ref, applying_moves_once}` | Passed (fast tier) |
+| A5 | K-6, K-9 | `factory::records_tests::{runs_steps_ends_and_outcomes, owed_writes_and_atomic_steps, the_runs_migration_upgrades_cycle_06s_store}` and `factory::choose_tests::a_ticket_with_an_unended_run_is_not_chosen`, with the named edits E-1 and E-2 | Passed (fast tier) |
+| A6 | K-7 | `factory::exchange_tests::{the_pack_in_holds_the_given_refs, the_reading_refuses, missing_objects_refuse_and_refs_are_quarantined, the_folders}` | Passed (fast tier) |
+| A7 | K-8 | `factory::worker_tests::{the_clone_is_local_only_and_commits_as_the_worker, the_pack_out_holds_only_new_objects, the_run_file_names_the_run}` | Passed (fast tier) |
+| A8 | K-9, K-10, K-12 | `factory::run_tests::{the_tick_with_runs, before_a_run}`, tables written first, with a design checkpoint; the named edit E-3 | Passed (fast tier) |
+| A9 | K-11, K-12, K-14 | `factory::run_tests::{after_a_run_checks, after_a_run_publishes, letting_go}`, tables written first, with a design checkpoint | Passed (fast tier) |
+| A10 | K-13 | `factory::restart_tests::each_step_finishes_once`, one row per step and per owed write | Passed (fast tier) |
+| A11 | Scope 8, `MH-DISPATCH-006` | `factory::end_to_end_tests::implement_refuse_and_park`: through the test seam, a worker's run publishes its commits, a comment and a new ticket and lets go; a run the guard refuses flags its ticket and publishes nothing; a run that meets a person's conflicting push parks its ticket and keeps its worker record, and with an unfinished operator's merge left in that ticket's worktree another ticket of the same repository is then taken, run and published, while the parked one is not taken again | Passed (fast tier) |
+| A12 | Scope 11 | The amendments D-1 to D-5 | Written (D-1 to D-5, dated 2026-12-09); reviewed in Task 12 and in the final review, corrected after each |
+| A13 | AGENTS.md gates | Static gates; the fast tier; every SSH-harness target once, since the seam touches `src/repository/transport/` | Static gates clean; the fast tier 6,928 passed, 4 failed (the desktop scheduler tests known to fail under load, which pass alone; this Cycle changed nothing under `src/desktop/`); the 11 SSH-harness targets, 1,534 cases, all passed |
 
 ## Product-Owner Decisions
 
-Decisions 1 and 2 of 2026-12-08, answering the planning questions; decision 3 of 2026-12-08, during the first review; decisions 4 and 5 of 2026-12-08, the approval and the authorization:
+Decisions 1 and 2 of 2026-12-08, answering the planning questions; decision 3 of 2026-12-08, during the first review; decisions 4 and 5 of 2026-12-08, the approval and the authorization; decision 6 of 2026-12-09, during execution:
 
 1. **Two Cycles** (2026-12-08). This ticket runs workers and checks and publishes their work; Cycle 06c (vh-0z35y, `01M9BTJTH2JDEB6X5H54W11P45`), filed the same day, adds the `close` and `notify` actions, notices about tickets, the rails, `factory stop --now`, `factory clear`, `factory status --watch` and `--id`, the carried findings and the SSH case. Cycle 07 can start after this Cycle, alongside Cycle 06c. Chosen over one Cycle of about 17 tasks.
 2. **Parks keep the work aside** (2026-12-08). The dispatcher does its own merges and publishes with a synchronization that never merges, so no Manyhands conflict is left in its clone; a conflict writes nothing of the ticket, keeps the worker's tip at the run's refs, and tells the operator, who merges it with Git in the ticket's worktree in the factory clone and then runs `factory clear`. Other tickets carry on. Chosen over conflicts scoped to their item in the library, for every front end, and over a park that stops its repository.
 3. **The returned pack's inflated size and delta depth are Cycle 07's** (2026-12-08). Neither can be measured before indexing with what the library has (a pack's entries must be inflated to be walked, and libgit2's packbuilder names delta bases by object ID), and Cycle 05's decision 19 gave the depth to Cycle 07, which builds the sandbox the packs come from. This Cycle bounds the pack file, its object count and the ref list (K-7); no worker can return a pack before Cycle 07. Chosen over a pack scanner and a new direct dependency on `flate2` here.
 4. **Approval** (2026-12-08). The owner approved the three documents at revision 4; went ahead without a fourth review round, relying on the design checkpoints of Tasks 8 to 10 and Task 11's test-first table; left the CLI's texts that promise Cycle 06b to Cycle 06c (obligation 7); approved the named edits E-1 to E-4 of the design, and in advance any edit to an existing test that only adds this Cycle's names to a list the test pins (a migration, an event kind, a table), each logged in the execution ledger; and chose subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints and the final review.
 5. **Implementation authorized** (2026-12-08).
+6. **The guard's limit with new tickets is a Known Limit** (2026-12-09, Task 9). Cycle 05's `check_assigned_file` compares the assigned ticket's file in every new commit with the given branch's, and a new ticket's branch is built on the published primary; so when the assigned ticket's file is on the primary while it is open (a ticket committed straight to the primary, not made with `ticket create`), every commit of a new ticket's branch carries the primary's older copy and the run is flagged `reserved_field_changed`. The owner chose to record it as a Known Limit of this Cycle and fix the guard under its own review in the follow-up ticket vh-a094c (`01M9D7AYVAB28YQ81EBV2WDQ8Y`), rather than change the guard here. Tickets made with `ticket create` are unaffected.
 
 ## Known Limits
 
@@ -187,11 +191,18 @@ Decisions 1 and 2 of 2026-12-08, answering the planning questions; decision 3 of
 - **The dispatcher's own unpublished record commit** (a worker record written and not yet published when a run stopped) stays on the ticket's local branch, and a person's edit of the next lines of the front matter can then park the ticket at the next bring-in; the operator resolves it as any park. Accepted as rare (review 3).
 - **An interrupted move that left a partial checkout or a ref's lock file** (K-4) is not finished by the dispatcher: the run waits, and the operator is told.
 - **An agent whose `changed_since` names itself** wakes once after its own run publishes a change (Cycle 06's Known Limit).
+- **A run that creates a ticket while its assigned ticket's file is on the primary is flagged** (decision 6; follow-up vh-a094c).
+- **An I/O error reading the dispatcher's own clone during the guard flags the ticket** (`repository`, `unreadable`), since the guard gives the same answer for a new commit the run returned that cannot be parsed; a person clears the flag (R-26 as written; ruling 9-14 withdrawn).
+- **A host that keeps failing to start** begins one or two runs a tick for each of its workers, each with a poll, until a person acts (Cycle 06c's rails).
+- **A wall clock that steps back across a restart** can put a packed-out run's window end before the worker's commits, so the guard flags the ticket.
+- **A refused run's pack stays in the clone's object database** with its run's refs, and no aggregate disk bound applies until Cycle 06c's rails and Cycle 07's bounds; a pack that exhausts memory while being indexed waits and is retried at each tick (decision 3).
+- **The exchange's folders are checked by path and then used by path,** so a process that could write `exchange/<worker>/` while a run is prepared could redirect what the dispatcher empties or reads; before Cycle 07 only the operator can (the obligation on Cycle 07 below).
+- **A stopped synchronization at a branch's fourth sending in a tick** keeps the repository's reservation until the next tick finishes it by its recorded first answer.
 - **Polls and synchronizations leave request records** (Cycle 06's decision 12), now also one per synchronization.
 
 ## Open Questions
 
-None. The owner answered three on 2026-12-08 (decisions 1 to 3), approved the documents, the named test edits and the execution method (decision 4), and authorized implementation (decision 5).
+None. The owner answered three on 2026-12-08 (decisions 1 to 3), approved the documents, the named test edits and the execution method (decision 4), and authorized implementation (decision 5). During execution the owner answered one more (decision 6).
 
 **Notes for other records at approval** (the planning skill's step 9): this ticket's body is rewritten to this Cycle's scope; Cycle 08's ticket (vh-pv168) gains vh-0z35y as a dependency; Cycle 06c's ticket (vh-0z35y) gets a note with the obligations above; Cycle 07's ticket (vh-pwd36) gets a note with its obligation and decision 3; and the Wave 07 document's Cycle 06b section is split into Cycles 06b and 06c, with Cycle 08's dependencies corrected.
 
@@ -232,3 +243,13 @@ None. The owner answered three on 2026-12-08 (decisions 1 to 3), approved the do
 | Review 3 | The guard's repository rule also refuses a hostile pack's objects, which R-26 would have made a wait | ruling | K-11, design R-26: only the five clone-state reasons wait | `src/factory/guard.rs:384-410` |
 | Review 3 | Letting go at (6) for a paused agent or a skipped repository; holds of unlisted workers never let go; `not_started` runs retaken at every tick | ruling | K-9, K-10 (design R-31) | RFC "The dispatcher" (letting go) |
 | Review 3 | The dispatcher's own unpublished record commit can still park a ticket | ruling | Accepted, Known Limits | review 3, I6 |
+| Execution, plan Task 0 | The design's citations F-1 to F-28 and E-1 to E-4 re-checked at `8e87523a`: seven citation corrections, none changing a decision or ruling | settled | Corrections C-1 to C-7 | Execution ledger |
+| Execution, pre-flight scan | Tasks sharing a file or an interface; `RemoteWorld` reachable from both test trees and its clone's identity | ruling | Rulings P-1 and P-2 | Execution ledger |
+| Execution, Tasks 1 to 7 reviews | Tasks 1, 2 and 7 approved with Minors only; Tasks 3 to 6 each needed one fix round (a replay built from the worktree file, not the branch tip; the raw-byte check before the status check; "unended" read from the wrong column; the header re-read before indexing) | ruling | Rulings 1-1, 4-1, 5-1, 6-1; fixed in each task's round | Execution ledger, Tasks 1 to 7 |
+| Execution, Task 8 design checkpoint and review | 15 required changes to the two tables; review: every mismatched bring-in paid as stale (Important), then transient poll answers told under `run:` | ruling | Rulings 8-1 to 8-11; two fix rounds | Execution ledger, Task 8 |
+| Execution, Task 9 | The guard refuses every commit of a new ticket's branch when the assigned ticket's file is on the primary | decision | Decision 6: a Known Limit, follow-up vh-a094c | Execution ledger, Task 9 |
+| Execution, Task 9 design checkpoint and review | 17 required changes; review: the guard could judge with a workflow an earlier run's poll fetched in the same tick, not the approved one (Important); then `unreadable` made to wait also held runs whose own commits were unreadable | ruling | Rulings 9-1 to 9-13; 9-14 withdrawn; two fix rounds | Execution ledger, Task 9 |
+| Execution, Task 10 design checkpoint and review | 9 required changes; review: a run whose repository `factory.toml` no longer lists waited silently when it owed a write (Important); then an adoption skip that left an interrupted adoption waiting | ruling | Rulings 10-1 to 10-19; two fix rounds | Execution ledger, Task 10 |
+| Execution, Task 11 | The brief ended a never-prepared run `not_started`, K-13 `failed`; review approved, with a stopped synchronization's restart telling `cancelled` and ten redundant rows | ruling | Rulings 11-1 to 11-3; one follow-up round (the first answer recorded with the owed write; 32 rows) | Execution ledger, Task 11 |
+| Execution, Task 12 | D-1 stated three behaviours the code does not have and an incomplete list of `run:` reasons (Important) | ruling | Rulings 12-1 to 12-3; one fix round | Execution ledger, Task 12 |
+| Execution, final review | The whole branch with a security lens on the seam, the exchange and the publication: ready to merge, 0 Critical, 0 Important, 10 Minor; every parked item triaged | ruling | One fix wave (F-1 and five Minors), a scoped re-review (6 of 6 addressed), three text Minors corrected by the controller without review; rulings F-2 to F-5 | `final-review.md`; execution ledger, Task 13 |
