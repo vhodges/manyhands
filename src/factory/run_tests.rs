@@ -61,8 +61,8 @@ use crate::repository::transport::local_remote::{LocalRemoteGuard, NoPassphrase,
 use crate::repository::{
     AuthoringKind, CancellationToken, Clock, CommentAddInput, Mutation, MutationCall, NoProgress,
     OperationId, PollOnceInput, RefreshRepositoryRequest, RegisterSharedKeyOutcome,
-    RegisterSharedKeyRequest, RepositoryService, RequestId, SharedKeyOwnership, SystemClock,
-    TicketCreateInput, TicketDraft,
+    RegisterSharedKeyRequest, RelationshipWrite, RepositoryService, RequestId, SharedKeyOwnership,
+    SystemClock, TicketCreateInput, TicketDraft, TicketFieldsWrite, TicketSaveInput,
 };
 use crate::results::ResultCode;
 
@@ -3675,6 +3675,18 @@ fn after_a_run_checks() {
             an_agent_paused,
         ),
         (
+            "an unapproved workflow fetched by an earlier run's poll in the same tick does not judge a later run: the approved read does",
+            a_workflow_fetched_in_the_tick,
+        ),
+        (
+            "a failed write of the step keeps the host's end: the next tick reads the results",
+            a_failed_write_keeps_the_hosts_end,
+        ),
+        (
+            "a refusal by the repository rule that is an I/O error reading the dispatcher's clone (unreadable) waits at returned and tells run:",
+            a_clone_that_cannot_be_read,
+        ),
+        (
             "known_ids holds another run's persisted, unpublished pass's new ticket, and not a published one's",
             known_ids,
         ),
@@ -5367,4 +5379,171 @@ fn a_later_run_is_told(checks: &mut Checks) {
         );
         checks.equal("the hold is released", rw.holder(&ticket), None);
     }
+}
+
+/// A workflow that reserves `priority`, which the approved one does not.
+const WORKFLOW_RESERVING_PRIORITY: &str = "statuses = [\"open\", \"review_ready\", \"merge_approved\"]\napproval = \"merge_approved\"\nreserved_fields = [\"priority\"]\nserves = [\"ssh://git@example.invalid/alpha.git\"]\n";
+
+/// A worker that sets its ticket's priority, which only a workflow that
+/// reserves the field forbids.
+fn sets_a_priority(ticket: &ItemId) -> Script {
+    let ticket = ticket.clone();
+    Box::new(move |invocation, service| {
+        let repository = service.resolve_repository(&invocation.root).unwrap();
+        let observation = service
+            .show_item(&repository, &ticket)
+            .unwrap()
+            .observation
+            .unwrap();
+        let code = work(
+            service,
+            Mutation::TicketSave(TicketSaveInput {
+                root: invocation.root.clone(),
+                id: ticket.clone(),
+                draft: TicketDraft {
+                    title: "Build it".to_owned(),
+                    ticket_type: "task".to_owned(),
+                    status: "open".to_owned(),
+                    project: None,
+                    team: None,
+                    body: "Body.\n".to_owned(),
+                },
+                deps: RelationshipWrite::Unchanged,
+                parent: RelationshipWrite::Unchanged,
+                observation,
+                metadata: Default::default(),
+                fields: TicketFieldsWrite {
+                    priority: RelationshipWrite::Set(2),
+                    ..TicketFieldsWrite::default()
+                },
+            }),
+        );
+        assert_eq!(code, ResultCode::Ok, "the worker's save (fixture)");
+        HarnessEnd::Exited(0)
+    })
+}
+
+fn a_workflow_fetched_in_the_tick(checks: &mut Checks) {
+    let rw = RunWorld::new(&["Ada", "Grace"]);
+    let (first, second) = (rw.ticket(0), rw.ticket(1));
+    rw.with_published_branch(&first);
+    rw.person().adds_ticket(&second);
+    rw.poll();
+    // Ada's run has the lower ID and waits at `holding` in tick 1, so that it
+    // polls again in tick 2, before Grace's run is read.
+    let _ada = rw.seed_run("Ada", &first);
+    let grace = rw.seed_run("Grace", &second);
+    let wire = WireHandle::default();
+    wire.answer([
+        Answer::Instead(ResultCode::RecoveryRequired),
+        Answer::Instead(ResultCode::Cancelled),
+    ]);
+    let script = sets_a_priority(&second);
+    drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        dispatcher.tick();
+        checks.equal(
+            "Grace's run is running after tick 1",
+            rw.run(grace).step,
+            RunStep::Running,
+        );
+        // A person changes the workflow, which nobody approved; Ada's poll
+        // in tick 2 fetches it, after the tick read the definitions.
+        let person = rw.person();
+        wire.before_poll(wire.polls() + 1, move || {
+            person.moves_primary(super::WORKFLOW_PATH, WORKFLOW_RESERVING_PRIORITY);
+        });
+        dispatcher.tick();
+    });
+    checks.that(
+        "the unapproved workflow was fetched in tick 2 (fixture)",
+        file_at(
+            &rw.clone(),
+            "refs/remotes/origin/main",
+            super::WORKFLOW_PATH,
+        )
+        .is_some_and(|text| text.contains("reserved_fields")),
+    );
+    checks.equal(
+        "Grace's run is judged by the approved workflow, which does not reserve priority: it passes",
+        (rw.run(grace).step, rw.flagged(&second)),
+        (RunStep::Passed, None),
+    );
+    checks.equal("the guard was asked once", calls::guards(), 1);
+}
+
+fn a_failed_write_keeps_the_hosts_end(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded_with_a_comment(false);
+    let made = MadeHandle::default();
+    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    let connection = &rw.world.store.connection;
+    let (failed, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
+        dispatcher.tick();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER no_return BEFORE UPDATE ON run_progress
+                 WHEN NEW.step = 'returned' BEGIN SELECT RAISE(ABORT, 'no'); END;",
+            )
+            .unwrap();
+        let second = dispatcher.tick();
+        let failed = (rw.run(run).step, second.stop);
+        connection.execute_batch("DROP TRIGGER no_return").unwrap();
+        dispatcher.tick();
+        (failed, rw.run(run))
+    });
+    checks.equal(
+        "a failed write leaves the run running, and the tick stops for the store",
+        failed,
+        (RunStep::Running, Some(StopReason::Store)),
+    );
+    checks.equal(
+        "the next tick still has the host's end, and reads the results",
+        (passed.step, passed.ended),
+        (RunStep::Passed, Some(RunEnded::Exited(0))),
+    );
+}
+
+fn a_clone_that_cannot_be_read(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded_with_a_comment(false);
+    let made = MadeHandle::default();
+    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    // The clone's `objects/info` folder cannot be searched when the run's
+    // results are read: the guard's repository check meets an I/O error of
+    // the dispatcher's own clone, which is no fault of the run.
+    use std::os::unix::fs::PermissionsExt;
+    let shallow = rw.clone().path().join("objects/info");
+    let planted = shallow.clone();
+    let opts = Opts::new().harness(script).at_the_end(move || {
+        fs::set_permissions(&planted, fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    let (waiting, passed) = drive(&rw, opts, |dispatcher| {
+        dispatcher.tick();
+        dispatcher.tick();
+        let waiting = (
+            rw.run(run),
+            calls::guards(),
+            rw.told(&rw.run_subject(&ticket)),
+            rw.flagged(&ticket),
+        );
+        fs::set_permissions(&shallow, fs::Permissions::from_mode(0o755)).unwrap();
+        dispatcher.tick();
+        (waiting, rw.run(run).step)
+    });
+    fs::set_permissions(&shallow, fs::Permissions::from_mode(0o755)).unwrap();
+    checks.equal(
+        "the run waits at returned, with no pass",
+        (waiting.0.step, waiting.0.pass.clone()),
+        (RunStep::Returned, None),
+    );
+    checks.equal("the guard was asked and refused", waiting.1, 1);
+    checks.equal(
+        "the operator is told once under run:, with the guard's reason",
+        waiting.2,
+        Some("unreadable".to_owned()),
+    );
+    checks.equal("nothing is flagged", waiting.3, None);
+    checks.equal(
+        "when the clone can be read again the run passes",
+        passed,
+        RunStep::Passed,
+    );
 }

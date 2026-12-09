@@ -11,7 +11,7 @@
 //! Task 8 builds the rows `(begin)`, `holding`, `started` and `parked` (for a
 //! run with no pass). Task 9 builds, in the `after` submodule, the rows
 //! `running`, `returned`, `refused` and `letting_go` ([`release`], [`let_go`])
-//! and the guard's one call, [`check`]. A pass's own rows (`passed` on) are
+//! and the guard's one call, `after::check`. A pass's own rows (`passed` on) are
 //! Task 10's.
 //!
 //! Nothing here depends on GPUI.
@@ -32,7 +32,7 @@ use super::{
     TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun, prepare_folders,
     record_fetch, write_pack_in,
 };
-use super::{WorkerFolders, setup::clone_state};
+use super::{WorkerFolders, Workflow, setup::clone_state};
 use crate::canonical::{
     self, CanonicalItem, FIELD_KEYS, ItemId, RELATIONSHIP_KEYS, Ticket,
     fields::{TicketFields, ticket_fields},
@@ -119,6 +119,10 @@ pub(super) struct RunEnv<'e> {
     /// What the definitions and pauses read at the tick's polls say runs
     /// where.
     pub serving: &'e Serving,
+    /// By repository name: the workflow of the source that governs it, from
+    /// the same read as `serving` (an agent's definition and the workflow it
+    /// is judged by are one approved read).
+    pub workflows: &'e BTreeMap<String, Workflow>,
     /// The runs started on the host, by run ID, until their end is taken.
     pub live: &'e mut Vec<(i64, Box<dyn WorkerRun>)>,
     pub counts: &'e mut Counts,

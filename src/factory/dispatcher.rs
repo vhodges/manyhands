@@ -35,7 +35,7 @@ use super::{
     StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage, candidates, choose, governance,
     record_fetch, send_notice, serving, waiting,
 };
-use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun};
+use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun, Workflow};
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
 use crate::repository::{
@@ -125,6 +125,9 @@ pub struct Survey {
     /// One per repository of `factory.toml`, in its order.
     pub facts: Vec<RepositoryFacts>,
     pub serving: Serving,
+    /// By repository name: the workflow of the source that governs it, read
+    /// with `serving` and valid and approved wherever an agent serves.
+    pub workflows: BTreeMap<String, Workflow>,
     /// One per worker, in `factory.toml`'s order.
     pub choices: Vec<WorkerChoice>,
     /// The roots of the registrations `factory.toml` does not list.
@@ -355,9 +358,27 @@ fn assemble(
     if let Some(error) = state.first_error() {
         return Err(DispatcherError::Store(FactoryStoreError::Corrupt(error)));
     }
+    let mut workflows = BTreeMap::new();
+    for repository in &facts {
+        let hub = governed
+            .repositories
+            .iter()
+            .find(|governed| governed.root == repository.root)
+            .and_then(|governed| governed.sources.first());
+        let workflow = hub
+            .and_then(|hub| sets.iter().find(|set| set.root == *hub))
+            .and_then(|set| set.set.as_ref().ok())
+            .and_then(Option::as_ref)
+            .and_then(|set| set.workflow.as_ref())
+            .and_then(|workflow| workflow.as_ref().ok());
+        if let Some(workflow) = workflow {
+            workflows.insert(repository.name.clone(), workflow.clone());
+        }
+    }
     Ok(Survey {
         facts,
         serving: served,
+        workflows,
         choices,
         others,
     })
@@ -1159,9 +1180,10 @@ impl<'a> Dispatcher<'a> {
         if hosted && let Some(found) = &gathered {
             let repos = run_repositories(config, directory, found, &overrides);
             let serving = Serving::default();
+            let workflows = BTreeMap::new();
             let mut report = run::Report::default();
             {
-                let mut env = self.run_env(&repos, &serving, &mut counts);
+                let mut env = self.run_env(&repos, &serving, &workflows, &mut counts);
                 run::pay_owed(&mut env, &mut report);
             }
             if let Some(reason) = absorb(report, now, &mut events, &mut told) {
@@ -1234,7 +1256,8 @@ impl<'a> Dispatcher<'a> {
                     };
                     let mut report = run::Report::default();
                     {
-                        let mut env = self.run_env(&repos, &read.serving, &mut counts);
+                        let mut env =
+                            self.run_env(&repos, &read.serving, &read.workflows, &mut counts);
                         for run in &runs {
                             if report.stop.is_some() {
                                 break;
@@ -1354,6 +1377,7 @@ impl<'a> Dispatcher<'a> {
         &'e mut self,
         repos: &'e [run::Repo],
         serving: &'e Serving,
+        workflows: &'e BTreeMap<String, Workflow>,
         counts: &'e mut run::Counts,
     ) -> run::RunEnv<'e> {
         run::RunEnv {
@@ -1367,6 +1391,7 @@ impl<'a> Dispatcher<'a> {
             lock: self.lock,
             repos,
             serving,
+            workflows,
             live: &mut self.live,
             counts,
         }
@@ -1430,7 +1455,8 @@ impl<'a> Dispatcher<'a> {
             }
         }
         let serving = read.serving.clone();
-        let mut env = self.run_env(repos, &serving, counts);
+        let workflows = read.workflows.clone();
+        let mut env = self.run_env(repos, &serving, &workflows, counts);
         for (worker, agent, source, ticket) in &releases {
             run::release(&mut env, worker, agent, source, ticket, report);
         }
@@ -1637,6 +1663,7 @@ fn survey_events(last: Option<&Survey>, now: &Survey) -> Vec<EventKind> {
     let empty = Survey {
         facts: Vec::new(),
         serving: Serving::default(),
+        workflows: BTreeMap::new(),
         choices: Vec::new(),
         others: Vec::new(),
     };

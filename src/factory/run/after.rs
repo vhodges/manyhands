@@ -11,9 +11,9 @@ use git2::{Oid, Repository};
 use super::super::dispatcher::EventKind;
 use super::super::{
     ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput, GuardPass,
-    GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords, RunEnd, RunEnded,
-    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow, StepChange, TicketChange,
-    TicketFlag, WorkerFolders, index_returned, read_returned,
+    GuardReason, GuardRefusal, GuardRule, GuardSubject, HostFailure, OwedKind, PassRecords, RunEnd,
+    RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow, StepChange,
+    TicketChange, TicketFlag, WorkerFolders, index_returned, read_returned,
 };
 use super::{
     Brought, Candidacy, Flow, Published, Recorded, Repo, Report, RunEnv, bring_in, candidacy,
@@ -21,7 +21,7 @@ use super::{
     publish, repo_of, send_record, store_failed, ticket_path, waits_on, worker_record_arguments,
 };
 use crate::canonical::{ItemId, ticket_fields};
-use crate::repository::{ClosureFilter, DefinitionTip, OperationId, TicketFilter, TicketOrder};
+use crate::repository::{ClosureFilter, OperationId, TicketFilter, TicketOrder};
 
 /// The guard, which only this function calls (R-20); under test it counts its
 /// calls.
@@ -71,7 +71,8 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
     let Some(end) = env.live[at].1.finished() else {
         return;
     };
-    env.live.remove(at);
+    // The handle stays until the step is written: a failed write must not
+    // lose the host's end (it answers the same at every asking).
     let now = env.clock.now();
     let (ended, packed) = match end {
         RunEnd::Exited(status) => (RunEnded::Exited(status), Ok(())),
@@ -94,6 +95,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
             if store_failed(report, advanced).is_none() {
                 return;
             }
+            env.live.retain(|(id, _)| *id != run.run);
         }
         // The host never prepared the clone: it holds nothing of the run.
         Err(HostFailure::NotThisRun) => {
@@ -107,6 +109,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
                 },
             );
             if store_failed(report, advanced).is_some() {
+                env.live.retain(|(id, _)| *id != run.run);
                 letting_go(env, run.run, report);
             }
             return;
@@ -122,6 +125,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
                 },
             );
             if store_failed(report, advanced).is_some() {
+                env.live.retain(|(id, _)| *id != run.run);
                 waits_on(report, repo, &run.ticket, failure.code());
             }
             return;
@@ -247,17 +251,19 @@ fn flag_subject(subject: &GuardSubject) -> Option<FlagSubject> {
     }
 }
 
-/// Whether the guard's refusal is about the dispatcher's own clone (R-26),
-/// not about what the run returned.
-fn is_the_clones(reason: GuardReason) -> bool {
+/// Whether the guard's refusal is about the dispatcher's own clone (R-26,
+/// ruling 9-14), not about what the run returned: one of the five clone-state
+/// reasons, or the repository rule's `unreadable` (an I/O error reading the
+/// clone).
+fn is_the_clones(refusal: &GuardRefusal) -> bool {
     matches!(
-        reason,
+        refusal.reason,
         GuardReason::Grafts
             | GuardReason::Shallow
             | GuardReason::ReplaceRefs
             | GuardReason::Alternates
             | GuardReason::CommitGraph
-    )
+    ) || (refusal.rule == GuardRule::Repository && refusal.reason == GuardReason::Unreadable)
 }
 
 /// The `returned` row: with a pack out owed, ask for it again; read and index
@@ -349,23 +355,21 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
         }
         return;
     };
-    let Ok(sets) = env.service.definition_sets(DefinitionTip::Published) else {
-        return;
-    };
-    let Some(workflow) = sets
-        .iter()
-        .find(|set| set.root == repo.root)
-        .and_then(|set| set.set.as_ref().ok())
-        .and_then(|set| set.as_ref())
-        .and_then(|set| set.workflow.as_ref())
-        .and_then(|workflow| workflow.as_ref().ok())
-    else {
+    // The workflow comes from the same read as the agent's definition (step
+    // (3) of the tick): an earlier run's poll in this tick may have fetched a
+    // workflow nobody approved.
+    let Some(workflow) = env.workflows.get(&repo.name) else {
+        waits_on(report, repo, &run.ticket, "workflow_missing");
         return;
     };
     let Some(known) = known_ids(env, run, repo, report) else {
+        if report.stop.is_none() {
+            waits_on(report, repo, &run.ticket, "index_unavailable");
+        }
         return;
     };
     let (Some(given), Some(began)) = (&run.given, run.window_began) else {
+        waits_on(report, repo, &run.ticket, "run_window_missing");
         return;
     };
     let identity = FactoryIdentity::worker(&run.worker);
@@ -390,7 +394,7 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
     );
     match judged {
         // A fault of the dispatcher's clone, not of the run: it waits.
-        Err(refusal) if is_the_clones(refusal.reason) => {
+        Err(refusal) if is_the_clones(&refusal) => {
             waits_on(report, repo, &run.ticket, refusal.reason.as_str());
         }
         Err(refusal) => {
@@ -465,7 +469,11 @@ fn refuse(
 /// it tells every flag the store holds), and the run goes on to letting go
 /// with the outcome `refused`.
 pub(super) fn refused(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
-    let flag = store_failed(report, env.store.ticket_state(&run.source, &run.ticket))
+    let state = store_failed(report, env.store.ticket_state(&run.source, &run.ticket));
+    if report.stop.is_some() {
+        return;
+    }
+    let flag = state
         .flatten()
         .and_then(|state| state.flagged)
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
@@ -612,9 +620,11 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
         release_hold(env, run, repo, report);
         return;
     }
-    let flagged = store_failed(report, env.store.ticket_state(&run.source, &run.ticket))
-        .flatten()
-        .is_some_and(|state| state.flagged.is_some());
+    let state = store_failed(report, env.store.ticket_state(&run.source, &run.ticket));
+    if report.stop.is_some() {
+        return;
+    }
+    let flagged = state.flatten().is_some_and(|state| state.flagged.is_some());
     let listed = env
         .config
         .agents
@@ -638,7 +648,10 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
                 }
                 return;
             }
-            Candidacy::Unknown => return,
+            Candidacy::Unknown => {
+                waits_on(report, repo, &run.ticket, "index_unavailable");
+                return;
+            }
             Candidacy::No => {}
         }
     }
@@ -663,7 +676,13 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
             .is_ok_and(|git| names_the_worker(&git, &run.ticket, &run.worker));
         if still_named {
             match clear_record(env, run, repo, report) {
-                Recorded::Done | Recorded::Closed => {}
+                Recorded::Done => {}
+                // `ticket_closed` has one effect at letting go: the hold is
+                // released (K-12), with nothing more published.
+                Recorded::Closed => {
+                    release_hold(env, run, repo, report);
+                    return;
+                }
                 Recorded::Waits => return,
             }
         }

@@ -924,9 +924,6 @@ fn pass() -> GuardPass {
     }
 }
 
-/// K-6: each step, end and outcome is stored and read back, with a pass and
-/// the refs the run was given; `runs.result` mirrors the outcome; the
-/// readers list the runs not ended, in ID order, with their owed writes.
 /// The agent of a worker's last run on a ticket, which a `release` run of a
 /// worker `factory.toml` no longer lists takes (ruling 9-7).
 #[test]
@@ -970,6 +967,9 @@ fn the_last_agent_of_a_worker_on_a_ticket() {
     );
 }
 
+/// K-6: each step, end and outcome is stored and read back, with a pass and
+/// the refs the run was given; `runs.result` mirrors the outcome; the
+/// readers list the runs not ended, in ID order, with their owed writes.
 #[test]
 fn runs_steps_ends_and_outcomes() {
     let dir = tempfile::tempdir().unwrap();
