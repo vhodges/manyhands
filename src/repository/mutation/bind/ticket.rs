@@ -25,8 +25,9 @@ use super::{
             ExpectedPathObservation, FailurePoint, ItemDto, ItemDtoKind, ProposedRelationships,
             ReadError, RelationshipWrite, RepositoryError, RepositoryErrorKind,
             RepositoryOperation, RepositoryService, ResolvedRepository, SaveTicketRequest,
-            TicketDraft, TicketFieldsWrite, TicketWriteOptions, apply_ticket_write_options,
-            bridges::identity::local_initials, owned_file_bytes, recovery::JournalRow,
+            TicketDraft, TicketFieldsWrite, TicketWriteOptions, WorkerWrite,
+            apply_ticket_write_options, bridges::identity::local_initials, owned_file_bytes,
+            recovery::JournalRow,
         },
         command::Command,
         context::{ContextNames, context_names},
@@ -354,7 +355,11 @@ impl TicketBinding {
                 ticket.project = project;
                 ticket.team = team;
                 ticket.body = body;
-                apply_ticket_write_options(&mut ticket.unknown, self.write_options());
+                apply_ticket_write_options(
+                    &mut ticket.unknown,
+                    self.write_options(),
+                    WorkerWrite::Unchanged,
+                );
                 ticket
             }
             ContextIntent::Create => {
@@ -365,7 +370,11 @@ impl TicketBinding {
                     }
                     Some(_) | None => return false,
                 }
-                apply_ticket_write_options(&mut unknown, self.write_options());
+                apply_ticket_write_options(
+                    &mut unknown,
+                    self.write_options(),
+                    WorkerWrite::Unchanged,
+                );
                 canonical::Ticket {
                     id: self.id.clone(),
                     title,
