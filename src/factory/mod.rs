@@ -64,8 +64,8 @@ pub use dispatcher::{
     ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
 };
 pub use exchange::{
-    ExchangeBounds, ExchangeError, ExchangeRefusal, Returned, WorkerFolders, delete_run_refs,
-    index_returned, prepare_folders, read_returned, write_pack_in,
+    ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
+    delete_run_refs, index_returned, prepare_folders, read_returned, write_pack_in,
 };
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,

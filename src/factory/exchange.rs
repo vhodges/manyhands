@@ -68,7 +68,10 @@ impl Default for ExchangeBounds {
 }
 
 /// What a worker returned, read and checked but not yet indexed. It keeps the
-/// pack's file open, so that the pack indexed is the one checked.
+/// pack's file open and the 12 header bytes that were checked: indexing feeds
+/// libgit2 those bytes and then the rest of the file, so the object count
+/// libgit2 sizes its tables from is the one that was bounded, even if the file
+/// changes after the check (a changed body fails libgit2's own checks).
 #[derive(Debug)]
 pub struct Returned {
     /// The listed branches in the order the worker gave them: the full name
@@ -77,7 +80,9 @@ pub struct Returned {
     /// The object count the pack's header gives.
     pub objects: u32,
     pack: File,
+    pack_path: PathBuf,
     pack_length: u64,
+    header: [u8; 12],
 }
 
 /// Why what a worker returned was refused (R-21): a closed list.
@@ -125,6 +130,40 @@ impl fmt::Display for ExchangeRefusal {
 }
 
 impl std::error::Error for ExchangeRefusal {}
+
+/// Why reading or indexing what a worker returned did not finish.
+#[derive(Debug)]
+pub enum ExchangeFailure {
+    /// What the worker's files are is refused: the run is flagged (R-21).
+    Refused(ExchangeRefusal),
+    /// The dispatcher's own environment failed (an I/O error on its side, a
+    /// stale lock on a quarantine ref): not the worker's fault, so the run
+    /// waits and the operator is told, and nothing is flagged.
+    Local(ExchangeError),
+}
+
+impl fmt::Display for ExchangeFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(refusal) => refusal.fmt(formatter),
+            Self::Local(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for ExchangeFailure {}
+
+impl From<ExchangeRefusal> for ExchangeFailure {
+    fn from(refusal: ExchangeRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<ExchangeError> for ExchangeFailure {
+    fn from(error: ExchangeError) -> Self {
+        Self::Local(error)
+    }
+}
 
 /// Why the dispatcher could not prepare its own side of the exchange.
 #[derive(Debug)]
@@ -322,78 +361,111 @@ fn create_new(path: &Path) -> Result<File, ExchangeError> {
 
 /// Opens `out/refs` and `out/pack` without following a link or blocking,
 /// checks that each is a regular file, reads the ref list and the pack's
-/// header, and refuses what the bounds or K-7 forbid. Nothing is indexed.
+/// header, and refuses what the bounds or K-7 forbid. Nothing is indexed. What
+/// the worker's files are is [`ExchangeFailure::Refused`]; an I/O error on the
+/// dispatcher's side is [`ExchangeFailure::Local`].
 pub fn read_returned(
     folders: &WorkerFolders,
     bounds: ExchangeBounds,
-) -> Result<Returned, ExchangeRefusal> {
+) -> Result<Returned, ExchangeFailure> {
     let refs = read_refs(&folders.output.join("refs"), bounds)?;
 
-    let (pack, pack_length) = open_regular(&folders.output.join("pack"))?;
+    let pack_path = folders.output.join("pack");
+    let (pack, pack_length) = open_regular(&pack_path)?;
     if pack_length > bounds.pack_bytes {
-        return Err(ExchangeRefusal::TooLarge);
+        return Err(ExchangeRefusal::TooLarge.into());
     }
     let mut header = [0_u8; 12];
-    if pack_length < 12 || (&pack).read_exact(&mut header).is_err() {
-        return Err(ExchangeRefusal::PackMalformed);
+    if pack_length < 12 {
+        return Err(ExchangeRefusal::PackMalformed.into());
+    }
+    match (&pack).read_exact(&mut header) {
+        Ok(()) => {}
+        // The file shrank after it was measured.
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            return Err(ExchangeRefusal::PackMalformed.into());
+        }
+        Err(error) => return Err(local_io(&pack_path, &error)),
     }
     let version = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
     if &header[..4] != b"PACK" || version != 2 {
-        return Err(ExchangeRefusal::PackMalformed);
+        return Err(ExchangeRefusal::PackMalformed.into());
     }
     let objects = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
     if objects > bounds.pack_objects {
-        return Err(ExchangeRefusal::TooManyObjects);
+        return Err(ExchangeRefusal::TooManyObjects.into());
     }
     Ok(Returned {
         refs,
         objects,
         pack,
+        pack_path,
         pack_length,
+        header,
     })
+}
+
+/// An I/O error on the dispatcher's side at `path`.
+fn local_io(path: &Path, error: &io::Error) -> ExchangeFailure {
+    ExchangeFailure::Local(ExchangeError::Io(path.to_owned(), error.kind()))
 }
 
 /// Opens `path` for reading without following a link or blocking, and gives
 /// the file and its length when `fstat` says it is a regular file.
 #[cfg(unix)]
-fn open_regular(path: &Path) -> Result<(File, u64), ExchangeRefusal> {
+fn open_regular(path: &Path) -> Result<(File, u64), ExchangeFailure> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => ExchangeRefusal::Missing,
-            _ => ExchangeRefusal::NotRegular,
+        .map_err(|error| match (error.kind(), error.raw_os_error()) {
+            (io::ErrorKind::NotFound | io::ErrorKind::NotADirectory, _) => {
+                ExchangeFailure::Refused(ExchangeRefusal::Missing)
+            }
+            // What the worker made a path: a link (`O_NOFOLLOW`), a file it
+            // closed to us, a device. Anything else (`EMFILE`, `EIO`) is ours.
+            (
+                _,
+                Some(
+                    libc::ELOOP
+                    | libc::EACCES
+                    | libc::EPERM
+                    | libc::ENXIO
+                    | libc::EISDIR
+                    | libc::ENODEV,
+                ),
+            ) => ExchangeFailure::Refused(ExchangeRefusal::NotRegular),
+            _ => local_io(path, &error),
         })?;
-    let metadata = file.metadata().map_err(|_| ExchangeRefusal::NotRegular)?;
+    let metadata = file.metadata().map_err(|error| local_io(path, &error))?;
     if !metadata.file_type().is_file() {
-        return Err(ExchangeRefusal::NotRegular);
+        return Err(ExchangeRefusal::NotRegular.into());
     }
     Ok((file, metadata.len()))
 }
 
 /// Without Unix a file cannot be opened as the exchange needs.
 #[cfg(not(unix))]
-fn open_regular(_path: &Path) -> Result<(File, u64), ExchangeRefusal> {
-    Err(ExchangeRefusal::NotRegular)
+fn open_regular(_path: &Path) -> Result<(File, u64), ExchangeFailure> {
+    Err(ExchangeRefusal::NotRegular.into())
 }
 
 /// Reads and parses a ref list.
-fn read_refs(path: &Path, bounds: ExchangeBounds) -> Result<Vec<(String, Oid)>, ExchangeRefusal> {
+fn read_refs(path: &Path, bounds: ExchangeBounds) -> Result<Vec<(String, Oid)>, ExchangeFailure> {
     let (file, length) = open_regular(path)?;
     if length > bounds.ref_bytes {
-        return Err(ExchangeRefusal::TooLarge);
+        return Err(ExchangeRefusal::TooLarge.into());
     }
     // The file may have grown since it was measured.
     let mut bytes = Vec::new();
     file.take(bounds.ref_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|_| ExchangeRefusal::NotRegular)?;
+        .map_err(|error| local_io(path, &error))?;
     if bytes.len() as u64 > bounds.ref_bytes {
-        return Err(ExchangeRefusal::TooLarge);
+        return Err(ExchangeRefusal::TooLarge.into());
     }
-    parse_refs(&bytes, bounds)
+    Ok(parse_refs(&bytes, bounds)?)
 }
 
 fn parse_refs(bytes: &[u8], bounds: ExchangeBounds) -> Result<Vec<(String, Oid)>, ExchangeRefusal> {
@@ -449,29 +521,54 @@ fn parse_line(line: &str) -> Option<(String, Oid)> {
 /// every listed object is in the clone and writes each listed ref under
 /// `refs/manyhands-factory/runs/<run>/`, keeping one already there at the same
 /// ID, so that reading the same files again writes the same refs. Returns the
-/// list as the worker gave it. A ref that cannot be written is
-/// [`ExchangeRefusal::PackRefused`]. Nothing is written when an object is
-/// missing.
+/// list as the worker gave it. The writer is fed the header [`read_returned`]
+/// checked and then the file from byte 12, so the count libgit2 sees is the
+/// bounded one. A pack libgit2 refuses as a pack, and a listed object the clone
+/// does not hold, is [`ExchangeFailure::Refused`]; a failure of the
+/// dispatcher's own environment (the disk, a descriptor, a stale lock on a
+/// quarantine ref) is [`ExchangeFailure::Local`]. Nothing is written when an
+/// object is missing.
 pub fn index_returned(
     clone: &Repository,
     returned: &Returned,
     run: i64,
-) -> Result<Vec<(String, Oid)>, ExchangeRefusal> {
-    fn refused<E>(_: E) -> ExchangeRefusal {
-        ExchangeRefusal::PackRefused
-    }
-    let odb = clone.odb().map_err(refused)?;
+) -> Result<Vec<(String, Oid)>, ExchangeFailure> {
+    let odb = clone.odb().map_err(local_git)?;
     {
-        let mut writer = odb.packwriter().map_err(refused)?;
+        let mut writer = odb.packwriter().map_err(local_git)?;
+        // A refused write has libgit2's own error behind it, and says whose
+        // fault it was.
+        let written = |error: io::Error| match error.kind() {
+            io::ErrorKind::Other => indexer_failure(&git2::Error::last_error(-1)),
+            _ => local_io(&returned.pack_path, &error),
+        };
+        writer.write_all(&returned.header).map_err(written)?;
         let mut pack = &returned.pack;
-        pack.seek(SeekFrom::Start(0)).map_err(refused)?;
-        // A pack that has grown since it was measured is cut where it was.
-        io::copy(&mut pack.take(returned.pack_length), &mut writer).map_err(refused)?;
-        writer.commit().map_err(refused)?;
+        pack.seek(SeekFrom::Start(12))
+            .map_err(|error| local_io(&returned.pack_path, &error))?;
+        // A pack that has grown since it was measured is cut where it was;
+        // one that has shrunk fails libgit2's checks.
+        let mut remaining = returned.pack_length.saturating_sub(12);
+        let mut buffer = vec![0_u8; 64 * 1024];
+        while remaining > 0 {
+            let wanted = buffer
+                .len()
+                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+            match pack.read(&mut buffer[..wanted]) {
+                Ok(0) => break,
+                Ok(read) => {
+                    writer.write_all(&buffer[..read]).map_err(written)?;
+                    remaining -= read as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(local_io(&returned.pack_path, &error)),
+            }
+        }
+        writer.commit().map_err(|error| indexer_failure(&error))?;
     }
     for (_, oid) in &returned.refs {
         if !odb.exists(*oid) {
-            return Err(ExchangeRefusal::ObjectMissing);
+            return Err(ExchangeRefusal::ObjectMissing.into());
         }
     }
     for (name, oid) in &returned.refs {
@@ -481,9 +578,26 @@ pub fn index_returned(
         }
         clone
             .reference(&quarantined, *oid, true, "manyhands factory: returned")
-            .map_err(refused)?;
+            .map_err(local_git)?;
     }
     Ok(returned.refs.clone())
+}
+
+/// A Git failure that is not about the pack's content.
+fn local_git(error: git2::Error) -> ExchangeFailure {
+    ExchangeFailure::Local(ExchangeError::from(error))
+}
+
+/// What a failure of the indexer says: the system's (a full disk, no
+/// descriptors, no memory) is the dispatcher's, anything else is the pack's.
+fn indexer_failure(error: &git2::Error) -> ExchangeFailure {
+    use git2::ErrorClass;
+    match error.class() {
+        ErrorClass::Os | ErrorClass::NoMemory | ErrorClass::Filesystem | ErrorClass::Thread => {
+            ExchangeFailure::Local(ExchangeError::Git(error.code()))
+        }
+        _ => ExchangeRefusal::PackRefused.into(),
+    }
 }
 
 /// Deletes every ref under `refs/manyhands-factory/runs/<run>/`.

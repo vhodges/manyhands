@@ -18,8 +18,8 @@ use git2::{Oid, Repository, Signature, Time};
 use tempfile::TempDir;
 
 use super::{
-    ExchangeBounds, ExchangeError, ExchangeRefusal, WorkerFolders, delete_run_refs, index_returned,
-    prepare_folders, read_returned, write_pack_in,
+    ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, WorkerFolders,
+    delete_run_refs, index_returned, prepare_folders, read_returned, write_pack_in,
 };
 
 const PRIMARY: &str = "refs/heads/main";
@@ -413,11 +413,10 @@ fn the_reading_refuses() {
         let (_clone_directory, clone) = repository();
         let outcome = read_returned(&folders, BOUNDS)
             .and_then(|returned| index_returned(&clone, &returned, 1).map(|_| ()));
-        if outcome != Err(row.expected) {
+        if !matches!(&outcome, Err(ExchangeFailure::Refused(found)) if *found == row.expected) {
             failures.push(format!(
-                "{file}: {}: expected {:?}, got {outcome:?}",
-                row.name,
-                Err::<(), _>(row.expected)
+                "{file}: {}: expected Refused({:?}), got {outcome:?}",
+                row.name, row.expected
             ));
         }
     }
@@ -449,6 +448,77 @@ fn the_reading_refuses() {
         match read_returned(&folders, BOUNDS) {
             Ok(returned) if returned.refs.len() == text.lines().count() => {}
             other => failures.push(format!("allowed {name}: got {other:?}")),
+        }
+    }
+
+    // The header that was checked is the header that is indexed: a file
+    // rewritten in place after the check, with a valid pack that counts more
+    // objects than the bound, is not indexed as that pack.
+    let bound = ExchangeBounds {
+        pack_objects: 3,
+        pack_bytes: 1 << 20,
+        ..BOUNDS
+    };
+    let (_worker_directory, worker) = repository();
+    let (_clone_directory, clone) = repository();
+    let base = commit(&worker, &[], "base");
+    index_into(&clone, &pack_of(&worker, &[base], &[]));
+    // A commit, its tree and a blob of bytes that do not compress: three
+    // objects and a long file.
+    let mut noise = Vec::new();
+    let mut state = 1_u32;
+    for _ in 0..4096 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        noise.push((state >> 24) as u8);
+    }
+    let long = {
+        let blob = worker.blob(&noise).unwrap();
+        let mut tree = worker.treebuilder(None).unwrap();
+        tree.insert("f", blob, 0o100644).unwrap();
+        let tree = worker.find_tree(tree.write().unwrap()).unwrap();
+        let signature = Signature::new("Tess", "tess@example.com", &Time::new(1_000, 0)).unwrap();
+        worker
+            .commit(None, &signature, &signature, "long", &tree, &[])
+            .unwrap()
+    };
+    // Six small objects: two commits, each with a tree and a blob.
+    let first = commit(&worker, &[], "one");
+    let many = commit(&worker, &[first], "two");
+    let long_pack = pack_of(&worker, &[long], &[]);
+    let many_pack = pack_of(&worker, &[many], &[]);
+    let counted = u32::from_be_bytes(many_pack[8..12].try_into().unwrap());
+    if counted <= bound.pack_objects || many_pack.len() >= long_pack.len() {
+        failures.push(format!(
+            "rewrite fixture: {counted} objects, {} bytes against {}",
+            many_pack.len(),
+            long_pack.len()
+        ));
+    }
+    let directory = TempDir::new().unwrap();
+    let folders = folders_in(directory.path());
+    fs::write(
+        folders.output.join("refs"),
+        refs_text(&[(&base.to_string(), "refs/heads/main")]),
+    )
+    .unwrap();
+    fs::write(folders.output.join("pack"), &long_pack).unwrap();
+    match read_returned(&folders, bound) {
+        Err(error) => failures.push(format!("the long pack: {error:?}")),
+        Ok(returned) => {
+            // The same inode, shorter than it was measured.
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(folders.output.join("pack"))
+                .unwrap();
+            file.write_all(&many_pack).unwrap();
+            let outcome = index_returned(&clone, &returned, 1);
+            if !matches!(
+                outcome,
+                Err(ExchangeFailure::Refused(ExchangeRefusal::PackRefused))
+            ) {
+                failures.push(format!("a rewritten pack: {outcome:?}"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -484,10 +554,10 @@ fn missing_objects_refuse_and_refs_are_quarantined() {
     fs::write(folders.output.join("refs"), &list).unwrap();
     fs::write(folders.output.join("pack"), pack_of(&worker, &[base], &[])).unwrap();
     let returned = read_returned(&folders, BOUNDS).unwrap();
-    assert_eq!(
+    assert!(matches!(
         index_returned(&clone, &returned, 7),
-        Err(ExchangeRefusal::ObjectMissing)
-    );
+        Err(ExchangeFailure::Refused(ExchangeRefusal::ObjectMissing))
+    ));
     assert!(held(&clone, "refs/manyhands-factory/").is_empty());
 
     // A good return writes each ref under the run and gives the list back.
@@ -523,6 +593,22 @@ fn missing_objects_refuse_and_refs_are_quarantined() {
     delete_run_refs(&clone, 7).unwrap();
     assert!(held(&clone, &runs(7)).is_empty());
     assert_eq!(held(&clone, &runs(70)).len(), 2);
+
+    // A stale lock on a quarantine ref is the dispatcher's own trouble, not
+    // the worker's: a local failure, not a refusal. Once the lock is gone the
+    // same return indexes.
+    let lock = clone
+        .path()
+        .join(format!("{}refs/heads/work.lock", runs(9)));
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    fs::write(&lock, b"").unwrap();
+    let outcome = index_returned(&clone, &again, 9);
+    assert!(
+        matches!(outcome, Err(ExchangeFailure::Local(_))),
+        "a stale lock: {outcome:?}"
+    );
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(index_returned(&clone, &again, 9).unwrap(), expected);
 }
 
 #[test]
