@@ -5,9 +5,9 @@ use time::OffsetDateTime;
 
 use super::{
     AGENTS_DIRECTORY, AgentDefinition, Candidate, ChoiceInput, ChoiceState, FactoryConfig,
-    FactoryStore, IdleReason, PauseReason, RepositoryUrl, Serving, StoreChoiceState,
-    TicketEventKind, TicketStateRecord, WorkerChoice, candidates, choose, parse_agent,
-    parse_factory_config,
+    FactoryStore, IdleReason, PauseReason, RepositoryUrl, RunEnded, RunKind, RunStep, Serving,
+    StepChange, StoreChoiceState, TicketEventKind, TicketStateRecord, WorkerChoice, candidates,
+    choose, parse_agent, parse_factory_config,
 };
 use crate::canonical::ItemId;
 use crate::repository::{
@@ -1106,6 +1106,177 @@ fn the_factory_conditions() {
         ]
     {
         wrong.push(format!("changed_since in an alternative: {choices:?}"));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} rows wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// K-9, R-17, R-24: a ticket with an unended run is chosen by no worker and
+/// a worker with an unended run makes no choice; the factory conditions count
+/// from an agent's last run that reached the host, so a `release` run, a run
+/// that ended `not_started` and a run not ended move no baseline.
+#[test]
+fn a_ticket_with_an_unended_run_is_not_chosen() {
+    let directory = TempDir::new().unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let configuration = config(
+        &["alpha"],
+        &[("implementer", &["Ada", "Bob"]), ("reviewer", &["Grace"])],
+    );
+    let alpha = source("alpha");
+    let definition = plain("implementer");
+    let serving = serves("implementer", &["alpha"], &definition);
+    let found = lists(&[(
+        "implementer",
+        "alpha",
+        vec![
+            candidate("alpha", 1, Some(1), 0),
+            candidate("alpha", 2, Some(2), 0),
+        ],
+    )]);
+    let run = |worker: &str, n: u8, kind: RunKind| {
+        store
+            .start_run(&alpha, &id(n), "implementer", worker, kind, at(5))
+            .unwrap()
+    };
+    let end = |run: i64, ended: RunEnded| {
+        store
+            .advance(
+                run,
+                RunStep::Ended,
+                at(6),
+                &StepChange {
+                    ended: Some(ended),
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+    };
+    let mut wrong = Vec::new();
+    let mut row = |label: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{label}: got {got}, want {want}"));
+        }
+    };
+
+    // Nothing runs: Ada takes ticket 1, Bob ticket 2.
+    let choices = |store: &FactoryStore| {
+        let state = state_of(store, &configuration);
+        names(&chosen(&configuration, &serving, &found, &state))
+    };
+    row(
+        "no run",
+        format!("{:?}", choices(&store)),
+        r#"["alpha:1", "alpha:2", "-"]"#,
+    );
+
+    // Ada's run on ticket 1: the ticket is chosen by no one and Ada makes no
+    // choice (no entry for her), so Bob takes the other ticket.
+    let ada = run("Ada", 1, RunKind::Run);
+    {
+        let state = state_of(&store, &configuration);
+        row(
+            "excluded with an unended run",
+            format!(
+                "{} {} {}",
+                state.excluded("alpha", &id(1)),
+                state.excluded("alpha", &id(2)),
+                state.first_error().is_none()
+            ),
+            "true false true",
+        );
+    }
+    row(
+        "an unended run: its worker makes no choice, its ticket is not chosen",
+        format!("{:?}", choices(&store)),
+        r#"["alpha:2", "-"]"#,
+    );
+    let state = state_of(&store, &configuration);
+    let listed: Vec<String> = chosen(&configuration, &serving, &found, &state)
+        .iter()
+        .map(|choice| match choice {
+            WorkerChoice::Take { worker, .. } | WorkerChoice::Idle { worker, .. } => worker.clone(),
+        })
+        .collect();
+    row(
+        "the workers that choose",
+        format!("{listed:?}"),
+        r#"["Bob", "Grace"]"#,
+    );
+    // A run of another worker on ticket 2 leaves Bob a ticket that is held.
+    let bob = run("Bob", 2, RunKind::Release);
+    row(
+        "two unended runs, one of them a release",
+        format!("{:?}", choices(&store)),
+        r#"["-"]"#,
+    );
+    end(bob, RunEnded::NotStarted);
+    row(
+        "a release that ended frees its ticket and worker",
+        format!("{:?}", choices(&store)),
+        r#"["alpha:2", "-"]"#,
+    );
+    end(ada, RunEnded::Exited(0));
+    row(
+        "every run ended",
+        format!("{:?}", choices(&store)),
+        r#"["alpha:1", "alpha:2", "-"]"#,
+    );
+    drop(state);
+
+    // The baseline. Events sit at place 5, above the baseline 2 and below
+    // every run made after the counter reaches 9.
+    store
+        .register_repository(&alpha, "alpha", "/clone", at(0))
+        .unwrap();
+    store.set_up(&alpha, 2, at(1)).unwrap();
+    let earlier = run("Ada", 0, RunKind::Run);
+    end(earlier, RunEnded::Exited(0));
+    advance(&store, "alpha", "filler", 9);
+    for n in 0..=7 {
+        event(&store, "alpha", n, TicketEventKind::Comment, 5);
+        event(&store, "alpha", n, TicketEventKind::Change, 5);
+    }
+    let release = run("Ada", 0, RunKind::Release);
+    end(release, RunEnded::NotStarted);
+    let alone = run("Ada", 1, RunKind::Release);
+    end(alone, RunEnded::NotStarted);
+    let not_started = run("Ada", 2, RunKind::Run);
+    end(not_started, RunEnded::NotStarted);
+    let exited = run("Ada", 3, RunKind::Run);
+    end(exited, RunEnded::Exited(0));
+    let failed = run("Ada", 4, RunKind::Run);
+    end(failed, RunEnded::Failed("host_unreachable".to_owned()));
+    let interrupted = run("Ada", 5, RunKind::Run);
+    end(interrupted, RunEnded::Interrupted);
+    store
+        .begin_run(&alpha, &id(6), "implementer", "Ada", at(7))
+        .unwrap();
+    run("Ada", 7, RunKind::Run);
+    let state = state_of(&store, &configuration);
+    for (label, n, want) in [
+        ("a release run after a run that reached the host", 0, true),
+        (
+            "a release run after a run that reached the host, again",
+            1,
+            true,
+        ),
+        ("a run that ended not_started", 2, true),
+        ("a run that exited", 3, false),
+        ("a run that failed", 4, false),
+        ("a run that was interrupted", 5, false),
+        ("a run from before the migration", 6, false),
+        ("a run not ended", 7, true),
+    ] {
+        let got = (
+            state.person_commented_since("alpha", &id(n), "implementer"),
+            state.changed_since("alpha", &id(n), "implementer"),
+        );
+        row(label, format!("{got:?}"), &format!("{:?}", (want, want)));
     }
     assert!(
         wrong.is_empty(),

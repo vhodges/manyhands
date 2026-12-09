@@ -86,8 +86,10 @@ pub use read::{
     read_definition_set, read_definition_tree,
 };
 pub use records::{
-    DispatcherStateRecord, RecordsSnapshot, RepositoryRecord, RunRecord, StopKind, TicketEventKind,
-    TicketStateRecord, next_sequence, running,
+    DispatcherStateRecord, FlagSubject, OwedKind, OwedWrite, PassRecords, RecordsSnapshot,
+    RepositoryRecord, RunEnded, RunKind, RunOutcome, RunProgress, RunRecord, RunStep, StepChange,
+    StopKind, TicketChange, TicketEventKind, TicketFlag, TicketPark, TicketStateRecord,
+    next_sequence, running,
 };
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
