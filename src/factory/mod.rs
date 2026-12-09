@@ -42,6 +42,7 @@ mod status;
 mod store;
 mod take;
 mod url;
+mod worker;
 mod workflow;
 mod write;
 
@@ -108,6 +109,12 @@ pub use store::{
 };
 pub use take::TakeAlternative;
 pub use url::RepositoryUrl;
+#[cfg(test)]
+pub use worker::{FailAt, FakeHarness, SlowHost, TestHost};
+pub use worker::{
+    Harness, HarnessEnd, HarnessInvocation, HostFailure, RunEnd, RunRequest, WorkerHost, WorkerRun,
+    pack_worker, prepare_worker,
+};
 pub use workflow::{Action, QueueDefinition, Workflow, parse_workflow};
 pub use write::{
     AgentFields, AgentPatch, DefinitionWrite, DefinitionWriteRefusal, MetadataPair, MetadataValue,
@@ -181,6 +188,8 @@ mod store_tests;
 mod table_tests;
 #[cfg(test)]
 mod url_tests;
+#[cfg(test)]
+mod worker_tests;
 #[cfg(test)]
 mod workflow_tests;
 #[cfg(test)]
