@@ -643,6 +643,41 @@ pub fn dispatch(
         "queue list" => return crate::factory::queue_list(service, session),
         "queue show" => return crate::factory::queue_show(service, session, args),
         "factory approve" => return crate::approve::factory_approve(service, session, args),
+        "factory setup" => {
+            return crate::dispatcher::factory_setup(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory run" => {
+            return crate::dispatcher::factory_run(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory stop" => {
+            return crate::dispatcher::factory_stop(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory status" => {
+            return crate::dispatcher::factory_status(
+                service,
+                session,
+                args,
+                crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
         "item sync" => return crate::collaboration::item_sync(service, session, command, args),
         "item republish" => {
             return crate::collaboration::item_republish(service, session, command, args);
