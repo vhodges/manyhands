@@ -72,7 +72,6 @@ impl RepositoryService {
     ///
     /// Nothing but the factory's dispatcher calls it: no `Mutation` names it
     /// and no front end can send it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn factory_item_sync<P: SessionCredentialProvider>(
         &self,
         request_id: super::RequestId,

@@ -746,7 +746,6 @@ impl SyncBinding {
     /// The factory's synchronization of `ticket`'s branch (K-2): `item
     /// sync`'s command and target, which refuses divergent history
     /// instead of merging it. Only the factory's dispatcher builds it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn factory(root: PathBuf, ticket: ItemId) -> Self {
         Self {
             root,

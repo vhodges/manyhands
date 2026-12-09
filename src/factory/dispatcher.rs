@@ -34,6 +34,7 @@ use super::{
     StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage, candidates, choose, governance,
     record_fetch, send_notice, serving, waiting,
 };
+use super::{RunEnded, RunOutcome, WorkerHost};
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
 use crate::repository::{
@@ -88,6 +89,32 @@ impl<P: SessionCredentialProvider> Polls for ServicePolls<'_, P> {
                 &self.cancel,
             )
             .code
+    }
+}
+
+/// What a dispatcher with a host publishes through (design Part G): the
+/// polls of [`Polls`], one synchronization of a ticket's branch under a
+/// request ID that never merges (K-2), and the cancelling of a request. One
+/// session's credentials serve all of them, so with a host the publisher also
+/// polls, in place of the [`Polls`] given to [`Dispatcher::new`].
+pub trait Publisher: Polls {
+    /// Synchronizes `ticket`'s branch in the clone at `root` under `request`.
+    fn sync(&mut self, root: &Path, ticket: &ItemId, request: &RequestId) -> ResultCode;
+
+    /// Asks `request` to stop, so that a further call under it frees the
+    /// reservation.
+    fn cancel(&mut self, request: &RequestId) -> ResultCode;
+}
+
+impl<P: SessionCredentialProvider> Publisher for ServicePolls<'_, P> {
+    fn sync(&mut self, root: &Path, ticket: &ItemId, request: &RequestId) -> ResultCode {
+        self.service
+            .factory_item_sync(*request, root, ticket, self.credentials)
+            .code
+    }
+
+    fn cancel(&mut self, request: &RequestId) -> ResultCode {
+        self.service.cancel_request(*request).code
     }
 }
 
@@ -537,6 +564,49 @@ pub enum EventKind {
         reason: StopReason,
         code: ResultCode,
     },
+    /// A worker's run began on the host (K-14).
+    RunStarted {
+        worker: String,
+        agent: String,
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+    },
+    /// A run ended, whatever the step it came from (K-14).
+    RunEnded {
+        worker: String,
+        run: i64,
+        end: RunEnded,
+        outcome: RunOutcome,
+    },
+    /// A run's commits were published; `commits` is how many.
+    Published {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        commits: usize,
+    },
+    /// A run's ticket was flagged.
+    Flagged {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        rule: String,
+        reason: String,
+    },
+    /// A run's ticket was parked.
+    Parked {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        reason: String,
+    },
+    /// A worker let go of a ticket it held.
+    LetGo {
+        worker: String,
+        repository: String,
+        ticket: ItemId,
+    },
 }
 
 /// One member of an event, before it is written as JSON or as a line.
@@ -550,6 +620,11 @@ enum Member {
 
 fn text(value: &str) -> Member {
     Member::Text(value.to_owned())
+}
+
+/// A run's ID, which the store numbers from 1.
+fn run_number(run: i64) -> Member {
+    Member::Number(u64::try_from(run).unwrap_or_default())
 }
 
 fn optional(value: &Option<String>) -> Member {
@@ -572,6 +647,12 @@ impl EventKind {
             Self::Error { .. } => "error",
             Self::Stopping { .. } => "stopping",
             Self::Stopped { .. } => "stopped",
+            Self::RunStarted { .. } => "run_started",
+            Self::RunEnded { .. } => "run_ended",
+            Self::Published { .. } => "published",
+            Self::Flagged { .. } => "flagged",
+            Self::Parked { .. } => "parked",
+            Self::LetGo { .. } => "let_go",
         }
     }
 
@@ -665,6 +746,74 @@ impl EventKind {
             Self::Stopped { reason, code } => vec![
                 ("reason", text(reason.as_str())),
                 ("code", text(code.as_str())),
+            ],
+            Self::RunStarted {
+                worker,
+                agent,
+                repository,
+                ticket,
+                run,
+            } => vec![
+                ("worker", text(worker)),
+                ("agent", text(agent)),
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+            ],
+            Self::RunEnded {
+                worker,
+                run,
+                end,
+                outcome,
+            } => vec![
+                ("worker", text(worker)),
+                ("run", run_number(*run)),
+                ("end", text(&end.to_text())),
+                ("outcome", text(outcome.as_str())),
+            ],
+            Self::Published {
+                repository,
+                ticket,
+                run,
+                commits,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("commits", Member::Number(*commits as u64)),
+            ],
+            Self::Flagged {
+                repository,
+                ticket,
+                run,
+                rule,
+                reason,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("rule", text(rule)),
+                ("reason", text(reason)),
+            ],
+            Self::Parked {
+                repository,
+                ticket,
+                run,
+                reason,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("reason", text(reason)),
+            ],
+            Self::LetGo {
+                worker,
+                repository,
+                ticket,
+            } => vec![
+                ("worker", text(worker)),
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
             ],
         }
     }
@@ -821,6 +970,11 @@ pub struct Dispatcher<'a> {
     options: DispatcherOptions<'a>,
     lock: Option<&'a FactoryLock>,
     polls: &'a mut dyn Polls,
+    /// With a host, what the dispatcher publishes through; it also polls, in
+    /// place of `polls` (R-18).
+    publisher: Option<&'a mut dyn Publisher>,
+    /// The host runs start on. Runs are on when there is one.
+    host: Option<&'a mut dyn WorkerHost>,
     sleep: &'a mut dyn FnMut(Duration),
     /// The last survey that was gathered whole.
     survey: Option<Survey>,
@@ -850,6 +1004,8 @@ impl<'a> Dispatcher<'a> {
             options,
             lock,
             polls,
+            publisher: None,
+            host: None,
             sleep,
             survey: None,
             first_tick: true,
@@ -857,6 +1013,20 @@ impl<'a> Dispatcher<'a> {
             running: false,
             last_tick: None,
         })
+    }
+
+    /// Turns runs on (R-18): the dispatcher starts runs on `host`, and
+    /// `publisher` serves its polls in place of the [`Polls`] given to
+    /// [`Dispatcher::new`], so that one session's credentials serve every
+    /// remote call. Without it the dispatcher is Cycle 06's.
+    pub fn with_host(
+        mut self,
+        host: &'a mut dyn WorkerHost,
+        publisher: &'a mut dyn Publisher,
+    ) -> Self {
+        self.host = Some(host);
+        self.publisher = Some(publisher);
+        self
     }
 
     /// One tick: the seven steps of design Part G. The prompt gate closes
@@ -1115,7 +1285,10 @@ impl<'a> Dispatcher<'a> {
         overrides: &mut Overrides,
     ) -> Polled {
         self.sent_poll = true;
-        let code = self.polls.poll(root, request);
+        let code = match self.publisher.as_deref_mut() {
+            Some(publisher) => publisher.poll(root, request),
+            None => self.polls.poll(root, request),
+        };
         events.push(self.event(
             now,
             EventKind::Polled {

@@ -37,6 +37,7 @@ mod prompt;
 mod prompt_gate;
 mod read;
 mod records;
+mod run;
 mod setup;
 mod status;
 mod store;
@@ -62,7 +63,7 @@ pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
-    ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+    Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
 };
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
@@ -178,6 +179,8 @@ mod prompt_tests;
 mod read_tests;
 #[cfg(test)]
 mod records_tests;
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod setup_tests;
 #[cfg(test)]
