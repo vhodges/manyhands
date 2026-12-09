@@ -60,6 +60,36 @@ impl RepositoryService {
         self.offering(envelope, outcome::CallKind::Execute)
     }
 
+    /// The factory's synchronization of `ticket`'s branch under the caller's
+    /// request ID (K-2): `item sync`'s command and target through the same
+    /// boundary, which never merges. A branch and its published copy, or the
+    /// published primary, that have diverged are `merge_required`, before
+    /// anything of a merge is recorded or prepared, and the request stays
+    /// accepted: the dispatcher cancels it (`cancel_request`) and sends it
+    /// again, which answers `cancelled` and frees the reservation. The same
+    /// request ID sent again rebuilds the same binding, whose digest differs
+    /// from `item sync`'s of the ticket.
+    ///
+    /// Nothing but the factory's dispatcher calls it: no `Mutation` names it
+    /// and no front end can send it.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn factory_item_sync<P: SessionCredentialProvider>(
+        &self,
+        request_id: super::RequestId,
+        root: &Path,
+        ticket: &crate::canonical::ItemId,
+        credentials: &mut SessionCredentials<P>,
+    ) -> Envelope<MutationDataDto> {
+        // The dispatcher stops a request by `cancel_request`, which the
+        // request's record carries: the call's own token is never raised.
+        let cancel = CancellationToken::new();
+        let mut progress = super::NoProgress;
+        let session = CallSession::new(credentials, &mut progress, &cancel);
+        let binding = bind::sync::SyncBinding::factory(root.to_owned(), ticket.clone());
+        let envelope = self.execute_binding(request_id, None, Box::new(binding), &session);
+        self.offering(envelope, outcome::CallKind::Execute)
+    }
+
     /// One call of `execute`, before the journal is asked what its
     /// envelope can offer.
     fn execute_call(&self, call: MutationCall, session: &dyn Session) -> Envelope<MutationDataDto> {

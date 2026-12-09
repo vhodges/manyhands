@@ -114,7 +114,7 @@ pub(crate) const WORLD_URL: &str = "ssh://fixture@example.invalid/fixture.git";
 const WORLD_TIME: i64 = 1_700_000_000;
 
 /// Refuses a passphrase request: nothing in the seam's world asks for one.
-struct NoPassphrase;
+pub(crate) struct NoPassphrase;
 
 impl SessionCredentialProvider for NoPassphrase {
     fn request_passphrase(&mut self, _: &UnlockRequest) -> PassphraseResponse {
