@@ -1171,7 +1171,9 @@ fn owed_ticket(
 }
 
 /// The reason a run waits under when an owed write's arguments cannot be read
-/// (ruling 10-19): nothing is sent, and the operator is told once.
+/// (ruling 10-19), or when a stopped synchronization's recorded first answer
+/// is not a code it knows: the write is not sent (or, for the stopped one,
+/// not sent again), and the operator is told once.
 const OWED_UNREADABLE: &str = "owed_write_unreadable";
 
 /// Tick step 2: every write an unended run owes is sent again under its ID
@@ -1755,8 +1757,10 @@ use passed::{finish_published, integrated, passed, publish_new_tickets};
 #[cfg(all(test, unix))]
 pub(super) use crash::stop_at;
 
-/// The calls `let_go` and `release` record, for the tables to ask whether
-/// letting go was called (and for whom), and how many times the guard was.
+/// The calls the run's steps record for the tables (`let_go`, `release`,
+/// `closed_before_a_run`, the exchange's reads and the guard's calls), so a
+/// table can ask whether letting go was called (and for whom), and how many
+/// times the exchange was read and the guard was asked.
 #[cfg(test)]
 pub(super) mod calls {
     use std::cell::RefCell;

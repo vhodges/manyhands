@@ -14,8 +14,8 @@
 //! The factory's binding (`SyncBinding::factory`) is the exception: it
 //! makes the same request as `item sync` but does not merge. It refuses
 //! divergent history, which is answered `merge_required`, and the
-//! dispatcher brings the branch up to date itself before it sends the
-//! request again (K-2, R-2).
+//! dispatcher brings the branch up to date itself before it publishes
+//! with a new request (K-2, K-12, R-2).
 //!
 //! A merge that conflicts is left in the target worktree, with the
 //! branch where the merge began and the reservation released. The
