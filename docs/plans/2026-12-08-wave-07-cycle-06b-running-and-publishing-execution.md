@@ -50,13 +50,18 @@ Pairs of tasks that share a file or an interface, and each task against itself:
 
 ## Dead Code
 
+- `SyncBinding::factory` (`src/repository/mutation/bind/sync.rs:749`) and `RepositoryService::factory_item_sync` (`src/repository/mutation/execute.rs:75`): `#[cfg_attr(not(test), expect(dead_code))]` from Task 2; Task 8 removes both when `ServicePolls` calls `factory_item_sync`.
+
 ## Tasks
 
 - Task 1: complete (commits `303161d8..49f667bc`, review clean: spec ✅, approved, 0 Critical, 0 Important, 8 Minor). The seam (`src/repository/transport/local_remote.rs`, six `#[cfg(test)]` places in `operation.rs` and `remote.rs`) and `RemoteWorld`; tests `repository::transport::local_remote_tests::{a_poll_fetches_through_the_seam, item_sync_publishes_and_verifies_through_the_seam, the_seam_fails_closed}`, 1 passed each; check, fmt and clippy clean. Minor findings: place 6 (`download_push_target`) is reached by no test yet (only `acquire_push_target` reaches it); its same-host check answers itself; `LocalRemoteGuard` lacks `#[must_use]`; `RemoteWorld` drops its tempdir before its service (a Windows leak); `host_trust` is `pub(in super::super)`; a mid-file `use` block; the place 1, 3 and 4 code written twice; a shallow red run. Ruling 1-1: Minors 2 to 4 (synthetic host at place 6, `#[must_use]`, drop order) are carried into Task 2's dispatch as fixture fixes, since Task 2 is the first to build on `RemoteWorld`; the rest are parked for the final review — cheap now, and the guard's `#[must_use]` closes the one way the seam fails open — costs a few lines in Task 2's diff if wrong.
+- Task 2: complete (commits `ce8b337b..b55f655c`, review clean: spec ✅, approved, 0 Critical, 0 Important, 7 Minor). `965fbcd5` applies ruling 1-1 to Task 1's fixture (`#[must_use]` on the guard, `RemoteWorld`'s service dropped before its files, place 6 answering the synthetic host); `b55f655c` adds `SyncBinding.settings` (`MERGING` in the seven constructors and, by E-4, the four test literals), `SyncBinding::factory`, `fields`' `refuse_divergence` flag and `RepositoryService::factory_item_sync`, and makes `NoPassphrase` in `local_remote.rs` `pub(crate)` for tests. Tests `repository::mutation::bind::sync::tests::{the_factory_sync_never_merges, the_factory_sync_has_its_own_digest, a_cancelled_sync_frees_the_reservation}` and the six pre-existing tests over E-4's literals, 9 passed; `digest_compat_tests`' two and Task 1's three, 5 passed; gates clean. Deviation: a branch behind its published copy answers `already_applied` (as an ordinary `item sync` does), which K-12 already counts as done. Minor findings parked for the final review: `sync.rs`'s module doc and `MERGING`'s doc read as universal (a factory request answers `merge_required`); the command and target of a factory request are not pinned by a test; "nothing of a merge recorded" is checked through Git only; two assertions without messages; a redundant block; a mid-file `use`; and the two `expect(dead_code)` attributes (Dead Code, below).
 
 ## Red Runs
 
 - Task 1: the three tests against `redirect` and `redirected` stubs that panic: each 1 test, FAILED at the stub (the fixture calls `redirect`, so the run shows the tests stand on the seam; the review found that a missing hook at places 1 to 5 turns each `ok` assertion red).
+
+- Task 2: the three new tests against a `factory_item_sync` stub answering `ok`: every row red (behind, ahead: tips; diverged, primary moved: `ok` for `merge_required`; the digest test `already_applied` for `request_mismatch`; the cancel test `ok` for `merge_required`).
 
 ## Gate Runs
 
