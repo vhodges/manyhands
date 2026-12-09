@@ -249,6 +249,23 @@ fn poll(env: &mut RunEnv<'_>, repo: &Repo, report: &mut Report) -> bool {
     code == ResultCode::Ok && report.stop.is_none()
 }
 
+/// A poll in a run's step: when the repository answers anything but `ok` (a
+/// key code, which stops the dispatcher, apart) the run waits and the
+/// operator is told once under `run:` with the answer's code (K-12).
+fn poll_run(env: &mut RunEnv<'_>, repo: &Repo, ticket: &ItemId, report: &mut Report) -> bool {
+    let before = report.events.len();
+    if poll(env, repo, report) {
+        return true;
+    }
+    if report.stop.is_none()
+        && let Some(EventKind::Polled { code, .. }) = report.events.get(before)
+    {
+        let code = *code;
+        waits_on(report, repo, ticket, code.as_str());
+    }
+    false
+}
+
 /// Records what a fetch brought into `repo`'s clone.
 fn recorded(env: &RunEnv<'_>, repo: &Repo, report: &mut Report) {
     let result = Repository::open(&repo.root)
@@ -457,6 +474,7 @@ enum Brought {
 /// published primary.
 fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Brought {
     let Ok(git) = Repository::open(&repo.root) else {
+        waits_on(report, repo, &run.ticket, "repository_unreadable");
         return Brought::Waits;
     };
     let mut commits = Vec::new();
@@ -467,6 +485,7 @@ fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Repor
         ));
     }
     let Ok(primary) = git.refname_to_id(&repo.published_primary()) else {
+        waits_on(report, repo, &run.ticket, "primary_missing");
         return Brought::Waits;
     };
     commits.push((primary, format!("Merge primary into ticket {}", run.ticket)));
@@ -514,6 +533,7 @@ fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Repor
             }
         }
     }
+    waits_on(report, repo, &run.ticket, "bring_in_retries");
     Brought::Waits
 }
 
@@ -541,8 +561,24 @@ fn apply_owed_bring_in(
             waits_on(report, repo, &run.ticket, "identity_required");
             None
         }
+        // Only a branch at neither commit is K-12's "paid; the step starts
+        // again". A lock file left on the ref and a checkout that stopped
+        // part way (the same kind) wait for a person: owed, and told.
         Err(error) if error.kind == RepositoryErrorKind::MismatchedAuthoringContext => {
-            paid(report).then_some(false)
+            let tip = Repository::open(&repo.root)
+                .ok()
+                .and_then(|git| git.refname_to_id(&Repo::branch(&run.ticket)).ok());
+            if tip.is_some_and(|tip| tip != from && tip != to) {
+                paid(report).then_some(false)
+            } else {
+                waits_on(
+                    report,
+                    repo,
+                    &run.ticket,
+                    repository_error_code(error.kind).as_str(),
+                );
+                None
+            }
         }
         Err(error) => {
             waits_on(
@@ -566,6 +602,7 @@ enum Recorded {
 /// already names the worker, `owe(worker_record)` and write it.
 fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Recorded {
     let Ok(git) = Repository::open(&repo.root) else {
+        waits_on(report, repo, &run.ticket, "repository_unreadable");
         return Recorded::Waits;
     };
     let identity = FactoryIdentity::worker(&run.worker).text();
@@ -663,9 +700,11 @@ fn record_dispatcher_commits(
     report: &mut Report,
 ) -> bool {
     let Ok(git) = Repository::open(&repo.root) else {
+        waits_on(report, repo, &run.ticket, "repository_unreadable");
         return false;
     };
     let Ok(tip) = git.refname_to_id(&Repo::branch(&run.ticket)) else {
+        waits_on(report, repo, &run.ticket, "branch_missing");
         return false;
     };
     let Ok(mut walk) = git.revwalk() else {
@@ -759,6 +798,10 @@ fn send_sync(
             return Synced::Waits;
         }
         *sent += 1;
+        if lock_lost(env) {
+            report.stop = Some(StopReason::LockLost);
+            return Synced::Waits;
+        }
         let code = env.publisher.sync(&repo.root, &run.ticket, &request);
         match code {
             ResultCode::Ok | ResultCode::AlreadyApplied => {
@@ -788,6 +831,18 @@ fn send_sync(
             code => {
                 // Any other answer: cancel, send once more, and whatever that
                 // answers the write is paid and the reservation free.
+                // The resend counts toward the request's four sendings (ruling
+                // 8-8): at the limit the request stays owed and nothing more
+                // is sent in this tick; the next tick's resend acknowledges it.
+                let sent = env.counts.sendings.entry(key.clone()).or_default();
+                if *sent >= SENDINGS {
+                    return Synced::Waits;
+                }
+                *sent += 1;
+                if lock_lost(env) {
+                    report.stop = Some(StopReason::LockLost);
+                    return Synced::Waits;
+                }
                 env.publisher.cancel(&request);
                 env.publisher.sync(&repo.root, &run.ticket, &request);
                 if store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_none() {
@@ -826,6 +881,7 @@ fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
             return Published::Waits;
         }
         let Ok(git) = Repository::open(&repo.root) else {
+            waits_on(report, repo, &run.ticket, "repository_unreadable");
             return Published::Waits;
         };
         if nothing_to_publish(&git, repo, &run.ticket) {
@@ -858,7 +914,7 @@ fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
             Synced::Deleted => return Published::Deleted,
             Synced::Waits => return Published::Waits,
             Synced::Retry => {
-                if !poll(env, repo, report) {
+                if !poll_run(env, repo, &run.ticket, report) {
                     return Published::Waits;
                 }
                 match bring_in(env, run, repo, report) {
@@ -971,7 +1027,7 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
             }
         }
         RunStep::Started => started(env, run, repo, report),
-        RunStep::Parked => parked(env, run, repo, report),
+        RunStep::Parked => parked(env, run, repo, None, report),
         RunStep::LettingGo => let_go(env, run, report),
         // `running` on is Tasks 9 and 10's.
         _ => {}
@@ -986,7 +1042,7 @@ fn holding(
     polled: bool,
     report: &mut Report,
 ) -> Flow {
-    if !polled && !poll(env, repo, report) {
+    if !polled && !poll_run(env, repo, &run.ticket, report) {
         return Flow::Wait;
     }
     match candidacy(env, &run.agent, &run.ticket, repo) {
@@ -1029,7 +1085,7 @@ fn holding(
     if git
         .refname_to_id(&repo.published_branch(&run.ticket))
         .is_err()
-        && !poll(env, repo, report)
+        && !poll_run(env, repo, &run.ticket, report)
     {
         return Flow::Wait;
     }
@@ -1245,7 +1301,7 @@ fn park(
     if store_failed(report, advanced).is_some()
         && let Some(repo) = repo_of(env, &run.source)
     {
-        parked(env, run, repo, report);
+        parked(env, run, repo, Some(reason.to_owned()), report);
     }
     Flow::Over
 }
@@ -1253,16 +1309,24 @@ fn park(
 /// The `parked` row, for a run with no pass: the park's state is written, so
 /// the hold is released, `parked` is printed, and the run ends with
 /// `run_ended`. (The new tickets of a pass are Task 10's.)
-fn parked(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
-    let reason = env
-        .store
-        .ticket_state(&run.source, &run.ticket)
-        .ok()
-        .flatten()
-        .and_then(|state| state.parked)
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|park| park["reason"].as_str().map(str::to_owned))
-        .unwrap_or_default();
+fn parked(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    reason: Option<String>,
+    report: &mut Report,
+) {
+    // A park read back after a restart; a park that cannot be read prints no
+    // event, since its reason would not be a closed code.
+    let reason = reason.or_else(|| {
+        env.store
+            .ticket_state(&run.source, &run.ticket)
+            .ok()
+            .flatten()
+            .and_then(|state| state.parked)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|park| park["reason"].as_str().map(str::to_owned))
+    });
     let advanced = env.store.advance(
         run.run,
         RunStep::Ended,
@@ -1275,12 +1339,14 @@ fn parked(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Rep
     if store_failed(report, advanced).is_none() {
         return;
     }
-    report.events.push(EventKind::Parked {
-        repository: repo.name.clone(),
-        ticket: run.ticket.clone(),
-        run: run.run,
-        reason,
-    });
+    if let Some(reason) = reason {
+        report.events.push(EventKind::Parked {
+            repository: repo.name.clone(),
+            ticket: run.ticket.clone(),
+            run: run.run,
+            reason,
+        });
+    }
     ended(env, run.run, report);
 }
 
@@ -1319,7 +1385,7 @@ pub(super) fn begin(
     else {
         return;
     };
-    if !poll(env, repo, report) {
+    if !poll_run(env, repo, &candidate.ticket, report) {
         return;
     }
     if candidacy(env, agent, &candidate.ticket, repo) != Candidacy::Yes {

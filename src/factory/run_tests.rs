@@ -547,6 +547,8 @@ struct WireState {
     polls: usize,
     syncs: usize,
     script: VecDeque<Answer>,
+    /// The answer of the nth poll (counted from 1), which is then not made.
+    poll_answers: Vec<(usize, ResultCode)>,
     /// The answer of every synchronization once the script is used up.
     always: Option<ResultCode>,
     hooks: Vec<Hook>,
@@ -584,6 +586,11 @@ impl WireHandle {
             nth,
             effect: Box::new(effect),
         });
+    }
+
+    /// The `nth` poll answers `code`, without being made.
+    fn answer_poll(&self, nth: usize, code: ResultCode) {
+        self.0.borrow_mut().poll_answers.push((nth, code));
     }
 
     fn log(&self) -> Vec<Sent> {
@@ -658,7 +665,12 @@ impl Polls for Wire<'_> {
             state.polls
         };
         self.run_hooks(When::Poll, count);
-        self.real.poll(root, request)
+        let answered = {
+            let mut state = self.state.0.borrow_mut();
+            let at = state.poll_answers.iter().position(|(nth, _)| *nth == count);
+            at.map(|at| state.poll_answers.remove(at).1)
+        };
+        answered.unwrap_or_else(|| self.real.poll(root, request))
     }
 }
 
@@ -963,6 +975,10 @@ fn the_tick_with_runs() {
         (
             "after a taken stop request, runs in flight finish: the dispatcher goes on, and starts nothing",
             a_stop_waits_for_runs,
+        ),
+        (
+            "a flag the store holds is told once, in words",
+            a_flag_is_told_in_words,
         ),
         (
             "after a first Ctrl-C, runs in flight finish: a later interrupted() changes nothing",
@@ -1558,6 +1574,26 @@ fn before_a_run() {
         (
             "the agent no longer runs here: ended not_started, let go",
             the_agent_no_longer_runs_here,
+        ),
+        (
+            "a bring-in left by an interruption waits for a person: owed, told once, nothing new owed",
+            a_bring_in_waits_for_a_person,
+        ),
+        (
+            "the lock lost before a discovery_pending resend: the request is not sent again",
+            the_lock_is_lost_before_a_resend,
+        ),
+        (
+            "a key stop in a run's step ends the tick: nothing queued before it is told",
+            a_key_stop_tells_nothing_more,
+        ),
+        (
+            "a request is sent at most four times in a tick, the cancel's resend counted",
+            a_request_is_sent_four_times_at_most,
+        ),
+        (
+            "a failing poll at begin: nothing starts, told once under run: with the poll's code",
+            a_failing_begin_poll_is_told,
         ),
         (
             "an identity required for the clone's writes: the run waits, one run notice, and runs once it is back",
@@ -2761,5 +2797,209 @@ fn an_identity_is_required(checks: &mut Checks) {
         "and is not told again",
         rw.notices_of("identity_required"),
         1,
+    );
+}
+
+fn a_bring_in_waits_for_a_person(checks: &mut Checks) {
+    let (rw, ticket, run, _) = seeded();
+    let git = rw.clone();
+    let from = git.refname_to_id(&branch_ref(&ticket)).unwrap();
+    let to = git.refname_to_id("refs/remotes/origin/main").unwrap();
+    // A lock file on the branch's ref, as an interrupted move leaves it: the
+    // write is owed and waits for a person, it is not "a branch at neither".
+    fs::write(
+        git.commondir()
+            .join(format!("{}.lock", branch_ref(&ticket))),
+        "",
+    )
+    .unwrap();
+    rw.world
+        .store
+        .owe(
+            run,
+            super::OwedKind::BringIn,
+            &OperationId::new().to_string(),
+            &serde_json::json!({
+                "ticket": ticket.to_string(),
+                "from": from.to_string(),
+                "to": to.to_string(),
+                "merges": Vec::<String>::new(),
+            }),
+        )
+        .unwrap();
+    drive(&rw, Opts::new(), |dispatcher| {
+        dispatcher.tick();
+        dispatcher.tick();
+    });
+    let progress = rw.run(run);
+    checks.equal(
+        "the write stays owed, and nothing new is owed",
+        (
+            progress.owed.len(),
+            unpaid(&progress, super::OwedKind::BringIn),
+        ),
+        (1, 1),
+    );
+    checks.equal(
+        "the operator is told once under run:, with the answer's code",
+        (
+            rw.told(&rw.run_subject(&ticket)),
+            rw.notices_of("recovery_required"),
+        ),
+        (Some("recovery_required".to_owned()), 1),
+    );
+    checks.equal("the run waits at holding", progress.step, RunStep::Holding);
+}
+
+fn the_lock_is_lost_before_a_resend(checks: &mut Checks) {
+    let (rw, _, run, _) = seeded();
+    let wire = WireHandle::default();
+    wire.answer([Answer::AfterReal(ResultCode::DiscoveryPending)]);
+    {
+        let person = rw.person();
+        wire.before_sync(1, move || person.takes_the_lock());
+    }
+    let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        vec![dispatcher.tick()]
+    });
+    checks.equal(
+        "the dispatcher stops",
+        ticks[0].stop,
+        Some(StopReason::LockLost),
+    );
+    checks.equal(
+        "the request is not sent again",
+        sends(&wire),
+        vec![("sync", 1)],
+    );
+    checks.equal(
+        "and stays owed",
+        unpaid(&rw.run(run), super::OwedKind::Sync),
+        1,
+    );
+}
+
+fn a_key_stop_tells_nothing_more(checks: &mut Checks) {
+    let rw = RunWorld::new(&["Ada", "Grace"]);
+    let (first, second) = (rw.ticket(0), rw.ticket(1));
+    rw.with_published_branch(&first);
+    rw.with_published_branch(&second);
+    rw.seed_run("Ada", &first);
+    let grace = rw.seed_run("Grace", &second);
+    let wire = WireHandle::default();
+    // Ada's run waits on `recovery_required` (the operator is to be told);
+    // Grace's meets a key code, and the tick ends there.
+    wire.answer([
+        Answer::Instead(ResultCode::RecoveryRequired),
+        Answer::Instead(ResultCode::Cancelled),
+        Answer::Instead(ResultCode::UnlockRequired),
+    ]);
+    let ticks = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        vec![dispatcher.tick()]
+    });
+    checks.equal(
+        "the dispatcher stops for the key",
+        ticks[0].stop,
+        Some(StopReason::Key(ResultCode::UnlockRequired)),
+    );
+    checks.equal(
+        "Grace's write stays owed",
+        unpaid(&rw.run(grace), super::OwedKind::Sync),
+        1,
+    );
+    checks.equal(
+        "nothing queued before the stop is told",
+        rw.told(&rw.run_subject(&first)),
+        None,
+    );
+}
+
+fn a_request_is_sent_four_times_at_most(checks: &mut Checks) {
+    let (rw, _, run, _) = seeded();
+    let wire = WireHandle::default();
+    // Three `discovery_pending`, then a fourth answer of another code: the
+    // cancel's resend would be a fifth sending.
+    wire.answer([
+        Answer::AfterReal(ResultCode::DiscoveryPending),
+        Answer::AfterReal(ResultCode::DiscoveryPending),
+        Answer::AfterReal(ResultCode::DiscoveryPending),
+        Answer::Instead(ResultCode::RecoveryRequired),
+    ]);
+    let after_first = drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        dispatcher.tick();
+        let first = (
+            wire.syncs().len(),
+            wire.cancels(),
+            unpaid(&rw.run(run), super::OwedKind::Sync),
+        );
+        dispatcher.tick();
+        first
+    });
+    checks.equal(
+        "four sendings, no cancellation, the request stays owed",
+        after_first,
+        (4, 0, 1),
+    );
+    checks.equal(
+        "the next tick's resend acknowledges it and the run runs",
+        (
+            unpaid(&rw.run(run), super::OwedKind::Sync),
+            rw.run(run).step,
+        ),
+        (0, RunStep::Running),
+    );
+}
+
+fn a_failing_begin_poll_is_told(checks: &mut Checks) {
+    let rw = RunWorld::new(&["Ada"]);
+    let ticket = rw.ticket(0);
+    let wire = WireHandle::default();
+    // The tick's own poll is the first; the poll that begins a run is the
+    // second, and it fails.
+    wire.answer_poll(2, ResultCode::RemoteUnavailable);
+    drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+        dispatcher.tick();
+    });
+    checks.equal("no run began", rw.runs().len(), 0);
+    checks.equal(
+        "the operator is told once under run:, with the poll's code",
+        rw.told(&rw.run_subject(&ticket)),
+        Some("remote_unavailable".to_owned()),
+    );
+}
+
+fn a_flag_is_told_in_words(checks: &mut Checks) {
+    let rw = RunWorld::new(&["Ada"]);
+    let ticket = rw.ticket(0);
+    rw.world
+        .store
+        .update_ticket_state(
+            &rw.source(),
+            &ticket,
+            &super::TicketChange::Flag(super::TicketFlag {
+                run: 1,
+                rule: "3".to_owned(),
+                reason: "unknown_id".to_owned(),
+                subject: None,
+            }),
+        )
+        .unwrap();
+    drive(&rw, Opts::new(), |dispatcher| {
+        dispatcher.tick();
+        dispatcher.tick();
+    });
+    let notices = rw.world.notices();
+    let told: Vec<_> = notices
+        .iter()
+        .filter(|notice| notice["reason"] == "unknown_id")
+        .collect();
+    checks.equal("told once", told.len(), 1);
+    checks.that(
+        "in words",
+        told.first().is_some_and(|notice| {
+            notice["detail"]
+                .as_str()
+                .is_some_and(|text| text.contains("is flagged by run 1"))
+        }),
     );
 }

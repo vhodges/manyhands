@@ -1163,14 +1163,11 @@ impl<'a> Dispatcher<'a> {
                 run::pay_owed(&mut env, &mut report);
             }
             if let Some(reason) = absorb(report, now, &mut events, &mut told) {
-                if reason == StopReason::Store {
-                    return TickResult {
-                        events,
-                        stop: Some(reason),
-                    };
-                }
-                stop = Some(reason);
-                halted = true;
+                // Nothing more happens in the tick (ruling 8-11).
+                return TickResult {
+                    events,
+                    stop: Some(reason),
+                };
             }
         }
         if !halted && let Some(found) = &gathered {
@@ -1244,14 +1241,11 @@ impl<'a> Dispatcher<'a> {
                         }
                     }
                     if let Some(reason) = absorb(report, now, &mut events, &mut told) {
-                        if reason == StopReason::Store {
-                            return TickResult {
-                                events,
-                                stop: Some(reason),
-                            };
-                        }
-                        stop = Some(reason);
-                        halted = true;
+                        // Nothing more happens in the tick (ruling 8-11).
+                        return TickResult {
+                            events,
+                            stop: Some(reason),
+                        };
                     }
                 }
                 Err(DispatcherError::Store(_)) => {
@@ -1323,13 +1317,11 @@ impl<'a> Dispatcher<'a> {
                 };
             }
             if let Some(reason) = absorb(report, now, &mut events, &mut told) {
-                if reason == StopReason::Store {
-                    return TickResult {
-                        events,
-                        stop: Some(reason),
-                    };
-                }
-                stop = Some(reason);
+                // Nothing more happens in the tick (ruling 8-11).
+                return TickResult {
+                    events,
+                    stop: Some(reason),
+                };
             }
         }
 
@@ -1836,8 +1828,9 @@ impl Dispatcher<'_> {
                     title,
                     reason: reason.to_owned(),
                     detail: format!(
-                        "{ticket} in {} is {kind}ed by run {run}: {reason}",
-                        entry.name
+                        "{ticket} in {} is {} by run {run}: {reason}",
+                        entry.name,
+                        if kind == "flag" { "flagged" } else { "parked" }
                     ),
                 });
             }
