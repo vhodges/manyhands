@@ -32,7 +32,6 @@ use crate::{
 /// What a save does with a ticket's `worker` and `worker_since`. Every save
 /// but the dispatcher's leaves them as the file has them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) enum WorkerWrite {
     #[default]
     Unchanged,
@@ -107,7 +106,6 @@ impl RepositoryService {
     /// and not an index's. The same operation ID sent again goes to the
     /// save's own recovery, which finishes what the first attempt began. A
     /// file that already holds what is asked is left as it is.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn write_worker_record(
         &self,
         request: WorkerRecordRequest,
@@ -266,7 +264,6 @@ impl RepositoryService {
     /// worktree folder without its registration or the reverse, are
     /// `MismatchedAuthoringContext` with nothing changed. It is idempotent
     /// by state, so a restart finishes what an interruption left.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn adopt_context(
         &self,
         root: &Path,
@@ -327,7 +324,6 @@ impl RepositoryService {
 /// The commits to bring into a ticket's branch, in order, each with the
 /// message of the merge that brings it in.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct BringIn {
     pub root: PathBuf,
     pub ticket: canonical::ItemId,
@@ -335,7 +331,6 @@ pub(crate) struct BringIn {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) enum BringInPlan {
     Contained,
     Ready {
@@ -351,7 +346,6 @@ pub(crate) enum BringInPlan {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) enum BringInApplied {
     Moved,
     AlreadyThere,
@@ -385,7 +379,6 @@ impl RepositoryService {
     /// and every one before it is the context stage, whose conflict over the
     /// ticket's closure `item sync` settles. The list's last commit is also
     /// the primary whose closure a clean merge is given.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn prepare_bring_in(
         &self,
         request: BringIn,
@@ -528,7 +521,6 @@ impl RepositoryService {
     /// else, a checkout that stopped part way and a lock file left on the
     /// ref are `MismatchedAuthoringContext`, which waits for a person, with
     /// nothing moved; a dirty worktree is refused as a save refuses it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn apply_bring_in(
         &self,
         root: &Path,

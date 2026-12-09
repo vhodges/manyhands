@@ -25,6 +25,7 @@ use time::OffsetDateTime;
 use super::paths::{is_definition_hidden, is_hidden};
 use super::pause::skip_reason;
 use super::records::stamp;
+use super::run;
 use super::setup::{CloneFacts, clone_state};
 use super::{Candidate, ChoiceInput};
 use super::{
@@ -34,7 +35,7 @@ use super::{
     StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage, candidates, choose, governance,
     record_fetch, send_notice, serving, waiting,
 };
-use super::{RunEnded, RunOutcome, WorkerHost};
+use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun};
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
 use crate::repository::{
@@ -922,7 +923,7 @@ pub struct TickResult {
 }
 
 /// Whether a poll's answer stops the dispatcher (K-10 step 4).
-fn is_key_code(code: ResultCode) -> bool {
+pub(super) fn is_key_code(code: ResultCode) -> bool {
     matches!(
         code,
         ResultCode::NoSelectedKey
@@ -948,11 +949,50 @@ fn is_told_failure(code: ResultCode) -> bool {
 }
 
 /// What a notice says, before it is cleaned and sent.
+#[derive(Default)]
 struct Telling {
     subject: String,
     repository: String,
+    /// The ticket's ID, short code and title as the published index has them;
+    /// empty for a notice that is about no ticket.
+    ticket: String,
+    slug: String,
+    title: String,
     reason: String,
     detail: String,
+}
+
+/// What a call into a run's steps said: its events (at `now`) go on, its
+/// notices are queued, and the stop it asks for is answered.
+fn absorb(
+    report: run::Report,
+    now: OffsetDateTime,
+    events: &mut Vec<Event>,
+    told: &mut Vec<run::Told>,
+) -> Option<StopReason> {
+    events.extend(
+        report
+            .events
+            .into_iter()
+            .map(|kind| Event { at: now, kind }),
+    );
+    told.extend(report.told);
+    report.stop
+}
+
+/// The repositories a run's steps work in: those of `factory.toml` whose
+/// clone passes the checks, with the roots the registrations hold.
+fn run_repositories(
+    config: &FactoryConfig,
+    directory: &Path,
+    gathered: &Gathered,
+    overrides: &Overrides,
+) -> Vec<run::Repo> {
+    let roots: Vec<PathBuf> = build_facts(config, directory, gathered, overrides, false)
+        .into_iter()
+        .map(|facts| facts.root)
+        .collect();
+    run::Repo::of(config, directory, &roots)
 }
 
 /// How polling a repository ended.
@@ -975,6 +1015,13 @@ pub struct Dispatcher<'a> {
     publisher: Option<&'a mut dyn Publisher>,
     /// The host runs start on. Runs are on when there is one.
     host: Option<&'a mut dyn WorkerHost>,
+    /// The runs started on the host that have not been handled, by run ID.
+    live: Vec<(i64, Box<dyn WorkerRun>)>,
+    /// The runs whose end the wait has already ended a wait for (R-10).
+    reported: HashSet<i64>,
+    /// A stop was taken, or a first Ctrl-C, while runs were in flight: no run
+    /// starts, and the dispatcher goes on until none is running (R-25).
+    draining: bool,
     sleep: &'a mut dyn FnMut(Duration),
     /// The last survey that was gathered whole.
     survey: Option<Survey>,
@@ -1006,6 +1053,9 @@ impl<'a> Dispatcher<'a> {
             polls,
             publisher: None,
             host: None,
+            live: Vec::new(),
+            reported: HashSet::new(),
+            draining: false,
             sleep,
             survey: None,
             first_tick: true,
@@ -1079,9 +1129,15 @@ impl<'a> Dispatcher<'a> {
         }
 
         // 3. What the survey reads, once; then each repository that is due.
+        // With a host, the writes an unended run owes are sent again first,
+        // before any poll (K-9 step 2).
+        let hosted = self.host.is_some() && self.publisher.is_some() && !self.options.dry_run;
         let mut answers: Vec<(String, ResultCode)> = Vec::new();
         let mut overrides = Overrides::default();
         let mut gathered = None;
+        let mut told: Vec<run::Told> = Vec::new();
+        let mut counts = run::Counts::default();
+        let mut halted = false;
         match gather(self.service, self.store, config, directory) {
             Ok(found) => gathered = Some(found),
             Err(DispatcherError::Store(_)) => {
@@ -1098,7 +1154,26 @@ impl<'a> Dispatcher<'a> {
                 },
             )),
         }
-        if let Some(found) = &gathered {
+        if hosted && let Some(found) = &gathered {
+            let repos = run_repositories(config, directory, found, &overrides);
+            let serving = Serving::default();
+            let mut report = run::Report::default();
+            {
+                let mut env = self.run_env(&repos, &serving, &mut counts);
+                run::pay_owed(&mut env, &mut report);
+            }
+            if let Some(reason) = absorb(report, now, &mut events, &mut told) {
+                if reason == StopReason::Store {
+                    return TickResult {
+                        events,
+                        stop: Some(reason),
+                    };
+                }
+                stop = Some(reason);
+                halted = true;
+            }
+        }
+        if !halted && let Some(found) = &gathered {
             match self.poll_due(found, first, now, &mut events, &mut answers, &mut overrides) {
                 Some(Polled::Store) => {
                     return TickResult {
@@ -1106,7 +1181,10 @@ impl<'a> Dispatcher<'a> {
                         stop: Some(StopReason::Store),
                     };
                 }
-                Some(Polled::Key(code)) => stop = Some(StopReason::Key(code)),
+                Some(Polled::Key(code)) => {
+                    stop = Some(StopReason::Key(code));
+                    halted = true;
+                }
                 Some(Polled::Went) | None => {}
             }
         }
@@ -1129,7 +1207,71 @@ impl<'a> Dispatcher<'a> {
             }
         }
 
-        // 4 and 5. The survey, and what differs from the last.
+        // Every unended run is carried forward, in run ID order, judging
+        // whether its agent runs here from the definitions and pauses just
+        // read (K-9 step 4).
+        if hosted
+            && !halted
+            && let Some(found) = &gathered
+        {
+            match assemble(
+                self.service,
+                self.store,
+                config,
+                directory,
+                found,
+                &overrides,
+            ) {
+                Ok(read) => {
+                    let repos = run_repositories(config, directory, found, &overrides);
+                    let runs = match self.store.unended_runs() {
+                        Ok(runs) => runs,
+                        Err(_) => {
+                            return TickResult {
+                                events,
+                                stop: Some(StopReason::Store),
+                            };
+                        }
+                    };
+                    let mut report = run::Report::default();
+                    {
+                        let mut env = self.run_env(&repos, &read.serving, &mut counts);
+                        for run in &runs {
+                            if report.stop.is_some() {
+                                break;
+                            }
+                            run::advance(&mut env, run, false, &mut report);
+                        }
+                    }
+                    if let Some(reason) = absorb(report, now, &mut events, &mut told) {
+                        if reason == StopReason::Store {
+                            return TickResult {
+                                events,
+                                stop: Some(reason),
+                            };
+                        }
+                        stop = Some(reason);
+                        halted = true;
+                    }
+                }
+                Err(DispatcherError::Store(_)) => {
+                    return TickResult {
+                        events,
+                        stop: Some(StopReason::Store),
+                    };
+                }
+                Err(error) => events.push(self.event(
+                    now,
+                    EventKind::Error {
+                        repository: None,
+                        code: error.code(),
+                    },
+                )),
+            }
+        }
+
+        // 4 and 5. The survey, and what differs from the last: the choice,
+        // made after the runs were carried, for the workers with no run.
         let mut survey = None;
         if let Some(found) = &gathered {
             match assemble(
@@ -1162,9 +1304,38 @@ impl<'a> Dispatcher<'a> {
             }
         }
 
+        // A worker that lets go of the ticket it holds takes nothing in this
+        // tick, and a run starts for each other worker whose choice is a
+        // ticket, unless a stop has been taken (K-9 steps 6 and 7).
+        if hosted
+            && !halted
+            && let (Some(found), Some(read)) = (&gathered, &survey)
+        {
+            let repos = run_repositories(config, directory, found, &overrides);
+            let mut report = run::Report::default();
+            let beginning = stop.is_none() && !self.draining;
+            let ended =
+                self.letting_go_and_beginning(read, &repos, &mut counts, beginning, &mut report);
+            if ended.is_err() {
+                return TickResult {
+                    events,
+                    stop: Some(StopReason::Store),
+                };
+            }
+            if let Some(reason) = absorb(report, now, &mut events, &mut told) {
+                if reason == StopReason::Store {
+                    return TickResult {
+                        events,
+                        stop: Some(reason),
+                    };
+                }
+                stop = Some(reason);
+            }
+        }
+
         // 6. The notices.
         if self
-            .tell(survey.as_ref(), &answers, now, &mut events)
+            .tell(survey.as_ref(), &answers, &told, now, &mut events)
             .is_err()
         {
             return TickResult {
@@ -1181,6 +1352,105 @@ impl<'a> Dispatcher<'a> {
             stop = Some(StopReason::Store);
         }
         TickResult { events, stop }
+    }
+
+    /// The environment a run's steps work in (R-18), made of the dispatcher's
+    /// own parts, which a step borrows one by one.
+    fn run_env<'e>(
+        &'e mut self,
+        repos: &'e [run::Repo],
+        serving: &'e Serving,
+        counts: &'e mut run::Counts,
+    ) -> run::RunEnv<'e> {
+        run::RunEnv {
+            service: self.service,
+            store: self.store,
+            config: self.options.config,
+            directory: self.options.directory,
+            clock: &*self.options.clock,
+            host: self.host.as_deref_mut().expect("a host"),
+            publisher: self.publisher.as_deref_mut().expect("a publisher"),
+            lock: self.lock,
+            repos,
+            serving,
+            live: &mut self.live,
+            counts,
+        }
+    }
+
+    /// Steps 6 and 7 of the tick: the tickets held by a worker that is idle
+    /// on nothing matching, or whose choice is another ticket, or that
+    /// `factory.toml` no longer lists, are let go through `release` runs; and
+    /// a run begins for every other worker whose choice is a ticket.
+    fn letting_go_and_beginning(
+        &mut self,
+        read: &Survey,
+        repos: &[run::Repo],
+        counts: &mut run::Counts,
+        beginning: bool,
+        report: &mut run::Report,
+    ) -> Result<(), FactoryStoreError> {
+        let config = self.options.config;
+        let listed = |worker: &str| {
+            config
+                .agents
+                .iter()
+                .any(|agent| agent.workers.iter().any(|name| name == worker))
+        };
+        let mut letting_go: HashSet<String> = HashSet::new();
+        let mut releases: Vec<(String, String, RepositoryUrl, ItemId)> = Vec::new();
+        let mut begins: Vec<(String, String, Candidate)> = Vec::new();
+        for choice in &read.choices {
+            let (worker, agent, candidate) = match choice {
+                WorkerChoice::Take {
+                    worker,
+                    agent,
+                    candidate,
+                } => (worker, agent, Some(candidate)),
+                WorkerChoice::Idle {
+                    worker,
+                    agent,
+                    reason,
+                } => {
+                    if *reason != IdleReason::NothingMatches {
+                        continue;
+                    }
+                    (worker, agent, None)
+                }
+            };
+            for (source, ticket) in self.store.held_tickets(worker)? {
+                if candidate.is_none_or(|candidate| candidate.ticket != ticket) {
+                    letting_go.insert(worker.clone());
+                    releases.push((worker.clone(), agent.clone(), source, ticket));
+                }
+            }
+            if let Some(candidate) = candidate {
+                begins.push((worker.clone(), agent.clone(), candidate.clone()));
+            }
+        }
+        for entry in &config.repositories {
+            for (ticket, worker) in self.store.held(&entry.url)? {
+                if !listed(&worker) {
+                    releases.push((worker, String::new(), entry.url.clone(), ticket));
+                }
+            }
+        }
+        let serving = read.serving.clone();
+        let mut env = self.run_env(repos, &serving, counts);
+        for (worker, agent, source, ticket) in &releases {
+            run::release(&mut env, worker, agent, source, ticket, report);
+        }
+        if beginning {
+            for (worker, agent, candidate) in &begins {
+                if report.stop.is_some() {
+                    break;
+                }
+                if !letting_go.contains(worker) {
+                    run::begin(&mut env, worker, agent, candidate, report);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Step 3: each repository that is due and is not skipped (a skip for
@@ -1465,6 +1735,7 @@ impl Dispatcher<'_> {
         &mut self,
         survey: Option<&Survey>,
         answers: &[(String, ResultCode)],
+        runs: &[run::Told],
         now: OffsetDateTime,
         events: &mut Vec<Event>,
     ) -> Result<(), FactoryStoreError> {
@@ -1479,6 +1750,7 @@ impl Dispatcher<'_> {
                     repository: repository.clone(),
                     reason: reason.as_str().to_owned(),
                     detail: format!("{repository} is skipped: {}", reason.as_str()),
+                    ..Telling::default()
                 });
                 current.insert(subject);
             }
@@ -1489,6 +1761,7 @@ impl Dispatcher<'_> {
                     repository: repository.clone(),
                     reason: reason.as_str().to_owned(),
                     detail: format!("{agent} is paused for {repository}: {}", reason.as_str()),
+                    ..Telling::default()
                 });
                 current.insert(subject);
             }
@@ -1514,6 +1787,58 @@ impl Dispatcher<'_> {
                     repository: repository.clone(),
                     reason: code.as_str().to_owned(),
                     detail: format!("polling {repository} answered {}", code.as_str()),
+                    ..Telling::default()
+                });
+            }
+        }
+        // A run that waits on an answer, once per reason (K-14), and every
+        // flag and park the store holds, once each, so that a stop before the
+        // telling loses none.
+        for told in runs {
+            let (slug, title) = self.labels(survey, &told.repository, &told.ticket);
+            tellings.push(Telling {
+                subject: told.subject.clone(),
+                repository: told.repository.clone(),
+                ticket: told.ticket.to_string(),
+                slug,
+                title,
+                reason: told.reason.clone(),
+                detail: told.detail.clone(),
+            });
+        }
+        for (source, ticket, state) in self.store.marked_tickets()? {
+            let Some(entry) = self
+                .options
+                .config
+                .repositories
+                .iter()
+                .find(|entry| entry.url == source)
+            else {
+                continue;
+            };
+            for (kind, text) in [("flag", &state.flagged), ("park", &state.parked)] {
+                let Some(marked) = text
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                else {
+                    continue;
+                };
+                let (Some(run), Some(reason)) = (marked["run"].as_i64(), marked["reason"].as_str())
+                else {
+                    continue;
+                };
+                let (slug, title) = self.labels(survey, &entry.name, &ticket);
+                tellings.push(Telling {
+                    subject: format!("{kind}:{}:{ticket}:{run}", entry.name),
+                    repository: entry.name.clone(),
+                    ticket: ticket.to_string(),
+                    slug,
+                    title,
+                    reason: reason.to_owned(),
+                    detail: format!(
+                        "{ticket} in {} is {kind}ed by run {run}: {reason}",
+                        entry.name
+                    ),
                 });
             }
         }
@@ -1521,6 +1846,32 @@ impl Dispatcher<'_> {
             self.deliver(telling, now, events, false)?;
         }
         Ok(())
+    }
+
+    /// A ticket's short code and title as the published index has them (K-14),
+    /// empty for what the index does not give.
+    fn labels(
+        &self,
+        survey: Option<&Survey>,
+        repository: &str,
+        ticket: &ItemId,
+    ) -> (String, String) {
+        let root = survey
+            .and_then(|survey| survey.facts.iter().find(|facts| facts.name == repository))
+            .map(|facts| facts.root.clone())
+            .unwrap_or_else(|| clone_path(self.options.directory, repository));
+        let Ok(resolved) = self.service.resolve_repository(&root) else {
+            return (String::new(), String::new());
+        };
+        self.service
+            .show_item(&resolved, ticket)
+            .map(|item| {
+                (
+                    item.slug.unwrap_or_default(),
+                    item.title.unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default()
     }
 
     /// Tells the operator `telling` unless the store has it told with the
@@ -1546,9 +1897,9 @@ impl Dispatcher<'_> {
             let notice = Notice {
                 subject: telling.subject.clone(),
                 repository: telling.repository.clone(),
-                ticket: String::new(),
-                slug: String::new(),
-                title: String::new(),
+                ticket: telling.ticket.clone(),
+                slug: telling.slug.clone(),
+                title: telling.title.clone(),
                 reason: telling.reason.clone(),
                 detail: telling.detail.clone(),
                 recipient: self.options.config.operator.clone(),
@@ -1618,10 +1969,26 @@ impl Dispatcher<'_> {
             if self.lock.is_some_and(|lock| !lock.still_held()) {
                 return Some(StopReason::LockLost);
             }
-            if self.options.clock.now() >= next {
+            // A run that reports its end ends the wait, once (R-10).
+            let mut ended = false;
+            for (run, live) in &mut self.live {
+                if live.finished().is_some() && self.reported.insert(*run) {
+                    ended = true;
+                }
+            }
+            if ended || self.options.clock.now() >= next {
                 return None;
             }
         }
+    }
+
+    /// Whether a run started on the host is at `running`.
+    fn in_flight(&self) -> bool {
+        self.host.is_some()
+            && self
+                .store
+                .unended_runs()
+                .is_ok_and(|runs| runs.iter().any(|run| run.step == super::RunStep::Running))
     }
 
     /// Ticks until a stop, writing each event to `sink` (a write error stops
@@ -1674,6 +2041,10 @@ impl Dispatcher<'_> {
                 reason = Some(StopReason::Output);
             }
         }
+        // A stop request or a first Ctrl-C with runs in flight lets them
+        // finish (R-25): no run starts, a later `interrupted()` is the same
+        // Ctrl-C, and the dispatcher stops once none is running.
+        let mut pending: Option<StopReason> = None;
         while reason.is_none() {
             let tick = self.tick();
             for event in tick.events {
@@ -1684,7 +2055,22 @@ impl Dispatcher<'_> {
                 reason = Some(StopReason::DryRun);
             }
             if reason.is_none() {
-                reason = self.wait(interrupted);
+                reason = if self.draining {
+                    self.wait(&|| false)
+                } else {
+                    self.wait(interrupted)
+                };
+            }
+            match reason {
+                Some(taken @ (StopReason::Request | StopReason::Interrupt)) => {
+                    pending.get_or_insert(taken);
+                    if self.in_flight() {
+                        self.draining = true;
+                        reason = None;
+                    }
+                }
+                None if pending.is_some() && !self.in_flight() => reason = pending,
+                _ => {}
             }
         }
         let reason = reason.unwrap_or(StopReason::Request);
@@ -1693,9 +2079,9 @@ impl Dispatcher<'_> {
         if !dry && reason.is_told() {
             let telling = Telling {
                 subject: "dispatcher".to_owned(),
-                repository: String::new(),
                 reason: reason.as_str().to_owned(),
                 detail: format!("the dispatcher stopped: {}", reason.as_str()),
+                ..Telling::default()
             };
             let mut events = Vec::new();
             let _ = self.deliver(&telling, now, &mut events, true);

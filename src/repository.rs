@@ -123,6 +123,10 @@ use discovery::{
     observe_contexts, open_registry, open_registry_read_only,
 };
 use factory_writes::WorkerWrite;
+pub(crate) use factory_writes::{
+    BringIn, BringInApplied, BringInPlan, WorkerRecordOutcome, WorkerRecordRequest,
+    WorkerRecordValue,
+};
 pub use keys::{
     GeneratedKeyDeletionPreflight, PrivateKeySourceState, PublicKeyMetadataState,
     RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId, SharedKeyIdParseError,

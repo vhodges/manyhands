@@ -8,27 +8,100 @@
 //! it holds; and [`let_go`] is a run's `letting_go` step. Each step's work is
 //! done in order, and every call's answer has the effect K-12 gives it.
 //!
-//! This is the test-first shell of Task 8: the signatures the tick needs and
-//! stub bodies, so that the tables of `run_tests` can be written and run red
-//! before the code that answers them. Letting go ([`release`], [`let_go`]) is
-//! Task 9's: its stubs only record the call.
+//! Task 8 builds the rows `(begin)`, `holding`, `started` and `parked` (for a
+//! run with no pass). Letting go ([`release`], [`let_go`]) is Task 9's: its
+//! stubs only record the call. A run's results (`running` on) are Tasks 9 and
+//! 10's.
 //!
 //! Nothing here depends on GPUI.
 
-// Phase B of Task 8 calls every function below from the tick and removes this.
-#![expect(dead_code)]
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
-use std::path::Path;
-
+use git2::{Oid, Repository};
 use time::OffsetDateTime;
 
-use super::dispatcher::{EventKind, Publisher, StopReason};
+use super::dispatcher::{EventKind, Publisher, StopReason, is_key_code};
+use super::records::stamp;
+use super::setup::CloneFacts;
 use super::{
-    Candidate, FactoryConfig, FactoryIdentity, FactoryStore, RepositoryUrl, RunProgress,
-    WorkerHost, records::stamp,
+    Candidate, ChoiceState, DISPATCHER_NAME, FACTORY_EMAIL, FactoryConfig, FactoryIdentity,
+    FactoryLock, FactoryStore, ObserveError, OwedKind, PromptValues, RepositoryUrl, RunEnded,
+    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, Serving, StepChange, StoreChoiceState,
+    TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun, prepare_folders,
+    record_fetch, write_pack_in,
 };
-use crate::canonical::ItemId;
-use crate::repository::{Clock, RepositoryService};
+use super::{WorkerFolders, setup::clone_state};
+use crate::canonical::{
+    self, CanonicalItem, FIELD_KEYS, ItemId, RELATIONSHIP_KEYS, Ticket,
+    fields::{TicketFields, ticket_fields},
+};
+use crate::repository::{
+    BringIn, BringInApplied, BringInPlan, Clock, ClosureFilter, OperationId, PresenceFilter,
+    ReadinessState, RepositoryErrorKind, RepositoryService, RequestId, TicketFilter, TicketOrder,
+    WorkerRecordOutcome, WorkerRecordRequest, WorkerRecordValue, repository_error_code,
+};
+use crate::results::{FailureClass, ResultCode};
+
+/// A repository `factory.toml` lists, as a run's steps need it.
+pub(super) struct Repo {
+    pub name: String,
+    pub source: RepositoryUrl,
+    /// The clone's root, as the registration holds it.
+    pub root: PathBuf,
+    pub remote: String,
+    pub primary: String,
+}
+
+impl Repo {
+    /// The repositories of `config` whose clone passed the tick's checks.
+    pub(super) fn of(config: &FactoryConfig, directory: &Path, roots: &[PathBuf]) -> Vec<Repo> {
+        config
+            .repositories
+            .iter()
+            .zip(roots)
+            .filter_map(|(entry, root)| {
+                let path = directory.join("clones").join(&entry.name);
+                let CloneFacts { remote, primary } = clone_state(directory, entry, &path).ok()?;
+                Some(Repo {
+                    name: entry.name.clone(),
+                    source: entry.url.clone(),
+                    root: root.clone(),
+                    remote,
+                    primary,
+                })
+            })
+            .collect()
+    }
+
+    fn branch(ticket: &ItemId) -> String {
+        format!("refs/heads/manyhands/ticket/{ticket}")
+    }
+
+    fn published_branch(&self, ticket: &ItemId) -> String {
+        format!("refs/remotes/{}/manyhands/ticket/{ticket}", self.remote)
+    }
+
+    fn published_primary(&self) -> String {
+        format!("refs/remotes/{}/{}", self.remote, self.primary)
+    }
+
+    fn primary_ref(&self) -> String {
+        format!("refs/heads/{}", self.primary)
+    }
+}
+
+/// How many times a request is sent in one tick: the first sending and at
+/// most three more (R-14, ruling 8-8).
+const SENDINGS: usize = 4;
+
+/// What counts per tick: how many times each request was sent and how many
+/// requests each run published under.
+#[derive(Default)]
+pub(super) struct Counts {
+    sendings: HashMap<String, usize>,
+    publications: HashMap<i64, usize>,
+}
 
 /// What a run's steps read and write: the library, the store, the host that
 /// runs start on, and the publisher that polls and synchronizes (R-18).
@@ -40,14 +113,21 @@ pub(super) struct RunEnv<'e> {
     pub clock: &'e dyn Clock,
     pub host: &'e mut dyn WorkerHost,
     pub publisher: &'e mut dyn Publisher,
+    pub lock: Option<&'e FactoryLock>,
+    pub repos: &'e [Repo],
+    /// What the definitions and pauses read at the tick's polls say runs
+    /// where.
+    pub serving: &'e Serving,
+    /// The runs started on the host, by run ID, until their end is taken.
+    pub live: &'e mut Vec<(i64, Box<dyn WorkerRun>)>,
+    pub counts: &'e mut Counts,
 }
 
 /// What something of the operator is to be told (K-14), before it is cleaned
 /// and sent. Reasons are closed codes; nothing here is a path, a ref name, a
 /// commit ID or an OS or libgit2 message.
 pub(super) struct Told {
-    /// `run:<repository>:<ticket>`, `park:<repository>:<ticket>:<run>` or
-    /// `flag:<repository>:<ticket>:<run>`.
+    /// `run:<repository>:<ticket>`.
     pub subject: String,
     pub repository: String,
     pub ticket: ItemId,
@@ -56,12 +136,25 @@ pub(super) struct Told {
 }
 
 /// What a call into this module says: the events to print, the notices to
-/// tell, and a stop the dispatcher must take (a key code, a lost lock).
+/// tell, and a stop the dispatcher must take (a key code, a lost lock, the
+/// store). After a stop, nothing more of the tick's runs happens (ruling
+/// 8-11).
 #[derive(Default)]
 pub(super) struct Report {
     pub events: Vec<EventKind>,
     pub told: Vec<Told>,
     pub stop: Option<StopReason>,
+}
+
+/// Where a step stands after a piece of its work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// Go on to the next piece.
+    Go,
+    /// The run waits at its step for the next tick.
+    Wait,
+    /// The run ended, or parked: nothing more of its steps.
+    Over,
 }
 
 /// The arguments an owed `worker_record` is journaled with: the ticket and
@@ -86,27 +179,1166 @@ pub(super) fn sync_arguments(ticket: &ItemId) -> serde_json::Value {
     serde_json::json!({ "ticket": ticket.to_string() })
 }
 
+fn bring_in_arguments(ticket: &ItemId, from: Oid, to: Oid, merges: &[Oid]) -> serde_json::Value {
+    serde_json::json!({
+        "ticket": ticket.to_string(),
+        "from": from.to_string(),
+        "to": to.to_string(),
+        "merges": merges.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    })
+}
+
+fn repo_of<'e>(env: &RunEnv<'e>, source: &RepositoryUrl) -> Option<&'e Repo> {
+    let repos: &'e [Repo] = env.repos;
+    repos.iter().find(|repo| repo.source == *source)
+}
+
+fn store_failed<T, E>(report: &mut Report, result: Result<T, E>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(_) => {
+            report.stop = Some(StopReason::Store);
+            None
+        }
+    }
+}
+
+/// The operator is told, once per reason, that `ticket`'s run waits.
+fn waits_on(report: &mut Report, repo: &Repo, ticket: &ItemId, reason: &str) {
+    report.told.push(Told {
+        subject: format!("run:{}:{ticket}", repo.name),
+        repository: repo.name.clone(),
+        ticket: ticket.clone(),
+        reason: reason.to_owned(),
+        detail: format!("a run on {ticket} in {} waits: {reason}", repo.name),
+    });
+}
+
+fn lock_lost(env: &RunEnv<'_>) -> bool {
+    env.lock.is_some_and(|lock| !lock.still_held())
+}
+
+// -- polling ----------------------------------------------------------------
+
+/// Polls `repo` and records what the poll brought, as the tick's polls do
+/// (K-10). Whether it went: a key answer stops the dispatcher, and any answer
+/// but `ok` leaves the run waiting.
+fn poll(env: &mut RunEnv<'_>, repo: &Repo, report: &mut Report) -> bool {
+    let now = env.clock.now();
+    let request = RequestId::new();
+    if store_failed(report, env.store.begin_poll(&repo.source, request, now)).is_none() {
+        return false;
+    }
+    let code = env.publisher.poll(&repo.root, &request);
+    report.events.push(EventKind::Polled {
+        repository: repo.name.clone(),
+        code,
+    });
+    let finished = env.store.end_poll(&repo.source).and_then(|()| {
+        env.store
+            .repository_polled(&repo.source, now, code.as_str())
+    });
+    if store_failed(report, finished).is_none() {
+        return false;
+    }
+    recorded(env, repo, report);
+    if is_key_code(code) {
+        report.stop = Some(StopReason::Key(code));
+        return false;
+    }
+    code == ResultCode::Ok && report.stop.is_none()
+}
+
+/// Records what a fetch brought into `repo`'s clone.
+fn recorded(env: &RunEnv<'_>, repo: &Repo, report: &mut Report) {
+    let result = Repository::open(&repo.root)
+        .map_err(ObserveError::Git)
+        .and_then(|git| record_fetch(env.store, &git, &repo.source, &repo.remote, &repo.primary));
+    match result {
+        Ok(found) => {
+            if found.commits + found.comment_events + found.change_events > 0 {
+                report.events.push(EventKind::Recorded {
+                    repository: repo.name.clone(),
+                    commits: found.commits,
+                    comments: found.comment_events,
+                    changes: found.change_events,
+                });
+            }
+        }
+        Err(ObserveError::Store(_)) => report.stop = Some(StopReason::Store),
+        Err(_) => {}
+    }
+}
+
+// -- is the ticket still the worker's candidate ----------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Candidacy {
+    Yes,
+    No,
+    /// It could not be read: the run waits.
+    Unknown,
+}
+
+/// The text of `path` at `reference`, when both exist.
+fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
+    let tip = git.refname_to_id(reference).ok()?;
+    let tree = git.find_commit(tip).ok()?.tree().ok()?;
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let blob = git.find_blob(entry.id()).ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+fn ticket_path(ticket: &ItemId) -> String {
+    format!(".manyhands/tickets/{ticket}/ticket.md")
+}
+
+fn parse_ticket(ticket: &ItemId, text: &str) -> Option<Ticket> {
+    match canonical::parse_item(Path::new(&ticket_path(ticket)), text) {
+        Ok(CanonicalItem::Ticket(file)) => Some(file),
+        _ => None,
+    }
+}
+
+/// Whether one `take` alternative lists the ticket as `TicketFilter::matches`
+/// lists an index item (`src/repository/read/items.rs`): its status, type,
+/// project, team, queue, assignee, priority and metadata from the parsed file,
+/// its closure from `closed_at`, its readiness from the index (`ready`), and
+/// the alternative's own factory conditions through `conditions`.
+pub(super) fn matches_take(
+    file: &Ticket,
+    ready: bool,
+    conditions: &dyn Fn(&TakeAlternative) -> bool,
+    alternative: &TakeAlternative,
+) -> bool {
+    let fields = ticket_fields(file);
+    let filter = &alternative.filter;
+    let any_of = |wanted: &[String], stored: Option<&String>| {
+        wanted.is_empty() || stored.is_some_and(|stored| wanted.contains(stored))
+    };
+    let presence = |wanted: &PresenceFilter, stored: Option<&String>| match wanted {
+        PresenceFilter::Any => true,
+        PresenceFilter::AnyOf(list) => list.is_empty() || stored.is_some_and(|s| list.contains(s)),
+        PresenceFilter::Absent => stored.is_none(),
+    };
+    let open = file.closed_at.is_none();
+    let closure = match filter.closure {
+        ClosureFilter::Open => open,
+        ClosureFilter::Closed => !open,
+        ClosureFilter::Closing => false,
+        ClosureFilter::All => true,
+    };
+    closure
+        && any_of(&filter.status, Some(&file.status))
+        && any_of(&filter.ticket_type, Some(&file.ticket_type))
+        && any_of(&filter.project, file.project.as_ref())
+        && any_of(&filter.team, file.team.as_ref())
+        && presence(&filter.queue, fields.queue.as_ref())
+        && presence(&filter.assignee, fields.assignee.as_ref())
+        && (filter.priority.is_empty()
+            || fields
+                .priority
+                .is_some_and(|priority| filter.priority.contains(&priority)))
+        && metadata_holds(file, &filter.metadata)
+        && (filter.readiness.is_none() || ready)
+        && conditions(alternative)
+}
+
+/// The metadata conditions as the index reads them: a key of the file that is
+/// not a relationship or field key, whose scalar (or an element of whose list)
+/// is the text.
+fn metadata_holds(file: &Ticket, wanted: &[crate::repository::MetadataMatch]) -> bool {
+    fn scalar_is(value: &serde_yaml::Value, text: &str) -> bool {
+        match value {
+            serde_yaml::Value::String(string) => string == text,
+            serde_yaml::Value::Number(number) => number.to_string() == text,
+            serde_yaml::Value::Bool(boolean) => (if *boolean { "true" } else { "false" }) == text,
+            _ => false,
+        }
+    }
+    wanted.iter().all(|wanted| {
+        if RELATIONSHIP_KEYS.contains(&wanted.key.as_str())
+            || FIELD_KEYS.contains(&wanted.key.as_str())
+        {
+            return false;
+        }
+        file.unknown.get(wanted.key.as_str()).is_some_and(|value| {
+            wanted.value.as_ref().is_none_or(|text| match value {
+                serde_yaml::Value::Sequence(items) => {
+                    items.iter().any(|item| scalar_is(item, text))
+                }
+                scalar => scalar_is(scalar, text),
+            })
+        })
+    })
+}
+
+/// Whether `ticket` is still `agent`'s to take in `repo` (K-10): the agent
+/// runs here, and some alternative of its `take` lists the ticket as its file
+/// at the published tip (the published ticket branch's, else the published
+/// primary's) has it, with its readiness from the index and the factory
+/// conditions from the store, a run of its own not counted.
+fn candidacy(env: &RunEnv<'_>, agent: &str, ticket: &ItemId, repo: &Repo) -> Candidacy {
+    let Some(definition) = env
+        .serving
+        .serves
+        .get(agent)
+        .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
+        .map(|(_, definition)| definition)
+    else {
+        return Candidacy::No;
+    };
+    let Ok(git) = Repository::open(&repo.root) else {
+        return Candidacy::Unknown;
+    };
+    let text = file_at(&git, &repo.published_branch(ticket), &ticket_path(ticket))
+        .or_else(|| file_at(&git, &repo.published_primary(), &ticket_path(ticket)));
+    let Some(file) = text.and_then(|text| parse_ticket(ticket, &text)) else {
+        return Candidacy::No;
+    };
+    let fields: TicketFields = ticket_fields(&file);
+    if !fields.problems.is_empty() || fields.queue.is_none() || file.closed_at.is_some() {
+        return Candidacy::No;
+    }
+    let Ok(resolved) = env.service.resolve_repository(&repo.root) else {
+        return Candidacy::Unknown;
+    };
+    // Readiness is the index's: its dependencies' state. A ticket the clone
+    // closed but has not published reads as it does open.
+    let ready = match env.service.list_tickets_ordered(
+        &resolved,
+        &TicketFilter {
+            closure: ClosureFilter::All,
+            ..TicketFilter::default()
+        },
+        TicketOrder::Priority,
+    ) {
+        Ok(list) => list.items.iter().any(|item| {
+            item.id.as_deref() == Some(&ticket.to_string())
+                && item
+                    .readiness
+                    .as_ref()
+                    .is_some_and(|readiness| readiness.state == ReadinessState::Ready)
+        }),
+        Err(_) => return Candidacy::Unknown,
+    };
+    let state = StoreChoiceState::new(env.store, env.config);
+    let conditions = |alternative: &TakeAlternative| {
+        (!alternative.person_commented_since
+            || state.person_commented_since(&repo.name, ticket, agent))
+            && alternative
+                .changed_since
+                .as_ref()
+                .is_none_or(|other| state.changed_since(&repo.name, ticket, other))
+    };
+    if definition
+        .take
+        .iter()
+        .any(|alternative| matches_take(&file, ready, &conditions, alternative))
+    {
+        Candidacy::Yes
+    } else {
+        Candidacy::No
+    }
+}
+
+// -- the library's writes ---------------------------------------------------
+
+/// What came of bringing the published branch and primary into a ticket's
+/// branch.
+enum Brought {
+    Done,
+    Conflict(String),
+    Waits,
+}
+
+/// "Bring in" (Part G): `prepare_bring_in`, `owe(bring_in)`, `apply_bring_in`,
+/// `paid`, for the published ticket branch (when there is one) and then the
+/// published primary.
+fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Brought {
+    let Ok(git) = Repository::open(&repo.root) else {
+        return Brought::Waits;
+    };
+    let mut commits = Vec::new();
+    if let Ok(published) = git.refname_to_id(&repo.published_branch(&run.ticket)) {
+        commits.push((
+            published,
+            format!("Merge published ticket branch into ticket {}", run.ticket),
+        ));
+    }
+    let Ok(primary) = git.refname_to_id(&repo.published_primary()) else {
+        return Brought::Waits;
+    };
+    commits.push((primary, format!("Merge primary into ticket {}", run.ticket)));
+    for _ in 0..3 {
+        let plan = env.service.prepare_bring_in(BringIn {
+            root: repo.root.clone(),
+            ticket: run.ticket.clone(),
+            commits: commits.clone(),
+        });
+        match plan {
+            Ok(BringInPlan::Contained) => return Brought::Done,
+            Ok(BringInPlan::Conflict { path, .. }) => return Brought::Conflict(path),
+            Ok(BringInPlan::IdentityRequired) => {
+                waits_on(report, repo, &run.ticket, "identity_required");
+                return Brought::Waits;
+            }
+            Err(error) => {
+                waits_on(
+                    report,
+                    repo,
+                    &run.ticket,
+                    repository_error_code(error.kind).as_str(),
+                );
+                return Brought::Waits;
+            }
+            Ok(BringInPlan::Ready { from, to, merges }) => {
+                let Some(seq) = store_failed(
+                    report,
+                    env.store.owe(
+                        run.run,
+                        OwedKind::BringIn,
+                        &OperationId::new().to_string(),
+                        &bring_in_arguments(&run.ticket, from, to, &merges),
+                    ),
+                ) else {
+                    return Brought::Waits;
+                };
+                match apply_owed_bring_in(env, run, repo, seq, from, to, report) {
+                    Some(true) => return Brought::Done,
+                    // The branch was at neither commit: paid, and the step
+                    // brings in again.
+                    Some(false) => {}
+                    None => return Brought::Waits,
+                }
+            }
+        }
+    }
+    Brought::Waits
+}
+
+/// Sends an owed `bring_in` (`apply_bring_in`) and pays it when its answer
+/// finishes it. `Some(true)` it is done, `Some(false)` the branch was at
+/// neither commit (paid: the step starts again), `None` it waits.
+fn apply_owed_bring_in(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    seq: i64,
+    from: Oid,
+    to: Oid,
+    report: &mut Report,
+) -> Option<bool> {
+    let applied = env
+        .service
+        .apply_bring_in(&repo.root, &run.ticket, from, to);
+    let paid = |report: &mut Report| {
+        store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_some()
+    };
+    match applied {
+        Ok(BringInApplied::Moved | BringInApplied::AlreadyThere) => paid(report).then_some(true),
+        Ok(BringInApplied::IdentityRequired) => {
+            waits_on(report, repo, &run.ticket, "identity_required");
+            None
+        }
+        Err(error) if error.kind == RepositoryErrorKind::MismatchedAuthoringContext => {
+            paid(report).then_some(false)
+        }
+        Err(error) => {
+            waits_on(
+                report,
+                repo,
+                &run.ticket,
+                repository_error_code(error.kind).as_str(),
+            );
+            None
+        }
+    }
+}
+
+enum Recorded {
+    Done,
+    Closed,
+    Waits,
+}
+
+/// The worker record (K-3): unless the ticket's file at the branch's tip
+/// already names the worker, `owe(worker_record)` and write it.
+fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Recorded {
+    let Ok(git) = Repository::open(&repo.root) else {
+        return Recorded::Waits;
+    };
+    let identity = FactoryIdentity::worker(&run.worker).text();
+    let names_worker = file_at(&git, &Repo::branch(&run.ticket), &ticket_path(&run.ticket))
+        .and_then(|text| parse_ticket(&run.ticket, &text))
+        .is_some_and(|file| {
+            ticket_fields(&file)
+                .worker
+                .is_some_and(|record| record.worker == identity)
+        });
+    if names_worker {
+        return Recorded::Done;
+    }
+    let since = env.clock.now();
+    let operation = OperationId::new();
+    let Some(seq) = store_failed(
+        report,
+        env.store.owe(
+            run.run,
+            OwedKind::WorkerRecord,
+            &operation.to_string(),
+            &worker_record_arguments(&run.ticket, Some((&run.worker, since))),
+        ),
+    ) else {
+        return Recorded::Waits;
+    };
+    send_record(env, run, repo, seq, operation, identity, since, report)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_record(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    seq: i64,
+    operation: OperationId,
+    identity: String,
+    since: OffsetDateTime,
+    report: &mut Report,
+) -> Recorded {
+    let written = env.service.write_worker_record(WorkerRecordRequest {
+        root: repo.root.clone(),
+        ticket: run.ticket.clone(),
+        operation_id: operation,
+        record: Some(WorkerRecordValue {
+            worker: identity,
+            since,
+        }),
+    });
+    let paid = |report: &mut Report| {
+        store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_some()
+    };
+    match written {
+        Ok(WorkerRecordOutcome::Written(_) | WorkerRecordOutcome::AlreadySo) => {
+            if paid(report) {
+                Recorded::Done
+            } else {
+                Recorded::Waits
+            }
+        }
+        // The index hand-off is still owed: the same ID is sent again at the
+        // next tick, and the save's recovery finishes it.
+        Ok(WorkerRecordOutcome::IndexPending) => Recorded::Waits,
+        Ok(WorkerRecordOutcome::IdentityRequired) => {
+            waits_on(report, repo, &run.ticket, "identity_required");
+            Recorded::Waits
+        }
+        Err(error) if error.kind == RepositoryErrorKind::TicketClosed => {
+            if paid(report) {
+                Recorded::Closed
+            } else {
+                Recorded::Waits
+            }
+        }
+        Err(error) => {
+            waits_on(
+                report,
+                repo,
+                &run.ticket,
+                repository_error_code(error.kind).as_str(),
+            );
+            Recorded::Waits
+        }
+    }
+}
+
+// -- publishing -------------------------------------------------------------
+
+/// Records as the dispatcher's every commit the branch holds that no
+/// published ref reaches and that is authored exactly as the dispatcher (R-27).
+fn record_dispatcher_commits(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) -> bool {
+    let Ok(git) = Repository::open(&repo.root) else {
+        return false;
+    };
+    let Ok(tip) = git.refname_to_id(&Repo::branch(&run.ticket)) else {
+        return false;
+    };
+    let Ok(mut walk) = git.revwalk() else {
+        return false;
+    };
+    if walk.push(tip).is_err() {
+        return false;
+    }
+    if let Ok(references) = git.references_glob(&format!("refs/remotes/{}/*", repo.remote)) {
+        for reference in references.flatten() {
+            if let Some(target) = reference
+                .resolve()
+                .ok()
+                .and_then(|resolved| resolved.target())
+            {
+                let _ = walk.hide(target);
+            }
+        }
+    }
+    let commits: Vec<Oid> = walk
+        .flatten()
+        .filter(|oid| {
+            git.find_commit(*oid).is_ok_and(|commit| {
+                let author = commit.author();
+                author.name() == Some(DISPATCHER_NAME) && author.email() == Some(FACTORY_EMAIL)
+            })
+        })
+        .collect();
+    if commits.is_empty() {
+        return true;
+    }
+    store_failed(
+        report,
+        env.store
+            .record_published(&repo.source, None, &commits, None),
+    )
+    .is_some()
+}
+
+/// Whether the branch holds nothing its published copy lacks (ruling 8-7).
+fn nothing_to_publish(git: &Repository, repo: &Repo, ticket: &ItemId) -> bool {
+    let (Ok(local), Ok(published)) = (
+        git.refname_to_id(&Repo::branch(ticket)),
+        git.refname_to_id(&repo.published_branch(ticket)),
+    ) else {
+        return false;
+    };
+    local == published || git.graph_descendant_of(published, local).unwrap_or(false)
+}
+
+/// How a synchronization ended, once K-12's effect of its answers is done.
+enum Synced {
+    /// Published (or already so), paid.
+    Done,
+    /// Stopped by `merge_required` or `push_rejected`; cancelled, sent once
+    /// more, paid: the branches are brought in again and a new request sent.
+    Retry,
+    /// `ticket_closed`; cancelled, sent once more, paid.
+    Closed,
+    /// `remote_branch_deleted`; cancelled, sent once more, paid.
+    Deleted,
+    /// The run waits; the write stays owed or is paid, as the answer made it.
+    Waits,
+}
+
+/// Sends `request` for `run` and gives each answer K-12's effect. `carried`:
+/// the request was owed from an earlier tick (sent again by `pay_owed`), so a
+/// `discovery_pending` that still stands after its sendings is told.
+fn send_sync(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    seq: i64,
+    request: RequestId,
+    carried: bool,
+    report: &mut Report,
+) -> Synced {
+    let key = request.to_string();
+    let mut pending = false;
+    loop {
+        let sent = env.counts.sendings.entry(key.clone()).or_default();
+        if *sent >= SENDINGS {
+            if pending && carried {
+                waits_on(
+                    report,
+                    repo,
+                    &run.ticket,
+                    ResultCode::DiscoveryPending.as_str(),
+                );
+            }
+            return Synced::Waits;
+        }
+        *sent += 1;
+        let code = env.publisher.sync(&repo.root, &run.ticket, &request);
+        match code {
+            ResultCode::Ok | ResultCode::AlreadyApplied => {
+                recorded(env, repo, report);
+                return if store_failed(report, env.store.paid(run.run, seq, env.clock.now()))
+                    .is_some()
+                {
+                    Synced::Done
+                } else {
+                    Synced::Waits
+                };
+            }
+            ResultCode::DiscoveryPending => {
+                // Published: the same request is sent again.
+                recorded(env, repo, report);
+                pending = true;
+            }
+            code if is_key_code(code) => {
+                report.stop = Some(StopReason::Key(code));
+                return Synced::Waits;
+            }
+            code if code.failure_class() == Some(FailureClass::Transient)
+                && code != ResultCode::PollYielding =>
+            {
+                return Synced::Waits;
+            }
+            code => {
+                // Any other answer: cancel, send once more, and whatever that
+                // answers the write is paid and the reservation free.
+                env.publisher.cancel(&request);
+                env.publisher.sync(&repo.root, &run.ticket, &request);
+                if store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_none() {
+                    return Synced::Waits;
+                }
+                return match code {
+                    ResultCode::MergeRequired | ResultCode::PushRejected => Synced::Retry,
+                    ResultCode::TicketClosed => Synced::Closed,
+                    ResultCode::RemoteBranchDeleted => Synced::Deleted,
+                    other => {
+                        waits_on(report, repo, &run.ticket, other.as_str());
+                        Synced::Waits
+                    }
+                };
+            }
+        }
+    }
+}
+
+/// What publishing a ticket's branch came to.
+enum Published {
+    Done,
+    Closed,
+    Deleted,
+    Conflict(String),
+    Waits,
+}
+
+/// "Publish" (Part G): record the dispatcher's commits, check the lock,
+/// `owe(sync)`, send, and give each answer its effect. A request that stops
+/// at `merge_required` is followed by a poll, a bring-in and a new request,
+/// at most four requests in a tick.
+fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Published {
+    loop {
+        if !record_dispatcher_commits(env, run, repo, report) {
+            return Published::Waits;
+        }
+        let Ok(git) = Repository::open(&repo.root) else {
+            return Published::Waits;
+        };
+        if nothing_to_publish(&git, repo, &run.ticket) {
+            return Published::Done;
+        }
+        let tries = env.counts.publications.entry(run.run).or_default();
+        if *tries >= SENDINGS {
+            return Published::Waits;
+        }
+        *tries += 1;
+        if lock_lost(env) {
+            report.stop = Some(StopReason::LockLost);
+            return Published::Waits;
+        }
+        let request = RequestId::new();
+        let Some(seq) = store_failed(
+            report,
+            env.store.owe(
+                run.run,
+                OwedKind::Sync,
+                &request.to_string(),
+                &sync_arguments(&run.ticket),
+            ),
+        ) else {
+            return Published::Waits;
+        };
+        match send_sync(env, run, repo, seq, request, false, report) {
+            Synced::Done => return Published::Done,
+            Synced::Closed => return Published::Closed,
+            Synced::Deleted => return Published::Deleted,
+            Synced::Waits => return Published::Waits,
+            Synced::Retry => {
+                if !poll(env, repo, report) {
+                    return Published::Waits;
+                }
+                match bring_in(env, run, repo, report) {
+                    Brought::Done => {}
+                    Brought::Conflict(path) => return Published::Conflict(path),
+                    Brought::Waits => return Published::Waits,
+                }
+            }
+        }
+    }
+}
+
+// -- the tick's calls -------------------------------------------------------
+
 /// Tick step 2: every write an unended run owes is sent again under its ID
 /// with its arguments, the library writes first and then the synchronizations,
 /// before any poll (K-9, Part H). A write the answer finishes is paid.
-pub(super) fn pay_owed(_env: &mut RunEnv<'_>, _report: &mut Report) {}
+pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
+    let Some(runs) = store_failed(report, env.store.unended_runs()) else {
+        return;
+    };
+    for run in &runs {
+        let Some(repo) = repo_of(env, &run.source) else {
+            continue;
+        };
+        for owed in run.owed.iter().filter(|owed| owed.paid_at.is_none()) {
+            if report.stop.is_some() {
+                return;
+            }
+            let arguments = &owed.arguments;
+            match owed.kind {
+                OwedKind::WorkerRecord => {
+                    let record = arguments.get("record").filter(|record| !record.is_null());
+                    let (Some(worker), Some(since), Ok(operation)) = (
+                        record.and_then(|record| record["worker"].as_str()),
+                        record
+                            .and_then(|record| record["since"].as_str())
+                            .and_then(|text| {
+                                OffsetDateTime::parse(
+                                    text,
+                                    &time::format_description::well_known::Rfc3339,
+                                )
+                                .ok()
+                            }),
+                        OperationId::parse(&owed.id),
+                    ) else {
+                        continue;
+                    };
+                    send_record(
+                        env,
+                        run,
+                        repo,
+                        owed.seq,
+                        operation,
+                        worker.to_owned(),
+                        since,
+                        report,
+                    );
+                }
+                OwedKind::BringIn => {
+                    let oid =
+                        |name: &str| arguments[name].as_str().and_then(|t| Oid::from_str(t).ok());
+                    if let (Some(from), Some(to)) = (oid("from"), oid("to")) {
+                        apply_owed_bring_in(env, run, repo, owed.seq, from, to, report);
+                    }
+                }
+                OwedKind::Sync => {}
+            }
+        }
+    }
+    for run in &runs {
+        let Some(repo) = repo_of(env, &run.source) else {
+            continue;
+        };
+        for owed in run
+            .owed
+            .iter()
+            .filter(|owed| owed.paid_at.is_none() && owed.kind == OwedKind::Sync)
+        {
+            if report.stop.is_some() {
+                return;
+            }
+            let Ok(request) = RequestId::parse(&owed.id) else {
+                continue;
+            };
+            send_sync(env, run, repo, owed.seq, request, true, report);
+        }
+    }
+}
 
 /// Tick step 4: carries `run`, which is not ended, forward from its step as
 /// far as it can go (K-10, K-11). A run whose owed write is unpaid waits at
-/// its step. Task 8 builds the rows `holding` and `started`; the later steps
-/// are Tasks 9 and 10's.
-pub(super) fn advance(_env: &mut RunEnv<'_>, _run: &RunProgress, _report: &mut Report) {}
+/// its step. `polled`: the repository was just polled for this run (by
+/// `begin`), so `holding` does not poll again (ruling 8-6).
+pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, report: &mut Report) {
+    if report.stop.is_some() || run.owed.iter().any(|owed| owed.paid_at.is_none()) {
+        return;
+    }
+    let Some(repo) = repo_of(env, &run.source) else {
+        return;
+    };
+    if run.kind == RunKind::Release {
+        let_go(env, run, report);
+        return;
+    }
+    match run.step {
+        RunStep::Holding => {
+            if holding(env, run, repo, polled, report) == Flow::Go {
+                started(env, run, repo, report);
+            }
+        }
+        RunStep::Started => started(env, run, repo, report),
+        RunStep::Parked => parked(env, run, repo, report),
+        RunStep::LettingGo => let_go(env, run, report),
+        // `running` on is Tasks 9 and 10's.
+        _ => {}
+    }
+}
+
+/// The `holding` row (K-10) up to the start of the host.
+fn holding(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    polled: bool,
+    report: &mut Report,
+) -> Flow {
+    if !polled && !poll(env, repo, report) {
+        return Flow::Wait;
+    }
+    match candidacy(env, &run.agent, &run.ticket, repo) {
+        Candidacy::Yes => {}
+        Candidacy::No => return not_started(env, run, report),
+        Candidacy::Unknown => return Flow::Wait,
+    }
+    if !has_branch(env, run, repo, report) {
+        return Flow::Wait;
+    }
+    match bring_in(env, run, repo, report) {
+        Brought::Done => {}
+        Brought::Conflict(path) => return park(env, run, "conflict", Some(path), report),
+        Brought::Waits => return Flow::Wait,
+    }
+    match write_record(env, run, repo, report) {
+        Recorded::Done => {}
+        Recorded::Closed => return not_started(env, run, report),
+        Recorded::Waits => return Flow::Wait,
+    }
+    match publish(env, run, repo, report) {
+        Published::Done => {}
+        Published::Closed => return not_started(env, run, report),
+        Published::Deleted => return park(env, run, "remote_branch_deleted", None, report),
+        Published::Conflict(path) => return park(env, run, "conflict", Some(path), report),
+        Published::Waits => return Flow::Wait,
+    }
+    let now = env.clock.now();
+    let (Ok(git), Some(definition)) = (
+        Repository::open(&repo.root),
+        env.serving
+            .serves
+            .get(&run.agent)
+            .and_then(|served| served.iter().find(|(name, _)| *name == repo.name)),
+    ) else {
+        return Flow::Wait;
+    };
+    // A branch published for the first time has no tracking ref until a
+    // fetch: the poll that brings it in is the dispatcher's.
+    if git
+        .refname_to_id(&repo.published_branch(&run.ticket))
+        .is_err()
+        && !poll(env, repo, report)
+    {
+        return Flow::Wait;
+    }
+    let (Ok(primary), Ok(branch)) = (
+        git.refname_to_id(&repo.published_primary()),
+        git.refname_to_id(&repo.published_branch(&run.ticket)),
+    ) else {
+        return Flow::Wait;
+    };
+    let given: BTreeMap<String, Oid> = [
+        (repo.primary_ref(), primary),
+        (Repo::branch(&run.ticket), branch),
+    ]
+    .into_iter()
+    .collect();
+    let folders = match prepare_folders(env.directory, &run.worker) {
+        Ok(folders) => folders,
+        Err(_) => {
+            waits_on(report, repo, &run.ticket, "prepare_failed");
+            return Flow::Wait;
+        }
+    };
+    if write_pack_in(&git, &given, &folders).is_err() {
+        waits_on(report, repo, &run.ticket, "pack_failed");
+        return Flow::Wait;
+    }
+    drop((definition, git));
+    let advanced = env.store.advance(
+        run.run,
+        RunStep::Started,
+        now,
+        &StepChange {
+            given: Some(given),
+            window_began: Some(now),
+            ..StepChange::default()
+        },
+    );
+    if store_failed(report, advanced).is_none() {
+        return Flow::Wait;
+    }
+    Flow::Go
+}
+
+/// A ticket with no local branch gets one first, at the published ticket
+/// branch's tip, else the published primary's (ruling 8-1).
+fn has_branch(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> bool {
+    let Ok(git) = Repository::open(&repo.root) else {
+        return false;
+    };
+    if git.refname_to_id(&Repo::branch(&run.ticket)).is_ok() {
+        return true;
+    }
+    let tip = git
+        .refname_to_id(&repo.published_branch(&run.ticket))
+        .or_else(|_| git.refname_to_id(&repo.published_primary()));
+    let Ok(tip) = tip else { return false };
+    match env.service.adopt_context(&repo.root, &run.ticket, tip) {
+        Ok(_) => true,
+        Err(error) => {
+            waits_on(
+                report,
+                repo,
+                &run.ticket,
+                repository_error_code(error.kind).as_str(),
+            );
+            false
+        }
+    }
+}
+
+/// The `started` row: what the host is given, `WorkerHost::start`, and
+/// `run_started`; a host that fails to start ends the run `failed` with
+/// outcome `no_change` and sends it to letting go (ruling 8-10).
+fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    // Read again: `holding` has written what this row needs.
+    let Some(Some(run)) = store_failed(report, env.store.run_progress(run.run)) else {
+        return;
+    };
+    let Some(given) = run.given.clone() else {
+        return;
+    };
+    let Some(definition) = env
+        .serving
+        .serves
+        .get(&run.agent)
+        .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
+        .map(|(_, definition)| definition)
+    else {
+        return;
+    };
+    let Ok(git) = Repository::open(&repo.root) else {
+        return;
+    };
+    let file = file_at(&git, &Repo::branch(&run.ticket), &ticket_path(&run.ticket))
+        .and_then(|text| parse_ticket(&run.ticket, &text));
+    let folders = WorkerFolders {
+        input: env.directory.join("exchange").join(&run.worker).join("in"),
+        output: env.directory.join("exchange").join(&run.worker).join("out"),
+        work: env.directory.join("workers").join(&run.worker),
+    };
+    let mut request = RunRequest {
+        run: run.run,
+        worker: run.worker.clone(),
+        identity: FactoryIdentity::worker(&run.worker),
+        folders,
+        ticket: run.ticket.clone(),
+        primary: repo.primary.clone(),
+        prompt: String::new(),
+    };
+    let slug = file
+        .as_ref()
+        .and_then(|file| file.unknown.get("slug"))
+        .and_then(|slug| slug.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    request.prompt = definition.prompt.render(&PromptValues {
+        ticket: run.ticket.to_string(),
+        slug,
+        title: file.map(|file| file.title).unwrap_or_default(),
+        repo: repo.name.clone(),
+        worktree: request.worktree().display().to_string(),
+        agent: run.agent.clone(),
+        worker: run.worker.clone(),
+    });
+    let _ = given;
+    let now = env.clock.now();
+    match env.host.start(&request) {
+        Ok(live) => {
+            env.live.push((run.run, live));
+            let advanced =
+                env.store
+                    .advance(run.run, RunStep::Running, now, &StepChange::default());
+            if store_failed(report, advanced).is_some() {
+                report.events.push(EventKind::RunStarted {
+                    worker: run.worker.clone(),
+                    agent: run.agent.clone(),
+                    repository: repo.name.clone(),
+                    ticket: run.ticket.clone(),
+                    run: run.run,
+                });
+            }
+        }
+        Err(failure) => {
+            let advanced = env.store.advance(
+                run.run,
+                RunStep::LettingGo,
+                now,
+                &StepChange {
+                    ended: Some(RunEnded::Failed(failure.code().to_owned())),
+                    outcome: Some(RunOutcome::NoChange),
+                    ..StepChange::default()
+                },
+            );
+            if store_failed(report, advanced).is_none() {
+                return;
+            }
+            waits_on(report, repo, &run.ticket, failure.code());
+            letting_go(env, run.run, report);
+        }
+    }
+}
+
+/// The run ends `not_started` with outcome `no_change`, and its ticket is let
+/// go (K-10, K-12).
+fn not_started(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) -> Flow {
+    let advanced = env.store.advance(
+        run.run,
+        RunStep::LettingGo,
+        env.clock.now(),
+        &StepChange {
+            ended: Some(RunEnded::NotStarted),
+            outcome: Some(RunOutcome::NoChange),
+            ..StepChange::default()
+        },
+    );
+    if store_failed(report, advanced).is_some() {
+        letting_go(env, run.run, report);
+    }
+    Flow::Over
+}
+
+/// Calls the letting go of a run at `letting_go`.
+fn letting_go(env: &mut RunEnv<'_>, run: i64, report: &mut Report) {
+    if let Some(Some(progress)) = store_failed(report, env.store.run_progress(run)) {
+        let_go(env, &progress, report);
+    }
+}
+
+/// A ticket parks (K-11): step `parked` with the run, the reason and the path;
+/// the run ended `not_started`, with outcome `parked`.
+fn park(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    reason: &str,
+    path: Option<String>,
+    report: &mut Report,
+) -> Flow {
+    let advanced = env.store.advance(
+        run.run,
+        RunStep::Parked,
+        env.clock.now(),
+        &StepChange {
+            ended: Some(RunEnded::NotStarted),
+            outcome: Some(RunOutcome::Parked),
+            ticket: vec![TicketChange::Park(TicketPark {
+                run: run.run,
+                reason: reason.to_owned(),
+                path,
+            })],
+            ..StepChange::default()
+        },
+    );
+    if store_failed(report, advanced).is_some()
+        && let Some(repo) = repo_of(env, &run.source)
+    {
+        parked(env, run, repo, report);
+    }
+    Flow::Over
+}
+
+/// The `parked` row, for a run with no pass: the park's state is written, so
+/// the hold is released, `parked` is printed, and the run ends with
+/// `run_ended`. (The new tickets of a pass are Task 10's.)
+fn parked(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    let reason = env
+        .store
+        .ticket_state(&run.source, &run.ticket)
+        .ok()
+        .flatten()
+        .and_then(|state| state.parked)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|park| park["reason"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let advanced = env.store.advance(
+        run.run,
+        RunStep::Ended,
+        env.clock.now(),
+        &StepChange {
+            ticket: vec![TicketChange::Release],
+            ..StepChange::default()
+        },
+    );
+    if store_failed(report, advanced).is_none() {
+        return;
+    }
+    report.events.push(EventKind::Parked {
+        repository: repo.name.clone(),
+        ticket: run.ticket.clone(),
+        run: run.run,
+        reason,
+    });
+    ended(env, run.run, report);
+}
+
+/// `run_ended` is printed at every `ended`, whatever step it came from.
+fn ended(env: &RunEnv<'_>, run: i64, report: &mut Report) {
+    if let Some(Some(progress)) = store_failed(report, env.store.run_progress(run))
+        && let (Some(end), Some(outcome)) = (progress.ended, progress.outcome)
+    {
+        report.events.push(EventKind::RunEnded {
+            worker: progress.worker,
+            run: progress.run,
+            end,
+            outcome,
+        });
+    }
+}
 
 /// Tick step 7, the `(begin)` row: polls the ticket's repository and records
-/// it, reads the ticket from the index, and when it is still `worker`'s
-/// candidate starts the run (`start_run`, kind `run`) at `holding`.
+/// it, reads the ticket, and when it is still `worker`'s candidate starts the
+/// run (`start_run`, kind `run`) at `holding` and carries it as far as
+/// `running` (ruling 8-2).
 pub(super) fn begin(
-    _env: &mut RunEnv<'_>,
-    _worker: &str,
-    _agent: &str,
-    _candidate: &Candidate,
-    _report: &mut Report,
+    env: &mut RunEnv<'_>,
+    worker: &str,
+    agent: &str,
+    candidate: &Candidate,
+    report: &mut Report,
 ) {
+    if report.stop.is_some() {
+        return;
+    }
+    let Some(repo) = env
+        .repos
+        .iter()
+        .find(|repo| repo.name == candidate.repository)
+    else {
+        return;
+    };
+    if !poll(env, repo, report) {
+        return;
+    }
+    if candidacy(env, agent, &candidate.ticket, repo) != Candidacy::Yes {
+        return;
+    }
+    let started = env.store.start_run(
+        &repo.source,
+        &candidate.ticket,
+        agent,
+        worker,
+        RunKind::Run,
+        env.clock.now(),
+    );
+    let Some(run) = store_failed(report, started) else {
+        return;
+    };
+    if let Some(Some(progress)) = store_failed(report, env.store.run_progress(run)) {
+        advance(env, &progress, true, report);
+    }
 }
 
 /// Tick step 6: starts the `release` run of `worker`, which lets go of
@@ -140,6 +1372,7 @@ pub(super) fn let_go(_env: &mut RunEnv<'_>, run: &RunProgress, _report: &mut Rep
 
 /// The calls the stubs of Task 9's code record, for Task 8's tables to ask
 /// whether letting go was called (and for whom), until Task 9 builds it.
+/// Task 9's real `let_go` and `release` keep recording here.
 #[cfg(test)]
 pub(super) mod calls {
     use std::cell::RefCell;

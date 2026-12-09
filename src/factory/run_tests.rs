@@ -2104,7 +2104,7 @@ fn merge_required_once(checks: &mut Checks) {
             log[..last]
                 .iter()
                 .rposition(|sent| matches!(sent, Sent::Sync { .. }))
-                .map_or(false, |before| {
+                .is_some_and(|before| {
                     log[before..last]
                         .iter()
                         .any(|sent| matches!(sent, Sent::Poll { .. }))
@@ -2285,7 +2285,7 @@ fn busy_waits(checks: &mut Checks) {
     checks.that(
         "and the resend is the first call of the tick, before any poll",
         matches!(
-            (log.get(mark), log.first().is_some()),
+            (log.get(mark), !log.is_empty()),
             (Some(Sent::Sync { .. }), true)
         ),
     );
@@ -2468,13 +2468,14 @@ fn a_lost_lock_stops(checks: &mut Checks) {
 fn a_host_that_fails_to_start(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded();
     let starts = Rc::default();
-    let (ended, held, ticks, second) = drive(
+    let (ended, held, ticks, second, asked) = drive(
         &rw,
         Opts::new().host(HostKind::Refusing).starts(&starts),
         |dispatcher| {
             let first = dispatcher.tick();
             let ended = rw.run(run);
             let held = rw.holder(&ticket);
+            let asked = starts.borrow().len();
             // What Task 9's letting go does to a run that ended before it
             // started: the run is over. The ticket still matches its agent,
             // so its worker keeps the hold, and its next choice is the ticket.
@@ -2488,7 +2489,7 @@ fn a_host_that_fails_to_start(checks: &mut Checks) {
                 )
                 .unwrap();
             dispatcher.tick();
-            (ended, held, vec![first], rw.runs().len())
+            (ended, held, vec![first], rw.runs().len(), asked)
         },
     );
     checks.equal(
@@ -2511,11 +2512,7 @@ fn a_host_that_fails_to_start(checks: &mut Checks) {
             matches!(kind, EventKind::RunStarted { .. })
         }),
     );
-    checks.equal(
-        "the host was asked to start it once",
-        starts.borrow().len(),
-        1,
-    );
+    checks.equal("the host was asked to start it once", asked, 1);
     checks.equal(
         "the operator is told once under run:, with the host's code",
         rw.told(&rw.run_subject(&ticket)),

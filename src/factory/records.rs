@@ -935,6 +935,31 @@ impl FactoryStore {
         )?)
     }
 
+    /// The tickets whose state holds a flag or a park, with that state, by
+    /// source and ticket (K-14: every one is told once).
+    pub fn marked_tickets(
+        &self,
+    ) -> Result<Vec<(RepositoryUrl, ItemId, TicketStateRecord)>, FactoryStoreError> {
+        if !self.has_dispatcher()? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT source, ticket FROM ticket_state
+             WHERE flagged IS NOT NULL OR parked IS NOT NULL ORDER BY source, ticket",
+        )?;
+        let keys: Vec<(String, String)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut marked = Vec::new();
+        for (source, ticket) in keys {
+            let (source, ticket) = (read_source(&source)?, read_ticket(&ticket)?);
+            if let Some(state) = ticket_state_in(&self.connection, &source, &ticket)? {
+                marked.push((source, ticket, state));
+            }
+        }
+        Ok(marked)
+    }
+
     /// Whether a run of `worker` is not ended (its step is not `ended`).
     pub fn worker_has_unended_run(&self, worker: &str) -> Result<bool, FactoryStoreError> {
         if !self.has_runs()? {
