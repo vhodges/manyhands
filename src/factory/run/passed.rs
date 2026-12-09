@@ -56,6 +56,7 @@ fn delete_refs(run: &RunProgress, repo: &Repo, report: &mut Report) -> bool {
 /// published primary (a conflict parks), and into each new ticket's the
 /// published primary. Then the run is `integrated`.
 pub(super) fn passed(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    crash!(report.step(RunStep::Passed));
     let Some(pass) = run.pass.clone() else {
         return;
     };
@@ -165,6 +166,7 @@ pub(super) fn integrated(
     repo: &Repo,
     report: &mut Report,
 ) {
+    crash!(report.step(RunStep::Integrated));
     let Some(pass) = run.pass.as_ref() else {
         return;
     };
@@ -208,6 +210,7 @@ pub(super) fn integrated(
     if store_failed(report, advanced).is_none() {
         return;
     }
+    crash!(report.at(super::crash::Where::AfterPublishedWrite));
     report.events.push(EventKind::Published {
         repository: repo.name.clone(),
         ticket: run.ticket.clone(),
@@ -225,6 +228,7 @@ pub(super) fn finish_published(
     repo: &Repo,
     report: &mut Report,
 ) {
+    crash!(report.step(RunStep::Published));
     forgets_the_waits(report, repo, &run.ticket);
     let advanced = env.store.advance(
         run.run,

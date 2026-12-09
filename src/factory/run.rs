@@ -8,6 +8,12 @@
 //! it holds; and [`let_go`] is a run's `letting_go` step. Each step's work is
 //! done in order, and every call's answer has the effect K-12 gives it.
 //!
+//! Part H (restart, K-13): every owed write is sent again under its recorded ID
+//! by [`pay_owed`] and each run goes on from its step; a run at `started` or
+//! `running` with no live handle was ended with the dispatcher that started it,
+//! and the host is asked to pack out ([`after::interrupted`]), never to start
+//! again.
+//!
 //! Task 8 builds the rows `(begin)`, `holding`, `started` and `parked` (for a
 //! run with no pass). Task 9 builds, in the `after` submodule, the rows
 //! `running`, `returned`, `refused` and `letting_go` ([`release`], [`let_go`])
@@ -16,6 +22,28 @@
 //! tickets of a pass) and `published`.
 //!
 //! Nothing here depends on GPUI.
+
+/// Ends the process at a fail point of the restart tests, returning `$ret`
+/// (or nothing) from the function it is in. A fail point is only there under
+/// test.
+macro_rules! crash {
+    ($report:ident . $hook:ident ( $($arg:expr),* )) => {
+        #[cfg(test)]
+        {
+            if $report.$hook($($arg),*) {
+                return;
+            }
+        }
+    };
+    ($report:ident . $hook:ident ( $($arg:expr),* ), $ret:expr) => {
+        #[cfg(test)]
+        {
+            if $report.$hook($($arg),*) {
+                return $ret;
+            }
+        }
+    };
+}
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -576,6 +604,7 @@ fn bring_in(
                 ) else {
                     return Brought::Waits;
                 };
+                crash!(report.before_call(OwedKind::BringIn), Brought::Waits);
                 match apply_owed_bring_in(env, run, repo, ticket, seq, from, to, report) {
                     Some(true) => return Brought::Done,
                     // The branch was at neither commit: paid, and the step
@@ -609,7 +638,10 @@ fn apply_owed_bring_in(
         store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_some()
     };
     match applied {
-        Ok(BringInApplied::Moved | BringInApplied::AlreadyThere) => paid(report).then_some(true),
+        Ok(BringInApplied::Moved | BringInApplied::AlreadyThere) => {
+            crash!(report.before_paid(OwedKind::BringIn), None);
+            paid(report).then_some(true)
+        }
         Ok(BringInApplied::IdentityRequired) => {
             waits_on(report, repo, &run.ticket, "identity_required");
             None
@@ -682,6 +714,7 @@ fn write_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
     ) else {
         return Recorded::Waits;
     };
+    crash!(report.before_call(OwedKind::WorkerRecord), Recorded::Waits);
     send_record(
         env,
         run,
@@ -714,6 +747,7 @@ fn send_record(
     };
     match written {
         Ok(WorkerRecordOutcome::Written(_) | WorkerRecordOutcome::AlreadySo) => {
+            crash!(report.before_paid(OwedKind::WorkerRecord), Recorded::Waits);
             if paid(report) {
                 Recorded::Done
             } else {
@@ -872,6 +906,7 @@ fn send_sync(
                     forgets_the_waits(report, repo, &run.ticket);
                 }
                 recorded(env, repo, report);
+                crash!(report.before_paid(OwedKind::Sync), Synced::Waits);
                 return if store_failed(report, env.store.paid(run.run, seq, env.clock.now()))
                     .is_some()
                 {
@@ -1047,6 +1082,7 @@ fn publish(
         ) else {
             return Published::Waits;
         };
+        crash!(report.before_call(OwedKind::Sync), Published::Waits);
         match send_sync(env, run, repo, ticket, seq, request, false, report) {
             Synced::Done => return Published::Done,
             // A new ticket cannot be closed or have its branch deleted by
@@ -1107,6 +1143,8 @@ fn owed_ticket(
 /// with its arguments, the library writes first and then the synchronizations,
 /// before any poll (K-9, Part H). A write the answer finishes is paid.
 pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
+    #[cfg(test)]
+    report.no_step();
     let Some(runs) = store_failed(report, env.store.unended_runs()) else {
         return;
     };
@@ -1229,8 +1267,13 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
                 started(env, run, repo, report);
             }
         }
-        RunStep::Started => started(env, run, repo, report),
-        RunStep::Running => running(env, run, repo, report),
+        // A run at `started` or `running` with no live handle was ended with
+        // the dispatcher that started it: the host is asked to pack out, never
+        // to start again (K-13, ruling 11-2).
+        RunStep::Started if !env.live.iter().any(|(id, _)| *id == run.run) => {
+            interrupted(env, run, repo, report);
+        }
+        RunStep::Started | RunStep::Running => running(env, run, repo, report),
         RunStep::Returned => returned(env, run, repo, report),
         RunStep::Refused => refused(env, run, repo, report),
         RunStep::Parked => parked(env, run, repo, None, report),
@@ -1275,6 +1318,7 @@ fn holding(
     polled: bool,
     report: &mut Report,
 ) -> Flow {
+    crash!(report.step(RunStep::Holding), Flow::Wait);
     if !polled && !poll_run(env, repo, &run.ticket, report) {
         return Flow::Wait;
     }
@@ -1393,6 +1437,7 @@ fn has_branch(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Rep
 /// `run_started`; a host that fails to start ends the run `failed` with
 /// outcome `no_change` and sends it to letting go (ruling 8-10).
 fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    crash!(report.step(RunStep::Started));
     // Read again: `holding` has written what this row needs.
     let Some(Some(run)) = store_failed(report, env.store.run_progress(run.run)) else {
         return;
@@ -1448,6 +1493,7 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
     match env.host.start(&request) {
         Ok(live) => {
             env.live.push((run.run, live));
+            crash!(report.at(crash::Where::AfterStart));
             let advanced =
                 env.store
                     .advance(run.run, RunStep::Running, now, &StepChange::default());
@@ -1554,6 +1600,7 @@ fn parked(
     reason: Option<String>,
     report: &mut Report,
 ) {
+    crash!(report.step(RunStep::Parked));
     if !publish_new_tickets(env, run, repo, report) {
         return;
     }
@@ -1654,8 +1701,11 @@ mod after;
 mod passed;
 
 pub(super) use after::release;
-use after::{closed_before_a_run, let_go, refused, returned, running};
+use after::{closed_before_a_run, interrupted, let_go, refused, returned, running};
 use passed::{finish_published, integrated, passed, publish_new_tickets};
+
+#[cfg(test)]
+pub(super) use crash::stop_at;
 
 /// The calls `let_go` and `release` record, for the tables to ask whether
 /// letting go was called (and for whom), and how many times the guard was.
@@ -1702,5 +1752,135 @@ pub(super) mod calls {
     pub(in super::super) fn forget() {
         CALLS.with(|calls| calls.borrow_mut().clear());
         GUARDS.with(|guards| guards.set(0));
+    }
+}
+
+/// The fail points of the restart tests (R-20): a test arms one with
+/// [`stop_at`], and the run's steps then return, at that place, as if the
+/// process had ended: the tick stops there (the same stop a lost store gives)
+/// and nothing more of it is done. A new dispatcher over the same store,
+/// folders and clone then finishes the run (K-13, Part H).
+#[cfg(test)]
+pub(super) mod crash {
+    use std::cell::{Cell, RefCell};
+
+    use super::super::{OwedKind, RunStep};
+    use super::{Report, StopReason};
+
+    /// Where the process ends.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in super::super) enum Where {
+        /// At the start of a step's work.
+        Step(RunStep),
+        /// After a write is owed and before its call, in a step.
+        BeforeCall(RunStep, OwedKind),
+        /// After a write's call answered and before it is paid, in a step.
+        BeforePaid(RunStep, OwedKind),
+        /// After the host started the run and before step `running` is
+        /// written.
+        AfterStart,
+        /// After the guard answered and before its pass or refusal is
+        /// persisted.
+        AfterGuard,
+        /// After step `published` is written and before `published` is
+        /// printed (ruling 11-3).
+        AfterPublishedWrite,
+    }
+
+    /// A place, and which time the process gets there (counted from 1).
+    #[derive(Clone, Copy, Debug)]
+    pub(in super::super) struct Point {
+        pub at: Where,
+        pub nth: usize,
+    }
+
+    impl Point {
+        pub(in super::super) fn new(at: Where) -> Self {
+            Self { at, nth: 1 }
+        }
+
+        /// The `nth` time the process gets there.
+        pub(in super::super) fn nth(mut self, nth: usize) -> Self {
+            self.nth = nth;
+            self
+        }
+    }
+
+    thread_local! {
+        static ARMED: RefCell<Option<(Point, usize)>> = const { RefCell::new(None) };
+        static FIRED: Cell<bool> = const { Cell::new(false) };
+        static STEP: Cell<Option<RunStep>> = const { Cell::new(None) };
+    }
+
+    /// The process ends at `point`, once.
+    pub(in super::super) fn stop_at(point: Point) {
+        FIRED.with(|fired| fired.set(false));
+        ARMED.with(|armed| *armed.borrow_mut() = Some((point, 0)));
+    }
+
+    /// Whether the process ended at the armed point.
+    pub(in super::super) fn fired() -> bool {
+        FIRED.with(Cell::get)
+    }
+
+    /// Nothing is armed, and nothing has fired.
+    pub(in super::super) fn forget() {
+        FIRED.with(|fired| fired.set(false));
+        ARMED.with(|armed| *armed.borrow_mut() = None);
+        STEP.with(|step| step.set(None));
+    }
+
+    fn hit(at: Where) -> bool {
+        ARMED.with(|armed| {
+            let mut armed = armed.borrow_mut();
+            let Some((point, seen)) = armed.as_mut() else {
+                return false;
+            };
+            if point.at != at {
+                return false;
+            }
+            *seen += 1;
+            if *seen < point.nth {
+                return false;
+            }
+            *armed = None;
+            FIRED.with(|fired| fired.set(true));
+            true
+        })
+    }
+
+    impl Report {
+        fn crashed(&mut self, at: Where) -> bool {
+            let hit = hit(at);
+            if hit {
+                self.stop = Some(StopReason::Store);
+            }
+            hit
+        }
+
+        /// A step's work starts.
+        pub(in super::super) fn step(&mut self, step: RunStep) -> bool {
+            STEP.with(|current| current.set(Some(step)));
+            self.crashed(Where::Step(step))
+        }
+
+        /// No step is working: the tick's owed writes are sent again.
+        pub(in super::super) fn no_step(&mut self) {
+            STEP.with(|current| current.set(None));
+        }
+
+        pub(in super::super) fn before_call(&mut self, kind: OwedKind) -> bool {
+            STEP.with(Cell::get)
+                .is_some_and(|step| self.crashed(Where::BeforeCall(step, kind)))
+        }
+
+        pub(in super::super) fn before_paid(&mut self, kind: OwedKind) -> bool {
+            STEP.with(Cell::get)
+                .is_some_and(|step| self.crashed(Where::BeforePaid(step, kind)))
+        }
+
+        pub(in super::super) fn at(&mut self, at: Where) -> bool {
+            self.crashed(at)
+        }
     }
 }

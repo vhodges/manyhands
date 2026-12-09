@@ -68,17 +68,17 @@ use crate::repository::{
 use crate::results::ResultCode;
 
 const REPOSITORY: &str = "alpha";
-const AGENT: &str = "implementer";
-const OTHER_QUEUE: &str = "elsewhere";
+pub(super) const AGENT: &str = "implementer";
+pub(super) const OTHER_QUEUE: &str = "elsewhere";
 
 // -- the world --------------------------------------------------------------
 
 /// A factory over one repository, `alpha`, whose clone publishes to a bare
 /// repository on disk through the seam. The agent `implementer` serves it
 /// with the given workers; its `take` lists queue `build`.
-struct RunWorld {
+pub(super) struct RunWorld {
     /// First: the service drops before the files it holds open are removed.
-    world: World,
+    pub(super) world: World,
     bare: PathBuf,
     _pretend: Box<dyn std::any::Any>,
     /// Last, so that the seam stays on until everything else is gone.
@@ -89,12 +89,12 @@ impl RunWorld {
     /// The world with each of `workers` in the agent. Its first ticket,
     /// `ticket(0)`, is on the published primary, in queue `build`, with no
     /// branch of its own.
-    fn new(workers: &[&str]) -> Self {
+    pub(super) fn new(workers: &[&str]) -> Self {
         Self::with_agent(workers, AGENT_TEXT)
     }
 
     /// As `new`, with `agent` the text of the agent's file.
-    fn with_agent(workers: &[&str], agent: &str) -> Self {
+    pub(super) fn with_agent(workers: &[&str], agent: &str) -> Self {
         let mut world = World::build_with(
             &[(REPOSITORY, Kind::Ready)],
             &[(AGENT, workers)],
@@ -153,17 +153,17 @@ impl RunWorld {
         }
     }
 
-    fn source(&self) -> RepositoryUrl {
+    pub(super) fn source(&self) -> RepositoryUrl {
         self.world.url(REPOSITORY)
     }
 
     /// The ticket on the published primary at first; `1` is a second one a
     /// person adds with [`Person::adds_ticket`].
-    fn ticket(&self, index: usize) -> ItemId {
+    pub(super) fn ticket(&self, index: usize) -> ItemId {
         format!("01ARZ3NDEKTSV4RRFFQ69G5FD{index}").parse().unwrap()
     }
 
-    fn person(&self) -> Person {
+    pub(super) fn person(&self) -> Person {
         Person {
             bare: self.bare.clone(),
             clone: self.world.clone_path(REPOSITORY),
@@ -175,15 +175,15 @@ impl RunWorld {
         self.world.git(REPOSITORY)
     }
 
-    fn bare_repository(&self) -> Repository {
+    pub(super) fn bare_repository(&self) -> Repository {
         Repository::open_bare(&self.bare).unwrap()
     }
 
-    fn bare_tip(&self, reference: &str) -> Option<Oid> {
+    pub(super) fn bare_tip(&self, reference: &str) -> Option<Oid> {
         self.bare_repository().refname_to_id(reference).ok()
     }
 
-    fn local_tip(&self, reference: &str) -> Option<Oid> {
+    pub(super) fn local_tip(&self, reference: &str) -> Option<Oid> {
         self.clone().refname_to_id(reference).ok()
     }
 
@@ -195,7 +195,7 @@ impl RunWorld {
     }
 
     /// What one poll of the repository answers.
-    fn poll_code(&self) -> ResultCode {
+    pub(super) fn poll_code(&self) -> ResultCode {
         self.world
             .service
             .execute(
@@ -215,7 +215,7 @@ impl RunWorld {
 
     /// A ticket a person published on its own branch and a poll brought in as
     /// a local context: the fixture most rows start from.
-    fn with_published_branch(&self, ticket: &ItemId) -> Oid {
+    pub(super) fn with_published_branch(&self, ticket: &ItemId) -> Oid {
         let published = self
             .person()
             .pushes_ticket(ticket, "build", "Body.\n", false);
@@ -232,7 +232,7 @@ impl RunWorld {
 
     /// A ticket a person published on its own branch in `queue`, naming
     /// `worker` when given, and a poll brought in as a local context.
-    fn with_branch(&self, ticket: &ItemId, queue: &str, worker: Option<&str>) -> Oid {
+    pub(super) fn with_branch(&self, ticket: &ItemId, queue: &str, worker: Option<&str>) -> Oid {
         let published = self.person().commit(
             &branch_ref(ticket),
             &[(
@@ -269,7 +269,7 @@ impl RunWorld {
     }
 
     /// The ticket's file on the published branch.
-    fn published_file(&self, ticket: &ItemId) -> Option<String> {
+    pub(super) fn published_file(&self, ticket: &ItemId) -> Option<String> {
         file_at(
             &self.bare_repository(),
             &branch_ref(ticket),
@@ -314,7 +314,7 @@ impl RunWorld {
     }
 
     /// The refs the dispatcher's clone holds for `run`'s returned work.
-    fn run_refs(&self, run: i64) -> Vec<String> {
+    pub(super) fn run_refs(&self, run: i64) -> Vec<String> {
         self.clone()
             .references_glob(&format!("refs/manyhands-factory/runs/{run}/*"))
             .unwrap()
@@ -323,13 +323,13 @@ impl RunWorld {
     }
 
     /// Every run, ended or not, in run ID order.
-    fn runs(&self) -> Vec<RunProgress> {
+    pub(super) fn runs(&self) -> Vec<RunProgress> {
         (1..=30)
             .filter_map(|run| self.world.store.run_progress(run).unwrap())
             .collect()
     }
 
-    fn run(&self, run: i64) -> RunProgress {
+    pub(super) fn run(&self, run: i64) -> RunProgress {
         self.world
             .store
             .run_progress(run)
@@ -339,7 +339,7 @@ impl RunWorld {
 
     /// A run of `worker` on `ticket`, begun as `begin` does: the ticket held
     /// for the worker, at step `holding`.
-    fn seed_run(&self, worker: &str, ticket: &ItemId) -> i64 {
+    pub(super) fn seed_run(&self, worker: &str, ticket: &ItemId) -> i64 {
         self.world
             .store
             .start_run(
@@ -362,7 +362,7 @@ impl RunWorld {
             .map(|text| serde_json::from_str(&text).unwrap())
     }
 
-    fn holder(&self, ticket: &ItemId) -> Option<String> {
+    pub(super) fn holder(&self, ticket: &ItemId) -> Option<String> {
         self.world
             .store
             .ticket_state(&self.source(), ticket)
@@ -393,11 +393,11 @@ impl RunWorld {
     }
 }
 
-fn branch_ref(ticket: &ItemId) -> String {
+pub(super) fn branch_ref(ticket: &ItemId) -> String {
     format!("refs/heads/manyhands/ticket/{ticket}")
 }
 
-fn ticket_file(ticket: &ItemId) -> String {
+pub(super) fn ticket_file(ticket: &ItemId) -> String {
     format!(".manyhands/tickets/{ticket}/ticket.md")
 }
 
@@ -498,7 +498,7 @@ fn commits_beyond(repository: &Repository, tip: Oid, hidden: Oid) -> Vec<git2::C
 /// What a person does: commits made in the bare repository the clone
 /// publishes to, or in the clone's ticket worktree.
 #[derive(Clone)]
-struct Person {
+pub(super) struct Person {
     bare: PathBuf,
     clone: PathBuf,
     lock: PathBuf,
@@ -522,7 +522,13 @@ impl Person {
 
     /// Publishes `ticket` on its own branch with `queue`, `body` and, when
     /// `named` is set, the worker record of `Ada`.
-    fn pushes_ticket(&self, ticket: &ItemId, queue: &str, body: &str, named: bool) -> Oid {
+    pub(super) fn pushes_ticket(
+        &self,
+        ticket: &ItemId,
+        queue: &str,
+        body: &str,
+        named: bool,
+    ) -> Oid {
         self.commit(
             &branch_ref(ticket),
             &[(
@@ -533,7 +539,7 @@ impl Person {
     }
 
     /// A new commit on the published primary with `path` holding `text`.
-    fn moves_primary(&self, path: &str, text: &str) -> Oid {
+    pub(super) fn moves_primary(&self, path: &str, text: &str) -> Oid {
         self.commit("refs/heads/main", &[(path.to_owned(), text.to_owned())])
     }
 
@@ -692,7 +698,7 @@ struct WireState {
 
 /// The test's handle on what the dispatcher's publisher does.
 #[derive(Clone, Default)]
-struct WireHandle(Rc<RefCell<WireState>>);
+pub(super) struct WireHandle(Rc<RefCell<WireState>>);
 
 impl WireHandle {
     fn answer(&self, answers: impl IntoIterator<Item = Answer>) {
@@ -733,7 +739,7 @@ impl WireHandle {
         self.0.borrow().log.clone()
     }
 
-    fn syncs(&self) -> Vec<(ItemId, RequestId)> {
+    pub(super) fn syncs(&self) -> Vec<(ItemId, RequestId)> {
         self.log()
             .into_iter()
             .filter_map(|sent| match sent {
@@ -859,7 +865,7 @@ impl Polls for NeverPolls {
 // -- the host ---------------------------------------------------------------
 
 #[derive(Clone, Copy)]
-enum HostKind {
+pub(super) enum HostKind {
     /// The run finishes when first asked.
     Instant,
     /// `start` fails.
@@ -973,7 +979,7 @@ impl WorkerHost for SpyHost {
 // -- driving ----------------------------------------------------------------
 
 /// What a driven dispatcher is given besides the world.
-struct Opts {
+pub(super) struct Opts {
     host: HostKind,
     dry_run: bool,
     /// The world's `TestClock` instead of the wall clock (only the wait's row).
@@ -999,10 +1005,10 @@ struct Opts {
 }
 
 /// What a harness does in the worker's clone.
-type Script = Box<dyn FnMut(&HarnessInvocation, &RepositoryService) -> HarnessEnd>;
+pub(super) type Script = Box<dyn FnMut(&HarnessInvocation, &RepositoryService) -> HarnessEnd>;
 
 impl Opts {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             host: HostKind::Instant,
             dry_run: false,
@@ -1034,24 +1040,24 @@ impl Opts {
 
     /// `hook` runs when the first run reports its end, which is after the
     /// tick checked its repositories and before it reads the run's results.
-    fn at_the_end(mut self, hook: impl FnOnce() + 'static) -> Self {
+    pub(super) fn at_the_end(mut self, hook: impl FnOnce() + 'static) -> Self {
         self.at_the_end = Some(Box::new(hook));
         self
     }
 
     /// The harness runs `script`.
-    fn harness(mut self, script: Script) -> Self {
+    pub(super) fn harness(mut self, script: Script) -> Self {
         self.script = Some(script);
         self
     }
 
-    fn packs(mut self, packs: &Rc<Cell<usize>>) -> Self {
+    pub(super) fn packs(mut self, packs: &Rc<Cell<usize>>) -> Self {
         self.packs = packs.clone();
         self
     }
 
     /// The first `count` asks to pack out fail.
-    fn failing_packs(mut self, count: usize) -> Self {
+    pub(super) fn failing_packs(mut self, count: usize) -> Self {
         self.pack_failures = count;
         self
     }
@@ -1062,7 +1068,7 @@ impl Opts {
         self
     }
 
-    fn host(mut self, host: HostKind) -> Self {
+    pub(super) fn host(mut self, host: HostKind) -> Self {
         self.host = host;
         self
     }
@@ -1072,12 +1078,12 @@ impl Opts {
         self
     }
 
-    fn wire(mut self, wire: &WireHandle) -> Self {
+    pub(super) fn wire(mut self, wire: &WireHandle) -> Self {
         self.wire = wire.clone();
         self
     }
 
-    fn starts(mut self, starts: &Rc<RefCell<Vec<RunRequest>>>) -> Self {
+    pub(super) fn starts(mut self, starts: &Rc<RefCell<Vec<RunRequest>>>) -> Self {
         self.starts = starts.clone();
         self
     }
@@ -1097,7 +1103,11 @@ fn harness_of(script: Option<Script>) -> FakeHarness {
 
 /// Builds a dispatcher with a host over `rw` and runs `body` with it. The lock
 /// is the world's, held for the whole call.
-fn drive<R>(rw: &RunWorld, opts: Opts, body: impl FnOnce(&mut Dispatcher<'_>) -> R) -> R {
+pub(super) fn drive<R>(
+    rw: &RunWorld,
+    opts: Opts,
+    body: impl FnOnce(&mut Dispatcher<'_>) -> R,
+) -> R {
     let world = &rw.world;
     let lock = FactoryLock::acquire(&world.lock_path()).unwrap();
     let mut credentials = SessionCredentials::new(NoPassphrase);
@@ -1192,7 +1202,7 @@ fn any_event(events: &[Event], matches: impl Fn(&EventKind) -> bool) -> bool {
     events.iter().any(|event| matches(&event.kind))
 }
 
-fn events_of(ticks: &[TickResult]) -> Vec<Event> {
+pub(super) fn events_of(ticks: &[TickResult]) -> Vec<Event> {
     ticks.iter().flat_map(|tick| tick.events.clone()).collect()
 }
 
@@ -1277,7 +1287,7 @@ fn the_tick_with_runs() {
 
 /// A world whose ticket has a published branch, a local context, and a run of
 /// Ada's at `holding` on it.
-fn seeded() -> (RunWorld, ItemId, i64, Oid) {
+pub(super) fn seeded() -> (RunWorld, ItemId, i64, Oid) {
     let rw = RunWorld::new(&["Ada"]);
     let ticket = rw.ticket(0);
     let published = rw.with_published_branch(&ticket);
@@ -3359,13 +3369,13 @@ fn a_flag_is_told_in_words(checks: &mut Checks) {
 
 /// What a worker made in its clone, by item.
 #[derive(Default)]
-struct Made {
+pub(super) struct Made {
     /// `(item, comment)`, in the order made.
     comments: Vec<(ItemId, ItemId)>,
     tickets: Vec<ItemId>,
 }
 
-type MadeHandle = Rc<RefCell<Made>>;
+pub(super) type MadeHandle = Rc<RefCell<Made>>;
 
 /// One call of a worker's service, for a worker that is never asked to unlock
 /// a key.
@@ -3450,7 +3460,7 @@ fn make_a_ticket(service: &RepositoryService, invocation: &HarnessInvocation, ma
 
 /// A worker that comments on its ticket, makes a ticket of its own and
 /// comments on that.
-fn comments_and_makes_a_ticket(ticket: &ItemId, made: &MadeHandle) -> Script {
+pub(super) fn comments_and_makes_a_ticket(ticket: &ItemId, made: &MadeHandle) -> Script {
     let (ticket, made) = (ticket.clone(), made.clone());
     Box::new(move |invocation, service| {
         comment_on(service, invocation, &ticket, &made);
@@ -3504,12 +3514,12 @@ fn saves(ticket: &ItemId, status: &'static str, body: &'static str) -> Script {
 }
 
 /// A worker that changes its ticket's body.
-fn edits_the_body(ticket: &ItemId, body: &'static str) -> Script {
+pub(super) fn edits_the_body(ticket: &ItemId, body: &'static str) -> Script {
     saves(ticket, "open", body)
 }
 
 /// A worker that leaves its ticket at `status`.
-fn sets_the_status(ticket: &ItemId, status: &'static str) -> Script {
+pub(super) fn sets_the_status(ticket: &ItemId, status: &'static str) -> Script {
     saves(ticket, status, "Body.\n")
 }
 
@@ -3524,7 +3534,7 @@ fn then(mut first: Script, mut second: Script) -> Script {
 /// `script` the first time the worker runs, and a worker that changes nothing
 /// at every run after: the ticket still matches its agent when the run ends,
 /// so its worker chooses it again in the same tick (ruling 9-2).
-fn once(mut script: Script) -> Script {
+pub(super) fn once(mut script: Script) -> Script {
     let mut done = false;
     Box::new(move |invocation, service| {
         if done {
@@ -3537,7 +3547,7 @@ fn once(mut script: Script) -> Script {
 
 /// A worker that makes a commit with plain Git in its ticket's worktree,
 /// authored by `author`, at the time it runs.
-fn commits_as(author: FactoryIdentity) -> Script {
+pub(super) fn commits_as(author: FactoryIdentity) -> Script {
     Box::new(move |invocation, _| {
         let worktree = Repository::open(&invocation.worktree).unwrap();
         fs::write(
@@ -3647,7 +3657,7 @@ fn first_at(ticks: &[TickResult], matches: impl Fn(&EventKind) -> bool) -> Optio
 }
 
 /// The published repository holds no branch but the primary and `ticket`'s.
-fn only_the_ticket_is_published(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId) {
+pub(super) fn only_the_ticket_is_published(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId) {
     let bare = rw.bare_repository();
     let mut names: Vec<String> = bare
         .references_glob("refs/heads/*")
@@ -3666,7 +3676,12 @@ fn only_the_ticket_is_published(checks: &mut Checks, rw: &RunWorld, ticket: &Ite
 
 /// The published ticket branch does not reach the tip the run returned for it,
 /// which the dispatcher's clone keeps under the run's refs.
-fn the_run_tip_is_not_published(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId, run: i64) {
+pub(super) fn the_run_tip_is_not_published(
+    checks: &mut Checks,
+    rw: &RunWorld,
+    ticket: &ItemId,
+    run: i64,
+) {
     let clone = rw.clone();
     let name = format!("refs/manyhands-factory/runs/{run}/{}", branch_ref(ticket));
     let Ok(returned) = clone.refname_to_id(&name) else {
@@ -3724,7 +3739,7 @@ fn dispatcher_commits_are_recorded(checks: &mut Checks, rw: &RunWorld, ticket: &
 /// ticket let go (its record removed and published, its hold released) and
 /// the run ended `refused`, each printed in its order; nothing of the run is
 /// published. `base` is the published ticket branch before the run.
-fn refused_and_let_go(
+pub(super) fn refused_and_let_go(
     checks: &mut Checks,
     rw: &RunWorld,
     ticket: &ItemId,
@@ -4912,7 +4927,7 @@ fn a_ticket_that_still_matches(checks: &mut Checks) {
     );
 }
 
-fn released(
+pub(super) fn released(
     checks: &mut Checks,
     rw: &RunWorld,
     (worker, agent): (&str, &str),
@@ -5743,7 +5758,7 @@ fn a_nul_in_a_header(checks: &mut Checks) {
 
 /// The agent that takes tickets in queue `build` that are `open` only, and may
 /// set `review_ready`.
-const AGENT_TAKING_OPEN: &str = "---\nharness: claude\nmay_set: [review_ready]\ntake:\n  - queue: [build]\n    status: [open]\n---\nWork on {ticket}.\n";
+pub(super) const AGENT_TAKING_OPEN: &str = "---\nharness: claude\nmay_set: [review_ready]\ntake:\n  - queue: [build]\n    status: [open]\n---\nWork on {ticket}.\n";
 
 /// A world whose ticket is published on its own branch naming `worker`, so
 /// that the run's first tick writes and publishes nothing, with a run of the
@@ -5761,7 +5776,7 @@ fn assigned_in(rw: RunWorld, worker: &str, own_branch_only: bool) -> (RunWorld, 
     (rw, ticket, run, base)
 }
 
-fn assigned(own_branch_only: bool) -> (RunWorld, ItemId, i64, Oid) {
+pub(super) fn assigned(own_branch_only: bool) -> (RunWorld, ItemId, i64, Oid) {
     assigned_in(RunWorld::new(&["Ada"]), "Ada", own_branch_only)
 }
 
@@ -5802,7 +5817,7 @@ fn refs_are(checks: &mut Checks, rw: &RunWorld, run: i64, kept: bool) {
 }
 
 /// The notices written so far, by reason.
-fn notice_reasons(rw: &RunWorld) -> Vec<String> {
+pub(super) fn notice_reasons(rw: &RunWorld) -> Vec<String> {
     rw.world
         .notices()
         .iter()
@@ -5949,7 +5964,7 @@ fn comments_of(made: &MadeHandle, run: i64) -> Vec<(String, String, i64)> {
 /// in the store, the hold released, the park told once, the run ended with the
 /// host's end and outcome `parked`, and the events in their order.
 #[allow(clippy::too_many_arguments)]
-fn parked_run(
+pub(super) fn parked_run(
     checks: &mut Checks,
     rw: &RunWorld,
     ticket: &ItemId,
@@ -6471,8 +6486,8 @@ fn a_local_commit_by_a_person(checks: &mut Checks) {
 
 /// The ticket's file as the worker leaves it and a person's conflicting edit
 /// leaves it.
-const WORKER_BODY: &str = "Words of the worker's.\n";
-const PERSON_BODY: &str = "Words of the person's.\n";
+pub(super) const WORKER_BODY: &str = "Words of the worker's.\n";
+pub(super) const PERSON_BODY: &str = "Words of the person's.\n";
 
 fn a_conflicting_edit(checks: &mut Checks) {
     let (rw, ticket, run, _) = assigned(false);

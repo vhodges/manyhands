@@ -180,6 +180,8 @@ mod read_tests;
 #[cfg(test)]
 mod records_tests;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod run_tests;
 #[cfg(test)]
 mod setup_tests;

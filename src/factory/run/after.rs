@@ -63,10 +63,13 @@ pub(super) fn reload(env: &RunEnv<'_>, run: i64, report: &mut Report) -> Option<
 
 /// The `running` row: when the host reports the run's end, the run is
 /// `returned` with it; after a failure the host is asked to pack out what the
-/// worker's clone holds (K-11), and the results are then read.
+/// worker's clone holds (K-11), and the results are then read. A run with no
+/// live handle was ended with the dispatcher: [`interrupted`].
 pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    crash!(report.step(RunStep::Running));
     // A run with no live handle was ended with the dispatcher (K-13).
     let Some(at) = env.live.iter().position(|(id, _)| *id == run.run) else {
+        interrupted(env, run, repo, report);
         return;
     };
     let Some(end) = env.live[at].1.finished() else {
@@ -134,6 +137,68 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
     }
     if let Some(progress) = reload(env, run.run, report) {
         returned(env, &progress, repo, report);
+    }
+}
+
+/// A run at `started` or `running` that no live handle belongs to was ended
+/// with the dispatcher that started it (K-13, Part H, rulings 11-1 and 11-2):
+/// the host is never started again for it, but asked to pack out whatever the
+/// worker's clone holds. `not_this_run` (the clone was never prepared for the
+/// run) ends the run `failed:not_this_run` with outcome `no_change`, as it does
+/// live; any other failure leaves the run at `returned` with the pack out owed,
+/// as after a failure (K-11); a run packed out continues at `returned` with the
+/// end `interrupted`, and its work is checked.
+pub(super) fn interrupted(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) {
+    let request = request_of(env, run, repo);
+    let now = env.clock.now();
+    let change = StepChange {
+        ended: Some(RunEnded::Interrupted),
+        window_ended: Some(now),
+        ..StepChange::default()
+    };
+    match env.host.pack_out(&request) {
+        Ok(()) => {
+            let advanced = env.store.advance(run.run, RunStep::Returned, now, &change);
+            if store_failed(report, advanced).is_some()
+                && let Some(progress) = reload(env, run.run, report)
+            {
+                returned(env, &progress, repo, report);
+            }
+        }
+        Err(HostFailure::NotThisRun) => {
+            let advanced = env.store.advance(
+                run.run,
+                RunStep::LettingGo,
+                now,
+                &StepChange {
+                    ended: Some(RunEnded::Failed(HostFailure::NotThisRun.code().to_owned())),
+                    outcome: Some(RunOutcome::NoChange),
+                    ..change
+                },
+            );
+            if store_failed(report, advanced).is_some() {
+                letting_go(env, run.run, report);
+            }
+        }
+        Err(failure) => {
+            let advanced = env.store.advance(
+                run.run,
+                RunStep::Returned,
+                now,
+                &StepChange {
+                    pack_owed: Some(true),
+                    ..change
+                },
+            );
+            if store_failed(report, advanced).is_some() {
+                waits_on(report, repo, &run.ticket, failure.code());
+            }
+        }
     }
 }
 
@@ -271,6 +336,7 @@ fn is_the_clones(refusal: &GuardRefusal) -> bool {
 /// the exchange; judge the run with the guard, with the definitions in force;
 /// and persist the pass or flag the ticket.
 pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    crash!(report.step(RunStep::Returned));
     if run.pack_owed {
         let request = request_of(env, run, repo);
         match env.host.pack_out(&request) {
@@ -393,6 +459,7 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
             known_ids: &known,
         },
     );
+    crash!(report.at(super::crash::Where::AfterGuard));
     match judged {
         // A fault of the dispatcher's clone, not of the run: it waits.
         Err(refusal) if is_the_clones(&refusal) => {
@@ -475,6 +542,7 @@ fn refuse(
 /// it tells every flag the store holds), and the run goes on to letting go
 /// with the outcome `refused`.
 pub(super) fn refused(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+    crash!(report.step(RunStep::Refused));
     let state = store_failed(report, env.store.ticket_state(&run.source, &run.ticket));
     if report.stop.is_some() {
         return;
@@ -612,6 +680,7 @@ pub(super) fn closed_before_a_run(
 pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) {
     #[cfg(test)]
     super::calls::record(super::calls::Call::LetGo { run: run.run });
+    crash!(report.step(RunStep::LettingGo));
     let Some(repo) = repo_of(env, &run.source) else {
         return;
     };
@@ -714,6 +783,7 @@ fn clear_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut R
     ) else {
         return Recorded::Waits;
     };
+    crash!(report.before_call(OwedKind::WorkerRecord), Recorded::Waits);
     send_record(env, run, repo, seq, operation, None, report)
 }
 
