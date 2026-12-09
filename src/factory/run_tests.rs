@@ -2769,8 +2769,8 @@ fn the_ticket_is_closed(checks: &mut Checks) {
             && unpaid(&progress, super::OwedKind::WorkerRecord) == 0,
     );
     checks.that(
-        "the hold was let go",
-        calls::made().contains(&calls::Call::LetGo { run }),
+        "the hold was released as a closed ticket's is",
+        calls::made().contains(&calls::Call::ReleasedClosed { run }),
     );
     checks.equal("the hold is released", rw.holder(&ticket), None);
     checks.that(
@@ -3010,8 +3010,8 @@ fn closed_by_the_publication(checks: &mut Checks) {
         Some(RunOutcome::NoChange),
     );
     checks.that(
-        "its ticket was let go",
-        calls::made().contains(&calls::Call::LetGo { run }),
+        "its ticket's hold was released as a closed ticket's is",
+        calls::made().contains(&calls::Call::ReleasedClosed { run }),
     );
     checks.equal("the hold is released", rw.holder(&ticket), None);
     checks.equal("the run is over", progress.step, RunStep::Ended);
@@ -3871,7 +3871,7 @@ fn after_a_run_checks() {
             an_exchange_that_fails_here,
         ),
         (
-            "an agent paused when the results come: waits at returned, and is checked when it runs again",
+            "an agent paused when the results come: waits at returned for two ticks without reading the exchange, and is read and checked once when it runs again",
             an_agent_paused,
         ),
         (
@@ -4513,17 +4513,19 @@ fn an_agent_paused(checks: &mut Checks) {
         rw.person().moves_primary(&agent_path(AGENT), AGENT_CHANGED);
         rw.poll();
         dispatcher.tick();
+        dispatcher.tick();
         let waiting = (
             rw.run(run),
             calls::guards(),
             rw.told(&rw.run_subject(&ticket)),
             rw.holder(&ticket),
+            exchange_reads(),
         );
         // The person puts the file back as it was approved.
         rw.person().moves_primary(&agent_path(AGENT), AGENT_TEXT);
         rw.poll();
         dispatcher.tick();
-        (waiting, (rw.run(run), calls::guards()))
+        (waiting, (rw.run(run), calls::guards(), exchange_reads()))
     });
     checks.equal(
         "the run waits at returned",
@@ -4531,6 +4533,11 @@ fn an_agent_paused(checks: &mut Checks) {
         RunStep::Returned,
     );
     checks.equal("the guard was not asked", waiting.1, 0);
+    checks.equal(
+        "the exchange was not read while the run waited (F-1)",
+        waiting.4,
+        0,
+    );
     checks.equal("nothing is flagged", rw.flagged(&ticket), None);
     checks.equal(
         "nothing is told under run: (Cycle 06's pause: notice tells the operator)",
@@ -4547,6 +4554,16 @@ fn an_agent_paused(checks: &mut Checks) {
         (passed.0.step, passed.1),
         (RunStep::Ended, 1),
     );
+    checks.equal("and the exchange was read once", passed.2, 1);
+}
+
+/// How many times the returned exchange was read on this thread since the
+/// table's last [`calls::forget`].
+fn exchange_reads() -> usize {
+    calls::made()
+        .iter()
+        .filter(|call| matches!(call, calls::Call::ExchangeRead))
+        .count()
 }
 
 /// A run that makes a new ticket, beside another run (Grace's) at `step`
@@ -6166,6 +6183,10 @@ fn after_a_run_publishes() {
         (
             "owed arguments that name no ticket fail closed: nothing sent, the run waits, told once with owed_write_unreadable",
             owed_arguments_with_no_ticket,
+        ),
+        (
+            "owed writes whose operation ID, request ID, record or bring-in IDs cannot be read, or whose recorded stop is no known code, wait and tell owed_write_unreadable once, never the stored text",
+            owed_arguments_that_cannot_be_read,
         ),
         (
             "a lost lock between a new ticket's publication and the ticket's: nothing more is sent that tick, and the next goes on without publishing the new ticket twice",
@@ -7892,6 +7913,74 @@ fn owed_arguments_with_no_ticket(checks: &mut Checks) {
             vec!["owed_write_unreadable".to_owned()],
         ),
     );
+}
+
+fn owed_arguments_that_cannot_be_read(checks: &mut Checks) {
+    // Each case is one write a hand-edited store can hold (Minor 5), in a
+    // world of its own: what it owes, under which ID and with which arguments.
+    type Case = (
+        &'static str,
+        OwedKind,
+        fn(&ItemId) -> (String, serde_json::Value),
+    );
+    let cases: [Case; 5] = [
+        ("a request ID", OwedKind::Sync, |ticket| {
+            (
+                "not-a-request-id".to_owned(),
+                serde_json::json!({ "ticket": ticket.to_string() }),
+            )
+        }),
+        ("an operation ID", OwedKind::WorkerRecord, |_| {
+            (
+                "not-an-operation-id".to_owned(),
+                serde_json::json!({ "record": null }),
+            )
+        }),
+        ("a record", OwedKind::WorkerRecord, |_| {
+            (
+                OperationId::new().to_string(),
+                serde_json::json!({ "record": { "worker": "Ada" } }),
+            )
+        }),
+        ("a bring-in's IDs", OwedKind::BringIn, |ticket| {
+            (
+                "1".to_owned(),
+                serde_json::json!({ "ticket": ticket.to_string(), "from": "x", "to": "y" }),
+            )
+        }),
+        ("a recorded stop", OwedKind::Sync, |ticket| {
+            (
+                RequestId::new().to_string(),
+                serde_json::json!({ "ticket": ticket.to_string(), "stopped": "made_up_code" }),
+            )
+        }),
+    ];
+    for (what, kind, owes) in cases {
+        let (rw, ticket, run, _) = seeded();
+        let (id, arguments) = owes(&ticket);
+        rw.world.store.owe(run, kind, &id, &arguments).unwrap();
+        let wire = WireHandle::default();
+        drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+            dispatcher.tick();
+            dispatcher.tick();
+        });
+        checks.equal(
+            &format!(
+                "{what} that cannot be read: the operator is told once, with owed_write_unreadable"
+            ),
+            notice_reasons(&rw),
+            vec!["owed_write_unreadable".to_owned()],
+        );
+        // A recorded stop is finished by the resend, so the run goes on and
+        // forgets what it waited for; the others stay waiting and told.
+        if what != "a recorded stop" {
+            checks.equal(
+                &format!("{what}: the store holds it as told under run:"),
+                told_runs(&rw),
+                vec![(rw.run_subject(&ticket), "owed_write_unreadable".to_owned())],
+            );
+        }
+    }
 }
 
 fn an_owed_resend_answers_merge_required(checks: &mut Checks) {

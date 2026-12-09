@@ -386,6 +386,47 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
             }
         }
     }
+    // The waits that do not depend on the pack are decided first (F-1), so
+    // that a run which waits for them does not read and index its exchange at
+    // every tick. The definitions in force now (R-11): a paused agent waits;
+    // one no longer defined is flagged (R-32), after indexing, so that the
+    // run's refs are kept.
+    let definition = env
+        .serving
+        .serves
+        .get(&run.agent)
+        .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
+        .map(|(_, definition)| definition);
+    let mut inputs = None;
+    if let Some(definition) = definition {
+        // The workflow comes from the same read as the agent's definition
+        // (step (3) of the tick): an earlier run's poll in this tick may have
+        // fetched a workflow nobody approved.
+        let Some(workflow) = env.workflows.get(&repo.name) else {
+            waits_on(report, repo, &run.ticket, "workflow_missing");
+            return;
+        };
+        let Some(known) = known_ids(env, run, repo, report) else {
+            if report.stop.is_none() {
+                waits_on(report, repo, &run.ticket, "index_unavailable");
+            }
+            return;
+        };
+        let (Some(given), Some(began)) = (&run.given, run.window_began) else {
+            waits_on(report, repo, &run.ticket, "run_window_missing");
+            return;
+        };
+        inputs = Some((definition, workflow, known, given, began));
+    } else if env.serving.skipped.contains_key(&repo.name)
+        || env
+            .serving
+            .paused
+            .contains_key(&(run.agent.clone(), repo.name.clone()))
+    {
+        return;
+    }
+    #[cfg(test)]
+    super::calls::record(super::calls::Call::ExchangeRead);
     let folders = folders_of(env, &run.worker);
     let read = match read_returned(&folders, ExchangeBounds::default()) {
         Ok(read) => read,
@@ -413,40 +454,8 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
             return;
         }
     };
-    // The definitions in force now (R-11): a paused agent waits, and one no
-    // longer defined is flagged (R-32).
-    let Some(definition) = env
-        .serving
-        .serves
-        .get(&run.agent)
-        .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
-        .map(|(_, definition)| definition)
-    else {
-        let waiting = env.serving.skipped.contains_key(&repo.name)
-            || env
-                .serving
-                .paused
-                .contains_key(&(run.agent.clone(), repo.name.clone()));
-        if !waiting {
-            refuse(env, run, repo, "agent", "agent_gone", None, report);
-        }
-        return;
-    };
-    // The workflow comes from the same read as the agent's definition (step
-    // (3) of the tick): an earlier run's poll in this tick may have fetched a
-    // workflow nobody approved.
-    let Some(workflow) = env.workflows.get(&repo.name) else {
-        waits_on(report, repo, &run.ticket, "workflow_missing");
-        return;
-    };
-    let Some(known) = known_ids(env, run, repo, report) else {
-        if report.stop.is_none() {
-            waits_on(report, repo, &run.ticket, "index_unavailable");
-        }
-        return;
-    };
-    let (Some(given), Some(began)) = (&run.given, run.window_began) else {
-        waits_on(report, repo, &run.ticket, "run_window_missing");
+    let Some((definition, workflow, known, given, began)) = inputs else {
+        refuse(env, run, repo, "agent", "agent_gone", None, report);
         return;
     };
     let identity = FactoryIdentity::worker(&run.worker);
@@ -651,7 +660,7 @@ pub(super) fn closed_before_a_run(
     report: &mut Report,
 ) -> Flow {
     #[cfg(test)]
-    super::calls::record(super::calls::Call::LetGo { run: run.run });
+    super::calls::record(super::calls::Call::ReleasedClosed { run: run.run });
     let Some(repo) = repo_of(env, &run.source) else {
         return Flow::Over;
     };

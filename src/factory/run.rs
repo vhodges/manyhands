@@ -985,7 +985,14 @@ fn finish_stopped(
         "ticket_closed" => Synced::Closed,
         "remote_branch_deleted" => Synced::Deleted,
         other => {
-            waits_on(report, repo, &run.ticket, other);
+            // A recorded code that is none of the library's is a store
+            // somebody changed: it fails closed, and the stored text is never
+            // told.
+            let known = ResultCode::ALL
+                .iter()
+                .find(|known| known.as_str() == other)
+                .map_or(OWED_UNREADABLE, |known| known.as_str());
+            waits_on(report, repo, &run.ticket, known);
             Synced::Waits
         }
     }
@@ -1158,10 +1165,14 @@ fn owed_ticket(
         .as_str()
         .and_then(|text| text.parse().ok());
     if ticket.is_none() {
-        waits_on(report, repo, &run.ticket, "owed_write_unreadable");
+        waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
     }
     ticket
 }
+
+/// The reason a run waits under when an owed write's arguments cannot be read
+/// (ruling 10-19): nothing is sent, and the operator is told once.
+const OWED_UNREADABLE: &str = "owed_write_unreadable";
 
 /// Tick step 2: every write an unended run owes is sent again under its ID
 /// with its arguments, the library writes first and then the synchronizations,
@@ -1184,6 +1195,7 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
             match owed.kind {
                 OwedKind::WorkerRecord => {
                     let Ok(operation) = OperationId::parse(&owed.id) else {
+                        waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
                         continue;
                     };
                     // A removal of the record is journaled with a null record.
@@ -1201,6 +1213,7 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                                     .ok()
                                 }),
                             ) else {
+                                waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
                                 continue;
                             };
                             Some((worker.to_owned(), since))
@@ -1211,9 +1224,11 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                 OwedKind::BringIn => {
                     let oid =
                         |name: &str| arguments[name].as_str().and_then(|t| Oid::from_str(t).ok());
-                    if let (Some(from), Some(to)) = (oid("from"), oid("to"))
-                        && let Some(ticket) = owed_ticket(arguments, repo, run, report)
-                    {
+                    let (Some(from), Some(to)) = (oid("from"), oid("to")) else {
+                        waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
+                        continue;
+                    };
+                    if let Some(ticket) = owed_ticket(arguments, repo, run, report) {
                         apply_owed_bring_in(env, run, repo, &ticket, owed.seq, from, to, report);
                     }
                 }
@@ -1234,6 +1249,7 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                 return;
             }
             let Ok(request) = RequestId::parse(&owed.id) else {
+                waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
                 continue;
             };
             let Some(ticket) = owed_ticket(&owed.arguments, repo, run, report) else {
@@ -1736,7 +1752,7 @@ pub(super) use after::release;
 use after::{closed_before_a_run, interrupted, let_go, refused, returned, running};
 use passed::{finish_published, integrated, passed, publish_new_tickets};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use crash::stop_at;
 
 /// The calls `let_go` and `release` record, for the tables to ask whether
@@ -1754,6 +1770,12 @@ pub(super) mod calls {
         /// [`let_go`](super::let_go) was asked to let go of run `run`'s
         /// ticket.
         LetGo { run: i64 },
+        /// [`closed_before_a_run`](super::after::closed_before_a_run) released
+        /// run `run`'s hold without calling `let_go` (a closed ticket only
+        /// has its hold released, K-11).
+        ReleasedClosed { run: i64 },
+        /// The returned exchange was read for a run at `returned`.
+        ExchangeRead,
     }
 
     thread_local! {
@@ -1768,6 +1790,7 @@ pub(super) mod calls {
 
     /// How many times the guard was called on this thread since the last
     /// [`forget`].
+    #[cfg(all(test, unix))]
     pub(in super::super) fn guards() -> usize {
         GUARDS.with(std::cell::Cell::get)
     }
@@ -1777,10 +1800,12 @@ pub(super) mod calls {
     }
 
     /// The calls made on this thread since the last [`forget`].
+    #[cfg(all(test, unix))]
     pub(in super::super) fn made() -> Vec<Call> {
         CALLS.with(|calls| calls.borrow().clone())
     }
 
+    #[cfg(all(test, unix))]
     pub(in super::super) fn forget() {
         CALLS.with(|calls| calls.borrow_mut().clear());
         GUARDS.with(|guards| guards.set(0));
@@ -1833,11 +1858,13 @@ pub(super) mod crash {
     }
 
     impl Point {
+        #[cfg(all(test, unix))]
         pub(in super::super) fn new(at: Where) -> Self {
             Self { at, nth: 1 }
         }
 
         /// The `nth` time the process gets there.
+        #[cfg(all(test, unix))]
         pub(in super::super) fn nth(mut self, nth: usize) -> Self {
             self.nth = nth;
             self
@@ -1851,17 +1878,20 @@ pub(super) mod crash {
     }
 
     /// The process ends at `point`, once.
+    #[cfg(all(test, unix))]
     pub(in super::super) fn stop_at(point: Point) {
         FIRED.with(|fired| fired.set(false));
         ARMED.with(|armed| *armed.borrow_mut() = Some((point, 0)));
     }
 
     /// Whether the process ended at the armed point.
+    #[cfg(all(test, unix))]
     pub(in super::super) fn fired() -> bool {
         FIRED.with(Cell::get)
     }
 
     /// Nothing is armed, and nothing has fired.
+    #[cfg(all(test, unix))]
     pub(in super::super) fn forget() {
         FIRED.with(|fired| fired.set(false));
         ARMED.with(|armed| *armed.borrow_mut() = None);
