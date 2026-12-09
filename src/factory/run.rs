@@ -26,10 +26,10 @@ use super::records::stamp;
 use super::setup::CloneFacts;
 use super::{
     Candidate, ChoiceState, DISPATCHER_NAME, FACTORY_EMAIL, FactoryConfig, FactoryIdentity,
-    FactoryLock, FactoryStore, ObserveError, OwedKind, PromptValues, RepositoryUrl, RunEnded,
-    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, Serving, StepChange, StoreChoiceState,
-    TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun, prepare_folders,
-    record_fetch, write_pack_in,
+    FactoryLock, FactoryStore, GuardInput, GuardPass, GuardRefusal, ObserveError, OwedKind,
+    PromptValues, RepositoryUrl, RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep,
+    Serving, StepChange, StoreChoiceState, TakeAlternative, TicketChange, TicketPark, WorkerHost,
+    WorkerRun, prepare_folders, record_fetch, write_pack_in,
 };
 use super::{WorkerFolders, setup::clone_state};
 use crate::canonical::{
@@ -1438,6 +1438,18 @@ pub(super) fn let_go(_env: &mut RunEnv<'_>, run: &RunProgress, _report: &mut Rep
     let _ = run;
 }
 
+/// The guard, which only this function calls (R-20); under test it counts its
+/// calls. Phase B's `returned` row is its first caller.
+#[expect(dead_code, reason = "the `returned` row of Task 9's Phase B calls it")]
+pub(super) fn check(
+    repository: &Repository,
+    input: &GuardInput<'_>,
+) -> Result<GuardPass, GuardRefusal> {
+    #[cfg(test)]
+    calls::record_guard();
+    super::guard(repository, input)
+}
+
 /// The calls the stubs of Task 9's code record, for Task 8's tables to ask
 /// whether letting go was called (and for whom), until Task 9 builds it.
 /// Task 9's real `let_go` and `release` keep recording here.
@@ -1458,6 +1470,18 @@ pub(super) mod calls {
 
     thread_local! {
         static CALLS: RefCell<Vec<Call>> = const { RefCell::new(Vec::new()) };
+        static GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The guard was called ([`check`](super::check)).
+    pub(super) fn record_guard() {
+        GUARDS.with(|guards| guards.set(guards.get() + 1));
+    }
+
+    /// How many times the guard was called on this thread since the last
+    /// [`forget`].
+    pub(in super::super) fn guards() -> usize {
+        GUARDS.with(std::cell::Cell::get)
     }
 
     pub(super) fn record(call: Call) {
@@ -1471,5 +1495,6 @@ pub(super) mod calls {
 
     pub(in super::super) fn forget() {
         CALLS.with(|calls| calls.borrow_mut().clear());
+        GUARDS.with(|guards| guards.set(0));
     }
 }
