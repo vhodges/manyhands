@@ -146,6 +146,8 @@ mod diff_tests;
 #[cfg(test)]
 mod dispatcher_tests;
 #[cfg(test)]
+mod end_to_end_tests;
+#[cfg(test)]
 mod exchange_tests;
 #[cfg(test)]
 mod governance_tests;

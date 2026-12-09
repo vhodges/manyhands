@@ -259,7 +259,7 @@ impl RunWorld {
     }
 
     /// The ticket's flag, as the store keeps it.
-    fn flagged(&self, ticket: &ItemId) -> Option<serde_json::Value> {
+    pub(super) fn flagged(&self, ticket: &ItemId) -> Option<serde_json::Value> {
         self.world
             .store
             .ticket_state(&self.source(), ticket)
@@ -299,7 +299,7 @@ impl RunWorld {
 
     /// The comments the store records as the factory's, as
     /// `(ticket, comment, run)`.
-    fn recorded_comments(&self) -> Vec<(String, String, i64)> {
+    pub(super) fn recorded_comments(&self) -> Vec<(String, String, i64)> {
         let mut statement = self
             .world
             .store
@@ -353,7 +353,7 @@ impl RunWorld {
             .unwrap()
     }
 
-    fn parked(&self, ticket: &ItemId) -> Option<serde_json::Value> {
+    pub(super) fn parked(&self, ticket: &ItemId) -> Option<serde_json::Value> {
         self.world
             .store
             .ticket_state(&self.source(), ticket)
@@ -603,7 +603,7 @@ impl Person {
     }
 
     /// A commit on the published primary that removes `path`.
-    fn removes_from_primary(&self, path: &str) -> Oid {
+    pub(super) fn removes_from_primary(&self, path: &str) -> Oid {
         let bare = self.bare();
         let parent = bare.refname_to_id("refs/heads/main").unwrap();
         let parent_commit = bare.find_commit(parent).unwrap();
@@ -3371,8 +3371,8 @@ fn a_flag_is_told_in_words(checks: &mut Checks) {
 #[derive(Default)]
 pub(super) struct Made {
     /// `(item, comment)`, in the order made.
-    comments: Vec<(ItemId, ItemId)>,
-    tickets: Vec<ItemId>,
+    pub(super) comments: Vec<(ItemId, ItemId)>,
+    pub(super) tickets: Vec<ItemId>,
 }
 
 pub(super) type MadeHandle = Rc<RefCell<Made>>;
@@ -3524,7 +3524,7 @@ pub(super) fn sets_the_status(ticket: &ItemId, status: &'static str) -> Script {
 }
 
 /// `first`, then `second`, which ends the run.
-fn then(mut first: Script, mut second: Script) -> Script {
+pub(super) fn then(mut first: Script, mut second: Script) -> Script {
     Box::new(move |invocation, service| {
         first(invocation, service);
         second(invocation, service)
@@ -5781,7 +5781,13 @@ pub(super) fn assigned(own_branch_only: bool) -> (RunWorld, ItemId, i64, Oid) {
 }
 
 /// The run's step, end and outcome.
-fn ended_as(checks: &mut Checks, rw: &RunWorld, run: i64, end: RunEnded, outcome: RunOutcome) {
+pub(super) fn ended_as(
+    checks: &mut Checks,
+    rw: &RunWorld,
+    run: i64,
+    end: RunEnded,
+    outcome: RunOutcome,
+) {
     let progress = rw.run(run);
     checks.equal(
         "the run is over, with the host's end and the outcome",
@@ -5791,7 +5797,7 @@ fn ended_as(checks: &mut Checks, rw: &RunWorld, run: i64, end: RunEnded, outcome
 }
 
 /// No write of the run is owed.
-fn nothing_owed(checks: &mut Checks, rw: &RunWorld, run: i64) {
+pub(super) fn nothing_owed(checks: &mut Checks, rw: &RunWorld, run: i64) {
     checks.equal(
         "no write is owed",
         rw.run(run)
@@ -5804,7 +5810,7 @@ fn nothing_owed(checks: &mut Checks, rw: &RunWorld, run: i64) {
 }
 
 /// The run's refs are kept for a person to look at, or deleted.
-fn refs_are(checks: &mut Checks, rw: &RunWorld, run: i64, kept: bool) {
+pub(super) fn refs_are(checks: &mut Checks, rw: &RunWorld, run: i64, kept: bool) {
     checks.equal(
         if kept {
             "the run's refs are kept"
@@ -5826,7 +5832,7 @@ pub(super) fn notice_reasons(rw: &RunWorld) -> Vec<String> {
 }
 
 /// What the store holds as told under a `flag:`, `park:` or `run:` subject.
-fn told_runs(rw: &RunWorld) -> Vec<(String, String)> {
+pub(super) fn told_runs(rw: &RunWorld) -> Vec<(String, String)> {
     rw.world
         .told()
         .into_iter()
@@ -5839,7 +5845,7 @@ fn told_runs(rw: &RunWorld) -> Vec<(String, String)> {
 }
 
 /// What `events` print about `run` and its ticket, as a word each, in order.
-fn run_events(events: &[Event], run: i64, ticket: &ItemId) -> Vec<&'static str> {
+pub(super) fn run_events(events: &[Event], run: i64, ticket: &ItemId) -> Vec<&'static str> {
     events
         .iter()
         .filter_map(|event| match &event.kind {
@@ -5907,7 +5913,12 @@ fn parked_reason(events: &[Event], run: i64) -> Option<String> {
 
 /// The published branch holds what the run returned for the ticket, and the
 /// clone's branch is the published one.
-fn branch_holds_the_run(checks: &mut Checks, rw: &RunWorld, ticket: &ItemId, pass: &GuardPass) {
+pub(super) fn branch_holds_the_run(
+    checks: &mut Checks,
+    rw: &RunWorld,
+    ticket: &ItemId,
+    pass: &GuardPass,
+) {
     let bare = rw.bare_repository();
     let tip = rw.bare_tip(&branch_ref(ticket));
     checks.that(
@@ -5949,7 +5960,7 @@ fn is_recorded(rw: &RunWorld, commit: Oid) -> bool {
 
 /// The comments the store records as the factory's, as `(ticket, comment)`
 /// for `run`, sorted.
-fn comments_of(made: &MadeHandle, run: i64) -> Vec<(String, String, i64)> {
+pub(super) fn comments_of(made: &MadeHandle, run: i64) -> Vec<(String, String, i64)> {
     let mut expected: Vec<(String, String, i64)> = made
         .borrow()
         .comments
