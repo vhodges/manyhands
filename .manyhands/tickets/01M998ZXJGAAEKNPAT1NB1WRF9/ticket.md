@@ -7,7 +7,7 @@ wave: '07'
 id: 01M998ZXJGAAEKNPAT1NB1WRF9
 title: 'Wave 07 Cycle 06b: The dispatcher: running, checking and publishing'
 type: cycle
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
