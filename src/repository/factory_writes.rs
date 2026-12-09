@@ -588,22 +588,27 @@ impl RepositoryService {
             Err(refusal) if refusal.kind == RepositoryErrorKind::DirtyWorktree => {
                 // Either a person's change, or a move interrupted: after the
                 // checkout the worktree is `to`'s tree, and before the ref
-                // moves its branch is still `from`. A change is the move's
-                // when every path that is not `from`'s is as `to` has it.
-                let dirty = changed_paths(&worktree, &from_tree).map_err(git)?;
-                if dirty.is_empty()
-                    || !dirty
-                        .iter()
-                        .all(|path| is_as_in_tree(&worktree, &to_tree, path))
-                {
+                // moves its branch is still `from`. libgit2's status against
+                // `to`, which applies the repository's filters, decides: an
+                // empty one is the move to finish.
+                if changed_paths(&worktree, &to_tree).map_err(git)?.is_empty() {
+                    false
+                } else {
+                    // A checkout that stopped part way: every path that is
+                    // not `from`'s is as `to` has it. Anything else is a
+                    // person's change.
+                    let dirty = changed_paths(&worktree, &from_tree).map_err(git)?;
+                    if !dirty.is_empty()
+                        && dirty
+                            .iter()
+                            .all(|path| is_as_in_tree(&worktree, &to_tree, path))
+                    {
+                        return Err(mismatched(
+                            "the ticket's worktree is part way to the commit",
+                        ));
+                    }
                     return Err(refusal);
                 }
-                if !changed_paths(&worktree, &to_tree).map_err(git)?.is_empty() {
-                    return Err(mismatched(
-                        "the ticket's worktree is part way to the commit",
-                    ));
-                }
-                false
             }
             Err(refusal) => return Err(refusal),
         };

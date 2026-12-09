@@ -1019,6 +1019,58 @@ fn applying_finishes_an_interrupted_move() {
         applied(&world, from, to).unwrap(),
         BringInApplied::AlreadyThere
     );
+
+    // The same, when the checkout wrote what a byte comparison with the
+    // blobs misreads: a symlink, and a file the attributes convert to CRLF.
+    // (One world at a time: the seam belongs to the thread.)
+    drop(world);
+    #[cfg(unix)]
+    {
+        let world = world_with_ticket();
+        let from = tip(&world);
+        let to = {
+            let repository = Repository::open(&world.root).unwrap();
+            let parent = repository.find_commit(from).unwrap();
+            let mut update = git2::build::TreeUpdateBuilder::new();
+            for (path, text, mode) in [
+                (
+                    ".gitattributes",
+                    "crlf.txt text eol=crlf\n",
+                    git2::FileMode::Blob,
+                ),
+                ("crlf.txt", "one\ntwo\n", git2::FileMode::Blob),
+                ("link", "fixture.txt", git2::FileMode::Link),
+            ] {
+                update.upsert(path, repository.blob(text.as_bytes()).unwrap(), mode);
+            }
+            let tree = update
+                .create_updated(&repository, &parent.tree().unwrap())
+                .unwrap();
+            let tree = repository.find_tree(tree).unwrap();
+            let signature = signature();
+            repository
+                .commit(None, &signature, &signature, "To", &tree, &[&parent])
+                .unwrap()
+        };
+        interrupt_next_move_after_checkout();
+        assert!(applied(&world, from, to).is_err());
+        assert_eq!(tip(&world), from);
+        assert!(
+            worktree(&world)
+                .join("link")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read(worktree(&world).join("crlf.txt")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        assert_eq!(applied(&world, from, to).unwrap(), BringInApplied::Moved);
+        assert_eq!(tip(&world), to);
+        assert_eq!(worktree_head(&world), to);
+        assert_eq!(worktree_changes(&world), 0);
+    }
 }
 
 #[test]
