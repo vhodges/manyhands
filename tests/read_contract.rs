@@ -732,7 +732,8 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
     use manyhands::factory::{
-        Action, DefinitionProblemCode, GovernanceState, UnreadReason, WaitingChange,
+        Action, ConfigProblemCode, DefinitionProblemCode, GovernanceState, IdleReason, PauseReason,
+        RepositoryState, SkipReason, StopKind, UnreadReason, WaitingChange,
     };
     use manyhands::repository::{
         ApprovalByWrite, ContextCleanupMutationType, ContextCleanupPending,
@@ -846,6 +847,57 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "factory_approve.schema.json",
             "unread.items.reason",
             UnreadReason::ALL.map(UnreadReason::as_str).to_vec(),
+        ),
+        (
+            "factory_stop.schema.json",
+            "requested",
+            StopKind::ALL.map(StopKind::as_str).to_vec(),
+        ),
+        (
+            "factory_run.schema.json",
+            "problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_setup.schema.json",
+            "stop.problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "problems.items.code",
+            ConfigProblemCode::ALL
+                .map(ConfigProblemCode::as_str)
+                .to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "repositories.items.state",
+            RepositoryState::ALL.map(RepositoryState::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "repositories.items.skip",
+            SkipReason::ALL.map(SkipReason::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "workers.items.idle",
+            IdleReason::ALL.map(IdleReason::as_str).to_vec(),
+        ),
+        (
+            "factory_status.schema.json",
+            "paused.items.reason",
+            PauseReason::ALL.map(PauseReason::as_str).to_vec(),
         ),
         (
             "factory_waiting_file.schema.json",

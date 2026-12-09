@@ -22,6 +22,12 @@ id: "01M48VZ76MZ72AQY9C7R4ZAWQV"
 
 ## Authority, revision and limits
 
+### Wave 07 Cycle 06 refresh (2026-12-07)
+
+Amended 2026-12-07 by Wave 07 Cycle 06 (vh-eqzn3): the factory's dispatcher foundations add four verbs, `factory setup`, `factory run`, `factory stop` and `factory status`, and two result codes. The verbs are not C5's request verbs: the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verbs, as Cycle 04's writes did not.
+
+**New codes.** `platform_unsupported` and `factory_running`: each blocked, exit 3, no recovery action. Their `data`: `factory setup`'s `factory_running` answer carries its report (the `factory_setup` data, whose `stop.code` is `factory_running`), as every answer of `factory setup` once setup has begun does, while its `platform_unsupported` answer, given before setup begins, carries `data` null; both of `factory run`'s answers carry the `factory_run` data (`code`, `path`, `reason`, `problems`), as does every answer of `factory run` before the dispatcher starts, a usage error from the parser apart. `platform_unsupported` ("The factory runs only on Linux in this release.") is the answer of `factory setup` and `factory run` off Linux. `factory_running` ("A factory dispatcher is already running on this machine.") is the answer of the same two when the machine's lock is held or the factory's store shows a dispatcher running. Both are appended after `pull_request_mode` in every ordered list. The CLI contract's amendment paragraph says where they are pinned.
+
 ### Wave 07 Cycle 04 refresh (2026-12-06)
 
 Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the factory's definitions (ticket `01M91AM397WJBTKNPQ4TMS3ZZ5`) add four verbs that write definition files, `agent add`, `agent save`, `queue add` and `queue save`, and one result code. The C5 table below gains a row for each, with its result set and exact count (design R-38), which brings four codes into the C5 union: `wrong_branch`, `occupied_path`, `path_not_found` and `pull_request_mode`. `tests/cli/collaboration_exits.rs` counts 53 library codes and 56 CLI-inclusive codes for C5 and names each new code's case in `tests/cli/factory.rs`; `tests/cli/recovery_tables.rs` reads fifteen verbs. No recovery-table family gains the writes, whose rows sit apart as `context cleanup`'s do.
@@ -617,7 +623,9 @@ that binds them. Groups **S**, **M**, **P**, **R**, **U**, **C**, **I**, **T** a
 **Y** are the [C4 refresh's](#c4-signatures-inputs-and-result-set-key). Each row is
 an upper bound, not a promise that a fixture can force the path. C5 adds no
 `ResultCode`; the one that joined later is `pull_request_mode`, added by Wave 07
-Cycle 04 for the four definition writes below.
+Cycle 04 for the four definition writes below, and `platform_unsupported` and
+`factory_running` joined after it with Wave 07 Cycle 06's factory verbs, which
+are in no row of this table.
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |

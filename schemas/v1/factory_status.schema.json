@@ -1,0 +1,353 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 factory status",
+  "description": "What factory status shows, from the factory directory, its store and its data, without a lock and without polling: whether a dispatcher is running, the problems of factory.toml, each repository, each worker and the pauses and notices. With no factory directory set_up is false and every list is empty.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "directory",
+    "set_up",
+    "modes_ok",
+    "running",
+    "stopped_cleanly",
+    "started_at",
+    "lock_held_elsewhere",
+    "lock_invalid",
+    "problems",
+    "repositories",
+    "others",
+    "workers",
+    "paused",
+    "told"
+  ],
+  "properties": {
+    "directory": {
+      "description": "The factory directory MANYHANDS_FACTORY_DIR names, else the platform default.",
+      "type": "string"
+    },
+    "set_up": {
+      "description": "The factory directory exists. Nothing creates it.",
+      "type": "boolean"
+    },
+    "modes_ok": {
+      "description": "The directory and the folders of it that exist are folders, not links, and closed to group and others.",
+      "type": "boolean"
+    },
+    "running": {
+      "description": "A dispatcher is running: the store records a start and no stop, and its process exists.",
+      "type": "boolean"
+    },
+    "stopped_cleanly": {
+      "description": "Whether the last dispatcher recorded its stop; null when none ran or one is running.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "started_at": {
+      "description": "When the last dispatcher started, as an RFC 3339 time in UTC; null when none ran.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lock_held_elsewhere": {
+      "description": "The machine's lock is held, and this directory's store shows no dispatcher running.",
+      "type": "boolean"
+    },
+    "lock_invalid": {
+      "description": "The machine's lock path cannot be tested: it is not a regular file, or cannot be opened.",
+      "type": "boolean"
+    },
+    "problems": {
+      "description": "What is wrong with factory.toml, each with its dotted location, factory.toml for the whole file.",
+      "type": "array",
+      "items": {
+        "description": "One fault of factory.toml.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "code"
+        ],
+        "properties": {
+          "key": {
+            "description": "The dotted location in the file, or factory.toml.",
+            "type": "string"
+          },
+          "code": {
+            "description": "The kind of fault.",
+            "type": "string",
+            "enum": [
+              "missing_file",
+              "not_regular",
+              "too_large",
+              "not_utf8",
+              "not_toml",
+              "unknown_key",
+              "missing_key",
+              "wrong_type",
+              "invalid_operator",
+              "factory_identity",
+              "invalid_command",
+              "out_of_range",
+              "invalid_name",
+              "invalid_url",
+              "duplicate_name",
+              "duplicate_url",
+              "empty_list",
+              "invalid_worker_name",
+              "dispatcher_name",
+              "duplicate_worker"
+            ]
+          }
+        }
+      }
+    },
+    "repositories": {
+      "description": "The repositories factory.toml lists.",
+      "type": "array",
+      "items": {
+        "description": "One repository of factory.toml.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "url",
+          "state",
+          "skip",
+          "last_poll"
+        ],
+        "properties": {
+          "name": {
+            "description": "The repository's name.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The URL as factory.toml writes it.",
+            "type": "string"
+          },
+          "state": {
+            "description": "clone_missing: its folder under clones is not there. ready: setup finished with it. waiting: its folder is there and setup has not finished with it. refused is a state of setup's report, which shares this enumeration; status gives a clone that fails a check as the skip clone_changed.",
+            "type": "string",
+            "enum": [
+              "ready",
+              "clone_missing",
+              "refused",
+              "waiting"
+            ]
+          },
+          "skip": {
+            "description": "Why the dispatcher skips the repository; null when it does not.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "clone_missing",
+              "not_registered",
+              "clone_changed",
+              "ci_unconfirmed",
+              "not_set_up",
+              "pull_request_mode",
+              "recovery_required",
+              null
+            ]
+          },
+          "last_poll": {
+            "description": "The last poll the dispatcher made of the repository; null when it made none.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "at"
+            ],
+            "properties": {
+              "code": {
+                "description": "The result code of the poll.",
+                "type": "string"
+              },
+              "at": {
+                "description": "When, as an RFC 3339 time in UTC.",
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "others": {
+      "description": "The roots of the registrations in the factory's data directory that factory.toml does not list.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "workers": {
+      "description": "The workers factory.toml lists.",
+      "type": "array",
+      "items": {
+        "description": "One worker.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "agent",
+          "holds",
+          "would_take",
+          "idle"
+        ],
+        "properties": {
+          "name": {
+            "description": "The worker's name.",
+            "type": "string"
+          },
+          "agent": {
+            "description": "The agent the worker runs.",
+            "type": "string"
+          },
+          "holds": {
+            "description": "The ID of the ticket it holds; null when it holds none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "would_take": {
+            "description": "The ticket the worker would take now; null when it would take none.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "repository",
+              "ticket",
+              "slug",
+              "title",
+              "priority",
+              "alternative"
+            ],
+            "properties": {
+              "repository": {
+                "description": "The name of the repository in factory.toml.",
+                "type": "string"
+              },
+              "ticket": {
+                "description": "The ticket's canonical ID.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "The ticket's short code; null when it has none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "The ticket's title; null when it has none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "priority": {
+                "description": "The ticket's priority; null when it has none.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "alternative": {
+                "description": "The index of the alternative of the agent's take that chose it.",
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "idle": {
+            "description": "Why the worker would take nothing; null when it would take a ticket.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "no_repository",
+              "paused",
+              "nothing_matches",
+              null
+            ]
+          }
+        }
+      }
+    },
+    "paused": {
+      "description": "The agents paused in a repository.",
+      "type": "array",
+      "items": {
+        "description": "One pause.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "agent",
+          "repository",
+          "reason"
+        ],
+        "properties": {
+          "agent": {
+            "description": "The agent's name.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The repository's name.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the agent is paused there.",
+            "type": "string",
+            "enum": [
+              "conflict",
+              "unreadable",
+              "incomplete",
+              "hub_pull_request",
+              "workflow_missing",
+              "workflow_invalid",
+              "workflow_waiting",
+              "workflow_hidden",
+              "agent_invalid",
+              "agent_waiting",
+              "agent_hidden"
+            ]
+          }
+        }
+      }
+    },
+    "told": {
+      "description": "Each subject the operator was told of, with the reason it was told with.",
+      "type": "array",
+      "items": {
+        "description": "One notice told.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "subject",
+          "reason"
+        ],
+        "properties": {
+          "subject": {
+            "description": "The subject: skip:<repository>, pause:<agent>:<repository>, dispatcher or poll:<repository>.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The reason it was told with.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
