@@ -253,7 +253,7 @@ impl RunWorld {
 
     /// `ticket` as `ticket create` leaves it while it is open: on its own
     /// published branch, naming no worker, and not on the published primary.
-    fn on_its_own_branch(&self, ticket: &ItemId) -> Oid {
+    pub(super) fn on_its_own_branch(&self, ticket: &ItemId) -> Oid {
         self.person().removes_from_primary(&ticket_file(ticket));
         self.with_branch(ticket, "build", None)
     }
@@ -596,14 +596,16 @@ impl Person {
         fs::read_to_string(worktree.join(ticket_file(ticket))).unwrap_or_default()
     }
 
-    /// A person's commit on the ticket's branch that adds a file of its own,
-    /// which the dispatcher's merges take in cleanly.
+    /// A person's commit on the ticket's branch that adds or replaces a file
+    /// of its own: an added one the dispatcher's merges take in cleanly, and
+    /// a replaced ticket file one that conflicts with a worker's edit of the
+    /// same lines.
     pub(super) fn pushes_file(&self, ticket: &ItemId, path: &str, text: &str) -> Oid {
         self.commit(&branch_ref(ticket), &[(path.to_owned(), text.to_owned())])
     }
 
     /// A commit on the published primary that removes `path`.
-    pub(super) fn removes_from_primary(&self, path: &str) -> Oid {
+    fn removes_from_primary(&self, path: &str) -> Oid {
         let bare = self.bare();
         let parent = bare.refname_to_id("refs/heads/main").unwrap();
         let parent_commit = bare.find_commit(parent).unwrap();

@@ -201,8 +201,7 @@ fn implement_refuse_and_park() {
     // that makes a ticket of its own (decision 6). The others are published
     // on their own branches. None names a worker: the dispatcher writes the
     // record.
-    rw.person().removes_from_primary(&ticket_file(&one));
-    rw.with_branch(&one, "build", None);
+    rw.on_its_own_branch(&one);
     let base_two = rw.with_branch(&two, "build", None);
     rw.with_branch(&three, "build", None);
 
@@ -440,7 +439,10 @@ fn implement_refuse_and_park() {
     );
 
     // The fourth ticket is published by a person, on its own branch, and the
-    // dispatcher's own poll brings it in.
+    // dispatcher's own poll brings it in. Phase 2 runs a fresh `Dispatcher`
+    // over the same store and clone because its first tick polls every
+    // repository, which a dispatcher that kept running would not do before
+    // its interval is up.
     rw.person().pushes_ticket(&four, "build", "Body.\n", false);
     let wire = WireHandle::default();
     let scripts: BTreeMap<ItemId, Script> = BTreeMap::from([(
