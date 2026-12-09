@@ -1207,21 +1207,110 @@ fn runs_steps_ends_and_outcomes() {
             },
         )
         .unwrap();
-    let listed: Vec<i64> = store
-        .unended_runs()
-        .unwrap()
-        .iter()
-        .map(|run| run.run)
-        .collect();
-    if listed != [first, release] {
+    // A run is unended until its step is `ended`, whatever its end says: the
+    // end is set at `returned` (and `not_started` before letting go), long
+    // before the run is finished. Each of these two has its end set, owes a
+    // write and is still listed; `first` stands at step `ended` and is not.
+    let returned = store
+        .start_run(
+            &other_source(),
+            &ticket(),
+            "agent",
+            "Dee",
+            RunKind::Run,
+            at(62),
+        )
+        .unwrap();
+    store
+        .advance(
+            returned,
+            RunStep::Returned,
+            at(63),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                window_ended: Some(at(63)),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let letting = store
+        .start_run(
+            &other_source(),
+            &other_ticket(),
+            "agent",
+            "Eve",
+            RunKind::Release,
+            at(64),
+        )
+        .unwrap();
+    store
+        .advance(
+            letting,
+            RunStep::LettingGo,
+            at(65),
+            &StepChange {
+                ended: Some(RunEnded::NotStarted),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    for run in [returned, letting] {
+        store
+            .owe(run, OwedKind::WorkerRecord, "id", &serde_json::json!({}))
+            .unwrap();
+    }
+    let unended = store.unended_runs().unwrap();
+    let listed: Vec<i64> = unended.iter().map(|run| run.run).collect();
+    if listed != [release, returned, letting] {
         wrong.push(format!(
             "unended runs: {listed:?}, want {:?}",
-            [first, release]
+            [release, returned, letting]
         ));
     }
-    let owed = &store.unended_runs().unwrap()[1].owed;
-    if owed.len() != 1 || owed[0].seq != 1 || owed[0].kind != OwedKind::Sync {
-        wrong.push(format!("the owed writes of an unended run: {owed:?}"));
+    let owed: Vec<usize> = unended.iter().map(|run| run.owed.len()).collect();
+    if owed != [1, 1, 1]
+        || unended[0].owed[0].seq != 1
+        || unended[0].owed[0].kind != OwedKind::Sync
+        || unended[1].ended != Some(RunEnded::Exited(0))
+        || unended[2].ended != Some(RunEnded::NotStarted)
+    {
+        wrong.push(format!("the owed writes of the unended runs: {owed:?}"));
+    }
+    // The readers of a ticket and of a worker agree with the list.
+    for (label, got, want) in [
+        (
+            "ticket of a run at returned",
+            store
+                .ticket_has_unended_run(&other_source(), &ticket())
+                .unwrap(),
+            true,
+        ),
+        (
+            "ticket of a run at letting_go",
+            store
+                .ticket_has_unended_run(&other_source(), &other_ticket())
+                .unwrap(),
+            true,
+        ),
+        (
+            "worker of a run at returned",
+            store.worker_has_unended_run("Dee").unwrap(),
+            true,
+        ),
+        (
+            "worker of a run at letting_go",
+            store.worker_has_unended_run("Eve").unwrap(),
+            true,
+        ),
+        (
+            "ticket of a run at step ended",
+            store.ticket_has_unended_run(&source(), &ticket()).unwrap(),
+            false,
+        ),
+    ] {
+        if got != want {
+            wrong.push(format!("{label}: got {got}, want {want}"));
+        }
     }
     // Held tickets of a worker, across repositories.
     store

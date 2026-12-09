@@ -802,9 +802,12 @@ impl FactoryStore {
         Ok(self.progress_where("WHERE p.run = ?1", params![run])?.pop())
     }
 
-    /// The runs not ended, in run ID order, with the writes they owe.
+    /// The runs not ended, in run ID order, with the writes they owe. A run is
+    /// not ended until its step is `ended`: its end is set at `returned` (and
+    /// `not_started` before a run lets go), while it is still being checked,
+    /// integrated, published and let go.
     pub fn unended_runs(&self) -> Result<Vec<RunProgress>, FactoryStoreError> {
-        self.progress_where("WHERE p.ended IS NULL", [])
+        self.progress_where("WHERE p.step <> 'ended'", [])
     }
 
     fn progress_where(
@@ -915,7 +918,7 @@ impl FactoryStore {
         Ok(())
     }
 
-    /// Whether a run of `ticket` is not ended.
+    /// Whether a run of `ticket` is not ended (its step is not `ended`).
     pub fn ticket_has_unended_run(
         &self,
         source: &RepositoryUrl,
@@ -926,20 +929,20 @@ impl FactoryStore {
         }
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM run_progress p JOIN runs r ON r.id = p.run
-                           WHERE r.source = ?1 AND r.ticket = ?2 AND p.ended IS NULL)",
+                           WHERE r.source = ?1 AND r.ticket = ?2 AND p.step <> 'ended')",
             params![source.as_str(), ticket.to_string()],
             |row| row.get(0),
         )?)
     }
 
-    /// Whether a run of `worker` is not ended.
+    /// Whether a run of `worker` is not ended (its step is not `ended`).
     pub fn worker_has_unended_run(&self, worker: &str) -> Result<bool, FactoryStoreError> {
         if !self.has_runs()? {
             return Ok(false);
         }
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM run_progress p JOIN runs r ON r.id = p.run
-                           WHERE r.worker = ?1 AND p.ended IS NULL)",
+                           WHERE r.worker = ?1 AND p.step <> 'ended')",
             params![worker],
             |row| row.get(0),
         )?)
@@ -1406,10 +1409,14 @@ impl FactoryStore {
         Ok(())
     }
 
-    /// The latest run of `agent` on `ticket` that reached the host, by its
-    /// place in the order: a run that ended `exited`, `failed` or
-    /// `interrupted`, or one from before the `runs` migration. A `release`
-    /// run, a run that ended `not_started` and a run not ended are not (K-6).
+    /// The latest run of `agent` on `ticket` whose harness ran, by its place
+    /// in the order: a run that ended `exited`, `interrupted`,
+    /// `failed:harness_failed` or `failed:pack_failed`, or one from before the
+    /// `runs` migration. A run that ended `not_started`, one that failed to
+    /// prepare (`prepare_failed`), to be this run's (`not_this_run`) or to
+    /// start, and one whose end is not set are not, so none moves the
+    /// factory conditions' baseline (K-6, ruling 5-1). The end is read, not
+    /// the step: a run at `returned` has reached the host.
     pub fn last_run(
         &self,
         source: &RepositoryUrl,
@@ -1427,8 +1434,8 @@ impl FactoryStore {
                      LEFT JOIN run_progress ON run_progress.run = runs.id
                      WHERE source = ?1 AND ticket = ?2 AND agent = ?3
                        AND (run_progress.run IS NULL OR run_progress.ended LIKE 'exited:%'
-                            OR run_progress.ended LIKE 'failed:%'
-                            OR run_progress.ended = 'interrupted')
+                            OR run_progress.ended IN ('interrupted', 'failed:harness_failed',
+                                                      'failed:pack_failed'))
                      ORDER BY began_sequence DESC, runs.id DESC LIMIT 1"
                 } else {
                     "SELECT id, worker, began_at, began_sequence, ended_at, result FROM runs
