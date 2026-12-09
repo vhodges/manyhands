@@ -3428,6 +3428,51 @@ fn commits_as(author: FactoryIdentity) -> Script {
     })
 }
 
+/// A worker that makes a commit whose header has a NUL in a line it does not
+/// know, written straight into its clone's object store (the guard's
+/// `guard_tests` build it the same way), authored as `author`.
+fn commits_with_a_nul_in_a_header(author: FactoryIdentity) -> Script {
+    Box::new(move |invocation, _| {
+        let worktree = Repository::open(&invocation.worktree).unwrap();
+        fs::write(
+            invocation.worktree.join("notes.txt"),
+            "the worker's notes\n",
+        )
+        .unwrap();
+        let mut index = worktree.index().unwrap();
+        index.add_path(Path::new("notes.txt")).unwrap();
+        index.write().unwrap();
+        let tree = worktree.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = worktree.head().unwrap().peel_to_commit().unwrap();
+        let signature = Signature::new(
+            &author.name,
+            &author.email,
+            &Time::new(OffsetDateTime::now_utc().unix_timestamp(), 0),
+        )
+        .unwrap();
+        let buffer = worktree
+            .commit_create_buffer(&signature, &signature, "Notes", &tree, &[&parent])
+            .unwrap();
+        let mut bytes = buffer.to_vec();
+        let at = bytes
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+            .expect("a header ends");
+        bytes.splice(at..at + 2, b"\nx-note a\0b\n\n".iter().copied());
+        let commit = worktree
+            .odb()
+            .unwrap()
+            .write(git2::ObjectType::Commit, &bytes)
+            .unwrap();
+        worktree
+            .head()
+            .unwrap()
+            .set_target(commit, "a commit with a NUL in a header")
+            .unwrap();
+        HarnessEnd::Exited(0)
+    })
+}
+
 /// The worker returns a ref list that is not one.
 fn corrupts_the_refs(request: &RunRequest) {
     fs::write(request.folders.output.join("refs"), "not a list of refs\n").unwrap();
@@ -3683,8 +3728,12 @@ fn after_a_run_checks() {
             a_failed_write_keeps_the_hosts_end,
         ),
         (
-            "a refusal by the repository rule that is an I/O error reading the dispatcher's clone (unreadable) waits at returned and tells run:",
+            "Known Limit: an I/O error reading the dispatcher's clone is the repository rule's unreadable, which flags like any refusal that is not one of R-26's five",
             a_clone_that_cannot_be_read,
+        ),
+        (
+            "a new commit with a NUL in a header line is flagged repository/unreadable at once, on the commit, and does not wait",
+            a_nul_in_a_header,
         ),
         (
             "known_ids holds another run's persisted, unpublished pass's new ticket, and not a published one's",
@@ -5502,48 +5551,76 @@ fn a_failed_write_keeps_the_hosts_end(checks: &mut Checks) {
     );
 }
 
+/// Known Limit of Cycle 06b: an I/O error reading the dispatcher's own clone
+/// (here `objects/info` cannot be searched) is the guard's repository rule
+/// `unreadable`, which R-26 does not count among the clone-state reasons, so
+/// it flags the ticket like any other refusal; a person clears the flag.
 fn a_clone_that_cannot_be_read(checks: &mut Checks) {
+    use std::os::unix::fs::PermissionsExt;
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
+    let base = rw.bare_tip(&branch_ref(&ticket)).unwrap();
     let made = MadeHandle::default();
     let script = comments(&ticket, &made, HarnessEnd::Exited(0));
-    // The clone's `objects/info` folder cannot be searched when the run's
-    // results are read: the guard's repository check meets an I/O error of
-    // the dispatcher's own clone, which is no fault of the run.
-    use std::os::unix::fs::PermissionsExt;
-    let shallow = rw.clone().path().join("objects/info");
-    let planted = shallow.clone();
+    let folder = rw.clone().path().join("objects/info");
+    let planted = folder.clone();
     let opts = Opts::new().harness(script).at_the_end(move || {
         fs::set_permissions(&planted, fs::Permissions::from_mode(0o000)).unwrap();
     });
-    let (waiting, passed) = drive(&rw, opts, |dispatcher| {
-        dispatcher.tick();
-        dispatcher.tick();
-        let waiting = (
-            rw.run(run),
-            calls::guards(),
-            rw.told(&rw.run_subject(&ticket)),
-            rw.flagged(&ticket),
-        );
-        fs::set_permissions(&shallow, fs::Permissions::from_mode(0o755)).unwrap();
-        dispatcher.tick();
-        (waiting, rw.run(run).step)
+    let ticks = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        // The folder is readable again, so that letting go of the flagged
+        // ticket can finish if the unreadable one stopped it.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        vec![first, second, dispatcher.tick()]
     });
-    fs::set_permissions(&shallow, fs::Permissions::from_mode(0o755)).unwrap();
-    checks.equal(
-        "the run waits at returned, with no pass",
-        (waiting.0.step, waiting.0.pass.clone()),
-        (RunStep::Returned, None),
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    // The flag, the let-go, the one flag notice and nothing of the run
+    // published, as for every refusal.
+    refused_and_let_go(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &ticks,
+        ("repository", "unreadable"),
+        base,
     );
-    checks.equal("the guard was asked and refused", waiting.1, 1);
+    checks.equal("the guard was asked once", calls::guards(), 1);
+    checks.equal("no pass is stored", rw.run(run).pass, None);
     checks.equal(
-        "the operator is told once under run:, with the guard's reason",
-        waiting.2,
-        Some("unreadable".to_owned()),
+        "the run did not wait: nothing is told under run:",
+        rw.told(&rw.run_subject(&ticket)),
+        None,
     );
-    checks.equal("nothing is flagged", waiting.3, None);
+}
+
+fn a_nul_in_a_header(checks: &mut Checks) {
+    let (rw, ticket, run, base) = seeded();
+    let script = commits_with_a_nul_in_a_header(FactoryIdentity::worker("Ada"));
+    let ticks = drive(&rw, Opts::new().harness(script), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    refused_and_let_go(
+        checks,
+        &rw,
+        &ticket,
+        run,
+        &ticks,
+        ("repository", "unreadable"),
+        base,
+    );
+    checks.that(
+        "the flag names the commit",
+        rw.flagged(&ticket)
+            .is_some_and(|state| state["subject"]["commit"].is_string()),
+    );
+    checks.equal("the guard was asked once", calls::guards(), 1);
+    checks.equal("no pass is stored", rw.run(run).pass, None);
+    checks.that("the run's refs are kept", !rw.run_refs(run).is_empty());
     checks.equal(
-        "when the clone can be read again the run passes",
-        passed,
-        RunStep::Passed,
+        "the run does not wait: nothing is told under run:",
+        rw.told(&rw.run_subject(&ticket)),
+        None,
     );
 }

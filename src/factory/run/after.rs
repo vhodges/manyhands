@@ -11,9 +11,9 @@ use git2::{Oid, Repository};
 use super::super::dispatcher::EventKind;
 use super::super::{
     ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput, GuardPass,
-    GuardReason, GuardRefusal, GuardRule, GuardSubject, HostFailure, OwedKind, PassRecords, RunEnd,
-    RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow, StepChange,
-    TicketChange, TicketFlag, WorkerFolders, index_returned, read_returned,
+    GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords, RunEnd, RunEnded,
+    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow, StepChange, TicketChange,
+    TicketFlag, WorkerFolders, index_returned, read_returned,
 };
 use super::{
     Brought, Candidacy, Flow, Published, Recorded, Repo, Report, RunEnv, bring_in, candidacy,
@@ -251,10 +251,10 @@ fn flag_subject(subject: &GuardSubject) -> Option<FlagSubject> {
     }
 }
 
-/// Whether the guard's refusal is about the dispatcher's own clone (R-26,
-/// ruling 9-14), not about what the run returned: one of the five clone-state
-/// reasons, or the repository rule's `unreadable` (an I/O error reading the
-/// clone).
+/// Whether the guard's refusal is about the dispatcher's own clone, not about
+/// what the run returned: the five clone-state reasons of R-26. Every other
+/// refusal of the repository rule flags the ticket, `unreadable` included (an
+/// I/O error in the clone flags too: a Known Limit of Cycle 06b).
 fn is_the_clones(refusal: &GuardRefusal) -> bool {
     matches!(
         refusal.reason,
@@ -263,7 +263,7 @@ fn is_the_clones(refusal: &GuardRefusal) -> bool {
             | GuardReason::ReplaceRefs
             | GuardReason::Alternates
             | GuardReason::CommitGraph
-    ) || (refusal.rule == GuardRule::Repository && refusal.reason == GuardReason::Unreadable)
+    )
 }
 
 /// The `returned` row: with a pack out owed, ask for it again; read and index
