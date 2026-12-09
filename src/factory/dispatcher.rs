@@ -1170,7 +1170,7 @@ impl<'a> Dispatcher<'a> {
                 };
             }
         }
-        if !halted && let Some(found) = &gathered {
+        if let Some(found) = &gathered {
             match self.poll_due(found, first, now, &mut events, &mut answers, &mut overrides) {
                 Some(Polled::Store) => {
                     return TickResult {

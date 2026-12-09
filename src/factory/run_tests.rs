@@ -2951,21 +2951,35 @@ fn a_request_is_sent_four_times_at_most(checks: &mut Checks) {
 }
 
 fn a_failing_begin_poll_is_told(checks: &mut Checks) {
-    let rw = RunWorld::new(&["Ada"]);
-    let ticket = rw.ticket(0);
-    let wire = WireHandle::default();
     // The tick's own poll is the first; the poll that begins a run is the
     // second, and it fails.
-    wire.answer_poll(2, ResultCode::RemoteUnavailable);
-    drive(&rw, Opts::new().wire(&wire), |dispatcher| {
-        dispatcher.tick();
-    });
-    checks.equal("no run began", rw.runs().len(), 0);
-    checks.equal(
-        "the operator is told once under run:, with the poll's code",
-        rw.told(&rw.run_subject(&ticket)),
-        Some("remote_unavailable".to_owned()),
-    );
+    {
+        let rw = RunWorld::new(&["Ada"]);
+        let ticket = rw.ticket(0);
+        let wire = WireHandle::default();
+        wire.answer_poll(2, ResultCode::RecoveryRequired);
+        drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+            dispatcher.tick();
+        });
+        checks.equal("no run began", rw.runs().len(), 0);
+        checks.equal(
+            "the operator is told once under run:, with the poll's code",
+            rw.told(&rw.run_subject(&ticket)),
+            Some("recovery_required".to_owned()),
+        );
+    }
+    // A transient answer waits in silence: it is tried again at the next tick.
+    {
+        let rw = RunWorld::new(&["Ada"]);
+        let ticket = rw.ticket(0);
+        let wire = WireHandle::default();
+        wire.answer_poll(2, ResultCode::RemoteUnavailable);
+        drive(&rw, Opts::new().wire(&wire), |dispatcher| {
+            dispatcher.tick();
+        });
+        checks.equal("a transient answer begins no run", rw.runs().len(), 0);
+        checks.equal("and tells nobody", rw.told(&rw.run_subject(&ticket)), None);
+    }
 }
 
 fn a_flag_is_told_in_words(checks: &mut Checks) {

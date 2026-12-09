@@ -249,9 +249,10 @@ fn poll(env: &mut RunEnv<'_>, repo: &Repo, report: &mut Report) -> bool {
     code == ResultCode::Ok && report.stop.is_none()
 }
 
-/// A poll in a run's step: when the repository answers anything but `ok` (a
-/// key code, which stops the dispatcher, apart) the run waits and the
-/// operator is told once under `run:` with the answer's code (K-12).
+/// A poll in a run's step: when the repository answers anything but `ok` the
+/// run waits. A key code stops the dispatcher; a transient answer (`busy`, a
+/// transport failure) waits in silence and is tried again at the next tick;
+/// any other answer is told once under `run:` with its code (K-12).
 fn poll_run(env: &mut RunEnv<'_>, repo: &Repo, ticket: &ItemId, report: &mut Report) -> bool {
     let before = report.events.len();
     if poll(env, repo, report) {
@@ -259,6 +260,7 @@ fn poll_run(env: &mut RunEnv<'_>, repo: &Repo, ticket: &ItemId, report: &mut Rep
     }
     if report.stop.is_none()
         && let Some(EventKind::Polled { code, .. }) = report.events.get(before)
+        && code.failure_class() != Some(FailureClass::Transient)
     {
         let code = *code;
         waits_on(report, repo, ticket, code.as_str());
