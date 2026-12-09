@@ -1,0 +1,59 @@
+# Wave 07 Cycle 06b Execution Ledger: The Dispatcher Runs Workers
+
+Ticket: vh-ydygm (`01M998ZXJGAAEKNPAT1NB1WRF9`), branch `manyhands/ticket/01M998ZXJGAAEKNPAT1NB1WRF9`. Plan: document `01M9BVVVP71N8A4AKQYTPXCRSQ` (`docs/plans/2026-12-08-wave-07-cycle-06b-running-and-publishing-implementation.md`, on its own document branch), approved at revision 4 (`59c87489`), its approval recorded in revision 5 (`2430f33d`). Design: document `01M9BVVTMGMB0VY7R7PMWK3D4V` (revision 5, `8a032cc4`). Cycle document: `01M9BVVSK8RQ1N5RHNAC4R2MWA` (revision 5, `870f5de5`).
+
+Authority: the owner approved the documents at revision 4, the named test edits E-1 to E-4 and, in advance, any edit to an existing test that only adds this Cycle's names to a list the test pins; went ahead without a fourth review round; left the CLI's texts that promise Cycle 06b to Cycle 06c; chose subagent-driven execution; and authorized implementation, on 2026-12-08 (Cycle document decisions 4 and 5). Implementers: Sonnet 5.5 at high effort (the `cycle-implementer` agent). Design checkpoints (Tasks 8 to 10) and the final review: the most capable model. Any other edit to an existing test waits for the owner.
+
+## Baseline
+
+- Task 0, 2026-12-08: `origin/main` `2910dadd`, already merged into the branch (`caee8b3c`); the merge is a no-op and `git merge-base --is-ancestor origin/main HEAD` holds. HEAD `8e87523a` before this ledger, equal to `origin/manyhands/ticket/01M998ZXJGAAEKNPAT1NB1WRF9`; `src/` and `tests/` unchanged since `caee8b3c`, where the three planning review rounds read them. Ticket status saved `in_progress` with the rewritten body (`8e87523a`).
+- Baseline `cargo check --all-features --locked`: clean, 58.7 s (cargo's time; 1 min 3 s wall), 2026-12-08.
+
+## Corrections
+
+Task 0's re-check of design F-1 to F-28 and E-1 to E-4 at `8e87523a` (a read-only agent; no cargo; report `task-0-recheck.md` in the SDD workspace): no cited name, signature or visibility is wrong, and no correction changes a decision or a ruling. F-27's `history.rs:267` and `guard.rs:361-410` were not re-read (the third planning review read them).
+
+- C-1. F-6 cites `tests/mutation_remote.rs:584-600`, a library-level test that cancels with `cancel_remote_operation` and whose acknowledging restart answers `RecoveryRequired` with the row `cancelled`. The request-level `cancelled` comes from `SyncBinding::stopped` (`src/repository/mutation/bind/sync.rs:1232-1240`); the request-level pin is `assert_cancelled` in `tests/mutation_remote/c5_cancel.rs:263`. Task 2's `a_cancelled_sync_frees_the_reservation` asserts at the request level.
+- C-2. F-7's counts include two function signatures and a pattern: the struct literals are 21 (`TicketWriteOptions`) and 22 (`TicketFieldsWrite`). R-3 stands.
+- C-3. F-8: the edit arm of `save_ticket_with_effective_config` is `src/repository.rs:3630`, its overwrites `:3649-3654`, then `apply_ticket_write_options` at `:3655` (the create arm calls it at `:3616`).
+- C-4. F-4: `synthetic_fetch` itself is `poll.rs:1648-1650`.
+- C-5. F-10: `poll.rs:25-45` is the `PollDisposition` enum; the per-item behaviour is at the other lines cited.
+- C-6. F-23: a third FIFO helper is `src/factory/setup_tests.rs:1630`.
+- C-7. F-11: the existing-configuration arm of a local-only enable still needs a HEAD commit (`src/repository.rs:7115-7124`); `RemoteWorld` and the worker's clone have one.
+
+## Pre-flight Scan
+
+Pairs of tasks that share a file or an interface, and each task against itself:
+
+| Tasks | Shared | Found |
+| --- | --- | --- |
+| 1 → 2, 3, 4, 8 to 12 | `RemoteWorld` (Task 1) | It must be reachable from `repository::*` and `factory::*` tests: ruling P-1 |
+| 1 → 3, 4 | `RemoteWorld`'s clone identity | Tasks 3 and 4 need the dispatcher's identity in the clone's own configuration (R-23): ruling P-2 |
+| 2 → 8, 10 | `factory_item_sync` | Produced with `expect(dead_code)`; Task 8's `ServicePolls` is its first production caller |
+| 3, 4 | `src/repository/factory_writes.rs`, `factory_writes_tests.rs` | Sequential; Task 4 adds to Task 3's module |
+| 3 → 8, 9, 10 | `write_worker_record`, `adopt_context` | `write_worker_record` first used in Task 8 (`holding`), `adopt_context` in Task 10 (`passed`) |
+| 4 → 8, 10 | `prepare_bring_in`, `apply_bring_in` | First used in Task 8 (`holding`) |
+| 5 → 8 to 11 | the store's runs (`start_run`, `advance`, `owe`, `paid`, `unended_runs`, `held_tickets`) and `choose.rs` | Task 5 also owns "a worker with an unended run makes no choice" and the factory conditions' baseline (Part D), which Task 8's tick relies on |
+| 6 ↔ 7 | `WorkerFolders`; the out pack and ref list's format | Task 7's `pack_worker` writes what Task 6's `read_returned` reads: one line `<id> <ref>`, 40 lower-case hex digits, names under `refs/heads/` |
+| 6 → 8, 9, 10 | `prepare_folders`, `write_pack_in` (8); `read_returned`, `index_returned` (9); `delete_run_refs` (10) | `pub` and re-exported, so no dead code |
+| 7 → 8 to 12 | `WorkerHost`, `WorkerRun`, `Harness`, `RunRequest`, `TestHost`, `SlowHost`, `FakeHarness` | `pub`, re-exported |
+| 8 → 9, 10, 11 | `run.rs`, the step table, `with_host`, `Publisher`, the event kinds (E-3) | Task 8 lays down the steps' skeleton and the `holding` and `started` rows; 9 and 10 fill the rest; `run::let_go` and `run::release` are signatures in 8 |
+| 11 | fail points | Task 11 adds `run::stop_at` points in Tasks 8 to 10's code |
+| Each task | its tests against its code | Tasks 1 to 7 agree with themselves; Task 8's table stops at `running` apart from the park before a run (plan Self-Review); Task 9's `letting_go` table needs `run::matches_take` (design Part G), which Task 9 writes |
+
+## Owner Decisions In Execution
+
+## Rulings
+
+- P-1. `RemoteWorld` and the seam's guard live in `src/repository/transport/local_remote.rs` (`#[cfg(test)]`), reachable as `crate::repository::transport::local_remote::{redirect, RemoteWorld}` from any test in the crate; the transport module path is made visible to the crate under `cfg(test)` as needed — the design places `RemoteWorld` "in `local_remote_tests.rs`", but other modules' tests cannot reach a test module's items cleanly — costs nothing if wrong but a move.
+- P-2. `RemoteWorld`'s clone has `Manyhands Factory <noreply@manyhands.invalid>` in its own Git configuration, since every factory write needs it (R-23); a test that needs another identity sets its own — the plan's fixtures say "a local Git identity in every clone" without naming it — costs a fixture parameter if wrong.
+
+## Dead Code
+
+## Tasks
+
+## Red Runs
+
+## Gate Runs
+
+## Review And Closure
