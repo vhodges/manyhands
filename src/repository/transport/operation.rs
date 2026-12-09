@@ -440,8 +440,15 @@ impl RepositoryService {
             .map_err(|kind| context.with_kind(kind))?;
         let repository = git2::Repository::open(&context.root)
             .map_err(|_| context.with_kind(SshTransportErrorKind::ConfigurationInvalid))?;
+        // Test seam (R-1, place 1): a bare repository stands in for the remote.
+        #[cfg(test)]
+        let (opened, redirected) = super::local_remote::open_url(&prepared.endpoint.connection_url);
+        #[cfg(test)]
+        let open_url = opened.as_str();
+        #[cfg(not(test))]
+        let open_url = prepared.endpoint.connection_url.as_str();
         let mut remote = repository
-            .remote_anonymous(&prepared.endpoint.connection_url)
+            .remote_anonymous(open_url)
             .map_err(|_| context.with_kind(SshTransportErrorKind::ConfigurationInvalid))?;
         // Normalization can itself make a URL match a rewrite that did not
         // match the raw configured spelling. Validate this actual handle too.
@@ -449,11 +456,14 @@ impl RepositoryService {
             SshDirection::Fetch => remote.url(),
             SshDirection::Push | SshDirection::Delete => remote.pushurl().or_else(|| remote.url()),
         };
-        if effective
+        let handle_is_prepared = effective
             .and_then(|url| super::endpoint::parse_ssh_endpoint(url).ok())
             .as_ref()
-            != Some(&prepared.endpoint)
-        {
+            == Some(&prepared.endpoint);
+        // Place 2: the handle holds the bare repository's path, not the URL.
+        #[cfg(test)]
+        let handle_is_prepared = handle_is_prepared || redirected;
+        if !handle_is_prepared {
             return Err(context.with_kind(SshTransportErrorKind::ConfigurationInvalid));
         }
         let attempt = CallbackAttempt::default();
@@ -477,23 +487,40 @@ impl RepositoryService {
                             && error.class() == git2::ErrorClass::Ssh));
                 context.with_kind(kind)
             })?;
-        let observed = attempt
-            .observed_host()
+        let observed = attempt.observed_host();
+        let key_submissions = attempt.key_submissions();
+        // Places 3 and 4: a local path has no host and takes no key.
+        #[cfg(test)]
+        let observed = if redirected {
+            Some(super::local_remote::synthetic_host())
+        } else {
+            observed
+        };
+        #[cfg(test)]
+        let key_submissions = if redirected { 1 } else { key_submissions };
+        let observed = observed
             .ok_or_else(|| context.with_kind(SshTransportErrorKind::HostVerificationUnavailable))?;
-        if attempt.key_submissions() != 1 {
+        if key_submissions != 1 {
             return Err(context.with_kind(SshTransportErrorKind::KeyRejected));
         }
         #[cfg(test)]
         super::operation_tests::checkpoint(super::operation_tests::Checkpoint::Authenticated);
         self.recheck_ssh(prepared, context)
             .map_err(|kind| context.with_kind(kind))?;
-        self.finalize_host_trust(
-            &prepared.endpoint.authority,
-            &prepared.trust,
-            &observed,
-            prepared.approval.as_ref(),
-        )
-        .map_err(|kind| context.with_kind(kind))?;
+        // The seam writes no trust: the synthetic host is never pinned.
+        #[cfg(test)]
+        let finalize_trust = !redirected;
+        #[cfg(not(test))]
+        let finalize_trust = true;
+        if finalize_trust {
+            self.finalize_host_trust(
+                &prepared.endpoint.authority,
+                &prepared.trust,
+                &observed,
+                prepared.approval.as_ref(),
+            )
+            .map_err(|kind| context.with_kind(kind))?;
+        }
         #[cfg(test)]
         super::operation_tests::checkpoint(super::operation_tests::Checkpoint::HostTrustFinalized);
         // The call lists and transfers on this connection, under this attempt.

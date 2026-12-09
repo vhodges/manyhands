@@ -9,6 +9,10 @@ pub(super) mod endpoint;
 mod error;
 #[cfg(all(test, unix))]
 pub(crate) mod fake_agent;
+#[cfg(test)]
+pub(crate) mod local_remote;
+#[cfg(test)]
+mod local_remote_tests;
 mod operation;
 #[cfg(test)]
 pub(crate) mod operation_tests;
