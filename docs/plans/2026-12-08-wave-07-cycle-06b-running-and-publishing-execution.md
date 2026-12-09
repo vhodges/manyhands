@@ -43,6 +43,8 @@ Pairs of tasks that share a file or an interface, and each task against itself:
 
 ## Owner Decisions In Execution
 
+- Decision 6, 2026-12-09 (Task 9, the owner's answer to a security-boundary question): the guard's `check_assigned_file` refuses every commit of a new ticket's branch when the assigned ticket's file is on the published primary while the ticket is open (the new ticket's commits carry the primary's older copy, without the worker record the given branch holds). This is a Known Limit of Cycle 06b with a follow-up ticket to fix the guard under its own review. Tickets made by `ticket create` live on their own branch and are not on the primary while open, so the normal flow is unaffected. Consequence for the tables: rows whose run creates a new ticket use an assigned ticket that lives on its own branch only (not on the primary), so the guard passes for the right reason; the world "where the primary's file already names Ada" goes. One row pins the limit: an assigned ticket whose file is on the primary, a run that makes a new ticket, flagged `reserved_field_changed`.
+
 ## Rulings
 
 - P-1. `RemoteWorld` and the seam's guard live in `src/repository/transport/local_remote.rs` (`#[cfg(test)]`), reachable as `crate::repository::transport::local_remote::{redirect, RemoteWorld}` from any test in the crate; the transport module path is made visible to the crate under `cfg(test)` as needed — the design places `RemoteWorld` "in `local_remote_tests.rs`", but other modules' tests cannot reach a test module's items cleanly — costs nothing if wrong but a move.
@@ -60,6 +62,19 @@ Pairs of tasks that share a file or an interface, and each task against itself:
 - 8-9: Task 8 builds the `parked` row for a run with no pass (the park's state with run, reason and path; the `parked` event; one `park:` notice; the hold released; the run ended with outcome `parked` and `run_ended`); Task 10 adds the new tickets' bring-in and publication to it.
 - 8-10: a host that fails to start sends the run to `letting_go` (K-11's letting go then decides the hold: a ticket that still matches stays held), then `ended` with `run_ended`.
 - 8-11: after a stop for a key answer (`unlock_required`, `unlock_failed`, `no_selected_key`, `key_unavailable`, `key_rejected`) or a lost lock, nothing more happens in that tick: no further step of any run and no run begins.
+
+- Task 9's rulings before its design checkpoint:
+- 9-1 (q2): the run gathers the comment IDs before it records the pass; `advance` writes the pass, the comment IDs and the commits in one transaction, so their order inside it cannot be seen and the rows pin atomicity and content. `PassRecords` becomes a list of comment IDs per ticket (the run's ticket and each new ticket, R-13), recorded under each ticket in the same transaction.
+- 9-2 (q3, q4): a run reads its results from the tick after it was begun (ruling 8-2); Task 9's rows stop at `passed` for a pass (Task 10 builds the rest, and edits these rows' final step then); a refusal goes `refused`, `letting_go`, `ended` in one tick, so its rows assert step `ended` with outcome `refused`. A ticket that still matches at its run's end is chosen again by its worker in the same tick (K-9's order): that is intended.
+- 9-3 (q5a): a flag's `rule` is the guard rule's number (`1` to `7`), `repository` for the guard's repository rule, `exchange` for an exchange refusal, and `agent` for `agent_gone`.
+- 9-4 (q5b): an `ExchangeFailure::Local` waits at `returned` and tells `run:` with the reason `exchange_unavailable`.
+- 9-5 (q5c): after `not_this_run` the end is `failed:<the host's own reason>` (for example `failed:prepare_failed`), recorded at `returned`.
+- 9-6 (q6): a ticket's `run:` subject is forgotten when a run of that ticket publishes something or the ticket is let go (its hold released), not at every run's end, so a wait that repeats with nothing changed is told once (a host that keeps failing to start tells once until the ticket's state changes). Task 8's row `a_host_that_fails_to_start` keeps "telling nothing new: 1"; `letting_go`'s row 14 changes to: after a run of the ticket publishes (or the ticket is let go), a later run's wait for the same reason is told again.
+- 9-7 (q7): a `release` run for a ticket held by a worker `factory.toml` no longer lists takes the agent of that worker's last run on the ticket, or an empty name when there is none; such a ticket is released only once the worker has no unended run.
+- 9-8 (q8): `let_go` is printed whenever a hold is released (a closed ticket and a conflict included), and not when the ticket is kept; a paused agent at `returned` tells no `run:` notice (Cycle 06's `pause:` notice already tells the operator).
+- 9-9 (q9): `candidacy` stays as it is (a run flags or parks only its own ticket, and `choose` leaves flagged, parked and stuck tickets out).
+- 9-10 (q10): Task 8's rows that Phase B turns red are edited in Phase B (they are this Cycle's own tests, not pre-existing ones), each change named in the report.
+- 9-11 (q11): add a row: a worker that changes nothing returns a zero-object pack, which is read, indexed and passed with no new commit.
 
 ## Dead Code
 
