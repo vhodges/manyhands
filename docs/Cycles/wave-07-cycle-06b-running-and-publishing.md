@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-ydygm (`01M998ZXJGAAEKNPAT1NB1WRF9`), branch `manyhands/ticket/01M998ZXJGAAEKNPAT1NB1WRF9`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 06b design](../plans/2026-12-08-wave-07-cycle-06b-running-and-publishing-design.md). Plan: [Cycle 06b implementation plan](../plans/2026-12-08-wave-07-cycle-06b-running-and-publishing-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-08. Revision 1 had three independent reviews, revision 2 a scoped re-review and an adversarial re-review, and revision 3 a scoped re-review with an adversarial lens; revision 4 is not independently reviewed. Nothing in it has been run.
+Status: **approved**, 2026-12-08 (decision 4): revision 4 (Cycle document `1b7499ff`, design `b11c30cf`, plan `59c87489`), with the approval's edits in revision 5. Revision 1 had three independent reviews, revision 2 a scoped re-review and an adversarial re-review, and revision 3 a scoped re-review with an adversarial lens; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 8 to 10 and the final review. Implementation: authorized, 2026-12-08 (decision 5). Nothing has been run.
 
 Revision history:
 
@@ -18,6 +18,8 @@ Revision history:
 - Revision 3: a scoped re-review of revision 2 (1 Blocking, 7 Important, 15 Minor; of review 1's 52 Blocking and Important findings, 45 resolved and 7 partly) and an adversarial re-review (3 Blocking, 8 Important, 10 Minor), each finding checked against the source before it was applied. A worker with a run in progress makes no choice, and a free worker lets go of a ticket that is not its choice through a run of its own (K-9); every answer has an effect and every stopped synchronization is cancelled and acknowledged (K-12); a host that never prepared its clone ends its run (K-8, K-11); interrupted library writes finish under their own IDs (K-3, K-4); a stop lets runs in progress finish (K-9).
 - Revision 3 (Cycle document `90dd89b2`, design `b07b3599`, plan `e4ad6e36`).
 - Revision 4: a scoped re-review of revision 3 with an adversarial lens (3 Blocking, 8 Important, 19 Minor; of revision 2's 19 Blocking and Important findings, 9 resolved, 7 partly and 3 not), each finding checked against the source before it was applied. A stopped synchronization is cancelled and sent once more, then paid, and published again with a new request, so a finished request is never sent for ever (K-12); the tests that check a run's work use the wall clock (design R-29); only the guard's five clone-state reasons wait (K-11); letting go at a tick follows the RFC's rules (K-9). Not independently reviewed: the owner may ask for a fourth round, and Tasks 8 to 11 are test-first with a design checkpoint on each table.
+- Revision 4 (Cycle document `1b7499ff`, design `b11c30cf`, plan `59c87489`) was approved by the owner (decision 4), and implementation authorized (decision 5).
+- Revision 5: the approval's edits only: decisions 4 and 5, the status lines and the Open Questions. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -158,11 +160,13 @@ Planned; nothing has been run.
 
 ## Product-Owner Decisions
 
-Decisions 1 and 2 of 2026-12-08, answering the planning questions; decision 3 of 2026-12-08, during the first review:
+Decisions 1 and 2 of 2026-12-08, answering the planning questions; decision 3 of 2026-12-08, during the first review; decisions 4 and 5 of 2026-12-08, the approval and the authorization:
 
 1. **Two Cycles** (2026-12-08). This ticket runs workers and checks and publishes their work; Cycle 06c (vh-0z35y, `01M9BTJTH2JDEB6X5H54W11P45`), filed the same day, adds the `close` and `notify` actions, notices about tickets, the rails, `factory stop --now`, `factory clear`, `factory status --watch` and `--id`, the carried findings and the SSH case. Cycle 07 can start after this Cycle, alongside Cycle 06c. Chosen over one Cycle of about 17 tasks.
 2. **Parks keep the work aside** (2026-12-08). The dispatcher does its own merges and publishes with a synchronization that never merges, so no Manyhands conflict is left in its clone; a conflict writes nothing of the ticket, keeps the worker's tip at the run's refs, and tells the operator, who merges it with Git in the ticket's worktree in the factory clone and then runs `factory clear`. Other tickets carry on. Chosen over conflicts scoped to their item in the library, for every front end, and over a park that stops its repository.
 3. **The returned pack's inflated size and delta depth are Cycle 07's** (2026-12-08). Neither can be measured before indexing with what the library has (a pack's entries must be inflated to be walked, and libgit2's packbuilder names delta bases by object ID), and Cycle 05's decision 19 gave the depth to Cycle 07, which builds the sandbox the packs come from. This Cycle bounds the pack file, its object count and the ref list (K-7); no worker can return a pack before Cycle 07. Chosen over a pack scanner and a new direct dependency on `flate2` here.
+4. **Approval** (2026-12-08). The owner approved the three documents at revision 4; went ahead without a fourth review round, relying on the design checkpoints of Tasks 8 to 10 and Task 11's test-first table; left the CLI's texts that promise Cycle 06b to Cycle 06c (obligation 7); approved the named edits E-1 to E-4 of the design, and in advance any edit to an existing test that only adds this Cycle's names to a list the test pins (a migration, an event kind, a table), each logged in the execution ledger; and chose subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints and the final review.
+5. **Implementation authorized** (2026-12-08).
 
 ## Known Limits
 
@@ -187,7 +191,7 @@ Decisions 1 and 2 of 2026-12-08, answering the planning questions; decision 3 of
 
 ## Open Questions
 
-None open. The owner answered three on 2026-12-08 (decisions 1 to 3). Approval of the documents, the named edits to existing tests and the execution method, and the authorization of implementation, are still to come.
+None. The owner answered three on 2026-12-08 (decisions 1 to 3), approved the documents, the named test edits and the execution method (decision 4), and authorized implementation (decision 5).
 
 **Notes for other records at approval** (the planning skill's step 9): this ticket's body is rewritten to this Cycle's scope; Cycle 08's ticket (vh-pv168) gains vh-0z35y as a dependency; Cycle 06c's ticket (vh-0z35y) gets a note with the obligations above; Cycle 07's ticket (vh-pwd36) gets a note with its obligation and decision 3; and the Wave 07 document's Cycle 06b section is split into Cycles 06b and 06c, with Cycle 08's dependencies corrected.
 
