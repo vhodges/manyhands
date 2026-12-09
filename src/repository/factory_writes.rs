@@ -132,28 +132,29 @@ impl RepositoryService {
             .map_err(|_| missing("the ticket has no local branch"))?;
         let known = self.journal_row_of(&root, request.operation_id, operation)?;
         let path = PathBuf::from(format!(".manyhands/tickets/{}/ticket.md", request.ticket));
-        let bytes = if matches!(known, JournalRow::Absent) {
-            // A new write: the worktree is as the branch's tip has it.
+        // A new write needs the worktree as the branch's tip has it. A resent
+        // ID does not: its first attempt may have left the file written and
+        // not committed, which the save's replay check then finds as the
+        // intended file. Either way the file is read at the tip, so what the
+        // save is asked to expect is never the worktree's own bytes: a change
+        // a person made there since is refused as an external change.
+        if matches!(known, JournalRow::Absent) {
             let worktree = Repository::open(&context.worktree)
                 .map_err(|_| missing("the ticket has no local worktree"))?;
             require_clean(&worktree, &root, operation)?;
-            let tree = repository
-                .find_commit(tip)
-                .and_then(|commit| commit.tree())
-                .map_err(|error| RepositoryError::git(operation, Some(root.clone()), error))?;
-            let entry = tree
-                .get_path(&path)
-                .map_err(|_| missing("the ticket's file is not on its branch"))?;
-            repository
-                .find_blob(entry.id())
-                .map_err(|error| RepositoryError::git(operation, Some(root.clone()), error))?
-                .content()
-                .to_vec()
-        } else {
-            // The operation was begun: the file as its first attempt left it.
-            std::fs::read(context.worktree.join(&path))
-                .map_err(|error| RepositoryError::io(operation, Some(root.clone()), error))?
-        };
+        }
+        let tree = repository
+            .find_commit(tip)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| RepositoryError::git(operation, Some(root.clone()), error))?;
+        let entry = tree
+            .get_path(&path)
+            .map_err(|_| missing("the ticket's file is not on its branch"))?;
+        let bytes = repository
+            .find_blob(entry.id())
+            .map_err(|error| RepositoryError::git(operation, Some(root.clone()), error))?
+            .content()
+            .to_vec();
         let invalid = |message: String| {
             RepositoryError::new(
                 operation,

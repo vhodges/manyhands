@@ -440,6 +440,38 @@ fn the_record_refuses() {
             Some("2026-12-08T10:00:00Z")
         );
     }
+    // A person's edit between the interruption and the resend is not
+    // committed under the factory's name: the save's replay refuses it.
+    {
+        let world = world_with_ticket();
+        let before = tip(&world);
+        let operation_id = OperationId::new();
+        *world.service.failure_point.lock().unwrap() = Some(FailurePoint::BeforeCheckpointCommit);
+        assert_eq!(
+            kind_of(
+                world
+                    .service
+                    .write_worker_record(set_request(&world, operation_id))
+            ),
+            RepositoryErrorKind::InjectedFailure
+        );
+        let file = worktree(&world).join(ticket_file());
+        let edited = fs::read_to_string(&file)
+            .unwrap()
+            .replace("Body.\n", "A person's words.\n");
+        assert!(edited.contains("A person's words."));
+        fs::write(&file, &edited).unwrap();
+        assert_eq!(
+            kind_of(
+                world
+                    .service
+                    .write_worker_record(set_request(&world, operation_id))
+            ),
+            RepositoryErrorKind::ExternalChange
+        );
+        assert_eq!(tip(&world), before);
+        assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    }
 }
 
 /// A ticket created and published by the ordinary `item sync`: its branch,
