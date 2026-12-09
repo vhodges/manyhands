@@ -479,7 +479,7 @@ fn file_at(repository: &Repository, reference: &str, path: &str) -> Option<Strin
 }
 
 /// Whether `tip` holds `ancestor` among its ancestors, itself included.
-fn reaches(repository: &Repository, tip: Oid, ancestor: Oid) -> bool {
+pub(super) fn reaches(repository: &Repository, tip: Oid, ancestor: Oid) -> bool {
     tip == ancestor
         || repository
             .graph_descendant_of(tip, ancestor)
@@ -598,7 +598,7 @@ impl Person {
 
     /// A person's commit on the ticket's branch that adds a file of its own,
     /// which the dispatcher's merges take in cleanly.
-    fn pushes_file(&self, ticket: &ItemId, path: &str, text: &str) -> Oid {
+    pub(super) fn pushes_file(&self, ticket: &ItemId, path: &str, text: &str) -> Oid {
         self.commit(&branch_ref(ticket), &[(path.to_owned(), text.to_owned())])
     }
 
@@ -722,7 +722,7 @@ impl WireHandle {
 
     /// `effect` runs just before the `nth` synchronization (counted from 1,
     /// every send of a request counting).
-    fn before_sync(&self, nth: usize, effect: impl FnMut() + 'static) {
+    pub(super) fn before_sync(&self, nth: usize, effect: impl FnMut() + 'static) {
         self.0.borrow_mut().hooks.push(Hook {
             on: When::Sync,
             nth,
@@ -750,7 +750,7 @@ impl WireHandle {
     }
 
     /// The distinct requests the synchronizations were sent under, in order.
-    fn sync_requests(&self) -> Vec<RequestId> {
+    pub(super) fn sync_requests(&self) -> Vec<RequestId> {
         let mut seen = Vec::new();
         for (_, request) in self.syncs() {
             if !seen.contains(&request) {
@@ -760,7 +760,7 @@ impl WireHandle {
         seen
     }
 
-    fn cancels(&self) -> usize {
+    pub(super) fn cancels(&self) -> usize {
         self.log()
             .iter()
             .filter(|sent| matches!(sent, Sent::Cancel { .. }))
@@ -5881,7 +5881,7 @@ fn published_subject(events: &[Event], run: i64) -> Option<(String, ItemId)> {
 
 /// Whether a poll came between the last sending of `earlier` and the first of
 /// `later`, two requests of the synchronizations.
-fn polled_between(wire: &WireHandle, earlier: RequestId, later: RequestId) -> bool {
+pub(super) fn polled_between(wire: &WireHandle, earlier: RequestId, later: RequestId) -> bool {
     let log = wire.log();
     let last = log
         .iter()

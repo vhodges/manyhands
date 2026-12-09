@@ -934,35 +934,59 @@ fn send_sync(
                 return Synced::Waits;
             }
             code => {
-                // Any other answer: cancel, send once more, and whatever that
-                // answers the write is paid and the reservation free.
-                // The resend counts toward the request's four sendings (ruling
-                // 8-8): at the limit the request stays owed and nothing more
-                // is sent in this tick; the next tick's resend acknowledges it.
-                let sent = env.counts.sendings.entry(key.clone()).or_default();
-                if *sent >= SENDINGS {
+                // Any other answer: it is recorded with the owed write, so a
+                // restart finishes the stop by it (K-12, R-30), and then the
+                // request is cancelled and sent once more.
+                if store_failed(report, env.store.stopped(run.run, seq, code.as_str())).is_none() {
                     return Synced::Waits;
                 }
-                *sent += 1;
-                if lock_lost(env) {
-                    report.stop = Some(StopReason::LockLost);
-                    return Synced::Waits;
-                }
-                env.publisher.cancel(&request);
-                env.publisher.sync(&repo.root, ticket, &request);
-                if store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_none() {
-                    return Synced::Waits;
-                }
-                return match code {
-                    ResultCode::MergeRequired | ResultCode::PushRejected => Synced::Retry,
-                    ResultCode::TicketClosed => Synced::Closed,
-                    ResultCode::RemoteBranchDeleted => Synced::Deleted,
-                    other => {
-                        waits_on(report, repo, &run.ticket, other.as_str());
-                        Synced::Waits
-                    }
-                };
+                crash!(report.at(crash::Where::AfterStopRecorded), Synced::Waits);
+                return finish_stopped(env, run, repo, ticket, seq, request, code.as_str(), report);
             }
+        }
+    }
+}
+
+/// K-12's "any other answer" of a synchronization, `code` being the first
+/// answer, which the owed write holds: `cancel_request`, then the same request
+/// once more; whatever that answers, the write is paid and the reservation is
+/// free. Then, by the first answer, the step goes on. The resend counts toward
+/// the request's four sendings (ruling 8-8): at the limit the request stays
+/// owed and nothing more is sent in this tick; the next tick's `pay_owed`
+/// finishes it, as it does after a restart.
+#[allow(clippy::too_many_arguments)]
+fn finish_stopped(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    ticket: &ItemId,
+    seq: i64,
+    request: RequestId,
+    code: &str,
+    report: &mut Report,
+) -> Synced {
+    let sent = env.counts.sendings.entry(request.to_string()).or_default();
+    if *sent >= SENDINGS {
+        return Synced::Waits;
+    }
+    *sent += 1;
+    if lock_lost(env) {
+        report.stop = Some(StopReason::LockLost);
+        return Synced::Waits;
+    }
+    env.publisher.cancel(&request);
+    env.publisher.sync(&repo.root, ticket, &request);
+    crash!(report.at(crash::Where::BeforeStoppedPaid), Synced::Waits);
+    if store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_none() {
+        return Synced::Waits;
+    }
+    match code {
+        "merge_required" | "push_rejected" => Synced::Retry,
+        "ticket_closed" => Synced::Closed,
+        "remote_branch_deleted" => Synced::Deleted,
+        other => {
+            waits_on(report, repo, &run.ticket, other);
+            Synced::Waits
         }
     }
 }
@@ -1222,7 +1246,14 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                 .publications
                 .entry((run.run, ticket.to_string()))
                 .or_default() += 1;
-            let sent = send_sync(env, run, repo, &ticket, owed.seq, request, true, report);
+            // A write whose first answer stopped it is finished by that answer
+            // (K-12), not sent as if it had not been sent.
+            let sent = match owed.arguments["stopped"].as_str() {
+                Some(code) => {
+                    finish_stopped(env, run, repo, &ticket, owed.seq, request, code, report)
+                }
+                None => send_sync(env, run, repo, &ticket, owed.seq, request, true, report),
+            };
             if matches!(sent, Synced::Retry | Synced::Closed | Synced::Deleted) {
                 env.counts
                     .stopped
@@ -1455,6 +1486,7 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
         return;
     };
     let Ok(git) = Repository::open(&repo.root) else {
+        waits_on(report, repo, &run.ticket, "repository_unreadable");
         return;
     };
     let file = file_at(&git, &Repo::branch(&run.ticket), &ticket_path(&run.ticket))
@@ -1782,6 +1814,12 @@ pub(super) mod crash {
         /// After the guard answered and before its pass or refusal is
         /// persisted.
         AfterGuard,
+        /// After a synchronization's stopping answer is recorded with the
+        /// owed write and before `cancel_request` (K-12).
+        AfterStopRecorded,
+        /// After a stopped synchronization's cancellation and resend and
+        /// before the write is paid.
+        BeforeStoppedPaid,
         /// After step `published` is written and before `published` is
         /// printed (ruling 11-3).
         AfterPublishedWrite,

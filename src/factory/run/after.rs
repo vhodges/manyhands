@@ -185,6 +185,8 @@ pub(super) fn interrupted(
                 letting_go(env, run.run, report);
             }
         }
+        // The end is left unset until the host answers: a clone that was never
+        // prepared must not end as a run whose harness ran (ruling 5-1).
         Err(failure) => {
             let advanced = env.store.advance(
                 run.run,
@@ -192,6 +194,7 @@ pub(super) fn interrupted(
                 now,
                 &StepChange {
                     pack_owed: Some(true),
+                    ended: None,
                     ..change
                 },
             );
@@ -338,6 +341,8 @@ fn is_the_clones(refusal: &GuardRefusal) -> bool {
 pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
     crash!(report.step(RunStep::Returned));
     if run.pack_owed {
+        // After a restart whose pack out failed the end is not known yet.
+        let unset_end = run.ended.is_none();
         let request = request_of(env, run, repo);
         match env.host.pack_out(&request) {
             Ok(()) => {
@@ -347,6 +352,9 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
                     env.clock.now(),
                     &StepChange {
                         pack_owed: Some(false),
+                        // A run packed out after a restart that could not ask
+                        // at first was interrupted (K-13).
+                        ended: unset_end.then_some(RunEnded::Interrupted),
                         ..StepChange::default()
                     },
                 );
@@ -361,6 +369,8 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
                     env.clock.now(),
                     &StepChange {
                         pack_owed: Some(false),
+                        ended: unset_end
+                            .then(|| RunEnded::Failed(HostFailure::NotThisRun.code().to_owned())),
                         outcome: Some(RunOutcome::NoChange),
                         ..StepChange::default()
                     },
@@ -678,9 +688,9 @@ pub(super) fn closed_before_a_run(
 /// hold is released (rulings 9-12 and 8-7). A ticket that still matches stays
 /// held.
 pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) {
+    crash!(report.step(RunStep::LettingGo));
     #[cfg(test)]
     super::calls::record(super::calls::Call::LetGo { run: run.run });
-    crash!(report.step(RunStep::LettingGo));
     let Some(repo) = repo_of(env, &run.source) else {
         return;
     };

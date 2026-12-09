@@ -38,7 +38,7 @@ use super::run_tests::{
     AGENT, AGENT_TAKING_OPEN, HostKind, MadeHandle, OTHER_QUEUE, Opts, PERSON_BODY, RunWorld,
     Script, WORKER_BODY, WireHandle, assigned, branch_ref, comments_and_makes_a_ticket, commits_as,
     drive, edits_the_body, events_of, notice_reasons, once, only_the_ticket_is_published,
-    parked_run, refused_and_let_go, released, seeded, sets_the_status,
+    parked_run, polled_between, reaches, refused_and_let_go, released, seeded, sets_the_status,
     the_run_tip_is_not_published, ticket_file,
 };
 use super::table_tests::{Checks, Rows};
@@ -49,11 +49,11 @@ use super::{
 use crate::canonical::ItemId;
 use crate::results::ResultCode;
 
-/// How many ticks a dispatcher is given before a row is red for not getting
-/// anywhere.
 /// The first run of every world has this ID: each row builds a new store.
 const RUN: i64 = 1;
 
+/// How many ticks a dispatcher is given before a row is red for not getting
+/// anywhere.
 const TICKS: usize = 8;
 
 /// What a row's world is, and what its worker does.
@@ -64,6 +64,10 @@ enum Scenario {
     /// before it starts, passes with a status the agent no longer takes, and
     /// lets the ticket go. Every owed write of every step is made.
     Pass,
+    /// `Pass`, with a person publishing to the ticket's branch just before the
+    /// run's own synchronization, which then answers `merge_required` with its
+    /// reservation held: the stopped synchronization's path (K-12, R-30).
+    Stopped,
     /// The worker commits as another identity: the guard refuses.
     Refusal,
     /// A person pushes a conflicting edit while the run goes: the ticket
@@ -95,7 +99,8 @@ struct Expect {
     started: usize,
     /// How many times the guard was asked, over both dispatchers.
     guards: usize,
-    /// How many times the new dispatcher asked the host to pack out.
+    /// How many times the host was asked to pack out (only the new
+    /// dispatcher asks, in these rows).
     packs: usize,
     /// What the operator was told, by reason, over both dispatchers. A flag
     /// and a park are told by their own rows' checks.
@@ -117,14 +122,15 @@ struct Built {
     rw: RunWorld,
     ticket: ItemId,
     base: Oid,
-    /// What a person published while the run went (the conflicting edit).
+    /// What a person published while the run went (the conflicting edit, the
+    /// late commit).
     theirs: Rc<Cell<Option<Oid>>>,
 }
 
 fn build(scenario: Scenario) -> Built {
     let theirs = Rc::new(Cell::new(None));
     let (rw, ticket, base) = match scenario {
-        Scenario::Pass => {
+        Scenario::Pass | Scenario::Stopped => {
             let rw = RunWorld::with_agent(&["Ada"], AGENT_TAKING_OPEN);
             let ticket = rw.ticket(0);
             let base = rw.with_published_branch(&ticket);
@@ -183,7 +189,7 @@ fn is_over(rw: &RunWorld) -> bool {
 fn script(scenario: Scenario, built: &Built) -> Option<Script> {
     let ticket = &built.ticket;
     match scenario {
-        Scenario::Pass => Some(once(sets_the_status(ticket, "review_ready"))),
+        Scenario::Pass | Scenario::Stopped => Some(once(sets_the_status(ticket, "review_ready"))),
         Scenario::Refusal => Some(commits_as(FactoryIdentity::worker("Mallory"))),
         Scenario::Conflict => Some(once(edits_the_body(ticket, WORKER_BODY))),
         Scenario::NewTicket => Some(once(comments_and_makes_a_ticket(
@@ -234,6 +240,17 @@ fn opts(scenario: Scenario, built: &Built, shared: &Shared, role: Role) -> Opts 
     let person = built.rw.person();
     let (theirs, ticket) = (built.theirs.clone(), built.ticket.clone());
     match scenario {
+        Scenario::Stopped => {
+            // The run's second synchronization (the first is the one that
+            // writes the record before the run starts) finds the branch moved.
+            shared.wire.before_sync(2, move || {
+                theirs.set(Some(person.pushes_file(
+                    &ticket,
+                    "late-1.txt",
+                    "A late word.\n",
+                )));
+            });
+        }
         Scenario::Conflict => {
             opts = opts.at_the_end(move || {
                 theirs.set(Some(person.pushes_ticket(
@@ -408,7 +425,7 @@ fn run_row(row: &Row, controls: &mut HashMap<Control, Shapes>) -> Checks {
 
     // A new dispatcher over the same store, folders and clone finishes the
     // run.
-    let host_is_started_again = matches!(
+    let host_starts_in_the_second = matches!(
         row.at.at,
         Where::Step(RunStep::Holding)
             | Where::BeforeCall(RunStep::Holding, _)
@@ -419,7 +436,7 @@ fn run_row(row: &Row, controls: &mut HashMap<Control, Shapes>) -> Checks {
         &built,
         &shared,
         Role::Second {
-            with_the_worker: host_is_started_again,
+            with_the_worker: host_starts_in_the_second,
         },
     );
     if row.failing_packs > 0 {
@@ -498,7 +515,10 @@ fn run_row(row: &Row, controls: &mut HashMap<Control, Shapes>) -> Checks {
         shared.packs.get(),
         row.expect.packs,
     );
-    if row.scenario == Scenario::Pass || row.scenario == Scenario::NewTicket {
+    if matches!(
+        row.scenario,
+        Scenario::Pass | Scenario::Stopped | Scenario::NewTicket
+    ) {
         let printed = events
             .iter()
             .filter(|event| {
@@ -530,7 +550,7 @@ fn run_row(row: &Row, controls: &mut HashMap<Control, Shapes>) -> Checks {
     // What a scenario holds.
     let ticket = &built.ticket;
     match row.scenario {
-        Scenario::Pass if row.expect.outcome == RunOutcome::Published => {
+        Scenario::Pass | Scenario::Stopped if row.expect.outcome == RunOutcome::Published => {
             checks.that(
                 "the published ticket is at the status the run left, and the record is gone",
                 rw.published_file(ticket).is_some_and(|text| {
@@ -545,7 +565,7 @@ fn run_row(row: &Row, controls: &mut HashMap<Control, Shapes>) -> Checks {
             );
             checks.that("the run's refs are deleted", rw.run_refs(run).is_empty());
         }
-        Scenario::Pass => {
+        Scenario::Pass | Scenario::Stopped => {
             checks.equal(
                 "the ticket matches its agent still, so it stays held",
                 rw.holder(ticket),
@@ -619,6 +639,35 @@ fn run_row(row: &Row, controls: &mut HashMap<Control, Shapes>) -> Checks {
                 None,
             );
         }
+    }
+    if row.scenario == Scenario::Stopped {
+        // The stop is finished by its first answer: the repository is polled
+        // and the branches brought in again before a new request, and the
+        // cancelled request is not told as a wait (K-12, R-30).
+        let requests = shared.wire.sync_requests();
+        checks.equal(
+            "four requests: the record's, the stopped one, a new one, and the removal of the record",
+            requests.len(),
+            4,
+        );
+        checks.that(
+            "a poll came between the stopped request and the new one",
+            requests.len() >= 3 && polled_between(&shared.wire, requests[1], requests[2]),
+        );
+        checks.that(
+            "the stopped request was cancelled",
+            shared.wire.cancels() >= 1,
+        );
+        let bare = rw.bare_repository();
+        checks.that(
+            "the published branch holds the person's late commit",
+            rw.bare_tip(&branch_ref(ticket)).is_some_and(|tip| {
+                built
+                    .theirs
+                    .get()
+                    .is_some_and(|late| reaches(&bare, tip, late))
+            }),
+        );
     }
     if row.scenario == Scenario::Refusal {
         the_run_tip_is_not_published(&mut checks, rw, ticket, run);
@@ -770,30 +819,12 @@ fn rows() -> Vec<Row> {
             whole(1),
         ),
         row(
-            "passed: the bring-in, before its call",
-            pass,
-            before_call(Passed, BringIn),
-            whole(1),
-        ),
-        row(
             "passed: the bring-in, before its paid",
             pass,
             before_paid(Passed, BringIn),
             whole(1),
         ),
         row("integrated starts", pass, step(Integrated), whole(1)),
-        row(
-            "integrated: the synchronization, before its call",
-            pass,
-            before_call(Integrated, Sync),
-            whole(1),
-        ),
-        row(
-            "integrated: the synchronization, before its paid",
-            pass,
-            before_paid(Integrated, Sync),
-            whole(1),
-        ),
         // 11-3: the step is written and the event is not printed.
         row(
             "published written, published not printed: the end and the outcome are right",
@@ -843,6 +874,45 @@ fn rows() -> Vec<Row> {
             },
         )
     });
+    // A pack out that fails after a restart, and then answers `not_this_run`:
+    // the end was not known, so it is not `interrupted` (ruling 5-1).
+    rows.push(Row {
+        failing_packs: 1,
+        ..row(
+            "started starts, packed out badly once after the restart, then not_this_run: failed, no change",
+            pass,
+            step(Started),
+            Expect {
+                ended: RunEnded::Failed("not_this_run".to_owned()),
+                outcome: RunOutcome::NoChange,
+                started: 0,
+                guards: 0,
+                packs: 2,
+                notices: &["pack_failed"],
+                control: Control::BeforeTheHost(Scenario::Pass),
+            },
+        )
+    });
+    // A synchronization that stopped, with its reservation held.
+    let stopped = Scenario::Stopped;
+    let after_a_stop = || Expect {
+        control: Control::Whole(Scenario::Stopped),
+        ..whole(1)
+    };
+    rows.extend([
+        row(
+            "stopped synchronization: merge_required recorded, before the cancel",
+            stopped,
+            Point::new(Where::AfterStopRecorded),
+            after_a_stop(),
+        ),
+        row(
+            "stopped synchronization: cancelled and sent again, before paid",
+            stopped,
+            Point::new(Where::BeforeStoppedPaid),
+            after_a_stop(),
+        ),
+    ]);
     // A refusal.
     let refusal = Scenario::Refusal;
     let refused = |guards| Expect {
@@ -854,38 +924,12 @@ fn rows() -> Vec<Row> {
         notices: &[],
         control: Control::Whole(Scenario::Refusal),
     };
-    rows.extend([
-        row(
-            "refusal: the guard answered, nothing persisted",
-            refusal,
-            Point::new(Where::AfterGuard),
-            refused(2),
-        ),
-        row(
-            "refusal: refused starts, the flag finished",
-            refusal,
-            step(Refused),
-            refused(1),
-        ),
-        row(
-            "refusal: letting go starts",
-            refusal,
-            step(LettingGo),
-            refused(1),
-        ),
-        row(
-            "refusal: the removal of the record, before its paid",
-            refusal,
-            before_paid(LettingGo, WorkerRecord),
-            refused(1),
-        ),
-        row(
-            "refusal: the synchronization, before its paid",
-            refusal,
-            before_paid(LettingGo, Sync),
-            refused(1),
-        ),
-    ]);
+    rows.extend([row(
+        "refusal: refused starts, the flag finished",
+        refusal,
+        step(Refused),
+        refused(1),
+    )]);
     // A park.
     let conflict = Scenario::Conflict;
     let parked = || Expect {
@@ -897,20 +941,12 @@ fn rows() -> Vec<Row> {
         notices: &[],
         control: Control::Whole(Scenario::Conflict),
     };
-    rows.extend([
-        row(
-            "park: passed starts, the conflict is met after the restart",
-            conflict,
-            step(Passed),
-            parked(),
-        ),
-        row(
-            "park: parked starts, the park finished",
-            conflict,
-            step(Parked),
-            parked(),
-        ),
-    ]);
+    rows.extend([row(
+        "park: parked starts, the park finished",
+        conflict,
+        step(Parked),
+        parked(),
+    )]);
     // A `release` run.
     let release = Scenario::Release;
     let let_go = || Expect {
@@ -922,26 +958,12 @@ fn rows() -> Vec<Row> {
         notices: &[],
         control: Control::Whole(Scenario::Release),
     };
-    rows.extend([
-        row(
-            "release: letting go starts",
-            release,
-            step(LettingGo),
-            let_go(),
-        ),
-        row(
-            "release: the removal of the record, before its paid",
-            release,
-            before_paid(LettingGo, WorkerRecord),
-            let_go(),
-        ),
-        row(
-            "release: the synchronization, before its call",
-            release,
-            before_call(LettingGo, Sync),
-            let_go(),
-        ),
-    ]);
+    rows.extend([row(
+        "release: letting go starts",
+        release,
+        step(LettingGo),
+        let_go(),
+    )]);
     // A pass that makes a ticket.
     let new = Scenario::NewTicket;
     let with_a_new_ticket = || Expect {

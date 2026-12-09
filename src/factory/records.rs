@@ -775,6 +775,30 @@ impl FactoryStore {
         Ok(seq)
     }
 
+    /// Records, with the write `seq` of `run`, the answer that stopped it (a
+    /// closed result code): the write's arguments gain `stopped`. A restart
+    /// then finishes the stop by that answer, not by the answer a resend gets
+    /// after the cancellation (K-12, R-30).
+    pub fn stopped(&self, run: i64, seq: i64, code: &str) -> Result<(), FactoryStoreError> {
+        let transaction = self.write_transaction()?;
+        let text: String = transaction
+            .query_row(
+                "SELECT arguments FROM run_owed WHERE run = ?1 AND seq = ?2",
+                params![run, seq],
+                |row| row.get(0),
+            )
+            .map_err(|_| FactoryStoreError::Corrupt(format!("no owed write {seq} of run {run}")))?;
+        let mut arguments: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| FactoryStoreError::Corrupt("owed arguments".to_owned()))?;
+        arguments["stopped"] = serde_json::Value::String(code.to_owned());
+        transaction.execute(
+            "UPDATE run_owed SET arguments = ?3 WHERE run = ?1 AND seq = ?2",
+            params![run, seq, arguments.to_string()],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Marks the write `seq` of `run` paid at `at`; the row stays. A write
     /// paid already keeps the time it was first paid.
     pub fn paid(&self, run: i64, seq: i64, at: OffsetDateTime) -> Result<(), FactoryStoreError> {
