@@ -191,23 +191,26 @@ impl RunWorld {
     /// what the bare repository holds and materializes a published ticket
     /// branch as a local context.
     fn poll(&self) {
-        let answer = self.world.service.execute(
-            MutationCall {
-                request_id: RequestId::new(),
-                confirmation: None,
-                mutation: Mutation::PollOnce(PollOnceInput {
-                    root: self.world.clone_path(REPOSITORY),
-                }),
-            },
-            &mut SessionCredentials::new(NoPassphrase),
-            &mut NoProgress,
-            &CancellationToken::new(),
-        );
-        assert_eq!(
-            answer.code,
-            ResultCode::Ok,
-            "the fixture's poll: {answer:?}"
-        );
+        assert_eq!(self.poll_code(), ResultCode::Ok, "the fixture's poll");
+    }
+
+    /// What one poll of the repository answers.
+    fn poll_code(&self) -> ResultCode {
+        self.world
+            .service
+            .execute(
+                MutationCall {
+                    request_id: RequestId::new(),
+                    confirmation: None,
+                    mutation: Mutation::PollOnce(PollOnceInput {
+                        root: self.world.clone_path(REPOSITORY),
+                    }),
+                },
+                &mut SessionCredentials::new(NoPassphrase),
+                &mut NoProgress,
+                &CancellationToken::new(),
+            )
+            .code
     }
 
     /// A ticket a person published on its own branch and a poll brought in as
@@ -3823,10 +3826,6 @@ fn after_a_run_checks() {
             the_known_limit,
         ),
         (
-            "a worker that changes nothing returns a zero-object pack: read, indexed and passed, with no new commit",
-            a_zero_object_pack,
-        ),
-        (
             "a host that fails: pack_out is called, the work is checked, the end is failed",
             a_host_that_fails,
         ),
@@ -3975,7 +3974,7 @@ fn seeded_with_a_comment(own_branch_only: bool) -> (RunWorld, ItemId, i64, ItemI
 fn a_pass(checks: &mut Checks) {
     let (rw, ticket, run, old) = seeded_with_a_comment(true);
     let made = MadeHandle::default();
-    let script = comments_and_makes_a_ticket(&ticket, &made);
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
     drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
         checks.equal(
@@ -3986,7 +3985,15 @@ fn a_pass(checks: &mut Checks) {
         dispatcher.tick();
     });
     let progress = rw.run(run);
-    checks.equal("the run passed", progress.step, RunStep::Passed);
+    checks.equal(
+        "the run passed and, with its work published, is over (Task 10)",
+        (progress.step, progress.ended.clone(), progress.outcome),
+        (
+            RunStep::Ended,
+            Some(RunEnded::Exited(0)),
+            Some(RunOutcome::Published),
+        ),
+    );
     checks.equal("the guard was asked once", calls::guards(), 1);
     checks.that(
         "the window is kept in the store, its end not before its start",
@@ -4038,8 +4045,8 @@ fn a_pass(checks: &mut Checks) {
         }),
     );
     checks.that(
-        "the run's refs are kept until its work is published",
-        !rw.run_refs(run).is_empty(),
+        "the run's refs are deleted once its work is published",
+        rw.run_refs(run).is_empty(),
     );
     checks.equal(
         "Ada still holds the ticket",
@@ -4073,7 +4080,7 @@ fn one_failing_write(checks: &mut Checks, table: &str) {
     calls::forget();
     let (rw, ticket, run, _) = seeded_with_a_comment(true);
     let made = MadeHandle::default();
-    let script = comments_and_makes_a_ticket(&ticket, &made);
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
     let connection = &rw.world.store.connection;
     let (failed, stopped, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
@@ -4116,9 +4123,9 @@ fn one_failing_write(checks: &mut Checks, table: &str) {
         None,
     );
     checks.equal(
-        &format!("the next tick writes the pass {when}"),
-        passed.0.step,
-        RunStep::Passed,
+        &format!("the next tick writes the pass and goes on to the end {when}"),
+        (passed.0.step, passed.0.pass.is_some()),
+        (RunStep::Ended, true),
     );
     checks.equal(
         &format!("with the comments of both tickets and every commit {when}"),
@@ -4186,51 +4193,10 @@ fn the_known_limit(checks: &mut Checks) {
     );
 }
 
-fn a_zero_object_pack(checks: &mut Checks) {
-    let (rw, ticket, run, _) = seeded();
-    let packs = Rc::default();
-    drive(&rw, Opts::new().packs(&packs), |dispatcher| {
-        dispatcher.tick();
-        dispatcher.tick();
-    });
-    let progress = rw.run(run);
-    // Task 10 builds the rest: a pass with no new commit goes on to letting
-    // go with the outcome no_change.
-    checks.equal("the run passed", progress.step, RunStep::Passed);
-    checks.equal(
-        "its end is the host's, and pack_out was not asked",
-        (progress.ended.clone(), packs.get()),
-        (Some(RunEnded::Exited(0)), 0),
-    );
-    checks.equal("the guard was asked once", calls::guards(), 1);
-    checks.equal(
-        "the pass is empty: no commit, no ticket, no ref, the status as it was",
-        progress.pass,
-        Some(GuardPass {
-            refs: Default::default(),
-            new_commits: Vec::new(),
-            new_tickets: Vec::new(),
-            began: "open".to_owned(),
-            status: "open".to_owned(),
-        }),
-    );
-    checks.equal(
-        "no comment and no commit of the run is recorded",
-        (rw.recorded_comments().len(), run_commits(&rw)),
-        (0, 0),
-    );
-    checks.equal("nothing is flagged", rw.flagged(&ticket), None);
-    checks.equal(
-        "and nothing is told under run:",
-        rw.told(&rw.run_subject(&ticket)),
-        None,
-    );
-}
-
 fn a_host_that_fails(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let (made, packs) = (MadeHandle::default(), Rc::default());
-    let script = comments(&ticket, &made, HarnessEnd::Failed);
+    let script = once(comments(&ticket, &made, HarnessEnd::Failed));
     drive(
         &rw,
         Opts::new().harness(script).packs(&packs),
@@ -4249,9 +4215,13 @@ fn a_host_that_fails(checks: &mut Checks) {
     checks.equal("and no longer owed", progress.pack_owed, false);
     checks.equal("the work was checked", calls::guards(), 1);
     checks.equal(
-        "and passed, with the comment the worker made before it failed",
-        (progress.step, rw.recorded_comments().len()),
-        (RunStep::Passed, 1),
+        "and passed and was published, with the comment the worker made before it failed",
+        (
+            progress.step,
+            progress.outcome,
+            rw.recorded_comments().len(),
+        ),
+        (RunStep::Ended, Some(RunOutcome::Published), 1),
     );
 }
 
@@ -4354,7 +4324,7 @@ fn a_pack_with_a_missing_object(checks: &mut Checks) {
 fn a_pack_out_that_fails(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let (made, packs) = (MadeHandle::default(), Rc::default());
-    let script = comments(&ticket, &made, HarnessEnd::Failed);
+    let script = once(comments(&ticket, &made, HarnessEnd::Failed));
     let (waiting, passed) = drive(
         &rw,
         Opts::new().harness(script).packs(&packs).failing_packs(1),
@@ -4401,9 +4371,9 @@ fn a_pack_out_that_fails(checks: &mut Checks) {
         (2, 1),
     );
     checks.equal(
-        "and passes, with nothing owed",
+        "and passes and ends, with nothing owed",
         (passed.0.step, passed.0.pack_owed),
-        (RunStep::Passed, false),
+        (RunStep::Ended, false),
     );
     checks.equal("still one notice", rw.notices_of("pack_failed"), 1);
 }
@@ -4411,7 +4381,7 @@ fn a_pack_out_that_fails(checks: &mut Checks) {
 fn a_clone_that_cannot_be_judged(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let made = MadeHandle::default();
-    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
     let chain = rw
         .clone()
         .path()
@@ -4456,9 +4426,9 @@ fn a_clone_that_cannot_be_judged(checks: &mut Checks) {
         Some("Ada".to_owned()),
     );
     checks.equal(
-        "when the clone is put right the run is checked again and passes",
+        "when the clone is put right the run is checked again, passes and ends",
         (passed.0.step, passed.1),
-        (RunStep::Passed, 2),
+        (RunStep::Ended, 2),
     );
     checks.equal("still one notice", rw.notices_of("commit_graph"), 1);
 }
@@ -4466,7 +4436,7 @@ fn a_clone_that_cannot_be_judged(checks: &mut Checks) {
 fn an_exchange_that_fails_here(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let made = MadeHandle::default();
-    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
     // A lock a crashed Git left on the ref the run's work is kept under: the
     // dispatcher's own clone cannot take it in.
     let lock = rw.clone().path().join(format!(
@@ -4509,9 +4479,9 @@ fn an_exchange_that_fails_here(checks: &mut Checks) {
         Some("Ada".to_owned()),
     );
     checks.equal(
-        "the next tick, with the lock gone, goes on to a pass",
+        "the next tick, with the lock gone, goes on to a pass and the end",
         passed.step,
-        RunStep::Passed,
+        RunStep::Ended,
     );
     checks.equal("and there is still one notice", notices, 1);
 }
@@ -4519,7 +4489,7 @@ fn an_exchange_that_fails_here(checks: &mut Checks) {
 fn an_agent_paused(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let made = MadeHandle::default();
-    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
     let (waiting, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
         // A person changes the agent's file; the change is not approved.
@@ -4556,16 +4526,16 @@ fn an_agent_paused(checks: &mut Checks) {
         Some("Ada".to_owned()),
     );
     checks.equal(
-        "when the agent runs again the run is checked and passes",
+        "when the agent runs again the run is checked, passes and ends",
         (passed.0.step, passed.1),
-        (RunStep::Passed, 1),
+        (RunStep::Ended, 1),
     );
 }
 
 /// A run that makes a new ticket, beside another run (Grace's) at `step`
 /// whose pass names that very ticket. What came of the first: its step, its
 /// flag and how many runs there were after the first tick.
-fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>, usize) {
+fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>, usize, bool) {
     let rw = RunWorld::new(&["Ada", "Grace"]);
     let (first, second) = (rw.ticket(0), rw.ticket(1));
     // Ada's ticket is as `ticket create` leaves it (decision 6); Grace has
@@ -4578,7 +4548,7 @@ fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>, u
     rw.poll();
     let run = rw.seed_run("Ada", &first);
     let made = MadeHandle::default();
-    let script = comments_and_makes_a_ticket(&first, &made);
+    let script = once(comments_and_makes_a_ticket(&first, &made));
     let after_first = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
         let after_first = rw.runs().len();
@@ -4613,23 +4583,28 @@ fn a_run_beside_another(step: RunStep) -> (RunStep, Option<serde_json::Value>, u
         dispatcher.tick();
         after_first
     });
-    (rw.run(run).step, rw.flagged(&first), after_first)
+    (
+        rw.run(run).step,
+        rw.flagged(&first),
+        after_first,
+        rw.run(run).pass.is_some(),
+    )
 }
 
 fn known_ids(checks: &mut Checks) {
-    let (step, flag, runs) = a_run_beside_another(RunStep::Passed);
+    let (step, flag, runs, _) = a_run_beside_another(RunStep::Passed);
     checks.equal("Ada's run is the only run after tick 1", runs, 1);
     checks.equal(
         "another run's persisted pass names the new ticket: the run is refused",
         (step, flag.as_ref().map(|state| state["reason"].clone())),
         (RunStep::Ended, Some(serde_json::json!("known_id"))),
     );
-    let (step, flag, runs) = a_run_beside_another(RunStep::Published);
+    let (_, flag, runs, pass_stored) = a_run_beside_another(RunStep::Published);
     checks.equal("Ada's run is the only run after tick 1", runs, 1);
     checks.equal(
-        "a pass that is published is the index's to say: the run passes",
-        (step, flag),
-        (RunStep::Passed, None),
+        "a pass that is published is the index's to say: the run passes, whatever it does next",
+        (pass_stored, flag),
+        (true, None),
     );
 }
 
@@ -5626,7 +5601,7 @@ fn a_workflow_fetched_in_the_tick(checks: &mut Checks) {
         Answer::Instead(ResultCode::RecoveryRequired),
         Answer::Instead(ResultCode::Cancelled),
     ]);
-    let script = sets_a_priority(&second);
+    let script = once(sets_a_priority(&second));
     drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
         dispatcher.tick();
         checks.equal(
@@ -5652,9 +5627,9 @@ fn a_workflow_fetched_in_the_tick(checks: &mut Checks) {
         .is_some_and(|text| text.contains("reserved_fields")),
     );
     checks.equal(
-        "Grace's run is judged by the approved workflow, which does not reserve priority: it passes",
+        "Grace's run is judged by the approved workflow, which does not reserve priority: it passes and ends",
         (rw.run(grace).step, rw.flagged(&second)),
-        (RunStep::Passed, None),
+        (RunStep::Ended, None),
     );
     checks.equal("the guard was asked once", calls::guards(), 1);
 }
@@ -5662,7 +5637,7 @@ fn a_workflow_fetched_in_the_tick(checks: &mut Checks) {
 fn a_failed_write_keeps_the_hosts_end(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let made = MadeHandle::default();
-    let script = comments(&ticket, &made, HarnessEnd::Exited(0));
+    let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
     let connection = &rw.world.store.connection;
     let (failed, passed) = drive(&rw, Opts::new().harness(script), |dispatcher| {
         dispatcher.tick();
@@ -5684,9 +5659,9 @@ fn a_failed_write_keeps_the_hosts_end(checks: &mut Checks) {
         (RunStep::Running, Some(StopReason::Store)),
     );
     checks.equal(
-        "the next tick still has the host's end, and reads the results",
+        "the next tick still has the host's end, reads the results and goes on to the end",
         (passed.step, passed.ended),
-        (RunStep::Passed, Some(RunEnded::Exited(0))),
+        (RunStep::Ended, Some(RunEnded::Exited(0))),
     );
 }
 
@@ -5874,6 +5849,33 @@ fn published_commits(events: &[Event], run: i64) -> Option<usize> {
         } if *number == run => Some(*commits),
         _ => None,
     })
+}
+
+/// The repository and ticket of the `published` event of `run`.
+fn published_subject(events: &[Event], run: i64) -> Option<(String, ItemId)> {
+    events.iter().find_map(|event| match &event.kind {
+        EventKind::Published {
+            run: number,
+            repository,
+            ticket,
+            ..
+        } if *number == run => Some((repository.clone(), ticket.clone())),
+        _ => None,
+    })
+}
+
+/// Whether a poll came between the last sending of `earlier` and the first of
+/// `later`, two requests of the synchronizations.
+fn polled_between(wire: &WireHandle, earlier: RequestId, later: RequestId) -> bool {
+    let log = wire.log();
+    let last = log
+        .iter()
+        .rposition(|sent| matches!(sent, Sent::Sync { request, .. } if *request == earlier));
+    let first = log
+        .iter()
+        .position(|sent| matches!(sent, Sent::Sync { request, .. } if *request == later));
+    matches!((last, first), (Some(last), Some(first)) if last < first
+        && log[last..first].iter().any(|sent| matches!(sent, Sent::Poll { .. })))
 }
 
 /// The `parked` event of `run`'s reason.
@@ -6109,6 +6111,22 @@ fn after_a_run_publishes() {
             "a run with a persisted pass never reaches the guard again, however many ticks it waits",
             a_persisted_pass_is_never_checked_again,
         ),
+        (
+            "busy at a new ticket's publication: the write stays owed under the new ticket, the ticket's branch waits, and the next tick's pay_owed sends the same request again for the new ticket before the ticket is published",
+            busy_at_a_new_tickets_publication,
+        ),
+        (
+            "merge_required at a new ticket's publication: the new ticket follows K-12 like any branch, and the ticket's own branch takes its own turn, both reaching the moved primary",
+            merge_required_at_a_new_tickets_publication,
+        ),
+        (
+            "two new tickets: published in ID order, then the ticket's branch, one published event whose commits count every branch",
+            two_new_tickets,
+        ),
+        (
+            "a pass that names only a new ticket: nothing is brought into or published for the ticket's own branch",
+            a_pass_that_names_only_a_new_ticket,
+        ),
     ]);
 }
 
@@ -6183,11 +6201,12 @@ fn a_branch_that_did_not_move(checks: &mut Checks) {
         (Vec::new(), Vec::<String>::new()),
     );
     checks.that(
-        "every commit the dispatcher published is recorded as the factory's",
+        "every commit of the pass is recorded as the factory's, once",
         pass.new_commits
             .iter()
             .all(|commit| is_recorded(&rw, *commit)),
     );
+    dispatcher_commits_are_recorded(checks, &rw, &ticket, after_first.unwrap());
 }
 
 fn a_pass_with_a_new_ticket(checks: &mut Checks) {
@@ -6246,14 +6265,16 @@ fn a_pass_with_a_new_ticket(checks: &mut Checks) {
         rw.bare_tip("refs/heads/main"),
         Some(moved),
     );
-    let mut synced: Vec<ItemId> = wire.syncs().into_iter().map(|(id, _)| id).collect();
-    synced.sort();
-    let mut expected = vec![ticket.clone(), new.clone()];
-    expected.sort();
+    let synced: Vec<ItemId> = wire.syncs().into_iter().map(|(id, _)| id).collect();
     checks.equal(
-        "each branch is published once, under a request of its own, with no cancellation",
+        "each branch is published once, under a request of its own, with no cancellation, the new ticket first and the ticket's own branch after it (10-2)",
         (synced, wire.sync_requests().len(), wire.cancels()),
-        (expected, 2, 0),
+        (vec![new.clone(), ticket.clone()], 2, 0),
+    );
+    checks.equal(
+        "one published event, for the run's ticket and not the new one",
+        published_subject(&events, run),
+        Some((REPOSITORY.to_owned(), ticket.clone())),
     );
     checks.equal("nobody holds the new ticket", rw.holder(&new), None);
     nothing_owed(checks, &rw, run);
@@ -6727,6 +6748,11 @@ fn merge_required_four_times_at_publication(checks: &mut Checks) {
         (wire.sync_requests().len(), wire.cancels()),
         (5, 4),
     );
+    checks.equal(
+        "a poll came between the fourth request's resend and the fifth request (10-11)",
+        polled_before_the_new_request(&wire),
+        true,
+    );
     let bare = rw.bare_repository();
     checks.that(
         "and the published branch holds every late commit",
@@ -6880,6 +6906,11 @@ fn closed_at_publication(checks: &mut Checks) {
         rw.bare_tip(&branch_ref(&ticket)),
         Some(base),
     );
+    checks.equal(
+        "the comments the pass recorded stay recorded (10-7)",
+        rw.recorded_comments(),
+        comments_of(&made, run),
+    );
 }
 
 fn deleted_at_publication(checks: &mut Checks) {
@@ -6912,6 +6943,16 @@ fn deleted_at_publication(checks: &mut Checks) {
         "the published branch is gone and the run did not make it again",
         rw.bare_tip(&branch_ref(&ticket)),
         None,
+    );
+    checks.equal(
+        "the comments the pass recorded stay recorded though nothing was published (10-7)",
+        rw.recorded_comments(),
+        comments_of(&made, run),
+    );
+    checks.equal(
+        "the reservation is free: a poll of the repository answers ok",
+        rw.poll_code(),
+        ResultCode::Ok,
     );
 }
 
@@ -6961,9 +7002,9 @@ fn cancelled_at_publication(checks: &mut Checks) {
         vec![("sync", 1), ("cancel", 1), ("sync", 1), ("sync", 2)],
     );
     checks.equal(
-        "the operator was told once, and not again",
-        notice_reasons(&rw),
-        vec!["cancelled".to_owned()],
+        "the operator was told once, and not again, and the subject is forgotten once the run published (9-6)",
+        (notice_reasons(&rw), rw.told(&rw.run_subject(&ticket))),
+        (vec!["cancelled".to_owned()], None),
     );
 }
 
@@ -7103,6 +7144,14 @@ fn an_owed_bring_in_the_branch_moved_under(checks: &mut Checks) {
         "the owed bring-in is paid and the step brought in again: a second one was owed, and every write is paid",
         bring_ins.len() >= 2 && bring_ins.iter().all(|owed| owed.paid_at.is_some()),
     );
+    let mut ids: Vec<&str> = bring_ins.iter().map(|owed| owed.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    checks.equal(
+        "the bring-in that starts again is a new write, under a new operation ID (10-10)",
+        ids.len(),
+        bring_ins.len(),
+    );
     ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::Published);
     refs_are(checks, &rw, run, false);
     nothing_owed(checks, &rw, run);
@@ -7138,16 +7187,18 @@ fn a_pass_with_no_new_commit(checks: &mut Checks) {
     let events = events_of(&ticks);
     ended_as(checks, &rw, run, RunEnded::Exited(0), RunOutcome::NoChange);
     checks.equal(
-        "the pass names no commit, no ticket and no ref",
-        rw.run(run).pass.map(|pass| {
-            (
-                pass.new_commits.len(),
-                pass.new_tickets.len(),
-                pass.refs.len(),
-            )
+        "the pass is empty: no commit, no ticket, no ref, the status as it was",
+        rw.run(run).pass,
+        Some(GuardPass {
+            refs: Default::default(),
+            new_commits: Vec::new(),
+            new_tickets: Vec::new(),
+            began: "open".to_owned(),
+            status: "open".to_owned(),
         }),
-        Some((0, 0, 0)),
     );
+    checks.equal("the guard was asked once", calls::guards(), 1);
+    checks.equal("nothing is flagged", rw.flagged(&ticket), None);
     refs_are(checks, &rw, run, false);
     checks.equal(
         "nothing is published: the one request is the record's, in tick 1",
@@ -7191,12 +7242,19 @@ fn a_stop_while_a_run_is_running(checks: &mut Checks) {
     let (made, wire) = (MadeHandle::default(), WireHandle::default());
     let script = once(comments(&ticket, &made, HarnessEnd::Exited(0)));
     let mut opts = Opts::new().harness(script).wire(&wire).skewed();
+    let at_the_stop = Rc::new(RefCell::new(None));
     {
         // The stop is requested at the first step of the wait, after tick 1
         // left the run at running.
         let directory = rw.world.directory.clone();
+        let at_the_stop = at_the_stop.clone();
         opts.sleeper = Some(Box::new(move |count| {
             if count == 1 {
+                // The precondition of the skewed clock (10-12): the run is at
+                // running with its window begun, before any time is skipped.
+                let progress = open_store(&directory).run_progress(run).unwrap();
+                *at_the_stop.borrow_mut() =
+                    progress.map(|progress| (progress.step, progress.window_began.is_some()));
                 open_store(&directory)
                     .request_stop(StopKind::Stop, TestClock::at(0).unix_timestamp_nanos())
                     .unwrap();
@@ -7219,6 +7277,12 @@ fn a_stop_while_a_run_is_running(checks: &mut Checks) {
         stop,
         StopReason::Request,
     );
+    checks.equal(
+        "fixture: at the stop the run was at running with its window begun",
+        *at_the_stop.borrow(),
+        Some((RunStep::Running, true)),
+    );
+    checks.equal("nothing is flagged", rw.flagged(&ticket), None);
     published_after(checks, &rw, &ticket, run, &events);
     let stopping = events
         .iter()
@@ -7266,24 +7330,13 @@ fn a_repository_no_longer_listed(checks: &mut Checks) {
         (rw.holder(&ticket), rw.flagged(&ticket)),
         (Some("Ada".to_owned()), None),
     );
-    let told = told_runs(&rw);
     checks.equal(
-        "the operator is told once under run:, in two ticks",
+        "the operator is told once, in two ticks, under run:<name of the source>:<ticket>, with the reason repository_not_listed (10-5)",
+        (told_runs(&rw), notice_reasons(&rw)),
         (
-            told.len(),
-            told.iter().all(|(subject, _)| subject.starts_with("run:")),
-            rw.world.notices().len(),
+            vec![(rw.run_subject(&ticket), "repository_not_listed".to_owned())],
+            vec!["repository_not_listed".to_owned()],
         ),
-        (1, true, 1),
-    );
-    checks.that(
-        "with a reason that is a closed snake-case code",
-        notice_reasons(&rw).iter().all(|reason| {
-            !reason.is_empty()
-                && reason
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
-        }),
     );
     checks.equal(
         "about the ticket",
@@ -7446,5 +7499,233 @@ fn a_persisted_pass_is_never_checked_again(checks: &mut Checks) {
         "the wait was told once under run:, with the answer's code, and forgotten when the run published",
         (notice_reasons(&rw), told_runs(&rw)),
         (vec!["identity_required".to_owned()], Vec::new()),
+    );
+}
+
+fn busy_at_a_new_tickets_publication(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
+    // The first synchronization of the run is the new ticket's (10-2).
+    wire.answer([Answer::Instead(ResultCode::Busy)]);
+    let (after_second, ticks) = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        let first = dispatcher.tick();
+        let second = dispatcher.tick();
+        let after_second = (
+            rw.run(run).step,
+            unpaid(&rw.run(run), OwedKind::Sync),
+            rw.bare_tip(&branch_ref(&ticket)),
+            wire.syncs().len(),
+            told_runs(&rw),
+            notice_reasons(&rw),
+        );
+        let third = dispatcher.tick();
+        (after_second, vec![first, second, third])
+    });
+    checks.equal(
+        "tick 2: the run waits at integrated, the new ticket's synchronization owed, the ticket's branch neither sent nor published, nobody told",
+        after_second,
+        (
+            RunStep::Integrated,
+            1,
+            Some(base),
+            1,
+            Vec::new(),
+            Vec::new(),
+        ),
+    );
+    let events = events_of(&ticks);
+    let Some(new) = made.borrow().tickets.first().cloned() else {
+        checks.that("the worker made a ticket", false);
+        return;
+    };
+    let pass = published_after(checks, &rw, &ticket, run, &events);
+    let syncs = wire.syncs();
+    checks.equal(
+        "tick 3: the owed request is sent again for the new ticket, then the ticket's branch is published under another; the new ticket is not sent again (8-7)",
+        syncs.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        vec![new.clone(), new.clone(), ticket.clone()],
+    );
+    checks.that(
+        "the resend is under the same request, the ticket's under a new one, and nothing was cancelled",
+        syncs.len() == 3 && syncs[0].1 == syncs[1].1 && syncs[1].1 != syncs[2].1 && wire.cancels() == 0,
+    );
+    if let Some(pass) = pass {
+        branch_holds_the_run(checks, &rw, &new, &pass);
+    }
+    checks.equal(
+        "nobody is told anything: busy is not told",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn merge_required_at_a_new_tickets_publication(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(comments_and_makes_a_ticket(&ticket, &made));
+    // A person moves the published primary just before the new ticket's first
+    // request, which finds a branch that lacks it.
+    let moved = Rc::new(Cell::new(None));
+    {
+        let (person, moved) = (rw.person(), moved.clone());
+        wire.before_sync(1, move || {
+            moved.set(Some(person.moves_primary("other.txt", "other\n")));
+        });
+    }
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    let Some(new) = made.borrow().tickets.first().cloned() else {
+        checks.that("the worker made a ticket", false);
+        return;
+    };
+    let moved = moved.get();
+    published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "each branch takes K-12's turn: sent, cancelled, sent again, then a new request",
+        sends(&wire),
+        vec![
+            ("sync", 1),
+            ("cancel", 1),
+            ("sync", 1),
+            ("sync", 2),
+            ("sync", 3),
+            ("cancel", 3),
+            ("sync", 3),
+            ("sync", 4),
+        ],
+    );
+    checks.equal(
+        "the first three sendings are the new ticket's, the last three the ticket's",
+        wire.syncs()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![
+            new.clone(),
+            new.clone(),
+            new.clone(),
+            ticket.clone(),
+            ticket.clone(),
+            ticket.clone(),
+        ],
+    );
+    let requests = wire.sync_requests();
+    checks.that(
+        "a poll came before each new request",
+        requests.len() == 4
+            && polled_between(&wire, requests[0], requests[1])
+            && polled_between(&wire, requests[2], requests[3]),
+    );
+    let bare = rw.bare_repository();
+    for item in [&ticket, &new] {
+        checks.that(
+            "the branch holds the moved primary, through a merge of the dispatcher's recorded as the factory's",
+            rw.bare_tip(&branch_ref(item))
+                .is_some_and(|tip| moved.is_some_and(|moved| reaches(&bare, tip, moved)))
+                && merge_made(&rw, item, base, &format!("Merge primary into ticket {item}"))
+                    .is_some_and(|merge| is_recorded(&rw, merge)),
+        );
+    }
+    checks.equal(
+        "nobody is told anything",
+        (told_runs(&rw), notice_reasons(&rw)),
+        (Vec::new(), Vec::<String>::new()),
+    );
+}
+
+fn two_new_tickets(checks: &mut Checks) {
+    let (rw, ticket, run, _) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(then(
+        comments_and_makes_a_ticket(&ticket, &made),
+        makes_a_ticket(&made),
+    ));
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    let mut news = made.borrow().tickets.clone();
+    news.sort();
+    let pass = published_after(checks, &rw, &ticket, run, &events);
+    let mut expected = news.clone();
+    expected.push(ticket.clone());
+    checks.equal(
+        "the new tickets are published in ID order, then the ticket's branch, each under a request of its own",
+        (
+            wire.syncs().into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            wire.sync_requests().len(),
+        ),
+        (expected, 3),
+    );
+    if let Some(pass) = pass {
+        checks.equal(
+            "the pass names both tickets, and each branch holds what the run returned",
+            pass.new_tickets.clone(),
+            news.clone(),
+        );
+        for new in &news {
+            branch_holds_the_run(checks, &rw, new, &pass);
+        }
+        checks.equal(
+            "one published event for the ticket, counting every commit of the pass",
+            (
+                published_subject(&events, run),
+                published_commits(&events, run),
+            ),
+            (
+                Some((REPOSITORY.to_owned(), ticket.clone())),
+                Some(pass.new_commits.len()),
+            ),
+        );
+    }
+    checks.equal(
+        "the comments of all three tickets are recorded as the factory's",
+        rw.recorded_comments(),
+        comments_of(&made, run),
+    );
+}
+
+fn a_pass_that_names_only_a_new_ticket(checks: &mut Checks) {
+    let (rw, ticket, run, base) = assigned(true);
+    let (made, wire) = (MadeHandle::default(), WireHandle::default());
+    let script = once(makes_a_ticket(&made));
+    let ticks = drive(&rw, Opts::new().harness(script).wire(&wire), |dispatcher| {
+        vec![dispatcher.tick(), dispatcher.tick()]
+    });
+    let events = events_of(&ticks);
+    let Some(new) = made.borrow().tickets.first().cloned() else {
+        checks.that("the worker made a ticket", false);
+        return;
+    };
+    let pass = published_after(checks, &rw, &ticket, run, &events);
+    checks.equal(
+        "the pass names the new ticket's branch and not the ticket's",
+        pass.as_ref()
+            .map(|pass| pass.refs.keys().cloned().collect::<Vec<_>>()),
+        Some(vec![branch_ref(&new)]),
+    );
+    checks.equal(
+        "one request, for the new ticket; the ticket's own branch is not sent",
+        wire.syncs()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![new.clone()],
+    );
+    checks.equal(
+        "the ticket's published branch is as it was",
+        rw.bare_tip(&branch_ref(&ticket)),
+        Some(base),
+    );
+    if let Some(pass) = pass {
+        branch_holds_the_run(checks, &rw, &new, &pass);
+    }
+    checks.equal(
+        "the new ticket's comment is recorded as the factory's",
+        rw.recorded_comments(),
+        comments_of(&made, run),
     );
 }
