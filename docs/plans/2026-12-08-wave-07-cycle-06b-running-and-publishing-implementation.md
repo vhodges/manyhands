@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06b design](2026-12-08-wave-07-cycle-06b-running-and-publishing-design.md), under the [Cycle document](../Cycles/wave-07-cycle-06b-running-and-publishing.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 4, 2026-12-08. Revision 1 had three independent reviews, revision 2 a scoped re-review and an adversarial re-review, and revision 3 a scoped re-review with an adversarial lens; revision 4 is not independently reviewed, and Tasks 8 to 11 are test-first with a design checkpoint on each table.
+Status: **approved**, 2026-12-08 (decision 4): revision 4 (Cycle document `1b7499ff`, design `b11c30cf`, plan `59c87489`), with the approval's edits in revision 5. Revision 1 had three independent reviews, revision 2 a scoped re-review and an adversarial re-review, and revision 3 a scoped re-review with an adversarial lens; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 8 to 10 and the final review. Implementation: authorized, 2026-12-08 (decision 5). Named edits E-1 to E-4 are approved, and in advance any edit that only adds this Cycle's names to a list a test pins; any other edit to an existing test stops for the owner. Tasks 8 to 10 are test-first with a design checkpoint, and Task 11 is test-first.
 
 ## Global Constraints
 
@@ -43,7 +43,7 @@ Status: **draft**, revision 4, 2026-12-08. Revision 1 had three independent revi
 
 **Fixtures.** Repositories in temporary directories; commits with fixed `git2::Signature`s and times, never `Signature::now` or `Repository::signature`; a local Git identity in every clone, never a global one; a test that checks a run's work uses the wall clock and drives `tick` directly without sleeping, and only the wait's tests use a `TestClock` (design R-29); `HEAD` set explicitly after `Repository::init`; `with_agent_socket_for_testing(None)` on every service; stores and data directories in temporary directories; no test sets an environment variable; FIFOs made with the `mkfifo` program.
 
-**Test edits.** Only the named edits E-1 to E-4 of the design, as Task 0 confirms them. Any other pre-existing test that fails is logged in the ledger as E-5 onward with its reason, and its edit waits for the owner's approval.
+**Test edits.** Only the named edits E-1 to E-4 of the design, as Task 0 confirms them, and (decision 4) any edit that only adds this Cycle's names to a list a test pins, each logged in the ledger. Any other pre-existing test that fails is logged in the ledger as E-5 onward with its reason, and its edit waits for the owner's approval.
 
 **Intermediate commits.** Every commit compiles and passes the static gates and the tests it changed. An item that only a later task's production code calls carries `#[cfg_attr(not(test), expect(dead_code))]`, with a ledger line naming the task that removes the attribute; Tasks 8 to 11 remove each one they first use.
 
