@@ -11,8 +11,9 @@
 //! Task 8 builds the rows `(begin)`, `holding`, `started` and `parked` (for a
 //! run with no pass). Task 9 builds, in the `after` submodule, the rows
 //! `running`, `returned`, `refused` and `letting_go` ([`release`], [`let_go`])
-//! and the guard's one call, `after::check`. A pass's own rows (`passed` on) are
-//! Task 10's.
+//! and the guard's one call, `after::check`. Task 10 builds, in the `passed`
+//! submodule, a pass's own rows: `passed`, `integrated`, `parked` (with the new
+//! tickets of a pass) and `published`.
 //!
 //! Nothing here depends on GPUI.
 
@@ -101,7 +102,9 @@ const SENDINGS: usize = 4;
 #[derive(Default)]
 pub(super) struct Counts {
     sendings: HashMap<String, usize>,
-    publications: HashMap<i64, usize>,
+    /// How many requests each branch's publication sent, by run and ticket
+    /// (ruling 10-15).
+    publications: HashMap<(i64, String), usize>,
 }
 
 /// What a run's steps read and write: the library, the store, the host that
@@ -505,29 +508,38 @@ enum Brought {
 }
 
 /// "Bring in" (Part G): `prepare_bring_in`, `owe(bring_in)`, `apply_bring_in`,
-/// `paid`, for the published ticket branch (when there is one) and then the
-/// published primary.
-fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Brought {
+/// `paid`, into `ticket`'s branch: `first` (a run's tip) when there is one,
+/// the published ticket branch (when there is one) and then the published
+/// primary. A bring-in that starts again after a stale owed one is a new
+/// write, owed under a new operation ID (ruling 10-10).
+fn bring_in(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    ticket: &ItemId,
+    first: Option<(Oid, String)>,
+    report: &mut Report,
+) -> Brought {
     let Ok(git) = Repository::open(&repo.root) else {
         waits_on(report, repo, &run.ticket, "repository_unreadable");
         return Brought::Waits;
     };
-    let mut commits = Vec::new();
-    if let Ok(published) = git.refname_to_id(&repo.published_branch(&run.ticket)) {
+    let mut commits: Vec<(Oid, String)> = first.into_iter().collect();
+    if let Ok(published) = git.refname_to_id(&repo.published_branch(ticket)) {
         commits.push((
             published,
-            format!("Merge published ticket branch into ticket {}", run.ticket),
+            format!("Merge published ticket branch into ticket {ticket}"),
         ));
     }
     let Ok(primary) = git.refname_to_id(&repo.published_primary()) else {
         waits_on(report, repo, &run.ticket, "primary_missing");
         return Brought::Waits;
     };
-    commits.push((primary, format!("Merge primary into ticket {}", run.ticket)));
+    commits.push((primary, format!("Merge primary into ticket {ticket}")));
     for _ in 0..3 {
         let plan = env.service.prepare_bring_in(BringIn {
             root: repo.root.clone(),
-            ticket: run.ticket.clone(),
+            ticket: ticket.clone(),
             commits: commits.clone(),
         });
         match plan {
@@ -553,12 +565,12 @@ fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Repor
                         run.run,
                         OwedKind::BringIn,
                         &OperationId::new().to_string(),
-                        &bring_in_arguments(&run.ticket, from, to, &merges),
+                        &bring_in_arguments(ticket, from, to, &merges),
                     ),
                 ) else {
                     return Brought::Waits;
                 };
-                match apply_owed_bring_in(env, run, repo, seq, from, to, report) {
+                match apply_owed_bring_in(env, run, repo, ticket, seq, from, to, report) {
                     Some(true) => return Brought::Done,
                     // The branch was at neither commit: paid, and the step
                     // brings in again.
@@ -575,18 +587,18 @@ fn bring_in(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Repor
 /// Sends an owed `bring_in` (`apply_bring_in`) and pays it when its answer
 /// finishes it. `Some(true)` it is done, `Some(false)` the branch was at
 /// neither commit (paid: the step starts again), `None` it waits.
+#[allow(clippy::too_many_arguments)]
 fn apply_owed_bring_in(
     env: &RunEnv<'_>,
     run: &RunProgress,
     repo: &Repo,
+    ticket: &ItemId,
     seq: i64,
     from: Oid,
     to: Oid,
     report: &mut Report,
 ) -> Option<bool> {
-    let applied = env
-        .service
-        .apply_bring_in(&repo.root, &run.ticket, from, to);
+    let applied = env.service.apply_bring_in(&repo.root, ticket, from, to);
     let paid = |report: &mut Report| {
         store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_some()
     };
@@ -602,7 +614,7 @@ fn apply_owed_bring_in(
         Err(error) if error.kind == RepositoryErrorKind::MismatchedAuthoringContext => {
             let tip = Repository::open(&repo.root)
                 .ok()
-                .and_then(|git| git.refname_to_id(&Repo::branch(&run.ticket)).ok());
+                .and_then(|git| git.refname_to_id(&Repo::branch(ticket)).ok());
             if tip.is_some_and(|tip| tip != from && tip != to) {
                 paid(report).then_some(false)
             } else {
@@ -736,13 +748,14 @@ fn record_dispatcher_commits(
     env: &RunEnv<'_>,
     run: &RunProgress,
     repo: &Repo,
+    ticket: &ItemId,
     report: &mut Report,
 ) -> bool {
     let Ok(git) = Repository::open(&repo.root) else {
         waits_on(report, repo, &run.ticket, "repository_unreadable");
         return false;
     };
-    let Ok(tip) = git.refname_to_id(&Repo::branch(&run.ticket)) else {
+    let Ok(tip) = git.refname_to_id(&Repo::branch(ticket)) else {
         waits_on(report, repo, &run.ticket, "branch_missing");
         return false;
     };
@@ -809,13 +822,16 @@ enum Synced {
     Waits,
 }
 
-/// Sends `request` for `run` and gives each answer K-12's effect. `carried`:
-/// the request was owed from an earlier tick (sent again by `pay_owed`), so a
-/// `discovery_pending` that still stands after its sendings is told.
+/// Sends `request` for `ticket`'s branch, for `run`, and gives each answer
+/// K-12's effect. `carried`: the request was owed from an earlier tick (sent
+/// again by `pay_owed`), so a `discovery_pending` that still stands after its
+/// sendings is told.
+#[allow(clippy::too_many_arguments)]
 fn send_sync(
     env: &mut RunEnv<'_>,
     run: &RunProgress,
     repo: &Repo,
+    ticket: &ItemId,
     seq: i64,
     request: RequestId,
     carried: bool,
@@ -841,7 +857,7 @@ fn send_sync(
             report.stop = Some(StopReason::LockLost);
             return Synced::Waits;
         }
-        let code = env.publisher.sync(&repo.root, &run.ticket, &request);
+        let code = env.publisher.sync(&repo.root, ticket, &request);
         match code {
             ResultCode::Ok | ResultCode::AlreadyApplied => {
                 if code == ResultCode::Ok {
@@ -891,7 +907,7 @@ fn send_sync(
                     return Synced::Waits;
                 }
                 env.publisher.cancel(&request);
-                env.publisher.sync(&repo.root, &run.ticket, &request);
+                env.publisher.sync(&repo.root, ticket, &request);
                 if store_failed(report, env.store.paid(run.run, seq, env.clock.now())).is_none() {
                     return Synced::Waits;
                 }
@@ -910,6 +926,7 @@ fn send_sync(
 }
 
 /// What publishing a ticket's branch came to.
+#[derive(PartialEq, Eq)]
 enum Published {
     Done,
     Closed,
@@ -918,23 +935,47 @@ enum Published {
     Waits,
 }
 
-/// "Publish" (Part G): record the dispatcher's commits, check the lock,
-/// `owe(sync)`, send, and give each answer its effect. A request that stops
-/// at `merge_required` is followed by a poll, a bring-in and a new request,
-/// at most four requests in a tick.
-fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Published {
+/// "Publish" (Part G) `ticket`'s branch: record the dispatcher's commits,
+/// check the lock, `owe(sync)`, send, and give each answer its effect. A
+/// request that stops at `merge_required` is followed by a poll, a bring-in
+/// and a new request, at most four requests in a tick for the branch (ruling
+/// 10-15). A new ticket's branch, which the clone has no tracking ref for
+/// until a fetch, is polled for first, so that a request an earlier tick sent
+/// and a poll never brought in is not sent again (ruling 8-7).
+fn publish(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    ticket: &ItemId,
+    report: &mut Report,
+) -> Published {
+    let mut looked = *ticket == run.ticket;
     loop {
-        if !record_dispatcher_commits(env, run, repo, report) {
+        if !record_dispatcher_commits(env, run, repo, ticket, report) {
             return Published::Waits;
         }
         let Ok(git) = Repository::open(&repo.root) else {
             waits_on(report, repo, &run.ticket, "repository_unreadable");
             return Published::Waits;
         };
-        if nothing_to_publish(&git, repo, &run.ticket) {
+        if !looked {
+            looked = true;
+            if git.refname_to_id(&repo.published_branch(ticket)).is_err() {
+                drop(git);
+                if !poll_run(env, repo, &run.ticket, report) {
+                    return Published::Waits;
+                }
+                continue;
+            }
+        }
+        if nothing_to_publish(&git, repo, ticket) {
             return Published::Done;
         }
-        let tries = env.counts.publications.entry(run.run).or_default();
+        let tries = env
+            .counts
+            .publications
+            .entry((run.run, ticket.to_string()))
+            .or_default();
         if *tries >= SENDINGS {
             return Published::Waits;
         }
@@ -950,13 +991,29 @@ fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
                 run.run,
                 OwedKind::Sync,
                 &request.to_string(),
-                &sync_arguments(&run.ticket),
+                &sync_arguments(ticket),
             ),
         ) else {
             return Published::Waits;
         };
-        match send_sync(env, run, repo, seq, request, false, report) {
+        match send_sync(env, run, repo, ticket, seq, request, false, report) {
             Synced::Done => return Published::Done,
+            // A new ticket cannot be closed or have its branch deleted by
+            // anyone (no one can close what the remote never had): K-12's
+            // "any other" for that branch, the run waits and is told.
+            Synced::Closed if *ticket != run.ticket => {
+                waits_on(report, repo, &run.ticket, ResultCode::TicketClosed.as_str());
+                return Published::Waits;
+            }
+            Synced::Deleted if *ticket != run.ticket => {
+                waits_on(
+                    report,
+                    repo,
+                    &run.ticket,
+                    ResultCode::RemoteBranchDeleted.as_str(),
+                );
+                return Published::Waits;
+            }
             Synced::Closed => return Published::Closed,
             Synced::Deleted => return Published::Deleted,
             Synced::Waits => return Published::Waits,
@@ -964,7 +1021,7 @@ fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
                 if !poll_run(env, repo, &run.ticket, report) {
                     return Published::Waits;
                 }
-                match bring_in(env, run, repo, report) {
+                match bring_in(env, run, repo, ticket, None, report) {
                     Brought::Done => {}
                     Brought::Conflict(path) => return Published::Conflict(path),
                     Brought::Waits => return Published::Waits,
@@ -975,6 +1032,15 @@ fn publish(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
 }
 
 // -- the tick's calls -------------------------------------------------------
+
+/// The ticket an owed write was owed for: the one its arguments name, which is
+/// a new ticket's for a write of a new ticket's branch, else the run's.
+fn owed_ticket(arguments: &serde_json::Value, run: &RunProgress) -> ItemId {
+    arguments["ticket"]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| run.ticket.clone())
+}
 
 /// Tick step 2: every write an unended run owes is sent again under its ID
 /// with its arguments, the library writes first and then the synchronizations,
@@ -1023,7 +1089,8 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                     let oid =
                         |name: &str| arguments[name].as_str().and_then(|t| Oid::from_str(t).ok());
                     if let (Some(from), Some(to)) = (oid("from"), oid("to")) {
-                        apply_owed_bring_in(env, run, repo, owed.seq, from, to, report);
+                        let ticket = owed_ticket(arguments, run);
+                        apply_owed_bring_in(env, run, repo, &ticket, owed.seq, from, to, report);
                     }
                 }
                 OwedKind::Sync => {}
@@ -1045,7 +1112,8 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
             let Ok(request) = RequestId::parse(&owed.id) else {
                 continue;
             };
-            send_sync(env, run, repo, owed.seq, request, true, report);
+            let ticket = owed_ticket(&owed.arguments, run);
+            send_sync(env, run, repo, &ticket, owed.seq, request, true, report);
         }
     }
 }
@@ -1059,6 +1127,16 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         return;
     }
     let Some(repo) = repo_of(env, &run.source) else {
+        // A repository `factory.toml` still lists but the tick skips is Cycle
+        // 06's to tell (`skip:`); one it no longer lists is this run's (10-5).
+        if !env
+            .config
+            .repositories
+            .iter()
+            .any(|entry| entry.url == run.source)
+        {
+            not_listed(report, run);
+        }
         return;
     };
     if run.kind == RunKind::Release {
@@ -1076,10 +1154,37 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         RunStep::Returned => returned(env, run, repo, report),
         RunStep::Refused => refused(env, run, repo, report),
         RunStep::Parked => parked(env, run, repo, None, report),
+        RunStep::Passed => passed(env, run, repo, report),
+        RunStep::Integrated => integrated(env, run, repo, report),
+        RunStep::Published => finish_published(env, run, report),
         RunStep::LettingGo => let_go(env, run, report),
-        // `passed` on is Task 10's.
-        _ => {}
+        RunStep::Ended => {}
     }
+}
+
+/// A run whose repository `factory.toml` no longer lists waits at its step, and
+/// the operator is told once under `run:<name>:<ticket>`, the name being the
+/// last path segment of the source (never the URL, which may hold a path,
+/// K-14), with the reason `repository_not_listed` (ruling 10-5).
+fn not_listed(report: &mut Report, run: &RunProgress) {
+    let name = run
+        .source
+        .as_str()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(".git")
+        .to_owned();
+    report.told.push(Voiced::Tell(Told {
+        subject: format!("run:{name}:{}", run.ticket),
+        repository: name.clone(),
+        ticket: run.ticket.clone(),
+        reason: "repository_not_listed".to_owned(),
+        detail: format!(
+            "a run on {} waits: its repository is not listed in factory.toml",
+            run.ticket
+        ),
+    }));
 }
 
 /// The `holding` row (K-10) up to the start of the host.
@@ -1101,7 +1206,7 @@ fn holding(
     if !has_branch(env, run, repo, report) {
         return Flow::Wait;
     }
-    match bring_in(env, run, repo, report) {
+    match bring_in(env, run, repo, &run.ticket, None, report) {
         Brought::Done => {}
         Brought::Conflict(path) => return park(env, run, "conflict", Some(path), report),
         Brought::Waits => return Flow::Wait,
@@ -1111,7 +1216,7 @@ fn holding(
         Recorded::Closed => return closed_before_a_run(env, run, report),
         Recorded::Waits => return Flow::Wait,
     }
-    match publish(env, run, repo, report) {
+    match publish(env, run, repo, &run.ticket, report) {
         Published::Done => {}
         Published::Closed => return closed_before_a_run(env, run, report),
         Published::Deleted => return park(env, run, "remote_branch_deleted", None, report),
@@ -1323,7 +1428,8 @@ fn letting_go(env: &mut RunEnv<'_>, run: i64, report: &mut Report) {
 }
 
 /// A ticket parks (K-11): step `parked` with the run, the reason and the path;
-/// the run ended `not_started`, with outcome `parked`.
+/// the run ended `not_started` (the host's end when it has a pass), with
+/// outcome `parked`.
 fn park(
     env: &mut RunEnv<'_>,
     run: &RunProgress,
@@ -1331,12 +1437,14 @@ fn park(
     path: Option<String>,
     report: &mut Report,
 ) -> Flow {
+    // A run with a pass keeps the host's end (ruling 10-13); one that never
+    // started has none.
     let advanced = env.store.advance(
         run.run,
         RunStep::Parked,
         env.clock.now(),
         &StepChange {
-            ended: Some(RunEnded::NotStarted),
+            ended: run.pass.is_none().then_some(RunEnded::NotStarted),
             outcome: Some(RunOutcome::Parked),
             ticket: vec![TicketChange::Park(TicketPark {
                 run: run.run,
@@ -1354,9 +1462,11 @@ fn park(
     Flow::Over
 }
 
-/// The `parked` row, for a run with no pass: the park's state is written, so
-/// the hold is released, `parked` is printed, and the run ends with
-/// `run_ended`. (The new tickets of a pass are Task 10's.)
+/// The `parked` row: each new ticket of the run's pass is brought in and
+/// published (K-11: the new tickets are still published), the park's state is
+/// written, so the hold is released, `parked` is printed, and the run ends with
+/// `run_ended`. A park releases the hold as part of the park: it prints no
+/// `let_go` (ruling 10-6).
 fn parked(
     env: &mut RunEnv<'_>,
     run: &RunProgress,
@@ -1364,6 +1474,9 @@ fn parked(
     reason: Option<String>,
     report: &mut Report,
 ) {
+    if !publish_new_tickets(env, run, repo, report) {
+        return;
+    }
     // A park read back after a restart; a park that cannot be read prints no
     // event, since its reason would not be a closed code.
     let reason = reason.or_else(|| {
@@ -1456,9 +1569,11 @@ pub(super) fn begin(
 }
 
 mod after;
+mod passed;
 
 pub(super) use after::release;
 use after::{closed_before_a_run, let_go, refused, returned, running};
+use passed::{finish_published, integrated, passed, publish_new_tickets};
 
 /// The calls `let_go` and `release` record, for the tables to ask whether
 /// letting go was called (and for whom), and how many times the guard was.

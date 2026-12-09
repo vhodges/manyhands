@@ -6333,13 +6333,15 @@ fn a_clean_edit_by_a_person(checks: &mut Checks) {
         rw.bare_tip(&branch_ref(&ticket))
             .is_some_and(|tip| reaches(&bare, tip, late)),
     );
+    // The poll that brought the person's commit in moved the clone's branch
+    // to it, so the worker's tip is what is merged in.
     checks.that(
-        "joined to the run's work by a merge of the dispatcher's, recorded as the factory's",
+        "joined to the run's work by a merge of the dispatcher's, Merge factory run, recorded as the factory's",
         merge_made(
             &rw,
             &ticket,
             base,
-            &format!("Merge published ticket branch into ticket {ticket}"),
+            &format!("Merge factory run {run} into ticket {ticket}"),
         )
         .is_some_and(|merge| is_recorded(&rw, merge)),
     );
@@ -6614,7 +6616,9 @@ fn published_after(
     );
     let pass = rw.run(run).pass;
     if let Some(pass) = &pass {
-        branch_holds_the_run(checks, rw, ticket, pass);
+        if pass.refs.contains_key(&branch_ref(ticket)) {
+            branch_holds_the_run(checks, rw, ticket, pass);
+        }
     } else {
         checks.that("a pass is stored", false);
     }

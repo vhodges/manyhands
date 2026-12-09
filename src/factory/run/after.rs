@@ -17,8 +17,9 @@ use super::super::{
 };
 use super::{
     Brought, Candidacy, Flow, Published, Recorded, Repo, Report, RunEnv, bring_in, candidacy,
-    ended, file_at, forgets_the_waits, letting_go, nothing_to_publish, parse_ticket, poll_run,
-    publish, repo_of, send_record, store_failed, ticket_path, waits_on, worker_record_arguments,
+    ended, file_at, forgets_the_waits, letting_go, nothing_to_publish, parse_ticket, passed,
+    poll_run, publish, repo_of, send_record, store_failed, ticket_path, waits_on,
+    worker_record_arguments,
 };
 use crate::canonical::{ItemId, ticket_fields};
 use crate::repository::{ClosureFilter, OperationId, TicketFilter, TicketOrder};
@@ -425,7 +426,12 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
                     ..StepChange::default()
                 },
             );
-            store_failed(report, advanced);
+            // The pass is persisted, so the run goes on from it (K-11).
+            if store_failed(report, advanced).is_some()
+                && let Some(progress) = reload(env, run.run, report)
+            {
+                passed(env, &progress, repo, report);
+            }
         }
     }
 }
@@ -663,7 +669,7 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
         && !nothing_to_publish(&git, repo, &run.ticket);
     drop(git);
     if names || ahead {
-        match bring_in(env, run, repo, report) {
+        match bring_in(env, run, repo, &run.ticket, None, report) {
             Brought::Done => {}
             // The record is left, and the hold released.
             Brought::Conflict(_) => {
@@ -686,7 +692,7 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
                 Recorded::Waits => return,
             }
         }
-        match publish(env, run, repo, report) {
+        match publish(env, run, repo, &run.ticket, report) {
             Published::Done | Published::Closed | Published::Deleted | Published::Conflict(_) => {}
             Published::Waits => return,
         }
