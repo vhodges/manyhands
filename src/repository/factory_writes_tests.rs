@@ -12,7 +12,10 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
     AuthoringKind, FailurePoint, OperationId, RepositoryErrorKind, TicketDraft, TicketFieldsWrite,
-    factory_writes::{WorkerRecordOutcome, WorkerRecordRequest, WorkerRecordValue},
+    factory_writes::{
+        BringIn, BringInApplied, BringInPlan, WorkerRecordOutcome, WorkerRecordRequest,
+        WorkerRecordValue, interrupt_next_move_after_checkout,
+    },
     transport::local_remote::RemoteWorld,
 };
 use crate::{
@@ -648,4 +651,434 @@ fn adopting_a_branch_at_a_commit() {
         );
         assert_eq!(fs::read_dir(worktree(&world)).unwrap().count(), 0);
     }
+}
+
+// Bringing commits into a ticket's branch.
+
+/// A commit of `parent`'s tree with `edits` written, referenced by no ref.
+fn commit_on(world: &RemoteWorld, parent: Oid, edits: &[(&str, &str)], message: &str) -> Oid {
+    let repository = Repository::open(&world.root).unwrap();
+    let parent = repository.find_commit(parent).unwrap();
+    let mut update = git2::build::TreeUpdateBuilder::new();
+    for (path, text) in edits {
+        let blob = repository.blob(text.as_bytes()).unwrap();
+        update.upsert(path, blob, git2::FileMode::Blob);
+    }
+    let tree = update
+        .create_updated(&repository, &parent.tree().unwrap())
+        .unwrap();
+    let tree = repository.find_tree(tree).unwrap();
+    let signature = signature();
+    repository
+        .commit(None, &signature, &signature, message, &tree, &[&parent])
+        .unwrap()
+}
+
+fn parent_of(world: &RemoteWorld, commit: Oid) -> Oid {
+    Repository::open(&world.root)
+        .unwrap()
+        .find_commit(commit)
+        .unwrap()
+        .parent_id(0)
+        .unwrap()
+}
+
+fn plan(world: &RemoteWorld, commits: &[(Oid, &str)]) -> BringInPlan {
+    world
+        .service
+        .prepare_bring_in(BringIn {
+            root: world.root.clone(),
+            ticket: ticket(),
+            commits: commits
+                .iter()
+                .map(|(oid, message)| (*oid, (*message).to_owned()))
+                .collect(),
+        })
+        .unwrap()
+}
+
+fn index_bytes(world: &RemoteWorld) -> Vec<u8> {
+    let repository = Repository::open(worktree(world)).unwrap();
+    fs::read(repository.path().join("index")).unwrap()
+}
+
+fn worktree_changes(world: &RemoteWorld) -> usize {
+    let repository = Repository::open(worktree(world)).unwrap();
+    let mut options = git2::StatusOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
+    repository.statuses(Some(&mut options)).unwrap().len()
+}
+
+fn file_at(world: &RemoteWorld, commit: Oid, path: &str) -> Option<String> {
+    let repository = Repository::open(&world.root).unwrap();
+    let tree = repository.find_commit(commit).unwrap().tree().unwrap();
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let blob = repository.find_blob(entry.id()).unwrap();
+    Some(String::from_utf8(blob.content().to_vec()).unwrap())
+}
+
+fn ready(plan: BringInPlan) -> (Oid, Oid, Vec<Oid>) {
+    match plan {
+        BringInPlan::Ready { from, to, merges } => (from, to, merges),
+        other => panic!("expected a ready plan, got {other:?}"),
+    }
+}
+
+fn parents(world: &RemoteWorld, commit: Oid) -> Vec<Oid> {
+    Repository::open(&world.root)
+        .unwrap()
+        .find_commit(commit)
+        .unwrap()
+        .parent_ids()
+        .collect()
+}
+
+fn assert_made_by_dispatcher(world: &RemoteWorld, commit: Oid, message: &str) {
+    let repository = Repository::open(&world.root).unwrap();
+    let commit = repository.find_commit(commit).unwrap();
+    assert_eq!(commit.message(), Some(message));
+    for signature in [commit.author(), commit.committer()] {
+        assert_eq!(signature.name(), Some("Manyhands Factory"));
+        assert_eq!(signature.email(), Some("noreply@manyhands.invalid"));
+    }
+}
+
+#[test]
+fn bringing_in_each_kind_of_step() {
+    let world = world_with_ticket();
+    let from = tip(&world);
+    let base = parent_of(&world, from);
+    let index = index_bytes(&world);
+
+    // Contained: an ancestor of the branch, and the branch itself.
+    assert_eq!(plan(&world, &[(base, "Merge")]), BringInPlan::Contained);
+    assert_eq!(plan(&world, &[(from, "Merge")]), BringInPlan::Contained);
+    assert_eq!(plan(&world, &[]), BringInPlan::Contained);
+
+    // Ahead: the branch is the commit's ancestor, so no merge is made.
+    let ahead = commit_on(&world, from, &[("ahead.txt", "ahead\n")], "Ahead");
+    assert_eq!(
+        plan(&world, &[(ahead, "Merge")]),
+        BringInPlan::Ready {
+            from,
+            to: ahead,
+            merges: Vec::new()
+        }
+    );
+    // A list that has a commit contained and one ahead.
+    assert_eq!(
+        plan(&world, &[(base, "Merge"), (ahead, "Merge")]),
+        BringInPlan::Ready {
+            from,
+            to: ahead,
+            merges: Vec::new()
+        }
+    );
+
+    // Diverged: one merge, the branch first and the commit second, with the
+    // message given and the dispatcher's identity.
+    let sibling = commit_on(&world, base, &[("sibling.txt", "sibling\n")], "Sibling");
+    let (merged_from, to, merges) = ready(plan(&world, &[(sibling, "Merge remote context X")]));
+    assert_eq!((merged_from, merges.clone()), (from, vec![to]));
+    assert_eq!(parents(&world, to), vec![from, sibling]);
+    assert_made_by_dispatcher(&world, to, "Merge remote context X");
+    assert_eq!(
+        file_at(&world, to, "sibling.txt").as_deref(),
+        Some("sibling\n")
+    );
+    assert_eq!(
+        file_at(&world, to, "fixture.txt").as_deref(),
+        Some("fixture\n")
+    );
+
+    // Two in order: the worker's tip, then the primary.
+    let worker = commit_on(&world, base, &[("worker.txt", "worker\n")], "Worker");
+    let primary = commit_on(&world, base, &[("primary.txt", "primary\n")], "Primary");
+    let (_, to, merges) = ready(plan(
+        &world,
+        &[
+            (worker, "Merge factory run R into ticket X"),
+            (primary, "Merge primary into ticket X"),
+        ],
+    ));
+    let [first, second] = merges[..] else {
+        panic!("two merges, got {merges:?}")
+    };
+    assert_eq!(to, second);
+    assert_eq!(parents(&world, first), vec![from, worker]);
+    assert_eq!(parents(&world, second), vec![first, primary]);
+    assert_made_by_dispatcher(&world, first, "Merge factory run R into ticket X");
+    assert_made_by_dispatcher(&world, second, "Merge primary into ticket X");
+    for path in ["worker.txt", "primary.txt", "fixture.txt"] {
+        assert!(file_at(&world, second, path).is_some(), "{path}");
+    }
+
+    // Nothing was moved: no ref, worktree or index.
+    assert_eq!(tip(&world), from);
+    assert_eq!(index_bytes(&world), index);
+    assert_eq!(worktree_changes(&world), 0);
+    assert!(!worktree(&world).join("worker.txt").exists());
+}
+
+#[test]
+fn bringing_in_keeps_the_primarys_closure() {
+    let world = world_with_ticket();
+    let file = worktree(&world).join(ticket_file());
+    let original = fs::read_to_string(&file).unwrap();
+    let closed_at = OffsetDateTime::parse("2026-12-01T00:00:00Z", &Rfc3339).unwrap();
+    let closed = crate::repository::closure::observe::closed_ticket_bytes(
+        original.as_bytes(),
+        closed_at,
+        "A Closer <closer@example.invalid>",
+    )
+    .unwrap();
+    // The primary closed the ticket; the ticket's branch took the closure
+    // back out, as a branch may when it is merged with the primary.
+    let closing = person_commits(&world, &ticket_file(), &String::from_utf8(closed).unwrap());
+    let reopened = person_commits(&world, &ticket_file(), &original);
+    assert_eq!(tip(&world), reopened);
+    let primary = commit_on(&world, closing, &[("primary.txt", "primary\n")], "Primary");
+
+    let (_, to, merges) = ready(plan(&world, &[(primary, "Merge primary into ticket X")]));
+    assert_eq!(merges, vec![to]);
+    assert_eq!(parents(&world, to), vec![reopened, primary]);
+    let text = file_at(&world, to, &ticket_file()).expect("the ticket's file");
+    let path = PathBuf::from(ticket_file());
+    let crate::canonical::CanonicalItem::Ticket(held) =
+        crate::canonical::parse_item(&path, &text).unwrap()
+    else {
+        panic!("a ticket")
+    };
+    assert_eq!(held.closed_at, Some(closed_at));
+    assert_eq!(
+        held.closed_by.as_deref(),
+        Some("A Closer <closer@example.invalid>")
+    );
+    assert_eq!(
+        file_at(&world, to, "primary.txt").as_deref(),
+        Some("primary\n")
+    );
+}
+
+#[test]
+fn a_conflict_writes_no_ref() {
+    let world = world_with_ticket();
+    // The base holds two files, and the branch's own commit changes both.
+    person_commits(&world, "b.txt", "base\n");
+    person_commits(&world, "c.txt", "base\n");
+    {
+        let directory = worktree(&world);
+        let repository = Repository::open(&directory).unwrap();
+        let mut index = repository.index().unwrap();
+        for path in ["b.txt", "c.txt"] {
+            fs::write(directory.join(path), "mine\n").unwrap();
+            index.add_path(Path::new(path)).unwrap();
+        }
+        index.write().unwrap();
+        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repository.head().unwrap().peel_to_commit().unwrap();
+        let signature = signature();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Mine",
+                &tree,
+                &[&parent],
+            )
+            .unwrap();
+    }
+    let from = tip(&world);
+    let base = parent_of(&world, from);
+    let clean = commit_on(&world, base, &[("clean.txt", "clean\n")], "Clean");
+    // The second commit changes the two files its own way: the conflict is
+    // the first path in byte order, and it is that commit's.
+    let conflicting = commit_on(
+        &world,
+        base,
+        &[("c.txt", "theirs\n"), ("b.txt", "theirs\n")],
+        "Conflicting",
+    );
+    let index = index_bytes(&world);
+
+    assert_eq!(
+        plan(&world, &[(clean, "Merge one"), (conflicting, "Merge two")]),
+        BringInPlan::Conflict {
+            commit: conflicting,
+            path: "b.txt".into()
+        }
+    );
+    assert_eq!(
+        plan(&world, &[(conflicting, "Merge two")]),
+        BringInPlan::Conflict {
+            commit: conflicting,
+            path: "b.txt".into()
+        }
+    );
+    assert_eq!(tip(&world), from);
+    assert_eq!(index_bytes(&world), index);
+    assert_eq!(worktree_changes(&world), 0);
+    assert_eq!(
+        Repository::open(worktree(&world)).unwrap().state(),
+        git2::RepositoryState::Clean
+    );
+    assert!(!worktree(&world).join("clean.txt").exists());
+}
+
+fn applied(
+    world: &RemoteWorld,
+    from: Oid,
+    to: Oid,
+) -> Result<BringInApplied, super::RepositoryError> {
+    world
+        .service
+        .apply_bring_in(&world.root, &ticket(), from, to)
+}
+
+fn applied_kind(world: &RemoteWorld, from: Oid, to: Oid) -> RepositoryErrorKind {
+    applied(world, from, to).expect_err("a refusal").kind
+}
+
+fn worktree_head(world: &RemoteWorld) -> Oid {
+    Repository::open(worktree(world))
+        .unwrap()
+        .head()
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn applying_moves_once() {
+    let world = world_with_ticket();
+    let from = tip(&world);
+    let to = commit_on(&world, from, &[("applied.txt", "applied\n")], "To");
+    let elsewhere = commit_on(&world, from, &[("elsewhere.txt", "x\n")], "Elsewhere");
+    let applied_file = worktree(&world).join("applied.txt");
+
+    // A dirty worktree is refused, and nothing is moved.
+    let stray = worktree(&world).join("stray.txt");
+    fs::write(&stray, "mine\n").unwrap();
+    assert_eq!(
+        applied_kind(&world, from, to),
+        RepositoryErrorKind::DirtyWorktree
+    );
+    assert_eq!(tip(&world), from);
+    assert!(!applied_file.exists());
+    fs::remove_file(&stray).unwrap();
+
+    // From the tip: the branch and the worktree move.
+    assert_eq!(applied(&world, from, to).unwrap(), BringInApplied::Moved);
+    assert_eq!(tip(&world), to);
+    assert_eq!(worktree_head(&world), to);
+    assert_eq!(fs::read_to_string(&applied_file).unwrap(), "applied\n");
+    assert_eq!(worktree_changes(&world), 0);
+
+    // Again: already there.
+    assert_eq!(
+        applied(&world, from, to).unwrap(),
+        BringInApplied::AlreadyThere
+    );
+    assert_eq!(tip(&world), to);
+
+    // From a stale tip, to another commit: the branch is at neither, and
+    // nothing is moved.
+    assert_eq!(
+        applied_kind(&world, from, elsewhere),
+        RepositoryErrorKind::MismatchedAuthoringContext
+    );
+    assert_eq!(tip(&world), to);
+    assert!(!worktree(&world).join("elsewhere.txt").exists());
+    assert_eq!(worktree_changes(&world), 0);
+}
+
+#[test]
+fn applying_finishes_an_interrupted_move() {
+    let world = world_with_ticket();
+    let from = tip(&world);
+    let to = commit_on(&world, from, &[("applied.txt", "applied\n")], "To");
+
+    // Interrupted between the checkout and the ref move: the worktree is at
+    // the result's tree and the branch is where it was.
+    interrupt_next_move_after_checkout();
+    assert!(applied(&world, from, to).is_err());
+    assert_eq!(tip(&world), from);
+    assert_eq!(
+        fs::read_to_string(worktree(&world).join("applied.txt")).unwrap(),
+        "applied\n"
+    );
+
+    // The same call finishes it, with the ref move alone.
+    assert_eq!(applied(&world, from, to).unwrap(), BringInApplied::Moved);
+    assert_eq!(tip(&world), to);
+    assert_eq!(worktree_head(&world), to);
+    assert_eq!(worktree_changes(&world), 0);
+    assert_eq!(
+        applied(&world, from, to).unwrap(),
+        BringInApplied::AlreadyThere
+    );
+}
+
+#[test]
+fn applying_waits_for_a_person_after_a_partial_move() {
+    // A ref's lock file left behind by an interruption inside the ref move.
+    {
+        let world = world_with_ticket();
+        let from = tip(&world);
+        let to = commit_on(&world, from, &[("applied.txt", "applied\n")], "To");
+        let lock = world
+            .root
+            .join(".git/refs/heads")
+            .join(format!("{}.lock", branch()));
+        fs::write(&lock, "").unwrap();
+        assert_eq!(
+            applied_kind(&world, from, to),
+            RepositoryErrorKind::MismatchedAuthoringContext
+        );
+        assert_eq!(tip(&world), from);
+        assert!(!worktree(&world).join("applied.txt").exists());
+        // With the lock gone it moves.
+        fs::remove_file(&lock).unwrap();
+        assert_eq!(applied(&world, from, to).unwrap(), BringInApplied::Moved);
+    }
+
+    // A checkout that stopped part way: one of two files written.
+    {
+        let world = world_with_ticket();
+        let from = tip(&world);
+        let to = commit_on(
+            &world,
+            from,
+            &[("one.txt", "one\n"), ("two.txt", "two\n")],
+            "To",
+        );
+        fs::write(worktree(&world).join("one.txt"), "one\n").unwrap();
+        assert_eq!(
+            applied_kind(&world, from, to),
+            RepositoryErrorKind::MismatchedAuthoringContext
+        );
+        assert_eq!(tip(&world), from);
+        assert!(!worktree(&world).join("two.txt").exists());
+    }
+}
+
+#[test]
+fn bringing_in_needs_the_dispatchers_identity() {
+    let world = world_with_ticket();
+    let from = tip(&world);
+    let ahead = commit_on(&world, from, &[("ahead.txt", "ahead\n")], "Ahead");
+    let mut config = Repository::open(&world.root).unwrap().config().unwrap();
+    config.set_str("user.name", "A Person").unwrap();
+    assert_eq!(
+        plan(&world, &[(ahead, "Merge")]),
+        BringInPlan::IdentityRequired
+    );
+    assert_eq!(
+        applied(&world, from, ahead).unwrap(),
+        BringInApplied::IdentityRequired
+    );
+    assert_eq!(tip(&world), from);
+    assert!(!worktree(&world).join("ahead.txt").exists());
 }

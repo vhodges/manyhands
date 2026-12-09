@@ -1,7 +1,10 @@
 //! The library calls the factory's dispatcher alone makes: the worker record
 //! on a ticket and the adoption of a ticket's branch as a local context.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use git2::{ConfigLevel, Oid, Repository, StatusOptions};
 use time::{OffsetDateTime, UtcOffset};
@@ -11,9 +14,15 @@ use super::{
     ExpectedPathObservation, ItemContext, OperationId, RepositoryError, RepositoryErrorKind,
     RepositoryOperation, RepositoryService, SaveOutcome, SaveTicketRequest, TicketDraft,
     TicketWriteOptions, authoring_context_target, cache_read_guard, canonical_repository_root,
+    closure::observe::ticket_path,
+    coordination::repository_lease,
+    integration::{
+        self, artifacts,
+        prepare::{self},
+    },
     item_context, mark_contexts_dirty, open_registry_read_only,
     recovery::{self, JournalRow},
-    resolve_identity,
+    resolve_identity, validate_context_worktree_identity,
 };
 use crate::{
     canonical,
@@ -315,6 +324,322 @@ impl RepositoryService {
     }
 }
 
+/// The commits to bring into a ticket's branch, in order, each with the
+/// message of the merge that brings it in.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) struct BringIn {
+    pub root: PathBuf,
+    pub ticket: canonical::ItemId,
+    pub commits: Vec<(Oid, String)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) enum BringInPlan {
+    Contained,
+    Ready {
+        from: Oid,
+        to: Oid,
+        merges: Vec<Oid>,
+    },
+    Conflict {
+        commit: Oid,
+        path: String,
+    },
+    IdentityRequired,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) enum BringInApplied {
+    Moved,
+    AlreadyThere,
+    IdentityRequired,
+}
+
+#[cfg(test)]
+thread_local! {
+    static INTERRUPT_AFTER_CHECKOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The next `apply_bring_in` on this thread stops between its checkout and
+/// its ref move, as a process that ended there would.
+#[cfg(test)]
+pub(super) fn interrupt_next_move_after_checkout() {
+    INTERRUPT_AFTER_CHECKOUT.with(|flag| flag.set(true));
+}
+
+impl RepositoryService {
+    /// What bringing `request.commits` into the ticket's branch, in order,
+    /// gives: for each, nothing when the branch already holds it, a
+    /// fast-forward when the branch is its ancestor, and otherwise a merge
+    /// commit of the result so far and the commit, in that order, made as
+    /// `item sync` makes the merge of a ticket's branch. It writes objects
+    /// and nothing else: no ref, worktree or index is touched, and the
+    /// merge commits are referenced by none until `apply_bring_in` moves the
+    /// branch to the last. For the dispatcher alone, with the same identity
+    /// rule as its other writes.
+    ///
+    /// The last commit is the published primary: it is the primary stage,
+    /// and every one before it is the context stage, whose conflict over the
+    /// ticket's closure `item sync` settles. The list's last commit is also
+    /// the primary whose closure a clean merge is given.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn prepare_bring_in(
+        &self,
+        request: BringIn,
+    ) -> Result<BringInPlan, RepositoryError> {
+        let operation = RepositoryOperation::RepositorySnapshot;
+        let (repository, root) = canonical_repository_root(&request.root, operation)?;
+        if !holds_dispatcher_identity(&repository, &root, operation)? {
+            return Ok(BringInPlan::IdentityRequired);
+        }
+        let git = |error| RepositoryError::git(operation, Some(root.clone()), error);
+        let integration = |error| integration_error(error, &root, operation);
+        let context = item_context(&root, AuthoringKind::Ticket, request.ticket.clone());
+        let missing = |message: &str| {
+            RepositoryError::new(
+                operation,
+                Some(root.clone()),
+                RepositoryErrorKind::MissingAuthoringTarget,
+                message.to_owned(),
+            )
+        };
+        let _lease = repository_lease(&repository, &root, operation)?;
+        let tip = repository
+            .refname_to_id(&format!("refs/heads/{}", context.branch))
+            .map_err(|_| missing("the ticket has no local branch"))?;
+        // The merge reads the attributes of the ticket's own worktree, as
+        // `item sync` merges there.
+        let worktree = Repository::open(&context.worktree)
+            .map_err(|_| missing("the ticket has no local worktree"))?;
+        let Some(&(primary, _)) = request.commits.last() else {
+            return Ok(BringInPlan::Contained);
+        };
+        let ticket_path = ticket_path(&request.ticket);
+        let signature = git2::Signature::now(DISPATCHER_NAME, FACTORY_EMAIL).map_err(git)?;
+        let mut current = tip;
+        let mut merges = Vec::new();
+        for (position, (commit, message)) in request.commits.iter().enumerate() {
+            repository.find_commit(*commit).map_err(git)?;
+            let disposition = prepare::classify_integration(
+                current,
+                *commit,
+                |older, newer| repository.graph_descendant_of(newer, older),
+                |left, right| {
+                    repository
+                        .merge_base(left, right)
+                        .map(|_| true)
+                        .or_else(|error| {
+                            if error.code() == git2::ErrorCode::NotFound {
+                                Ok(false)
+                            } else {
+                                Err(error)
+                            }
+                        })
+                },
+            )
+            .map_err(|error| match error {
+                prepare::IntegrationClassificationError::Ancestry(error) => git(error),
+                prepare::IntegrationClassificationError::UnrelatedHistories => {
+                    RepositoryError::new(
+                        operation,
+                        Some(root.clone()),
+                        RepositoryErrorKind::RecoveryRequired,
+                        "the ticket's branch and the commit have no history in common",
+                    )
+                }
+            })?;
+            match disposition {
+                prepare::IntegrationDisposition::Equal
+                | prepare::IntegrationDisposition::IncomingAlreadyIntegrated => {}
+                prepare::IntegrationDisposition::FastForward => current = *commit,
+                prepare::IntegrationDisposition::MergeRequired => {
+                    // A handle of its own, with a memory backend ahead of
+                    // the stored objects, so the merge writes nothing.
+                    let merging = Repository::open(&context.worktree).map_err(git)?;
+                    let odb = merging.odb().map_err(git)?;
+                    let _memory = odb.add_new_mempack_backend(1000).map_err(git)?;
+                    let prepared = prepare::prepare_clean_merge_in(
+                        &merging,
+                        &context.worktree,
+                        current,
+                        *commit,
+                    )
+                    .map_err(integration)?;
+                    let prepared = prepare::keep_primary_closure(
+                        &context.worktree,
+                        &ticket_path,
+                        current,
+                        *commit,
+                        primary,
+                        position + 1 < request.commits.len(),
+                        prepared,
+                    )
+                    .map_err(integration)?;
+                    let prepared = match prepared {
+                        prepare::MergePreparation::Clean(prepared) => prepared,
+                        prepare::MergePreparation::Conflict => {
+                            return Ok(BringInPlan::Conflict {
+                                commit: *commit,
+                                path: first_conflict(&merging, current, *commit, &root, operation)?,
+                            });
+                        }
+                    };
+                    let tree = prepare::import_prepared_tree(&repository, &prepared)
+                        .map_err(integration)?;
+                    let tree = repository.find_tree(tree).map_err(git)?;
+                    let local = repository.find_commit(current).map_err(git)?;
+                    let incoming = repository.find_commit(*commit).map_err(git)?;
+                    current = repository
+                        .commit(
+                            None,
+                            &signature,
+                            &signature,
+                            message,
+                            &tree,
+                            &[&local, &incoming],
+                        )
+                        .map_err(git)?;
+                    merges.push(current);
+                }
+            }
+        }
+        drop(worktree);
+        Ok(if current == tip {
+            BringInPlan::Contained
+        } else {
+            BringInPlan::Ready {
+                from: tip,
+                to: current,
+                merges,
+            }
+        })
+    }
+
+    /// Moves the ticket's branch and its worktree from `from` to `to`, as
+    /// `prepare_bring_in` planned, under the repository lease, in the order
+    /// local sync moves a context: the index is owed the context first, then
+    /// the worktree is checked out at `to`, then the branch moves. Sent
+    /// again after an interruption between the two, with the branch still at
+    /// `from` and the worktree already at `to`'s tree, it moves the branch
+    /// alone. A branch already at `to` is `AlreadyThere`. A branch anywhere
+    /// else, a checkout that stopped part way and a lock file left on the
+    /// ref are `MismatchedAuthoringContext`, which waits for a person, with
+    /// nothing moved; a dirty worktree is refused as a save refuses it.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn apply_bring_in(
+        &self,
+        root: &Path,
+        ticket: &canonical::ItemId,
+        from: Oid,
+        to: Oid,
+    ) -> Result<BringInApplied, RepositoryError> {
+        let operation = RepositoryOperation::RepositorySnapshot;
+        let (repository, root) = canonical_repository_root(root, operation)?;
+        if !holds_dispatcher_identity(&repository, &root, operation)? {
+            return Ok(BringInApplied::IdentityRequired);
+        }
+        let git = |error| RepositoryError::git(operation, Some(root.clone()), error);
+        let mismatched = |message: &str| {
+            RepositoryError::new(
+                operation,
+                Some(root.clone()),
+                RepositoryErrorKind::MismatchedAuthoringContext,
+                message.to_owned(),
+            )
+        };
+        let context = item_context(&root, AuthoringKind::Ticket, ticket.clone());
+        let _lease = repository_lease(&repository, &root, operation)?;
+        let reference = format!("refs/heads/{}", context.branch);
+        let tip = repository.refname_to_id(&reference).map_err(|_| {
+            RepositoryError::new(
+                operation,
+                Some(root.clone()),
+                RepositoryErrorKind::MissingAuthoringTarget,
+                "the ticket has no local branch",
+            )
+        })?;
+        if tip == to {
+            return Ok(BringInApplied::AlreadyThere);
+        }
+        if tip != from {
+            return Err(mismatched("the ticket's branch is at neither commit"));
+        }
+        let from_tree = repository
+            .find_commit(from)
+            .and_then(|commit| commit.tree())
+            .map_err(git)?;
+        let to_commit = repository.find_commit(to).map_err(git)?;
+        let to_tree = to_commit.tree().map_err(git)?;
+        validate_context_worktree_identity(&repository, &context, operation)?;
+        let worktree = Repository::open(&context.worktree).map_err(git)?;
+        // A lock file is what an interruption inside the ref move leaves.
+        if repository
+            .commondir()
+            .join(format!("{reference}.lock"))
+            .exists()
+        {
+            return Err(mismatched("the ticket's branch is locked"));
+        }
+        let checkout_needed = match require_clean(&worktree, &root, operation) {
+            Ok(()) => true,
+            Err(refusal) if refusal.kind == RepositoryErrorKind::DirtyWorktree => {
+                // Either a person's change, or a move interrupted: after the
+                // checkout the worktree is `to`'s tree, and before the ref
+                // moves its branch is still `from`. A change is the move's
+                // when every path that is not `from`'s is as `to` has it.
+                let dirty = changed_paths(&worktree, &from_tree).map_err(git)?;
+                if dirty.is_empty()
+                    || !dirty
+                        .iter()
+                        .all(|path| is_as_in_tree(&worktree, &to_tree, path))
+                {
+                    return Err(refusal);
+                }
+                if !changed_paths(&worktree, &to_tree).map_err(git)?.is_empty() {
+                    return Err(mismatched(
+                        "the ticket's worktree is part way to the commit",
+                    ));
+                }
+                false
+            }
+            Err(refusal) => return Err(refusal),
+        };
+        mark_contexts_dirty(
+            &self.registry_path,
+            &root,
+            &[ContextKey::Item(ticket.clone())],
+            operation,
+        )?;
+        if checkout_needed {
+            artifacts::local_checkout::<integration::Error>(&worktree, to, || Ok(()), || Ok(()))
+                .map_err(|_| mismatched("the ticket's worktree could not be checked out"))?;
+            #[cfg(test)]
+            if INTERRUPT_AFTER_CHECKOUT.with(|flag| flag.replace(false)) {
+                return Err(RepositoryError::new(
+                    operation,
+                    Some(root.clone()),
+                    RepositoryErrorKind::RecoveryRequired,
+                    "interrupted between the checkout and the ref move",
+                ));
+            }
+        }
+        let signature = git2::Signature::now(DISPATCHER_NAME, FACTORY_EMAIL).map_err(git)?;
+        artifacts::local_reference::<integration::Error>(
+            &worktree,
+            (&reference, from, to),
+            &signature,
+            "manyhands factory bring in",
+            || Ok(()),
+            || Ok(()),
+        )
+        .map_err(|_| mismatched("the ticket's branch could not be moved"))?;
+        Ok(BringInApplied::Moved)
+    }
+}
+
 /// Whether the clone's own Git configuration, and not a global one, names
 /// exactly the dispatcher's identity (R-23).
 fn holds_dispatcher_identity(
@@ -365,4 +690,102 @@ fn require_clean(
         ));
     }
     Ok(())
+}
+
+/// The paths where the worktree, as the index and the files hold it, is not
+/// `tree`, untracked files included.
+fn changed_paths(
+    worktree: &Repository,
+    tree: &git2::Tree<'_>,
+) -> Result<BTreeSet<Vec<u8>>, git2::Error> {
+    let mut options = git2::DiffOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
+    let diff = worktree.diff_tree_to_workdir_with_index(Some(tree), Some(&mut options))?;
+    Ok(diff
+        .deltas()
+        .flat_map(|delta| [delta.old_file().path_bytes(), delta.new_file().path_bytes()])
+        .flatten()
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Whether the file at `path` in the worktree is what `tree` holds there:
+/// the same bytes, or no file where the tree holds none.
+fn is_as_in_tree(worktree: &Repository, tree: &git2::Tree<'_>, path: &[u8]) -> bool {
+    let Some(directory) = worktree.workdir() else {
+        return false;
+    };
+    let Ok(path) = std::str::from_utf8(path) else {
+        return false;
+    };
+    let held = tree.get_path(Path::new(path)).ok();
+    match std::fs::symlink_metadata(directory.join(path)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => held.is_none(),
+        Ok(metadata) if metadata.is_file() => {
+            let Ok(bytes) = std::fs::read(directory.join(path)) else {
+                return false;
+            };
+            held.is_some_and(|entry| {
+                Oid::hash_object(git2::ObjectType::Blob, &bytes).is_ok_and(|id| id == entry.id())
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The first path, in byte order, where merging `incoming` into `local`
+/// conflicts. `merging` has a memory backend installed, so nothing is
+/// written.
+fn first_conflict(
+    merging: &Repository,
+    local: Oid,
+    incoming: Oid,
+    root: &Path,
+    operation: RepositoryOperation,
+) -> Result<String, RepositoryError> {
+    let git = |error| RepositoryError::git(operation, Some(root.to_owned()), error);
+    let index = merging
+        .merge_commits(
+            &merging.find_commit(local).map_err(git)?,
+            &merging.find_commit(incoming).map_err(git)?,
+            None,
+        )
+        .map_err(git)?;
+    let mut paths = Vec::new();
+    for conflict in index.conflicts().map_err(git)? {
+        let conflict = conflict.map_err(git)?;
+        paths.extend(
+            [conflict.ancestor, conflict.our, conflict.their]
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.path),
+        );
+    }
+    let first = paths.into_iter().min().ok_or_else(|| {
+        RepositoryError::new(
+            operation,
+            Some(root.to_owned()),
+            RepositoryErrorKind::RecoveryRequired,
+            "the merge conflicts at no path",
+        )
+    })?;
+    Ok(String::from_utf8_lossy(&first).into_owned())
+}
+
+fn integration_error(
+    error: integration::Error,
+    root: &Path,
+    operation: RepositoryOperation,
+) -> RepositoryError {
+    let (kind, message) = match error {
+        integration::Error::RecoveryRequired => (
+            RepositoryErrorKind::RecoveryRequired,
+            "the merge could not be prepared",
+        ),
+        integration::Error::ExternalChange => (
+            RepositoryErrorKind::ExternalChange,
+            "the repository changed while the merge was prepared",
+        ),
+    };
+    RepositoryError::new(operation, Some(root.to_owned()), kind, message)
 }
