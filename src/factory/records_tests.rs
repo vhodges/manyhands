@@ -772,22 +772,6 @@ fn a_began_status_is_written_once() {
         store.last_run(&source(), &ticket(), "nobody").unwrap(),
         None
     );
-    // The agent of a worker's last run on a ticket (a release run's, ruling
-    // 9-7); `worker` ran two agents on `ticket` and the later is the reviewer.
-    assert_eq!(
-        store.last_agent(&source(), &ticket(), "worker").unwrap(),
-        Some("reviewer".to_owned())
-    );
-    assert_eq!(
-        store
-            .last_agent(&source(), &ticket(), "worker one")
-            .unwrap(),
-        Some("agent".to_owned())
-    );
-    assert_eq!(
-        store.last_agent(&source(), &ticket(), "nobody").unwrap(),
-        None
-    );
     // Each run began at a place of its own that only grows.
     let places: Vec<i64> = [first, second, elsewhere, another_agent]
         .iter()
@@ -943,6 +927,49 @@ fn pass() -> GuardPass {
 /// K-6: each step, end and outcome is stored and read back, with a pass and
 /// the refs the run was given; `runs.result` mirrors the outcome; the
 /// readers list the runs not ended, in ID order, with their owed writes.
+/// The agent of a worker's last run on a ticket, which a `release` run of a
+/// worker `factory.toml` no longer lists takes (ruling 9-7).
+#[test]
+fn the_last_agent_of_a_worker_on_a_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let agent = |worker: &str| store.last_agent(&source(), &ticket(), worker).unwrap();
+    assert_eq!(agent("worker"), None, "no run yet");
+    store
+        .begin_run(&source(), &ticket(), "agent", "worker", at(0))
+        .unwrap();
+    store
+        .begin_run(&source(), &ticket(), "agent", "other worker", at(1))
+        .unwrap();
+    store
+        .begin_run(&source(), &ticket(), "reviewer", "worker", at(2))
+        .unwrap();
+    store
+        .begin_run(&source(), &other_ticket(), "third", "worker", at(3))
+        .unwrap();
+    assert_eq!(
+        agent("worker"),
+        Some("reviewer".to_owned()),
+        "the later run"
+    );
+    assert_eq!(agent("other worker"), Some("agent".to_owned()));
+    assert_eq!(agent("nobody"), None);
+    assert_eq!(
+        store
+            .last_agent(&other_source(), &ticket(), "worker")
+            .unwrap(),
+        None,
+        "another repository"
+    );
+    assert_eq!(
+        store
+            .last_agent(&source(), &other_ticket(), "worker")
+            .unwrap(),
+        Some("third".to_owned()),
+        "another ticket"
+    );
+}
+
 #[test]
 fn runs_steps_ends_and_outcomes() {
     let dir = tempfile::tempdir().unwrap();
