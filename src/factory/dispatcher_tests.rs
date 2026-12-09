@@ -35,8 +35,8 @@ use super::{
     AGENTS_DIRECTORY, ApprovedBy, DefinitionDigest, Dispatcher, DispatcherOptions, Event,
     EventKind, FactoryConfig, FactoryLock, FactoryStore, GateHandle, IdleReason, NoticeOutcome,
     NoticeResult, ObserveError, PauseReason, Polls, PriorState, PromptGate, RecordsSnapshot,
-    RepositoryUrl, ServicePolls, SkipReason, StopReason, WORKFLOW_PATH, parse_factory_config,
-    prepare_directory, record_fetch,
+    RepositoryUrl, RunEnded, RunOutcome, ServicePolls, SkipReason, StopReason, WORKFLOW_PATH,
+    parse_factory_config, prepare_directory, record_fetch,
 };
 use crate::canonical::ItemId;
 use crate::repository::keys::{
@@ -835,6 +835,47 @@ fn brief_one(event: &Event) -> String {
         EventKind::Stopped { reason, code } => {
             format!("stopped {} {}", reason.as_str(), code.as_str())
         }
+        EventKind::RunStarted {
+            worker,
+            agent,
+            repository,
+            ticket,
+            run,
+        } => format!("run_started {worker} {agent} {repository} {ticket} {run}"),
+        EventKind::RunEnded {
+            worker,
+            run,
+            end,
+            outcome,
+        } => format!(
+            "run_ended {worker} {run} {} {}",
+            end.to_text(),
+            outcome.as_str()
+        ),
+        EventKind::Published {
+            repository,
+            ticket,
+            run,
+            commits,
+        } => format!("published {repository} {ticket} {run} {commits}"),
+        EventKind::Flagged {
+            repository,
+            ticket,
+            run,
+            rule,
+            reason,
+        } => format!("flagged {repository} {ticket} {run} {rule} {reason}"),
+        EventKind::Parked {
+            repository,
+            ticket,
+            run,
+            reason,
+        } => format!("parked {repository} {ticket} {run} {reason}"),
+        EventKind::LetGo {
+            worker,
+            repository,
+            ticket,
+        } => format!("let_go {worker} {repository} {ticket}"),
     }
 }
 
@@ -2702,6 +2743,67 @@ fn samples() -> Vec<(&'static str, EventKind, Value)> {
                 code: ResultCode::UnlockRequired,
             },
             json!({"reason": "unlock_required", "code": "unlock_required"}),
+        ),
+        (
+            "run_started",
+            EventKind::RunStarted {
+                worker: "Ada".to_owned(),
+                agent: "implementer".to_owned(),
+                repository: "x".to_owned(),
+                ticket: ticket.clone(),
+                run: 7,
+            },
+            json!({"worker": "Ada", "agent": "implementer", "repository": "x", "ticket": "01ARZ3NDEKTSV4RRFFQ69G5FD0", "run": 7}),
+        ),
+        (
+            "run_ended",
+            EventKind::RunEnded {
+                worker: "Ada".to_owned(),
+                run: 7,
+                end: RunEnded::Exited(0),
+                outcome: RunOutcome::Published,
+            },
+            json!({"worker": "Ada", "run": 7, "end": "exited:0", "outcome": "published"}),
+        ),
+        (
+            "published",
+            EventKind::Published {
+                repository: "x".to_owned(),
+                ticket: ticket.clone(),
+                run: 7,
+                commits: 3,
+            },
+            json!({"repository": "x", "ticket": "01ARZ3NDEKTSV4RRFFQ69G5FD0", "run": 7, "commits": 3}),
+        ),
+        (
+            "flagged",
+            EventKind::Flagged {
+                repository: "x".to_owned(),
+                ticket: ticket.clone(),
+                run: 7,
+                rule: "3".to_owned(),
+                reason: "unknown_id".to_owned(),
+            },
+            json!({"repository": "x", "ticket": "01ARZ3NDEKTSV4RRFFQ69G5FD0", "run": 7, "rule": "3", "reason": "unknown_id"}),
+        ),
+        (
+            "parked",
+            EventKind::Parked {
+                repository: "x".to_owned(),
+                ticket: ticket.clone(),
+                run: 7,
+                reason: "conflict".to_owned(),
+            },
+            json!({"repository": "x", "ticket": "01ARZ3NDEKTSV4RRFFQ69G5FD0", "run": 7, "reason": "conflict"}),
+        ),
+        (
+            "let_go",
+            EventKind::LetGo {
+                worker: "Ada".to_owned(),
+                repository: "x".to_owned(),
+                ticket,
+            },
+            json!({"worker": "Ada", "repository": "x", "ticket": "01ARZ3NDEKTSV4RRFFQ69G5FD0"}),
         ),
     ]
 }
