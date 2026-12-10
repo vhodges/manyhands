@@ -18,10 +18,16 @@ use super::RepositoryUrl;
 use super::approval::FactoryRecords;
 use super::guard::GuardPass;
 use super::store::{
-    DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, RUNS_MIGRATION, migrated,
+    DISPATCHER_MIGRATION, FactoryStore, FactoryStoreError, RAILS_MIGRATION, RUNS_MIGRATION,
+    migrated,
 };
+use super::workflow::Action;
 use crate::canonical::ItemId;
 use crate::repository::{ProcessProbe, RequestId};
+
+/// The role of the operator among a notice's recipients (R-10); a person's is
+/// `person:<identity>`.
+const OPERATOR: &str = "operator";
 
 /// A repository the factory serves, as setup recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,21 +116,24 @@ pub struct DispatcherStateRecord {
     pub stop_reason: Option<String>,
 }
 
-/// The kind of a run (K-6): a worker's run on the host, or the letting go of a
-/// ticket a free worker holds (K-9), which reaches no host.
+/// The kind of a run (K-6): a worker's run on the host, the letting go of a
+/// ticket a free worker holds (K-9), which reaches no host, or the clearing of
+/// what a ticket's runs left (Cycle 06c, K-10), which has no worker either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunKind {
     Run,
     Release,
+    Clear,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 2] = [Self::Run, Self::Release];
+    pub const ALL: [Self; 3] = [Self::Run, Self::Release, Self::Clear];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Run => "run",
             Self::Release => "release",
+            Self::Clear => "clear",
         }
     }
 
@@ -148,12 +157,17 @@ pub enum RunStep {
     Integrated,
     Parked,
     Published,
+    /// The action of the ticket's status is being carried out (Cycle 06c).
+    Acting,
+    /// A clear run is clearing what its request listed (Cycle 06c).
+    Clearing,
     LettingGo,
     Ended,
 }
 
 impl RunStep {
-    pub const ALL: [Self; 11] = [
+    /// Every step; `Ended` is last.
+    pub const ALL: [Self; 13] = [
         Self::Holding,
         Self::Started,
         Self::Running,
@@ -163,6 +177,8 @@ impl RunStep {
         Self::Integrated,
         Self::Parked,
         Self::Published,
+        Self::Acting,
+        Self::Clearing,
         Self::LettingGo,
         Self::Ended,
     ];
@@ -178,6 +194,8 @@ impl RunStep {
             Self::Integrated => "integrated",
             Self::Parked => "parked",
             Self::Published => "published",
+            Self::Acting => "acting",
+            Self::Clearing => "clearing",
             Self::LettingGo => "letting_go",
             Self::Ended => "ended",
         }
@@ -192,24 +210,50 @@ impl RunStep {
 }
 
 /// How a run ended. `Exited` carries the harness's exit status and `Failed`
-/// the host's reason, a code from a closed list.
+/// the host's reason, a code from a closed list. `TimedOut` and `Stopped` are
+/// the dispatcher's own ending of the run (Cycle 06c, K-8), and `RateLimited`
+/// the host's report that the harness's rate limit ended it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunEnded {
     Exited(i32),
     Failed(String),
     Interrupted,
     NotStarted,
+    TimedOut,
+    Stopped,
+    RateLimited,
 }
 
 impl RunEnded {
     /// The text the store keeps: `exited:<status>`, `failed:<reason>`,
-    /// `interrupted` or `not_started`.
+    /// `interrupted`, `not_started`, `timed_out`, `stopped` or `rate_limited`.
     pub fn to_text(&self) -> String {
         match self {
             Self::Exited(status) => format!("exited:{status}"),
             Self::Failed(reason) => format!("failed:{reason}"),
             Self::Interrupted => "interrupted".to_owned(),
             Self::NotStarted => "not_started".to_owned(),
+            Self::TimedOut => "timed_out".to_owned(),
+            Self::Stopped => "stopped".to_owned(),
+            Self::RateLimited => "rate_limited".to_owned(),
+        }
+    }
+
+    /// Whether a run that ended so reached the host, its harness having run
+    /// (K-8, ruling 5-1, R-35): `exited`, `interrupted`, `timed_out`,
+    /// `stopped`, `rate_limited`, `failed:harness_failed` and
+    /// `failed:pack_failed`. A start that failed, `not_started`,
+    /// `failed:prepare_failed` and `failed:not_this_run` did not, and nor does
+    /// any other failure code.
+    pub fn reached_host(&self) -> bool {
+        match self {
+            Self::Exited(_)
+            | Self::Interrupted
+            | Self::TimedOut
+            | Self::Stopped
+            | Self::RateLimited => true,
+            Self::Failed(reason) => reason == "harness_failed" || reason == "pack_failed",
+            Self::NotStarted => false,
         }
     }
 
@@ -218,6 +262,9 @@ impl RunEnded {
         match text {
             "interrupted" => Ok(Self::Interrupted),
             "not_started" => Ok(Self::NotStarted),
+            "timed_out" => Ok(Self::TimedOut),
+            "stopped" => Ok(Self::Stopped),
+            "rate_limited" => Ok(Self::RateLimited),
             _ => {
                 if let Some(status) = text.strip_prefix("exited:") {
                     status.parse().map(Self::Exited).map_err(|_| corrupt())
@@ -231,6 +278,33 @@ impl RunEnded {
     }
 }
 
+/// Why the dispatcher is ending a run, recorded before the host is asked to
+/// end it (Cycle 06c, K-8): the run's `ended` is then this unless the host
+/// reports `RateLimited`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    TimedOut,
+    Stopped,
+}
+
+impl Ending {
+    pub const ALL: [Self; 2] = [Self::TimedOut, Self::Stopped];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TimedOut => "timed_out",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, FactoryStoreError> {
+        Self::ALL
+            .into_iter()
+            .find(|ending| ending.as_str() == text)
+            .ok_or_else(|| FactoryStoreError::Corrupt(format!("the run ending {text:?}")))
+    }
+}
+
 /// What a run came to, from the closed list of K-6; `runs.result` mirrors it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunOutcome {
@@ -239,15 +313,19 @@ pub enum RunOutcome {
     Refused,
     Parked,
     Released,
+    /// A clear run that finished (Cycle 06c, K-10).
+    Cleared,
 }
 
 impl RunOutcome {
-    pub const ALL: [Self; 5] = [
+    /// Every outcome; the first five are Cycle 06b's, in its order.
+    pub const ALL: [Self; 6] = [
         Self::Published,
         Self::NoChange,
         Self::Refused,
         Self::Parked,
         Self::Released,
+        Self::Cleared,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -257,6 +335,7 @@ impl RunOutcome {
             Self::Refused => "refused",
             Self::Parked => "parked",
             Self::Released => "released",
+            Self::Cleared => "cleared",
         }
     }
 
@@ -274,16 +353,19 @@ pub enum OwedKind {
     Sync,
     WorkerRecord,
     BringIn,
+    /// The close of a ticket (Cycle 06c, K-13).
+    Close,
 }
 
 impl OwedKind {
-    pub const ALL: [Self; 3] = [Self::Sync, Self::WorkerRecord, Self::BringIn];
+    pub const ALL: [Self; 4] = [Self::Sync, Self::WorkerRecord, Self::BringIn, Self::Close];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sync => "sync",
             Self::WorkerRecord => "worker_record",
             Self::BringIn => "bring_in",
+            Self::Close => "close",
         }
     }
 
@@ -305,6 +387,176 @@ pub struct OwedWrite {
     pub id: String,
     pub arguments: serde_json::Value,
     pub paid_at: Option<OffsetDateTime>,
+}
+
+/// How an action after a run came out (Cycle 06c, K-13), a code from a closed
+/// list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionResult {
+    Notified,
+    Closed,
+    ClosedElsewhere,
+    HandedBack,
+    CloseStopped,
+}
+
+impl ActionResult {
+    pub const ALL: [Self; 5] = [
+        Self::Notified,
+        Self::Closed,
+        Self::ClosedElsewhere,
+        Self::HandedBack,
+        Self::CloseStopped,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Notified => "notified",
+            Self::Closed => "closed",
+            Self::ClosedElsewhere => "closed_elsewhere",
+            Self::HandedBack => "handed_back",
+            Self::CloseStopped => "close_stopped",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, FactoryStoreError> {
+        Self::ALL
+            .into_iter()
+            .find(|result| result.as_str() == text)
+            .ok_or_else(|| FactoryStoreError::Corrupt(format!("the action result {text:?}")))
+    }
+}
+
+/// One part of what `factory clear` can clear (K-10), the order the clear run
+/// takes them in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearPart {
+    Flag,
+    Park,
+    Stuck,
+    Run,
+}
+
+impl ClearPart {
+    pub const ALL: [Self; 4] = [Self::Flag, Self::Park, Self::Stuck, Self::Run];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Park => "park",
+            Self::Stuck => "stuck",
+            Self::Run => "run",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, FactoryStoreError> {
+        Self::ALL
+            .into_iter()
+            .find(|part| part.as_str() == text)
+            .ok_or_else(|| FactoryStoreError::Corrupt(format!("the clear part {text:?}")))
+    }
+}
+
+/// What a run is doing at `acting` or `clearing`, kept as JSON in
+/// `run_progress.action` (Cycle 06c, Part C).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunAction {
+    /// The action of the ticket's status: its `result` once it has one, the
+    /// `reason` code of a handback or a stop, and what became of the cleanup.
+    Act {
+        action: Action,
+        result: Option<ActionResult>,
+        reason: Option<String>,
+        cleanup: Option<String>,
+    },
+    /// A clear run: the request it serves, each part it has finished (R-23),
+    /// and the request's result once it has one.
+    Clear {
+        request: i64,
+        done: Vec<ClearPart>,
+        result: Option<String>,
+    },
+}
+
+impl RunAction {
+    /// The JSON the store keeps.
+    fn to_text(&self) -> String {
+        match self {
+            Self::Act {
+                action,
+                result,
+                reason,
+                cleanup,
+            } => serde_json::json!({
+                "action": action.as_str(),
+                "result": result.map(ActionResult::as_str),
+                "reason": reason,
+                "cleanup": cleanup,
+            }),
+            Self::Clear {
+                request,
+                done,
+                result,
+            } => serde_json::json!({
+                "action": "clear",
+                "request": request,
+                "done": done.iter().map(|part| part.as_str()).collect::<Vec<_>>(),
+                "result": result,
+            }),
+        }
+        .to_string()
+    }
+
+    fn parse(text: &str) -> Result<Self, FactoryStoreError> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|_| corrupt_json("run action"))?;
+        let field = |name: &str| value.get(name).ok_or_else(|| corrupt_json("run action"));
+        let optional_text = |name: &str| -> Result<Option<String>, FactoryStoreError> {
+            let field = field(name)?;
+            if field.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(
+                field
+                    .as_str()
+                    .ok_or_else(|| corrupt_json("run action"))?
+                    .to_owned(),
+            ))
+        };
+        let kind = field("action")?
+            .as_str()
+            .ok_or_else(|| corrupt_json("run action"))?;
+        if kind == "clear" {
+            let done = field("done")?
+                .as_array()
+                .ok_or_else(|| corrupt_json("run action"))?
+                .iter()
+                .map(|part| {
+                    ClearPart::parse(part.as_str().ok_or_else(|| corrupt_json("run action"))?)
+                })
+                .collect::<Result<_, _>>()?;
+            return Ok(Self::Clear {
+                request: field("request")?
+                    .as_i64()
+                    .ok_or_else(|| corrupt_json("run action"))?,
+                done,
+                result: optional_text("result")?,
+            });
+        }
+        let action = Action::ALL
+            .into_iter()
+            .find(|action| action.as_str() == kind)
+            .ok_or_else(|| FactoryStoreError::Corrupt(format!("the run action {kind:?}")))?;
+        Ok(Self::Act {
+            action,
+            result: optional_text("result")?
+                .as_deref()
+                .map(ActionResult::parse)
+                .transpose()?,
+            reason: optional_text("reason")?,
+            cleanup: optional_text("cleanup")?,
+        })
+    }
 }
 
 /// A run's progress (K-6), with the writes it owes.
@@ -330,6 +582,13 @@ pub struct RunProgress {
     pub updated_at: OffsetDateTime,
     /// Every write the run owes, paid or not, by sequence.
     pub owed: Vec<OwedWrite>,
+    /// What the run is doing at `acting` or `clearing`, once it has begun.
+    pub action: Option<RunAction>,
+    /// Why the dispatcher is ending the run, once it is.
+    pub ending: Option<Ending>,
+    /// Whether the run reached the host (K-8): written with the run's end.
+    /// A store not yet migrated to `rails` reads every run as not having.
+    pub reached_host: bool,
 }
 
 /// The subject of a flag: what the rule that flagged the ticket judged.
@@ -359,6 +618,14 @@ pub struct TicketPark {
     pub path: Option<String>,
 }
 
+/// The state of a stuck ticket (Cycle 06c, K-8): the run that made it so and
+/// the reason code, `max_runs` or `no_commits`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketStuck {
+    pub run: i64,
+    pub reason: String,
+}
+
 /// One change to a ticket's state; the other fields stay as they were.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TicketChange {
@@ -371,6 +638,166 @@ pub enum TicketChange {
     Release,
     Flag(TicketFlag),
     Park(TicketPark),
+    /// The ticket is stuck.
+    Stuck(TicketStuck),
+    /// The flag is removed.
+    Unflag,
+    /// The park is removed.
+    Unpark,
+    /// The stuck mark is removed, and the ticket's runs are counted from the
+    /// run after `counted_after` (K-8, K-10).
+    Unstick {
+        counted_after: i64,
+    },
+}
+
+/// Who a notice is for (Cycle 06c, K-7): the operator, the ticket's person, or
+/// both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    Operator,
+    Person,
+    PersonAndOperator,
+}
+
+impl Audience {
+    pub const ALL: [Self; 3] = [Self::Operator, Self::Person, Self::PersonAndOperator];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Person => "person",
+            Self::PersonAndOperator => "person_and_operator",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, FactoryStoreError> {
+        Self::ALL
+            .into_iter()
+            .find(|audience| audience.as_str() == text)
+            .ok_or_else(|| FactoryStoreError::Corrupt(format!("the notice audience {text:?}")))
+    }
+}
+
+/// A notice owed, written in the transaction of the step that causes it and
+/// kept until every recipient has been told (Cycle 06c, Part C). `reason` is a
+/// code from a closed list and `detail` the sentence it carries, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwedNotice {
+    pub subject: String,
+    pub source: RepositoryUrl,
+    pub ticket: ItemId,
+    pub audience: Audience,
+    pub reason: String,
+    pub detail: Option<String>,
+    pub created_at: OffsetDateTime,
+}
+
+/// A worker's backoff (K-8): written once by the step that causes it, from
+/// `since` until `until`, and never computed again (R-20). `reason` is
+/// `rate_limited` or `host_failed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backoff {
+    pub worker: String,
+    pub reason: String,
+    pub since: OffsetDateTime,
+    pub until: OffsetDateTime,
+}
+
+/// What a ticket's counted runs come to (K-8, decision 5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TicketCounts {
+    /// The counted runs: runs of kind `run` that reached the host and ended,
+    /// after the run `counted_after`, whose end is not `rate_limited`.
+    pub runs: u32,
+    /// How many of the latest counted runs, in a row, made no commit.
+    pub no_commit_in_a_row: u32,
+    /// The run after which runs are counted: the one the last clearing of a
+    /// stuck mark named, 0 when none was cleared.
+    pub counted_after: i64,
+    /// The outcome of the latest counted run, or its end when it has no
+    /// outcome; none when no run was counted.
+    pub last_result: Option<String>,
+}
+
+/// One repository's part of a clear request: what could be cleared, and the run
+/// each part belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedRepository {
+    pub repository: RepositoryUrl,
+    pub clears: Vec<(ClearPart, i64)>,
+}
+
+/// What `factory clear` listed for a ticket (K-10): each repository that holds
+/// it, with each part and its run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClearListing {
+    pub repositories: Vec<ListedRepository>,
+}
+
+impl ClearListing {
+    /// The JSON the store keeps.
+    fn to_text(&self) -> String {
+        serde_json::json!({
+            "repositories": self.repositories.iter().map(|listed| serde_json::json!({
+                "repository": listed.repository.as_str(),
+                "clears": listed.clears.iter().map(|(part, run)| {
+                    serde_json::json!({ "part": part.as_str(), "run": run })
+                }).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    fn parse(text: &str) -> Result<Self, FactoryStoreError> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|_| corrupt_json("clear listing"))?;
+        let items = |value: &serde_json::Value, name: &str| -> Result<Vec<serde_json::Value>, _> {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .ok_or_else(|| corrupt_json("clear listing"))
+        };
+        let mut repositories = Vec::new();
+        for listed in items(&value, "repositories")? {
+            let repository = listed
+                .get("repository")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| corrupt_json("clear listing"))?;
+            let mut clears = Vec::new();
+            for clear in items(&listed, "clears")? {
+                let part = clear
+                    .get("part")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| corrupt_json("clear listing"))?;
+                let run = clear
+                    .get("run")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| corrupt_json("clear listing"))?;
+                clears.push((ClearPart::parse(part)?, run));
+            }
+            repositories.push(ListedRepository {
+                repository: read_source(repository)?,
+                clears,
+            });
+        }
+        Ok(Self { repositories })
+    }
+}
+
+/// A request to clear a ticket, made by `factory clear` (K-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearRequest {
+    pub id: i64,
+    pub ticket: ItemId,
+    pub listed: ClearListing,
+    pub requested_at: OffsetDateTime,
+    /// When a dispatcher took it; the store has no clock to give it, so this
+    /// is the time the request was made (as a stop request's is).
+    pub taken_at: Option<OffsetDateTime>,
+    /// The request's result code once it is finished.
+    pub result: Option<String>,
 }
 
 /// What a pass has the store record, in the step's transaction.
@@ -410,6 +837,16 @@ pub struct StepChange {
     /// Changes to the ticket's state, in order.
     pub ticket: Vec<TicketChange>,
     pub records: Option<PassRecords>,
+    /// What the run is doing at `acting` or `clearing` (Cycle 06c).
+    pub action: Option<RunAction>,
+    /// Why the dispatcher is ending the run.
+    pub ending: Option<Ending>,
+    /// Whether the run reached the host, written with the run's end.
+    pub reached_host: Option<bool>,
+    /// The notices the step owes, written in its transaction.
+    pub notices: Vec<OwedNotice>,
+    /// The worker's backoff, written once by the step that causes it.
+    pub backoff: Option<Backoff>,
 }
 
 fn corrupt_json(what: &str) -> FactoryStoreError {
@@ -518,6 +955,13 @@ impl TicketPark {
     }
 }
 
+impl TicketStuck {
+    /// The mark as `ticket_state.stuck` keeps it.
+    fn to_text(&self) -> String {
+        serde_json::json!({ "run": self.run, "reason": self.reason }).to_string()
+    }
+}
+
 /// The next place in the order first seen, in the caller's transaction: the
 /// counter only grows, and a rolled-back transaction gives its number again.
 pub fn next_sequence(transaction: &Transaction) -> Result<i64, FactoryStoreError> {
@@ -618,11 +1062,18 @@ impl FactoryStore {
         migrated(&self.connection, RUNS_MIGRATION)
     }
 
+    /// Whether the `rails` migration is recorded: without it the readers of
+    /// its records answer as a store that holds none (R-36).
+    fn has_rails(&self) -> Result<bool, FactoryStoreError> {
+        migrated(&self.connection, RAILS_MIGRATION)
+    }
+
     /// Starts a run of `agent` for `worker` on `ticket` (K-6): writes the run,
     /// holds the ticket for the worker (a `release` run holds nothing new: the
     /// worker holds it already) and gives the run its first step, `holding`
     /// for a `run` and `letting_go` for a `release`; one transaction. A worker
-    /// that holds the ticket already keeps the time it took it.
+    /// that holds the ticket already keeps the time it took it. A `clear` run
+    /// begins at `clearing` and holds nothing (K-10, R-24).
     pub fn start_run(
         &self,
         source: &RepositoryUrl,
@@ -635,6 +1086,7 @@ impl FactoryStore {
         let step = match kind {
             RunKind::Run => RunStep::Holding,
             RunKind::Release => RunStep::LettingGo,
+            RunKind::Clear => RunStep::Clearing,
         };
         let stamped = stamp(at)?;
         let transaction = self.write_transaction()?;
@@ -719,6 +1171,24 @@ impl FactoryStore {
                 params![run, owed],
             )?;
         }
+        if let Some(action) = &change.action {
+            transaction.execute(
+                "UPDATE run_progress SET action = ?2 WHERE run = ?1",
+                params![run, action.to_text()],
+            )?;
+        }
+        if let Some(ending) = change.ending {
+            transaction.execute(
+                "UPDATE run_progress SET ending = ?2 WHERE run = ?1",
+                params![run, ending.as_str()],
+            )?;
+        }
+        if let Some(reached) = change.reached_host {
+            transaction.execute(
+                "UPDATE run_progress SET reached_host = ?2 WHERE run = ?1",
+                params![run, reached],
+            )?;
+        }
         if let Some(given) = &change.given {
             transaction.execute(
                 "UPDATE run_progress SET given = ?2 WHERE run = ?1",
@@ -745,6 +1215,35 @@ impl FactoryStore {
             for (on, comments) in &records.comments {
                 record_published_comments_in(&transaction, &source, on, Some(run), comments)?;
             }
+        }
+        for notice in &change.notices {
+            // A notice owed again is the one notice: the first write is kept.
+            transaction.execute(
+                "INSERT OR IGNORE INTO notice_outbox
+                    (subject, source, ticket, audience, reason, detail, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    notice.subject,
+                    notice.source.as_str(),
+                    notice.ticket.to_string(),
+                    notice.audience.as_str(),
+                    notice.reason,
+                    notice.detail,
+                    stamp(notice.created_at)?,
+                ],
+            )?;
+        }
+        if let Some(backoff) = &change.backoff {
+            transaction.execute(
+                "INSERT OR REPLACE INTO worker_backoffs (worker, reason, since, until)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    backoff.worker,
+                    backoff.reason,
+                    stamp(backoff.since)?,
+                    stamp(backoff.until)?,
+                ],
+            )?;
         }
         transaction.commit()?;
         Ok(())
@@ -836,14 +1335,32 @@ impl FactoryStore {
         condition: &str,
         parameters: impl rusqlite::Params,
     ) -> Result<Vec<RunProgress>, FactoryStoreError> {
+        self.progress_ordered(condition, "ORDER BY p.run", parameters)
+    }
+
+    /// The progress of the runs `condition` selects, in `order` (which may
+    /// limit them), with the writes they owe. A store without the `rails`
+    /// migration reads each run as without an action or an ending and as not
+    /// having reached the host.
+    fn progress_ordered(
+        &self,
+        condition: &str,
+        order: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<RunProgress>, FactoryStoreError> {
         if !self.has_runs()? {
             return Ok(Vec::new());
         }
+        let rails = if self.has_rails()? {
+            "p.action, p.ending, p.reached_host"
+        } else {
+            "NULL, NULL, 0"
+        };
         let mut statement = self.connection.prepare(&format!(
             "SELECT p.run, r.source, r.ticket, r.agent, r.worker, r.began_at, p.kind, p.step,
                     p.ended, p.outcome, p.window_began, p.window_ended, p.pack_owed, p.given,
-                    p.pass, p.updated_at
-             FROM run_progress p JOIN runs r ON r.id = p.run {condition} ORDER BY p.run"
+                    p.pass, p.updated_at, {rails}
+             FROM run_progress p JOIN runs r ON r.id = p.run {condition} {order}"
         ))?;
         let rows: Vec<ProgressRow> = statement
             .query_map(parameters, |row| {
@@ -864,6 +1381,9 @@ impl FactoryStore {
                     given: row.get(13)?,
                     pass: row.get(14)?,
                     updated_at: row.get(15)?,
+                    action: row.get(16)?,
+                    ending: row.get(17)?,
+                    reached_host: row.get(18)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -1052,6 +1572,9 @@ struct ProgressRow {
     given: Option<String>,
     pass: Option<String>,
     updated_at: String,
+    action: Option<String>,
+    ending: Option<String>,
+    reached_host: bool,
 }
 
 impl ProgressRow {
@@ -1074,6 +1597,9 @@ impl ProgressRow {
             pass: self.pass.as_deref().map(read_pass).transpose()?,
             updated_at: unstamp(&self.updated_at)?,
             owed,
+            action: self.action.as_deref().map(RunAction::parse).transpose()?,
+            ending: self.ending.as_deref().map(Ending::parse).transpose()?,
+            reached_host: self.reached_host,
         })
     }
 }
@@ -1286,6 +1812,17 @@ fn change_ticket_state_in(
         }
         TicketChange::Flag(flag) => state.flagged = Some(flag.to_text()),
         TicketChange::Park(park) => state.parked = Some(park.to_text()),
+        TicketChange::Stuck(stuck) => state.stuck = Some(stuck.to_text()),
+        TicketChange::Unflag => state.flagged = None,
+        TicketChange::Unpark => state.parked = None,
+        TicketChange::Unstick { counted_after } => {
+            state.stuck = None;
+            transaction.execute(
+                "INSERT OR REPLACE INTO ticket_counts (source, ticket, counted_after)
+                 VALUES (?1, ?2, ?3)",
+                params![source.as_str(), ticket.to_string(), counted_after],
+            )?;
+        }
     }
     set_ticket_state_in(transaction, source, ticket, &state)
 }
@@ -1660,23 +2197,47 @@ impl FactoryStore {
         Ok(kinds)
     }
 
-    /// The reason `subject` was told with, if it was.
+    /// The reason `subject` was told to the operator with, if it was.
     pub fn told(&self, subject: &str) -> Result<Option<String>, FactoryStoreError> {
+        self.told_to(subject, OPERATOR)
+    }
+
+    /// The reason `subject` was told to `recipient` with, if it was: the role
+    /// `operator`, or `person:<identity>` (R-10). A store not yet migrated to
+    /// `rails` holds the operator's notices alone.
+    pub fn told_to(
+        &self,
+        subject: &str,
+        recipient: &str,
+    ) -> Result<Option<String>, FactoryStoreError> {
         if !self.has_dispatcher()? {
             return Ok(None);
+        }
+        if !self.has_rails()? {
+            if recipient != OPERATOR {
+                return Ok(None);
+            }
+            return Ok(self
+                .connection
+                .query_row(
+                    "SELECT reason FROM notices_told WHERE subject = ?1",
+                    params![subject],
+                    |row| row.get(0),
+                )
+                .optional()?);
         }
         Ok(self
             .connection
             .query_row(
-                "SELECT reason FROM notices_told WHERE subject = ?1",
-                params![subject],
+                "SELECT reason FROM notices_told WHERE subject = ?1 AND recipient = ?2",
+                params![subject, recipient],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// Records that `subject` was told with `reason`, replacing an earlier
-    /// telling.
+    /// Records that `subject` was told to the operator with `reason`,
+    /// replacing an earlier telling.
     pub fn tell(
         &self,
         subject: &str,
@@ -1686,15 +2247,29 @@ impl FactoryStore {
         let at = stamp(at)?;
         let transaction = self.write_transaction()?;
         transaction.execute(
-            "INSERT OR REPLACE INTO notices_told (subject, reason, told_at) VALUES (?1, ?2, ?3)",
-            params![subject, reason, at],
+            "INSERT OR REPLACE INTO notices_told (subject, recipient, reason, told_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![subject, OPERATOR, reason, at],
         )?;
         transaction.commit()?;
         Ok(())
     }
 
-    /// Forgets that `subject` was told; nothing happens if it was not.
+    /// Forgets that `subject` was told to the operator; nothing happens if it
+    /// was not. A person's telling stays.
     pub fn untell(&self, subject: &str) -> Result<(), FactoryStoreError> {
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "DELETE FROM notices_told WHERE subject = ?1 AND recipient = ?2",
+            params![subject, OPERATOR],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Forgets that `subject` was told, to every recipient; nothing happens
+    /// if it was not told.
+    pub fn untell_all(&self, subject: &str) -> Result<(), FactoryStoreError> {
         let transaction = self.write_transaction()?;
         transaction.execute(
             "DELETE FROM notices_told WHERE subject = ?1",
@@ -1704,16 +2279,391 @@ impl FactoryStore {
         Ok(())
     }
 
-    /// Every subject told, with its reason, by subject.
+    /// Every subject told to the operator, with its reason, by subject. A
+    /// person's tellings are not among them.
     pub fn told_all(&self) -> Result<Vec<(String, String)>, FactoryStoreError> {
         if !self.has_dispatcher()? {
             return Ok(Vec::new());
         }
-        let mut statement = self
-            .connection
-            .prepare("SELECT subject, reason FROM notices_told ORDER BY subject")?;
+        let mut statement = self.connection.prepare(if self.has_rails()? {
+            "SELECT subject, reason FROM notices_told WHERE recipient = 'operator' ORDER BY subject"
+        } else {
+            "SELECT subject, reason FROM notices_told ORDER BY subject"
+        })?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every telling, to every recipient, as subject, recipient and reason, by
+    /// subject and recipient (for `factory status`).
+    pub fn told_with_recipients(&self) -> Result<Vec<(String, String, String)>, FactoryStoreError> {
+        if !self.has_dispatcher()? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(if self.has_rails()? {
+            "SELECT subject, recipient, reason FROM notices_told ORDER BY subject, recipient"
+        } else {
+            "SELECT subject, 'operator', reason FROM notices_told ORDER BY subject"
+        })?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records that `subject` was told to `recipient` with `reason`, replacing
+    /// an earlier telling to it; when `finished` (every recipient is told),
+    /// the notice leaves the outbox in the same transaction.
+    pub fn notice_told(
+        &self,
+        subject: &str,
+        recipient: &str,
+        reason: &str,
+        at: OffsetDateTime,
+        finished: bool,
+    ) -> Result<(), FactoryStoreError> {
+        let at = stamp(at)?;
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO notices_told (subject, recipient, reason, told_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![subject, recipient, reason, at],
+        )?;
+        if finished {
+            transaction.execute(
+                "DELETE FROM notice_outbox WHERE subject = ?1",
+                params![subject],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Records an attempt to tell `subject` to `recipient` at `at`, told or
+    /// failed, replacing the last attempt.
+    pub fn notice_attempted(
+        &self,
+        subject: &str,
+        recipient: &str,
+        at: OffsetDateTime,
+        failed: bool,
+    ) -> Result<(), FactoryStoreError> {
+        let at = stamp(at)?;
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO notice_attempts (subject, recipient, last_attempt_at, failed)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![subject, recipient, at, failed],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// `keys` (subject and recipient) in the order they are told (R-34): those
+    /// never attempted first, in the order given; then those whose last
+    /// attempt told them, the oldest attempt first; then those whose last
+    /// attempt failed, the oldest attempt first.
+    pub fn notice_order(
+        &self,
+        keys: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(keys.to_vec());
+        }
+        let mut ranked = Vec::with_capacity(keys.len());
+        for (position, key) in keys.iter().enumerate() {
+            let attempt: Option<(String, bool)> = self
+                .connection
+                .query_row(
+                    "SELECT last_attempt_at, failed FROM notice_attempts
+                     WHERE subject = ?1 AND recipient = ?2",
+                    params![key.0, key.1],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            // Never attempted, told, failed; the stamps sort as text.
+            let rank = match attempt {
+                None => (0, String::new(), position),
+                Some((at, false)) => (1, at, position),
+                Some((at, true)) => (2, at, position),
+            };
+            ranked.push((rank, key.clone()));
+        }
+        ranked.sort();
+        Ok(ranked.into_iter().map(|(_, key)| key).collect())
+    }
+
+    /// The notices owed, by when they were owed and by subject.
+    pub fn owed_notices(&self) -> Result<Vec<OwedNotice>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT subject, source, ticket, audience, reason, detail, created_at
+             FROM notice_outbox ORDER BY created_at, subject",
+        )?;
+        let rows: Vec<OutboxRow> = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(
+                |(subject, source, ticket, audience, reason, detail, created_at)| {
+                    Ok(OwedNotice {
+                        subject,
+                        source: read_source(&source)?,
+                        ticket: read_ticket(&ticket)?,
+                        audience: Audience::parse(&audience)?,
+                        reason,
+                        detail,
+                        created_at: unstamp(&created_at)?,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Writes a request to clear `ticket`, made at `at` with what the command
+    /// `listed`, and gives its ID (K-10).
+    pub fn request_clear(
+        &self,
+        ticket: &ItemId,
+        listed: &ClearListing,
+        at: OffsetDateTime,
+    ) -> Result<i64, FactoryStoreError> {
+        let at = stamp(at)?;
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "INSERT INTO clear_requests (ticket, listed, requested_at) VALUES (?1, ?2, ?3)",
+            params![ticket.to_string(), listed.to_text(), at],
+        )?;
+        let id = transaction.last_insert_rowid();
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    /// Takes every request not taken yet, whatever its time, in the order
+    /// they were made, and marks each taken; its `taken_at` is the time it was
+    /// made, since no clock is passed (as a stop request's is). A request
+    /// taken is not taken again.
+    pub fn take_clear_requests(&self) -> Result<Vec<ClearRequest>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(Vec::new());
+        }
+        let transaction = self.write_transaction()?;
+        let rows = clear_rows(&transaction, "WHERE taken_at IS NULL")?;
+        transaction.execute(
+            "UPDATE clear_requests SET taken_at = requested_at WHERE taken_at IS NULL",
+            [],
+        )?;
+        transaction.commit()?;
+        rows.into_iter().map(|row| row.into_request(true)).collect()
+    }
+
+    /// Records the result of request `id`, a code from a closed list; the
+    /// request must exist, and its listing stays.
+    pub fn finish_clear(&self, id: i64, result: &str) -> Result<(), FactoryStoreError> {
+        let transaction = self.write_transaction()?;
+        let changed = transaction.execute(
+            "UPDATE clear_requests SET result = ?2, taken_at = COALESCE(taken_at, requested_at)
+             WHERE id = ?1",
+            params![id, result],
+        )?;
+        if changed != 1 {
+            return Err(FactoryStoreError::Corrupt(format!("no clear request {id}")));
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Every request with no result, taken or not, in the order they were
+    /// made.
+    pub fn pending_clears(&self) -> Result<Vec<ClearRequest>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(Vec::new());
+        }
+        clear_rows(&self.connection, "WHERE result IS NULL")?
+            .into_iter()
+            .map(|row| row.into_request(false))
+            .collect()
+    }
+
+    /// What `ticket`'s counted runs of `source` come to (K-8, decision 5): its
+    /// runs of kind `run` that reached the host and ended, after the run its
+    /// last clear of a stuck mark named, whose end is not `rate_limited`. A
+    /// counted run made no commit when its outcome is `no_change` or its end
+    /// is `interrupted`, `timed_out`, `stopped`, `failed:harness_failed` or
+    /// `failed:pack_failed`; a run that did not reach the host, and a
+    /// `release`, `clear` or `rate_limited` run, counts for nothing and
+    /// breaks no row.
+    pub fn counts(
+        &self,
+        source: &RepositoryUrl,
+        ticket: &ItemId,
+    ) -> Result<TicketCounts, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(TicketCounts::default());
+        }
+        let counted_after: i64 = self
+            .connection
+            .query_row(
+                "SELECT counted_after FROM ticket_counts WHERE source = ?1 AND ticket = ?2",
+                params![source.as_str(), ticket.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let mut statement = self.connection.prepare(
+            "SELECT p.ended, p.outcome FROM run_progress p JOIN runs r ON r.id = p.run
+             WHERE r.source = ?1 AND r.ticket = ?2 AND p.kind = 'run' AND p.reached_host = 1
+               AND p.ended IS NOT NULL AND p.ended <> 'rate_limited' AND p.run > ?3
+             ORDER BY p.run",
+        )?;
+        let rows: Vec<(String, Option<String>)> = statement
+            .query_map(
+                params![source.as_str(), ticket.to_string(), counted_after],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<Result<_, _>>()?;
+        let mut counts = TicketCounts {
+            counted_after,
+            ..TicketCounts::default()
+        };
+        for (ended, outcome) in rows {
+            let end = RunEnded::parse(&ended)?;
+            let outcome = outcome.as_deref().map(RunOutcome::parse).transpose()?;
+            let no_commit = outcome == Some(RunOutcome::NoChange)
+                || matches!(
+                    &end,
+                    RunEnded::Interrupted | RunEnded::TimedOut | RunEnded::Stopped
+                )
+                || matches!(&end, RunEnded::Failed(reason)
+                    if reason == "harness_failed" || reason == "pack_failed");
+            counts.runs += 1;
+            counts.no_commit_in_a_row = if no_commit {
+                counts.no_commit_in_a_row + 1
+            } else {
+                0
+            };
+            counts.last_result = Some(match outcome {
+                Some(outcome) => outcome.as_str().to_owned(),
+                None => ended,
+            });
+        }
+        Ok(counts)
+    }
+
+    /// The backoffs in force at `now`: each worker's, as its step wrote it,
+    /// whose `until` is after `now`, by worker. Nothing here recomputes one
+    /// (R-20).
+    pub fn backoffs(&self, now: OffsetDateTime) -> Result<Vec<Backoff>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT worker, reason, since, until FROM worker_backoffs
+             WHERE until > ?1 ORDER BY worker",
+        )?;
+        let rows: Vec<(String, String, String, String)> = statement
+            .query_map(params![stamp(now)?], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(worker, reason, since, until)| {
+                Ok(Backoff {
+                    worker,
+                    reason,
+                    since: unstamp(&since)?,
+                    until: unstamp(&until)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The latest `limit` runs of `ticket` of `source`, of every kind, newest
+    /// first, with the writes they owe.
+    pub fn ticket_runs(
+        &self,
+        source: &RepositoryUrl,
+        ticket: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<RunProgress>, FactoryStoreError> {
+        self.progress_ordered(
+            "WHERE r.source = ?1 AND r.ticket = ?2",
+            "ORDER BY p.run DESC LIMIT ?3",
+            params![
+                source.as_str(),
+                ticket.to_string(),
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+        )
+    }
+
+    /// Every repository the store holds a record of `ticket` for, listed in
+    /// `factory.toml` or not, by source: a run, its state, an event, a comment
+    /// seen or published, a counting mark or a resolved park.
+    pub fn find_ticket(&self, ticket: &ItemId) -> Result<Vec<RepositoryUrl>, FactoryStoreError> {
+        if !self.has_dispatcher()? {
+            return Ok(Vec::new());
+        }
+        let mut tables = vec![
+            "runs",
+            "ticket_state",
+            "ticket_events",
+            "seen_comments",
+            "published_comments",
+        ];
+        if self.has_rails()? {
+            tables.extend(["ticket_counts", "park_resolutions"]);
+        }
+        let sql = format!(
+            "{} ORDER BY source",
+            tables
+                .iter()
+                .map(|table| format!("SELECT source FROM {table} WHERE ticket = ?1"))
+                .collect::<Vec<_>>()
+                .join(" UNION ")
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows =
+            statement.query_map(params![ticket.to_string()], |row| row.get::<_, String>(0))?;
+        rows.map(|row| read_source(&row?)).collect()
+    }
+
+    /// Records that the operator resolved the park of `run` on `ticket` of
+    /// `source` with the branch's tip `tip` (K-10, decision 7). Resolving it
+    /// again replaces the tip.
+    pub fn resolve_park(
+        &self,
+        source: &RepositoryUrl,
+        ticket: &ItemId,
+        run: i64,
+        tip: Oid,
+        at: OffsetDateTime,
+    ) -> Result<(), FactoryStoreError> {
+        let at = stamp(at)?;
+        let transaction = self.write_transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO park_resolutions (source, ticket, run, tip, resolved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                source.as_str(),
+                ticket.to_string(),
+                run,
+                tip.to_string(),
+                at
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Writes the dispatcher's row for a process that started `at`,
@@ -1895,6 +2845,71 @@ impl FactoryStore {
         })
         .collect()
     }
+}
+
+/// A `notice_outbox` row as read: subject, source, ticket, audience, reason,
+/// detail and when it was owed.
+type OutboxRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+);
+
+/// A `clear_requests` row as read, before its text is checked.
+struct ClearRow {
+    id: i64,
+    ticket: String,
+    listed: String,
+    requested_at: String,
+    taken_at: Option<String>,
+    result: Option<String>,
+}
+
+impl ClearRow {
+    /// The request; `taken` says it has been taken now, as the caller has just
+    /// marked it.
+    fn into_request(self, taken: bool) -> Result<ClearRequest, FactoryStoreError> {
+        let requested_at = unstamp(&self.requested_at)?;
+        Ok(ClearRequest {
+            id: self.id,
+            ticket: read_ticket(&self.ticket)?,
+            listed: ClearListing::parse(&self.listed)?,
+            requested_at,
+            taken_at: if taken {
+                Some(requested_at)
+            } else {
+                unstamp_option(self.taken_at)?
+            },
+            result: self.result,
+        })
+    }
+}
+
+fn clear_rows(
+    connection: &rusqlite::Connection,
+    condition: &str,
+) -> Result<Vec<ClearRow>, FactoryStoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT id, ticket, listed, requested_at, taken_at, result FROM clear_requests
+         {condition} ORDER BY id"
+    ))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(ClearRow {
+                id: row.get(0)?,
+                ticket: row.get(1)?,
+                listed: row.get(2)?,
+                requested_at: row.get(3)?,
+                taken_at: row.get(4)?,
+                result: row.get(5)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 fn unregistered_unless_one(

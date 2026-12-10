@@ -30,6 +30,10 @@ pub(super) const DISPATCHER_MIGRATION: &str = "dispatcher";
 /// The migration that creates the runs' progress and owed writes (Cycle 06b).
 pub(super) const RUNS_MIGRATION: &str = "runs";
 
+/// The migration that adds the rails, the notices per recipient and the clear
+/// requests (Cycle 06c).
+pub(super) const RAILS_MIGRATION: &str = "rails";
+
 /// What can go wrong with the store.
 #[derive(Debug)]
 pub enum FactoryStoreError {
@@ -596,7 +600,7 @@ pub(super) const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEG
 /// were. `ended` is `exited:<status>`, `failed:<reason>`, `interrupted` or
 /// `not_started`; `given` is a JSON object of full ref name to object ID and
 /// `pass` the persisted guard pass; an owed write's `arguments` are JSON.
-const RUNS_SQL: &str = "CREATE TABLE run_progress (
+pub(super) const RUNS_SQL: &str = "CREATE TABLE run_progress (
                run INTEGER PRIMARY KEY,
                kind TEXT NOT NULL CHECK (kind IN ('run', 'release')),
                step TEXT NOT NULL CHECK (step IN ('holding', 'started', 'running', 'returned', 'passed',
@@ -620,11 +624,117 @@ const RUNS_SQL: &str = "CREATE TABLE run_progress (
                PRIMARY KEY (run, seq));
              INSERT INTO store_migrations (name) VALUES ('runs');";
 
+/// The SQL of the `rails` migration (Cycle 06c, K-3), in its one transaction.
+/// It rebuilds the three tables whose CHECKs or keys change, copying every row
+/// (the store has no foreign keys): `run_progress` gains the run kind `clear`,
+/// the steps `acting` and `clearing`, the outcome `cleared` and the columns
+/// `action`, `ending` and `reached_host`, which is 1 for an ended run whose end
+/// reached the host as Cycle 06b's ruling 5-1 counts it and for an unended run
+/// at `running` or a later step (R-35); `run_owed` gains the kind `close`; and
+/// `notices_told` gains the recipient, which every old row has as `operator`.
+/// It adds the notice outbox and attempts, the workers' backoffs, the clear
+/// requests, the ticket's counting mark and the operator's resolutions of parks.
+const RAILS_SQL: &str = "CREATE TABLE run_progress_rails (
+               run INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN ('run', 'release', 'clear')),
+               step TEXT NOT NULL CHECK (step IN ('holding', 'started', 'running', 'returned', 'passed',
+                 'refused', 'integrated', 'parked', 'published', 'acting', 'clearing', 'letting_go', 'ended')),
+               ended TEXT,
+               outcome TEXT CHECK (outcome IS NULL OR outcome IN
+                 ('published', 'no_change', 'refused', 'parked', 'released', 'cleared')),
+               window_began TEXT,
+               pack_owed INTEGER NOT NULL DEFAULT 0 CHECK (pack_owed IN (0, 1)),
+               window_ended TEXT,
+               given TEXT,
+               pass TEXT,
+               updated_at TEXT NOT NULL,
+               action TEXT,
+               ending TEXT CHECK (ending IS NULL OR ending IN ('timed_out', 'stopped')),
+               reached_host INTEGER NOT NULL DEFAULT 0 CHECK (reached_host IN (0, 1)));
+             INSERT INTO run_progress_rails
+               (run, kind, step, ended, outcome, window_began, pack_owed, window_ended, given, pass,
+                updated_at, action, ending, reached_host)
+             SELECT run, kind, step, ended, outcome, window_began, pack_owed, window_ended, given, pass,
+                    updated_at, NULL, NULL,
+                    CASE
+                      WHEN ended LIKE 'exited:%'
+                        OR ended IN ('interrupted', 'failed:harness_failed', 'failed:pack_failed') THEN 1
+                      WHEN ended IS NULL
+                        AND step IN ('running', 'returned', 'passed', 'refused', 'integrated', 'parked',
+                                     'published', 'letting_go', 'ended') THEN 1
+                      ELSE 0
+                    END
+             FROM run_progress;
+             DROP TABLE run_progress;
+             ALTER TABLE run_progress_rails RENAME TO run_progress;
+             CREATE TABLE run_owed_rails (
+               run INTEGER NOT NULL,
+               seq INTEGER NOT NULL,
+               kind TEXT NOT NULL CHECK (kind IN ('sync', 'worker_record', 'bring_in', 'close')),
+               id TEXT NOT NULL,
+               arguments TEXT NOT NULL,
+               paid_at TEXT,
+               PRIMARY KEY (run, seq));
+             INSERT INTO run_owed_rails (run, seq, kind, id, arguments, paid_at)
+               SELECT run, seq, kind, id, arguments, paid_at FROM run_owed;
+             DROP TABLE run_owed;
+             ALTER TABLE run_owed_rails RENAME TO run_owed;
+             CREATE TABLE notices_told_rails (
+               subject TEXT NOT NULL,
+               recipient TEXT NOT NULL DEFAULT 'operator',
+               reason TEXT NOT NULL,
+               told_at TEXT NOT NULL,
+               PRIMARY KEY (subject, recipient));
+             INSERT INTO notices_told_rails (subject, recipient, reason, told_at)
+               SELECT subject, 'operator', reason, told_at FROM notices_told;
+             DROP TABLE notices_told;
+             ALTER TABLE notices_told_rails RENAME TO notices_told;
+             CREATE TABLE notice_outbox (
+               subject TEXT PRIMARY KEY,
+               source TEXT NOT NULL,
+               ticket TEXT NOT NULL,
+               audience TEXT NOT NULL CHECK (audience IN ('operator', 'person', 'person_and_operator')),
+               reason TEXT NOT NULL,
+               detail TEXT,
+               created_at TEXT NOT NULL);
+             CREATE TABLE notice_attempts (
+               subject TEXT NOT NULL,
+               recipient TEXT NOT NULL,
+               last_attempt_at TEXT NOT NULL,
+               failed INTEGER NOT NULL CHECK (failed IN (0, 1)),
+               PRIMARY KEY (subject, recipient));
+             CREATE TABLE worker_backoffs (
+               worker TEXT PRIMARY KEY,
+               reason TEXT NOT NULL,
+               since TEXT NOT NULL,
+               until TEXT NOT NULL);
+             CREATE TABLE clear_requests (
+               id INTEGER PRIMARY KEY,
+               ticket TEXT NOT NULL,
+               listed TEXT NOT NULL,
+               requested_at TEXT NOT NULL,
+               taken_at TEXT,
+               result TEXT);
+             CREATE TABLE ticket_counts (
+               source TEXT NOT NULL,
+               ticket TEXT NOT NULL,
+               counted_after INTEGER NOT NULL,
+               PRIMARY KEY (source, ticket));
+             CREATE TABLE park_resolutions (
+               source TEXT NOT NULL,
+               ticket TEXT NOT NULL,
+               run INTEGER NOT NULL,
+               tip TEXT NOT NULL,
+               resolved_at TEXT NOT NULL,
+               PRIMARY KEY (source, ticket, run));
+             INSERT INTO store_migrations (name) VALUES ('rails');";
+
 /// The migrations in the order they apply (R-2). Each one's SQL records it.
-const MIGRATIONS: [(&str, &str); 3] = [
+const MIGRATIONS: [(&str, &str); 4] = [
     (APPROVALS_MIGRATION, APPROVALS_SQL),
     (DISPATCHER_MIGRATION, DISPATCHER_SQL),
     (RUNS_MIGRATION, RUNS_SQL),
+    (RAILS_MIGRATION, RAILS_SQL),
 ];
 
 /// Creates what is missing, one migration at a time: check, then take the

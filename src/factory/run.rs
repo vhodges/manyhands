@@ -1234,7 +1234,8 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                         apply_owed_bring_in(env, run, repo, &ticket, owed.seq, from, to, report);
                     }
                 }
-                OwedKind::Sync => {}
+                // The close's owed write is paid by Task 7.
+                OwedKind::Sync | OwedKind::Close => {}
             }
         }
     }
@@ -1330,7 +1331,9 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         RunStep::Integrated => integrated(env, run, repo, report),
         RunStep::Published => finish_published(env, run, repo, report),
         RunStep::LettingGo => let_go(env, run, report),
-        RunStep::Ended => {}
+        // The action after a run (Task 6) and a clear run (Task 10) go on
+        // from here; until then the run stays where it is.
+        RunStep::Acting | RunStep::Clearing | RunStep::Ended => {}
     }
 }
 

@@ -8,11 +8,14 @@ use time::{OffsetDateTime, UtcOffset};
 use super::approval::FactoryRecords;
 use super::guard::GuardPass;
 use super::records::{
-    FlagSubject, OwedKind, PassRecords, RecordsSnapshot, RepositoryRecord, RunEnded, RunKind,
-    RunOutcome, RunStep, StepChange, StopKind, TicketChange, TicketEventKind, TicketFlag,
-    TicketPark, TicketStateRecord, next_sequence,
+    ActionResult, Audience, Backoff, ClearListing, ClearPart, Ending, FlagSubject,
+    ListedRepository, OwedKind, OwedNotice, PassRecords, RecordsSnapshot, RepositoryRecord,
+    RunAction, RunEnded, RunKind, RunOutcome, RunStep, StepChange, StopKind, TicketChange,
+    TicketCounts, TicketEventKind, TicketFlag, TicketPark, TicketStateRecord, TicketStuck,
+    next_sequence,
 };
-use super::store::{ApprovedBy, DISPATCHER_SQL, FactoryStore, FactoryStoreError};
+use super::store::{ApprovedBy, DISPATCHER_SQL, FactoryStore, FactoryStoreError, RUNS_SQL};
+use super::workflow::Action;
 use super::{DefinitionDigest, RepositoryUrl, WORKFLOW_PATH};
 use crate::canonical::ItemId;
 use crate::repository::RequestId;
@@ -31,7 +34,7 @@ const CYCLE_04_SQL: &str = "CREATE TABLE IF NOT EXISTS store_migrations (name TE
      );
      INSERT INTO store_migrations (name) VALUES ('definition_approvals');";
 
-const TABLES: [&str; 17] = [
+const TABLES: [&str; 23] = [
     "factory_sequence",
     "factory_repositories",
     "seen_commits",
@@ -49,6 +52,12 @@ const TABLES: [&str; 17] = [
     "pending_polls",
     "run_progress",
     "run_owed",
+    "notice_outbox",
+    "notice_attempts",
+    "worker_backoffs",
+    "clear_requests",
+    "ticket_counts",
+    "park_resolutions",
 ];
 
 type Reading = Result<(), FactoryStoreError>;
@@ -156,7 +165,7 @@ fn the_migration_upgrades_cycle_04s_store() {
             &store,
             "SELECT group_concat(name, ',') FROM (SELECT name FROM store_migrations ORDER BY name)"
         ),
-        "definition_approvals,dispatcher,runs"
+        "definition_approvals,dispatcher,rails,runs"
     );
     let approval = store.approved(&source(), WORKFLOW_PATH).unwrap().unwrap();
     assert_eq!(approval.digest, digest);
@@ -182,7 +191,7 @@ fn the_migration_upgrades_cycle_04s_store() {
     assert_eq!(sequence_in_new_transaction(&store, true), 1);
     drop(store);
     let again = created(dir.path());
-    assert_eq!(number(&again, "SELECT COUNT(*) FROM store_migrations"), 3);
+    assert_eq!(number(&again, "SELECT COUNT(*) FROM store_migrations"), 4);
     assert_eq!(number(&again, "SELECT value FROM factory_sequence"), 1);
     assert_eq!(
         again
@@ -1742,7 +1751,7 @@ fn the_runs_migration_upgrades_cycle_06s_store() {
             &store,
             "SELECT group_concat(name, ',') FROM (SELECT name FROM store_migrations ORDER BY name)"
         ),
-        "definition_approvals,dispatcher,runs"
+        "definition_approvals,dispatcher,rails,runs"
     );
     for table in ["run_progress", "run_owed"] {
         assert_eq!(
@@ -1791,7 +1800,7 @@ fn the_runs_migration_upgrades_cycle_06s_store() {
     // Opening again applies nothing twice and changes no row.
     drop(store);
     let again = created(dir.path());
-    assert_eq!(count(&again, "store_migrations"), 3);
+    assert_eq!(count(&again, "store_migrations"), 4);
     assert_eq!(count(&again, "runs"), 2);
     assert_eq!(count(&again, "run_progress"), 1);
 
@@ -1809,4 +1818,1837 @@ fn assert_runs_readers_empty(store: &FactoryStore) {
     assert_eq!(store.unended_runs().unwrap(), vec![]);
     assert!(!store.ticket_has_unended_run(&source(), &ticket()).unwrap());
     assert!(!store.worker_has_unended_run("Ada").unwrap());
+}
+
+// Cycle 06c, Task 3: the `rails` migration and its records.
+
+fn third_ticket() -> ItemId {
+    "01M9BTJTH2JDEB6X5H54W11P45".parse().unwrap()
+}
+
+/// Whether `sql` is refused by the store (a CHECK, a trigger, a missing row).
+fn refused(store: &FactoryStore, sql: &str) -> bool {
+    store.connection.execute_batch(sql).is_err()
+}
+
+/// A fresh run of `kind` on `ticket` of `source` ended with `end`, `outcome`
+/// and `reached`, at the second `when`; the run's ID.
+#[allow(clippy::too_many_arguments)]
+fn ended_run(
+    store: &FactoryStore,
+    source: &RepositoryUrl,
+    ticket: &ItemId,
+    kind: RunKind,
+    worker: &str,
+    end: RunEnded,
+    outcome: Option<RunOutcome>,
+    reached: bool,
+    when: i128,
+) -> i64 {
+    let run = store
+        .start_run(source, ticket, "agent", worker, kind, at(when))
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            at(when + 1),
+            &StepChange {
+                ended: Some(end),
+                outcome,
+                reached_host: Some(reached),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    run
+}
+
+fn owed_notice(subject: &str, audience: Audience, detail: Option<&str>, when: i128) -> OwedNotice {
+    OwedNotice {
+        subject: subject.to_owned(),
+        source: source(),
+        ticket: ticket(),
+        audience,
+        reason: "notify".to_owned(),
+        detail: detail.map(str::to_owned),
+        created_at: at(when),
+    }
+}
+
+/// K-3: a store at Cycle 06b's `runs` migration, with a row in each table the
+/// `rails` migration rebuilds, migrates once; every row is kept, the notices
+/// read as the operator's, and `reached_host` follows Cycle 06b's ruling 5-1
+/// for ended runs (R-35) and is 1 for an unended run at `running` or later. A
+/// store not yet migrated reads as holding none of this Cycle's records.
+#[test]
+fn the_rails_migration_upgrades_cycle_06bs_store() {
+    let dir = tempfile::tempdir().unwrap();
+    // The end, the step and whether the run reached the host.
+    let old_runs: [(Option<&str>, &str, bool); 13] = [
+        (Some("exited:0"), "returned", true),
+        (Some("exited:-9"), "ended", true),
+        (Some("interrupted"), "ended", true),
+        (Some("failed:harness_failed"), "ended", true),
+        (Some("failed:pack_failed"), "ended", true),
+        (Some("failed:prepare_failed"), "ended", false),
+        (Some("failed:not_this_run"), "ended", false),
+        (Some("failed:host_unreachable"), "letting_go", false),
+        (Some("not_started"), "letting_go", false),
+        (None, "holding", false),
+        (None, "started", false),
+        (None, "running", true),
+        (None, "integrated", true),
+    ];
+    let stamped = "2027-01-01T00:00:00.000000000Z";
+    {
+        let connection = Connection::open(dir.path().join("store.sqlite3")).unwrap();
+        connection.execute_batch(CYCLE_04_SQL).unwrap();
+        connection.execute_batch(DISPATCHER_SQL).unwrap();
+        connection.execute_batch(RUNS_SQL).unwrap();
+        for (n, (ended, step, _)) in old_runs.iter().enumerate() {
+            let run = i64::try_from(n).unwrap() + 1;
+            connection
+                .execute(
+                    "INSERT INTO runs (id, source, ticket, agent, worker, began_at, began_sequence)
+                     VALUES (?1, ?2, ?3, 'agent', 'Ada', ?4, ?1)",
+                    params![run, source().as_str(), ticket().to_string(), stamped],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO run_progress (run, kind, step, ended, pack_owed, updated_at)
+                     VALUES (?1, 'run', ?2, ?3, 1, ?4)",
+                    params![run, step, ended, stamped],
+                )
+                .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO run_owed (run, seq, kind, id, arguments)
+                 VALUES (1, 1, 'sync', 'request', '{\"ticket\":\"t\"}')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO notices_told (subject, reason, told_at)
+                 VALUES ('flag:a', 'flagged', ?1), ('park:b', 'conflict', ?1)",
+                params![stamped],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO ticket_state (source, ticket, worker, worker_since, flagged, parked, stuck)
+                 VALUES (?1, ?2, 'Ada', ?3, 'f', 'p', 's')",
+                params![source().as_str(), ticket().to_string(), stamped],
+            )
+            .unwrap();
+    }
+
+    // Not migrated: Cycle 06b's records read as they were, and none of this
+    // Cycle's records exist; nothing is written.
+    let unmigrated = FactoryStore::open_existing(dir.path()).unwrap().unwrap();
+    assert_eq!(
+        unmigrated.told_all().unwrap(),
+        [
+            ("flag:a".to_owned(), "flagged".to_owned()),
+            ("park:b".to_owned(), "conflict".to_owned())
+        ]
+    );
+    assert_eq!(
+        unmigrated.told("flag:a").unwrap().as_deref(),
+        Some("flagged")
+    );
+    assert_eq!(
+        unmigrated.told_to("flag:a", "operator").unwrap().as_deref(),
+        Some("flagged")
+    );
+    assert_eq!(unmigrated.told_to("flag:a", "person:ada").unwrap(), None);
+    assert_eq!(
+        unmigrated.told_with_recipients().unwrap()[0],
+        (
+            "flag:a".to_owned(),
+            "operator".to_owned(),
+            "flagged".to_owned()
+        )
+    );
+    let old = unmigrated.run_progress(1).unwrap().unwrap();
+    assert_eq!(
+        (old.action, old.ending, old.reached_host),
+        (None, None, false)
+    );
+    assert_eq!(
+        unmigrated
+            .ticket_runs(&source(), &ticket(), 100)
+            .unwrap()
+            .len(),
+        13
+    );
+    assert_eq!(unmigrated.owed_notices().unwrap(), vec![]);
+    assert_eq!(unmigrated.take_clear_requests().unwrap(), vec![]);
+    assert_eq!(unmigrated.pending_clears().unwrap(), vec![]);
+    assert_eq!(unmigrated.backoffs(at(0)).unwrap(), vec![]);
+    assert_eq!(
+        unmigrated.counts(&source(), &ticket()).unwrap(),
+        TicketCounts::default()
+    );
+    assert_eq!(
+        unmigrated
+            .notice_order(&[("a".to_owned(), "operator".to_owned())])
+            .unwrap(),
+        [("a".to_owned(), "operator".to_owned())]
+    );
+    assert_eq!(unmigrated.find_ticket(&ticket()).unwrap(), [source()]);
+    drop(unmigrated);
+
+    let store = created(dir.path());
+    assert_eq!(
+        text(
+            &store,
+            "SELECT group_concat(name, ',') FROM (SELECT name FROM store_migrations ORDER BY name)"
+        ),
+        "definition_approvals,dispatcher,rails,runs"
+    );
+    // Every row is kept, with the new columns null and `reached_host` as ruled.
+    assert_eq!(count(&store, "run_progress"), 13);
+    assert_eq!(
+        count(
+            &store,
+            "run_progress WHERE action IS NOT NULL OR ending IS NOT NULL"
+        ),
+        0
+    );
+    let mut wrong = Vec::new();
+    for (n, (ended, step, reached)) in old_runs.iter().enumerate() {
+        let run = i64::try_from(n).unwrap() + 1;
+        let progress = store.run_progress(run).unwrap().unwrap();
+        if progress.reached_host != *reached
+            || progress.step.as_str() != *step
+            || progress.ended.as_ref().map(RunEnded::to_text).as_deref() != *ended
+            || progress.kind != RunKind::Run
+            || !progress.pack_owed
+            || progress.updated_at.unix_timestamp() != 1_798_761_600
+            || progress.action.is_some()
+            || progress.ending.is_some()
+        {
+            wrong.push(format!("run {run}: {progress:?}"));
+        }
+        // An ended run's flag is what its end says, as the new runs' are.
+        if let Some(end) = &progress.ended
+            && end.reached_host() != *reached
+        {
+            wrong.push(format!("run {run}: the end {end:?} does not match"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let owed = &store.run_progress(1).unwrap().unwrap().owed;
+    assert_eq!(owed.len(), 1);
+    assert_eq!(
+        (owed[0].kind, owed[0].id.as_str(), owed[0].paid_at),
+        (OwedKind::Sync, "request", None)
+    );
+    let held = store.ticket_state(&source(), &ticket()).unwrap().unwrap();
+    assert_eq!(
+        (
+            held.worker.as_deref(),
+            held.flagged.as_deref(),
+            held.parked.as_deref(),
+            held.stuck.as_deref()
+        ),
+        (Some("Ada"), Some("f"), Some("p"), Some("s"))
+    );
+
+    // Cycle 06b's notices are the operator's; `tell`, `told` and `untell` go on
+    // working on them.
+    assert_eq!(
+        text(&store, "SELECT group_concat(recipient) FROM notices_told"),
+        "operator,operator"
+    );
+    assert_eq!(
+        store.told_all().unwrap(),
+        [
+            ("flag:a".to_owned(), "flagged".to_owned()),
+            ("park:b".to_owned(), "conflict".to_owned())
+        ]
+    );
+    assert_eq!(store.told("flag:a").unwrap().as_deref(), Some("flagged"));
+    assert_eq!(
+        store.told_to("flag:a", "operator").unwrap().as_deref(),
+        Some("flagged")
+    );
+    store.tell("flag:a", "flagged again", at(1)).unwrap();
+    assert_eq!(count(&store, "notices_told"), 2);
+    assert_eq!(
+        store.told("flag:a").unwrap().as_deref(),
+        Some("flagged again")
+    );
+    store.untell("park:b").unwrap();
+    assert_eq!(store.told("park:b").unwrap(), None);
+    assert_eq!(count(&store, "notices_told"), 1);
+
+    // This Cycle's tables start empty.
+    for table in [
+        "notice_outbox",
+        "notice_attempts",
+        "worker_backoffs",
+        "clear_requests",
+        "ticket_counts",
+        "park_resolutions",
+    ] {
+        assert_eq!(count(&store, table), 0, "{table}");
+    }
+
+    // A second open migrates nothing: a row changed by hand is not
+    // recomputed.
+    store
+        .connection
+        .execute("UPDATE run_progress SET reached_host = 0 WHERE run = 1", [])
+        .unwrap();
+    drop(store);
+    let again = created(dir.path());
+    assert_eq!(count(&again, "store_migrations"), 4);
+    assert_eq!(count(&again, "run_progress"), 13);
+    assert!(!again.run_progress(1).unwrap().unwrap().reached_host);
+    assert!(again.run_progress(2).unwrap().unwrap().reached_host);
+    assert_eq!(count(&again, "notices_told"), 1);
+}
+
+/// K-3, Part C: each new step, kind, outcome, owed kind, end, action and ending
+/// is written and read back, and a text the store never writes is refused by
+/// its CHECK.
+#[test]
+fn the_new_steps_kinds_and_ends_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let mut wrong = Vec::new();
+
+    // The new steps, each with its time.
+    let run = store
+        .start_run(&source(), &ticket(), "agent", "Ada", RunKind::Run, at(0))
+        .unwrap();
+    for (n, step) in [RunStep::Acting, RunStep::Clearing].into_iter().enumerate() {
+        let when = at(1 + i128::try_from(n).unwrap());
+        store
+            .advance(run, step, when, &StepChange::default())
+            .unwrap();
+        let progress = store.run_progress(run).unwrap().unwrap();
+        if (progress.step, progress.updated_at) != (step, when) {
+            wrong.push(format!("step {}: {progress:?}", step.as_str()));
+        }
+    }
+
+    // The clear kind: no worker, no hold, begun at `clearing`; its outcome
+    // `cleared` is mirrored by the run's result.
+    let clear = store
+        .start_run(&source(), &other_ticket(), "", "", RunKind::Clear, at(5))
+        .unwrap();
+    let progress = store.run_progress(clear).unwrap().unwrap();
+    if (progress.kind, progress.step, progress.worker.as_str())
+        != (RunKind::Clear, RunStep::Clearing, "")
+        || store
+            .ticket_state(&source(), &other_ticket())
+            .unwrap()
+            .is_some()
+    {
+        wrong.push(format!("a clear run: {progress:?}"));
+    }
+    store
+        .advance(
+            clear,
+            RunStep::Ended,
+            at(6),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::Cleared),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    if store.run_progress(clear).unwrap().unwrap().outcome != Some(RunOutcome::Cleared)
+        || text(
+            &store,
+            &format!("SELECT result FROM runs WHERE id = {clear}"),
+        ) != "cleared"
+    {
+        wrong.push("the outcome cleared".to_owned());
+    }
+
+    // The new ends, by their texts.
+    for (end, want) in [
+        (RunEnded::TimedOut, "timed_out"),
+        (RunEnded::Stopped, "stopped"),
+        (RunEnded::RateLimited, "rate_limited"),
+    ] {
+        let run = ended_run(
+            &store,
+            &source(),
+            &third_ticket(),
+            RunKind::Run,
+            "Ada",
+            end.clone(),
+            Some(RunOutcome::NoChange),
+            true,
+            20,
+        );
+        let stored = text(
+            &store,
+            &format!("SELECT ended FROM run_progress WHERE run = {run}"),
+        );
+        let progress = store.run_progress(run).unwrap().unwrap();
+        if stored != want || progress.ended.as_ref() != Some(&end) {
+            wrong.push(format!("end {end:?}: {stored} {progress:?}"));
+        }
+    }
+
+    // The close's owed write.
+    let seq = store
+        .owe(
+            run,
+            OwedKind::Close,
+            "request",
+            &serde_json::json!({ "ticket": "t" }),
+        )
+        .unwrap();
+    let owed = &store.run_progress(run).unwrap().unwrap().owed;
+    if owed.len() != 1 || (owed[0].seq, owed[0].kind) != (seq, OwedKind::Close) {
+        wrong.push(format!("an owed close: {owed:?}"));
+    }
+
+    // The ending: each is written; a step with none leaves it.
+    for ending in Ending::ALL {
+        store
+            .advance(
+                run,
+                RunStep::Running,
+                at(30),
+                &StepChange {
+                    ending: Some(ending),
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+        store
+            .advance(run, RunStep::Running, at(31), &StepChange::default())
+            .unwrap();
+        let stored = text(
+            &store,
+            &format!("SELECT ending FROM run_progress WHERE run = {run}"),
+        );
+        if store.run_progress(run).unwrap().unwrap().ending != Some(ending)
+            || stored != ending.as_str()
+        {
+            wrong.push(format!("the ending {ending:?}: {stored}"));
+        }
+    }
+
+    // Whether the run reached the host: written with the end, kept by a step
+    // that says nothing.
+    for reached in [true, false] {
+        store
+            .advance(
+                run,
+                RunStep::Running,
+                at(32),
+                &StepChange {
+                    reached_host: Some(reached),
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+        store
+            .advance(run, RunStep::Running, at(33), &StepChange::default())
+            .unwrap();
+        if store.run_progress(run).unwrap().unwrap().reached_host != reached {
+            wrong.push(format!("reached_host {reached}"));
+        }
+    }
+
+    // Every action of a run, with and without a result, a reason and a
+    // cleanup, and the clear run's.
+    let mut actions = Vec::new();
+    for action in Action::ALL {
+        actions.push(RunAction::Act {
+            action,
+            result: None,
+            reason: None,
+            cleanup: None,
+        });
+        for result in ActionResult::ALL {
+            actions.push(RunAction::Act {
+                action,
+                result: Some(result),
+                reason: Some("remote_branch_deleted".to_owned()),
+                cleanup: Some("cleanup_pending".to_owned()),
+            });
+        }
+    }
+    actions.push(RunAction::Clear {
+        request: 4,
+        done: vec![],
+        result: None,
+    });
+    actions.push(RunAction::Clear {
+        request: 4,
+        done: ClearPart::ALL.to_vec(),
+        result: Some("cleared".to_owned()),
+    });
+    for action in actions {
+        store
+            .advance(
+                run,
+                RunStep::Acting,
+                at(40),
+                &StepChange {
+                    action: Some(action.clone()),
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+        let progress = store.run_progress(run).unwrap().unwrap();
+        if progress.action.as_ref() != Some(&action) {
+            wrong.push(format!("the action {action:?}: {:?}", progress.action));
+        }
+    }
+    // The text is the JSON of Part C.
+    let stored = |run: i64| -> serde_json::Value {
+        serde_json::from_str(&text(
+            &store,
+            &format!("SELECT action FROM run_progress WHERE run = {run}"),
+        ))
+        .unwrap()
+    };
+    if stored(run)
+        != serde_json::json!({
+            "action": "clear", "request": 4,
+            "done": ["flag", "park", "stuck", "run"], "result": "cleared"
+        })
+    {
+        wrong.push(format!("the clear action's JSON: {}", stored(run)));
+    }
+    store
+        .advance(
+            run,
+            RunStep::Acting,
+            at(41),
+            &StepChange {
+                action: Some(RunAction::Act {
+                    action: Action::Close,
+                    result: Some(ActionResult::ClosedElsewhere),
+                    reason: None,
+                    cleanup: None,
+                }),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    if stored(run)
+        != serde_json::json!({
+            "action": "close", "result": "closed_elsewhere", "reason": null, "cleanup": null
+        })
+    {
+        wrong.push(format!("the act action's JSON: {}", stored(run)));
+    }
+    // A step with no action leaves it.
+    store
+        .advance(run, RunStep::Acting, at(42), &StepChange::default())
+        .unwrap();
+    if store.run_progress(run).unwrap().unwrap().action.is_none() {
+        wrong.push("a step with no action kept it".to_owned());
+    }
+
+    // Unknown texts are refused by their CHECKs.
+    for (label, sql) in [
+        (
+            "step",
+            format!("UPDATE run_progress SET step = 'bogus' WHERE run = {run}"),
+        ),
+        (
+            "kind",
+            format!("UPDATE run_progress SET kind = 'bogus' WHERE run = {run}"),
+        ),
+        (
+            "outcome",
+            format!("UPDATE run_progress SET outcome = 'bogus' WHERE run = {run}"),
+        ),
+        (
+            "ending",
+            format!("UPDATE run_progress SET ending = 'bogus' WHERE run = {run}"),
+        ),
+        (
+            "reached_host",
+            format!("UPDATE run_progress SET reached_host = 2 WHERE run = {run}"),
+        ),
+        (
+            "owed kind",
+            format!(
+                "INSERT INTO run_owed (run, seq, kind, id, arguments) VALUES ({run}, 9, 'bogus', 'x', '{{}}')"
+            ),
+        ),
+        (
+            "audience",
+            "INSERT INTO notice_outbox (subject, source, ticket, audience, reason, created_at)
+             VALUES ('s', 'x', 'y', 'bogus', 'r', 'now')"
+                .to_owned(),
+        ),
+    ] {
+        if !refused(&store, &sql) {
+            wrong.push(format!("an unknown {label} was stored"));
+        }
+    }
+    // The texts it does write are not refused.
+    for sql in [
+        format!(
+            "UPDATE run_progress SET step = 'clearing', kind = 'clear', outcome = 'cleared', ending = 'stopped', reached_host = 1 WHERE run = {run}"
+        ),
+        format!(
+            "INSERT INTO run_owed (run, seq, kind, id, arguments) VALUES ({run}, 9, 'close', 'x', '{{}}')"
+        ),
+    ] {
+        if refused(&store, &sql) {
+            wrong.push(format!("the store refused {sql}"));
+        }
+    }
+    // An action the store never writes is not read.
+    for bad in [
+        "not json",
+        r#"{"action":"bogus"}"#,
+        r#"{"action":"close","result":"bogus","reason":null,"cleanup":null}"#,
+        r#"{"action":"clear","request":1,"done":["bogus"],"result":null}"#,
+        r#"{"action":"close","result":null,"reason":1,"cleanup":null}"#,
+    ] {
+        store
+            .connection
+            .execute(
+                "UPDATE run_progress SET action = ?2 WHERE run = ?1",
+                params![run, bad],
+            )
+            .unwrap();
+        if !matches!(store.run_progress(run), Err(FactoryStoreError::Corrupt(_))) {
+            wrong.push(format!("the action {bad} was read"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} rows wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// R-10: a notice is told per recipient; `told_all` and `untell` keep to the
+/// operator's rows, `untell_all` forgets every recipient's, and a notice told
+/// with `finished` leaves the outbox in the same transaction.
+#[test]
+fn notices_are_told_per_recipient() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let person = "person:ada@example.org";
+
+    store
+        .notice_told("flag:x", "operator", "flagged", at(1), false)
+        .unwrap();
+    store
+        .notice_told("flag:x", person, "flagged", at(2), false)
+        .unwrap();
+    store
+        .notice_told("park:y", person, "conflict", at(3), false)
+        .unwrap();
+    assert_eq!(
+        store.told_to("flag:x", "operator").unwrap().as_deref(),
+        Some("flagged")
+    );
+    assert_eq!(
+        store.told_to("flag:x", person).unwrap().as_deref(),
+        Some("flagged")
+    );
+    assert_eq!(
+        store.told_to("flag:x", "person:bob@example.org").unwrap(),
+        None
+    );
+    assert_eq!(store.told_to("other", "operator").unwrap(), None);
+    // The operator's rows alone answer `told` and `told_all`.
+    assert_eq!(store.told("flag:x").unwrap().as_deref(), Some("flagged"));
+    assert_eq!(store.told("park:y").unwrap(), None);
+    assert_eq!(
+        store.told_all().unwrap(),
+        [("flag:x".to_owned(), "flagged".to_owned())]
+    );
+    assert_eq!(
+        store.told_with_recipients().unwrap(),
+        [
+            (
+                "flag:x".to_owned(),
+                "operator".to_owned(),
+                "flagged".to_owned()
+            ),
+            ("flag:x".to_owned(), person.to_owned(), "flagged".to_owned()),
+            (
+                "park:y".to_owned(),
+                person.to_owned(),
+                "conflict".to_owned()
+            ),
+        ]
+    );
+    // Each recipient's reason is its own, and the time is the telling's.
+    store
+        .notice_told("flag:x", person, "flagged again", at(4), false)
+        .unwrap();
+    assert_eq!(
+        store.told_to("flag:x", "operator").unwrap().as_deref(),
+        Some("flagged")
+    );
+    assert_eq!(
+        store.told_to("flag:x", person).unwrap().as_deref(),
+        Some("flagged again")
+    );
+    assert_eq!(
+        text(
+            &store,
+            "SELECT told_at FROM notices_told WHERE recipient LIKE 'person:%' AND subject = 'flag:x'"
+        ),
+        "2027-01-15T08:00:04.123456789Z"
+    );
+    // `tell` and `untell` work on the operator's row alone.
+    store.tell("flag:x", "flagged twice", at(5)).unwrap();
+    assert_eq!(
+        store.told_to("flag:x", "operator").unwrap().as_deref(),
+        Some("flagged twice")
+    );
+    assert_eq!(
+        store.told_to("flag:x", person).unwrap().as_deref(),
+        Some("flagged again")
+    );
+    store.untell("flag:x").unwrap();
+    assert_eq!(store.told_to("flag:x", "operator").unwrap(), None);
+    assert_eq!(
+        store.told_to("flag:x", person).unwrap().as_deref(),
+        Some("flagged again")
+    );
+    // `untell_all` forgets every recipient's, and only the subject's.
+    store
+        .notice_told("flag:x", "operator", "flagged", at(6), false)
+        .unwrap();
+    store.untell_all("flag:x").unwrap();
+    assert_eq!(store.told_to("flag:x", "operator").unwrap(), None);
+    assert_eq!(store.told_to("flag:x", person).unwrap(), None);
+    assert_eq!(
+        store.told_to("park:y", person).unwrap().as_deref(),
+        Some("conflict")
+    );
+    store.untell_all("never told").unwrap();
+
+    // `finished` deletes the outbox row with the telling; unfinished leaves it.
+    let run = store
+        .start_run(&source(), &ticket(), "agent", "Ada", RunKind::Run, at(10))
+        .unwrap();
+    let advance_with = |notices: Vec<OwedNotice>| {
+        store
+            .advance(
+                run,
+                RunStep::Acting,
+                at(11),
+                &StepChange {
+                    notices,
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+    };
+    advance_with(vec![
+        owed_notice("notify:a", Audience::Person, Some("detail"), 12),
+        owed_notice("notify:b", Audience::Operator, None, 13),
+    ]);
+    store
+        .notice_told("notify:a", person, "notify", at(14), false)
+        .unwrap();
+    assert_eq!(store.owed_notices().unwrap().len(), 2);
+    store
+        .notice_told("notify:a", person, "notify", at(15), true)
+        .unwrap();
+    let left = store.owed_notices().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].subject, "notify:b");
+    assert_eq!(
+        store.told_to("notify:a", person).unwrap().as_deref(),
+        Some("notify")
+    );
+
+    // One transaction: a telling that fails leaves the outbox row, and a row
+    // that cannot be deleted leaves no telling.
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER no_telling BEFORE INSERT ON notices_told
+             WHEN NEW.recipient = 'person:refused' BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .notice_told("notify:b", "person:refused", "notify", at(16), true)
+            .is_err()
+    );
+    assert_eq!(store.owed_notices().unwrap().len(), 1);
+    store
+        .connection
+        .execute_batch("DROP TRIGGER no_telling;")
+        .unwrap();
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER no_delete BEFORE DELETE ON notice_outbox BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .notice_told("notify:b", "operator", "notify", at(17), true)
+            .is_err()
+    );
+    assert_eq!(store.told_to("notify:b", "operator").unwrap(), None);
+    store
+        .connection
+        .execute_batch("DROP TRIGGER no_delete;")
+        .unwrap();
+    store
+        .notice_told("notify:b", "operator", "notify", at(18), true)
+        .unwrap();
+    assert_eq!(store.owed_notices().unwrap(), vec![]);
+    assert_eq!(
+        store.told_to("notify:b", "operator").unwrap().as_deref(),
+        Some("notify")
+    );
+}
+
+/// Part C: a step's owed notices are written with it, both or neither.
+#[test]
+fn the_outbox_is_written_with_its_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let run = store
+        .start_run(&source(), &ticket(), "agent", "Ada", RunKind::Run, at(0))
+        .unwrap();
+    let first = owed_notice("notify:one", Audience::Person, Some("it is at review"), 5);
+    let second = OwedNotice {
+        source: other_source(),
+        ticket: other_ticket(),
+        reason: "handed_back".to_owned(),
+        ..owed_notice("handback:two", Audience::PersonAndOperator, None, 6)
+    };
+    let step = |notices: Vec<OwedNotice>| StepChange {
+        ended: Some(RunEnded::Exited(0)),
+        notices,
+        ..StepChange::default()
+    };
+
+    // A notice that cannot be written leaves the step, the ticket's state and
+    // the other notice unwritten.
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER no_outbox BEFORE INSERT ON notice_outbox
+             WHEN NEW.subject = 'handback:two' BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .advance(
+                run,
+                RunStep::Acting,
+                at(7),
+                &step(vec![first.clone(), second.clone()])
+            )
+            .is_err()
+    );
+    let progress = store.run_progress(run).unwrap().unwrap();
+    assert_eq!((progress.step, progress.ended), (RunStep::Holding, None));
+    assert_eq!(store.owed_notices().unwrap(), vec![]);
+
+    // Without the failing part both are written with the step.
+    store
+        .connection
+        .execute_batch("DROP TRIGGER no_outbox;")
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Acting,
+            at(7),
+            &step(vec![second.clone(), first.clone()]),
+        )
+        .unwrap();
+    let progress = store.run_progress(run).unwrap().unwrap();
+    assert_eq!(
+        (progress.step, progress.ended),
+        (RunStep::Acting, Some(RunEnded::Exited(0)))
+    );
+    // Read back whole, by the time they were created.
+    assert_eq!(
+        store.owed_notices().unwrap(),
+        [first.clone(), second.clone()]
+    );
+    assert_eq!(
+        text(
+            &store,
+            "SELECT created_at FROM notice_outbox WHERE subject = 'notify:one'"
+        ),
+        "2027-01-15T08:00:05.123456789Z"
+    );
+
+    // A notice owed again keeps what the first write kept: it is one notice.
+    let again = OwedNotice {
+        reason: "other".to_owned(),
+        created_at: at(50),
+        ..first.clone()
+    };
+    store
+        .advance(run, RunStep::Acting, at(8), &step(vec![again]))
+        .unwrap();
+    assert_eq!(store.owed_notices().unwrap(), [first, second]);
+}
+
+/// R-34: every notice of a tick is told in one order, never attempted first,
+/// then the oldest attempt first, those whose last attempt failed last, whether
+/// the key came from an owed notice or from state.
+#[test]
+fn notices_are_ordered_by_their_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let key = |subject: &str, recipient: &str| (subject.to_owned(), recipient.to_owned());
+
+    // An owed notice and subjects of state, each for two recipients.
+    let run = store
+        .start_run(&source(), &ticket(), "agent", "Ada", RunKind::Run, at(0))
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Acting,
+            at(1),
+            &StepChange {
+                notices: vec![owed_notice("notify:owed", Audience::Person, None, 1)],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let operator = "operator";
+    let ada = "person:ada";
+    store
+        .notice_attempted("notify:owed", ada, at(10), false)
+        .unwrap();
+    store
+        .notice_attempted("flag:a", operator, at(5), true)
+        .unwrap();
+    store.notice_attempted("flag:a", ada, at(20), true).unwrap();
+    store
+        .notice_attempted("park:b", operator, at(1), false)
+        .unwrap();
+    store
+        .notice_attempted("stuck:c", operator, at(30), false)
+        .unwrap();
+
+    let keys = vec![
+        key("flag:a", ada),
+        key("notify:owed", ada),
+        key("flag:a", operator),
+        key("never:1", operator),
+        key("stuck:c", operator),
+        key("park:b", operator),
+        key("never:0", ada),
+    ];
+    let want = vec![
+        // Never attempted, in the order given.
+        key("never:1", operator),
+        key("never:0", ada),
+        // Attempted and told, the oldest attempt first.
+        key("park:b", operator),
+        key("notify:owed", ada),
+        key("stuck:c", operator),
+        // Last attempt failed, the oldest attempt first.
+        key("flag:a", operator),
+        key("flag:a", ada),
+    ];
+    assert_eq!(store.notice_order(&keys).unwrap(), want);
+    assert_eq!(store.notice_order(&[]).unwrap(), vec![]);
+
+    // A later attempt replaces the last: a retry that succeeds moves a key
+    // from the failed to the told, by its new time; one that fails moves the
+    // told to the failed.
+    store
+        .notice_attempted("flag:a", operator, at(40), false)
+        .unwrap();
+    store
+        .notice_attempted("park:b", operator, at(41), true)
+        .unwrap();
+    assert_eq!(
+        store.notice_order(&keys).unwrap(),
+        vec![
+            key("never:1", operator),
+            key("never:0", ada),
+            key("notify:owed", ada),
+            key("stuck:c", operator),
+            key("flag:a", operator),
+            key("flag:a", ada),
+            key("park:b", operator),
+        ]
+    );
+    assert_eq!(count(&store, "notice_attempts"), 5);
+    assert_eq!(
+        text(
+            &store,
+            "SELECT last_attempt_at || ' ' || failed FROM notice_attempts
+             WHERE subject = 'park:b'"
+        ),
+        "2027-01-15T08:00:41.123456789Z 1"
+    );
+}
+
+/// K-8, decision 5: the counted runs and the runs in a row that made no commit,
+/// by the rules, for each history.
+#[test]
+fn counts_follow_the_rules() {
+    use RunEnded::{Exited, Failed, Interrupted, NotStarted, RateLimited, Stopped, TimedOut};
+    use RunKind::{Clear, Release, Run};
+    use RunOutcome::{Cleared, NoChange, Published, Released};
+
+    // Each run: its kind, its end, its outcome, and whether it reached the
+    // host (a release or clear run is given one, so that its kind alone keeps
+    // it from counting).
+    type History = Vec<(RunKind, RunEnded, Option<RunOutcome>, bool)>;
+    let exited = |outcome| (Run, Exited(0), Some(outcome), true);
+    let nothing = || exited(NoChange);
+    let published = || exited(Published);
+    let failed = |reason: &str| (Run, Failed(reason.to_owned()), Some(NoChange), false);
+    let reached = |end: RunEnded, outcome| (Run, end, outcome, true);
+    // (label, runs, counted, in a row without a commit, last result)
+    let table: Vec<(&str, History, u32, u32, Option<&str>)> = vec![
+        ("no runs (control)", vec![], 0, 0, None),
+        (
+            "a start that failed",
+            vec![failed("host_unreachable")],
+            0,
+            0,
+            None,
+        ),
+        (
+            "failed:prepare_failed",
+            vec![failed("prepare_failed")],
+            0,
+            0,
+            None,
+        ),
+        (
+            "failed:not_this_run",
+            vec![failed("not_this_run")],
+            0,
+            0,
+            None,
+        ),
+        (
+            "not_started",
+            vec![(Run, NotStarted, Some(NoChange), false)],
+            0,
+            0,
+            None,
+        ),
+        (
+            "a release run",
+            vec![(Release, Exited(0), Some(Released), true)],
+            0,
+            0,
+            None,
+        ),
+        (
+            "a clear run",
+            vec![(Clear, Exited(0), Some(Cleared), true)],
+            0,
+            0,
+            None,
+        ),
+        (
+            "a rate_limited run, whose work published",
+            vec![reached(RateLimited, Some(Published))],
+            0,
+            0,
+            None,
+        ),
+        (
+            "a run that published",
+            vec![published()],
+            1,
+            0,
+            Some("published"),
+        ),
+        ("no_change", vec![nothing()], 1, 1, Some("no_change")),
+        (
+            "interrupted, whatever the outcome",
+            vec![reached(Interrupted, Some(Published))],
+            1,
+            1,
+            Some("published"),
+        ),
+        (
+            "timed_out",
+            vec![reached(TimedOut, Some(Published))],
+            1,
+            1,
+            Some("published"),
+        ),
+        (
+            "stopped",
+            vec![reached(Stopped, Some(Published))],
+            1,
+            1,
+            Some("published"),
+        ),
+        (
+            "failed:harness_failed",
+            vec![reached(
+                Failed("harness_failed".to_owned()),
+                Some(Published),
+            )],
+            1,
+            1,
+            Some("published"),
+        ),
+        (
+            "failed:pack_failed",
+            vec![reached(Failed("pack_failed".to_owned()), Some(Published))],
+            1,
+            1,
+            Some("published"),
+        ),
+        (
+            "an end with no outcome reads as its end",
+            vec![reached(Interrupted, None)],
+            1,
+            1,
+            Some("interrupted"),
+        ),
+        (
+            "a refused run made a commit",
+            vec![exited(RunOutcome::Refused)],
+            1,
+            0,
+            Some("refused"),
+        ),
+        (
+            "no commit, a commit, no commit",
+            vec![nothing(), published(), nothing()],
+            3,
+            1,
+            Some("no_change"),
+        ),
+        (
+            "a commit, then two without",
+            vec![published(), nothing(), reached(TimedOut, Some(NoChange))],
+            3,
+            2,
+            Some("no_change"),
+        ),
+        (
+            "two without, then a commit",
+            vec![nothing(), nothing(), published()],
+            3,
+            0,
+            Some("published"),
+        ),
+        (
+            "runs that count for nothing neither count nor break the row",
+            vec![
+                nothing(),
+                reached(RateLimited, Some(Published)),
+                failed("prepare_failed"),
+                (Release, Exited(0), Some(Released), true),
+                (Clear, Exited(0), Some(Cleared), true),
+                nothing(),
+            ],
+            2,
+            2,
+            Some("no_change"),
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (label, runs, counted, in_a_row, last) in table {
+        let dir = tempfile::tempdir().unwrap();
+        let store = created(dir.path());
+        // Runs of another ticket and of another repository are not this one's.
+        for (other, ticket) in [(&source(), other_ticket()), (&other_source(), ticket())] {
+            ended_run(
+                &store,
+                other,
+                &ticket,
+                Run,
+                "Ada",
+                Exited(0),
+                Some(Published),
+                true,
+                0,
+            );
+        }
+        for (n, (kind, end, outcome, reached)) in runs.into_iter().enumerate() {
+            let when = 10 + 10 * i128::try_from(n).unwrap();
+            ended_run(
+                &store,
+                &source(),
+                &ticket(),
+                kind,
+                "Ada",
+                end,
+                outcome,
+                reached,
+                when,
+            );
+        }
+        let got = store.counts(&source(), &ticket()).unwrap();
+        let want = TicketCounts {
+            runs: counted,
+            no_commit_in_a_row: in_a_row,
+            counted_after: 0,
+            last_result: last.map(str::to_owned),
+        };
+        if got != want {
+            wrong.push(format!("{label}: {got:?}, want {want:?}"));
+        }
+    }
+
+    // A run still going is not counted, whatever it reached.
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let going = store
+        .start_run(&source(), &ticket(), "agent", "Ada", Run, at(0))
+        .unwrap();
+    store
+        .advance(
+            going,
+            RunStep::Running,
+            at(1),
+            &StepChange {
+                reached_host: Some(true),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    if store.counts(&source(), &ticket()).unwrap() != TicketCounts::default() {
+        wrong.push("a run still going was counted".to_owned());
+    }
+
+    // `counted_after` is honored: clearing a stuck mark counts the runs after
+    // the run it names, and counts them from there on.
+    let first = ended_run(
+        &store,
+        &source(),
+        &ticket(),
+        Run,
+        "Ada",
+        Exited(0),
+        Some(NoChange),
+        true,
+        10,
+    );
+    let second = ended_run(
+        &store,
+        &source(),
+        &ticket(),
+        Run,
+        "Ada",
+        Exited(0),
+        Some(NoChange),
+        true,
+        20,
+    );
+    store
+        .update_ticket_state(
+            &source(),
+            &ticket(),
+            &TicketChange::Stuck(TicketStuck {
+                run: second,
+                reason: "no_commits".to_owned(),
+            }),
+        )
+        .unwrap();
+    let stuck = store
+        .ticket_state(&source(), &ticket())
+        .unwrap()
+        .unwrap()
+        .stuck;
+    let stuck: serde_json::Value = serde_json::from_str(&stuck.unwrap()).unwrap();
+    if stuck != serde_json::json!({ "run": second, "reason": "no_commits" }) {
+        wrong.push(format!("the stuck mark: {stuck}"));
+    }
+    if store.counts(&source(), &ticket()).unwrap().runs != 2 {
+        wrong.push("two runs counted before the mark is cleared".to_owned());
+    }
+    store
+        .update_ticket_state(
+            &source(),
+            &ticket(),
+            &TicketChange::Unstick {
+                counted_after: second,
+            },
+        )
+        .unwrap();
+    if store
+        .ticket_state(&source(), &ticket())
+        .unwrap()
+        .unwrap()
+        .stuck
+        .is_some()
+    {
+        wrong.push("the stuck mark stayed".to_owned());
+    }
+    if store.counts(&source(), &ticket()).unwrap()
+        != (TicketCounts {
+            counted_after: second,
+            ..TicketCounts::default()
+        })
+    {
+        wrong.push(format!(
+            "after the clear: {:?}",
+            store.counts(&source(), &ticket())
+        ));
+    }
+    let third = ended_run(
+        &store,
+        &source(),
+        &ticket(),
+        Run,
+        "Ada",
+        Exited(0),
+        Some(Published),
+        true,
+        30,
+    );
+    // Another ticket's count is its own (here, never cleared).
+    let counts = store.counts(&source(), &ticket()).unwrap();
+    if (counts.runs, counts.no_commit_in_a_row, counts.counted_after) != (1, 0, second)
+        || store
+            .counts(&source(), &other_ticket())
+            .unwrap()
+            .counted_after
+            != 0
+        || first >= second
+        || second >= third
+    {
+        wrong.push(format!("a run after the clear: {counts:?}"));
+    }
+    // A second clearing moves the mark again.
+    store
+        .update_ticket_state(
+            &source(),
+            &ticket(),
+            &TicketChange::Unstick {
+                counted_after: third,
+            },
+        )
+        .unwrap();
+    if store.counts(&source(), &ticket()).unwrap()
+        != (TicketCounts {
+            counted_after: third,
+            ..TicketCounts::default()
+        })
+    {
+        wrong.push("a second clear".to_owned());
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} rows wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// K-10: a flag and a park are removed by their changes, and the other fields
+/// stay as they were.
+#[test]
+fn flags_and_parks_are_removed_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let change = |change: TicketChange| {
+        store
+            .update_ticket_state(&source(), &ticket(), &change)
+            .unwrap();
+        store.ticket_state(&source(), &ticket()).unwrap().unwrap()
+    };
+    change(TicketChange::Hold {
+        worker: "Ada".to_owned(),
+        since: at(1),
+    });
+    change(TicketChange::Flag(TicketFlag {
+        run: 3,
+        rule: "1".to_owned(),
+        reason: "r".to_owned(),
+        subject: None,
+    }));
+    change(TicketChange::Park(TicketPark {
+        run: 3,
+        reason: "conflict".to_owned(),
+        path: None,
+    }));
+    let all = change(TicketChange::Stuck(TicketStuck {
+        run: 3,
+        reason: "max_runs".to_owned(),
+    }));
+    assert!(all.flagged.is_some() && all.parked.is_some() && all.stuck.is_some());
+    let state = change(TicketChange::Unflag);
+    assert!(state.flagged.is_none() && state.parked.is_some() && state.stuck.is_some());
+    let state = change(TicketChange::Unpark);
+    assert!(state.parked.is_none() && state.stuck.is_some());
+    let state = change(TicketChange::Unstick { counted_after: 3 });
+    assert!(state.stuck.is_none());
+    // The hold is as it was throughout.
+    assert_eq!(
+        (state.worker.as_deref(), state.worker_since),
+        (Some("Ada"), Some(at(1)))
+    );
+    // Removing what is not there changes nothing.
+    assert_eq!(change(TicketChange::Unflag), state);
+}
+
+/// R-20: a backoff is written once, with the step that causes it, and read
+/// until its `until`, however the clock moves; a clear run writes none.
+#[test]
+fn backoffs_are_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let backoff = Backoff {
+        worker: "Ada".to_owned(),
+        reason: "rate_limited".to_owned(),
+        since: at(100),
+        until: at(1900),
+    };
+    assert_eq!(store.backoffs(at(0)).unwrap(), vec![]);
+    let run = store
+        .start_run(&source(), &ticket(), "agent", "Ada", RunKind::Run, at(90))
+        .unwrap();
+
+    // The step and the backoff are one transaction.
+    store
+        .connection
+        .execute_batch(
+            "CREATE TRIGGER no_backoff BEFORE INSERT ON worker_backoffs
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    let ending = StepChange {
+        ended: Some(RunEnded::RateLimited),
+        backoff: Some(backoff.clone()),
+        ..StepChange::default()
+    };
+    assert!(
+        store
+            .advance(run, RunStep::Ended, at(100), &ending)
+            .is_err()
+    );
+    assert_eq!(store.run_progress(run).unwrap().unwrap().ended, None);
+    store
+        .connection
+        .execute_batch("DROP TRIGGER no_backoff;")
+        .unwrap();
+    store
+        .advance(run, RunStep::Ended, at(100), &ending)
+        .unwrap();
+    assert_eq!(
+        store.run_progress(run).unwrap().unwrap().ended,
+        Some(RunEnded::RateLimited)
+    );
+
+    // Read until `until`, at any clock: later, and stepped back.
+    for now in [at(0), at(50), at(100), at(101), at(1500), at(1899)] {
+        assert_eq!(
+            store.backoffs(now).unwrap(),
+            std::slice::from_ref(&backoff),
+            "{now}"
+        );
+    }
+    for now in [at(1900), at(1901), at(100_000)] {
+        assert_eq!(store.backoffs(now).unwrap(), vec![], "{now}");
+    }
+    // Reading wrote nothing: the row is as the step wrote it.
+    assert_eq!(
+        text(
+            &store,
+            "SELECT worker || ' ' || reason || ' ' || since || ' ' || until FROM worker_backoffs"
+        ),
+        "Ada rate_limited 2027-01-15T08:01:40.123456789Z 2027-01-15T08:31:40.123456789Z"
+    );
+    assert_eq!(
+        store.backoffs(at(101)).unwrap(),
+        std::slice::from_ref(&backoff)
+    );
+
+    // A later step with no backoff leaves it; one of another worker adds its
+    // own, and the survey reads both, by worker.
+    store
+        .advance(run, RunStep::Ended, at(200), &StepChange::default())
+        .unwrap();
+    let other = Backoff {
+        worker: "Bob".to_owned(),
+        reason: "host_failed".to_owned(),
+        since: at(150),
+        until: at(300),
+    };
+    let bobs = store
+        .start_run(
+            &source(),
+            &other_ticket(),
+            "agent",
+            "Bob",
+            RunKind::Run,
+            at(140),
+        )
+        .unwrap();
+    store
+        .advance(
+            bobs,
+            RunStep::Ended,
+            at(150),
+            &StepChange {
+                backoff: Some(other.clone()),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.backoffs(at(250)).unwrap(),
+        [backoff.clone(), other.clone()]
+    );
+    assert_eq!(
+        store.backoffs(at(300)).unwrap(),
+        std::slice::from_ref(&backoff)
+    );
+    // A new backoff of a worker replaces its old one.
+    let renewed = Backoff {
+        since: at(2000),
+        until: at(2500),
+        ..backoff.clone()
+    };
+    let again = ended_run(
+        &store,
+        &source(),
+        &ticket(),
+        RunKind::Run,
+        "Ada",
+        RunEnded::RateLimited,
+        None,
+        true,
+        1990,
+    );
+    store
+        .advance(
+            again,
+            RunStep::Ended,
+            at(2000),
+            &StepChange {
+                backoff: Some(renewed.clone()),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.backoffs(at(2100)).unwrap(), [renewed]);
+    assert_eq!(count(&store, "worker_backoffs"), 2);
+
+    // A clear run, which has no worker, writes none.
+    let before = count(&store, "worker_backoffs");
+    let clear = store
+        .start_run(&source(), &ticket(), "", "", RunKind::Clear, at(3000))
+        .unwrap();
+    store
+        .advance(
+            clear,
+            RunStep::Ended,
+            at(3001),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::Cleared),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(count(&store, "worker_backoffs"), before);
+}
+
+fn listing() -> ClearListing {
+    ClearListing {
+        repositories: vec![
+            ListedRepository {
+                repository: source(),
+                clears: vec![(ClearPart::Flag, 3), (ClearPart::Run, 4)],
+            },
+            ListedRepository {
+                repository: other_source(),
+                clears: vec![(ClearPart::Park, 2), (ClearPart::Stuck, 5)],
+            },
+        ],
+    }
+}
+
+/// K-10: a clear request is taken whatever its time, before any dispatcher
+/// started included, and only once; its listing and result are kept.
+#[test]
+fn clear_requests_are_taken_whatever_their_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    assert_eq!(store.take_clear_requests().unwrap(), vec![]);
+    assert_eq!(store.pending_clears().unwrap(), vec![]);
+
+    // Made long before the dispatcher that takes it started.
+    let first = store
+        .request_clear(&ticket(), &listing(), at(-1_000_000))
+        .unwrap();
+    store.dispatcher_started(1234, at(0)).unwrap();
+    let second = store
+        .request_clear(&other_ticket(), &ClearListing::default(), at(10))
+        .unwrap();
+    assert!(first < second);
+    let pending = store.pending_clears().unwrap();
+    assert_eq!(
+        pending.iter().map(|request| request.id).collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert!(
+        pending
+            .iter()
+            .all(|request| request.taken_at.is_none() && request.result.is_none())
+    );
+
+    let taken = store.take_clear_requests().unwrap();
+    assert_eq!(
+        taken.iter().map(|request| request.id).collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert_eq!(
+        (
+            taken[0].ticket.clone(),
+            taken[0].listed.clone(),
+            taken[0].requested_at
+        ),
+        (ticket(), listing(), at(-1_000_000))
+    );
+    assert_eq!(taken[0].taken_at, Some(at(-1_000_000)));
+    assert_eq!(taken[1].listed, ClearListing::default());
+    // One taken is not taken again; a request made since is.
+    assert_eq!(store.take_clear_requests().unwrap(), vec![]);
+    let third = store.request_clear(&ticket(), &listing(), at(20)).unwrap();
+    assert_eq!(
+        store
+            .take_clear_requests()
+            .unwrap()
+            .iter()
+            .map(|request| request.id)
+            .collect::<Vec<_>>(),
+        [third]
+    );
+
+    // Taken and not finished, a request is still pending; finished, it is not,
+    // and its listing and result are kept.
+    assert_eq!(store.pending_clears().unwrap().len(), 3);
+    store.finish_clear(first, "cleared").unwrap();
+    assert_eq!(
+        store
+            .pending_clears()
+            .unwrap()
+            .iter()
+            .map(|request| request.id)
+            .collect::<Vec<_>>(),
+        [second, third]
+    );
+    assert_eq!(
+        text(
+            &store,
+            &format!("SELECT result FROM clear_requests WHERE id = {first}")
+        ),
+        "cleared"
+    );
+    let kept: String = text(
+        &store,
+        &format!("SELECT listed FROM clear_requests WHERE id = {first}"),
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap(),
+        serde_json::json!({ "repositories": [
+            { "repository": "host/org/repo",
+              "clears": [{ "part": "flag", "run": 3 }, { "part": "run", "run": 4 }] },
+            { "repository": "host/org/other",
+              "clears": [{ "part": "park", "run": 2 }, { "part": "stuck", "run": 5 }] },
+        ] })
+    );
+    assert_eq!(store.take_clear_requests().unwrap(), vec![]);
+    // A request that does not exist cannot be finished.
+    assert!(matches!(
+        store.finish_clear(99, "cleared"),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
+    // A listing the store never wrote is not read.
+    store
+        .connection
+        .execute(
+            "UPDATE clear_requests SET listed = '{\"repositories\":[{\"repository\":\"x\",\"clears\":[{\"part\":\"bogus\",\"run\":1}]}]}' WHERE id = ?1",
+            params![second],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.pending_clears(),
+        Err(FactoryStoreError::Corrupt(_))
+    ));
+}
+
+/// R-21, K-10: `find_ticket` searches every repository the store holds, one
+/// `factory.toml` no longer lists included, by any record of the ticket.
+#[test]
+fn find_ticket_searches_every_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let listed = RepositoryUrl::parse("host:org/listed").unwrap();
+    let delisted = RepositoryUrl::parse("host:org/delisted").unwrap();
+    let events = RepositoryUrl::parse("host:org/events").unwrap();
+    let comments = RepositoryUrl::parse("host:org/comments").unwrap();
+    let resolved = RepositoryUrl::parse("host:org/resolved").unwrap();
+    let elsewhere = RepositoryUrl::parse("host:org/elsewhere").unwrap();
+    assert_eq!(store.find_ticket(&ticket()).unwrap(), vec![]);
+
+    // The only registered repository holds a run of the ticket.
+    store
+        .register_repository(&listed, "listed", "/clones/listed", at(0))
+        .unwrap();
+    store
+        .begin_run(&listed, &ticket(), "agent", "Ada", at(1))
+        .unwrap();
+    // One nobody registered or lists any more holds a flag of it.
+    store
+        .update_ticket_state(
+            &delisted,
+            &ticket(),
+            &TicketChange::Flag(TicketFlag {
+                run: 1,
+                rule: "1".to_owned(),
+                reason: "r".to_owned(),
+                subject: None,
+            }),
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO ticket_events (source, ticket, kind, subject, sequence)
+             VALUES (?1, ?2, 'change', 's', 1)",
+            params![events.as_str(), ticket().to_string()],
+        )
+        .unwrap();
+    store
+        .record_published_comments(&comments, &ticket(), None, &[other_ticket()])
+        .unwrap();
+    store
+        .resolve_park(&resolved, &ticket(), 1, oid(1), at(2))
+        .unwrap();
+    // Another ticket's records, in a repository of their own, are not found.
+    store
+        .begin_run(&elsewhere, &other_ticket(), "agent", "Ada", at(3))
+        .unwrap();
+
+    let mut want = vec![comments, delisted, events, listed, resolved];
+    want.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(store.find_ticket(&ticket()).unwrap(), want);
+    assert_eq!(store.find_ticket(&other_ticket()).unwrap(), [elsewhere]);
+    assert_eq!(store.find_ticket(&third_ticket()).unwrap(), vec![]);
+}
+
+/// R-23, decision 7: the operator's resolution of a park is recorded once per
+/// run, and a second resolution of the same park replaces the tip.
+#[test]
+fn a_park_resolution_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    store
+        .resolve_park(&source(), &ticket(), 4, oid(7), at(1))
+        .unwrap();
+    store
+        .resolve_park(&source(), &ticket(), 4, oid(8), at(2))
+        .unwrap();
+    store
+        .resolve_park(&source(), &ticket(), 5, oid(9), at(3))
+        .unwrap();
+    store
+        .resolve_park(&other_source(), &ticket(), 4, oid(1), at(3))
+        .unwrap();
+    assert_eq!(count(&store, "park_resolutions"), 3);
+    assert_eq!(
+        text(
+            &store,
+            "SELECT tip || ' ' || resolved_at FROM park_resolutions
+             WHERE source = 'host/org/repo' AND ticket = '01M91AM8JV71BNVYGNJHXTCAPR' AND run = 4"
+        ),
+        format!("{} 2027-01-15T08:00:02.123456789Z", oid(8))
+    );
+}
+
+/// Status detail: a ticket's latest runs, newest first, of every kind, with
+/// their writes.
+#[test]
+fn a_tickets_runs_are_listed_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let mut made = Vec::new();
+    for n in 0..4 {
+        made.push(ended_run(
+            &store,
+            &source(),
+            &ticket(),
+            RunKind::Run,
+            "Ada",
+            RunEnded::Exited(0),
+            Some(RunOutcome::Published),
+            true,
+            10 * n,
+        ));
+    }
+    made.push(
+        store
+            .start_run(&source(), &ticket(), "", "", RunKind::Clear, at(100))
+            .unwrap(),
+    );
+    ended_run(
+        &store,
+        &other_source(),
+        &ticket(),
+        RunKind::Run,
+        "Ada",
+        RunEnded::Exited(0),
+        None,
+        true,
+        5,
+    );
+    ended_run(
+        &store,
+        &source(),
+        &other_ticket(),
+        RunKind::Run,
+        "Ada",
+        RunEnded::Exited(0),
+        None,
+        true,
+        6,
+    );
+    store
+        .owe(made[3], OwedKind::Close, "id", &serde_json::json!({}))
+        .unwrap();
+
+    let ids = |limit| -> Vec<i64> {
+        store
+            .ticket_runs(&source(), &ticket(), limit)
+            .unwrap()
+            .iter()
+            .map(|run| run.run)
+            .collect()
+    };
+    let newest: Vec<i64> = made.iter().rev().copied().collect();
+    assert_eq!(ids(100), newest);
+    assert_eq!(ids(2), newest[..2]);
+    assert_eq!(ids(0), Vec::<i64>::new());
+    assert_eq!(
+        store.ticket_runs(&source(), &ticket(), 5).unwrap()[1]
+            .owed
+            .len(),
+        1
+    );
 }
