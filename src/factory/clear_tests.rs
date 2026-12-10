@@ -673,6 +673,14 @@ fn clearing() {
     super::run_tests::table(&clearing_rows::ROWS);
 }
 
+/// Cycle 06c, Task 12 (K-15): the event `cleared` names the repository the
+/// clear run worked in and the parts it cleared, in K-10's order.
+#[cfg(unix)]
+#[test]
+fn cleared_names_its_repository_and_the_parts_it_cleared() {
+    super::run_tests::table(&clearing_rows::NAMED);
+}
+
 #[cfg(unix)]
 mod clearing_rows {
     use std::cell::Cell;
@@ -705,6 +713,40 @@ mod clearing_rows {
 
     const ALPHA: &str = "alpha";
     const RESOLVED: &str = "Words resolved by the operator.\n";
+
+    pub(super) const NAMED: [(&str, Row); 1] = [(
+        "a flag and a stuck mark cleared by one run: the event names the repository and both parts",
+        the_event_names_what_it_cleared,
+    )];
+
+    fn the_event_names_what_it_cleared(checks: &mut Checks) {
+        let (rw, ticket, flagged) = a_flag();
+        let stuck_run = ended_with(&rw, &ticket, stuck);
+        let request = ask_listing(
+            &rw,
+            &ticket,
+            &[(ClearPart::Flag, flagged), (ClearPart::Stuck, stuck_run)],
+            now(),
+        );
+        let ticks = tick(&rw, clearing_opts(&rw), 2);
+        let said: Vec<Value> = events_named(&ticks, "cleared")
+            .into_iter()
+            .filter(|event| event["request"] == request)
+            .collect();
+        checks.equal(
+            "one event, with its repository, the parts cleared in order and the result",
+            said.iter()
+                .map(|event| {
+                    (
+                        event["repository"].clone(),
+                        event["cleared"].clone(),
+                        event["result"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![(json!(ALPHA), json!(["flag", "stuck"]), json!("cleared"))],
+        );
+    }
 
     pub(super) const ROWS: [(&str, Row); 32] = [
         (

@@ -53,7 +53,7 @@ use super::{
     CloseAnswer, Dispatcher, DispatcherOptions, Event, EventKind, FactoryConfig, FactoryIdentity,
     FactoryLock, GuardPass, OwedKind, Polls, Publisher, RecordsSnapshot, RepositoryUrl, RunEnd,
     RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, ServicePolls, StepChange,
-    StopKind, StopReason, TickResult, TicketChange, TicketFlag, WorkerHost, WorkerRun,
+    StopKind, StopReason, TickResult, TicketChange, TicketFlag, Until, WorkerHost, WorkerRun,
 };
 use crate::canonical::ItemId;
 use crate::repository::keys::SessionCredentials;
@@ -1005,6 +1005,31 @@ pub(super) enum HostKind {
     /// The run is prepared, run and packed out as `Instant`'s is, and ends
     /// `RateLimited`.
     RateLimited,
+    /// The first run reports a failure to prepare, as `PrepareFails`' does,
+    /// and every run after is `Instant`'s (Cycle 06c, Task 12).
+    FirstFails,
+}
+
+/// The host of `HostKind::FirstFails`.
+struct FirstFails {
+    first: TestHost,
+    rest: TestHost,
+    started: usize,
+}
+
+impl WorkerHost for FirstFails {
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, super::HostFailure> {
+        self.started += 1;
+        if self.started == 1 {
+            self.first.start(run)
+        } else {
+            self.rest.start(run)
+        }
+    }
+
+    fn pack_out(&mut self, run: &RunRequest) -> Result<(), super::HostFailure> {
+        self.rest.pack_out(run)
+    }
 }
 
 /// A run that never reports an end.
@@ -1218,6 +1243,8 @@ pub(super) struct Opts {
     /// The skewed clock a test moves itself between ticks, instead of the
     /// one the sleeper moves.
     skew: Option<Arc<SkewClock>>,
+    /// When `run` stops besides a cause (Cycle 06c, K-12).
+    until: Until,
 }
 
 /// What a harness does in the worker's clone.
@@ -1240,7 +1267,14 @@ impl Opts {
             config: None,
             skewed: false,
             skew: None,
+            until: Until::Stopped,
         }
+    }
+
+    /// `run` stops also as `until` says.
+    pub(super) fn until(mut self, until: Until) -> Self {
+        self.until = until;
+        self
     }
 
     /// The dispatcher reads `config` instead of the world's `factory.toml`.
@@ -1357,6 +1391,11 @@ pub(super) fn drive<R>(
             harness_of(opts.script),
         )))),
         HostKind::RateLimited => Box::new(TestHost::new(harness_of(opts.script)).rate_limited()),
+        HostKind::FirstFails => Box::new(FirstFails {
+            first: TestHost::new(harness()).failing_at(FailAt::Prepare),
+            rest: TestHost::new(harness_of(opts.script)),
+            started: 0,
+        }),
     };
     let mut host = SpyHost {
         inner,
@@ -1409,7 +1448,8 @@ pub(super) fn drive<R>(
         &mut sleep,
     )
     .unwrap()
-    .with_host(&mut host, &mut wire);
+    .with_host(&mut host, &mut wire)
+    .until(opts.until);
     body(&mut dispatcher)
 }
 

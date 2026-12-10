@@ -1015,8 +1015,7 @@ fn c5_poll_once_with_an_unopenable_data_directory_is_internal_error() {
 /// The CLI's own codes beside C5's library union: `usage_error` and
 /// `invalid_id`, which the union does not hold, and `command_unavailable`,
 /// which only the factory's planned flags reach: `factory run --once` and
-/// `--until-idle` and `factory status --watch` and `--id` answer it until
-/// Cycle 06b.
+/// `--until-idle` answer it until Cycle 07.
 const C5_CLI_ONLY: &[&str] = &["usage_error", "invalid_id", "command_unavailable"];
 
 /// C5's library union, expanded from the audit's C5 result-set table
@@ -1308,7 +1307,7 @@ const C5_REASONS: &[Row] = &[
     reason(
         "command_unavailable",
         2,
-        "Only the factory's planned flags reach it: `factory run --once` and `--until-idle` and `factory status --watch` and `--id` answer it until Cycle 06b (Wave 07 Cycle 06); startup_tests.rs pins its answer on a test-only planned spec.",
+        "Only the factory's planned flags reach it: `factory run --once` and `--until-idle` answer it until Cycle 07 (Wave 07 Cycle 06); startup_tests.rs pins its answer on a test-only planned spec.",
     ),
     #[cfg(not(unix))]
     reason(

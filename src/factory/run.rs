@@ -1771,29 +1771,26 @@ fn ended(env: &RunEnv<'_>, run: i64, report: &mut Report) {
 /// Tick step 7, the `(begin)` row: polls the ticket's repository and records
 /// it, reads the ticket, and when it is still `worker`'s candidate starts the
 /// run (`start_run`, kind `run`) at `holding` and carries it as far as
-/// `running` (ruling 8-2).
+/// `running` (ruling 8-2). The run's ID when one was started.
 pub(super) fn begin(
     env: &mut RunEnv<'_>,
     worker: &str,
     agent: &str,
     candidate: &Candidate,
     report: &mut Report,
-) {
+) -> Option<i64> {
     if report.stop.is_some() {
-        return;
+        return None;
     }
-    let Some(repo) = env
+    let repo = env
         .repos
         .iter()
-        .find(|repo| repo.name == candidate.repository)
-    else {
-        return;
-    };
+        .find(|repo| repo.name == candidate.repository)?;
     if !poll_run(env, repo, &candidate.ticket, report) {
-        return;
+        return None;
     }
     if candidacy(env, agent, &candidate.ticket, repo) != Candidacy::Yes {
-        return;
+        return None;
     }
     let started = env.store.start_run(
         &repo.source,
@@ -1803,12 +1800,11 @@ pub(super) fn begin(
         RunKind::Run,
         env.clock.now(),
     );
-    let Some(run) = store_failed(report, started) else {
-        return;
-    };
+    let run = store_failed(report, started)?;
     if let Some(Some(progress)) = store_failed(report, env.store.run_progress(run)) {
         advance(env, &progress, true, report);
     }
+    Some(run)
 }
 
 mod act;

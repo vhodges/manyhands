@@ -1916,9 +1916,8 @@ fn every_data_root_describes_the_data_of_a_golden_and_every_data_has_one_root() 
 const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 6] = [
     (
         ResultCode::CommandUnavailable,
-        "a CLI code for a planned verb or flag: `factory run --once` and `--until-idle` and \
-         `factory status --watch` and `--id` answer it until Cycle 06b; startup_tests.rs pins \
-         its answer on a test-only planned spec",
+        "a CLI code for a planned verb or flag: `factory run --once` and `--until-idle` answer it \
+         until Cycle 07; startup_tests.rs pins its answer on a test-only planned spec",
     ),
     (
         ResultCode::RemoteUnavailable,

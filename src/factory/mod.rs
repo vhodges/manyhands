@@ -67,7 +67,8 @@ pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     CloseAnswer, Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult,
-    Polls, Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey, survey_at,
+    Polls, Publisher, ServicePolls, StopReason, Survey, TickResult, Until, quote_text, survey,
+    survey_at,
 };
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
@@ -210,6 +211,8 @@ mod status_tests;
 mod store_tests;
 #[cfg(test)]
 mod table_tests;
+#[cfg(test)]
+mod until_tests;
 #[cfg(test)]
 mod url_tests;
 #[cfg(test)]

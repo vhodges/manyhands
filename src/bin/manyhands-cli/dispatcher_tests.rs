@@ -1295,14 +1295,14 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
             vec!["--once"],
             "command_unavailable",
             2,
-            "factory run --once arrives with Cycle 06b.",
+            "factory run --once arrives with Cycle 07, which gives the factory its worker host.",
         ),
         (
             absent.as_path(),
             vec!["--until-idle"],
             "command_unavailable",
             2,
-            "factory run --until-idle arrives with Cycle 06b.",
+            "factory run --until-idle arrives with Cycle 07, which gives the factory its worker host.",
         ),
         (
             absent.as_path(),

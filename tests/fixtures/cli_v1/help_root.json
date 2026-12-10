@@ -3066,13 +3066,13 @@
           {
             "name": "--once",
             "required": false,
-            "summary": "Run one tick and stop. Arrives with Cycle 06b.",
+            "summary": "Run until one run that reached the host has ended, then stop. Arrives with Cycle 07, which gives the factory its worker host.",
             "value": null
           },
           {
             "name": "--until-idle",
             "required": false,
-            "summary": "Run until every worker is idle, then stop. Arrives with Cycle 06b.",
+            "summary": "Run until nothing is left to do, then stop. Arrives with Cycle 07, which gives the factory its worker host.",
             "value": null
           }
         ],
@@ -3087,12 +3087,12 @@
           {
             "name": "--now",
             "required": false,
-            "summary": "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
+            "summary": "Stop as stop does, and end the runs in progress, each with a grace of 60 seconds.",
             "value": null
           }
         ],
         "repository": "refused",
-        "summary": "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release."
+        "summary": "Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress."
       },
       {
         "available": true,
@@ -3102,13 +3102,13 @@
           {
             "name": "--watch",
             "required": false,
-            "summary": "Keep showing the status as it changes. Arrives with Cycle 06b.",
+            "summary": "Keep showing the status as it changes, until interrupted.",
             "value": null
           },
           {
             "name": "--id",
             "required": false,
-            "summary": "Show one ticket's history in the factory. Arrives with Cycle 06b.",
+            "summary": "Show one ticket's holder, marks, counted runs and runs in the factory.",
             "value": "ticket"
           }
         ],

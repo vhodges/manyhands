@@ -184,6 +184,8 @@ pub(in super::super) fn take_clears(env: &mut RunEnv<'_>, report: &mut Report) {
         if sources.is_empty() {
             if store_failed(report, env.store.finish_clear(request.id, NOTHING)).is_some() {
                 report.events.push(EventKind::Cleared {
+                    repository: first_repository(env, &request),
+                    cleared: Vec::new(),
                     ticket: request.ticket.clone(),
                     request: request.id,
                     result: NOTHING.to_owned(),
@@ -197,6 +199,18 @@ pub(in super::super) fn take_clears(env: &mut RunEnv<'_>, report: &mut Report) {
                 .start_clears(&request.ticket, request.id, &sources, env.clock.now()),
         );
     }
+}
+
+/// The name of the first repository `request` lists, for an event that says
+/// a request was finished without a clear run of its own (an empty name when it
+/// lists none).
+fn first_repository(env: &RunEnv<'_>, request: &ClearRequest) -> String {
+    request
+        .listed
+        .repositories
+        .first()
+        .map(|listed| name_for(env, &listed.repository))
+        .unwrap_or_default()
 }
 
 /// Finishes `request` with the result of the clear that just ended on its
@@ -235,6 +249,8 @@ fn cover(
     let result = request_result(&of_request);
     if store_failed(report, env.store.finish_clear(request.id, &result)).is_some() {
         report.events.push(EventKind::Cleared {
+            repository: first_repository(env, request),
+            cleared: Vec::new(),
             ticket: request.ticket.clone(),
             request: request.id,
             result,
@@ -328,6 +344,13 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
         .map(|listed| listed.clears.clone())
         .unwrap_or_default();
     let mut result = result;
+    // The parts this run cleared: those finished at an earlier tick count
+    // when the result so far is `cleared`.
+    let mut cleared: Vec<ClearPart> = if result.as_deref() == Some(CLEARED) {
+        done.clone()
+    } else {
+        Vec::new()
+    };
     let Some(state) = store_failed(report, env.store.ticket_state(&run.source, &run.ticket)) else {
         return;
     };
@@ -370,6 +393,9 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
                 .chain([part_result.as_str()])
                 .collect();
             let accumulated = combine(&results).to_owned();
+            if part_result == CLEARED && !cleared.contains(&kind) {
+                cleared.push(kind);
+            }
             result = Some(accumulated);
             if index + 1 == entries.len() {
                 done.push(kind);
@@ -396,7 +422,8 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
             }
         }
     }
-    end(env, run, request, done, result, report);
+    cleared.sort_by_key(|part| ClearPart::ALL.iter().position(|other| other == part));
+    end(env, run, request, done, cleared, result, report);
 }
 
 /// Every part is done: the run ends with outcome `cleared` and, when its
@@ -407,6 +434,7 @@ fn end(
     run: &RunProgress,
     request: i64,
     done: Vec<ClearPart>,
+    cleared: Vec<ClearPart>,
     result: Option<String>,
     report: &mut Report,
 ) {
@@ -457,6 +485,8 @@ fn end(
         }
     }
     report.events.push(EventKind::Cleared {
+        repository: name,
+        cleared,
         ticket: run.ticket.clone(),
         request,
         result: result.clone(),

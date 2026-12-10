@@ -2358,7 +2358,7 @@ fn factory_setup_writes_the_template() {
 }
 
 /// `--once` and `--until-idle` are catalogued and answer `command_unavailable`
-/// until Cycle 06b, before the directory is read: nothing is created.
+/// until Cycle 07, before the directory is read: nothing is created.
 #[cfg(target_os = "linux")]
 fn factory_run_flag_is_not_available_yet(flag: &str) {
     let own = tempfile::tempdir().unwrap();
@@ -2382,7 +2382,7 @@ fn factory_run_flag_is_not_available_yet(flag: &str) {
     assert_eq!(text.status, 2);
     assert!(text.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
+        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 07"),
         "{}",
         String::from_utf8_lossy(&text.stderr)
     );

@@ -918,6 +918,7 @@ fn brief_one(event: &Event) -> String {
             ticket,
             request,
             result,
+            ..
         } => format!("cleared {ticket} {request} {result}"),
     }
 }

@@ -517,7 +517,9 @@ fn answer_run(
                 json,
                 render::UNAVAILABLE_CODE,
                 None,
-                Some(format!("factory run {flag} arrives with Cycle 06b.")),
+                Some(format!(
+                    "factory run {flag} arrives with Cycle 07, which gives the factory its worker host."
+                )),
                 &[],
             );
         }
@@ -694,8 +696,8 @@ fn stop_text(data: &FactoryStopDto) -> Human {
 }
 
 /// `factory stop [--now]`: asks the running dispatcher to stop, by one row in
-/// its store. It reads whether one runs and nothing else. In this release
-/// `--now` stops as `stop` does, after the tick in progress.
+/// its store. It reads whether one runs and nothing else. `--now` also ends the
+/// runs in progress, each with a grace of 60 seconds (K-9).
 pub fn factory_stop(
     service: &RepositoryService,
     session: &Session,

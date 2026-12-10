@@ -30,14 +30,14 @@ use super::records::stamp;
 use super::run;
 use super::setup::{CloneFacts, clone_state};
 use super::{
-    Audience, CloneState, Ending, FactoryConfig, FactoryLock, FactoryStore, FactoryStoreError,
-    FetchRecord, GateHandle, IdleReason, Notice, NoticeOutcome, ObserveError, PauseInput,
-    PauseReason, RegisteredSet, RepositoryFacts, RepositoryRecord, RepositoryUrl, Serving,
-    SkipReason, StopKind, StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage,
+    Audience, ClearPart, CloneState, Ending, FactoryConfig, FactoryLock, FactoryStore,
+    FactoryStoreError, FetchRecord, GateHandle, IdleReason, Notice, NoticeOutcome, ObserveError,
+    PauseInput, PauseReason, RegisteredSet, RepositoryFacts, RepositoryRecord, RepositoryUrl,
+    Serving, SkipReason, StopKind, StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage,
     candidates, choose, governance, record_fetch, send_notice, serving, waiting,
 };
 use super::{Candidate, ChoiceInput};
-use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun, Workflow};
+use super::{RunEnded, RunKind, RunOutcome, RunStep, WorkerHost, WorkerRun, Workflow};
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
 use crate::repository::{
@@ -507,6 +507,25 @@ pub enum StopReason {
     Output,
     /// A dry run finished its one tick.
     DryRun,
+    /// With [`Until::OneRun`]: the run that reached the host has ended.
+    Once,
+    /// With [`Until::Idle`]: nothing is left to do.
+    Idle,
+}
+
+/// When `run` stops besides a stop request, an interrupt and the failures
+/// that stop it (K-12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Until {
+    /// Only for a cause.
+    #[default]
+    Stopped,
+    /// After one run of kind `run` that reached the host, through its action
+    /// and letting go.
+    OneRun,
+    /// When no worker has a ticket to take and nothing waits on the
+    /// dispatcher.
+    Idle,
 }
 
 impl StopReason {
@@ -520,6 +539,8 @@ impl StopReason {
             Self::Store => "store",
             Self::Output => "output",
             Self::DryRun => "dry_run",
+            Self::Once => "once",
+            Self::Idle => "idle",
         }
     }
 
@@ -527,7 +548,9 @@ impl StopReason {
     /// from it (ruling 7-3).
     pub fn code(self) -> ResultCode {
         match self {
-            Self::Request | Self::Interrupt | Self::DryRun => ResultCode::Ok,
+            Self::Request | Self::Interrupt | Self::DryRun | Self::Once | Self::Idle => {
+                ResultCode::Ok
+            }
             Self::Key(code) => code,
             Self::LockLost => ResultCode::InvalidPath,
             Self::Store | Self::Output => ResultCode::InternalError,
@@ -753,8 +776,10 @@ pub enum EventKind {
     /// list: `cleared`, `nothing_to_clear`, `park_unresolved`, `conflict` or a
     /// write's answer code.
     Cleared {
+        repository: String,
         ticket: ItemId,
         request: i64,
+        cleared: Vec<ClearPart>,
         result: String,
     },
 }
@@ -1037,12 +1062,24 @@ impl EventKind {
                 ("until", text(&at_text(*until))),
             ],
             Self::Cleared {
+                repository,
                 ticket,
                 request,
+                cleared,
                 result,
             } => vec![
+                ("repository", text(repository)),
                 ("ticket", text(&ticket.to_string())),
                 ("request", run_number(*request)),
+                (
+                    "cleared",
+                    Member::List(
+                        cleared
+                            .iter()
+                            .map(|part| part.as_str().to_owned())
+                            .collect(),
+                    ),
+                ),
                 ("result", text(result)),
             ],
         }
@@ -1334,6 +1371,13 @@ pub struct Dispatcher<'a> {
     /// The events of what the wait did between ticks (a run ended for its
     /// timeout or for `stop --now`), which `run` writes after the wait.
     held: Vec<Event>,
+    /// When `run` stops besides a cause (K-12).
+    until: Until,
+    /// The runs of kind `run` this dispatcher began, for `Until::OneRun`
+    /// (R-28).
+    once_runs: Vec<i64>,
+    /// The tick's telling left an owed notice unattempted (K-12).
+    unattempted: bool,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -1366,7 +1410,17 @@ impl<'a> Dispatcher<'a> {
             send: send_notice,
             pending_stop: None,
             held: Vec::new(),
+            until: Until::Stopped,
+            once_runs: Vec::new(),
+            unattempted: false,
         })
+    }
+
+    /// Stops `run` also as `until` says (K-12); the default is only for a
+    /// cause.
+    pub fn until(mut self, until: Until) -> Self {
+        self.until = until;
+        self
     }
 
     /// Sends notices through `send` (F-14).
@@ -1735,6 +1789,15 @@ impl<'a> Dispatcher<'a> {
                 };
             }
         }
+
+        // The stops `until` asks for (K-12), as a stop request is taken: at
+        // the end of the tick, after the notices.
+        if stop.is_none() && !self.options.dry_run && !self.draining {
+            match self.stop_for_until(survey.as_ref(), now) {
+                Ok(reason) => stop = reason,
+                Err(_) => stop = Some(StopReason::Store),
+            }
+        }
         if let Some(survey) = survey {
             self.survey = Some(survey);
         }
@@ -1744,6 +1807,69 @@ impl<'a> Dispatcher<'a> {
             stop = Some(StopReason::Store);
         }
         TickResult { events, stop }
+    }
+
+    /// The stop `until` asks for at the end of a tick (K-12).
+    ///
+    /// `OneRun`: a run of kind `run` this dispatcher began has ended, through
+    /// its action and letting go, having reached the host (R-28). `Idle`: no
+    /// worker chose a ticket, no worker in backoff holds a ticket, no clear
+    /// request is untaken, every owed notice was attempted at the tick, and
+    /// every run or clear not ended waits on a reason told under `run:` or
+    /// `clear:`.
+    fn stop_for_until(
+        &self,
+        survey: Option<&Survey>,
+        now: OffsetDateTime,
+    ) -> Result<Option<StopReason>, FactoryStoreError> {
+        match self.until {
+            Until::Stopped => Ok(None),
+            Until::OneRun => {
+                Ok(reached_and_ended(self.store, &self.once_runs)?.then_some(StopReason::Once))
+            }
+            Until::Idle => Ok(self.is_idle(survey, now)?.then_some(StopReason::Idle)),
+        }
+    }
+
+    /// Whether nothing is left to do at the end of the tick (K-12).
+    fn is_idle(
+        &self,
+        survey: Option<&Survey>,
+        now: OffsetDateTime,
+    ) -> Result<bool, FactoryStoreError> {
+        // Without this tick's survey nobody's choice is known.
+        let Some(survey) = survey else {
+            return Ok(false);
+        };
+        if survey
+            .choices
+            .iter()
+            .any(|choice| matches!(choice, WorkerChoice::Take { .. }))
+            || self.unattempted
+        {
+            return Ok(false);
+        }
+        for backoff in self.store.backoffs(now)? {
+            if !self.store.held_tickets(&backoff.worker)?.is_empty() {
+                return Ok(false);
+            }
+        }
+        if self
+            .store
+            .pending_clears()?
+            .iter()
+            .any(|request| request.taken_at.is_none())
+        {
+            return Ok(false);
+        }
+        let told = self.store.told_all()?;
+        for run in self.store.unended_runs()? {
+            let ticket = run.ticket.to_string();
+            if !told.iter().any(|(subject, _)| is_wait_of(subject, &ticket)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The environment a run's steps work in (R-18), made of the dispatcher's
@@ -1831,21 +1957,43 @@ impl<'a> Dispatcher<'a> {
         }
         let serving = read.serving.clone();
         let workflows = read.workflows.clone();
+        let one_run = self.until == Until::OneRun;
+        let mut once_runs = std::mem::take(&mut self.once_runs);
         let mut env = self.run_env(repos, &serving, &workflows, counts);
         for (worker, agent, source, ticket) in &releases {
             run::release(&mut env, worker, agent, source, ticket, report);
         }
+        let mut result = Ok(());
         if beginning {
             for (worker, agent, candidate) in &begins {
                 if report.stop.is_some() {
                     break;
                 }
-                if !letting_go.contains(worker) {
-                    run::begin(&mut env, worker, agent, candidate, report);
+                if letting_go.contains(worker) {
+                    continue;
+                }
+                // One run at a time, and none once one reached the host
+                // (R-28, R-38): a run that ended without reaching it is
+                // replaced by the next.
+                if one_run {
+                    match one_run_holds(env.store, &once_runs) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(error) => {
+                            result = Err(error);
+                            break;
+                        }
+                    }
+                }
+                if let Some(run) = run::begin(&mut env, worker, agent, candidate, report)
+                    && one_run
+                {
+                    once_runs.push(run);
                 }
             }
         }
-        Ok(())
+        self.once_runs = once_runs;
+        result
     }
 
     /// Step 3: each repository that is due and is not skipped (a skip for
@@ -2123,6 +2271,49 @@ fn survey_events(last: Option<&Survey>, now: &Survey) -> Vec<EventKind> {
     kinds
 }
 
+/// Whether `Until::OneRun` allows no run to begin (R-28, R-38): a run of kind
+/// `run` is not ended, or one this dispatcher began (`began`) ended having
+/// reached the host.
+fn one_run_holds(store: &FactoryStore, began: &[i64]) -> Result<bool, FactoryStoreError> {
+    if store
+        .unended_runs()?
+        .iter()
+        .any(|run| run.kind == RunKind::Run)
+    {
+        return Ok(true);
+    }
+    reached_and_ended(store, began)
+}
+
+/// Whether a run of `began` ended, through its action and letting go, having
+/// reached the host (R-28).
+fn reached_and_ended(store: &FactoryStore, began: &[i64]) -> Result<bool, FactoryStoreError> {
+    for run in began {
+        if store
+            .run_progress(*run)?
+            .is_some_and(|progress| progress.step == RunStep::Ended && progress.reached_host)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a notice told under `subject` is a wait of `ticket`'s run or clear
+/// (K-12): `run:<repository>:<ticket>` or
+/// `clear:<repository>:<ticket>:<request>`.
+fn is_wait_of(subject: &str, ticket: &str) -> bool {
+    if let Some(rest) = subject.strip_prefix("run:") {
+        return rest.rsplit(':').next() == Some(ticket);
+    }
+    if let Some(rest) = subject.strip_prefix("clear:") {
+        return rest
+            .rsplit_once(':')
+            .is_some_and(|(before, _)| before.rsplit(':').next() == Some(ticket));
+    }
+    false
+}
+
 impl Dispatcher<'_> {
     /// Step 6 (K-12, K-7): the operator is told of each skip, pause and poll
     /// failure that is new or whose reason changed, a ticket's person and the
@@ -2142,6 +2333,7 @@ impl Dispatcher<'_> {
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Option<StopReason>, FactoryStoreError> {
         let dry = self.options.dry_run;
+        self.unattempted = false;
         let mut tellings = Vec::new();
         // The notices a step owes come first: they are the oldest (R-34).
         for owed in self.store.owed_notices()? {
@@ -2369,6 +2561,11 @@ impl Dispatcher<'_> {
                 }
             }
         }
+        // The budget spent or a stop ended the telling: an owed notice left
+        // may be one that was not attempted (K-12).
+        if !matches!(flow, Flow::Done) && !self.store.owed_notices()?.is_empty() {
+            self.unattempted = true;
+        }
         Ok(match flow {
             Flow::Stop(reason) => Some(reason),
             Flow::Done | Flow::Spent => None,
@@ -2413,6 +2610,11 @@ impl Dispatcher<'_> {
             {
                 self.store
                     .notice_told(&telling.subject, &first.key, &telling.reason, now, true)?;
+            }
+            // An owed notice with nobody to tell yet waits for a tick that
+            // can resolve its person: it was not attempted (K-12).
+            if telling.owed && recipients.is_empty() {
+                self.unattempted = true;
             }
             resolved.push(recipients);
         }
@@ -2836,7 +3038,12 @@ impl Dispatcher<'_> {
                 }
             }
             match reason {
-                Some(taken @ (StopReason::Request | StopReason::Interrupt)) => {
+                Some(
+                    taken @ (StopReason::Request
+                    | StopReason::Interrupt
+                    | StopReason::Once
+                    | StopReason::Idle),
+                ) => {
                     pending.get_or_insert(taken);
                     if self.in_flight() {
                         self.draining = true;

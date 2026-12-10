@@ -126,7 +126,7 @@ Command catalog:
   factory approve  List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest. Available now.
   factory setup  Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule. Available now.
   factory run  Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped. Available now.
-  factory stop  Ask the running dispatcher to stop after the tick in progress; --now does the same in this release. Available now.
+  factory stop  Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress. Available now.
   factory status  Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running. Available now.
   factory clear  List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it. Available now.
 
