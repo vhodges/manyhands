@@ -136,6 +136,8 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(test)]
+mod act_tests;
+#[cfg(test)]
 mod agent_tests;
 #[cfg(test)]
 mod approval_tests;

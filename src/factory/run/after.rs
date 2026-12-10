@@ -10,10 +10,10 @@ use git2::{Oid, Repository};
 
 use super::super::dispatcher::EventKind;
 use super::super::{
-    ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput, GuardPass,
-    GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords, RunEnd, RunEnded,
-    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow, StepChange, TicketChange,
-    TicketFlag, WorkerFolders, index_returned, read_returned,
+    ActionResult, ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput,
+    GuardPass, GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords,
+    RunAction, RunEnd, RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow,
+    StepChange, TicketChange, TicketFlag, WorkerFolders, index_returned, read_returned,
 };
 use super::{
     Brought, Candidacy, Flow, Published, Recorded, Repo, Report, RunEnv, bring_in, candidacy,
@@ -630,7 +630,12 @@ fn names_the_worker(git: &Repository, ticket: &ItemId, worker: &str) -> bool {
 
 /// The run ends, its hold released and `let_go` printed; what a `release` run
 /// ends with is written in the same step.
-fn release_hold(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
+pub(super) fn release_hold(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) {
     let mut change = StepChange {
         ticket: vec![TicketChange::Release],
         ..StepChange::default()
@@ -692,8 +697,9 @@ pub(super) fn closed_before_a_run(
 /// A run's `letting_go` step (K-11): the ticket is let go of when it is
 /// flagged or closed, or its file at the published tip, the index and the
 /// store match no `take` alternative of the run's agent, or always in a
-/// `release` run, in a run that did not start and for a worker `factory.toml`
-/// no longer lists. A closed ticket only has its hold released. Otherwise the
+/// `release` run, in a run that did not start, for a worker `factory.toml` no
+/// longer lists and in a run whose action notified, handed the ticket back or
+/// stopped its close (K-6). A closed ticket only has its hold released. Otherwise the
 /// record is removed from the ticket's file and published when there is one
 /// to remove or the branch holds something its published copy lacks, and the
 /// hold is released (rulings 9-12 and 8-7). A ticket that still matches stays
@@ -726,8 +732,20 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
         .agents
         .iter()
         .any(|agent| agent.workers.contains(&run.worker));
+    // A run that notified, handed the ticket back or stopped its close lets go
+    // of it whatever the agent's `take` says (K-6).
+    let acted = matches!(
+        &run.action,
+        Some(RunAction::Act {
+            result: Some(
+                ActionResult::Notified | ActionResult::HandedBack | ActionResult::CloseStopped
+            ),
+            ..
+        })
+    );
     let always = run.kind == RunKind::Release
         || flagged
+        || acted
         || run.ended == Some(RunEnded::NotStarted)
         || !listed;
     if !always {
@@ -791,7 +809,12 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
 }
 
 /// `write_worker_record(Clear)`, owed first.
-fn clear_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Recorded {
+pub(super) fn clear_record(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) -> Recorded {
     let operation = OperationId::new();
     let Some(seq) = store_failed(
         report,

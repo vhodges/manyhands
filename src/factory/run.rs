@@ -1331,9 +1331,10 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         RunStep::Integrated => integrated(env, run, repo, report),
         RunStep::Published => finish_published(env, run, repo, report),
         RunStep::LettingGo => let_go(env, run, report),
-        // The action after a run (Task 6) and a clear run (Task 10) go on
-        // from here; until then the run stays where it is.
-        RunStep::Acting | RunStep::Clearing | RunStep::Ended => {}
+        RunStep::Acting => act(env, run, report),
+        // A clear run (Task 10) goes on from here; until then the run stays
+        // where it is.
+        RunStep::Clearing | RunStep::Ended => {}
     }
 }
 
@@ -1750,9 +1751,11 @@ pub(super) fn begin(
     }
 }
 
+mod act;
 mod after;
 mod passed;
 
+use act::act;
 pub(super) use after::release;
 use after::{closed_before_a_run, interrupted, let_go, refused, returned, running};
 use passed::{finish_published, integrated, passed, publish_new_tickets};
