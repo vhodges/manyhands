@@ -617,7 +617,7 @@ fn is_closed(git: &Repository, repo: &Repo, ticket: &ItemId) -> bool {
 }
 
 /// Whether the ticket's file at the clone's branch tip names the run's worker.
-fn names_the_worker(git: &Repository, ticket: &ItemId, worker: &str) -> bool {
+pub(super) fn names_the_worker(git: &Repository, ticket: &ItemId, worker: &str) -> bool {
     let identity = FactoryIdentity::worker(worker).text();
     file_at(git, &Repo::branch(ticket), &ticket_path(ticket))
         .and_then(|text| parse_ticket(ticket, &text))

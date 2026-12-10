@@ -67,9 +67,10 @@ use crate::canonical::{
     fields::{TicketFields, ticket_fields},
 };
 use crate::repository::{
-    BringIn, BringInApplied, BringInPlan, Clock, ClosureFilter, OperationId, PresenceFilter,
-    ReadinessState, RepositoryErrorKind, RepositoryService, RequestId, TicketFilter, TicketOrder,
-    WorkerRecordOutcome, WorkerRecordRequest, WorkerRecordValue, repository_error_code,
+    BringIn, BringInApplied, BringInPlan, Clock, ClosureFilter, ClosureTips, OperationId,
+    PresenceFilter, ReadinessState, RepositoryErrorKind, RepositoryService, RequestId,
+    TicketFilter, TicketOrder, WorkerRecordOutcome, WorkerRecordRequest, WorkerRecordValue,
+    repository_error_code,
 };
 use crate::results::{FailureClass, ResultCode};
 
@@ -1234,7 +1235,8 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                         apply_owed_bring_in(env, run, repo, &ticket, owed.seq, from, to, report);
                     }
                 }
-                // The close's owed write is paid by Task 7.
+                // The synchronizations are sent after the library's writes, and
+                // the close after them, which polls (K-13).
                 OwedKind::Sync | OwedKind::Close => {}
             }
         }
@@ -1278,6 +1280,52 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                     .stopped
                     .insert((run.run, ticket.to_string()), sent);
             }
+        }
+    }
+    // The owed closes last: sending one polls the repository after its
+    // answer, and every other owed write is sent before any poll. A close the
+    // answer pays leaves its run at letting go, for the tick's `advance`.
+    for run in &runs {
+        let Some(repo) = repo_of(env, &run.source) else {
+            continue;
+        };
+        for owed in run
+            .owed
+            .iter()
+            .filter(|owed| owed.paid_at.is_none() && owed.kind == OwedKind::Close)
+        {
+            if report.stop.is_some() {
+                return;
+            }
+            let oid = |name: &str| {
+                owed.arguments[name]
+                    .as_str()
+                    .and_then(|text| Oid::from_str(text).ok())
+            };
+            let (Ok(request), Some(context), Some(published_primary)) = (
+                RequestId::parse(&owed.id),
+                oid("context"),
+                oid("published_primary"),
+            ) else {
+                waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
+                continue;
+            };
+            if owed_ticket(&owed.arguments, repo, run, report).is_none() {
+                continue;
+            }
+            send_close(
+                env,
+                run,
+                repo,
+                owed.seq,
+                request,
+                ClosureTips {
+                    context,
+                    published_primary,
+                },
+                owed.arguments["stopped"].as_str(),
+                report,
+            );
         }
     }
 }
@@ -1755,7 +1803,7 @@ mod act;
 mod after;
 mod passed;
 
-use act::act;
+use act::{act, send_close};
 pub(super) use after::release;
 use after::{closed_before_a_run, interrupted, let_go, refused, returned, running};
 use passed::{finish_published, integrated, passed, publish_new_tickets};

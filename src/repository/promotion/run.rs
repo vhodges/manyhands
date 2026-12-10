@@ -1731,7 +1731,7 @@ pub(in super::super) fn transient_context_stop(error: &SynchronizationError) -> 
 }
 /// K-1's transient codes: the stop leaves the close unfinished, and the same
 /// request continues it.
-pub(in super::super) fn transient_code(code: crate::results::ResultCode) -> bool {
+pub(crate) fn transient_code(code: crate::results::ResultCode) -> bool {
     use crate::results::ResultCode as C;
     matches!(
         code,

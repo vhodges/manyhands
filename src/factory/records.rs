@@ -847,6 +847,10 @@ pub struct StepChange {
     pub notices: Vec<OwedNotice>,
     /// The worker's backoff, written once by the step that causes it.
     pub backoff: Option<Backoff>,
+    /// The number of an owed write of the run that this step pays, in its
+    /// transaction (Cycle 06c, ruling 7-6): the close's answer, its result
+    /// and the step after it are one change.
+    pub paid: Option<i64>,
 }
 
 fn corrupt_json(what: &str) -> FactoryStoreError {
@@ -1200,6 +1204,17 @@ impl FactoryStore {
                 "UPDATE run_progress SET pass = ?2 WHERE run = ?1",
                 params![run, pass_text(pass)],
             )?;
+        }
+        if let Some(seq) = change.paid {
+            let changed = transaction.execute(
+                "UPDATE run_owed SET paid_at = COALESCE(paid_at, ?3) WHERE run = ?1 AND seq = ?2",
+                params![run, seq, stamped],
+            )?;
+            if changed != 1 {
+                return Err(FactoryStoreError::Corrupt(format!(
+                    "no owed write {seq} of run {run}"
+                )));
+            }
         }
         for state in &change.ticket {
             change_ticket_state_in(&transaction, &source, &ticket, state)?;

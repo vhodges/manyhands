@@ -3652,3 +3652,56 @@ fn a_tickets_runs_are_listed_newest_first() {
         1
     );
 }
+
+/// Cycle 06c, ruling 7-6: a step pays an owed write in its own transaction,
+/// so that the paid mark and the step's change are both written or neither;
+/// a write the run does not owe fails the step and changes nothing.
+#[test]
+fn a_step_pays_an_owed_write_in_its_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = created(dir.path());
+    let run = store
+        .start_run(&source(), &ticket(), "agent", "Ada", RunKind::Run, at(0))
+        .unwrap();
+    let close = store
+        .owe(
+            run,
+            OwedKind::Close,
+            "01M91AM8JV71BNVYGNJHXTCAPR",
+            &serde_json::json!({ "ticket": ticket().to_string() }),
+        )
+        .unwrap();
+    let missing = store.advance(
+        run,
+        RunStep::LettingGo,
+        at(1),
+        &StepChange {
+            paid: Some(close + 1),
+            ..StepChange::default()
+        },
+    );
+    let after_missing = store.run_progress(run).unwrap().unwrap();
+    assert!(missing.is_err(), "a write the run does not owe");
+    assert_eq!(
+        (after_missing.step, after_missing.owed[0].paid_at),
+        (RunStep::Holding, None),
+        "a failed step changes nothing"
+    );
+    store
+        .advance(
+            run,
+            RunStep::LettingGo,
+            at(2),
+            &StepChange {
+                paid: Some(close),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let progress = store.run_progress(run).unwrap().unwrap();
+    assert_eq!(
+        (progress.step, progress.owed[0].paid_at),
+        (RunStep::LettingGo, Some(at(2))),
+        "the step and the paid mark are one change"
+    );
+}

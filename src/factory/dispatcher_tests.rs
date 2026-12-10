@@ -876,6 +876,23 @@ fn brief_one(event: &Event) -> String {
             repository,
             ticket,
         } => format!("let_go {worker} {repository} {ticket}"),
+        EventKind::Closed {
+            repository,
+            ticket,
+            run,
+        } => format!("closed {repository} {ticket} {run}"),
+        EventKind::HandedBack {
+            repository,
+            ticket,
+            run,
+            reason,
+        } => format!("handed_back {repository} {ticket} {run} {reason}"),
+        EventKind::CloseStopped {
+            repository,
+            ticket,
+            run,
+            code,
+        } => format!("close_stopped {repository} {ticket} {run} {code}"),
     }
 }
 

@@ -683,6 +683,27 @@ pub enum EventKind {
         repository: String,
         ticket: ItemId,
     },
+    /// The factory's close closed a ticket (K-13).
+    Closed {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+    },
+    /// A ticket was handed back to its person (K-6); `reason` is a code.
+    HandedBack {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        reason: String,
+    },
+    /// The factory's close stopped for the operator (K-13); `code` is the
+    /// close's answer.
+    CloseStopped {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        code: String,
+    },
 }
 
 /// One member of an event, before it is written as JSON or as a line.
@@ -729,6 +750,9 @@ impl EventKind {
             Self::Flagged { .. } => "flagged",
             Self::Parked { .. } => "parked",
             Self::LetGo { .. } => "let_go",
+            Self::Closed { .. } => "closed",
+            Self::HandedBack { .. } => "handed_back",
+            Self::CloseStopped { .. } => "close_stopped",
         }
     }
 
@@ -890,6 +914,37 @@ impl EventKind {
                 ("worker", text(worker)),
                 ("repository", text(repository)),
                 ("ticket", text(&ticket.to_string())),
+            ],
+            Self::Closed {
+                repository,
+                ticket,
+                run,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+            ],
+            Self::HandedBack {
+                repository,
+                ticket,
+                run,
+                reason,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("reason", text(reason)),
+            ],
+            Self::CloseStopped {
+                repository,
+                ticket,
+                run,
+                code,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("code", text(code)),
             ],
         }
     }

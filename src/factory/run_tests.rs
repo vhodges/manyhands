@@ -658,9 +658,21 @@ impl Person {
 /// A call the dispatcher made through its publisher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Sent {
-    Poll { request: RequestId },
-    Sync { ticket: ItemId, request: RequestId },
-    Cancel { request: RequestId },
+    Poll {
+        request: RequestId,
+    },
+    Sync {
+        ticket: ItemId,
+        request: RequestId,
+    },
+    Cancel {
+        request: RequestId,
+    },
+    Close {
+        ticket: ItemId,
+        request: RequestId,
+        tips: ClosureTips,
+    },
 }
 
 /// What a synchronization answers when the test says so.
@@ -672,10 +684,22 @@ enum Answer {
     AfterReal(ResultCode),
 }
 
+/// What a close answers when the test says so (Cycle 06c, Task 7): the
+/// code, and whether the close left its closure operation unfinished.
+#[derive(Clone, Copy)]
+pub(super) enum CloseScript {
+    /// This answer, and the close is not made.
+    Instead(ResultCode, bool),
+    /// The close is made, and this answer is given in place of its own: a
+    /// close whose push landed and whose answer was lost.
+    AfterReal(ResultCode, bool),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum When {
     Poll,
     Sync,
+    Close,
 }
 
 struct Hook {
@@ -690,7 +714,12 @@ struct WireState {
     log: Vec<Sent>,
     polls: usize,
     syncs: usize,
+    closes: usize,
     script: VecDeque<Answer>,
+    /// The answer of the nth synchronization (counted from 1), which is then
+    /// not made.
+    sync_answers: Vec<(usize, ResultCode)>,
+    close_script: VecDeque<CloseScript>,
     /// The answer of the nth poll (counted from 1), which is then not made.
     poll_answers: Vec<(usize, ResultCode)>,
     /// The answer of every synchronization once the script is used up.
@@ -714,7 +743,7 @@ impl WireHandle {
     }
 
     /// `effect` runs just before the `nth` poll (counted from 1).
-    fn before_poll(&self, nth: usize, effect: impl FnMut() + 'static) {
+    pub(super) fn before_poll(&self, nth: usize, effect: impl FnMut() + 'static) {
         self.0.borrow_mut().hooks.push(Hook {
             on: When::Poll,
             nth,
@@ -732,8 +761,58 @@ impl WireHandle {
         });
     }
 
+    /// `effect` runs just before the `nth` close (counted from 1, every send
+    /// of a request counting).
+    pub(super) fn before_close(&self, nth: usize, effect: impl FnMut() + 'static) {
+        self.0.borrow_mut().hooks.push(Hook {
+            on: When::Close,
+            nth,
+            effect: Box::new(effect),
+        });
+    }
+
+    /// The closes answer in turn as `answers` say, and then as they are.
+    pub(super) fn answer_close(&self, answers: impl IntoIterator<Item = CloseScript>) {
+        self.0.borrow_mut().close_script.extend(answers);
+    }
+
+    /// The `nth` synchronization (counted from 1) answers `code`, without
+    /// being made.
+    pub(super) fn answer_sync(&self, nth: usize, code: ResultCode) {
+        self.0.borrow_mut().sync_answers.push((nth, code));
+    }
+
+    /// Every close sent, in order: the ticket, the request and the tips.
+    pub(super) fn closes(&self) -> Vec<(ItemId, RequestId, ClosureTips)> {
+        self.log()
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Sent::Close {
+                    ticket,
+                    request,
+                    tips,
+                } => Some((ticket, request, tips)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The kind of every call the dispatcher made, in order: `poll`, `sync`,
+    /// `cancel` or `close`.
+    pub(super) fn order(&self) -> Vec<&'static str> {
+        self.log()
+            .iter()
+            .map(|sent| match sent {
+                Sent::Poll { .. } => "poll",
+                Sent::Sync { .. } => "sync",
+                Sent::Cancel { .. } => "cancel",
+                Sent::Close { .. } => "close",
+            })
+            .collect()
+    }
+
     /// The `nth` poll answers `code`, without being made.
-    fn answer_poll(&self, nth: usize, code: ResultCode) {
+    pub(super) fn answer_poll(&self, nth: usize, code: ResultCode) {
         self.0.borrow_mut().poll_answers.push((nth, code));
     }
 
@@ -769,7 +848,7 @@ impl WireHandle {
             .count()
     }
 
-    fn polls(&self) -> usize {
+    pub(super) fn polls(&self) -> usize {
         self.0.borrow().polls
     }
 }
@@ -827,9 +906,13 @@ impl Publisher for Wire<'_> {
                 ticket: ticket.clone(),
                 request: *request,
             });
+            let nth = state.syncs;
             let answer = state
-                .script
-                .pop_front()
+                .sync_answers
+                .iter()
+                .position(|(at, _)| *at == nth)
+                .map(|at| Answer::Instead(state.sync_answers.remove(at).1))
+                .or_else(|| state.script.pop_front())
                 .or_else(|| state.always.map(Answer::AfterReal));
             (state.syncs, answer)
         };
@@ -860,7 +943,25 @@ impl Publisher for Wire<'_> {
         tips: ClosureTips,
         request: &RequestId,
     ) -> CloseAnswer {
-        self.real.close(root, ticket, tips, request)
+        let (count, scripted) = {
+            let mut state = self.state.0.borrow_mut();
+            state.closes += 1;
+            state.log.push(Sent::Close {
+                ticket: ticket.clone(),
+                request: *request,
+                tips,
+            });
+            (state.closes, state.close_script.pop_front())
+        };
+        self.run_hooks(When::Close, count);
+        match scripted {
+            Some(CloseScript::Instead(code, unfinished)) => CloseAnswer { code, unfinished },
+            Some(CloseScript::AfterReal(code, unfinished)) => {
+                self.real.close(root, ticket, tips, request);
+                CloseAnswer { code, unfinished }
+            }
+            None => self.real.close(root, ticket, tips, request),
+        }
     }
 }
 
@@ -1999,6 +2100,7 @@ fn sends(wire: &WireHandle) -> Vec<(&'static str, usize)> {
                 Sent::Poll { .. } => return None,
                 Sent::Sync { request, .. } => ("sync", request),
                 Sent::Cancel { request } => ("cancel", request),
+                Sent::Close { request, .. } => ("close", request),
             };
             if !seen.contains(&request) {
                 seen.push(request);
