@@ -1,0 +1,76 @@
+# Wave 07 Cycle 07 Execution Ledger: Workers In A Sandbox
+
+Ticket: vh-pwd36 (`01M91AMB7EBV4A8Z83CFEEZSVY`), branch `manyhands/ticket/01M91AMB7EBV4A8Z83CFEEZSVY`, worktree `.manyhands/worktrees/01M91AMB7EBV4A8Z83CFEEZSVY`. Cycle document `01M9EHCY4KG9R1P69EP608BCEQ` (`6d3477b8`), design `01M9EHD0FNDB2AXT0BD8F6Q0FY` (`86591f12`), plan `01M9EHD2VX67PFGVA2A87QH0HM` (`f054033e`): revision 6, approved 2026-12-10 (decision 21), R-24 confirmed (decision 20), implementation authorized (decision 22). Execution: subagent-driven; implementer `cycle-implementer` (Sonnet 5.5, high effort); the design checkpoints of Tasks 6a and 6b and the final review on the most capable model.
+
+## Baseline
+
+- 2026-12-10: `git fetch origin`; `git merge origin/main` (`c21a5394`) into the ticket branch: already up to date at `0393905f` (the branch had merged it as `db157c91` during planning; merged, not rebased).
+- `devenv shell -- cargo check --all-features --locked`: clean, 62 s (58.9 s by Cargo).
+- Cycle 06c (vh-0z35y) is in implementation (Task 10 of 17 done at this time) and will not merge soon; this Cycle carries the inherent `SandboxRun::end` (design R-3), and whichever merges second merges `config.rs` and `worker.rs` and recomputes the counts.
+- Cargo turn-taking with the Cycle 06c session, agreed 2026-12-10: one cargo phase at a time (one implementer's run, or one gate run); each asks before starting one and says when it ends; when both wait, Cycle 06c's goes first.
+
+## Corrections
+
+Citations of design F-1 to F-14 and E-1 to E-12 re-checked at `0393905f` (Task 0 inventory). None changes a decision or a ruling.
+
+- C-1. `tests/remote_polling.rs:3663` is `:3664` (F-8).
+- C-2. `run_with` begins at `src/bin/manyhands-cli/dispatcher_tests.rs:843`; its `RunEnvironment` literal is at `:861` (F-7, E-12).
+- C-3. F-12's "no `kill` in `src/`" is wrong: `src/repository/liveness.rs:152` calls `libc::kill(pid, 0)`. There is no `process_group`, `prctl` or `keyctl`.
+- C-4. `started` spans `src/factory/run.rs:1488-1578`; its `RunRequest` literal is at `:1517` (F-5).
+- C-5. A production `FactoryConfig` literal at `src/factory/config.rs:302` (the parser's) also gains the three fields (Task 3; not a test edit).
+- C-6. `pack-objects.c:1361` is the delta candidates' size filter, not a write site (F-3); the claim stands.
+- C-7. `tests/mutation_contract.rs`'s two code lists are fixed-length arrays (`[_; 6]`, `[_; 10]`): E-6's entry in `CODES_NO_MUTATION_GOLDEN_HAS` grows its length to 11; `sandbox_unavailable` needs no entry in `CODES_NO_FIXTURE_CAN_PRODUCE` because Task 8 gives it a CLI golden.
+- C-8. `exchange_tests.rs:378`, "a flipped checksum byte", expects `PackRefused`; the scan checks no checksum, so it should keep that answer. If Task 2 finds otherwise, its changed expectation is not covered by E-10 and stops for the owner.
+- Literals and callers: `RunRequest` at `worker_tests.rs:149` (the only test literal, E-11), `run/after.rs:47`, `run.rs:1517`; `PauseInput` at `dispatcher.rs:319`, `pause_tests.rs:156`; `FactoryConfig` at `config.rs:302`, `config_tests.rs:70, 94`; `ExchangeBounds` at `exchange.rs:60`, `exchange_tests.rs:177, 457` (`..BOUNDS`); `Dispatcher::new(` at `dispatcher_tests.rs:748, 935`, `run_tests.rs:1162`, the CLI's `dispatcher.rs:596`, `tests/remote_polling.rs:3668` (unchanged by this Cycle: `with_harnesses` is a new builder method); `RunEnvironment` at the CLI's `dispatcher_tests.rs:861, 1232`.
+- The exact names of the pre-existing tests each task runs are in the controller's workspace inventory (`task0-inventory.md`) and are carried into each task's brief.
+
+## Pre-flight Scan
+
+Tasks that share a file or an interface:
+
+| Tasks | Shared | Producer against consumer | Finding |
+| --- | --- | --- | --- |
+| 1, 4, 6a | `sandbox.rs`, `sandbox_support.rs` | 1 makes `Tools` and `sandbox_or_skip` (bare check); 4 adds the builder; 6a switches the gate to `sandbox_starts` | consistent |
+| 2, 5 | `worker.rs` (`pack_worker`, `prepare_worker`) | 2 rewrites `pack_worker` with default bounds; 5 passes the bounds through `in/request` and adds the `.git` walk and K-6 | consistent; ledger line at 2 |
+| 2, 9 | `pack.rs` | 9's end-to-end row packs through 2's writer | consistent |
+| 3, 4, 6a | `Mask`, `HarnessSpec`, `RunRequest` | plan Task 3 says `refuse_sandbox_paths` answers `(Vec<PathBuf>, Vec<Mask>)` and defines `Mask`; the design (revision 4 onward, R-26) has `refuse_sandbox_paths` answer the allowed entries and `sandbox::masks` compute the masks before each spawn | conflict: ruling P-1 |
+| 3, 8 | `with_harnesses`, `status_with_harnesses`, `runnable_harnesses` | 3 produces; 8 calls them from the CLI | consistent |
+| 5, 6a | `process.rs`, the `launch` stage | 5 adds `set_parent_death_signal`, `inheritable`, `keyring_call` and `launch`; 6a adds `spawn` and the signals and exercises `launch` | consistent |
+| 6a, 6b | `host.rs` | 6a: stages, log, `pack_out` without deadline, K-8's standard-input row; 6b: `end`, the deadline, `Drop` | consistent |
+| 6a, 7 | the scratch worker, `sandbox_starts` | 6a builds both (its `sandbox_starts` needs the scratch worker); 7's `check` reuses them | consistent |
+| 7, 8 | the CLI's `dispatcher.rs`, `tests/cli/factory.rs`, `tests/support/cli.rs` (`CLI_CASES`), `tests/mutation_contract.rs`, `tests/read_contract.rs` | 7 adds `factory check`, its schema, golden and lists; 8 adds the code, its golden and `answer_run`'s check | sequential edits of the same files; consistent |
+| 7, 9 | `docs/RFC/cli-contract.md` | 7 writes the taxonomy row and counts (the inventory test reads them); 9 the rest of D-5 | consistent |
+
+Each task against itself:
+
+| Task | Finding |
+| --- | --- |
+| 1 | `sandbox_or_skip` is unused in test builds until 6a: `#[expect(dead_code)]`, removed in 6a (planned) |
+| 2 | consistent; C-8 may surface a third changed expectation |
+| 3 | its `refuse_sandbox_paths` signature and `Mask` placement conflict with the design (P-1); C-5's production literal |
+| 4 | consistent; the masks function and its test move here (P-1) |
+| 5 | consistent |
+| 6a | consistent |
+| 6b | consistent |
+| 7 | consistent |
+| 8 | Step 1 runs `every_result_code_has_a_golden_or_a_reason_no_fixture_can_produce_it` before Step 3 writes the golden that satisfies it (P-2) |
+| 9 | consistent |
+
+## Rulings
+
+- P-1. Ruling: `refuse_sandbox_paths(config, roots)` answers the allowed canonical entries (`Vec<PathBuf>`) or the problems, as the design's Part F (revision 4 onward) says; `Mask(PathBuf)` and `sandbox::masks(entries) -> Result<Vec<Mask>, MaskRefusal>` are defined in Task 4 in `sandbox.rs`, with their test rows (the masks found, a masked name that is a link) in `sandbox_tests` rather than `config_tests`; Task 6a calls `masks` before each spawn — the design is the spec and the plan's Task 3 interface predates revision 4 — cost if wrong: a function moves between two modules.
+- P-2. Ruling: Task 8 runs `every_result_code_has_a_golden_or_a_reason_no_fixture_can_produce_it` after Step 3 has written the `factory_run` golden that produces `sandbox_unavailable`, not in Step 1 — the test cannot pass before the golden exists — cost if wrong: none.
+
+## Tasks
+
+- Task 0: complete. Merge (no-op), baseline, citations (C-1 to C-8), pre-flight scan (P-1, P-2), this ledger.
+
+## Dead code
+
+## Red runs
+
+## Checkpoint records
+
+## Gate runs
+
+## Review and closure
