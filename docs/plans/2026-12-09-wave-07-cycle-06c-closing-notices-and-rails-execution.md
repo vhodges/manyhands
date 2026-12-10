@@ -72,7 +72,7 @@ Each task's own text: Task 1's row "a session whose key cannot be used before th
 
 ## Owner Decisions In Execution
 
-None yet.
+- 2026-12-10, Task 8: the owner approved two edits of existing Cycle 06b test rows that decision 5's start-failure backoff changes, as named edits E-17 (`run_tests::before_a_run`, row "a host that fails to start": expects 2 runs after two ticks, the second failure having put the worker in backoff) and E-18 (`run_tests::letting_go`, row `a_later_run_is_told` (a): the skewed clock steps past the 30-minute backoff between its two ticks, so the row still proves the forgotten `run:` wait is told again).
 
 ## Rulings
 
