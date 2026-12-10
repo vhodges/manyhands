@@ -145,6 +145,8 @@ Each task's own text: Task 1's row "a session whose key cannot be used before th
 - 13-2 (Task 13): setup's step 4 now observes the host of a set-up repository too (R-30), so a set-up repository with no selected key answers `no_selected_key` where setup used to prune it silently; a factory with no selected key cannot poll, so saying so is the honest answer — cost if wrong: a rerun of setup without a key reports a code it did not before.
 - 13-3 (Task 13): carried finding 5's check before resending covers a recorded poll left by an earlier run; a poll setup sends fresh is unchanged — cost if wrong: none (a fresh poll was already preceded by the cancelled check).
 - 14-1 (Task 14): the plan's `BeforeCloseSent` hook is `WireHandle::before_close(2, ..)`, as `act_tests` uses it (`run::crash::Where` has no such point); the peer pushes ticket three's published ticket branch there, as the plan says — cost if wrong: none.
+- 16-1 (Task 16): the amendments follow the code where it differs from the Cycle document, in the seven places Task 16's report lists (idle excused only by `run:`, ruling 12-4; `reconfirmation_required` never answered; the unseen-closure row, ruling 7-11; clear requests taken only with a host, ruling 10-6; three ranks in the notice order; the timeout checked in the run's own row and at each one-second step; a comment-only ticket `already_applied`, ruling 9-3) — cost if wrong: an amendment describes the code rather than the promise.
+- 17-0 (Task 17): the static gates are not rerun at Step 1, since the last code commit (`084448ee`) passed them and only documents changed since; they run after the fix wave. The final whole-branch review is split into three reviews on the most capable model, by area of production code (A: the close with tips, the factory's close and the close action, with the security lens; B: the dispatcher, store, rails and notices; C: clears, status, setup, the CLI, schemas and the amendments), because the branch's diff (85 files, 25,270 lines) is too large for one reviewer to read whole; each triages the deferred minors of its area — cost if wrong: a defect between areas is caught only if one reviewer follows the call across.
 - P-3: Task 11 removes the `--watch` and `--id` refusals and their tests (E-4) and makes them work; Task 12 rewrites every remaining text that names Cycle 06b, the help summaries for `--watch` and `--id` included — the File Map gives the texts to Task 12 — cost if wrong: for one task the help says `--watch` arrives with Cycle 06b while it works.
 
 ## Dead Code
@@ -173,6 +175,8 @@ Each task's own text: Task 1's row "a session whose key cannot be used before th
 - Task 12: complete (`b287433e`..`17211fa5`). `Until::{Stopped, OneRun, Idle}`, `Dispatcher::until`, `StopReason::{Once, Idle}`; the event `cleared` given the design's members; every event and `stopped` with `once` and `idle` pinned by `each_event_reads_as_designed`; the texts F-19 lists rewritten (the CLI's `--once` and `--until-idle` now name Cycle 07; the contract rows and an amendment); E-5, E-6, E-7, E-11. Step 3's grep leaves only Cycle 06b history: `store.rs:30, 598, 632`, `records.rs:321`, `run/act.rs:405`, `run/after.rs:344`, `run/clear.rs:805, 829`, `clear.rs:81`, test comments and names that say what Cycle 06b built, and `docs/RFC/cli-contract.md:1109` (a dated amendment). Tests red then green by exact name (one test written after the code, declared). Rulings 12-1 to 12-4. Task review: 1 Important (idle matched told waits by ticket only), fixed in round 1 (`17211fa5`) and re-reviewed clean; 6 Minor deferred.
 - Task 13: complete (`5c0e355e`..`e2264f00`). Carried finding 1: the dispatcher counts Git failures of the tick's recording and a run's `recorded` in memory and tells `record:<repository>` with `record_failed` at the second in a row, forgetting it when a recording succeeds; finding 2: setup's host check runs for a set-up repository too, before `prune`, and its `host_replacement_required` message names the command of ruling 13-1; finding 5: setup checks `cancelled` before resending a left-over poll and keeps its row. Three new tests red then green by exact name; E-19 and E-20 applied after the owner's approval (`e2264f00`), the two rows and five neighbouring setup and dispatcher tests green by exact name; no `tests/cli/factory.rs` case runs setup on a set-up repository. Rulings 13-1 to 13-3. Task review: approved, 4 Minor deferred; the E-19/E-20 diff checked by the controller against the approved wording.
 - Task 14: complete (`429ad8c0`..`5851943f`). `review_approve_and_close` (A-14) drives three tickets through implementer, reviewer (the queue's owner told under `notify`), a person's approval and the closer: one closed by the dispatcher's identity on the bare remote's primary with no worker and its branch removed; one handed back `content_changed` with no close sent and its status unwritten; one handed back `close_refused` after a peer's push at `before_close(2, ..)` with the primary unmoved. Passes on Tasks 1 to 13 with no production change; `implement_refuse_and_park` green; two deliberate wrong expectations went red and were reverted. `RunWorld::with_agents` added as a helper. Ruling 14-1. Task review: approved, 6 Minor deferred.
+- Task 15: complete (`38291663`..`084448ee`). `factory_publishes_and_closes_over_ssh` (A-15) in `remote_polling`: setup approves the host over SSH, definitions with a closer, a queue and `close` on `merge_ready` approved, a peer's ticket at `merge_approved`, a host defined over the public `WorkerHost`, `prepare_worker` and `pack_worker` with a harness that sets `merge_ready`; the dispatcher closes it over SSH: the remote primary holds the closure by `Manyhands Factory <noreply@manyhands.invalid>` with no worker, the ticket branch is gone, and `ssh_privacy` finds nothing in the events, the store or the logs. About 9 s; red with a wrong closer identity, then green. Task review: approved, 3 Minor deferred.
+- Task 16: complete (`084448ee`..`3134f8bd`). D-1 in `docs/RFC/implementation-queues.md`, D-2 in `docs/RFC/cli-contract.md`, D-3 in `docs/RFC/git-workflow-and-conflict-recovery.md`, dated 2026-12-10 and naming this Cycle; 223 claims cited (Amendment Citations below), 8 code-only. Ruling 16-1. Task review: 42 claims sampled, all supported; approved, 5 Minor deferred (wording, for the fix wave).
 
 ## Red Runs
 
@@ -181,6 +185,277 @@ Each task's own text: Task 1's row "a session whose key cannot be used before th
 - Task 7, `factory::act_tests::the_close_action`: phase 1, 29 rows, all red against an empty `close` arm (85 s); phase 2, the changed table (rows 2 and 3 folded; 13 and 21 folded into K-13 unit tests `factory::run::act::judge_tests`; rows 4, 5, 6, 17, 22 reworked per 7-2 and 7-3; three new rows) red again with the arm emptied, then green (146 s). Test-support edits under P-1/E-14: `Wire`'s `answer_close`, `before_close`, `answer_sync(nth, code)`, `closes`, `order` and `Sent::Close`, and the `sends()` helper's `Close` arm.
 - Task 3: 16 tests red against stubs, then green; the `counts_follow_the_rules` rows that expect nothing counted are controls, and a mutation check (dropping the `rate_limited` exclusion and one reached-host end) made that test and the migration test fail.
 - Task 10, `factory::clear_tests::clearing`: phase 1, 32 rows, all red against the waiting arm (67 s); phase 2, the reworked table (ruling 10-1) red again with stubs for `park_ready` and `combine`, and the two new unit tests red; then green (82 s).
+
+## Amendment Citations (Task 16)
+
+Each claim of D-1 to D-3 (`3134f8bd`) with the test or line that shows it, as Task 16 recorded them; claims marked code-only have no test. Re-checked after Task 17's fix wave.
+
+Abbreviations: `AT` act_tests.rs, `RT` rails_tests.rs, `CT` clear_tests.rs, `UT` until_tests.rs, `NT` notices_tests.rs, `TT` repository/closure/tips_tests.rs, `FCT` repository/mutation/bind/factory_close_tests.rs, `LF` repository/mutation/bind/lifecycle_factory.rs, `PR` repository/promotion/run.rs, `disp` factory/dispatcher.rs, `rec` factory/records.rs, `act`, `after`, `passed`, `clr` factory/run/{act,after,passed,clear}.rs, `clrcmd` factory/clear.rs, `BD` bin/manyhands-cli/dispatcher.rs, `BDT` its dispatcher_tests.rs. All paths are under `src/` unless they start with `tests/`; `AT`, `RT`, `CT`, `UT`, `NT` and the `factory/` files are under `src/factory/`. A row of a table test is cited by its file line (the label), the test being the function above it: `AT 205` is a row of `actions_after_a_run` (`AT:202`); `AT 949-1060` are rows of `the_close_action` (`AT:946`); `RT 219-307` are rows of `the_rails` (`RT:216`); `CT 753-877` are rows of `clearing` (`CT:672`); `UT 376`, `499` are the tables of `once_stops_after_the_first_run` and `until_idle_stops_when_nothing_is_left`.
+
+#### D-1a: The factory directory
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 1 | `run_timeout_minutes` 1 to 1,440, default 180; `max_runs` 1 to 1,000, default 15; `rate_limit_backoff_minutes` 1 to 1,440, default 30 | `factory/config.rs:34-42, 331-345`; `config_tests::the_rails_keys_parse` (`config_tests.rs:141`, rows for each bound and the absent row) |
+| 2 | A non-integer is `wrong_type`, an integer outside the range `out_of_range`, keyed by the key's name | `config.rs:457-471`; `config_tests.rs:141` rows "a string timeout", "a float max_runs", "a zero timeout", "1001 runs" |
+| 3 | The template names each key once as a commented example line that parses once uncommented | `config.rs:57-66`; `config_tests::the_template_names_the_rails_keys` (`config_tests.rs:265`) |
+| 4 | The skill and plugin sources and the sandbox's extra paths are still unknown keys and a problem | `config.rs:326-349` (only the named keys parse; `other` is `UnknownKey`) |
+| 5 | The `rails` migration runs in one transaction and rebuilds the run records (kind `clear`, steps `acting` and `clearing`, outcome `cleared`, action, ending, reached host) | `factory/store.rs:627-691`; `records_tests::the_rails_migration_upgrades_cycle_06bs_store` (`records_tests.rs:1885`) |
+| 6 | `reached_host` is 1 for a Cycle 06b run that ended `exited`, `interrupted`, `failed:harness_failed`, `failed:pack_failed`, and for a run unended at `running` or later | `store.rs:654-665`; `records_tests.rs:1885` |
+| 7 | The owed write can be a `close`; each notice told is kept by recipient, every old row the operator's | `store.rs:670-692`; `records_tests.rs:1885` |
+| 8 | It adds the owed notices and attempts, worker backoffs, clear requests, the run a ticket's runs are counted after, the operator's resolutions of parks | `store.rs:693-730` (`notice_outbox`, `notice_attempts`, `worker_backoffs`, `clear_requests`, `ticket_counts`, `park_resolutions`) |
+| 9 | It runs once and keeps every row | `store.rs:733-738`; `store_tests::the_store_is_private_and_migrates_once` (`store_tests.rs:289`); `records_tests.rs:1885` |
+| 10 | `factory run` migrates the store | `BD:566` (`open_or_create`), `store.rs:306` |
+| 11 | `factory clear` migrates it when it writes a request | `clrcmd:160-190`; `clear_tests::a_clear_migrates_a_cycle_06b_store` (`CT:488`) |
+| 12 | `factory status` opens a store as it is and reads an unmigrated one as holding none of it | `store.rs:283-285` (`open_existing` migrates nothing); `status_tests::status_of_a_cycle_06b_store_holds_none_of_this_cycles_records` (`status_tests.rs:1084`) |
+
+#### D-1b: The dispatcher
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 13 | A published run reads the status at the published branch tip, or the published primary when the branch has none, and the workflow's action for it | `act.rs:34-42`; `passed.rs:239-247` |
+| 14 | With no approved workflow the run waits at `published` and the operator is told once under `run:` with `workflow_missing` | `passed.rs:239-242`; `AT 221` |
+| 15 | With no action it goes to letting go with outcome `published` | `passed.rs:249-264`; `AT 209` (control) |
+| 16 | With an action it goes to `acting` with the action recorded in the same transaction | `passed.rs:253-265`; `AT 205` |
+| 17 | The action is decided once; a restart at `acting` or `published` does what is recorded | `act.rs:54-60`; `AT 229`, `AT 233` |
+| 18 | A status a person set during the run, merged at publication, is the status acted on | `AT 213` |
+| 19 | A run that made no commit, was flagged or was parked has no action | `passed.rs:65-82, 250` (only `finish_published` sets outcome `published`); `AT 217` (flagged control). Parked: code only |
+| 20 | `notify` owes the person one notice with reason `notify`, subject `notify:<repository>:<ticket>:<run>`, and goes to letting go in the same transaction | `act.rs:67-108`; `AT 205`; `NT 383-393` (`TICKET_SUBJECTS`) |
+| 21 | A run whose `notify` result is recorded tells nobody again | `act.rs:77`; `AT 225` |
+| 22 | An action never writes the status; a handed-back ticket keeps it | `act.rs:331-360` (no status write); `AT 977` ("the status kept"), `record_removed_status_kept` (`AT:933`) |
+| 23 | The lock is checked before the action, each publication, owing the close and each sending | `act.rs:367, 511, 578`; `run.rs:1108`; `AT 1048` |
+| 24 | Step 1 polls and records | `act.rs:378` |
+| 25 | Step 2 brings in, removes the worker record when the branch names it, publishes at most four sendings until the branch equals its copy, contains the primary, names no worker | `act.rs:385-464, 239-247, 396-404`; `run.rs:128`; `AT 949`, `AT 957` |
+| 26 | The closed ticket carries no worker record on the primary | `AT 949`; `record_removed_status_kept` (`AT:933`) |
+| 27 | A conflict bringing in or at a publication hands back with `conflict` | `act.rs:388-393, 429-434`; `AT 965` |
+| 28 | A deleted published branch hands back with `remote_branch_deleted` | `act.rs:423-428`; `AT 969`, `AT 1004` |
+| 29 | A ticket closed already, or `ticket_closed` at a publication, is `closed_elsewhere` and no close is sent | `act.rs:222-234, 422, 481-483, 548-559`; `AT 973`, `AT 1000` |
+| 30 | A primary that moves at every sending leaves the run at `acting`, told once with `primary_moving` | `act.rs:465-475`; `AT 961` |
+| 31 | Step 3: T and P, the approval check with records read after steps 1 and 2 and the tick's workflow; a void hands back with the check's reason | `act.rs:476-508`; `AT 977`, `AT 980`, `AT 984` |
+| 32 | Step 4: the close is owed under a new request ID with T and P, stored before it is sent | `act.rs:515-535`; `AT 1052` |
+| 33 | It closes no ticket whose approval was not checked against the tips the close is given | `act.rs:476-536` (the only path to `send_close` from `close`); code only |
+| 34 | A hand-back is told to the person under `handback:` with its reasons; result `handed_back`; event printed; the run goes to letting go | `act.rs:249-265, 331-360`; `AT 977-1004`; `NT 383-393` |
+| 35 | The publisher's `close` calls `factory_ticket_close` and answers the code and whether the registry holds an unfinished closure operation | `disp:122-176`; `repository/mutation/execute.rs:107-145` |
+| 36 | The call is `ticket close` through the request boundary, for the dispatcher alone, no `Mutation` names it | `execute.rs:96-123`; `LF:1-45` |
+| 37 | The tips are members of the request's digest; other tips with the same ID answer `request_mismatch` | `LF:146-162`; `FCT` row "different tips are different requests" (`FCT:1159`, table `FCT:1225`) |
+| 38 | No confirmation for the factory's close; `ticket close` from every front end still needs it | `LF:133-135`; `FCT` rows "ticket close still needs its confirmation (control)", "it closes with no confirmation" (`FCT:583, 626`) |
+| 39 | A request not begun previews first and writes nothing for a blocked preview or a ticket branch that is not T (`external_change`) | `LF:84-117`; `FCT` rows "a context that moved" (`FCT:696`), "a ticket a person closed" (`FCT:767`), "an operation in the way" (`FCT:796`) |
+| 40 | The same request ID returns a finished request's stored answer and continues an unfinished one with its tips | `FCT` row "a finished request answers again" (`FCT:672`), "cancelled before the checkpoint" (`FCT:832`) |
+| 41 | A non-transient answer finishes the request whatever its operation did; a transient one leaves it unfinished | `LF:120-126`; `PR:1734-1749`; `tips_tests::transient_stops_are_those_whose_code_is_k1s_list` (`TT:1452`) |
+| 42 | After every answer it polls and records; only a failing store or a key code stops the handling | `act.rs:582-589`; `AT 1012`, `AT 1016` |
+| 43 | It reads whether the primary shows the ticket closed and by whom (`closed_by` the dispatcher's identity is this close's) | `act.rs:205-218, 591-593`; `AT 1036` |
+| 44 | It reads whether the registry holds the closure operation unfinished | `disp:147-176`; `execute.rs:133-145` |
+| 45 | The effect is chosen by those states, then by the code | `act.rs:150-193`; `judge_tests::k13_chooses_by_state_then_unfinished_then_code` (`act.rs:694`) |
+| 46 | A close the answer pays is marked paid in the transaction that records its result | `act.rs:299-327`; `rec:853` (`StepChange.paid`) |
+| 47 | Closed by this close, nothing unfinished: result `closed`, `closed` printed | `act.rs:610-627`; `AT 949` |
+| 48 | Closed by this close, unfinished, transient code: not paid, sent again at the next tick before any poll, code told once under `run:` | `act.rs:153-157, 665-682`; `run.rs:1292-1330`; `AT 1032` |
+| 49 | Closed by this close, unfinished, other code: `closed`, cleanup recorded, one `close:` notice | `act.rs:157, 267-286, 610-627`; `AT 1036` |
+| 50 | Closed by a person: `closed_elsewhere`, with the `close:` notice when an operation is left | `act.rs:158-160, 628-640`; `AT 1040`, `AT 1000` |
+| 51 | Not closed, key code: the dispatcher stops with that code, the close stays owed | `act.rs:162-167, 669-671`; `AT 1024` |
+| 52 | Not closed, other transient code: sent again next tick, told once under `run:`; a second `cancelled` is a stop | `act.rs:168-177, 665-682`; `AT 1008`, `AT 1020` |
+| 53 | Not closed, `ok`, `already_applied`, `discovery_pending` with no closure to see: not paid, sent again | `act.rs:178-185, 683`; `k13_chooses_by_state_then_unfinished_then_code` (`act.rs:694`: `ok`, `already_applied`, `discovery_pending` with no closure give `Unseen`); no table row |
+| 54 | Not closed, nothing unfinished: handed back, `close_refused` for `external_change` and `merge_required`, else the code | `act.rs:186-190, 197-202, 641-643`; `a_refusal_of_the_tips_is_close_refused_and_any_other_code_is_itself` (`act.rs:762`); `AT 992`, `AT 996` |
+| 55 | Not closed, unfinished, any other code: `close_stopped` with the code, printed, one `close:` notice, never sent again | `act.rs:186-188, 644-664`; `AT 1028`, `AT 1020` |
+| 56 | A run whose action notified, handed back or stopped its close lets go whatever `take` says | `after.rs:807-823`; `AT 205` and the hand-back rows |
+| 57 | The worker record is removed and published when there is one; the hold is released | `after.rs:843-879, 669-707`; `AT 205` |
+| 58 | A closed ticket has only its hold released | `after.rs:776-779` |
+| 59 | `end(grace)` asks the host to end the harness without blocking, no-op for an ended run; `RateLimited` is the host's report; the signals are the host's | `worker.rs:170-188` |
+| 60 | The dispatcher asks once, with 60 s; the ending is recorded in one transaction before the host is asked; `ending_run` printed | `rails.rs:95-141`; `disp:72`; `RT 219`; `a_run_is_due_at_its_deadline_and_the_events_print` (`RT:1356`) |
+| 61 | A run past the timeout is asked to end at its row in a tick and at each one-second step | `after.rs:79`; `rails.rs:48-53, 145-153`; `disp:3010`; `RT 219`, `RT 227` |
+| 62 | It ends `timed_out` whatever the host reports unless `RateLimited` | `rails.rs:83-88`; `RT 219`, `RT 231` |
+| 63 | Its work is packed out, checked and published as any run's | `RT 219` |
+| 64 | Which ends reached the host | `rec:217-262`; `the_ends_write_reached_host` (`RT:1321`); `RT 283` |
+| 65 | A ticket's counted runs: kind `run`, reached the host, ended, after the clear's run, not `rate_limited` | `rec:2630-2653`; `counts_follow_the_rules` (`records_tests.rs:2808`); `stuck_and_the_baseline_follow_the_ends` (`RT:1425`) |
+| 66 | Counted across the ticket's agents | `rec:2648-2653` (no agent in the query) |
+| 67 | A counted run made no commit when `no_change` or `interrupted`, `timed_out`, `stopped`, `failed:harness_failed`, `failed:pack_failed` | `rec:2666-2672`; `RT 1182`, `RT 1486` |
+| 68 | Unreached, release, clear and `rate_limited` runs count for nothing and break no row | `rec:2648-2653`; `RT 1500`, `RT 1515`, `RT 283` |
+| 69 | Stuck at `max_runs` counted runs, or two counted runs with no commit, unless the ticket is closed or the run closed it | `rails.rs:30-44`; `after.rs:783-796, 884-892`; `RT 235`, `RT 239`, `RT 243`, `RT 247`, `RT 251` |
+| 70 | The run lets go whatever `take` says, the mark is written with the release, `stuck` printed | `after.rs:669-707, 816-823`; `RT 235` |
+| 71 | Its person and the operator are told once; no worker takes it until cleared | `disp:2537-2585`; `choose.rs:367-378`; `NT 450` (row `stuck`); `RT 235` ("not taken again") |
+| 72 | Backoff after a `rate_limited` run | `rails.rs:210-265`; `RT 255` |
+| 73 | Backoff after a second run in a row whose host failed to start it; `not_started` neither fails nor breaks the row | `rails.rs:223-234`; `rec:2721-2745`; `RT 263`, `RT 267`, `RT 271`, `RT 275`, `RT 279` |
+| 74 | `host_failed` tells the operator once under `worker:<worker>` | `rails.rs:246-259`; `RT 263` |
+| 75 | The backoff is written with the run's end, from the earlier of the run's end and the clock, never recomputed | `rails.rs:217-245`; `rec:2690-2717`; `RT 259`, `RT 842`, `RT 851` |
+| 76 | `backing_off` is printed | `rails.rs:260-264`; `RT 1356` |
+| 77 | A worker in backoff makes no choice and keeps its ticket | `choose.rs:200`; `RT 255`, `RT 851` |
+| 78 | A run that reaches the host forgets the `worker:` subject | `rails.rs:224-226, 195-199`; `RT 263` |
+| 79 | This bounds Cycle 06b's host-keeps-failing limit | follows from 73 to 77; `RT 263`, `RT 271` |
+| 80 | Stop requests are taken at the start of a tick, each one-second step and before each notice; the strongest kind is kept | `disp:1491-1500, 1562, 2748-2757, 3010`; `RT 295`; `a_stop_between_notices_ends_the_telling` (`NT:1075`) |
+| 81 | A `stop_now` ends every live run at `started` or `running` of a listed repository once, with `stopped` and 60 s | `rails.rs:95-141, 158-181`; `RT 287` |
+| 82 | Then it stops as for `stop`: no run begins, no clear is taken, runs in flight finish, it stops when none is at `running` in a listed repository | `disp:1680, 3039-3053, 3126-3140`; `RT 287`, `RT 303` |
+| 83 | A `stop_now` with a `stop`, or during a drain, ends the runs too | `disp:1495, 3010`; `RT 291`, `RT 295` |
+| 84 | Such a run ends `stopped` unless `RateLimited`, is published, counts as no commit | `rails.rs:83-88`; `rec:2666-2672`; `RT 287`, `RT 1486` |
+| 85 | Narrows 06b's stop-seen-between-ticks limit | `disp:2995-3030` (steps), `2748-2757`; `RT 227` |
+| 86 | `factory clear` records a request and the dispatcher carries it out | `clrcmd:160-190`; `clr:125`; `tests/cli/factory.rs:2642` (`factory_clear_records_a_request`) |
+| 87 | Requests are taken at a hosted tick after the owed writes and polls, before the runs, unless a stop or a drain | `disp:1580, 1676-1695`; `CT 765` |
+| 88 | A request waits while an unlisted run of its ticket is unended in a listed repository, or a clear run is unended | `clr:140-175`; `CT 757`, `CT 761`, `CT 1479`, `CT 1529` |
+| 89 | A request an earlier clear run covered is finished with its result | `clr:220-255`; `CT 769` |
+| 90 | A request that lists no part is finished with `nothing_to_clear` | `clr:184-196`; code only |
+| 91 | One `clear` run, no worker, no agent, at `clearing`, per repository with parts | `clr:197-205`; `CT 753`, `CT 873`, `CT 1047` |
+| 92 | Parts in order flag, park, stuck mark, waiting run | `rec:433-451`; `clr:366-380`; `what_a_clear_lists` (`CT:157`, row "a flag, a park and a stuck mark of one repository come in order"); `CT 777` |
+| 93 | A waiting run is at `returned` with pack out owed and failing (listed) or unended at any step (delisted), owing no unpaid write | `clrcmd:83-103`; `CT:157` rows ("a run at returned...", "an unended run, at running, of a repository factory.toml no longer lists", "such a run that owes an unpaid sync is not listed") |
+| 94 | It is ended `failed:cleared`, `no_change`, hold released, before its refs are deleted; the record is removed and published as letting go does | `clr:830-905`; `CT 841`, `CT 845`, `CT 853` |
+| 95 | A part no longer so is `nothing_to_clear` | `clr:664-700`; `CT 849`, `CT 865` |
+| 96 | Each part is recorded done with its store change; a restart goes on from the next | `clr:361-430`; `CT 837` |
+| 97 | A part's subject is forgotten for every recipient when cleared, `run:` when the result is `cleared` | `clr:541-552, 476-490`; `CT 753`, `CT 1389`, `CT 1422`, `CT 1640` |
+| 98 | A run's result is the first that is neither `cleared` nor `nothing_to_clear`, else `cleared` if any, else `nothing_to_clear` | `clr:40-55`; `a_requests_result_combines_its_runs` (`CT:549`) |
+| 99 | The clear run ends with outcome `cleared`, prints `cleared`, owes one `clear:` notice for another result; the last run finishes the request | `clr:432-512`; `CT 1011`, `CT 1020`, `CT 1047`, `CT 1364`, `CT 1394` |
+| 100 | A request is taken only by a dispatcher with a host, so none is carried out in this release; status lists it as pending | `disp:1456` (`with_host`, no caller outside tests), `1580, 1689`; `status_shows_runs_marks_backoffs_and_clears` (`status_tests.rs:520`) |
+| 101 | `--once`: no run of kind `run` while one is unended or one it began ended having reached the host; an unreached run does not count | `disp:2036-2060, 2343-2366`; `UT 376` rows 1 and 3 |
+| 102 | It stops with `once` at the end of the tick at which such a run has ended | `disp:1853-1866`; `UT 376` row 2 |
+| 103 | `--until-idle`: stops with `idle` after the notices when no worker chose, none in backoff holds a ticket, no clear untaken, every owed notice attempted, every unended run waits on a told `run:` reason | `disp:1868-1919`; `UT 499` rows |
+| 104 | The name is the `factory.toml` name, the registered name or the URL's last segment | `disp:1921-1943`; `UT 499` rows "a run: wait told under another repository's name does not excuse this run", "a clear notice... excuses no clear run" |
+| 105 | Neither applies to a dry run, a tick that took a stop, or a draining dispatcher | `disp:1827`; code only |
+| 106 | Both stop as a stop request does | `disp:3126-3140`; `UT 376` row 1 |
+| 107 | `once` and `idle` have code `ok` and are told to nobody | `disp:556-575`; `once_and_idle_are_not_causes` (`UT:292`) |
+| 108 | The CLI's `--once` and `--until-idle` still answer `command_unavailable` with the Cycle 07 text | `BD:514-526`; `tests/cli/factory.rs:2394, 2400`; `run_refuses_before_the_lock_in_order_and_creates_nothing` (`BDT:1281`, rows at 1296-1305) |
+| 109 | An owed close is sent again under its ID and tips after the other owed writes and before the tick's polls | `run.rs:1247, 1292-1330`; `disp:1603-1612`; `AT 1052`, `AT 1056` |
+| 110 | A run at `acting` does the recorded action; `notify` tells nobody again; an unpaid close is sent again; a close not yet owed is prepared again | `run.rs:1394`; `act.rs:45-61`; `AT 225`, `AT 229`, `AT 1060` |
+| 111 | A clear run at `clearing` goes on from the first part not done | `clr:361-430`; `CT 837` |
+| 112 | A resolution recorded after the clear run began is not judged again; an earlier one is not trusted | `clr:711-718`; `CT 817`, `CT 837` |
+| 113 | A run being ended when the dispatcher stopped ends with its recorded ending | `rails.rs:76-78`; `after.rs:175, 377`; `RT 307` |
+| 114 | A backoff is read as written | `rec:2690-2717`; `RT 259` |
+| 115 | The seven events are one line each with their members; `once` and `idle` join the stop reasons | `disp:631-790, 1007-1090, 502-552`; `each_event_reads_as_designed` (`UT:258`) |
+| 116 | `run_ended` is printed at every end but a clear run's own; its `end` gains `timed_out`, `stopped`, `rate_limited`, `failed:cleared` | `run.rs:1764-1775`; `clr:869` (the only `ended(...)` call in `clear.rs`; the clear run's end prints `cleared`, `clr:487`); `rec:217-246`; `RT 219`, `RT 255`, `CT 841` |
+| 117 | `unreadable` applies when the governing repository's clone is missing, not registered or changed | `factory/pause.rs:205-216`; `skips_and_pauses` rows (`pause_tests.rs:416-436`) |
+| 118 | A governing repository skipped for another reason (CI rule unconfirmed) does not pause what it governs | `pause.rs:205-216`; `pause_tests.rs` row "a hub skipped for its CI rule still governs the repository it serves" (`pause_tests.rs:390`) |
+| 119 | No host in production: `Dispatcher::with_host` has no caller outside tests; a tick without a host runs no step | `disp:1456, 1580` (grep: no caller in `src/bin`) |
+| 120 | A close that stops after its checkpoint is told, never sent again, its operation left unfinished | `act.rs:644-664`; `AT 1028`, `AT 1036`; `TT` rows "the primary moved at the checkpoint hook" (`TT:1081`), "a peer pushed the ticket's branch after the checkpoint" (`TT:1203`) |
+| 121 | `operation resume` sends it again as a close with no tips | `PR:436-451` (`tips: None`); `TT:1238` comment; see concern 2 |
+| 122 | A person's push after the synchronization stops the guarded removal; the ticket is closed and published | `TT:1203` (row "a peer pushed the ticket's branch after the checkpoint") |
+| 123 | A run owing a write in an unlisted repository is neither listed by `factory clear` nor waited for, and stays | `clrcmd:83-86`; `CT 857`; `CT:157` row "such a run that owes an unpaid sync is not listed" |
+| 124 | A park cleared in the store only leaves what its run brought into the clone's ticket branch | `clr:698-704`; `CT 821`, `CT 825` (nothing published) |
+| 125 | Notices are told at least once: a stop between the command and its record tells it again | `disp:2837-2935`; see concern 5 |
+| 126 | The timeout reads the dispatcher's clock, the wall clock in production | `BD:579` (`SystemClock`); `rails.rs:145-153` |
+| 127 | A backoff is per worker | `store.rs:706-711` (`worker_backoffs`, one row per worker) |
+| 128 | A clear takes effect only while a dispatcher runs | `clr:125`; `disp:1580`; `status_tests.rs:520` (pending clears listed) |
+| 129 | `--watch` reads every second | `BD:1376` (`WATCH_INTERVAL`); `watch_prints_on_change_until_interrupted` (`BDT:671`) |
+
+#### D-1c: The approval check
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 130 | The dispatcher does not hold the repository's lock from the check through the close; the lease is the library's | `repository/coordination.rs:140` (`repository_lease` is `pub(super)`); `act.rs:363-536` (no lease taken); code only |
+| 131 | The check runs against T and P read after the dispatcher's poll and publication | `act.rs:453-475, 239-247, 476-508` |
+| 132 | The close is given the same two commits as `ClosureTips` | `act.rs:529-533`; `repository/closure/mod.rs:424` |
+| 133 | It refuses before its checkpoint, writing nothing or only its answered record, when the ticket's branch is not T or the primary is not P | `PR:723-727`; `TT` rows "the clone's ticket branch moved", "tips name an untracked primary" (`TT:765, 785`); `FCT` rows "a context that moved" (`FCT:696`), "a primary that is not the tips'" (`FCT:729`) |
+| 134 | It never merges what moved after them | `TT` rows "a peer pushed the primary" (`TT:888`), "a peer pushed the ticket's branch" (`TT:836`), "a poll brought the moved primary in" (`TT:1119`) |
+| 135 | The dispatcher checks the machine's lock before each publication, the close and each sending | `act.rs:367, 511, 578`; `run.rs:1108` |
+| 136 | No confirmation | `LF:133-135`; `FCT:583, 626` |
+| 137 | A void or missing approval hands back with the check's reason and tells the person | `act.rs:502-508`; `AT 977`, `AT 980`, `AT 984` |
+| 138 | A close that stops is judged by what it did; ended before checkpoint hands back with `close_refused` for a refusal | `act.rs:150-193, 197-202`; `AT 992`, `AT 996` |
+| 139 | A transient stop is sent again under the same ID and tips | `act.rs:153-177`; `AT 1008`; `TT` row "a transient stop after the checkpoint" (`TT:1297`) |
+| 140 | Any other stop after the checkpoint is reported and never sent again, operation left to recovery | `act.rs:644-664`; `AT 1028`, `AT 1036` |
+| 141 | A closure with the dispatcher's identity as `closed_by` is this close's and is `closed` whatever stopped after it | `act.rs:152-157, 205-218`; `AT 1036` |
+| 142 | The merge the check judges is the merge of T and P that the close performs | `TT:1066-1068` (comment "The closure merged over the primary the tips named"), row "nothing moved" (`TT:738`) |
+
+#### D-1d: Safety rails, notices and operating commands
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 143 | The dispatcher sends no signal itself, only asks the host | `worker.rs:183-187`; `rails.rs:133` |
+| 144 | A run counts toward the maximum only when it reached the host | `rec:2648-2652`; `RT 283`, `RT 1515` |
+| 145 | A rate-limited run counts toward nothing, is published as any run's, and its worker rests | `rec:2648-2652`; `RT 255`, `RT 1500` |
+| 146 | A ticket whose run closed it is never made stuck | `after.rs:783, 884-892`; `RT 247`, `RT 251` |
+| 147 | Stuck at `max_runs` counted runs or two counted runs with no commit | `rails.rs:37-41`; `RT 235`, `RT 239`, `RT 1450-1486` |
+| 148 | A ticket's person: assignee at the published branch tip, else at the published primary, else the queue's owner, else the operator | `factory/recipients.rs:29-54`; `who_is_told` (`NT:450`, rows 1 to 4) |
+| 149 | An invalid assignee or owner is passed over; a ticket whose file is at neither tip goes to the operator | `recipients.rs:30-54`; `NT:450` rows "an invalid assignee is passed over...", "a ticket whose file is at neither..." |
+| 150 | Recipients are resolved when a notice is told, not owed | `disp:2666-2705, 2782-2829` |
+| 151 | A person whose identity is the operator's is told once, as the operator | `disp:2820-2828`; `NT:450` row "an assignee that is the operator..." |
+| 152 | `flag:`, `park:`, `stuck:` go to the person and the operator; `notify:`, `handback:` to the person; `close:`, `clear:`, `worker:`, `record:` to the operator | `NT 383-393` (`TICKET_SUBJECTS`) and `who_is_told`; `act.rs:96, 260, 273`; `rails.rs:246-252`; `disp:2579` |
+| 153 | `run:` also says `workflow_missing`, `primary_moving` and the code of a close sent again | `passed.rs:240`; `act.rs:373-375, 473, 672` |
+| 154 | The notice command runs once per recipient with `MANYHANDS_NOTICE_RECIPIENT` | `factory/notice.rs:180`; `disp:2850-2857` |
+| 155 | A recipient is told once per reason; a new reason tells again; a failed recipient is retried, a told one is not | `told_once_per_recipient_and_reason` (`NT:643`) |
+| 156 | A step's notices are written in the step's transaction and told from the store; the owed notice is removed with the last recipient's record | `rec:829-870` (`StepChange.notices`); `disp:2837-2935`; `the_outbox_survives_a_stop` (`NT:729`) |
+| 157 | Flags, parks and stuck marks are told from the ticket's state at every tick | `disp:2537-2585` |
+| 158 | A notice owed for an unlisted repository goes to the operator alone with an empty repository name | `disp:2399-2415`; ruling 5-1; code only |
+| 159 | One order: never attempted (owed first), then told, then failed, each oldest first | `rec:2401-2433`; `a_failing_recipient_does_not_starve_the_rest` (`NT:951`) |
+| 160 | 60 s per tick spent on notice commands, none started with less than 30 s left | `disp:51, 56, 2725`; `notices_keep_to_the_budget` (`NT:832`) |
+| 161 | Before each notice: a stop request (kept with its kind), a lost lock, a Ctrl-C made since the telling began | `disp:2748-2767`; `a_stop_between_notices_ends_the_telling` (`NT:1075`) |
+| 162 | `record:<repository>` is told once when recording fails on Git at two ticks in a row, forgotten when it succeeds | `disp:64, 2462-2494`; `a_recording_that_fails_twice_is_told` (`dispatcher_tests.rs:3673`) |
+| 163 | `factory clear` finds the ticket across every repository the store holds, listed or not, and lists flag, park, stuck mark and waiting runs | `clrcmd:107-157`; `what_a_clear_lists` (`CT:157`) |
+| 164 | Nothing to clear answers `already_applied` and writes nothing; otherwise one request and `ok` with its ID | `clrcmd:160-195`; `tests/cli/factory.rs:2596, 2642` |
+| 165 | It takes no lock and reads no key | `BD:1570-1600`, `clrcmd:160-195` (no lock, key or session in their signatures); code only |
+| 166 | Its result shows in `cleared`, a `clear:` notice and `factory status` | `clr:432-512`; `status_shows_runs_marks_backoffs_and_clears` (`status_tests.rs:520`) |
+| 167 | `factory status` shows runs with counts and last result, marked tickets, backoffs, clears, told with recipients, `clone_changed` code | `status.rs:57-110`; `BD:883-904`; `status_tests.rs:520, 824`; `a_busy_status_is_rendered_as_lines_for_its_new_members` (`BDT:895`) |
+| 168 | `--id` adds holder, flag, park, stuck mark, counts, runs newest first at most 50; `item_not_found` for an unknown ticket | `status.rs:210, 624-629`; `BD:1322-1370`; `status_details_a_ticket` (`status_tests.rs:856`); `status_id_gives_a_tickets_detail_and_item_not_found_otherwise` (`BDT:805`); `tests/cli/factory.rs:2222` |
+| 169 | `--watch` prints on change apart from elapsed seconds until Ctrl-C | `BD:1376-1440`; `BDT:671` |
+| 170 | Status, `--id`, `--watch` take no lock and write nothing | `status.rs:1-12` (doc), `BD:1476-1512`; code only |
+
+#### D-1e: Conflicts and parked tickets
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 171 | The worktree must open, be on the ticket's branch, have no operation in progress, no index conflict, no status entry but ignored files, and contain the kept tip | `clr:920-950`; `park_ready_judges_the_worktree` (`CT:580`); `CT 789`, `CT 793`, `CT 797`, `CT 801` |
+| 172 | A park made before a run has no tip; the worktree alone is judged | `clr:937-950`; `CT 805`, `CT 809` |
+| 173 | Otherwise the park stays, nothing is published, `park_unresolved` is told under `clear:` | `clr:664-720`; `CT 789-801` |
+| 174 | Otherwise it polls, brings in (a conflict keeps the park, `conflict`), records the tip as the resolution, publishes, removes the record, deletes the refs, removes the park, forgets the subject | `clr:711-775`; `CT 785`, `CT 813` |
+| 175 | The resolution commit is the dispatcher's and recorded as the factory's | `CT 785` ("the branch was published with the operator's merge", `CT:1716`) |
+| 176 | A resolution recorded after the run began is not judged again; one before is not trusted | `clr:711-718`; `CT 817`, `CT 837` |
+| 177 | `ticket_closed` or `remote_branch_deleted` at the publication re-parks with that reason and keeps the refs | `clr:759-775, 789-790`; `CT 833` |
+| 178 | A park for `ticket_closed` or `remote_branch_deleted` is cleared without publishing or looking at the worktree | `clr:698-704`; `CT 821`, `CT 825` |
+| 179 | So is a flag, park or stuck mark of an unlisted repository | `clr:603-700`; `CT 861` |
+| 180 | What the run brought in stays on the clone's branch | `clr:698-704` (nothing changes the branch); `CT 821` |
+
+#### D-2a: The events amendment (`cli-contract.md`)
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 181 | `closed` (repository, ticket, run) | `disp:1007-1015`; `UT:258` row "closed" (`UT:81`) |
+| 182 | `handed_back` (repository, ticket, run, reason) | `disp:1016-1026`; `UT:258` (`UT:93`) |
+| 183 | `close_stopped` (repository, ticket, run, code) | `disp:1027-1037`; `UT:258` (`UT:106`) |
+| 184 | `stuck` (repository, ticket, run, reason `max_runs` or `no_commits`) | `disp:1038-1048`; `UT:258` (`UT:119`); `RT 1356` |
+| 185 | `ending_run` (worker, repository, ticket, run, cause) | `disp:1049-1061`; `UT:258` (`UT:132, 148`) |
+| 186 | `backing_off` (worker, reason, until written as `at` is) | `disp:1062-1070, 1103-1106`; `UT:258` (`UT:164`) |
+| 187 | `cleared` (repository, ticket, request number, cleared list in order, result) | `disp:1071-1087`; `UT:258` (`UT:176, 192`); `cleared_names_its_repository_and_the_parts_it_cleared` (`CT:680`) |
+| 188 | A request finished with no clear run prints one `cleared` for its first listed repository with an empty list | `clr:184-196, 207-218, 220-255`; `CT 769`, `UT:192` row ("cleared, with none") |
+| 189 | Each event has the members listed and no more | `UT:255-260` (comment and equality check of the members) |
+| 190 | `run_ended`'s `end` gains `timed_out`, `stopped`, `rate_limited`, `failed:cleared`; a clear run prints `cleared` instead | `rec:217-246`; claim 116 |
+| 191 | `stopping` and `stopped` gain the reasons `once` and `idle`, each with code `ok`; told to nobody | `disp:502-521, 556-575`; `UT:258` rows (`UT:208-239`), `UT:292` |
+| 192 | The exit status of `factory run` is `ok` for them | `disp:556-561`; the exit status is the stopped event's code (cli-contract `factory run` row); `UT:292` |
+| 193 | The subjects of `notice` gain `stuck:`, `notify:`, `handback:`, `close:`, `clear:`, `worker:`, `record:` | `NT 383-393`; claims 152 |
+| 194 | No event prints in this release: no host, no run, no clear request | claim 119 |
+
+#### D-2b: The rows amendment (`cli-contract.md`)
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 195 | `factory clear` is a new row; the catalog goes from 99 to 100 verbs | `cli-contract.md:127, 224`; `tests/cli/inventory.rs:520`; `src/bin/manyhands-cli/catalog_tests.rs:139, 186` |
+| 196 | `factory run`'s row: `--once` and `--until-idle` answer `command_unavailable` with the Cycle 07 text (06b's said Cycle 06b) | `cli-contract.md:221, 1313-1319`; `BD:514-526`; `catalog.rs:121-132`; claim 108 |
+| 197 | `factory stop`'s row: `--now` also asks each run to end with a grace of 60 s before the dispatcher stops | `cli-contract.md:222`; `catalog.rs:133-138`; `BDT:404`; claim 81 |
+| 198 | `factory status`'s row: `--watch` and `--id` work | `cli-contract.md:223`; `BD:1476-1512`; `BDT:671, 805` |
+| 199 | New status data: `runs`, `tickets`, `backoffs`, `clears`, `ticket`, `repositories[].clone_change`, `told[].recipient`, with the members listed | `BD:723-904, 918-1010`; `a_status_built_by_hand_is_published_member_by_member` (`BDT:238`); `a_populated_status_is_valid_against_the_published_schema` (`BDT:879`) |
+| 200 | `--id` runs: newest first, at most 50, each with the members listed | `status.rs:210, 624-629`; `BD:854-880`; `BDT:805` |
+| 201 | `--watch` ends with `ok` on Ctrl-C; a reading that is not `ok` is printed and ends it with its code; `--json` prints one envelope per line | `BD:1404-1440`; `watch_prints_on_change_until_interrupted` (`BDT:671`), `watch_ends_on_a_failed_reading` (`BDT:741`) |
+| 202 | `--id` answers `invalid_id`, `item_not_found` (a missing directory or store included) | `BD:1322-1370`; `BDT:805`; `tests/cli/factory.rs:2222` |
+| 203 | Status, `--id`, `--watch` take no lock and write nothing | claim 170 |
+| 204 | Setup checks the host of a repository already set up: pinned asks nothing, unpinned asks and pins (`host_approval_required` when refused), another key is `host_replacement_required` | `setup.rs:736-740, 825-891`; `setup_checks_the_host_of_a_set_up_repository` (`setup_tests.rs:1379`) |
+| 205 | The reason is one line naming `MANYHANDS_DATA_DIR=<factory>/data manyhands-cli host replace --repo <clone> --input <file>`; setup never replaces a pin | `setup.rs:859-868`; `setup_tests.rs:1379` (the "reason lacks" checks, "one line") |
+| 206 | A set-up repository with no key selected answers `no_selected_key` | `setup.rs:834-843`; concern 3 |
+| 207 | Setup checks for Ctrl-C before sending a recorded poll again and keeps the poll's row | `setup.rs:775-792`; `setup_stops_before_resending_a_recorded_poll` (`setup_tests.rs:1476`) |
+
+#### D-3: Git workflow RFC
+
+| # | Claim | Evidence |
+| --- | --- | --- |
+| 208 | The close is given T and P (remote-tracking primary with a publication remote, local primary without) in its digest | `PR:1697-1706`; `LF:146-162`; `repository/closure/mod.rs:420-428` |
+| 209 | Both synchronizations never merge: they use the divergence-refusing setting and answer `merge_required` | `PR:151-205` (`refuse_divergence: true`); `repository/remote/sync.rs:7118-7122`; `TT` rows "a peer pushed the primary", "a peer pushed the ticket's branch" |
+| 210 | The ticket's branch synchronization refuses any update of the clone's branch, a fast-forward included, with `external_change`, before anything is recorded or pushed | `sync.rs:6392-6416, 7261-7266`; `TT` row "a person closed the ticket" (`TT:924`, comment "must not fast-forward the clone's branch") |
+| 211 | At the start, the clone's branch not T or the primary not P is `external_change`; nothing written and no request accepted for the branch, begun and ended with an answered record for the primary | `PR:715-730`; `FCT:696` (writes nothing), `FCT:729` (begun and ended); `TT:765, 785` |
+| 212 | A synchronization that finds the branch or primary moved on the remote ends it with `external_change` or `merge_required` | `TT` rows "a peer pushed the ticket's branch", "a peer pushed the primary" (`TT:836, 888`) |
+| 213 | After the ticket's branch synchronization the tips are checked again before the checkpoint | `PR:927-936`; `TT` rows "the ticket's branch moved during the synchronization" (`TT:858`), "only the tracking primary moved before the checkpoint" (`TT:1268`) |
+| 214 | A person closed the ticket: `external_change`, `merge_required` or `ticket_closed`; a deleted published branch: `remote_branch_deleted` | `TT:924, 950` |
+| 215 | A close that ends so leaves no reservation held and no operation unfinished, so the next poll is not `busy` | `TT:585-597` (`ended_before`: `unfinished: false`, `Poll::Ok`) |
+| 216 | A transient stop before or after the checkpoint leaves the close unfinished; the same request and tips continue it | `PR:1734-1749`; `LF:120-126`; `TT` rows "cancelled before the checkpoint" (`TT:970`), "a key that cannot be used..." (`TT:1015`), "a transient stop after the checkpoint" (`TT:1297`) |
+| 217 | After the checkpoint it merges T into P as `ticket close` does and nothing that moved | `TT:1066-1068`; `TT:1081, 1119` |
+| 218 | A published primary that moved after the checkpoint stops the close for the operator (`recovery_required`), nothing merged with what moved, nothing pushed | `PR:2148-2160`; `TT` rows "the primary moved at the checkpoint hook" (`TT:1081`), "a poll brought the moved primary in" (`TT:1119`), "cancelled after the checkpoint, then the primary moved" (`TT:1171`) |
+| 219 | Any other non-transient stop after the checkpoint (`push_rejected`, a cleanup stopped by a person's push) leaves the primary's closure published | `TT` row "a peer pushed the ticket's branch after the checkpoint" (`TT:1203`); `AT 1036` |
+| 220 | In each of these the operation is left unfinished, no reservation held, and the dispatcher does not send it again | `TT:1042-1075` (`Poll::NotBusy`); `PR:2148-2160`; `act.rs:644-664`; `AT 1028` |
+| 221 | A close that nothing moved under closes as the dispatcher (`closed_by` and commits), publishes the primary, removes the published ticket branch | `TT` row "nothing moved" (`TT:738`, with the `closed_by` check at `TT:725-731`) |
+| 222 | `ticket close` from every front end carries no tips and is unchanged | `PR:436-451`; `TT` row "no tips (control)" (`TT:1350`); `FCT:583` |
+| 223 | `operation resume` of such an operation sends the close again with no tips, which merges | `PR:436-451`; `TT:1238`; concern 2 |
+
+Claims cited: 223 (every row above; eight rows are "code only": 19 for the parked part, 33, 90, 105, 130, 158, 165 and 170).
 
 ## Gate Runs
 
