@@ -52,6 +52,7 @@ use git2::{Oid, Repository};
 use time::OffsetDateTime;
 
 use super::dispatcher::{EventKind, Publisher, StopReason, is_key_code};
+use super::rails;
 use super::records::stamp;
 use super::setup::CloneFacts;
 use super::{
@@ -1609,20 +1610,27 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
                 });
             }
         }
+        // The run did not reach the host, whatever the code: its end is
+        // written so, and a second failure in a row puts the worker in
+        // backoff (K-8).
         Err(failure) => {
+            let end = RunEnded::Failed(failure.code().to_owned());
+            let Some(written) = store_failed(report, rails::ends(env, &run, end, true, now)) else {
+                return;
+            };
             let advanced = env.store.advance(
                 run.run,
                 RunStep::LettingGo,
                 now,
                 &StepChange {
-                    ended: Some(RunEnded::Failed(failure.code().to_owned())),
                     outcome: Some(RunOutcome::NoChange),
-                    ..StepChange::default()
+                    ..written.change.clone()
                 },
             );
             if store_failed(report, advanced).is_none() {
                 return;
             }
+            written.said(report);
             waits_on(report, repo, &run.ticket, failure.code());
             letting_go(env, run.run, report);
         }
@@ -1637,9 +1645,8 @@ fn not_started(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) -> 
         RunStep::LettingGo,
         env.clock.now(),
         &StepChange {
-            ended: Some(RunEnded::NotStarted),
             outcome: Some(RunOutcome::NoChange),
-            ..StepChange::default()
+            ..rails::ended_as(RunEnded::NotStarted)
         },
     );
     if store_failed(report, advanced).is_some() {
@@ -1673,6 +1680,7 @@ fn park(
         env.clock.now(),
         &StepChange {
             ended: run.pass.is_none().then_some(RunEnded::NotStarted),
+            reached_host: run.pass.is_none().then_some(false),
             outcome: Some(RunOutcome::Parked),
             ticket: vec![TicketChange::Park(TicketPark {
                 run: run.run,

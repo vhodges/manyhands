@@ -35,6 +35,7 @@ mod pause;
 mod problems;
 mod prompt;
 mod prompt_gate;
+mod rails;
 mod read;
 mod recipients;
 mod records;
@@ -183,6 +184,8 @@ mod problems_tests;
 mod prompt_gate_tests;
 #[cfg(test)]
 mod prompt_tests;
+#[cfg(test)]
+mod rails_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

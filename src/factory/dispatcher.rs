@@ -11,7 +11,7 @@
 //!
 //! Nothing here depends on GPUI.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,16 +24,17 @@ use time::OffsetDateTime;
 
 use super::paths::{is_definition_hidden, is_hidden};
 use super::pause::skip_reason;
+use super::rails;
 use super::recipients::person;
 use super::records::stamp;
 use super::run;
 use super::setup::{CloneFacts, clone_state};
 use super::{
-    Audience, CloneState, FactoryConfig, FactoryLock, FactoryStore, FactoryStoreError, FetchRecord,
-    GateHandle, IdleReason, Notice, NoticeOutcome, ObserveError, PauseInput, PauseReason,
-    RegisteredSet, RepositoryFacts, RepositoryRecord, RepositoryUrl, Serving, SkipReason, StopKind,
-    StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage, candidates, choose, governance,
-    record_fetch, send_notice, serving, waiting,
+    Audience, CloneState, Ending, FactoryConfig, FactoryLock, FactoryStore, FactoryStoreError,
+    FetchRecord, GateHandle, IdleReason, Notice, NoticeOutcome, ObserveError, PauseInput,
+    PauseReason, RegisteredSet, RepositoryFacts, RepositoryRecord, RepositoryUrl, Serving,
+    SkipReason, StopKind, StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage,
+    candidates, choose, governance, record_fetch, send_notice, serving, waiting,
 };
 use super::{Candidate, ChoiceInput};
 use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun, Workflow};
@@ -61,9 +62,9 @@ pub(super) type SendNotice =
 /// The wait between looks at the interrupt, the stop requests and the lock.
 const STEP: Duration = Duration::from_secs(1);
 
-/// The grace a timed-out run's harness is given between `SIGTERM` and
-/// `SIGKILL` (K-8). Task 8's timeout uses it.
-#[expect(dead_code, reason = "Task 8's timeout uses it")]
+/// The grace a run's harness is given between `SIGTERM` and `SIGKILL` when
+/// the dispatcher ends the run, for the timeout or for `stop --now` (K-8,
+/// K-9).
 pub const END_GRACE: Duration = Duration::from_secs(60);
 
 /// Polls a repository once, as an ordinary operation, under `request`.
@@ -348,6 +349,7 @@ fn assemble(
     directory: &Path,
     gathered: &Gathered,
     overrides: &Overrides,
+    now: OffsetDateTime,
 ) -> Result<Survey, DispatcherError> {
     let facts = build_facts(config, directory, gathered, overrides, true);
     let sets: Vec<RegisteredSet> = gathered
@@ -403,11 +405,17 @@ fn assemble(
         }
     }
     let state = StoreChoiceState::new(store, config);
+    let backoff: BTreeSet<String> = store
+        .backoffs(now)?
+        .into_iter()
+        .map(|backoff| backoff.worker)
+        .collect();
     let choices = choose(&ChoiceInput {
         config,
         serving: &served,
         candidates: &found,
         state: &state,
+        backoff: &backoff,
     });
     if let Some(error) = state.first_error() {
         return Err(DispatcherError::Store(FactoryStoreError::Corrupt(error)));
@@ -453,6 +461,7 @@ pub fn survey(
         directory,
         &gathered,
         &Overrides::default(),
+        OffsetDateTime::now_utc(),
     )
 }
 
@@ -704,6 +713,30 @@ pub enum EventKind {
         run: i64,
         code: String,
     },
+    /// A run's ticket was marked stuck (K-8); `reason` is `max_runs` or
+    /// `no_commits`.
+    Stuck {
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        reason: String,
+    },
+    /// The dispatcher asked a run's host to end it (K-8, K-9); `cause` is
+    /// `timed_out` or `stopped`.
+    EndingRun {
+        worker: String,
+        repository: String,
+        ticket: ItemId,
+        run: i64,
+        cause: Ending,
+    },
+    /// A worker begins no run until `until` (K-8); `reason` is `rate_limited`
+    /// or `host_failed`.
+    BackingOff {
+        worker: String,
+        reason: String,
+        until: OffsetDateTime,
+    },
 }
 
 /// One member of an event, before it is written as JSON or as a line.
@@ -753,6 +786,9 @@ impl EventKind {
             Self::Closed { .. } => "closed",
             Self::HandedBack { .. } => "handed_back",
             Self::CloseStopped { .. } => "close_stopped",
+            Self::Stuck { .. } => "stuck",
+            Self::EndingRun { .. } => "ending_run",
+            Self::BackingOff { .. } => "backing_off",
         }
     }
 
@@ -945,6 +981,39 @@ impl EventKind {
                 ("ticket", text(&ticket.to_string())),
                 ("run", run_number(*run)),
                 ("code", text(code)),
+            ],
+            Self::Stuck {
+                repository,
+                ticket,
+                run,
+                reason,
+            } => vec![
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("reason", text(reason)),
+            ],
+            Self::EndingRun {
+                worker,
+                repository,
+                ticket,
+                run,
+                cause,
+            } => vec![
+                ("worker", text(worker)),
+                ("repository", text(repository)),
+                ("ticket", text(&ticket.to_string())),
+                ("run", run_number(*run)),
+                ("cause", text(cause.as_str())),
+            ],
+            Self::BackingOff {
+                worker,
+                reason,
+                until,
+            } => vec![
+                ("worker", text(worker)),
+                ("reason", text(reason)),
+                ("until", text(&at_text(*until))),
             ],
         }
     }
@@ -1232,6 +1301,9 @@ pub struct Dispatcher<'a> {
     /// The strongest stop request taken and not yet acted on, `stop_now`
     /// over `stop` (R-12, K-9).
     pending_stop: Option<StopKind>,
+    /// The events of what the wait did between ticks (a run ended for its
+    /// timeout or for `stop --now`), which `run` writes after the wait.
+    held: Vec<Event>,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -1263,6 +1335,7 @@ impl<'a> Dispatcher<'a> {
             last_tick: None,
             send: send_notice,
             pending_stop: None,
+            held: Vec::new(),
         })
     }
 
@@ -1333,6 +1406,41 @@ impl<'a> Dispatcher<'a> {
         Event { at, kind }
     }
 
+    /// Ends the runs at `running` that are to end (K-8, K-9): all of them with
+    /// `stopped` while a `stop --now` is pending, and, with `timeouts`, those
+    /// whose window began a timeout ago with `timed_out`. Each is asked of
+    /// its host once, and `ending_run` goes to `events`. `Some` when the
+    /// store fails.
+    fn end_runs(&mut self, timeouts: bool, events: &mut Vec<Event>) -> Option<StopReason> {
+        let stop_now = self.pending_stop == Some(StopKind::StopNow);
+        if self.host.is_none()
+            || self.options.dry_run
+            || self.live.is_empty()
+            || !(stop_now || timeouts)
+        {
+            return None;
+        }
+        let Ok(runs) = self.store.unended_runs() else {
+            return Some(StopReason::Store);
+        };
+        let now = self.options.clock.now();
+        let serving = Serving::default();
+        let workflows = BTreeMap::new();
+        let mut counts = run::Counts::default();
+        let mut report = run::Report::default();
+        {
+            let mut env = self.run_env(&[], &serving, &workflows, &mut counts);
+            rails::end_runs(&mut env, &runs, stop_now, timeouts, &mut report);
+        }
+        events.extend(
+            report
+                .events
+                .into_iter()
+                .map(|kind| Event { at: now, kind }),
+        );
+        report.stop
+    }
+
     fn tick_steps(&mut self, first: bool, interrupted: &dyn Fn() -> bool) -> TickResult {
         let now = self.options.clock.now();
         self.last_tick = Some(now);
@@ -1351,6 +1459,14 @@ impl<'a> Dispatcher<'a> {
                     stop: Some(StopReason::Store),
                 };
             }
+        }
+
+        // A `stop --now` taken, now or before, ends every run at running (K-9).
+        if let Some(reason) = self.end_runs(false, &mut events) {
+            return TickResult {
+                events,
+                stop: Some(reason),
+            };
         }
 
         // 2. The lock.
@@ -1452,6 +1568,7 @@ impl<'a> Dispatcher<'a> {
                 directory,
                 found,
                 &overrides,
+                now,
             ) {
                 Ok(read) => {
                     let repos = run_repositories(config, directory, found, &overrides);
@@ -1510,6 +1627,7 @@ impl<'a> Dispatcher<'a> {
                 directory,
                 found,
                 &overrides,
+                now,
             ) {
                 Ok(assembled) => {
                     for kind in survey_events(self.survey.as_ref(), &assembled) {
@@ -2281,7 +2399,7 @@ impl Dispatcher<'_> {
                 if round.spent + NOTICE_LIMIT > NOTICE_BUDGET {
                     return Ok(Flow::Spent);
                 }
-                if let Some(reason) = self.between_notices(round)? {
+                if let Some(reason) = self.between_notices(round, events)? {
                     return Ok(Flow::Stop(reason));
                 }
             }
@@ -2304,8 +2422,13 @@ impl Dispatcher<'_> {
     fn between_notices(
         &mut self,
         round: &Round<'_>,
+        events: &mut Vec<Event>,
     ) -> Result<Option<StopReason>, FactoryStoreError> {
         if self.take_stop_requests()? {
+            // A `stop --now` ends the runs now, not at the next tick (K-9).
+            if let Some(reason) = self.end_runs(false, events) {
+                return Ok(Some(reason));
+            }
             return Ok(Some(StopReason::Request));
         }
         if self.lock.is_some_and(|lock| !lock.still_held()) {
@@ -2553,10 +2676,20 @@ impl Dispatcher<'_> {
             if interrupted() {
                 return Some(StopReason::Interrupt);
             }
-            match self.take_stop_requests() {
-                Ok(true) => return Some(StopReason::Request),
+            let mut held = std::mem::take(&mut self.held);
+            let taken = self.take_stop_requests();
+            // A `stop --now` taken now, or while draining, ends the runs now;
+            // and a run that has gone on as long as it is let is ended at its
+            // step, between ticks (K-8, K-9).
+            let ending = self.end_runs(true, &mut held);
+            self.held = held;
+            match taken {
+                Ok(true) => return Some(ending.unwrap_or(StopReason::Request)),
                 Ok(false) => {}
                 Err(_) => return Some(StopReason::Store),
+            }
+            if let Some(reason) = ending {
+                return Some(reason);
             }
             if self.lock.is_some_and(|lock| !lock.still_held()) {
                 return Some(StopReason::LockLost);
@@ -2574,13 +2707,22 @@ impl Dispatcher<'_> {
         }
     }
 
-    /// Whether a run started on the host is at `running`.
+    /// Whether a run started on the host is at `running`, in a repository
+    /// `factory.toml` lists: a delisted repository's run never leaves its
+    /// step, so a drain does not wait for it (R-39).
     fn in_flight(&self) -> bool {
         self.host.is_some()
-            && self
-                .store
-                .unended_runs()
-                .is_ok_and(|runs| runs.iter().any(|run| run.step == super::RunStep::Running))
+            && self.store.unended_runs().is_ok_and(|runs| {
+                runs.iter().any(|run| {
+                    run.step == super::RunStep::Running
+                        && self
+                            .options
+                            .config
+                            .repositories
+                            .iter()
+                            .any(|entry| entry.url == run.source)
+                })
+            })
     }
 
     /// Ticks until a stop, writing each event to `sink` (a write error stops
@@ -2652,6 +2794,9 @@ impl Dispatcher<'_> {
                 } else {
                     self.wait(interrupted)
                 };
+                for event in std::mem::take(&mut self.held) {
+                    write(event, &mut broken);
+                }
             }
             match reason {
                 Some(taken @ (StopReason::Request | StopReason::Interrupt)) => {

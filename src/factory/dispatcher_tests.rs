@@ -893,6 +893,27 @@ fn brief_one(event: &Event) -> String {
             run,
             code,
         } => format!("close_stopped {repository} {ticket} {run} {code}"),
+        EventKind::Stuck {
+            repository,
+            ticket,
+            run,
+            reason,
+        } => format!("stuck {repository} {ticket} {run} {reason}"),
+        EventKind::EndingRun {
+            worker,
+            repository,
+            ticket,
+            run,
+            cause,
+        } => format!(
+            "ending_run {worker} {repository} {ticket} {run} {}",
+            cause.as_str()
+        ),
+        EventKind::BackingOff {
+            worker,
+            reason,
+            until,
+        } => format!("backing_off {worker} {reason} {until}"),
     }
 }
 

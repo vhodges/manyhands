@@ -2031,13 +2031,19 @@ impl FactoryStore {
     }
 
     /// The latest run of `agent` on `ticket` whose harness ran, by its place
-    /// in the order: a run that ended `exited`, `interrupted`,
-    /// `failed:harness_failed` or `failed:pack_failed`, or one from before the
-    /// `runs` migration. A run that ended `not_started`, one that failed to
-    /// prepare (`prepare_failed`), to be this run's (`not_this_run`) or to
-    /// start, and one whose end is not set are not, so none moves the
-    /// factory conditions' baseline (K-6, ruling 5-1). The end is read, not
-    /// the step: a run at `returned` has reached the host.
+    /// in the order: a run that ended `exited`, `interrupted`, `timed_out`,
+    /// `stopped`, `failed:harness_failed` or `failed:pack_failed`, or one from
+    /// before the `runs` migration. A run that ended `not_started`, one that
+    /// failed to prepare (`prepare_failed`), to be this run's
+    /// (`not_this_run`) or to start, and one whose end is not set are not, so
+    /// none moves the factory conditions' baseline (K-6, ruling 5-1). Nor is
+    /// a run that ended `rate_limited` (Cycle 06c, ruling 3-2): its harness
+    /// ran, but the rate limit ended it before it did what its comments or
+    /// changes asked, so the ticket stays the agent's to take when its
+    /// worker's backoff is over. A run the dispatcher ended (`timed_out`,
+    /// `stopped`) ran as long as it was let, so it moves the baseline as an
+    /// `interrupted` one does. The end is read, not the step: a run at
+    /// `returned` has reached the host.
     pub fn last_run(
         &self,
         source: &RepositoryUrl,
@@ -2055,7 +2061,8 @@ impl FactoryStore {
                      LEFT JOIN run_progress ON run_progress.run = runs.id
                      WHERE source = ?1 AND ticket = ?2 AND agent = ?3
                        AND (run_progress.run IS NULL OR run_progress.ended LIKE 'exited:%'
-                            OR run_progress.ended IN ('interrupted', 'failed:harness_failed',
+                            OR run_progress.ended IN ('interrupted', 'timed_out', 'stopped',
+                                                      'failed:harness_failed',
                                                       'failed:pack_failed'))
                      ORDER BY began_sequence DESC, runs.id DESC LIMIT 1"
                 } else {
@@ -2619,6 +2626,32 @@ impl FactoryStore {
                 })
             })
             .collect()
+    }
+
+    /// Whether the latest run of kind `run` of `worker` before run `before`,
+    /// not counting runs that ended `not_started` (a run that did not begin
+    /// neither is nor breaks a row of failures, K-8), ended with its host
+    /// failing to start it: its `start` failed or it ended
+    /// `failed:prepare_failed`, which is to say it did not reach the host and
+    /// ended `failed:<reason>` other than `not_this_run`.
+    pub fn host_failed_before(&self, worker: &str, before: i64) -> Result<bool, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(false);
+        }
+        let row: Option<(String, bool)> = self
+            .connection
+            .query_row(
+                "SELECT p.ended, p.reached_host FROM run_progress p JOIN runs r ON r.id = p.run
+                 WHERE r.worker = ?1 AND p.kind = 'run' AND p.run < ?2
+                   AND p.ended IS NOT NULL AND p.ended <> 'not_started'
+                 ORDER BY p.run DESC LIMIT 1",
+                params![worker, before],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.is_some_and(|(ended, reached)| {
+            !reached && ended.starts_with("failed:") && ended != "failed:not_this_run"
+        }))
     }
 
     /// The latest `limit` runs of `ticket` of `source`, of every kind, newest

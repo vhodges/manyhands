@@ -190,7 +190,7 @@ impl RunWorld {
     /// One poll of the repository, as the dispatcher sends one: it fetches
     /// what the bare repository holds and materializes a published ticket
     /// branch as a local context.
-    fn poll(&self) {
+    pub(super) fn poll(&self) {
         assert_eq!(self.poll_code(), ResultCode::Ok, "the fixture's poll");
     }
 
@@ -279,7 +279,12 @@ impl RunWorld {
 
     /// A run of `worker` on `ticket` as a run leaves it for letting go: it
     /// ended `exited:0` with `outcome`, and the ticket is held.
-    fn seed_letting_go(&self, worker: &str, ticket: &ItemId, outcome: RunOutcome) -> i64 {
+    pub(super) fn seed_letting_go(
+        &self,
+        worker: &str,
+        ticket: &ItemId,
+        outcome: RunOutcome,
+    ) -> i64 {
         let run = self.seed_run(worker, ticket);
         self.world
             .store
@@ -371,7 +376,7 @@ impl RunWorld {
     }
 
     /// The notices written so far whose reason is `reason`.
-    fn notices_of(&self, reason: &str) -> usize {
+    pub(super) fn notices_of(&self, reason: &str) -> usize {
         self.world
             .notices()
             .iter()
@@ -379,7 +384,7 @@ impl RunWorld {
             .count()
     }
 
-    fn told(&self, subject: &str) -> Option<String> {
+    pub(super) fn told(&self, subject: &str) -> Option<String> {
         self.world
             .told()
             .into_iter()
@@ -544,7 +549,7 @@ impl Person {
     }
 
     /// Adds a ticket in queue `build` to the published primary.
-    fn adds_ticket(&self, ticket: &ItemId) -> Oid {
+    pub(super) fn adds_ticket(&self, ticket: &ItemId) -> Oid {
         self.moves_primary(
             &ticket_file(ticket),
             &ticket_text(ticket, "build", "Body.\n", None),
@@ -648,7 +653,7 @@ impl Person {
     }
 
     /// The dispatcher's lock file is taken from under it.
-    fn takes_the_lock(&self) {
+    pub(super) fn takes_the_lock(&self) {
         fs::remove_file(&self.lock).unwrap();
     }
 }
@@ -993,11 +998,12 @@ pub(super) enum HostKind {
     PrepareFails,
     /// The run is prepared, run and packed out as `Instant`'s is, then
     /// reports no end until it is asked to end, and then `Exited(143)`.
-    #[allow(dead_code)] // Task 8's rails tests use it, and remove this.
     PatientRun,
+    /// As `PatientRun`, but once asked to end the run reports `RateLimited`:
+    /// the harness's rate limit ended it as the dispatcher asked.
+    PatientRateLimited,
     /// The run is prepared, run and packed out as `Instant`'s is, and ends
     /// `RateLimited`.
-    #[allow(dead_code)] // Task 8's rails tests use it, and remove this.
     RateLimited,
 }
 
@@ -1015,6 +1021,10 @@ impl WorkerRun for NeverEnds {
 /// A host whose runs are prepared, run and packed out as [`TestHost`]'s are,
 /// and then report no end until they are asked to end (`PatientRun`). It
 /// never sleeps: the test decides when the run ends.
+///
+/// The end the inner host works out for its run (a failure at `failing_at`, a
+/// rate limit) is dropped, so a `PatientHost` is never built over a failing
+/// one.
 pub(super) struct PatientHost(pub(super) TestHost);
 
 impl WorkerHost for PatientHost {
@@ -1022,7 +1032,10 @@ impl WorkerHost for PatientHost {
         // The harness has run and the results are packed out, as after any
         // run, before the run reports anything.
         self.0.start(run)?;
-        Ok(Box::new(PatientRun { ended: false }))
+        Ok(Box::new(PatientRun {
+            ended: false,
+            limited: false,
+        }))
     }
 
     fn pack_out(&mut self, run: &RunRequest) -> Result<(), super::HostFailure> {
@@ -1030,18 +1043,57 @@ impl WorkerHost for PatientHost {
     }
 }
 
+/// As [`PatientHost`], with runs that report `RateLimited` once asked to end.
+struct PatientLimitedHost(PatientHost);
+
+impl WorkerHost for PatientLimitedHost {
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, super::HostFailure> {
+        self.0.0.start(run)?;
+        Ok(Box::new(PatientRun {
+            ended: false,
+            limited: true,
+        }))
+    }
+
+    fn pack_out(&mut self, run: &RunRequest) -> Result<(), super::HostFailure> {
+        self.0.pack_out(run)
+    }
+}
+
+thread_local! {
+    /// The graces the runs of this thread were asked to end with, in order.
+    static GRACES: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The graces `PatientRun`s were asked to end with on this thread since the
+/// last [`forget_graces`].
+pub(super) fn graces() -> Vec<Duration> {
+    GRACES.with(|graces| graces.borrow().clone())
+}
+
+pub(super) fn forget_graces() {
+    GRACES.with(|graces| graces.borrow_mut().clear());
+}
+
 /// The run of a [`PatientHost`].
 pub(super) struct PatientRun {
     /// Whether the run was asked to end.
     ended: bool,
+    /// Whether it then reports the rate limit.
+    limited: bool,
 }
 
 impl WorkerRun for PatientRun {
     fn finished(&mut self) -> Option<RunEnd> {
-        self.ended.then_some(RunEnd::Exited(143))
+        self.ended.then_some(if self.limited {
+            RunEnd::RateLimited
+        } else {
+            RunEnd::Exited(143)
+        })
     }
 
-    fn end(&mut self, _: Duration) {
+    fn end(&mut self, grace: Duration) {
+        GRACES.with(|graces| graces.borrow_mut().push(grace));
         self.ended = true;
     }
 }
@@ -1163,6 +1215,9 @@ pub(super) struct Opts {
     /// takes no time and the library's commit times still fall inside a run's
     /// window.
     skewed: bool,
+    /// The skewed clock a test moves itself between ticks, instead of the
+    /// one the sleeper moves.
+    skew: Option<Arc<SkewClock>>,
 }
 
 /// What a harness does in the worker's clone.
@@ -1184,18 +1239,33 @@ impl Opts {
             at_the_end: None,
             config: None,
             skewed: false,
+            skew: None,
         }
     }
 
     /// The dispatcher reads `config` instead of the world's `factory.toml`.
-    fn config(mut self, config: FactoryConfig) -> Self {
+    pub(super) fn config(mut self, config: FactoryConfig) -> Self {
         self.config = Some(config);
         self
     }
 
     /// The clock is the wall clock plus what the sleeper skipped.
-    fn skewed(mut self) -> Self {
+    pub(super) fn skewed(mut self) -> Self {
         self.skewed = true;
+        self
+    }
+
+    /// The clock is the wall clock plus what the sleeper skipped and what the
+    /// test skips itself through `skew`, which it keeps.
+    pub(super) fn skew(mut self, skew: &Arc<SkewClock>) -> Self {
+        self.skewed = true;
+        self.skew = Some(skew.clone());
+        self
+    }
+
+    /// `hook` runs at each call of the sleeper, counted from 1.
+    pub(super) fn sleeping(mut self, hook: impl FnMut(usize) + 'static) -> Self {
+        self.sleeper = Some(Box::new(hook));
         self
     }
 
@@ -1283,6 +1353,9 @@ pub(super) fn drive<R>(
         HostKind::Endless => Box::new(EndlessHost),
         HostKind::PrepareFails => Box::new(TestHost::new(harness()).failing_at(FailAt::Prepare)),
         HostKind::PatientRun => Box::new(PatientHost(TestHost::new(harness_of(opts.script)))),
+        HostKind::PatientRateLimited => Box::new(PatientLimitedHost(PatientHost(TestHost::new(
+            harness_of(opts.script),
+        )))),
         HostKind::RateLimited => Box::new(TestHost::new(harness_of(opts.script)).rate_limited()),
     };
     let mut host = SpyHost {
@@ -1299,7 +1372,7 @@ pub(super) fn drive<R>(
     let mut hook = opts.sleeper;
     let test_clock = opts.test_clock;
     let moved = world.clock.clone();
-    let skew = Arc::new(SkewClock::default());
+    let skew = opts.skew.clone().unwrap_or_default();
     let skipped = skew.clone();
     let mut sleep = move |duration: Duration| {
         counted.set(counted.get() + 1);
@@ -1344,10 +1417,10 @@ pub(super) fn drive<R>(
 /// time, and commit times made through the library still fall inside a run's
 /// window.
 #[derive(Default)]
-struct SkewClock(std::sync::atomic::AtomicI64);
+pub(super) struct SkewClock(std::sync::atomic::AtomicI64);
 
 impl SkewClock {
-    fn skip(&self, seconds: i64) {
+    pub(super) fn skip(&self, seconds: i64) {
         self.0
             .fetch_add(seconds, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1370,11 +1443,11 @@ pub(super) fn events_of(ticks: &[TickResult]) -> Vec<Event> {
 }
 
 /// A row of a table: it checks a world it builds itself.
-type Row = fn(&mut Checks);
+pub(super) type Row = fn(&mut Checks);
 
 /// Runs a table's rows, each in its own world, naming every red row at the
 /// end; a row that panics is red with its message.
-fn table(rows: &[(&str, Row)]) {
+pub(super) fn table(rows: &[(&str, Row)]) {
     let mut report = Rows::new();
     for (label, row) in rows {
         calls::forget();
@@ -1962,7 +2035,7 @@ fn the_wait_ends_when_a_run_does(checks: &mut Checks) {
 
 /// The store of the factory directory, opened again for a hook that cannot
 /// borrow the world's.
-fn open_store(directory: &Path) -> super::FactoryStore {
+pub(super) fn open_store(directory: &Path) -> super::FactoryStore {
     super::FactoryStore::open_existing(directory)
         .unwrap()
         .expect("the store exists")
@@ -3560,7 +3633,7 @@ fn work(service: &RepositoryService, mutation: Mutation) -> ResultCode {
 
 /// A comment on `item`, made through the library in the worker's clone, so
 /// that its ID and time fall inside the run's window.
-fn comment_on(
+pub(super) fn comment_on(
     service: &RepositoryService,
     invocation: &HarnessInvocation,
     item: &ItemId,
@@ -3585,7 +3658,7 @@ fn comment_on(
 }
 
 /// A worker that comments on its ticket and ends as `end` says.
-fn comments(ticket: &ItemId, made: &MadeHandle, end: HarnessEnd) -> Script {
+pub(super) fn comments(ticket: &ItemId, made: &MadeHandle, end: HarnessEnd) -> Script {
     let (ticket, made) = (ticket.clone(), made.clone());
     Box::new(move |invocation, service| {
         comment_on(service, invocation, &ticket, &made);
@@ -4880,7 +4953,7 @@ fn record_removed(
     dispatcher_commits_are_recorded(checks, rw, ticket, base);
 }
 
-fn closed_text(ticket: &ItemId, worker: Option<&str>) -> String {
+pub(super) fn closed_text(ticket: &ItemId, worker: Option<&str>) -> String {
     ticket_text(ticket, "build", "Body.\n", worker).replacen(
         "\n---\n",
         "\nclosed_at: 2026-10-02T12:34:56Z\nclosed_by: Fixture <fixture@example.invalid>\n---\n",
