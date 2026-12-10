@@ -914,6 +914,11 @@ fn brief_one(event: &Event) -> String {
             reason,
             until,
         } => format!("backing_off {worker} {reason} {until}"),
+        EventKind::Cleared {
+            ticket,
+            request,
+            result,
+        } => format!("cleared {ticket} {request} {result}"),
     }
 }
 

@@ -1339,6 +1339,11 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
     if report.stop.is_some() {
         return;
     }
+    // A clear run works in the repository it names, listed or not (K-10).
+    if run.kind == RunKind::Clear {
+        clear::clearing(env, run, report);
+        return;
+    }
     let Some(repo) = repo_of(env, &run.source) else {
         // A repository `factory.toml` still lists but the tick skips is Cycle
         // 06's to tell (`skip:`); one it no longer lists is this run's (10-5),
@@ -1381,8 +1386,7 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         RunStep::Published => finish_published(env, run, repo, report),
         RunStep::LettingGo => let_go(env, run, report),
         RunStep::Acting => act(env, run, report),
-        // A clear run (Task 10) goes on from here; until then the run stays
-        // where it is.
+        // A clear run is carried before this match (`clear::clearing`).
         RunStep::Clearing | RunStep::Ended => {}
     }
 }
@@ -1809,6 +1813,7 @@ pub(super) fn begin(
 
 mod act;
 mod after;
+pub(super) mod clear;
 mod passed;
 
 use act::{act, send_close};
@@ -1842,6 +1847,8 @@ pub(super) mod calls {
         ReleasedClosed { run: i64 },
         /// The returned exchange was read for a run at `returned`.
         ExchangeRead,
+        /// A clear run (`run`) judged whether a park's worktree is ready.
+        ParkReady { run: i64 },
     }
 
     thread_local! {

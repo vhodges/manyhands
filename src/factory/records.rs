@@ -1539,14 +1539,15 @@ impl FactoryStore {
         Ok(marked)
     }
 
-    /// Whether a run of `worker` is not ended (its step is not `ended`).
+    /// Whether a run of `worker` is not ended (its step is not `ended`). A
+    /// run of kind `clear` holds no worker (R-24) and does not count.
     pub fn worker_has_unended_run(&self, worker: &str) -> Result<bool, FactoryStoreError> {
         if !self.has_runs()? {
             return Ok(false);
         }
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM run_progress p JOIN runs r ON r.id = p.run
-                           WHERE r.worker = ?1 AND p.step <> 'ended')",
+                           WHERE r.worker = ?1 AND p.step <> 'ended' AND p.kind <> 'clear')",
             params![worker],
             |row| row.get(0),
         )?)
@@ -2492,7 +2493,10 @@ impl FactoryStore {
     /// Takes every request not taken yet, whatever its time, in the order
     /// they were made, and marks each taken; its `taken_at` is the time it was
     /// made, since no clock is passed (as a stop request's is). A request
-    /// taken is not taken again.
+    /// taken is not taken again. The dispatcher does not use this: K-10 leaves
+    /// a request untaken while its ticket has a run the request did not list,
+    /// so it reads [`FactoryStore::pending_clears`] and takes only the
+    /// requests it starts, with [`FactoryStore::start_clears`] (Task 10).
     pub fn take_clear_requests(&self) -> Result<Vec<ClearRequest>, FactoryStoreError> {
         if !self.has_rails()? {
             return Ok(Vec::new());
@@ -2505,6 +2509,86 @@ impl FactoryStore {
         )?;
         transaction.commit()?;
         rows.into_iter().map(|row| row.into_request(true)).collect()
+    }
+
+    /// The request `id`, finished or not.
+    pub fn clear_request(&self, id: i64) -> Result<Option<ClearRequest>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(None);
+        }
+        clear_rows(&self.connection, &format!("WHERE id = {id}"))?
+            .into_iter()
+            .next()
+            .map(|row| row.into_request(false))
+            .transpose()
+    }
+
+    /// Takes request `request` of `ticket` by starting a run of kind `clear`
+    /// at `clearing` for each of `sources`, with no worker and no agent, in one
+    /// transaction (K-10, R-24): the request is marked taken when, and only
+    /// when, its runs are written. A request that is taken or finished is
+    /// refused. The runs' numbers, in the order of `sources`.
+    pub fn start_clears(
+        &self,
+        ticket: &ItemId,
+        request: i64,
+        sources: &[RepositoryUrl],
+        at: OffsetDateTime,
+    ) -> Result<Vec<i64>, FactoryStoreError> {
+        let stamped = stamp(at)?;
+        let transaction = self.write_transaction()?;
+        let taken = transaction.execute(
+            "UPDATE clear_requests SET taken_at = requested_at
+             WHERE id = ?1 AND taken_at IS NULL AND result IS NULL",
+            params![request],
+        )?;
+        if taken != 1 {
+            return Err(FactoryStoreError::Corrupt(format!(
+                "the clear request {request} is not waiting"
+            )));
+        }
+        let action = RunAction::Clear {
+            request,
+            done: Vec::new(),
+            result: None,
+        }
+        .to_text();
+        let mut runs = Vec::new();
+        for source in sources {
+            let run = begin_run_in(&transaction, source, ticket, "", "", at)?;
+            transaction.execute(
+                "INSERT INTO run_progress (run, kind, step, updated_at, action)
+                 VALUES (?1, 'clear', 'clearing', ?2, ?3)",
+                params![run, stamped, action],
+            )?;
+            runs.push(run);
+        }
+        transaction.commit()?;
+        Ok(runs)
+    }
+
+    /// The tip the operator's resolution of the park of `run` on `ticket` of
+    /// `source` recorded, and when.
+    pub fn park_resolution(
+        &self,
+        source: &RepositoryUrl,
+        ticket: &ItemId,
+        run: i64,
+    ) -> Result<Option<(Oid, OffsetDateTime)>, FactoryStoreError> {
+        if !self.has_rails()? {
+            return Ok(None);
+        }
+        let row: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT tip, resolved_at FROM park_resolutions
+                 WHERE source = ?1 AND ticket = ?2 AND run = ?3",
+                params![source.as_str(), ticket.to_string(), run],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(tip, at)| Ok((read_oid(&tip)?, unstamp(&at)?)))
+            .transpose()
     }
 
     /// Records the result of request `id`, a code from a closed list; the

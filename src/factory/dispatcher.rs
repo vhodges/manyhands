@@ -737,6 +737,14 @@ pub enum EventKind {
         reason: String,
         until: OffsetDateTime,
     },
+    /// A clear run ended (K-10): `result` is its own, a code from the closed
+    /// list: `cleared`, `nothing_to_clear`, `park_unresolved`, `conflict` or a
+    /// write's answer code.
+    Cleared {
+        ticket: ItemId,
+        request: i64,
+        result: String,
+    },
 }
 
 /// One member of an event, before it is written as JSON or as a line.
@@ -789,6 +797,7 @@ impl EventKind {
             Self::Stuck { .. } => "stuck",
             Self::EndingRun { .. } => "ending_run",
             Self::BackingOff { .. } => "backing_off",
+            Self::Cleared { .. } => "cleared",
         }
     }
 
@@ -1014,6 +1023,15 @@ impl EventKind {
                 ("worker", text(worker)),
                 ("reason", text(reason)),
                 ("until", text(&at_text(*until))),
+            ],
+            Self::Cleared {
+                ticket,
+                request,
+                result,
+            } => vec![
+                ("ticket", text(&ticket.to_string())),
+                ("request", run_number(*request)),
+                ("result", text(result)),
             ],
         }
     }
@@ -1572,19 +1590,26 @@ impl<'a> Dispatcher<'a> {
             ) {
                 Ok(read) => {
                     let repos = run_repositories(config, directory, found, &overrides);
-                    let runs = match self.store.unended_runs() {
-                        Ok(runs) => runs,
-                        Err(_) => {
-                            return TickResult {
-                                events,
-                                stop: Some(StopReason::Store),
-                            };
-                        }
-                    };
                     let mut report = run::Report::default();
+                    // A stop starts nothing, a clear included (as `begin`).
+                    let taking = stop.is_none() && !self.draining;
                     {
                         let mut env =
                             self.run_env(&repos, &read.serving, &read.workflows, &mut counts);
+                        // The clear requests are taken after the owed writes
+                        // and the polls and before the runs are carried, so a
+                        // clear run started now is carried in this tick
+                        // (K-10).
+                        if taking {
+                            run::clear::take_clears(&mut env, &mut report);
+                        }
+                        let runs = match env.store.unended_runs() {
+                            Ok(runs) => runs,
+                            Err(_) => {
+                                report.stop = Some(StopReason::Store);
+                                Vec::new()
+                            }
+                        };
                         for run in &runs {
                             if report.stop.is_some() {
                                 break;

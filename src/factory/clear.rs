@@ -46,7 +46,7 @@ enum Standing {
 
 /// The name a notice calls a repository by when `factory.toml` gives none: the
 /// last path segment of its source, never the URL (K-14).
-fn name_of(source: &RepositoryUrl) -> String {
+pub(super) fn name_of(source: &RepositoryUrl) -> String {
     source
         .as_str()
         .rsplit('/')
@@ -69,7 +69,7 @@ fn pack_out_codes() -> [&'static str; 3] {
 
 /// The run a mark in `ticket_state` names: its `run` member. A mark whose text
 /// cannot be read names none, and is not listed.
-fn marked_run(text: Option<&str>) -> Option<i64> {
+pub(super) fn marked_run(text: Option<&str>) -> Option<i64> {
     serde_json::from_str::<serde_json::Value>(text?)
         .ok()?
         .get("run")?
