@@ -7,7 +7,7 @@ wave: '07'
 id: 01M9BTJTH2JDEB6X5H54W11P45
 title: 'Wave 07 Cycle 06c: The dispatcher: closing, notices, rails and operating commands'
 type: cycle
-status: in_progress
+status: review
 project: manyhands
 team: core
 manyhands_managed: true
