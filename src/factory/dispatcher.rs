@@ -453,6 +453,18 @@ pub fn survey(
     config: &FactoryConfig,
     directory: &Path,
 ) -> Result<Survey, DispatcherError> {
+    survey_at(service, store, config, directory, OffsetDateTime::now_utc())
+}
+
+/// [`survey`] with the backoffs read at `now`: a worker is in backoff when
+/// its `until` is after it.
+pub fn survey_at(
+    service: &RepositoryService,
+    store: &FactoryStore,
+    config: &FactoryConfig,
+    directory: &Path,
+    now: OffsetDateTime,
+) -> Result<Survey, DispatcherError> {
     let gathered = gather(service, store, config, directory)?;
     assemble(
         service,
@@ -461,7 +473,7 @@ pub fn survey(
         directory,
         &gathered,
         &Overrides::default(),
-        OffsetDateTime::now_utc(),
+        now,
     )
 }
 

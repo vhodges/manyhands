@@ -67,7 +67,7 @@ pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     CloseAnswer, Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult,
-    Polls, Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+    Polls, Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey, survey_at,
 };
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
@@ -108,7 +108,11 @@ pub use setup::{
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
     prepare_directory, setup,
 };
-pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status};
+pub use status::{
+    BackoffStatus, ClearStatus, DETAIL_RUNS, FactoryStatus, FlagDetail, FlagSubjectStatus,
+    MarkStatus, RepositoryStatus, RunDetail, RunStatus, TicketDetail, TicketStatus, WorkerStatus,
+    status, status_of,
+};
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
     WaitingChange, WaitingFile, approved_coverage, waiting,

@@ -25,9 +25,9 @@ use manyhands::{
     factory::{
         Candidate, ClearListing, ClearRefusal, ConfigProblem, Consent as SetupConsent,
         ConsentRequest, Dispatcher, DispatcherOptions, Event, FactoryConfig, FactoryLock,
-        FactoryStatus, FactoryStore, LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps,
-        SetupOptions, SetupReport, SetupStop, StopKind, StopReason, check_directory, quote_text,
-        read_factory_config, request_clear, running, setup, status,
+        FactoryStatus, FactoryStore, LOCK_PATH, LockError, MarkStatus, PromptGate, ServicePolls,
+        ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason, TicketDetail,
+        check_directory, quote_text, read_factory_config, request_clear, running, setup, status_of,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -49,20 +49,6 @@ use crate::{
 /// The machine's lock file where it can be tested (K-11).
 pub fn lock_path() -> Option<&'static Path> {
     cfg!(unix).then(|| Path::new(LOCK_PATH))
-}
-
-/// `command_unavailable`, with the sentence the human form adds.
-fn unavailable(session: &Session, command: &str, sentence: String) -> Output {
-    failure_output(
-        session.json,
-        &Envelope::failure(
-            command,
-            Scope::default(),
-            render::UNAVAILABLE_CODE,
-            Vec::new(),
-        ),
-        Some(sentence),
-    )
 }
 
 /// A refusal in the ordinary envelope, with the lines the human form adds.
@@ -751,6 +737,7 @@ pub struct RepositoryDto {
     pub state: &'static str,
     pub skip: Option<&'static str>,
     pub last_poll: Option<LastPollDto>,
+    pub clone_change: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -782,7 +769,110 @@ pub struct PausedDto {
 #[derive(Debug, Serialize)]
 pub struct ToldDto {
     pub subject: String,
+    pub recipient: String,
     pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusRunDto {
+    pub run: i64,
+    pub repository: String,
+    pub ticket: String,
+    pub worker: String,
+    pub agent: String,
+    pub kind: &'static str,
+    pub step: &'static str,
+    pub began_at: String,
+    pub elapsed_seconds: i64,
+    pub counted_runs: u32,
+    pub last_result: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarkDto {
+    pub run: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusTicketDto {
+    pub repository: String,
+    pub ticket: String,
+    pub flagged: Option<MarkDto>,
+    pub parked: Option<MarkDto>,
+    pub stuck: Option<MarkDto>,
+    pub counted_runs: u32,
+    pub last_result: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BackoffDto {
+    pub worker: String,
+    pub reason: String,
+    pub until: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusClearDto {
+    pub request: i64,
+    pub ticket: String,
+    pub requested_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FlagSubjectDto {
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FlagDto {
+    pub run: i64,
+    pub rule: String,
+    pub reason: String,
+    pub subject: Option<FlagSubjectDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ParkDto {
+    pub run: i64,
+    pub reason: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CountsDto {
+    pub runs: u32,
+    pub no_commit_in_a_row: u32,
+    pub counted_after: i64,
+    pub last_result: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunDetailDto {
+    pub run: i64,
+    pub kind: &'static str,
+    pub agent: String,
+    pub worker: String,
+    pub step: &'static str,
+    pub ended: Option<String>,
+    pub outcome: Option<String>,
+    pub action: Option<String>,
+    pub result: Option<String>,
+    pub reason: Option<String>,
+    pub began_at: String,
+    pub ended_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TicketDetailDto {
+    pub repositories: Vec<String>,
+    pub holder: Option<String>,
+    pub flag: Option<FlagDto>,
+    pub park: Option<ParkDto>,
+    pub stuck: Option<MarkDto>,
+    pub counts: CountsDto,
+    pub runs: Vec<RunDetailDto>,
 }
 
 /// The data of `factory status`: what `FactoryStatus` holds, each member
@@ -803,6 +893,12 @@ pub struct FactoryStatusDto {
     pub workers: Vec<WorkerDto>,
     pub paused: Vec<PausedDto>,
     pub told: Vec<ToldDto>,
+    pub runs: Vec<StatusRunDto>,
+    pub tickets: Vec<StatusTicketDto>,
+    pub backoffs: Vec<BackoffDto>,
+    pub clears: Vec<StatusClearDto>,
+    /// The detail `--id` asks for; null without it.
+    pub ticket: Option<TicketDetailDto>,
 }
 
 fn candidate_data(candidate: &Candidate) -> CandidateDto {
@@ -847,6 +943,7 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
                     code: code.clone(),
                     at: at.clone(),
                 }),
+                clone_change: repository.clone_change.clone(),
             })
             .collect(),
         others: status.others.clone(),
@@ -871,11 +968,118 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
             })
             .collect(),
         told: status
-            .told
+            .told_to
             .iter()
-            .map(|(subject, reason)| ToldDto {
+            .map(|(subject, recipient, reason)| ToldDto {
                 subject: subject.clone(),
+                recipient: recipient.clone(),
                 reason: reason.clone(),
+            })
+            .collect(),
+        runs: status
+            .runs
+            .iter()
+            .map(|run| StatusRunDto {
+                run: run.run,
+                repository: run.repository.clone(),
+                ticket: run.ticket.clone(),
+                worker: run.worker.clone(),
+                agent: run.agent.clone(),
+                kind: run.kind.as_str(),
+                step: run.step.as_str(),
+                began_at: run.began_at.clone(),
+                elapsed_seconds: run.elapsed_seconds,
+                counted_runs: run.counted_runs,
+                last_result: run.last_result.clone(),
+            })
+            .collect(),
+        tickets: status
+            .tickets
+            .iter()
+            .map(|ticket| StatusTicketDto {
+                repository: ticket.repository.clone(),
+                ticket: ticket.ticket.clone(),
+                flagged: ticket.flagged.as_ref().map(mark_data),
+                parked: ticket.parked.as_ref().map(mark_data),
+                stuck: ticket.stuck.as_ref().map(mark_data),
+                counted_runs: ticket.counted_runs,
+                last_result: ticket.last_result.clone(),
+            })
+            .collect(),
+        backoffs: status
+            .backoffs
+            .iter()
+            .map(|backoff| BackoffDto {
+                worker: backoff.worker.clone(),
+                reason: backoff.reason.clone(),
+                until: backoff.until.clone(),
+            })
+            .collect(),
+        clears: status
+            .clears
+            .iter()
+            .map(|clear| StatusClearDto {
+                request: clear.request,
+                ticket: clear.ticket.clone(),
+                requested_at: clear.requested_at.clone(),
+            })
+            .collect(),
+        ticket: status.ticket.as_ref().map(detail_data),
+    }
+}
+
+fn mark_data(mark: &MarkStatus) -> MarkDto {
+    MarkDto {
+        run: mark.run,
+        reason: mark.reason.clone(),
+    }
+}
+
+/// A ticket's detail as the answer publishes it.
+fn detail_data(detail: &TicketDetail) -> TicketDetailDto {
+    TicketDetailDto {
+        repositories: detail.repositories.clone(),
+        holder: detail.holder.clone(),
+        flag: detail.flag.as_ref().map(|flag| FlagDto {
+            run: flag.run,
+            rule: flag.rule.clone(),
+            reason: flag.reason.clone(),
+            subject: flag.subject.as_ref().map(|subject| FlagSubjectDto {
+                kind: subject.kind.clone(),
+                value: subject.value.clone(),
+            }),
+        }),
+        park: detail.park.as_ref().map(|park| ParkDto {
+            run: park.run,
+            reason: park.reason.clone(),
+            path: park.path.clone(),
+        }),
+        stuck: detail.stuck.as_ref().map(|stuck| MarkDto {
+            run: stuck.run,
+            reason: stuck.reason.clone(),
+        }),
+        counts: CountsDto {
+            runs: detail.counts.runs,
+            no_commit_in_a_row: detail.counts.no_commit_in_a_row,
+            counted_after: detail.counts.counted_after,
+            last_result: detail.counts.last_result.clone(),
+        },
+        runs: detail
+            .runs
+            .iter()
+            .map(|run| RunDetailDto {
+                run: run.run,
+                kind: run.kind.as_str(),
+                agent: run.agent.clone(),
+                worker: run.worker.clone(),
+                step: run.step.as_str(),
+                ended: run.ended.clone(),
+                outcome: run.outcome.clone(),
+                action: run.action.clone(),
+                result: run.result.clone(),
+                reason: run.reason.clone(),
+                began_at: run.began_at.clone(),
+                ended_at: run.ended_at.clone(),
             })
             .collect(),
     }
@@ -883,6 +1087,89 @@ pub fn status_data(status: &FactoryStatus) -> FactoryStatusDto {
 
 fn quoted_or_null(text: Option<&str>) -> String {
     text.map_or_else(|| "null".to_owned(), quote_text)
+}
+
+/// A mark in words: `<name>=null`, or `<name>_run=<run> <name>_reason=<reason>`.
+fn mark_text(name: &str, mark: Option<&MarkStatus>) -> String {
+    mark.map_or_else(
+        || format!("{name}=null"),
+        |mark| {
+            format!(
+                "{name}_run={} {name}_reason={}",
+                mark.run,
+                quote_text(&mark.reason)
+            )
+        },
+    )
+}
+
+/// A ticket's detail as the lines of a `detail` block.
+fn detail_text(detail: &TicketDetail) -> String {
+    let mut out = format!(
+        "detail holder={} runs={} no_commit_in_a_row={} counted_after={} last_result={}\n",
+        quoted_or_null(detail.holder.as_deref()),
+        detail.counts.runs,
+        detail.counts.no_commit_in_a_row,
+        detail.counts.counted_after,
+        quoted_or_null(detail.counts.last_result.as_deref()),
+    );
+    for repository in &detail.repositories {
+        out.push_str(&format!(
+            "detail_repository name={}\n",
+            quote_text(repository)
+        ));
+    }
+    if let Some(flag) = &detail.flag {
+        let subject = flag.subject.as_ref().map_or_else(
+            || "subject=null".to_owned(),
+            |subject| {
+                format!(
+                    "subject_kind={} subject={}",
+                    quote_text(&subject.kind),
+                    quote_text(&subject.value)
+                )
+            },
+        );
+        out.push_str(&format!(
+            "detail_flag run={} rule={} reason={} {subject}\n",
+            flag.run,
+            quote_text(&flag.rule),
+            quote_text(&flag.reason),
+        ));
+    }
+    if let Some(park) = &detail.park {
+        out.push_str(&format!(
+            "detail_park run={} reason={} path={}\n",
+            park.run,
+            quote_text(&park.reason),
+            quoted_or_null(park.path.as_deref()),
+        ));
+    }
+    if let Some(stuck) = &detail.stuck {
+        out.push_str(&format!(
+            "detail_stuck run={} reason={}\n",
+            stuck.run,
+            quote_text(&stuck.reason)
+        ));
+    }
+    for run in &detail.runs {
+        out.push_str(&format!(
+            "detail_run run={} kind={} agent={} worker={} step={} ended={} outcome={} action={} result={} reason={} began_at={} ended_at={}\n",
+            run.run,
+            run.kind.as_str(),
+            quote_text(&run.agent),
+            quote_text(&run.worker),
+            run.step.as_str(),
+            quoted_or_null(run.ended.as_deref()),
+            quoted_or_null(run.outcome.as_deref()),
+            quoted_or_null(run.action.as_deref()),
+            quoted_or_null(run.result.as_deref()),
+            quoted_or_null(run.reason.as_deref()),
+            quote_text(&run.began_at),
+            quoted_or_null(run.ended_at.as_deref()),
+        ));
+    }
+    out
 }
 
 /// `status` in words, one line for each fact: a word and `name=value` pairs,
@@ -922,11 +1209,12 @@ pub fn status_text(status: &FactoryStatus) -> Human {
             None => "last_poll=null".to_owned(),
         };
         out.push_str(&format!(
-            "repository name={} url={} state={} skip={} {poll}\n",
+            "repository name={} url={} state={} skip={} clone_change={} {poll}\n",
             quote_text(&repository.name),
             quote_text(&repository.url),
             repository.state.as_str(),
             repository.skip.map_or("null", |skip| skip.as_str()),
+            quoted_or_null(repository.clone_change.as_deref()),
         ));
     }
     for root in &status.others {
@@ -962,12 +1250,60 @@ pub fn status_text(status: &FactoryStatus) -> Human {
             reason.as_str()
         ));
     }
-    for (subject, reason) in &status.told {
+    for (subject, recipient, reason) in &status.told_to {
         out.push_str(&format!(
-            "told subject={} reason={}\n",
+            "told subject={} recipient={} reason={}\n",
             quote_text(subject),
+            quote_text(recipient),
             quote_text(reason)
         ));
+    }
+    for run in &status.runs {
+        out.push_str(&format!(
+            "run run={} repository={} ticket={} worker={} agent={} kind={} step={} began_at={} elapsed_seconds={} counted_runs={} last_result={}\n",
+            run.run,
+            quote_text(&run.repository),
+            quote_text(&run.ticket),
+            quote_text(&run.worker),
+            quote_text(&run.agent),
+            run.kind.as_str(),
+            run.step.as_str(),
+            quote_text(&run.began_at),
+            run.elapsed_seconds,
+            run.counted_runs,
+            quoted_or_null(run.last_result.as_deref()),
+        ));
+    }
+    for ticket in &status.tickets {
+        out.push_str(&format!(
+            "ticket repository={} ticket={} {} {} {} counted_runs={} last_result={}\n",
+            quote_text(&ticket.repository),
+            quote_text(&ticket.ticket),
+            mark_text("flagged", ticket.flagged.as_ref()),
+            mark_text("parked", ticket.parked.as_ref()),
+            mark_text("stuck", ticket.stuck.as_ref()),
+            ticket.counted_runs,
+            quoted_or_null(ticket.last_result.as_deref()),
+        ));
+    }
+    for backoff in &status.backoffs {
+        out.push_str(&format!(
+            "backoff worker={} reason={} until={}\n",
+            quote_text(&backoff.worker),
+            quote_text(&backoff.reason),
+            quote_text(&backoff.until)
+        ));
+    }
+    for clear in &status.clears {
+        out.push_str(&format!(
+            "clear request={} ticket={} requested_at={}\n",
+            clear.request,
+            quote_text(&clear.ticket),
+            quote_text(&clear.requested_at)
+        ));
+    }
+    if let Some(detail) = &status.ticket {
+        out.push_str(&detail_text(detail));
     }
     let mut notes = Vec::new();
     if !status.set_up {
@@ -976,10 +1312,165 @@ pub fn status_text(status: &FactoryStatus) -> Human {
     Human { stdout: out, notes }
 }
 
-/// `factory status`: what the factory is, from its directory, its store and
-/// its data, without a lock and without polling. With no factory directory it
-/// answers `ok` with nothing set up. `--watch` and `--id` arrive with Cycle
-/// 06b.
+/// One reading of `factory status` at `now`: what the factory is, from its
+/// directory, its store and its data, without a lock and without polling.
+/// With no factory directory to read it answers `invalid_path`; with `--id` it
+/// answers the ticket's detail, or `item_not_found` when the store holds
+/// nothing of the ticket (K-11, R-26).
+fn status_reading(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    now: OffsetDateTime,
+) -> Output {
+    let command = "factory status";
+    let ticket = match args.get_one::<String>("id") {
+        Some(id) => match id.parse::<ItemId>() {
+            Ok(ticket) => Some(ticket),
+            Err(_) => {
+                return failure_output(json, &ReadError::invalid_id().to_envelope(command), None);
+            }
+        },
+        None => None,
+    };
+    let scope = || Scope {
+        item_id: ticket.as_ref().map(ToString::to_string),
+        ..Scope::default()
+    };
+    let Some(directory) = service.factory_directory() else {
+        return failure_output(
+            json,
+            &ReadError::new(ResultCode::InvalidPath)
+                .with_scope(scope())
+                .to_envelope(command),
+            None,
+        );
+    };
+    let status = status_of(directory, lock, probe, ticket.as_ref(), now);
+    if ticket.is_some() && status.ticket.is_none() {
+        return failure_output(
+            json,
+            &ReadError::new(ResultCode::ItemNotFound)
+                .with_scope(scope())
+                .to_envelope(command),
+            None,
+        );
+    }
+    let envelope = Envelope::read_success(command, scope(), status_data(&status));
+    envelope_output(json, &envelope, |_| status_text(&status))
+}
+
+/// What a watch is given besides what it reads: where it prints, how it
+/// waits and whether Ctrl-C was pressed.
+pub struct WatchEnvironment<'a> {
+    pub out: &'a mut dyn Write,
+    pub sleep: &'a mut dyn FnMut(Duration),
+    pub interrupted: &'a dyn Fn() -> bool,
+}
+
+/// How long `--watch` waits between readings (K-11).
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// `rendered` with the number after each `elapsed_seconds` left out, so that
+/// two readings that differ in nothing else compare equal (R-27).
+fn without_elapsed(rendered: &[u8], json: bool) -> String {
+    let text = String::from_utf8_lossy(rendered);
+    let key = if json {
+        "\"elapsed_seconds\":"
+    } else {
+        "elapsed_seconds="
+    };
+    let mut kept = String::with_capacity(text.len());
+    let mut rest: &str = &text;
+    while let Some(at) = rest.find(key) {
+        let (before, after) = rest.split_at(at + key.len());
+        kept.push_str(before);
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// `--watch`: prints the first reading, then reads again every second and
+/// prints each reading whose rendering, without its elapsed seconds, differs
+/// from the last one printed, until Ctrl-C, which ends it with `ok`. A reading
+/// that is not `ok` is printed and ends the watch with its code: what it
+/// says on standard error is the watch's own answer. A reading that cannot be
+/// printed ends it as an internal error (K-11, R-27).
+fn watch(
+    read: &mut dyn FnMut() -> Output,
+    sleep: &mut dyn FnMut(Duration),
+    interrupted: &dyn Fn() -> bool,
+    out: &mut dyn Write,
+    json: bool,
+) -> Output {
+    let ended = |status: i32, stderr: Vec<u8>| Output {
+        stdout: Vec::new(),
+        stderr,
+        status,
+    };
+    let print = |out: &mut dyn Write, text: &[u8]| out.write_all(text).and_then(|()| out.flush());
+    let mut last: Option<String> = None;
+    loop {
+        let reading = read();
+        if reading.status != 0 {
+            let status = if print(out, &reading.stdout).is_ok() {
+                reading.status
+            } else {
+                render::exit_status(ResultCode::InternalError.failure_class())
+            };
+            return ended(status, reading.stderr);
+        }
+        let shown = without_elapsed(&reading.stdout, json);
+        if last.as_ref() != Some(&shown) {
+            if print(out, &reading.stdout).is_err() {
+                let status = render::exit_status(ResultCode::InternalError.failure_class());
+                return ended(status, Vec::new());
+            }
+            last = Some(shown);
+        }
+        if interrupted() {
+            return ended(0, Vec::new());
+        }
+        sleep(WATCH_INTERVAL);
+        if interrupted() {
+            return ended(0, Vec::new());
+        }
+    }
+}
+
+/// `factory status --watch` over `environment`: the readings are the
+/// handler's own, each at the time `now` gives.
+fn answer_watch(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    now: &dyn Fn() -> OffsetDateTime,
+    environment: &mut WatchEnvironment<'_>,
+) -> Output {
+    let WatchEnvironment {
+        out,
+        sleep,
+        interrupted,
+    } = environment;
+    watch(
+        &mut || status_reading(service, json, args, lock, probe, now()),
+        &mut **sleep,
+        &**interrupted,
+        &mut **out,
+        json,
+    )
+}
+
+/// `factory status [--id <ticket>] [--watch]`: what the factory is, from its
+/// directory, its store and its data, without a lock and without polling, and
+/// writing nothing. `--id` adds one ticket's detail; `--watch` prints the
+/// status again each time it changes, apart from its elapsed seconds, until
+/// Ctrl-C (K-11).
 pub fn factory_status(
     service: &RepositoryService,
     session: &Session,
@@ -987,29 +1478,35 @@ pub fn factory_status(
     lock: Option<&Path>,
     probe: &dyn ProcessProbe,
 ) -> Output {
-    for flag in ["--watch", "--id"] {
-        let given = match flag {
-            "--watch" => args.get_flag("watch"),
-            _ => args.contains_id("id"),
-        };
-        if given {
-            return unavailable(
-                session,
-                "factory status",
-                format!("factory status {flag} arrives with Cycle 06b."),
-            );
-        }
-    }
-    let Some(directory) = service.factory_directory() else {
-        return failure_output(
+    if !args.get_flag("watch") {
+        return status_reading(
+            service,
             session.json,
-            &ReadError::new(ResultCode::InvalidPath).to_envelope("factory status"),
-            None,
+            args,
+            lock,
+            probe,
+            OffsetDateTime::now_utc(),
         );
-    };
-    let status = status(directory, lock, probe);
-    let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
-    envelope_output(session.json, &envelope, |_| status_text(&status))
+    }
+    interrupt::reset();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sleep = std::thread::sleep;
+    interrupt::during(|token| {
+        answer_watch(
+            service,
+            session.json,
+            args,
+            lock,
+            probe,
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut out,
+                sleep: &mut sleep,
+                interrupted: &|| token.is_cancelled(),
+            },
+        )
+    })
 }
 
 /// One part `factory clear` listed, with the run it belongs to.

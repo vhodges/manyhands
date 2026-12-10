@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 factory status",
-  "description": "What factory status shows, from the factory directory, its store and its data, without a lock and without polling: whether a dispatcher is running, the problems of factory.toml, each repository, each worker and the pauses and notices. With no factory directory set_up is false and every list is empty.",
+  "description": "What factory status shows, from the factory directory, its store and its data, without a lock and without polling: whether a dispatcher is running, the problems of factory.toml, each repository, each worker, the pauses and notices, the runs not ended, the tickets flagged, parked or stuck, the workers in backoff and the clear requests waiting; with --id, the detail of one ticket. With no factory directory set_up is false and every list is empty.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -18,7 +18,12 @@
     "others",
     "workers",
     "paused",
-    "told"
+    "told",
+    "runs",
+    "tickets",
+    "backoffs",
+    "clears",
+    "ticket"
   ],
   "properties": {
     "directory": {
@@ -116,7 +121,8 @@
           "url",
           "state",
           "skip",
-          "last_poll"
+          "last_poll",
+          "clone_change"
         ],
         "properties": {
           "name": {
@@ -175,6 +181,13 @@
                 "type": "string"
               }
             }
+          },
+          "clone_change": {
+            "description": "For a clone that fails a check, the code of the change (the text before the first colon of what the check said); null otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -327,7 +340,7 @@
       }
     },
     "told": {
-      "description": "Each subject the operator was told of, with the reason it was told with.",
+      "description": "Each subject told, to each recipient, with the reason it was told with.",
       "type": "array",
       "items": {
         "description": "One notice told.",
@@ -335,16 +348,526 @@
         "additionalProperties": false,
         "required": [
           "subject",
+          "recipient",
           "reason"
         ],
         "properties": {
           "subject": {
-            "description": "The subject: skip:<repository>, pause:<agent>:<repository>, dispatcher or poll:<repository>.",
+            "description": "The subject: skip:<repository>, pause:<agent>:<repository>, dispatcher, poll:<repository>, or the subject of a flag, park or stuck notice.",
+            "type": "string"
+          },
+          "recipient": {
+            "description": "Who it was told to: operator, or person:<identity>.",
             "type": "string"
           },
           "reason": {
             "description": "The reason it was told with.",
             "type": "string"
+          }
+        }
+      }
+    },
+    "runs": {
+      "description": "The runs not ended, by run.",
+      "type": "array",
+      "items": {
+        "description": "One run not ended.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "run",
+          "repository",
+          "ticket",
+          "worker",
+          "agent",
+          "kind",
+          "step",
+          "began_at",
+          "elapsed_seconds",
+          "counted_runs",
+          "last_result"
+        ],
+        "properties": {
+          "run": {
+            "description": "The run's number.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "repository": {
+            "description": "The repository's name in factory.toml, or its URL when factory.toml does not list it.",
+            "type": "string"
+          },
+          "ticket": {
+            "description": "The ticket's canonical ID.",
+            "type": "string"
+          },
+          "worker": {
+            "description": "The worker that runs it; empty for a clear run.",
+            "type": "string"
+          },
+          "agent": {
+            "description": "The agent it runs; empty for a clear run.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "run, release (a free worker lets go of a ticket) or clear (a clear request is carried out).",
+            "type": "string"
+          },
+          "step": {
+            "description": "How far the run has come: holding, started, running, returned, passed, refused, integrated, parked, published, acting, clearing, letting_go or ended.",
+            "type": "string"
+          },
+          "began_at": {
+            "description": "When it began, as an RFC 3339 time in UTC.",
+            "type": "string"
+          },
+          "elapsed_seconds": {
+            "description": "Whole seconds from its beginning to the time of the status.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "counted_runs": {
+            "description": "The runs of its ticket that count toward the ticket being stuck.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_result": {
+            "description": "The outcome of the latest counted run of its ticket, or its end when it has no outcome; null when none was counted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "tickets": {
+      "description": "The tickets the store marks flagged, parked or stuck, by repository and ticket.",
+      "type": "array",
+      "items": {
+        "description": "One marked ticket.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repository",
+          "ticket",
+          "flagged",
+          "parked",
+          "stuck",
+          "counted_runs",
+          "last_result"
+        ],
+        "properties": {
+          "repository": {
+            "description": "The repository's name in factory.toml, or its URL when factory.toml does not list it.",
+            "type": "string"
+          },
+          "ticket": {
+            "description": "The ticket's canonical ID.",
+            "type": "string"
+          },
+          "flagged": {
+            "description": "The flag's run and reason; null when the ticket is not flagged.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "run",
+              "reason"
+            ],
+            "properties": {
+              "run": {
+                "description": "The run that made the mark.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "reason": {
+                "description": "The reason code of the mark.",
+                "type": "string"
+              }
+            }
+          },
+          "parked": {
+            "description": "The park's run and reason; null when the ticket is not parked.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "run",
+              "reason"
+            ],
+            "properties": {
+              "run": {
+                "description": "The run that made the mark.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "reason": {
+                "description": "The reason code of the mark.",
+                "type": "string"
+              }
+            }
+          },
+          "stuck": {
+            "description": "The stuck mark's run and reason; null when the ticket is not stuck.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "run",
+              "reason"
+            ],
+            "properties": {
+              "run": {
+                "description": "The run that made the mark.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "reason": {
+                "description": "The reason code of the mark.",
+                "type": "string"
+              }
+            }
+          },
+          "counted_runs": {
+            "description": "The ticket's counted runs.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_result": {
+            "description": "The outcome of the latest counted run, or its end when it has no outcome; null when none was counted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "backoffs": {
+      "description": "The workers in backoff at the time of the status, by worker.",
+      "type": "array",
+      "items": {
+        "description": "One worker in backoff.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "worker",
+          "reason",
+          "until"
+        ],
+        "properties": {
+          "worker": {
+            "description": "The worker's name.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why: rate_limited (its harness was rate limited) or host_failed (its host failed to start a run).",
+            "type": "string"
+          },
+          "until": {
+            "description": "When the backoff ends, as an RFC 3339 time in UTC.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "clears": {
+      "description": "The clear requests nobody has finished, in the order they were made.",
+      "type": "array",
+      "items": {
+        "description": "One clear request.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request",
+          "ticket",
+          "requested_at"
+        ],
+        "properties": {
+          "request": {
+            "description": "The request's number.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "ticket": {
+            "description": "The ticket's canonical ID.",
+            "type": "string"
+          },
+          "requested_at": {
+            "description": "When it was made, as an RFC 3339 time in UTC.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ticket": {
+      "description": "With --id, what the store holds of that ticket; null without it.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "repositories",
+        "holder",
+        "flag",
+        "park",
+        "stuck",
+        "counts",
+        "runs"
+      ],
+      "properties": {
+        "repositories": {
+          "description": "The repositories the store holds the ticket in: the name in factory.toml, or the URL when factory.toml does not list it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "holder": {
+          "description": "The worker that holds the ticket; null when none does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flag": {
+          "description": "The flag; null when the ticket is not flagged.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "rule",
+            "reason",
+            "subject"
+          ],
+          "properties": {
+            "run": {
+              "description": "The run that flagged the ticket.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "rule": {
+              "description": "The rule that flagged it: its number, or exchange.",
+              "type": "string"
+            },
+            "reason": {
+              "description": "The reason code.",
+              "type": "string"
+            },
+            "subject": {
+              "description": "What the rule judged; null when it judged nothing in particular.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value"
+              ],
+              "properties": {
+                "kind": {
+                  "description": "What kind of thing it is: commit, object, path or ref.",
+                  "type": "string"
+                },
+                "value": {
+                  "description": "The commit or object ID, the path or the ref name.",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "park": {
+          "description": "The park; null when the ticket is not parked.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "reason",
+            "path"
+          ],
+          "properties": {
+            "run": {
+              "description": "The run that parked the ticket.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "description": "The reason code.",
+              "type": "string"
+            },
+            "path": {
+              "description": "The path the park is about; null when it names none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "stuck": {
+          "description": "The stuck mark's run and reason (max_runs or no_commits); null when the ticket is not stuck.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "reason"
+          ],
+          "properties": {
+            "run": {
+              "description": "The run that made the mark.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "reason": {
+              "description": "The reason code of the mark.",
+              "type": "string"
+            }
+          }
+        },
+        "counts": {
+          "description": "The ticket's counted runs.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "runs",
+            "no_commit_in_a_row",
+            "counted_after",
+            "last_result"
+          ],
+          "properties": {
+            "runs": {
+              "description": "The counted runs.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "no_commit_in_a_row": {
+              "description": "How many of the latest counted runs, in a row, made no commit.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "counted_after": {
+              "description": "The run after which runs are counted; 0 when no stuck mark was ever cleared.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "last_result": {
+              "description": "The outcome of the latest counted run, or its end when it has no outcome; null when none was counted.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "runs": {
+          "description": "The ticket's runs, newest first, at most 50.",
+          "type": "array",
+          "items": {
+            "description": "One run of the ticket.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "run",
+              "kind",
+              "agent",
+              "worker",
+              "step",
+              "ended",
+              "outcome",
+              "action",
+              "result",
+              "reason",
+              "began_at",
+              "ended_at"
+            ],
+            "properties": {
+              "run": {
+                "description": "The run's number.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "description": "run, release or clear.",
+                "type": "string"
+              },
+              "agent": {
+                "description": "The agent it ran; empty for a clear run.",
+                "type": "string"
+              },
+              "worker": {
+                "description": "The worker that ran it; empty for a clear run.",
+                "type": "string"
+              },
+              "step": {
+                "description": "How far the run came, as in runs.",
+                "type": "string"
+              },
+              "ended": {
+                "description": "How it ended: exited:<status>, failed:<reason>, interrupted, not_started, timed_out, stopped or rate_limited; null when it has not.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "outcome": {
+                "description": "What it came to: published, no_change, refused, parked, released or cleared; null when it has none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "action": {
+                "description": "What it did after the run: the action of the ticket's status (close or notify), or clear; null when it did none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "result": {
+                "description": "How the action came out, or a clear request's result; null when it has none yet.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "The reason code of a handback or a stop; null when there is none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "began_at": {
+                "description": "When it began, as an RFC 3339 time in UTC.",
+                "type": "string"
+              },
+              "ended_at": {
+                "description": "When it reached its end step, as an RFC 3339 time in UTC; null before.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
       }

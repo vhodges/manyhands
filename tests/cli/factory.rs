@@ -2215,24 +2215,20 @@ fn factory_status_without_a_directory() {
     );
 }
 
-/// The two flags the watching status takes are catalogued and answer
-/// `command_unavailable` until Cycle 06b, before anything is read.
+/// `factory status --id` of a ticket the store does not hold, here with no
+/// factory directory at all, answers `item_not_found` for that ticket and
+/// creates nothing (K-11, R-26).
 #[test]
-fn factory_status_watch_is_not_available_yet() {
+fn factory_status_id_answers_item_not_found() {
     let own = tempfile::tempdir().unwrap();
     let env = CliEnv::new(own.path().to_owned());
-    for extra in [&["--watch"][..], &["--id", "01M4CC0VMTTNKVYS6XWQG4CK2A"]] {
-        let refused = factory_status_cli(&env, extra, 2, "command_unavailable");
-        assert_eq!(refused["data"], Value::Null, "{refused}");
-    }
-    let text = run(&["factory", "status", "--watch"], &env, &[]);
-    assert_eq!(text.status, 2);
-    assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
-        "{}",
-        String::from_utf8_lossy(&text.stderr)
-    );
-    assert!(!env.home.path().join("no-factory-directory").exists());
+    let absent = env.home.path().join("no-factory-directory");
+    let ticket = "01M4CC0VMTTNKVYS6XWQG4CK2A";
+    let refused = factory_status_cli(&env, &["--id", ticket], 2, "item_not_found");
+    assert_eq!(refused["command"], "factory status", "{refused}");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], ticket, "{refused}");
+    assert!(!absent.exists(), "the directory was created");
 }
 
 /// With no factory directory there is no dispatcher to stop: `factory stop`

@@ -12,11 +12,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::dispatcher_tests::{AGENT, Kind, TestClock, World, agent_path};
+use super::records::stamp;
+use super::store::{DISPATCHER_SQL, RUNS_SQL};
 use super::table_tests::{Checks, Rows};
 use super::{
-    Candidate, FactoryLock, FactoryStore, IdleReason, PauseReason, RepositoryState, SkipReason,
-    prepare_directory, read_factory_config, running, status,
+    Action, ActionResult, Backoff, BackoffStatus, Candidate, ClearListing, ClearPart, ClearStatus,
+    FactoryLock, FactoryStore, FlagDetail, FlagSubject, FlagSubjectStatus, IdleReason,
+    ListedRepository, MarkStatus, PauseReason, RepositoryState, RepositoryUrl, RunAction, RunEnded,
+    RunKind, RunOutcome, RunStatus, RunStep, SkipReason, StepChange, TicketChange, TicketCounts,
+    TicketFlag, TicketPark, TicketStatus, TicketStuck, prepare_directory, read_factory_config,
+    running, status, status_of,
 };
+use crate::canonical::ItemId;
 use crate::repository::ProcessProbe;
 
 /// A probe that finds these processes.
@@ -455,5 +462,743 @@ fn running_or_not() {
         (false, false),
     );
     rows.checked("no lock path", checks);
+    rows.finish();
+}
+
+// -- Cycle 06c: runs, marks, backoffs, clears and one ticket's detail (K-11) --
+
+fn ticket_of(index: usize) -> ItemId {
+    format!("01ARZ3NDEKTSV4RRFFQ69G5FD{index}").parse().unwrap()
+}
+
+/// Starts a run at `began` seconds and ends it at `ended`, with `change`
+/// added to the step that ends it.
+fn ended_run(
+    store: &FactoryStore,
+    source: &RepositoryUrl,
+    ticket: &ItemId,
+    worker: &str,
+    (began, ended): (i64, i64),
+    change: StepChange,
+) -> i64 {
+    let run = store
+        .start_run(
+            source,
+            ticket,
+            "implementer",
+            worker,
+            RunKind::Run,
+            TestClock::at(began),
+        )
+        .unwrap();
+    store
+        .advance(run, RunStep::Ended, TestClock::at(ended), &change)
+        .unwrap();
+    run
+}
+
+fn end_with(
+    ended: RunEnded,
+    outcome: Option<RunOutcome>,
+    reached_host: bool,
+    ticket: Vec<TicketChange>,
+) -> StepChange {
+    StepChange {
+        ended: Some(ended),
+        outcome,
+        reached_host: Some(reached_host),
+        ticket,
+        ..StepChange::default()
+    }
+}
+
+/// K-11: each unended run with its elapsed seconds from the given time and its
+/// ticket's counted runs and last result; each ticket marked flagged, parked
+/// or stuck; each worker in backoff at that time; each pending clear; and
+/// what was told, with each recipient.
+#[test]
+fn status_shows_runs_marks_backoffs_and_clears() {
+    let world = World::build(
+        &[("x", Kind::Ready)],
+        &[("implementer", &["Ada", "Grace", "Katherine"])],
+        None,
+    );
+    let source = world.url("x");
+    let store = &world.store;
+    let stamped = |seconds: i64| stamp(TestClock::at(seconds)).unwrap();
+    let published = || {
+        end_with(
+            RunEnded::Exited(0),
+            Some(RunOutcome::Published),
+            true,
+            vec![],
+        )
+    };
+    ended_run(store, &source, &ticket_of(1), "Ada", (0, 10), published());
+    let flagged = ended_run(
+        store,
+        &source,
+        &ticket_of(2),
+        "Ada",
+        (20, 30),
+        end_with(
+            RunEnded::Exited(0),
+            Some(RunOutcome::Refused),
+            true,
+            vec![TicketChange::Flag(TicketFlag {
+                run: 2,
+                rule: "3".to_owned(),
+                reason: "forbidden_path".to_owned(),
+                subject: Some(FlagSubject::Path("a/b.txt".to_owned())),
+            })],
+        ),
+    );
+    let parked = ended_run(
+        store,
+        &source,
+        &ticket_of(3),
+        "Ada",
+        (40, 50),
+        end_with(
+            RunEnded::Exited(0),
+            Some(RunOutcome::Parked),
+            true,
+            vec![TicketChange::Park(TicketPark {
+                run: 3,
+                reason: "conflict".to_owned(),
+                path: Some("docs/x.md".to_owned()),
+            })],
+        ),
+    );
+    let stuck = ended_run(
+        store,
+        &source,
+        &ticket_of(4),
+        "Ada",
+        (60, 70),
+        end_with(
+            RunEnded::Exited(0),
+            Some(RunOutcome::NoChange),
+            true,
+            vec![TicketChange::Stuck(TicketStuck {
+                run: 4,
+                reason: "max_runs".to_owned(),
+            })],
+        ),
+    );
+    let rate_limited = StepChange {
+        backoff: Some(Backoff {
+            worker: "Grace".to_owned(),
+            reason: "rate_limited".to_owned(),
+            since: TestClock::at(90),
+            until: TestClock::at(690),
+        }),
+        ..end_with(RunEnded::RateLimited, None, true, vec![])
+    };
+    ended_run(
+        store,
+        &source,
+        &ticket_of(5),
+        "Grace",
+        (80, 90),
+        rate_limited,
+    );
+    let host_failed = StepChange {
+        backoff: Some(Backoff {
+            worker: "Katherine".to_owned(),
+            reason: "host_failed".to_owned(),
+            since: TestClock::at(110),
+            until: TestClock::at(410),
+        }),
+        ..end_with(
+            RunEnded::Failed("prepare_failed".to_owned()),
+            None,
+            false,
+            vec![],
+        )
+    };
+    ended_run(
+        store,
+        &source,
+        &ticket_of(6),
+        "Katherine",
+        (100, 110),
+        host_failed,
+    );
+    let running_run = store
+        .start_run(
+            &source,
+            &ticket_of(1),
+            "implementer",
+            "Ada",
+            RunKind::Run,
+            TestClock::at(120),
+        )
+        .unwrap();
+    store
+        .advance(
+            running_run,
+            RunStep::Running,
+            TestClock::at(130),
+            &StepChange::default(),
+        )
+        .unwrap();
+    let request = store
+        .request_clear(
+            &ticket_of(4),
+            &ClearListing {
+                repositories: vec![ListedRepository {
+                    repository: source.clone(),
+                    clears: vec![(ClearPart::Stuck, stuck)],
+                }],
+            },
+            TestClock::at(200),
+        )
+        .unwrap();
+    store
+        .tell("skip:y", "clone_missing", TestClock::at(1))
+        .unwrap();
+    let person = "person:Ada Lovelace <ada@example.com>";
+    store
+        .notice_told("flag:x:2", "operator", "flagged", TestClock::at(2), false)
+        .unwrap();
+    store
+        .notice_told("flag:x:2", person, "flagged", TestClock::at(3), false)
+        .unwrap();
+    let before = names(&world.directory);
+
+    let seen = status_of(
+        &world.directory,
+        None,
+        &Pids(vec![]),
+        None,
+        TestClock::at(300),
+    );
+    let mut rows = Rows::new();
+
+    let mut checks = Checks::new();
+    checks.equal(
+        "the run not ended, with its ticket's counted runs and last result",
+        seen.runs,
+        vec![RunStatus {
+            run: running_run,
+            repository: "x".to_owned(),
+            ticket: ticket_of(1).to_string(),
+            worker: "Ada".to_owned(),
+            agent: "implementer".to_owned(),
+            kind: RunKind::Run,
+            step: RunStep::Running,
+            began_at: stamped(120),
+            elapsed_seconds: 180,
+            counted_runs: 1,
+            last_result: Some("published".to_owned()),
+        }],
+    );
+    rows.checked("a run not ended", checks);
+
+    let mut checks = Checks::new();
+    let mark = |run: i64, reason: &str| {
+        Some(MarkStatus {
+            run,
+            reason: reason.to_owned(),
+        })
+    };
+    let ticket = |index: usize, flagged, parked, stuck, last: &str| TicketStatus {
+        repository: "x".to_owned(),
+        ticket: ticket_of(index).to_string(),
+        flagged,
+        parked,
+        stuck,
+        counted_runs: 1,
+        last_result: Some(last.to_owned()),
+    };
+    checks.equal(
+        "each marked ticket, with its mark's run and reason, by ticket",
+        seen.tickets,
+        vec![
+            ticket(2, mark(flagged, "forbidden_path"), None, None, "refused"),
+            ticket(3, None, mark(parked, "conflict"), None, "parked"),
+            ticket(4, None, None, mark(stuck, "max_runs"), "no_change"),
+        ],
+    );
+    rows.checked("flagged, parked and stuck tickets", checks);
+
+    let mut checks = Checks::new();
+    checks.equal(
+        "a rate-limited worker and a host-failed one, with when each ends",
+        seen.backoffs,
+        vec![
+            BackoffStatus {
+                worker: "Grace".to_owned(),
+                reason: "rate_limited".to_owned(),
+                until: stamped(690),
+            },
+            BackoffStatus {
+                worker: "Katherine".to_owned(),
+                reason: "host_failed".to_owned(),
+                until: stamped(410),
+            },
+        ],
+    );
+    let later = status_of(
+        &world.directory,
+        None,
+        &Pids(vec![]),
+        None,
+        TestClock::at(500),
+    );
+    checks.equal(
+        "at a later time a backoff that is over is not shown",
+        later
+            .backoffs
+            .iter()
+            .map(|backoff| backoff.worker.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Grace"],
+    );
+    checks.equal(
+        "elapsed seconds follow the given time",
+        later
+            .runs
+            .iter()
+            .map(|run| run.elapsed_seconds)
+            .collect::<Vec<_>>(),
+        vec![380],
+    );
+    rows.checked("workers in backoff", checks);
+
+    let mut checks = Checks::new();
+    checks.equal(
+        "the request nobody has finished",
+        seen.clears,
+        vec![ClearStatus {
+            request,
+            ticket: ticket_of(4).to_string(),
+            requested_at: stamped(200),
+        }],
+    );
+    rows.checked("a pending clear", checks);
+
+    let mut checks = Checks::new();
+    checks.equal(
+        "every telling with its recipient, the operator's and a person's",
+        seen.told_to,
+        vec![
+            (
+                "flag:x:2".to_owned(),
+                "operator".to_owned(),
+                "flagged".to_owned(),
+            ),
+            (
+                "flag:x:2".to_owned(),
+                person.to_owned(),
+                "flagged".to_owned(),
+            ),
+            (
+                "skip:y".to_owned(),
+                "operator".to_owned(),
+                "clone_missing".to_owned(),
+            ),
+        ],
+    );
+    checks.equal(
+        "the operator's tellings stay as they were",
+        seen.told,
+        vec![
+            ("flag:x:2".to_owned(), "flagged".to_owned()),
+            ("skip:y".to_owned(), "clone_missing".to_owned()),
+        ],
+    );
+    rows.checked("told notices", checks);
+
+    let mut checks = Checks::new();
+    checks.equal("no detail unless one is asked for", seen.ticket, None);
+    checks.equal("a status writes nothing", names(&world.directory), before);
+    rows.checked("what a status leaves", checks);
+    rows.finish();
+}
+
+/// K-14 (3): a clone that fails a check shows the code of the change, the text
+/// before the first `": "`; a clone that does not shows none.
+#[test]
+fn status_names_the_clone_change() {
+    let world = World::ready(&["x", "y"]);
+    let clone = world.clone_path("x");
+    let moved = world.clone_path("x-moved");
+    fs::rename(&clone, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &clone).unwrap();
+
+    let seen = status(&world.directory, None, &Pids(vec![]));
+    let mut rows = Rows::new();
+    let mut checks = Checks::new();
+    checks.equal(
+        "x is skipped for its changed clone",
+        seen.repositories.iter().map(|r| r.skip).collect::<Vec<_>>(),
+        vec![Some(SkipReason::CloneChanged), None],
+    );
+    checks.equal(
+        "x carries the code, and y none",
+        seen.repositories
+            .iter()
+            .map(|r| r.clone_change.clone())
+            .collect::<Vec<_>>(),
+        vec![Some("invalid_path".to_owned()), None],
+    );
+    rows.checked("a clone that is a link", checks);
+    rows.finish();
+}
+
+/// K-11: `--id` adds the ticket's detail: its repositories, holder, flag with
+/// its subject, park with its path, stuck mark, counts and its runs, newest
+/// first, at most 50, each with its end, outcome, action, result and reason;
+/// a ticket the store does not hold has none.
+#[test]
+fn status_details_a_ticket() {
+    let world = World::ready(&["x"]);
+    let source = world.url("x");
+    let store = &world.store;
+    let ticket = ticket_of(0);
+    let commit = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
+    // The run that marks the ticket is the fourth of the store: the other
+    // ticket's first, then this ticket's first three.
+    let marked = 4;
+    // Another ticket's runs are not this one's.
+    ended_run(
+        store,
+        &source,
+        &ticket_of(9),
+        "Ada",
+        (0, 1),
+        end_with(
+            RunEnded::Exited(0),
+            Some(RunOutcome::Published),
+            true,
+            vec![],
+        ),
+    );
+    for n in 0..50_i64 {
+        let change = if n == 2 {
+            end_with(
+                RunEnded::Exited(0),
+                Some(RunOutcome::Refused),
+                true,
+                vec![
+                    TicketChange::Flag(TicketFlag {
+                        run: marked,
+                        rule: "exchange".to_owned(),
+                        reason: "forbidden_ref".to_owned(),
+                        subject: Some(FlagSubject::Commit(commit)),
+                    }),
+                    TicketChange::Park(TicketPark {
+                        run: marked,
+                        reason: "conflict".to_owned(),
+                        path: Some("docs/a.md".to_owned()),
+                    }),
+                    TicketChange::Stuck(TicketStuck {
+                        run: marked,
+                        reason: "no_commits".to_owned(),
+                    }),
+                ],
+            )
+        } else {
+            end_with(
+                RunEnded::Exited(0),
+                Some(RunOutcome::NoChange),
+                true,
+                vec![],
+            )
+        };
+        ended_run(store, &source, &ticket, "Ada", (10 * n, 10 * n + 5), change);
+    }
+    let limited = ended_run(
+        store,
+        &source,
+        &ticket,
+        "Ada",
+        (600, 605),
+        end_with(RunEnded::RateLimited, None, true, vec![]),
+    );
+    let last = store
+        .start_run(
+            &source,
+            &ticket,
+            "implementer",
+            "Ada",
+            RunKind::Run,
+            TestClock::at(700),
+        )
+        .unwrap();
+    store
+        .advance(
+            last,
+            RunStep::Ended,
+            TestClock::at(710),
+            &StepChange {
+                action: Some(RunAction::Act {
+                    action: Action::Notify,
+                    result: Some(ActionResult::HandedBack),
+                    reason: Some("not_ready".to_owned()),
+                    cleanup: None,
+                }),
+                ..end_with(
+                    RunEnded::Exited(0),
+                    Some(RunOutcome::Published),
+                    true,
+                    vec![],
+                )
+            },
+        )
+        .unwrap();
+
+    let now = TestClock::at(800);
+    let seen = status_of(&world.directory, None, &Pids(vec![]), Some(&ticket), now);
+    let detail = seen.ticket.expect("the store holds the ticket");
+    let mut rows = Rows::new();
+
+    let mut checks = Checks::new();
+    checks.equal(
+        "where it is, who holds it",
+        (detail.repositories.clone(), detail.holder.clone()),
+        (vec!["x".to_owned()], Some("Ada".to_owned())),
+    );
+    checks.equal(
+        "the flag with its rule, reason and subject",
+        detail.flag.clone(),
+        Some(FlagDetail {
+            run: marked,
+            rule: "exchange".to_owned(),
+            reason: "forbidden_ref".to_owned(),
+            subject: Some(FlagSubjectStatus {
+                kind: "commit".to_owned(),
+                value: commit.to_string(),
+            }),
+        }),
+    );
+    checks.equal(
+        "the park with its path",
+        detail.park.clone(),
+        Some(TicketPark {
+            run: marked,
+            reason: "conflict".to_owned(),
+            path: Some("docs/a.md".to_owned()),
+        }),
+    );
+    checks.equal(
+        "the stuck mark",
+        detail.stuck.clone(),
+        Some(TicketStuck {
+            run: marked,
+            reason: "no_commits".to_owned(),
+        }),
+    );
+    checks.equal(
+        "the counts: the rate-limited run is not counted",
+        detail.counts.clone(),
+        TicketCounts {
+            runs: 51,
+            no_commit_in_a_row: 0,
+            counted_after: 0,
+            last_result: Some("published".to_owned()),
+        },
+    );
+    rows.checked("the ticket's state", checks);
+
+    let mut checks = Checks::new();
+    checks.equal("at most 50 runs", detail.runs.len(), 50);
+    checks.equal(
+        "newest first, none of another ticket's",
+        detail
+            .runs
+            .iter()
+            .take(3)
+            .map(|run| run.run)
+            .collect::<Vec<_>>(),
+        vec![last, limited, limited - 1],
+    );
+    let newest = &detail.runs[0];
+    checks.equal(
+        "the newest run: end, outcome, action, result and reason",
+        (
+            newest.kind,
+            newest.agent.as_str(),
+            newest.worker.as_str(),
+            newest.step,
+            newest.ended.as_deref(),
+            newest.outcome.as_deref(),
+            newest.action.as_deref(),
+            newest.result.as_deref(),
+            newest.reason.as_deref(),
+        ),
+        (
+            RunKind::Run,
+            "implementer",
+            "Ada",
+            RunStep::Ended,
+            Some("exited:0"),
+            Some("published"),
+            Some("notify"),
+            Some("handed_back"),
+            Some("not_ready"),
+        ),
+    );
+    checks.equal(
+        "its times",
+        (newest.began_at.clone(), newest.ended_at.clone()),
+        (
+            stamp(TestClock::at(700)).unwrap(),
+            Some(stamp(TestClock::at(710)).unwrap()),
+        ),
+    );
+    let limited_run = &detail.runs[1];
+    checks.equal(
+        "the rate-limited run: its end, no outcome, no action",
+        (
+            limited_run.ended.as_deref(),
+            limited_run.outcome.as_deref(),
+            limited_run.action.as_deref(),
+        ),
+        (Some("rate_limited"), None, None),
+    );
+    rows.checked("the ticket's runs", checks);
+
+    let mut checks = Checks::new();
+    checks.equal(
+        "a ticket the store does not hold has no detail",
+        status_of(
+            &world.directory,
+            None,
+            &Pids(vec![]),
+            Some(&ticket_of(7)),
+            now,
+        )
+        .ticket,
+        None,
+    );
+    rows.checked("a ticket the store does not hold", checks);
+    rows.finish();
+}
+
+/// R-36: a store at Cycle 06b's migrations reads as holding none of this
+/// Cycle's records, and a status writes nothing to it.
+#[test]
+fn status_of_a_cycle_06b_store_holds_none_of_this_cycles_records() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("factory");
+    prepare_directory(&directory).unwrap();
+    let source = RepositoryUrl::parse("ssh://git@example.invalid/x.git").unwrap();
+    let ticket = ticket_of(1);
+    let stamped = stamp(TestClock::at(0)).unwrap();
+    let flag = serde_json::json!({
+        "run": 1, "rule": "3", "reason": "forbidden_path", "subject": null
+    })
+    .to_string();
+    {
+        let connection = rusqlite::Connection::open(directory.join("store.sqlite3")).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS store_migrations (name TEXT PRIMARY KEY);
+                 CREATE TABLE definition_approvals (
+                   source TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+                   content BLOB NOT NULL, approved_at TEXT NOT NULL,
+                   approved_by TEXT NOT NULL CHECK (approved_by IN ('write', 'approve')),
+                   removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+                   PRIMARY KEY (source, path));
+                 INSERT INTO store_migrations (name) VALUES ('definition_approvals');",
+            )
+            .unwrap();
+        connection.execute_batch(DISPATCHER_SQL).unwrap();
+        connection.execute_batch(RUNS_SQL).unwrap();
+        connection
+            .execute(
+                "INSERT INTO runs (id, source, ticket, agent, worker, began_at, began_sequence)
+                 VALUES (1, ?1, ?2, 'implementer', 'Ada', ?3, 1)",
+                rusqlite::params![source.as_str(), ticket.to_string(), stamped],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO run_progress (run, kind, step, pack_owed, updated_at)
+                 VALUES (1, 'run', 'running', 0, ?1)",
+                rusqlite::params![stamped],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO ticket_state (source, ticket, worker, worker_since, flagged)
+                 VALUES (?1, ?2, 'Ada', ?3, ?4)",
+                rusqlite::params![source.as_str(), ticket.to_string(), stamped, flag],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO notices_told (subject, reason, told_at)
+                 VALUES ('flag:a', 'flagged', ?1)",
+                rusqlite::params![stamped],
+            )
+            .unwrap();
+    }
+    let before = names(&directory);
+
+    let seen = status_of(
+        &directory,
+        None,
+        &Pids(vec![]),
+        Some(&ticket),
+        TestClock::at(60),
+    );
+    let mut rows = Rows::new();
+    let mut checks = Checks::new();
+    checks.equal(
+        "the run is there, counted for nothing",
+        seen.runs
+            .iter()
+            .map(|run| {
+                (
+                    run.run,
+                    run.repository.as_str(),
+                    run.elapsed_seconds,
+                    run.counted_runs,
+                    run.last_result.clone(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![(1, source.as_str(), 60, 0, None)],
+    );
+    checks.equal(
+        "the flag is there, counted for nothing",
+        seen.tickets
+            .iter()
+            .map(|t| (t.flagged.clone(), t.counted_runs, t.last_result.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            Some(MarkStatus {
+                run: 1,
+                reason: "forbidden_path".to_owned(),
+            }),
+            0,
+            None,
+        )],
+    );
+    checks.equal(
+        "no backoffs and no clears",
+        (seen.backoffs.len(), seen.clears.len()),
+        (0, 0),
+    );
+    checks.equal(
+        "the telling is the operator's",
+        seen.told_to,
+        vec![(
+            "flag:a".to_owned(),
+            "operator".to_owned(),
+            "flagged".to_owned(),
+        )],
+    );
+    checks.equal(
+        "the detail has no counts",
+        seen.ticket.map(|detail| detail.counts),
+        Some(TicketCounts::default()),
+    );
+    checks.equal("nothing was written", names(&directory), before);
+    rows.checked("a store before the rails migration", checks);
     rows.finish();
 }
