@@ -93,6 +93,8 @@ Split on 2026-12-08 by the owner's decision, made while the Cycle was planned (i
 
 ### Cycle 06c, vh-0z35y: The dispatcher: closing, notices, rails and operating commands
 
+Planned on 2026-12-09 as one Cycle (its decision 1), with the documents the owner approved the same day (its decision 8): [Cycle 06c](../Cycles/wave-07-cycle-06c-closing-notices-and-rails.md), [design](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-design.md) and [plan](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md).
+
 - [ ] The `close` action, with a close that stops when the ticket or the primary moved, and the `notify` action
 - [ ] Notices about tickets to their people, and the rails
 - [ ] `factory stop --now`, `factory clear`, `factory status --watch` and `--id`, and the findings carried from Cycle 06
