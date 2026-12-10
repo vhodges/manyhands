@@ -608,15 +608,17 @@ const REFUSED_PATHS: [&str; 7] = [
     "gitdir",
 ];
 
-/// The most of `.git/config` that is read for `include` keys.
+/// The longest `.git/config` (or `config.worktree`) that is scanned for
+/// `include` keys; a longer one is refused.
 const CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Walks the clone's `.git` with `lstat`, following no link and holding no
 /// folder open between steps, before libgit2 reads any of it (K-5; F-15 9: a
 /// FIFO where Git reads a file hangs it). Any entry that is not a regular file
-/// or a folder, any of [`REFUSED_PATHS`], a file longer than the pack bound,
-/// more entries than the object count bound, and an `include` or `includeIf`
-/// section of `.git/config` (read without blocking after the walk) is the
+/// or a folder, any of [`REFUSED_PATHS`], a file outside `objects/` longer than the pack
+/// bound, more entries than the object count bound, and an `include` or `includeIf`
+/// section of `.git/config` or `.git/config.worktree` (read without blocking
+/// after the walk, and refused when longer than the scan reads) is the
 /// worker's fault.
 pub fn check_clone(clone_root: &Path, bounds: &ExchangeBounds) -> Result<(), WorkerFault> {
     let git = clone_root.join(".git");
@@ -650,7 +652,10 @@ pub fn check_clone(clone_root: &Path, bounds: &ExchangeBounds) -> Result<(), Wor
             if kind.is_dir() {
                 pending.push((entry.path(), relative));
             } else if kind.is_file() {
-                if metadata.len() > bounds.pack_bytes {
+                // `objects/` holds the dispatcher's own pack of the whole
+                // history, which may be longer than the bound; libgit2 reads
+                // packs without the hang a configuration file can cause.
+                if !relative.starts_with("objects") && metadata.len() > bounds.pack_bytes {
                     return Err(WorkerFault::PackTooLarge);
                 }
             } else {
@@ -658,13 +663,27 @@ pub fn check_clone(clone_root: &Path, bounds: &ExchangeBounds) -> Result<(), Wor
             }
         }
     }
-    let config = open_without_blocking(&git.join("config")).map_err(unreadable)?;
+    // `config`, and `config.worktree`, which libgit2 loads as well when
+    // `extensions.worktreeConfig` is set.
+    check_configuration(&git.join("config"), true)?;
+    check_configuration(&git.join("config.worktree"), false)
+}
+
+/// Reads the configuration file `path` without blocking and refuses it when
+/// it is longer than [`CONFIG_BYTES`] (libgit2 would read all of it, and the
+/// scan only part) or includes another file. An absent file is fine unless
+/// `required`.
+fn check_configuration(path: &Path, required: bool) -> Result<(), WorkerFault> {
+    let file = match open_without_blocking(path) {
+        Ok(file) => file,
+        Err(error) if !required && error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unreadable(error)),
+    };
     let mut text = Vec::new();
-    config
-        .take(CONFIG_BYTES)
+    file.take(CONFIG_BYTES + 1)
         .read_to_end(&mut text)
         .map_err(unreadable)?;
-    if includes_another_file(&text) {
+    if text.len() as u64 > CONFIG_BYTES || includes_another_file(&text) {
         return Err(WorkerFault::UnsafeClone);
     }
     Ok(())

@@ -7,9 +7,10 @@
 //! - `launch <stage> <control> [<ip> <address>/<prefix> ...] -- <bwrap> ...`
 //!   is the first process of every sandbox. It sets its own parent-death
 //!   signal, adds a policy rule that prohibits each address (a harness's
-//!   sandbox only), opens `<control>/info-<stage>` as descriptor 4 and a pipe
-//!   holding the seccomp program as descriptor 3, and executes bubblewrap.
-//!   Any failure writes `<control>/launch-failed-<stage>` and exits 125.
+//!   sandbox only), opens `<control>/info-<stage>` and a pipe holding the
+//!   seccomp program, wherever their descriptors land, writes those numbers
+//!   after bubblewrap's `--info-fd` and `--seccomp`, and executes it. Any
+//!   failure (a program without either option included) writes `<control>/launch-failed-<stage>` and exits 125.
 //! - `prepare [<request>]` reads the run's request and runs
 //!   [`prepare_worker`](super::prepare_worker), which makes the work folder
 //!   ready as K-6 says first; exit 0, or 1.
@@ -235,10 +236,6 @@ mod linux {
     const TARGETS_BYTES: u64 = 1024 * 1024;
     /// The status of a `launch` that could not start bubblewrap.
     const LAUNCH_FAILED: i32 = 125;
-    /// The descriptors bubblewrap is told to read the seccomp program from
-    /// (`--seccomp 3`) and to write its `--info-fd 4` to.
-    const SECCOMP_DESCRIPTOR: i32 = 3;
-    const INFO_DESCRIPTOR: i32 = 4;
     /// The kernel's namespace-wide policy rule priority, below `main`'s.
     const RULE_PRIORITY: &str = "100";
 
@@ -527,6 +524,13 @@ mod linux {
         true
     }
 
+    /// The position of the value that follows the first `option` in
+    /// `command`, when there is one.
+    fn option_value_at(command: &[OsString], option: &str) -> Option<usize> {
+        let at = command.iter().position(|word| word == option)? + 1;
+        (at < command.len()).then_some(at)
+    }
+
     fn launch(args: &[OsString]) -> i32 {
         let usage = || {
             eprintln!(
@@ -568,9 +572,21 @@ mod linux {
         let Some(arch) = architecture() else {
             return launch_failed(&control, stage, "this architecture has no seccomp program");
         };
-        // Descriptor 3 reads the seccomp program from a pipe and 4 is the
-        // `info` file. Both are made while only the standard three descriptors
-        // are open, so that the lowest free numbers are theirs, and checked.
+        // The program reads the seccomp program from a pipe and writes its
+        // `info` to a file: both descriptors are made wherever they land (the
+        // dispatcher may have passed on others), and the numbers that follow
+        // `--seccomp` and `--info-fd` are replaced with theirs.
+        let mut command = command.to_vec();
+        let (Some(seccomp_at), Some(info_at)) = (
+            option_value_at(&command, "--seccomp"),
+            option_value_at(&command, "--info-fd"),
+        ) else {
+            return launch_failed(
+                &control,
+                stage,
+                "the program takes no --seccomp or --info-fd",
+            );
+        };
         let Ok((seccomp, mut writer)) = io::pipe() else {
             return launch_failed(&control, stage, "the pipe could not be made");
         };
@@ -589,9 +605,8 @@ mod linux {
         let Ok(info) = info else {
             return launch_failed(&control, stage, "the info file could not be opened");
         };
-        if seccomp.as_raw_fd() != SECCOMP_DESCRIPTOR || info.as_raw_fd() != INFO_DESCRIPTOR {
-            return launch_failed(&control, stage, "the descriptors are not 3 and 4");
-        }
+        command[seccomp_at] = seccomp.as_raw_fd().to_string().into();
+        command[info_at] = info.as_raw_fd().to_string().into();
         if inheritable(&seccomp).is_err() || inheritable(&info).is_err() {
             return launch_failed(&control, stage, "the descriptors could not be passed on");
         }

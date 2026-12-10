@@ -440,7 +440,10 @@ enum Hazard {
     /// `.git/config` replaced by a FIFO.
     ConfigFifo,
     /// Text appended to `.git/config`.
-    Config(&'static str),
+    Config(String),
+    /// `extensions.worktreeConfig` set in `.git/config`, and this text in
+    /// `.git/config.worktree`.
+    WorktreeConfig(&'static str),
     /// This many files in a folder of `.git`.
     Many(&'static str, usize),
 }
@@ -489,6 +492,21 @@ impl Hazard {
                 changed.extend_from_slice(text.as_bytes());
                 fs::write(&config, changed).unwrap();
                 Box::new(move || fs::write(&config, saved).unwrap())
+            }
+            Hazard::WorktreeConfig(text) => {
+                let config = git.join("config");
+                let saved = fs::read(&config).unwrap();
+                let mut changed = saved.clone();
+                changed.extend_from_slice(
+                    b"\n[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n",
+                );
+                fs::write(&config, changed).unwrap();
+                let worktree = git.join("config.worktree");
+                fs::write(&worktree, text).unwrap();
+                Box::new(move || {
+                    fs::write(&config, saved).unwrap();
+                    fs::remove_file(worktree).unwrap();
+                })
             }
             Hazard::Many(folder, count) => {
                 let folder = git.join(folder);
@@ -651,7 +669,8 @@ fn stages_and_their_statuses() {
 
     // Not this run: 3. Unreadable `in/refs`: 4.
     let other = dispatch.request(99, &folders);
-    let other_file = request_file(&other, &bounds);
+    let other_file = temp.path().join("other-request");
+    write_worker_request(&other, &bounds, &other_file).unwrap();
     assert_eq!(run_pack(&other_file).unwrap().0, 3, "another run's request");
     let elsewhere = TempDir::new().unwrap();
     let mut unreadable = dispatch.request(7, &folders);
@@ -672,7 +691,9 @@ fn stages_and_their_statuses() {
         pack_objects: 150,
         ..ExchangeBounds::default()
     };
-    let tight_file = request_file(&request, &tight);
+    // A request file of its own: `in/request` keeps the default bounds.
+    let tight_file = temp.path().join("tight-request");
+    write_worker_request(&request, &tight, &tight_file).unwrap();
     let (status, _) = run_pack(&tight_file).unwrap();
     assert_eq!(status, 0);
     assert!(
@@ -727,12 +748,29 @@ fn stages_and_their_statuses() {
         ),
         (
             "include.path",
-            Hazard::Config("\n[include]\n\tpath = /etc/hostname\n"),
+            Hazard::Config("\n[include]\n\tpath = /etc/hostname\n".into()),
             &file,
         ),
         (
             "includeIf, in capitals",
-            Hazard::Config("\n[INCLUDEIF \"gitdir:/nonexistent/\"]\n\tpath = /nonexistent\n"),
+            Hazard::Config(
+                "\n[INCLUDEIF \"gitdir:/nonexistent/\"]\n\tpath = /nonexistent\n".into(),
+            ),
+            &file,
+        ),
+        (
+            "an include past the part of config that is scanned",
+            // Four MiB of comment, then the include, which a scan of the
+            // first four MiB would not see and libgit2 would follow.
+            Hazard::Config(format!(
+                "\n{}[include]\n\tpath = /etc/hostname\n",
+                "# padding padding padding padding padding padding padding\n".repeat(80_000)
+            )),
+            &file,
+        ),
+        (
+            "an include in config.worktree",
+            Hazard::WorktreeConfig("[include]\n\tpath = /etc/hostname\n"),
             &file,
         ),
         (
@@ -748,6 +786,17 @@ fn stages_and_their_statuses() {
     ];
     let git = request.clone_root().join(".git");
     let mut failures = Vec::new();
+    // The bound on a file's length is not for `objects/`, which holds the
+    // dispatcher's own pack of the whole history.
+    let undo = Hazard::File("objects/pack/not-a-pack", 200_000).apply(&git);
+    let answer = run_pack(&tight_file).map(|(status, _)| status);
+    let wrote = packed(&folders);
+    undo();
+    if answer != Some(0) || wrote.0 <= 12 || wrote.1 == 0 {
+        failures.push(format!(
+            "a large file in objects/pack: {answer:?}, {wrote:?}"
+        ));
+    }
     for (name, hazard, file) in hazards {
         let undo = hazard.apply(&git);
         let answer = run_pack(file);
@@ -803,52 +852,108 @@ fn launch_hands_bubblewrap_its_descriptors() {
         ]
     );
 
+    // The program's own options name the descriptors, which `launch` replaces:
+    // `<program> --seccomp 3 --info-fd 4` is how the sandbox command has them.
+    let options = ["--seccomp", "3", "--info-fd", "4"];
+    let words = |stage: &str, program: &[&str]| -> Vec<OsString> {
+        let mut words: Vec<OsString> = ["launch", stage]
+            .iter()
+            .map(OsString::from)
+            .chain([control.clone().into_os_string(), "--".into()])
+            .collect();
+        words.extend(program.iter().map(OsString::from));
+        words
+    };
+    let run = |words: &[OsString]| {
+        let words: Vec<&OsStr> = words.iter().map(OsString::as_os_str).collect();
+        run_child(&words)
+    };
+
     // A program that cannot be executed: the marker, status 125.
-    let output = run_child(&[
-        OsStr::new("launch"),
-        OsStr::new("prepare"),
-        control.as_os_str(),
-        OsStr::new("--"),
-        OsStr::new("/nonexistent/bwrap"),
-    ]);
+    let mut unexecutable = vec!["/nonexistent/bwrap"];
+    unexecutable.extend(options);
+    let output = run(&words("prepare", &unexecutable));
     assert_eq!(output.status.code(), Some(125));
     assert!(control.join("launch-failed-prepare").exists());
     assert!(!control.join("launch-failed-pack").exists());
 
-    // The descriptors: 3 holds the seccomp program, 4 is `info-pack`.
-    let script = format!("cat <&3 > '{control_text}/seccomp'; echo child-pid >&4");
-    let output = run_child(&[
-        OsStr::new("launch"),
-        OsStr::new("pack"),
-        control.as_os_str(),
-        OsStr::new("--"),
-        OsStr::new("/bin/sh"),
-        OsStr::new("-c"),
-        OsStr::new(&script),
-    ]);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    // A program that takes neither option, or one without its value, cannot
+    // be given its descriptors: the marker, status 125, nothing executed.
+    for (name, program) in [
+        ("neither", vec!["/bin/sh", "-c", "touch ran-anyway"]),
+        ("no value", vec!["/bin/sh", "--seccomp", "3", "--info-fd"]),
+    ] {
+        let output = run(&words("pack", &program));
+        assert_eq!(output.status.code(), Some(125), "{name}");
+        assert!(control.join("launch-failed-pack").exists(), "{name}");
+        fs::remove_file(control.join("launch-failed-pack")).unwrap();
+    }
+    assert!(!control.join("ran-anyway").exists());
+
+    // The descriptors: the pipe holding the seccomp program and `info-pack`,
+    // wherever they land. In the second row the test's wrapper holds 3 and 4
+    // open across the spawn, as a dispatcher that inherited them would.
+    let script = format!(
+        "cat <&\"$2\" > '{control_text}/seccomp'; echo child-pid >&\"$4\"; \
+         echo \"$2 $4\" > '{control_text}/numbers'"
+    );
+    let mut reader = vec!["/bin/sh", "-c", &script, "sh"];
+    reader.extend(options);
     let arch = if cfg!(target_arch = "aarch64") {
         Arch::Aarch64
     } else {
         Arch::X86_64
     };
-    assert_eq!(
-        fs::read(control.join("seccomp")).unwrap(),
-        seccomp_program(arch)
-    );
-    assert_eq!(
-        fs::read_to_string(control.join("info-pack")).unwrap(),
-        "child-pid\n"
-    );
-    assert_eq!(
-        fs::metadata(control.join("info-pack"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    assert!(!control.join("launch-failed-pack").exists());
+    for (name, held) in [("free descriptors", false), ("3 and 4 held", true)] {
+        for file in ["seccomp", "info-pack", "numbers", "launch-failed-pack"] {
+            let _ = fs::remove_file(control.join(file));
+        }
+        let launch = words("pack", &reader);
+        let output = if held {
+            let launch: Vec<&OsStr> = launch.iter().map(OsString::as_os_str).collect();
+            let inner = child(&launch);
+            let mut wrapper = Command::new("/bin/sh");
+            wrapper
+                .args(["-c", "exec 3</dev/null 4</dev/null; exec \"$@\"", "sh"])
+                .arg(inner.get_program())
+                .args(inner.get_args())
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            for (name, value) in inner.get_envs() {
+                if let Some(value) = value {
+                    wrapper.env(name, value);
+                }
+            }
+            wrapper.output().unwrap()
+        } else {
+            run(&launch)
+        };
+        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        assert_eq!(
+            fs::read(control.join("seccomp")).unwrap(),
+            seccomp_program(arch),
+            "{name}"
+        );
+        assert_eq!(
+            fs::read_to_string(control.join("info-pack")).unwrap(),
+            "child-pid\n",
+            "{name}"
+        );
+        let numbers = fs::read_to_string(control.join("numbers")).unwrap();
+        assert_eq!(numbers.trim() == "3 4", !held, "{name}: {numbers:?}");
+        assert_eq!(
+            fs::metadata(control.join("info-pack"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "{name}"
+        );
+        assert!(!control.join("launch-failed-pack").exists(), "{name}");
+    }
 
     // The rules: an `ip` that succeeds, then one that fails.
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -868,6 +973,11 @@ fn launch_hands_bubblewrap_its_descriptors() {
             OsStr::new("/bin/sh"),
             OsStr::new("-c"),
             OsStr::new("true"),
+            OsStr::new("sh"),
+            OsStr::new("--seccomp"),
+            OsStr::new("3"),
+            OsStr::new("--info-fd"),
+            OsStr::new("4"),
         ])
     };
     assert_eq!(harness(&success).status.code(), Some(0));
