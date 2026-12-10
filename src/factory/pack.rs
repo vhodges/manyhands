@@ -12,7 +12,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use git2::{ObjectType, Oid, Reference, Repository};
@@ -51,6 +53,10 @@ pub enum WorkerFault {
     InflatedTooLarge,
     /// The pack is longer than the limit.
     PackTooLarge,
+    /// The clone's `.git` holds what libgit2 must not read: a special file, a
+    /// link, a file that changes history or configuration that includes
+    /// another file.
+    UnsafeClone,
 }
 
 impl WorkerFault {
@@ -64,6 +70,7 @@ impl WorkerFault {
             Self::ObjectTooLarge => "object_too_large",
             Self::InflatedTooLarge => "inflated_too_large",
             Self::PackTooLarge => "pack_too_large",
+            Self::UnsafeClone => "unsafe_clone",
         }
     }
 }
@@ -584,4 +591,114 @@ fn inflate<R: Read>(
             Status::Ok | Status::BufError => {}
         }
     }
+}
+
+/// What `.git` must not hold at these places relative to it: files that
+/// change the history Git sees (`shallow`, grafts, alternates, commit
+/// graphs) or make the folder another clone's (`commondir`, `gitdir`). The
+/// two of them under `.git/worktrees/<name>/` are the worktree's own and are
+/// not matched, because only whole relative paths are.
+const REFUSED_PATHS: [&str; 7] = [
+    "shallow",
+    "info/grafts",
+    "objects/info/alternates",
+    "objects/info/commit-graph",
+    "objects/info/commit-graphs",
+    "commondir",
+    "gitdir",
+];
+
+/// The most of `.git/config` that is read for `include` keys.
+const CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Walks the clone's `.git` with `lstat`, following no link and holding no
+/// folder open between steps, before libgit2 reads any of it (K-5; F-15 9: a
+/// FIFO where Git reads a file hangs it). Any entry that is not a regular file
+/// or a folder, any of [`REFUSED_PATHS`], a file longer than the pack bound,
+/// more entries than the object count bound, and an `include` or `includeIf`
+/// section of `.git/config` (read without blocking after the walk) is the
+/// worker's fault.
+pub fn check_clone(clone_root: &Path, bounds: &ExchangeBounds) -> Result<(), WorkerFault> {
+    let git = clone_root.join(".git");
+    for path in [clone_root, git.as_path()] {
+        let metadata = fs::symlink_metadata(path).map_err(unreadable)?;
+        if !metadata.file_type().is_dir() {
+            return Err(WorkerFault::UnsafeClone);
+        }
+    }
+    let limit = usize::try_from(bounds.pack_objects).unwrap_or(usize::MAX);
+    let mut entries = 0usize;
+    let mut pending: Vec<(PathBuf, PathBuf)> = vec![(git.clone(), PathBuf::new())];
+    while let Some((folder, relative)) = pending.pop() {
+        for entry in fs::read_dir(&folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            entries += 1;
+            if entries > limit {
+                return Err(WorkerFault::TooManyObjects);
+            }
+            let relative = relative.join(entry.file_name());
+            if REFUSED_PATHS
+                .iter()
+                .any(|refused| relative == Path::new(refused))
+            {
+                return Err(WorkerFault::UnsafeClone);
+            }
+            // A directory entry's metadata is of the entry itself, not of
+            // what a link names.
+            let metadata = entry.metadata().map_err(unreadable)?;
+            let kind = metadata.file_type();
+            if kind.is_dir() {
+                pending.push((entry.path(), relative));
+            } else if kind.is_file() {
+                if metadata.len() > bounds.pack_bytes {
+                    return Err(WorkerFault::PackTooLarge);
+                }
+            } else {
+                return Err(WorkerFault::UnsafeClone);
+            }
+        }
+    }
+    let config = open_without_blocking(&git.join("config")).map_err(unreadable)?;
+    let mut text = Vec::new();
+    config
+        .take(CONFIG_BYTES)
+        .read_to_end(&mut text)
+        .map_err(unreadable)?;
+    if includes_another_file(&text) {
+        return Err(WorkerFault::UnsafeClone);
+    }
+    Ok(())
+}
+
+/// Opens `path` for reading, refusing a link and not waiting on a FIFO that
+/// replaced it after the walk.
+fn open_without_blocking(path: &Path) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// Whether configuration text has a section that includes another file: a
+/// `[` followed, past any white space and in any case, by `include` (which
+/// also matches `includeIf`). Over-matching only makes more of the worker's
+/// own doing its fault.
+fn includes_another_file(text: &[u8]) -> bool {
+    let lower: Vec<u8> = text.iter().map(u8::to_ascii_lowercase).collect();
+    let mut from = 0;
+    while let Some(found) = lower[from..].iter().position(|byte| *byte == b'[') {
+        let mut next = from + found + 1;
+        while lower.get(next).is_some_and(u8::is_ascii_whitespace) {
+            next += 1;
+        }
+        if lower[next..].starts_with(b"include") {
+            return true;
+        }
+        from += found + 1;
+    }
+    false
 }

@@ -34,6 +34,8 @@ mod pack;
 mod paths;
 mod pause;
 mod problems;
+#[cfg(target_os = "linux")]
+mod process;
 mod prompt;
 mod prompt_gate;
 mod read;
@@ -41,6 +43,7 @@ mod records;
 mod run;
 mod sandbox;
 mod setup;
+mod stage;
 mod status;
 mod store;
 mod take;
@@ -106,6 +109,7 @@ pub use setup::{
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
     prepare_directory, setup,
 };
+pub use stage::{ProbeReport, ProbeResult, ProbeTargets, probe, run_stage};
 pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status, status_with_harnesses};
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
@@ -196,6 +200,8 @@ mod sandbox_support;
 mod sandbox_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod stage_tests;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]

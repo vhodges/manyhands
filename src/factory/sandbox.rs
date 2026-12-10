@@ -8,8 +8,9 @@
 //! The only reads of the machine are [`resolv_target`]'s links and
 //! [`masks`]' `lstat`s.
 //!
-//! Until the host (Task 6a) and the worker's stages (Task 5) call it, the
-//! module is used only by its tests.
+//! The worker's stages (Task 5) use its seccomp program, its architectures
+//! and its variable names; until the host (Task 6a) calls the rest, the rest
+//! is used only by its tests.
 #![cfg_attr(not(test), expect(dead_code))]
 
 use std::ffi::{OsStr, OsString};
@@ -379,7 +380,8 @@ impl std::error::Error for MaskRefusal {}
 /// `prepare` and `pack`, which read `in/request`).
 ///
 /// Every sandbox is started through the worker program's `launch` stage:
-/// `launch <stage> <control> [<address>/<prefix> ...] -- <bwrap> <arguments>`.
+/// `launch <stage> <control> [<ip> <address>/<prefix> ...] -- <bwrap> <arguments>`
+/// (a harness's `launch` is given `ip` and then the prohibited addresses).
 /// A harness's is started inside pasta. The environment is K-3's passed
 /// variables only (and, for a test program, the variable that carries its
 /// words); the sandbox's own environment is the `--setenv` list.
@@ -390,6 +392,8 @@ pub fn command(spec: &SandboxSpec, inner: &[OsString]) -> SandboxCommand {
 
     let mut words: Vec<OsString> = vec!["launch".into(), stage.into(), spec.control.into()];
     if spec.shape == Shape::Harness {
+        // `launch` runs `ip` itself, so it is given the program as found.
+        words.push(spec.tools.ip.clone().into());
         words.extend(blocked_texts(spec.blocked).into_iter().map(OsString::from));
     }
     words.push("--".into());

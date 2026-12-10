@@ -2472,3 +2472,83 @@ fn factory_setup_and_run_off_linux() {
     }
     assert!(!absent.exists(), "the factory directory was made");
 }
+
+/// The worker's internal entry (Wave 07 Cycle 07, K-5): `--factory-worker
+/// probe <file>` with no targets runs every probe that has something to try
+/// and writes the report as the last line of standard output, nothing else on
+/// it.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_worker_probe_reports_as_its_last_line() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let targets = own.path().join("targets.json");
+    fs::write(&targets, "{}").unwrap();
+    let run = cli::run_cli(
+        &[
+            std::ffi::OsStr::new("--factory-worker"),
+            std::ffi::OsStr::new("probe"),
+            targets.as_os_str(),
+        ],
+        &env,
+    );
+    assert_eq!(run.status, 0, "{}", String::from_utf8_lossy(&run.stderr));
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "only the report: {stdout:?}");
+    let report = manyhands::factory::ProbeReport::from_output(&stdout)
+        .unwrap_or_else(|| panic!("the last line is a report: {stdout:?}"));
+    let names: Vec<&str> = report
+        .probes
+        .iter()
+        .map(|probe| probe.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "home",
+            "keys",
+            "agent",
+            "variables",
+            "sockets",
+            "keyring",
+            "terminal",
+            "loopback",
+            "inbound",
+            "link_local",
+            "nix_store"
+        ]
+    );
+    // Standard input was /dev/null, the process has no controlling terminal
+    // and the environment holds no agent: those probes found nothing. The
+    // probes that need a target say they did not run.
+    for name in ["agent", "terminal"] {
+        let probe = report.get(name).unwrap();
+        assert!(probe.ran && probe.findings.is_empty(), "{name}: {probe:?}");
+    }
+    assert!(report.get("variables").unwrap().ran);
+    assert!(!report.get("loopback").unwrap().ran);
+}
+
+/// An unknown or missing stage exits 2 with the stage's own one-line message
+/// and nothing on standard output: the CLI's own parsing is never reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_worker_nonsense_exits_2() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    for (words, message) in [
+        (&["--factory-worker", "nonsense"][..], "unknown stage"),
+        (&["--factory-worker"][..], "no stage"),
+    ] {
+        let words: Vec<&std::ffi::OsStr> = words.iter().map(std::ffi::OsStr::new).collect();
+        let run = cli::run_cli(&words, &env);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status, 2, "{words:?}: {stderr}");
+        assert!(run.stdout.is_empty(), "{words:?}");
+        assert_eq!(
+            stderr.trim_end(),
+            format!("manyhands-cli --factory-worker: {message}"),
+            "{words:?}"
+        );
+    }
+}

@@ -29,7 +29,7 @@ use git2::{BranchType, Oid, Repository};
 
 use super::{
     ExchangeBounds, FactoryIdentity, WorkerFolders,
-    pack::{PackError, objects_to_return, write_pack},
+    pack::{PackError, check_clone, objects_to_return, write_pack},
 };
 use crate::{
     canonical::ItemId,
@@ -213,7 +213,7 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return Err(failure),
     }
-    empty_work(&request.folders.work).map_err(failed(failure))?;
+    prepare_work(&request.folders.work).map_err(failed(failure))?;
 
     let root = request.clone_root();
     let clone = Repository::init(&root).map_err(failed(failure))?;
@@ -286,6 +286,17 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
 /// [`HostFailure::NotThisRun`], writing nothing, unless `out/run` names the
 /// run.
 pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
+    pack_worker_within(request, &ExchangeBounds::default())
+}
+
+/// [`pack_worker`] within `bounds`, which the `pack` stage reads from the
+/// run's request instead of assuming the defaults. Before anything of the
+/// clone is read by Git, the clone's `.git` is walked without following
+/// links ([`check_clone`]): what it finds is the worker's fault.
+pub(super) fn pack_worker_within(
+    request: &RunRequest,
+    bounds: &ExchangeBounds,
+) -> Result<(), HostFailure> {
     let failure = HostFailure::PackFailed;
     let named = match File::open(request.run_file()) {
         Ok(file) => {
@@ -305,11 +316,14 @@ pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
 
     let given = read_refs_in(&request.folders.input.join("refs")).map_err(failed(failure))?;
     let given: Vec<Oid> = given.into_iter().map(|(_, oid)| oid).collect();
-    let bounds = ExchangeBounds::default();
 
     // A worker's fault is an empty pack and no refs, which the dispatcher
     // refuses and flags (R-18); `out/run` stays to name the run.
-    if let Packed::Fault = pack_returns(request, &given, &bounds)? {
+    let packed = match check_clone(&request.clone_root(), bounds) {
+        Ok(()) => pack_returns(request, &given, bounds)?,
+        Err(_) => Packed::Fault,
+    };
+    if let Packed::Fault = packed {
         let output = &request.folders.output;
         empty_output(output).map_err(failed(failure))?;
         create_fresh(&output.join("pack")).map_err(failed(failure))?;
@@ -402,23 +416,142 @@ fn failed<E>(failure: HostFailure) -> impl FnOnce(E) -> HostFailure {
     move |_| failure
 }
 
-/// Removes everything in `work` but the real folders `build` and `cache`,
-/// links as links; makes `work` when it is not there.
-fn empty_work(work: &Path) -> io::Result<()> {
+/// The folders under `work` that survive a worker's runs and the folders the
+/// sandbox mounts inside them (K-6): `build/cargo` is `CARGO_TARGET_DIR`,
+/// `cache/cargo`, `cache/xdg` and `cache/npm` its caches.
+const CACHE_FOLDERS: [&str; 6] = [
+    "build",
+    "cache",
+    "build/cargo",
+    "cache/cargo",
+    "cache/xdg",
+    "cache/npm",
+];
+
+/// The configuration files a worker may have left in a cache that would steer
+/// the next run's tools (decision 5): in `cache/cargo`, and in `cache/npm`.
+const CACHE_CONFIGURATION: [(&str, &[&str]); 2] = [
+    (
+        "cache/cargo",
+        &["config", "config.toml", "credentials", "credentials.toml"],
+    ),
+    ("cache/npm", &[".npmrc"]),
+];
+
+/// Makes `work` ready for a run (K-6): every folder under it is given
+/// `u+rwx`; each of the cache folders that is not a real folder is removed
+/// and made one; the cache configuration is removed, each as what it is;
+/// everything else but `build` and `cache` is removed; and `home` is made
+/// empty. Nothing follows a link, and no descriptor is held per level of a
+/// tree, so a deep one cannot exhaust them (a tree too deep for a path fails
+/// the step instead).
+pub(super) fn prepare_work(work: &Path) -> io::Result<()> {
     fs::create_dir_all(work)?;
+    open_folders(work)?;
+    for folder in CACHE_FOLDERS {
+        let path = work.join(folder);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_dir() => continue,
+            Ok(_) => remove_as_it_is(&path)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        make_folder(&path)?;
+    }
+    for (folder, names) in CACHE_CONFIGURATION {
+        for name in names {
+            remove_if_present(&work.join(folder).join(name))?;
+        }
+    }
     for entry in fs::read_dir(work)? {
         let entry = entry?;
-        let is_folder = entry.file_type()?.is_dir();
-        if is_folder && KEPT.iter().any(|kept| entry.file_name() == *kept) {
+        if KEPT.iter().any(|kept| entry.file_name() == *kept) {
             continue;
         }
-        if is_folder {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
+        remove_as_it_is(&entry.path())?;
+    }
+    make_folder(&work.join("home"))
+}
+
+/// Gives every folder of the tree at `root`, `root` included and links not
+/// followed, `u+rwx`. Only a folder that lacks a bit is changed.
+fn open_folders(root: &Path) -> io::Result<()> {
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&folder)?.permissions().mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o700))?;
+            }
+        }
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            }
         }
     }
     Ok(())
+}
+
+/// Removes `path` as what it is: a folder with all of its content, a link as
+/// a link, anything else as a file. No descriptor is held beyond the folder
+/// being listed.
+fn remove_as_it_is(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.file_type().is_dir() {
+        return fs::remove_file(path);
+    }
+    // Folders are listed breadth-first with their files removed on the way;
+    // the folders themselves go last, the deepest first.
+    let mut folders = vec![path.to_owned()];
+    let mut next = 0;
+    while let Some(folder) = folders.get(next).cloned() {
+        next += 1;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&folder)?.permissions().mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o700))?;
+            }
+        }
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    for folder in folders.iter().rev() {
+        fs::remove_dir(folder)?;
+    }
+    Ok(())
+}
+
+/// [`remove_as_it_is`] for something that may not be there.
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => remove_as_it_is(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes the folder `path`, private to its owner where the platform has such.
+fn make_folder(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
 }
 
 /// Streams the pack file `pack` into the clone's object database.

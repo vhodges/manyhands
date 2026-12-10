@@ -98,13 +98,13 @@ fn save(service: &RepositoryService, root: &Path, title: &str) -> Envelope<Mutat
 
 /// The dispatcher's side of a run: a world holding one ticket, the factory
 /// folder and the worker's folders with the pack in written.
-struct Dispatch {
+pub(super) struct Dispatch {
     world: RemoteWorld,
     factory: TempDir,
 }
 
 impl Dispatch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let world = RemoteWorld::new();
         let created = execute(
             &world.service,
@@ -138,14 +138,14 @@ impl Dispatch {
     }
 
     /// The worker's folders, emptied `in` and `out`, and the pack in.
-    fn folders(&self) -> WorkerFolders {
+    pub(super) fn folders(&self) -> WorkerFolders {
         let folders = prepare_folders(self.factory.path(), WORKER).unwrap();
         let clone = Repository::open(&self.world.root).unwrap();
         write_pack_in(&clone, &self.given(), &folders).unwrap();
         folders
     }
 
-    fn request(&self, run: i64, folders: &WorkerFolders) -> RunRequest {
+    pub(super) fn request(&self, run: i64, folders: &WorkerFolders) -> RunRequest {
         RunRequest {
             run,
             worker: WORKER.to_owned(),
