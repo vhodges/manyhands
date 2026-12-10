@@ -38,6 +38,7 @@ mod prompt_gate;
 mod read;
 mod records;
 mod run;
+mod sandbox;
 mod setup;
 mod status;
 mod store;
@@ -185,6 +186,10 @@ mod records_tests;
 mod restart_tests;
 #[cfg(test)]
 mod run_tests;
+#[cfg(test)]
+mod sandbox_support;
+#[cfg(test)]
+mod sandbox_tests;
 #[cfg(test)]
 mod setup_tests;
 #[cfg(test)]

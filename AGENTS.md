@@ -23,6 +23,9 @@
   devenv shell -- cargo fmt --check
   devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
   ```
+
+  The fast tier's sandbox tests (Wave 07 Cycle 07) need Devenv's bubblewrap, passt and iproute2 and unprivileged user namespaces; under Devenv they fail rather than skip when the sandbox cannot start.
+
 - Then run the local test gate (owner decision, 2026-11-02). The full suite
   takes over two hours, and about 1 h 36 min of that is the SSH-harness
   targets, so a change runs the fast tier always and the SSH tier only where

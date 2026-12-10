@@ -3,6 +3,7 @@
 {
   # https://devenv.sh/basics/
   env.GREET = "devenv";
+  env.MANYHANDS_REQUIRE_SANDBOX = "1";
   env.LD_LIBRARY_PATH = lib.makeLibraryPath (with pkgs; [
     wayland
     vulkan-loader
@@ -32,6 +33,9 @@
     glib
     gtk3
     gh
+    bubblewrap
+    passt
+    iproute2
     sprite
     codex
     pi-coding-agent
