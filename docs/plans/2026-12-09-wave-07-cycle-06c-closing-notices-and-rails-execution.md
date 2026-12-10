@@ -73,6 +73,7 @@ Each task's own text: Task 1's row "a session whose key cannot be used before th
 ## Owner Decisions In Execution
 
 - 2026-12-10, Task 8: the owner approved two edits of existing Cycle 06b test rows that decision 5's start-failure backoff changes, as named edits E-17 (`run_tests::before_a_run`, row "a host that fails to start": expects 2 runs after two ticks, the second failure having put the worker in backoff) and E-18 (`run_tests::letting_go`, row `a_later_run_is_told` (a): the skewed clock steps past the 30-minute backoff between its two ticks, so the row still proves the forgotten `run:` wait is told again).
+- 2026-12-10, Task 13: the owner approved two edits of existing test rows that K-14 changes, as named edits E-19 (`dispatcher_tests::failures_and_what_they_stop`, row "a Git error in recording", poll 2: `record:x` told once with `record_failed`, poll 1 unchanged; K-14 item 1) and E-20 (`setup_tests::adoption_registers_and_records`, the second run: its host scripted as pinned, the log `["observe"]`; K-14 item 2 and R-30). Nothing else in either test changes.
 
 ## Rulings
 
