@@ -89,13 +89,19 @@ None yet.
 - 1-7 (C-2): a replay of the same operation after a stop before the checkpoint may answer `external_change` (the abandoned record keeps a refusal); the factory's request replays its own stored answer (Task 2) — cost if wrong: the library's replay code differs from its first answer, which the dispatcher never sees.
 - 1-8 (Task 1 report, M-10): no row for the published primary without a publication remote — every factory clone has one, and the seam's world always does — cost if wrong: that branch of Part A's consent check is covered by reading only.
 - 1-9 (Task 1 notes the checkpoint review asked for): M-5, a primary child that stops for anything not transient is let go with `let_go`; a `false` answer (a retained child, such as `identity_required`, which `refuse_divergence` should make unreachable) would leave its row held, and Task 1's code ignores it (task review Minor 1, deferred). M-6, a cleanup's own reservation answering `busy` or `poll_yielding` reads as `recovery_required` and so as a stop, not a transient one; the factory's clone is private to the dispatcher, so it is unlikely; recorded here, a Known Limit if the final review finds it reachable. M-12, a primary child that refuses after verifying its own earlier push stores `recovery_required` while the closure is on the remote; K-13's reading by state (closed by this close, unfinished) handles it in Task 7.
+- 2-1 (Task 2 checkpoint, concern 1): the tips binding's preview checks run in `prepare`, in the order observe, configuration and identity, `held`, blocked, context; a refusal there writes nothing and leaves no request accepted — K-2's "writing nothing" for a blocked preview and a preview that is not T — cost if wrong: a departure from Part B's "in `call()`", within K-2.
+- 2-2 (U-7, concerns 2 and 3): for the tips binding every answer whose code is not in K-1's transient list (`transient_code`) is final, `discovery_pending` included, so the request finishes; transient codes stay owed — an accepted `ticket close` record would otherwise hold setup changes (`setup/change.rs:451-520`) and the operator's `operation resume` would answer `original_request_required` — cost if wrong: a `discovery_pending` close is not resent, which K-13 already treats as closed.
+- 2-3 (I-1): a context stop before the checkpoint that the library ended answers the stop's code and data, not `external_change`; a new row pins `remote_branch_deleted` (a person deleted the published branch: `{remote_branch_deleted, unfinished false}`, the request finished, a resend replaying the same code) — K-1's row 5 and K-13's hand-back reason need the code — cost if wrong: none found.
+- 2-4 (concern 4): `CloseAnswer.unfinished` is the registry's state for the ticket's closure after the answer, a blocked-by-operation preview included — cost if wrong: none.
+- 2-5 (I-2): the factory's binding wraps `LifecycleBinding<Close>` in a child module of `bind/lifecycle.rs`, sharing a private call path, instead of a `tips` field on `LifecycleBinding`, so the nine `LifecycleBinding` literals in `bind/lifecycle_tests.rs` do not change (no E-17) and `ticket close`'s paths stay as they are — cost if wrong: the design's Part B names a field; the wrapper is its structure, not its contract.
+- 2-6 (concerns 5 and 6): the post-checkpoint rows reach their state by cancelling a first send at `integrating` and resending under the same request ID; the `operation resume` row asserts `ok` — cost if wrong: none.
 - P-3: Task 11 removes the `--watch` and `--id` refusals and their tests (E-4) and makes them work; Task 12 rewrites every remaining text that names Cycle 06b, the help summaries for `--watch` and `--id` included — the File Map gives the texts to Task 12 — cost if wrong: for one task the help says `--watch` arrives with Cycle 06b while it works.
 
 ## Dead Code
 
 (Items marked `#[cfg_attr(not(test), expect(dead_code))]` until a later task uses them, with the task that removes the mark.)
 
-- `close_ticket_expecting` (`src/repository/closure/mod.rs`): Task 2 removes the mark when `factory_ticket_close` calls it (checkpoint M-7).
+- `close_ticket_expecting` (`src/repository/closure/mod.rs`): Task 2 removes the mark when `factory_ticket_close` calls it (checkpoint M-7). Removed in Task 2 (`c5b25603`).
 
 ## Tasks
 
@@ -105,6 +111,7 @@ None yet.
 ## Red Runs
 
 - Task 1, `repository::closure::tips_tests::a_close_with_tips`: phase 1, 15 rows, 14 red against a `todo!()` stub, the control green; phase 2, 17 rows, 16 red, the control green; then green. Three rows ("nothing moved", "cancelled before the checkpoint", "a key that cannot be used") were green on a stub that delegated to `close_ticket_observed`: they pin behavior that stays as it is, and are red only through `todo!()` (checkpoint M-8). `transient_stops_are_those_whose_code_is_k1s_list` had no red run (task review Minor 3); it is a classification table that a constant stub would fail.
+- Task 2, `repository::mutation::bind::factory_close_tests::the_factory_close`: phase 1, 13 rows, 12 red at `todo!()` stubs, the control green; phase 2, 16 rows, 15 red, the control green; then green (25.7 s).
 
 ## Gate Runs
 
