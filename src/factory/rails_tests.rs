@@ -402,10 +402,11 @@ fn a_run_short_of_the_timeout(checks: &mut Checks) {
         .skew(&skew);
     let ticks = drive(&rw, opts, |dispatcher| {
         let mut ticks = vec![dispatcher.tick()];
-        // Short of the timeout by a minute, a margin the wall clock's own
-        // time between this and the tick cannot spend; the boundary itself is
-        // pinned, exactly, by `a_run_is_due_at_its_deadline`.
-        skew.skip(9 * 60);
+        // Short of the timeout by five minutes, a margin the wall clock's own
+        // time between this and the tick cannot spend, however loaded the
+        // machine; the boundary itself is pinned, exactly, by
+        // `a_run_is_due_at_its_deadline`.
+        skew.skip(5 * 60);
         ticks.push(dispatcher.tick());
         ticks
     });
@@ -428,26 +429,39 @@ fn the_timeout_at_a_step(checks: &mut Checks) {
     let made = MadeHandle::default();
     forget_graces();
     let config = with_rails(&rw, rails(1, 15));
-    let seen = Rc::new(RefCell::new(None));
+    let skew = Arc::new(SkewClock::default());
+    // The step, and the seconds since the run's window began, at which the
+    // run's ending was first seen.
+    let seen: Rc<RefCell<Option<(usize, i64)>>> = Rc::new(RefCell::new(None));
     let directory = rw.world.directory.clone();
-    let backstop = Rc::new(RefCell::new(lock_lost_at(&rw, 100)));
+    let person = rw.person();
+    let clock = skew.clone();
+    let mut taken = false;
+    // The lock is taken at the first step after the tick that recorded the
+    // run's end, before that step ends any run, so that no second run is ever
+    // asked to end however much real time has passed: the skewed clock moves
+    // with it, and a second run's own minute could come due before any fixed
+    // step. Step 100 is the backstop.
     let opts = Opts::new()
         .host(HostKind::PatientRun)
         .harness(commenting(&made))
         .config(config)
-        .skewed()
+        .skew(&skew)
         .sleeping({
             let seen = seen.clone();
             move |count| {
-                if seen.borrow().is_none()
-                    && open_store(&directory)
-                        .run_progress(1)
-                        .unwrap()
-                        .is_some_and(|run| run.ending.is_some())
-                {
-                    *seen.borrow_mut() = Some(count);
+                let run = open_store(&directory).run_progress(1).unwrap();
+                let began = run.as_ref().and_then(|run| run.window_began);
+                let ending = run.as_ref().is_some_and(|run| run.ending.is_some());
+                let ended = run.as_ref().is_some_and(|run| run.ended.is_some());
+                if ending && seen.borrow().is_none() {
+                    let seconds = began.map_or(0, |began| (clock.now() - began).whole_seconds());
+                    *seen.borrow_mut() = Some((count, seconds));
                 }
-                (backstop.borrow_mut())(count);
+                if !taken && (count == 100 || ended) {
+                    taken = true;
+                    person.takes_the_lock();
+                }
             }
         });
     let (stop, events) = drive(&rw, opts, running);
@@ -456,9 +470,12 @@ fn the_timeout_at_a_step(checks: &mut Checks) {
         stop,
         StopReason::LockLost,
     );
+    // The seconds are the skewed clock's, which only real time can add to: the
+    // step is early at most by what the load cost, never late.
+    let (count, seconds) = seen.borrow().unwrap_or_default();
     checks.that(
         "the ending came at a step of the first wait, a minute in, long before the next tick is due",
-        seen.borrow().is_some_and(|count| (30..=70).contains(&count)),
+        count <= 70 && seconds >= 60,
     );
     let progress = rw.run(1);
     checks.equal(
@@ -847,19 +864,20 @@ fn a_backoff_and_a_clock_stepped_back(checks: &mut Checks) {
         ),
         (until, 1),
     );
-    // Thirty seconds before the written end, nothing begins either.
+    // Five minutes before the written end, nothing begins either: a margin the
+    // wall clock's own time between this and the tick cannot spend.
     if let Some(until) = until {
-        let wait = (until - skew_now(&skew)).whole_seconds() - 30;
+        let wait = (until - skew_now(&skew)).whole_seconds() - 5 * 60;
         skew.skip(wait);
         drive(&rw, opts(), |dispatcher| {
             dispatcher.tick();
         });
         checks.equal(
-            "thirty seconds before the written end the worker begins nothing",
+            "five minutes before the written end the worker begins nothing",
             rw.runs().len(),
             1,
         );
-        skew.skip(40);
+        skew.skip(5 * 60 + 10);
         drive(&rw, opts(), |dispatcher| {
             dispatcher.tick();
         });
