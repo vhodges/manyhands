@@ -1896,10 +1896,19 @@ impl<'a> Dispatcher<'a> {
         }
         let told = self.store.told_all()?;
         for run in self.store.unended_runs()? {
-            // A run in progress waits on nothing, whatever `run:` subject its
-            // ticket still has from a wait that is over (K-12): the drain is
-            // for a stop, not a reason to be idle.
-            if matches!(run.step, RunStep::Started | RunStep::Running) {
+            // A run in progress of a listed repository waits on nothing,
+            // whatever `run:` subject its ticket still has from a wait that is
+            // over (K-12): the drain is for a stop, not a reason to be idle.
+            // A run of a repository no longer listed never leaves its step
+            // and is excused by its told subject, as before.
+            if matches!(run.step, RunStep::Started | RunStep::Running)
+                && self
+                    .options
+                    .config
+                    .repositories
+                    .iter()
+                    .any(|entry| entry.url == run.source)
+            {
                 return Ok(false);
             }
             // A run's waits are told under `run:` and its own repository's

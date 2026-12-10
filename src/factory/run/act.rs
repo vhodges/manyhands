@@ -272,11 +272,12 @@ fn handback_notice(
 }
 
 /// The operator's notice that a close stopped. `unfinished`: the close left
-/// its closure operation unfinished in the factory's registry, which must not
-/// be resumed (it merges what moved without the approval check): it is
-/// abandoned and the clone's primary and ticket branch are reset to their
-/// published tips. With nothing left, the notice says so. It carries the
-/// ticket and a code, no path, ref name or commit ID.
+/// its closure operation unfinished in the factory's registry, and no command
+/// abandons it yet. `operation resume` finishes it as a person's close does,
+/// merging the primary as it now stands with no approval check, so the notice
+/// says to resume it only after checking what moved. With nothing left, the
+/// notice says so. It carries the ticket and a code, no path, ref name or
+/// commit ID.
 fn close_notice(
     repo: &Repo,
     run: &RunProgress,
@@ -285,8 +286,9 @@ fn close_notice(
     at: time::OffsetDateTime,
 ) -> OwedNotice {
     let left = if unfinished {
-        "its operation is left unfinished: do not resume it, abandon it (operation abandon), \
-         then reset the clone's primary and ticket branch to their published tips"
+        "its operation is left unfinished and no command abandons it yet: operation resume \
+         finishes it as a person's close does, merging the primary as it now stands without \
+         the approval check, so resume it only after checking what moved"
     } else {
         "nothing of it is left to recover"
     };

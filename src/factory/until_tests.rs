@@ -562,6 +562,10 @@ fn until_idle_stops_when_nothing_is_left() {
             "a run that ended keeping its ticket leaves a subject that excuses no later run at started",
             a_run_after_one_that_waited,
         ),
+        (
+            "a run at running of a repository factory.toml no longer lists, with its run: subject told, does not hold it",
+            a_delisted_run_at_running,
+        ),
     ]);
 }
 
@@ -1003,6 +1007,53 @@ fn a_run_after_one_that_waited(checks: &mut Checks) {
         "the new run at started holds it, the old wait's subject notwithstanding",
         tick.stop,
         None,
+    );
+}
+
+/// A run of a repository `factory.toml` no longer lists never leaves its step
+/// (`repository_not_listed`): it is excused by its told subject, as before.
+fn a_delisted_run_at_running(checks: &mut Checks) {
+    let world = bare();
+    let ticket = world_ticket(&world);
+    let run = unended_run(&world, &ticket);
+    world
+        .store
+        .advance(
+            run,
+            RunStep::Running,
+            TestClock::at(0),
+            &StepChange::default(),
+        )
+        .unwrap();
+    told(&world, &format!("run:alpha:{ticket}"));
+    let mut config = world.config.clone();
+    config.repositories.clear();
+    let lock = FactoryLock::acquire(&world.lock_path()).unwrap();
+    let mut polls = Quiet;
+    let mut sleep = |_: Duration| {};
+    let mut dispatcher = Dispatcher::new(
+        &world.service,
+        &world.store,
+        DispatcherOptions {
+            directory: &world.directory,
+            config: &config,
+            clock: world.clock.clone(),
+            started_nanos: i128::from(T0) * 1_000_000_000,
+            dry_run: false,
+            prompts: None,
+        },
+        Some(&lock),
+        &mut polls,
+        &mut sleep,
+    )
+    .unwrap()
+    .with_sender(sender)
+    .until(Until::Idle);
+    let tick = dispatcher.tick();
+    checks.equal(
+        "a run at running of a delisted repository with its run: subject told: the tick stops idle",
+        tick.stop,
+        Some(StopReason::Idle),
     );
 }
 

@@ -371,6 +371,10 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
             }
         }
     }
+    // A store error in the replay above stops the run before any part.
+    if report.stop.is_some() {
+        return;
+    }
     for kind in ClearPart::ALL {
         let entries: Vec<i64> = parts
             .iter()
