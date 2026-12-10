@@ -3,13 +3,14 @@
 //! Cycle 06c, `factory clear`.
 //!
 //! `factory stop`, `factory status` and `factory clear` are catalogued as
-//! reads, as `factory approve` is. Neither creates anything: the factory directory's
-//! store, `store.sqlite3` in the factory directory, is opened only when its
-//! file exists (K-1). Each handler
-//! takes what the machine supplies as a parameter, the lock path (`status`)
-//! and the process probe (`status` and `stop`), so the unit tests give them
-//! temporary paths and a fake probe and no CLI row reaches the machine's lock
-//! (R-15).
+//! reads, as `factory approve` is. `status` writes nothing; `stop` and `clear`
+//! each write one request row to the factory's store (`clear` migrating the
+//! store when it writes), which the running dispatcher carries out at a later
+//! tick. None creates the factory directory's store, `store.sqlite3`: it is
+//! opened only when its file exists (K-1). Each handler takes what the
+//! machine supplies as a parameter, the lock path (`status`) and the process
+//! probe (`status`, `stop` and `clear`), so the unit tests give them temporary
+//! paths and a fake probe and no CLI row reaches the machine's lock (R-15).
 
 use std::{
     cell::{Cell, RefCell},

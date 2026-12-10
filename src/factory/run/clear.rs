@@ -150,7 +150,13 @@ pub(in super::super) fn take_clears(env: &mut RunEnv<'_>, report: &mut Report) {
         {
             continue;
         }
-        if cover(env, &request, &runs, report) {
+        let covered = cover(env, &request, &runs, report);
+        // A store error reading the covering request ends the take: nothing
+        // is started on a store that just failed.
+        if report.stop.is_some() {
+            return;
+        }
+        if covered {
             continue;
         }
         let listed: Vec<i64> = request
@@ -183,8 +189,9 @@ pub(in super::super) fn take_clears(env: &mut RunEnv<'_>, report: &mut Report) {
             .collect();
         if sources.is_empty() {
             if store_failed(report, env.store.finish_clear(request.id, NOTHING)).is_some() {
+                let repository = first_repository(env, &request, report);
                 report.events.push(EventKind::Cleared {
-                    repository: first_repository(env, &request),
+                    repository,
                     cleared: Vec::new(),
                     ticket: request.ticket.clone(),
                     request: request.id,
@@ -204,12 +211,12 @@ pub(in super::super) fn take_clears(env: &mut RunEnv<'_>, report: &mut Report) {
 /// The name of the first repository `request` lists, for an event that says
 /// a request was finished without a clear run of its own (an empty name when it
 /// lists none).
-fn first_repository(env: &RunEnv<'_>, request: &ClearRequest) -> String {
+fn first_repository(env: &RunEnv<'_>, request: &ClearRequest, report: &mut Report) -> String {
     request
         .listed
         .repositories
         .first()
-        .map(|listed| name_for(env, &listed.repository))
+        .map(|listed| name_for(env, &listed.repository, report))
         .unwrap_or_default()
 }
 
@@ -248,8 +255,9 @@ fn cover(
         .collect();
     let result = request_result(&of_request);
     if store_failed(report, env.store.finish_clear(request.id, &result)).is_some() {
+        let repository = first_repository(env, request, report);
         report.events.push(EventKind::Cleared {
-            repository: first_repository(env, request),
+            repository,
             cleared: Vec::new(),
             ticket: request.ticket.clone(),
             request: request.id,
@@ -358,7 +366,7 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
     // store no longer holds for its run (idempotent).
     for (part, listed_run) in &parts {
         if done.contains(part) && mark_of(&state, *part) != Some(*listed_run) {
-            for subject in subjects(env, run, *part, *listed_run) {
+            for subject in subjects(env, run, *part, *listed_run, report) {
                 report.told.push(Voiced::Forget(subject));
             }
         }
@@ -379,6 +387,11 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
                 ClearPart::Stuck => stuck(env, run, repo, *listed_run, report),
                 ClearPart::Run => waiting_run(env, run, repo, *listed_run, report),
             };
+            // A store error in a part, whatever it came to, stops the run
+            // where it is: the part is not recorded, and the run not ended.
+            if report.stop.is_some() {
+                return;
+            }
             let Step::Done {
                 result: part_result,
                 changes,
@@ -422,6 +435,9 @@ pub(in super::super) fn clearing(env: &mut RunEnv<'_>, run: &RunProgress, report
             }
         }
     }
+    if report.stop.is_some() {
+        return;
+    }
     cleared.sort_by_key(|part| ClearPart::ALL.iter().position(|other| other == part));
     end(env, run, request, done, cleared, result, report);
 }
@@ -439,7 +455,10 @@ fn end(
     report: &mut Report,
 ) {
     let result = result.unwrap_or_else(|| NOTHING.to_owned());
-    let name = name_for(env, &run.source);
+    let name = name_for(env, &run.source, report);
+    if report.stop.is_some() {
+        return;
+    }
     let now = env.clock.now();
     let notices = if result == CLEARED || result == NOTHING {
         Vec::new()
@@ -478,7 +497,7 @@ fn end(
     if result == CLEARED {
         // Every part is cleared: what the ticket's runs waited for is over
         // (R-37), under every name the repository was told by.
-        for name in names(env, &run.source) {
+        for name in names(env, &run.source, report) {
             report
                 .told
                 .push(Voiced::Forget(format!("run:{name}:{}", run.ticket)));
@@ -511,8 +530,13 @@ fn end(
 // -- names and marks --------------------------------------------------------
 
 /// The name a repository is told by: its `factory.toml` entry's, else the one
-/// it was registered under, else the last segment of its URL.
-fn name_for(env: &RunEnv<'_>, source: &crate::factory::RepositoryUrl) -> String {
+/// it was registered under, else the last segment of its URL. A store that
+/// cannot be read stops the tick (the caller waits) and gives the URL's.
+fn name_for(
+    env: &RunEnv<'_>,
+    source: &crate::factory::RepositoryUrl,
+    report: &mut Report,
+) -> String {
     if let Some(entry) = env
         .config
         .repositories
@@ -521,16 +545,20 @@ fn name_for(env: &RunEnv<'_>, source: &crate::factory::RepositoryUrl) -> String 
     {
         return entry.name.clone();
     }
-    match env.store.repository(source) {
-        Ok(Some(registered)) => registered.name,
+    match store_failed(report, env.store.repository(source)) {
+        Some(Some(registered)) => registered.name,
         _ => name_of(source),
     }
 }
 
 /// Every name a notice about `source` may have been told under: the entry's or
 /// the registered one, and the URL's last segment (`not_listed` uses it).
-fn names(env: &RunEnv<'_>, source: &crate::factory::RepositoryUrl) -> Vec<String> {
-    let mut names = vec![name_for(env, source)];
+fn names(
+    env: &RunEnv<'_>,
+    source: &crate::factory::RepositoryUrl,
+    report: &mut Report,
+) -> Vec<String> {
+    let mut names = vec![name_for(env, source, report)];
     let url = name_of(source);
     if !names.contains(&url) {
         names.push(url);
@@ -538,14 +566,20 @@ fn names(env: &RunEnv<'_>, source: &crate::factory::RepositoryUrl) -> Vec<String
     names
 }
 
-fn subjects(env: &RunEnv<'_>, run: &RunProgress, part: ClearPart, listed_run: i64) -> Vec<String> {
+fn subjects(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    part: ClearPart,
+    listed_run: i64,
+    report: &mut Report,
+) -> Vec<String> {
     let kind = match part {
         ClearPart::Flag => "flag",
         ClearPart::Park => "park",
         ClearPart::Stuck => "stuck",
         ClearPart::Run => return Vec::new(),
     };
-    names(env, &run.source)
+    names(env, &run.source, report)
         .into_iter()
         .map(|name| format!("{kind}:{name}:{}:{listed_run}", run.ticket))
         .collect()
@@ -564,12 +598,17 @@ fn mark_of(state: &Option<TicketStateRecord>, part: ClearPart) -> Option<i64> {
 // -- the clone and the run's refs -------------------------------------------
 
 /// The clone of `source`: a listed repository's root, else the root the store
-/// registered it with, else `clones/<registered name>`.
-fn open_clone(env: &RunEnv<'_>, source: &crate::factory::RepositoryUrl) -> Option<Repository> {
+/// registered it with, else `clones/<registered name>`. A store that cannot be
+/// read stops the tick (`report.stop`) and finds none.
+fn open_clone(
+    env: &RunEnv<'_>,
+    source: &crate::factory::RepositoryUrl,
+    report: &mut Report,
+) -> Option<Repository> {
     if let Some(repo) = repo_of(env, source) {
         return Repository::open(&repo.root).ok();
     }
-    let registered = env.store.repository(source).ok().flatten()?;
+    let registered = store_failed(report, env.store.repository(source))??;
     Repository::open(&registered.root)
         .or_else(|_| Repository::open(env.directory.join("clones").join(&registered.name)))
         .ok()
@@ -577,7 +616,8 @@ fn open_clone(env: &RunEnv<'_>, source: &crate::factory::RepositoryUrl) -> Optio
 
 /// Deletes the refs of run `doomed` in the repository's clone (idempotent).
 /// A listed repository's clone that cannot be read waits; a delisted one that
-/// cannot be found has no refs the store can say where to find.
+/// cannot be found has no refs the store can say where to find; a store that
+/// cannot say where waits.
 fn delete_refs(
     env: &RunEnv<'_>,
     run: &RunProgress,
@@ -585,7 +625,10 @@ fn delete_refs(
     doomed: i64,
     report: &mut Report,
 ) -> bool {
-    let clone = open_clone(env, &run.source);
+    let clone = open_clone(env, &run.source, report);
+    if report.stop.is_some() {
+        return false;
+    }
     let deleted = clone.as_ref().map_or(Ok(()), |clone| {
         delete_run_refs(clone, doomed).map_err(|_| ())
     });
@@ -619,7 +662,7 @@ fn flag(
     Step::Done {
         result: CLEARED.to_owned(),
         changes: vec![TicketChange::Unflag],
-        forget: subjects(env, run, ClearPart::Flag, listed_run),
+        forget: subjects(env, run, ClearPart::Flag, listed_run, report),
     }
 }
 
@@ -653,7 +696,7 @@ fn stuck(
     Step::Done {
         result: CLEARED.to_owned(),
         changes: vec![TicketChange::Unstick { counted_after }],
-        forget: subjects(env, run, ClearPart::Stuck, listed_run),
+        forget: subjects(env, run, ClearPart::Stuck, listed_run, report),
     }
 }
 
@@ -679,7 +722,7 @@ fn park(
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|parked| parked["reason"].as_str().map(str::to_owned))
         .unwrap_or_default();
-    let forget = subjects(env, run, ClearPart::Park, listed_run);
+    let forget = subjects(env, run, ClearPart::Park, listed_run, report);
     let cleared = |forget: Vec<String>| Step::Done {
         result: CLEARED.to_owned(),
         changes: vec![TicketChange::Unpark],
@@ -729,6 +772,13 @@ fn park(
             return Step::Wait;
         }
         if !park_ready(&worktree, ticket, kept) {
+            return Step::result("park_unresolved");
+        }
+        // What is published is the clone's own branch: it must hold the kept
+        // tip, whatever the worktree holds (decision 7).
+        if let Some(kept) = kept
+            && !branch_holds(repo, ticket, kept)
+        {
             return Step::result("park_unresolved");
         }
         if !poll_run(env, repo, ticket, report) {
@@ -791,6 +841,17 @@ fn published(
     }
 }
 
+/// Whether the clone's branch of `ticket` is at `kept` or holds it.
+fn branch_holds(repo: &Repo, ticket: &ItemId, kept: Oid) -> bool {
+    Repository::open(&repo.root)
+        .ok()
+        .and_then(|git| {
+            let tip = git.refname_to_id(&branch(ticket)).ok()?;
+            Some(tip == kept || git.graph_descendant_of(tip, kept).unwrap_or(false))
+        })
+        .unwrap_or(false)
+}
+
 /// Whether the ticket's file at the clone's branch tip names any worker.
 fn has_a_record(repo: &Repo, ticket: &ItemId) -> Option<bool> {
     let git = Repository::open(&repo.root).ok()?;
@@ -834,12 +895,19 @@ fn waiting_run(
     listed_run: i64,
     report: &mut Report,
 ) -> Step {
-    let Some(Some(waiting)) = store_failed(report, env.store.run_progress(listed_run)) else {
-        return Step::nothing();
+    // A store error leaves the part to wait; only a run the store does not
+    // hold is nothing to clear.
+    let waiting = match store_failed(report, env.store.run_progress(listed_run)) {
+        None => return Step::Wait,
+        Some(None) => return Step::nothing(),
+        Some(Some(waiting)) => waiting,
     };
     // A run this clear ended before a restart goes on with its writes.
+    // ... and only one this clear run ended: a run an earlier request's clear
+    // ended, before this run began, may have been taken by a new holder.
     let by_the_clear = waiting.step == RunStep::Ended
-        && waiting.ended == Some(RunEnded::Failed("cleared".to_owned()));
+        && waiting.ended == Some(RunEnded::Failed("cleared".to_owned()))
+        && waiting.updated_at >= run.began_at;
     let still_so = waiting.kind != RunKind::Clear
         && waiting.step != RunStep::Ended
         && waiting.owed.iter().all(|owed| owed.paid_at.is_some())

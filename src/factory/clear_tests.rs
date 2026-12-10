@@ -699,7 +699,7 @@ mod clearing_rows {
     use super::super::run_tests::{
         HostKind, MadeHandle, Opts, PERSON_BODY, Row, RunWorld, Script, WORKER_BODY, WireHandle,
         assigned, branch_ref, comments, commits_as, drive, edits_the_body, events_of, once,
-        reaches, seeded, ticket_file,
+        open_store, reaches, seeded, ticket_file,
     };
     use super::super::table_tests::Checks;
     use super::super::{
@@ -748,7 +748,7 @@ mod clearing_rows {
         );
     }
 
-    pub(super) const ROWS: [(&str, Row); 32] = [
+    pub(super) const ROWS: [(&str, Row); 37] = [
         (
             "a flagged ticket: its refs deleted, its flag removed, flag: and run: forgotten for both recipients, a clear run with no worker, the request cleared, the event cleared, and the ticket taken again later",
             a_flagged_ticket,
@@ -840,6 +840,26 @@ mod clearing_rows {
         (
             "a run waiting at returned with its pack_out owed and failing: ended failed:cleared with outcome no_change, hold released, its refs deleted, its record removed and published",
             a_run_waiting_at_returned,
+        ),
+        (
+            "a later request that lists a run an earlier clear ended, after the ticket was taken again: nothing_to_clear, the new holder's record stays published",
+            a_later_request_leaves_a_new_holders_record,
+        ),
+        (
+            "a store error reading the listed run: the part waits, the run is not ended and the request not finished, and the dispatcher stops for the store",
+            a_store_error_reading_the_listed_run,
+        ),
+        (
+            "a store error reading the earlier request that would cover a later one: the dispatcher stops and the later request is not taken",
+            a_store_error_reading_the_covering_request,
+        ),
+        (
+            "a store error reading where a delisted repository's clone is: the part waits, the flag is not cleared and its refs are kept",
+            a_store_error_finding_a_delisted_clone,
+        ),
+        (
+            "a worktree that holds the kept tip while the clone's branch does not: park_unresolved, nothing published, the refs kept",
+            a_worktree_that_is_not_the_clones_branch,
         ),
         (
             "a waiting run whose record removal waits on busy: it is ended first and does not move on when its pack_out would now succeed",
@@ -2337,6 +2357,302 @@ mod clearing_rows {
             rw.told(&format!("run:{ALPHA}:{ticket}")),
             None,
         );
+    }
+
+    /// An earlier request's clear run ended the waiting run and removed its
+    /// record; a worker then took the ticket, and a later request that lists
+    /// the same run is not an earlier clear's work to go on with: it finds
+    /// nothing to clear and leaves the new holder's record where it is.
+    fn a_later_request_leaves_a_new_holders_record(checks: &mut Checks) {
+        let (rw, ticket, run, _) = assigned(false);
+        keep_refs(&rw, &ticket, run);
+        let mut ticks = Vec::new();
+        let first = drive(
+            &rw,
+            Opts::new().harness(fails()).failing_packs(100),
+            |dispatcher| a_waiting_run(&rw, &ticket, run, dispatcher, &mut ticks),
+        );
+        ticks.extend(drive(
+            &rw,
+            clearing_opts(&rw).harness(fails()).failing_packs(100),
+            |dispatcher| {
+                let mut ticks = Vec::new();
+                for _ in 0..4 {
+                    ticks.push(dispatcher.tick());
+                    if request_row(&rw, first).1.is_some() {
+                        break;
+                    }
+                }
+                ticks
+            },
+        ));
+        finished_with(checks, &rw, &ticks, &ticket, first, "cleared");
+        // The ticket is taken again: a new holder's record is published.
+        let published = rw.published_file(&ticket).unwrap_or_default();
+        checks.that(
+            "fixture: the first clear removed the first holder's record",
+            !published.contains("worker:"),
+        );
+        let record = format!(
+            "queue: build\nworker: {}\nworker_since: 2026-12-10T10:00:00Z\n",
+            FactoryIdentity::worker("Grace").text()
+        );
+        rw.person().pushes_file(
+            &ticket,
+            &ticket_file(&ticket),
+            &published.replacen("queue: build\n", &record, 1),
+        );
+        rw.poll();
+        // A request made now lists the same run, which an earlier clear
+        // ended before this request's clear run began.
+        let second = ask_listing(&rw, &ticket, &[(ClearPart::Run, run)], now());
+        let ticks = drive(&rw, clearing_opts(&rw), |dispatcher| {
+            let mut ticks = Vec::new();
+            for _ in 0..4 {
+                ticks.push(dispatcher.tick());
+                if request_row(&rw, second).1.is_some() {
+                    break;
+                }
+            }
+            ticks
+        });
+        finished_with(checks, &rw, &ticks, &ticket, second, "nothing_to_clear");
+        checks.that(
+            "the new holder's record is still on the published branch",
+            rw.published_file(&ticket)
+                .is_some_and(|text| text.contains(&FactoryIdentity::worker("Grace").text())),
+        );
+    }
+
+    /// A run of another ticket that the store cannot read, listed by a
+    /// request of `ticket`: the only way to make one read fail and not the
+    /// rest of the tick's.
+    fn an_unreadable_run(rw: &RunWorld) -> i64 {
+        let other = rw.seed_run("Ada", &rw.ticket(1));
+        rw.world
+            .store
+            .advance(
+                other,
+                RunStep::Ended,
+                now(),
+                &StepChange {
+                    ended: Some(RunEnded::Exited(0)),
+                    outcome: Some(RunOutcome::NoChange),
+                    ticket: vec![TicketChange::Release],
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+        rw.world
+            .store
+            .connection
+            .execute(
+                "UPDATE run_progress SET ended = 'unreadable' WHERE run = ?1",
+                params![other],
+            )
+            .unwrap();
+        other
+    }
+
+    fn a_store_error_reading_the_listed_run(checks: &mut Checks) {
+        let (rw, ticket, _) = a_flag();
+        let other = an_unreadable_run(&rw);
+        let request = ask_listing(&rw, &ticket, &[(ClearPart::Run, other)], now());
+        let ticks = tick(&rw, clearing_opts(&rw), 3);
+        checks.that(
+            "a tick stops for the store",
+            ticks
+                .iter()
+                .any(|tick| tick.stop == Some(super::super::StopReason::Store)),
+        );
+        // (The fixture's own run listing cannot read the unreadable run.)
+        let steps: Vec<String> = rw
+            .world
+            .store
+            .connection
+            .prepare("SELECT step FROM run_progress WHERE kind = 'clear'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        checks.equal(
+            "the request is taken and not finished, and its clear run waits at clearing",
+            (request_row(&rw, request), steps),
+            ((true, None), vec!["clearing".to_owned()]),
+        );
+    }
+
+    fn a_store_error_reading_the_covering_request(checks: &mut Checks) {
+        let (rw, ticket, flagged) = a_flag();
+        let first = ask(&rw, &ticket);
+        let ticks = tick(&rw, clearing_opts(&rw), 2);
+        finished_with(checks, &rw, &ticks, &ticket, first, "cleared");
+        // A request listing the same part, made before the first one's clear
+        // run ended, which only an earlier clear's covering could finish.
+        let long_ago = OffsetDateTime::from_unix_timestamp(1_000_000_000).unwrap();
+        let second = ask_listing(&rw, &ticket, &[(ClearPart::Flag, flagged)], long_ago);
+        rw.world
+            .store
+            .connection
+            .execute(
+                "UPDATE clear_requests SET listed = 'unreadable' WHERE id = ?1",
+                params![first],
+            )
+            .unwrap();
+        let ticks = tick(&rw, clearing_opts(&rw), 1);
+        checks.equal(
+            "the tick stops for the store, the later request is not taken, and no clear run began for it",
+            (
+                ticks[0].stop,
+                request_row(&rw, second),
+                clear_runs(&rw).len(),
+            ),
+            (Some(super::super::StopReason::Store), (false, None), 1),
+        );
+    }
+
+    fn a_store_error_finding_a_delisted_clone(checks: &mut Checks) {
+        let (rw, ticket, _) = a_flag();
+        let retired = super::source("example.com/org/gone");
+        let clone = rw.world.root.path().join("retired-clone");
+        let git = Repository::init(&clone).unwrap();
+        git.set_head("refs/heads/main").unwrap();
+        let signature = operator();
+        let tree = git
+            .find_tree(git.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        let tip = git
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "first",
+                &tree,
+                &[],
+            )
+            .unwrap();
+        rw.world
+            .store
+            .register_repository(&retired, "retired", &clone.to_string_lossy(), now())
+            .unwrap();
+        let old = rw
+            .world
+            .store
+            .start_run(&retired, &ticket, "agent", "Ada", RunKind::Run, now())
+            .unwrap();
+        rw.world
+            .store
+            .advance(
+                old,
+                RunStep::Ended,
+                now(),
+                &StepChange {
+                    ended: Some(RunEnded::Exited(0)),
+                    outcome: Some(RunOutcome::Parked),
+                    ticket: vec![flag(old), TicketChange::Release],
+                    ..StepChange::default()
+                },
+            )
+            .unwrap();
+        git.reference(
+            &format!("refs/manyhands-factory/runs/{old}/refs/heads/x"),
+            tip,
+            true,
+            "fixture",
+        )
+        .unwrap();
+        let request = rw
+            .world
+            .store
+            .request_clear(
+                &ticket,
+                &listing(&[(retired.as_str(), &[(ClearPart::Flag, old)])]),
+                now(),
+            )
+            .unwrap();
+        // The registry of repositories becomes unreadable after the poll of
+        // the listed repository, before the clear looks for the clone.
+        let wire = WireHandle::default();
+        {
+            let directory = rw.world.directory.clone();
+            wire.before_poll(1, move || {
+                open_store(&directory)
+                    .connection
+                    .execute_batch("ALTER TABLE factory_repositories RENAME TO repositories_away")
+                    .unwrap();
+            });
+        }
+        let ticks = tick(&rw, clearing_with(&rw, &wire), 1);
+        let kept = git
+            .references_glob(&format!("refs/manyhands-factory/runs/{old}/*"))
+            .unwrap()
+            .count();
+        checks.equal(
+            "the tick stops for the store, the retired flag is not cleared and its refs are kept",
+            (
+                ticks[0].stop,
+                rw.world
+                    .store
+                    .ticket_state(&retired, &ticket)
+                    .ok()
+                    .flatten()
+                    .and_then(|state| state.flagged)
+                    .is_some(),
+                kept,
+            ),
+            (Some(super::super::StopReason::Store), true, 1),
+        );
+        let _ = request;
+    }
+
+    /// What is published is the clone's branch: a worktree that holds the
+    /// kept tip is not enough when the clone's branch does not.
+    fn a_worktree_that_is_not_the_clones_branch(checks: &mut Checks) {
+        let p = a_conflict_park();
+        // The ticket's worktree is replaced by a separate repository whose
+        // branch is the kept tip, clean and on the ticket's branch.
+        let path =
+            p.rw.world
+                .clone_path(ALPHA)
+                .join(".manyhands/worktrees")
+                .join(p.ticket.to_string());
+        fs::remove_dir_all(&path).unwrap();
+        let separate = Repository::init(&path).unwrap();
+        let name = branch_ref(&p.ticket);
+        separate
+            .remote_anonymous(p.rw.world.clone_path(ALPHA).to_str().unwrap())
+            .unwrap()
+            .fetch(
+                &[format!(
+                    "+refs/manyhands-factory/runs/{}/{name}:{name}",
+                    p.run
+                )],
+                None,
+                None,
+            )
+            .unwrap();
+        separate.set_head(&name).unwrap();
+        separate
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        assert_eq!(
+            separate.refname_to_id(&name).unwrap(),
+            p.kept,
+            "the separate repository holds the kept tip (fixture)"
+        );
+        assert!(
+            !reaches(
+                &p.rw.world.git(ALPHA),
+                p.rw.local_tip(&name).unwrap(),
+                p.kept
+            ),
+            "the clone's branch lacks the kept tip (fixture)"
+        );
+        let request = ask(&p.rw, &p.ticket);
+        told_both(&p.rw, &p.park_subject());
+        let ticks = tick(&p.rw, p.opts(), 3);
+        park_stays(checks, &p, &ticks, request, "park_unresolved");
     }
 
     fn a_waiting_run_whose_removal_waits(checks: &mut Checks) {
