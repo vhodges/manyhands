@@ -59,6 +59,7 @@ Each task against itself:
 ## Rulings
 
 - P-1. Ruling: `refuse_sandbox_paths(config, roots)` answers the allowed canonical entries (`Vec<PathBuf>`) or the problems, as the design's Part F (revision 4 onward) says; `Mask(PathBuf)` and `sandbox::masks(entries) -> Result<Vec<Mask>, MaskRefusal>` are defined in Task 4 in `sandbox.rs`, with their test rows (the masks found, a masked name that is a link) in `sandbox_tests` rather than `config_tests`; Task 6a calls `masks` before each spawn — the design is the spec and the plan's Task 3 interface predates revision 4 — cost if wrong: a function moves between two modules.
+- P-3. Ruling: Task 1's `sandbox_or_skip` answers `Option<Tools>`; Task 6a widens it to the design's `SandboxKit` (tools, worker program, scratch folder) when `WorkerProgram` (Task 4) and the scratch worker (Task 6a) exist — Task 1 cannot name types later tasks define — cost if wrong: one signature changes in Task 6a, with its callers (none before 6a).
 - P-2. Ruling: Task 8 runs `every_result_code_has_a_golden_or_a_reason_no_fixture_can_produce_it` after Step 3 has written the `factory_run` golden that produces `sandbox_unavailable`, not in Step 1 — the test cannot pass before the golden exists — cost if wrong: none.
 
 ## Tasks
