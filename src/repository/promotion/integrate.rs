@@ -21,6 +21,9 @@ pub(in super::super) struct IntegrationRequest<E = PromotionExpectation> {
     pub(in super::super) context: IntegrationContext,
     pub(in super::super) primary_oid: Oid,
     pub(in super::super) publication_remote: Option<String>,
+    /// The commits a close for the dispatcher closes against, set by the
+    /// runner from its request; none otherwise.
+    pub(in super::super) tips: Option<crate::repository::ClosureTips>,
 }
 impl IntegrationRequest {
     pub(super) fn from_preview(preview: &DocumentPromotionPreview) -> Self {
@@ -33,6 +36,7 @@ impl IntegrationRequest {
             },
             primary_oid: preview.primary_oid(),
             publication_remote: preview.publication_remote().map(str::to_owned),
+            tips: None,
         }
     }
 }
@@ -133,6 +137,20 @@ pub(in super::super) fn prepare_integration_for<L: Lifecycle>(
     // written effect may resume: that needs none. Only when it does not
     // resume is the preview taken, outside the lease, and the resume asked
     // again under the lease taken after it.
+    // With a written checkpoint, a close with tips integrates only over the
+    // primary its tips name: a published primary that is another is a stop
+    // for the operator, never an abandon of what is written, and never a
+    // merge with what moved.
+    if let (Some(tips), Some(parent)) = (record.tips, parent)
+        && parent.effect_written()
+        && published_primary(
+            &repository,
+            &record.context.primary_branch,
+            record.publication_remote.as_deref(),
+        ) != Some(tips.published_primary)
+    {
+        return Err(L::Error::recovery_required());
+    }
     let mut observation = match parent {
         Some(parent) if parent.effect_written() => None,
         _ => Some(prepare()?),
@@ -211,6 +229,14 @@ pub(in super::super) fn prepare_integration_for<L: Lifecycle>(
         .tracking_primary()
         .filter(|_| record.publication_remote.is_some())
         .unwrap_or(preview.primary_oid());
+    // With a remote the consent's digest binds no commit: a close with tips
+    // is bound to the two commits it was prepared against, checked here
+    // under the lease and before anything is written.
+    if let Some(tips) = record.tips
+        && (preview.context_oid() != tips.context || base != tips.published_primary)
+    {
+        return Err(L::Error::external_change());
+    }
     match lifecycle.pre_integration_with(
         service,
         &preview,
@@ -292,6 +318,26 @@ pub(in super::super) fn prepare_integration_for<L: Lifecycle>(
         checkpointed: false,
         _lease: lease,
     })
+}
+/// The published primary of a repository: the remote-tracking primary with a
+/// publication remote that has one, else the local primary (as `base` is taken
+/// below).
+pub(in super::super) fn published_primary(
+    repository: &git2::Repository,
+    primary_branch: &str,
+    remote: Option<&str>,
+) -> Option<Oid> {
+    remote
+        .and_then(|remote| {
+            repository
+                .refname_to_id(&format!("refs/remotes/{remote}/{primary_branch}"))
+                .ok()
+        })
+        .or_else(|| {
+            repository
+                .refname_to_id(&format!("refs/heads/{primary_branch}"))
+                .ok()
+        })
 }
 /// The local primary under the lease, for `resume_written`. Unreadable, it is
 /// `None` for a record with nothing written (revalidation reports the change),

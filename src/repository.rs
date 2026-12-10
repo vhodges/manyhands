@@ -32,7 +32,7 @@ mod cleanup;
 mod closure;
 pub use closure::{
     BranchAnswer, BranchClosureOutcome, BranchRecording, CloseTicketRequest, ClosureAction,
-    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureWithdrawalPreflight,
+    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureTips, ClosureWithdrawalPreflight,
     PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };

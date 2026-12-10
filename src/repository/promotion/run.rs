@@ -146,11 +146,14 @@ pub(in super::super) fn run_lifecycle<L: Lifecycle, P: SessionCredentialProvider
     session: &mut SessionCredentials<P>,
     progress: &mut dyn RunObserver,
 ) -> Result<L::Output, L::Error> {
+    // A close with tips refuses divergence in both its children, and its
+    // context child refuses any update of the ticket's branch.
+    let expecting = request.tips.is_some();
     run_observed(
         lifecycle,
         service,
         request,
-        &mut Direct(session, L::KIND),
+        &mut Direct(session, L::KIND, expecting),
         progress,
     )
 }
@@ -158,6 +161,8 @@ pub(in super::super) fn run_lifecycle<L: Lifecycle, P: SessionCredentialProvider
 pub(super) struct Direct<'a, P>(
     pub(super) &'a mut SessionCredentials<P>,
     pub(super) LifecycleKind,
+    /// Whether the run is a close with expected tips.
+    pub(super) bool,
 );
 impl<P: SessionCredentialProvider> Direct<'_, P> {
     /// The reservation's own boundary of a call: a run asked to stop, or to
@@ -186,7 +191,21 @@ impl<P: SessionCredentialProvider> PromotionIo for Direct<'_, P> {
         observer: &mut dyn SynchronizationObserver,
         execution: &record::ChildExecution,
     ) -> Result<SynchronizationResult, SynchronizationError> {
-        service.synchronize_promotion_child_observed(request, self.0, observer, execution)
+        if !self.2 {
+            return service
+                .synchronize_promotion_child_observed(request, self.0, observer, execution);
+        }
+        let context = matches!(request.target, SynchronizationTarget::Context { .. });
+        service.synchronize_promotion_child_with(
+            request,
+            self.0,
+            SynchronizationSettings {
+                refuse_divergence: true,
+            },
+            context,
+            observer,
+            execution,
+        )
     }
     fn delete(
         &mut self,
@@ -377,6 +396,17 @@ fn abandon<L: Lifecycle>(
     refusal: L::Refusal,
 ) -> L::Error {
     let error = L::refusal_error(&refusal);
+    abandon_as::<L>(service, root, r, refusal, error)
+}
+/// `abandon`, answering `error`: the record keeps `refusal` (what a replay
+/// of the operation answers), and the call answers the stop that ended it.
+fn abandon_as<L: Lifecycle>(
+    service: &RepositoryService,
+    root: &Path,
+    r: &mut L::Record,
+    refusal: L::Refusal,
+    error: L::Error,
+) -> L::Error {
     r.set_step(Step::Abandoned);
     r.set_refusal(Some(refusal));
     match save::<L>(service, root, r) {
@@ -417,6 +447,7 @@ pub(super) fn lifecycle_request(
         approval,
         confirmed_identity,
         probe: None,
+        tips: None,
         clock: time::OffsetDateTime::now_utc,
     }
 }
@@ -689,7 +720,11 @@ fn promote_inner<L: Lifecycle>(
         match L::revalidate(&observation, service, &repository).map(L::ready) {
             Ok(Err(blocked)) => Some(blocked),
             Ok(Ok(p)) => {
-                let changed = p.expectation() != request.expected;
+                // With tips the digest, which binds no commit with a remote,
+                // is not all: the ticket's branch and the published primary
+                // must be the commits the tips name.
+                let changed = p.expectation() != request.expected
+                    || request.tips.is_some_and(|tips| !tips_hold(tips, &p));
                 if !changed {
                     L::require_identity(&p, &repository, request.confirmed_identity.as_ref())?;
                 }
@@ -866,10 +901,40 @@ fn promote_inner<L: Lifecycle>(
                     L::Refusal::reconfirmation_required(),
                 ));
             }
+            // A close with tips ends at every stop of its synchronization
+            // that is not transient: the child is let go, so that no
+            // reservation stays held, and the record ends, answering the
+            // child's stop. A child that is retained (a conflict) is the
+            // user's: its stop stands.
             Err(ContextStop::Child(error)) => {
+                if request.tips.is_some()
+                    && !transient_context_stop(&error)
+                    && let_go::<L>(service, &request, &r, ChildRole::Context, io)?
+                {
+                    return Err(abandon_as::<L>(
+                        service,
+                        &root,
+                        &mut r,
+                        L::Refusal::reconfirmation_required(),
+                        L::Error::context_synchronization(error),
+                    ));
+                }
                 return Err(L::Error::context_synchronization(error));
             }
             Err(ContextStop::Error(error)) => return Err(error),
+        }
+        // The synchronization may have changed the ticket's branch or the
+        // published primary under a close with tips: it ends here, with
+        // nothing more written.
+        if let Some(tips) = request.tips
+            && !tips_hold_synchronized::<L>(tips, &root, &r, &bound_primary)?
+        {
+            return Err(abandon::<L>(
+                service,
+                &root,
+                &mut r,
+                L::Refusal::external_change(),
+            ));
         }
     }
     if cancelled::<L>(service, &request, &r)? {
@@ -877,7 +942,7 @@ fn promote_inner<L: Lifecycle>(
     }
     // The exact synchronized context, not a later edit, is integrated.
     let context = r.context_oid().ok_or_else(L::Error::recovery_required)?;
-    let input = if r.effect_written() {
+    let mut input = if r.effect_written() {
         // A written effect is never re-previewed or abandoned here: the
         // lifecycle reconciles it under the integration lease (C9).
         written_request::<L>(&root, &r, &bound_primary, context)?
@@ -919,6 +984,7 @@ fn promote_inner<L: Lifecycle>(
             }
         }
     };
+    input.tips = request.tips;
     // A closure's checkpoint is written in the integration's hook, unless an
     // earlier run wrote it. Whether the closure is new is the boundary's to
     // say: it knows what the request consented to (R-15). A record whose
@@ -1541,6 +1607,7 @@ fn synchronized_request<L: Lifecycle>(
         },
         primary_oid,
         publication_remote: r.remote_name().map(str::to_owned),
+        tips: None,
     }))
 }
 /// The integration request of a record whose effect may be written: bound to
@@ -1563,6 +1630,7 @@ fn written_request<L: Lifecycle>(
             .refname_to_id(&format!("refs/heads/{primary}"))
             .map_err(|_| L::Error::recovery_required())?,
         publication_remote: r.remote_name().map(str::to_owned),
+        tips: None,
     })
 }
 fn integration_context<R: LifecycleRecord, E: LifecycleError>(
@@ -1626,6 +1694,81 @@ fn child_id<R: LifecycleRecord>(r: &R, role: ChildRole) -> Option<OperationId> {
         ChildRole::Primary | ChildRole::Publication => r.primary_sync_id(),
     }
 }
+/// Whether the commits a preview shows are the ones `tips` name: the ticket's
+/// branch, and the published primary, which is the base an integration takes
+/// (the tracking primary with a publication remote, else the local primary).
+fn tips_hold<P: LifecyclePreview>(tips: ClosureTips, preview: &P) -> bool {
+    let published = preview
+        .tracking_primary()
+        .filter(|_| preview.publication_remote().is_some())
+        .unwrap_or(preview.primary_oid());
+    preview.context_oid() == tips.context && published == tips.published_primary
+}
+/// `tips_hold`, for the commits the run synchronized to: the record's context
+/// and the published primary as Git holds them now.
+fn tips_hold_synchronized<L: Lifecycle>(
+    tips: ClosureTips,
+    root: &Path,
+    r: &L::Record,
+    primary: &str,
+) -> Result<bool, L::Error> {
+    let (repo, _) = canonical_repository_root(root, RepositoryOperation::RepositorySnapshot)?;
+    Ok(r.context_oid() == Some(tips.context)
+        && integrate::published_primary(&repo, primary, r.remote_name())
+            == Some(tips.published_primary))
+}
+
+/// Whether a stop of a close's context child is transient, which the same
+/// request with the same tips continues: decided by the code the binding
+/// answers it with, against K-1's closed list. An interruption is a
+/// cancellation.
+pub(in super::super) fn transient_context_stop(error: &SynchronizationError) -> bool {
+    use crate::results::ResultCode;
+    transient_code(match error {
+        SynchronizationError::Interrupted => ResultCode::Cancelled,
+        error => crate::repository::mutation::outcome::synchronization_error_code(error),
+    })
+}
+/// K-1's transient codes: the stop leaves the close unfinished, and the same
+/// request continues it.
+pub(in super::super) fn transient_code(code: crate::results::ResultCode) -> bool {
+    use crate::results::ResultCode as C;
+    matches!(
+        code,
+        C::Busy
+            | C::PollYielding
+            | C::TransportUnavailable
+            | C::Cancelled
+            | C::UnlockRequired
+            | C::UnlockFailed
+            | C::NoSelectedKey
+            | C::KeyUnavailable
+            | C::KeyRejected
+            | C::HostApprovalRequired
+            | C::HostReplacementRequired
+    )
+}
+/// Whether a stop of the primary's publication is transient, by the code the
+/// binding answers its category with (`publication_code`).
+pub(in super::super) fn transient_publication(category: Pub) -> bool {
+    matches!(
+        category,
+        Pub::Busy | Pub::Yielding | Pub::Transport | Pub::Cancelled
+    )
+}
+/// Whether a stop of the cleanup is transient, by the code the binding answers
+/// it with (`reached_code`, `deletion_code`).
+pub(in super::super) fn transient_cleanup(category: Clean) -> bool {
+    matches!(
+        category,
+        Clean::Cancelled
+            | Clean::RemoteDeletionTransport
+            | Clean::RemoteDeletionKey
+            | Clean::RemoteDeletionUnlock
+            | Clean::RemoteDeletionHost
+    )
+}
+
 /// The stops of a context child that `ended_if_unresolved` keeps for a
 /// lifecycle child, or that only `request cancel` lets go: with nothing
 /// written, they end a branch record (D6).
@@ -1998,6 +2141,40 @@ fn finish_steps<L: Lifecycle>(
     progress: &mut dyn RunObserver,
     known: &mut Option<KnownPublication>,
 ) -> Result<(), Clean> {
+    let mut owner = None;
+    let stopped = finish_steps_owning::<L>(
+        service, request, primary, r, io, progress, known, &mut owner,
+    );
+    // A close with tips that stops past its checkpoint for a reason that is
+    // not transient leaves its operation to Manyhands' recovery, and no
+    // reservation held: the cleanup's own slot ends, interrupted, as a
+    // process lost at the stop would leave it. A transient stop keeps it, for
+    // the same request. The operation is not ended: `restart_remote_lifecycle`
+    // takes the slot again for the same ID.
+    if let (Err(category), Some(owner), true) = (&stopped, &owner, request.tips.is_some())
+        && !transient_cleanup(*category)
+    {
+        let _ = state::with_transaction(service, root_of(request), |tx, id| {
+            reservation::owned(service, tx, id, owner)?;
+            lifecycle_record::interrupt_parent_row(tx, id, r.operation_id())
+        });
+    }
+    stopped
+}
+fn root_of<E>(request: &LifecycleRequest<E>) -> &Path {
+    &request.root
+}
+#[allow(clippy::too_many_arguments)] // `finish_steps`' state, and the slot it takes.
+fn finish_steps_owning<L: Lifecycle>(
+    service: &RepositoryService,
+    request: &LifecycleRequest<L::Expectation>,
+    primary: &str,
+    r: &mut L::Record,
+    io: &mut impl PromotionIo,
+    progress: &mut dyn RunObserver,
+    known: &mut Option<KnownPublication>,
+    owner: &mut Option<RemoteReservation>,
+) -> Result<(), Clean> {
     let root = &request.root;
     let recovery = |_| Clean::RecoveryRequired;
     // A prior executor may have durably completed this exact primary child but
@@ -2065,6 +2242,14 @@ fn finish_steps<L: Lifecycle>(
                 Err(error) => {
                     if cancelled::<L>(service, request, r).unwrap_or(false) {
                         release_child::<L>(service, request, r, ChildRole::Primary);
+                    } else if request.tips.is_some()
+                        && !transient_publication(publication_error(&error))
+                    {
+                        // The close ends here for the operator: the child
+                        // is let go, so that its reservation is not held
+                        // (a retained child, which a close that refuses
+                        // divergence should not leave, is left as it is).
+                        let _ = let_go::<L>(service, request, r, ChildRole::Primary, io);
                     }
                     r.set_publication(Some(publication_error(&error)));
                     r.set_step(Step::PublicationPending);
@@ -2114,7 +2299,6 @@ fn finish_steps<L: Lifecycle>(
         .transpose()
         .map_err(|_| Clean::RecoveryRequired)?;
     let needs_owner = plan.is_some() && r.remote_deletion_required();
-    let mut owner = None;
     let mut configuration = None;
     if needs_owner {
         let plan = plan.as_ref().ok_or(Clean::RecoveryRequired)?;
@@ -2149,7 +2333,7 @@ fn finish_steps<L: Lifecycle>(
         // synchronization does (decision 34), holding nothing. A restart takes
         // up its own row and is answered at once. Its `busy` once the wait is
         // spent has no cleanup category of its own: it stops as a refusal.
-        owner = Some(
+        *owner = Some(
             match if exists {
                 service.restart_remote_lifecycle(L::KIND, root, r.operation_id(), &target)
             } else {
