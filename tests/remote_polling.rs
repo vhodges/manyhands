@@ -260,6 +260,10 @@ const CASES: &[ssh_harness::Case] = &[
         "factory_setup_approves_the_host_and_the_first_poll_records",
         factory_setup_and_first_poll,
     ),
+    (
+        "factory_publishes_and_closes_over_ssh",
+        factory_publishes_and_closes_over_ssh,
+    ),
 ];
 
 struct Provider {
@@ -3700,4 +3704,351 @@ fn factory_setup_and_first_poll() -> Result<(), FixtureError> {
     ssh_privacy::scan(&directory, &store_probes)?;
     ssh_privacy::scan(&directory.join("logs"), &probes)?;
     Ok(())
+}
+
+/// The closer's definition: it takes what a person approved in queue `build`
+/// and may set `merge_ready`.
+const CLOSER: &str = "---\nharness: claude\nmay_set: [merge_ready]\ntake:\n  - queue: [build]\n    status: [merge_approved]\n---\nWork on {ticket}.\n";
+
+/// The workflow: `close` at `merge_ready`, in a queue that has an owner.
+fn closing_workflow(url: &str) -> String {
+    format!(
+        "statuses = [\"open\", \"review_ready\", \"review_passed\", \"merge_ready\", \
+         \"merge_approved\"]\napproval = \"merge_approved\"\nserves = [\"{url}\"]\n\n\
+         [[queue]]\nname = \"build\"\nowner = \"Quinn Queue <quinn@example.com>\"\n\n\
+         [actions]\nmerge_ready = \"close\"\n"
+    )
+}
+
+/// The ticket as a person publishes it on its own branch: approved, in queue
+/// `build`, naming no worker.
+fn approved_ticket() -> String {
+    format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: {T}\ntitle: Build it\n\
+         type: task\nstatus: merge_approved\nqueue: build\n---\nBody.\n"
+    )
+}
+
+/// A dispatcher that never polls itself: with a host, the publisher polls.
+struct NeverPolls;
+impl factory::Polls for NeverPolls {
+    fn poll(&mut self, _: &Path, _: &RequestId) -> manyhands::results::ResultCode {
+        manyhands::results::ResultCode::InternalError
+    }
+}
+
+/// What the closer's worker does: sets its ticket to `merge_ready` with the
+/// library in the worker's clone, and exits.
+struct SetsMergeReady;
+impl factory::Harness for SetsMergeReady {
+    fn run(&mut self, invocation: &factory::HarnessInvocation) -> factory::HarnessEnd {
+        let Ok(service) = RepositoryService::open_at(&invocation.data) else {
+            return factory::HarnessEnd::Failed;
+        };
+        let service = service.with_agent_socket_for_testing(None);
+        let saved = (|| {
+            let id: canonical::ItemId = T.parse().ok()?;
+            let repository = service.resolve_repository(&invocation.root).ok()?;
+            let observation = service.show_item(&repository, &id).ok()?.observation?;
+            Some(
+                service
+                    .execute(
+                        MutationCall {
+                            request_id: RequestId::new(),
+                            confirmation: None,
+                            mutation: Mutation::TicketSave(TicketSaveInput {
+                                root: invocation.root.clone(),
+                                id,
+                                draft: TicketDraft {
+                                    title: "Build it".into(),
+                                    ticket_type: "task".into(),
+                                    status: "merge_ready".into(),
+                                    project: None,
+                                    team: None,
+                                    body: "Body.\n".into(),
+                                },
+                                deps: RelationshipWrite::Unchanged,
+                                parent: RelationshipWrite::Unchanged,
+                                observation,
+                                metadata: Default::default(),
+                                fields: TicketFieldsWrite::default(),
+                            }),
+                        },
+                        &mut session(),
+                        &mut NoProgress,
+                        &CancellationToken::new(),
+                    )
+                    .code,
+            )
+        })();
+        if saved == Some(manyhands::results::ResultCode::Ok) {
+            factory::HarnessEnd::Exited(0)
+        } else {
+            factory::HarnessEnd::Failed
+        }
+    }
+}
+
+/// A run that ended before it was started.
+struct Over(factory::RunEnd);
+impl factory::WorkerRun for Over {
+    fn finished(&mut self) -> Option<factory::RunEnd> {
+        Some(self.0)
+    }
+    fn end(&mut self, _: std::time::Duration) {}
+}
+
+/// A host that runs the worker's side within `start`, over the public
+/// surface: prepare the clone, run the harness, pack the results out.
+struct InProcessHost<H>(H);
+impl<H: factory::Harness> factory::WorkerHost for InProcessHost<H> {
+    fn start(
+        &mut self,
+        run: &factory::RunRequest,
+    ) -> Result<Box<dyn factory::WorkerRun>, factory::HostFailure> {
+        let end = match factory::prepare_worker(run) {
+            Err(failure) => factory::RunEnd::Failed(failure),
+            Ok(()) => match self.0.run(&run.invocation()) {
+                factory::HarnessEnd::Failed => {
+                    factory::RunEnd::Failed(factory::HostFailure::HarnessFailed)
+                }
+                factory::HarnessEnd::Exited(status) => match factory::pack_worker(run) {
+                    Ok(()) => factory::RunEnd::Exited(status),
+                    Err(failure) => factory::RunEnd::Failed(failure),
+                },
+            },
+        };
+        Ok(Box::new(Over(end)))
+    }
+
+    fn pack_out(&mut self, run: &factory::RunRequest) -> Result<(), factory::HostFailure> {
+        factory::pack_worker(run)
+    }
+}
+
+/// The dispatcher with a host publishes the closer's work over SSH and closes
+/// the ticket there (A-15): the factory's synchronization of the ticket's
+/// branch, the close's own synchronization, its publication of the primary
+/// and its guarded removal of the published branch are transport behavior
+/// the in-process seam replaces, and this is the one end-to-end check that
+/// they connect. Edge cases belong to the library's tables.
+fn factory_publishes_and_closes_over_ssh() -> Result<(), FixtureError> {
+    let server = SshRemoteFixture::start()?;
+    let plain = fixed(std::fs::read(server.client_key_path()))?;
+    let key = fixed(ssh_key::PrivateKey::read_openssh_file(
+        server.client_key_path(),
+    ))?;
+    let mut salt = vec![0; 16];
+    ssh_key::rand_core::RngCore::fill_bytes(&mut ssh_key::rand_core::OsRng, &mut salt);
+    let encrypted = fixed(
+        fixed(key.encrypt_with(
+            ssh_key::Cipher::Aes256Ctr,
+            ssh_key::Kdf::Bcrypt { salt, rounds: 1 },
+            ssh_key::rand_core::RngCore::next_u32(&mut ssh_key::rand_core::OsRng),
+            PASSWORD,
+        ))?
+        .to_openssh(ssh_key::LineEnding::LF),
+    )?;
+    fixed(std::fs::write(
+        server.client_key_path(),
+        encrypted.as_bytes(),
+    ))?;
+    let dir = fixed(tempfile::Builder::new().prefix("f").tempdir())?;
+    let url = server.url();
+    let mut probes = vec![
+        plain.clone(),
+        encrypted.as_bytes().to_vec(),
+        PASSWORD.as_bytes().to_vec(),
+        url.clone().into_bytes(),
+    ];
+    probes.extend(
+        plain
+            .split(|b| *b == b'\n')
+            .filter(|s| s.len() > 40)
+            .map(<[u8]>::to_vec),
+    );
+    ssh_privacy::save(&probes)?;
+    // The store and the clones name the repository by its URL.
+    let store_probes: Vec<Vec<u8>> = probes
+        .iter()
+        .filter(|probe| probe.as_slice() != url.as_bytes())
+        .cloned()
+        .collect();
+
+    // The remote, as a peer seeds it: the configuration naming `origin`, the
+    // workflow with `close` at `merge_ready`, and the closer.
+    let peer_root = dir.path().join("peer");
+    let peer = clone_owned(&server, &peer_root)?;
+    let peer_service = fixed(RepositoryService::open_at(&dir.path().join("peer-data")))?;
+    fixed(peer_service.enable(EnableRepositoryRequest {
+        root: peer_root.clone(),
+        primary_branch: "main".into(),
+        identity: None,
+        operation_id: OperationId::new(),
+    }))?;
+    let mut config = fixed(std::fs::read_to_string(
+        peer_root.join(".manyhands/config.toml"),
+    ))?;
+    config.push_str("publication_remote = \"origin\"\n");
+    let workflow = closing_workflow(&url);
+    let agent_path = format!("{}/closer.md", factory::AGENTS_DIRECTORY);
+    let seed = commit(
+        &peer,
+        fixed(peer.refname_to_id(MAIN))?,
+        &[
+            (".manyhands/config.toml", Some((config.as_bytes(), MODE))),
+            (factory::WORKFLOW_PATH, Some((workflow.as_bytes(), MODE))),
+            (&agent_path, Some((CLOSER.as_bytes(), MODE))),
+        ],
+    )?;
+    install(&peer, MAIN, seed)?;
+    push_peer(&peer, &server, MAIN)?;
+
+    // The operator's side: `factory.toml` with the closer's worker, a clone of
+    // the remote and `factory setup`, which approves the host.
+    let directory = dir.path().join("factory");
+    fixed(factory::prepare_directory(&directory))?;
+    fixed(std::fs::write(
+        directory.join(factory::CONFIG_FILE),
+        format!(
+            "operator = \"Olive Operator <olive@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"{url}\"\n\n[agents.closer]\nworkers = [\"Cy\"]\n"
+        ),
+    ))?;
+    let clone_root = directory.join("clones/hub");
+    clone_owned(&server, &clone_root)?;
+    let lock = dir.path().join("factory.lock");
+    let options = factory::SetupOptions {
+        directory: &directory,
+        key: Some(server.client_key_path()),
+        lock: &lock,
+        probe: &NoProcess,
+        clock: Arc::new(SystemClock),
+    };
+    let report = {
+        let mut credentials = session();
+        let cancel = CancellationToken::new();
+        let mut steps = factory::ServiceSteps::new(
+            &mut credentials,
+            &cancel,
+            |_: factory::ConsentRequest<'_>| factory::Consent::Yes,
+        );
+        factory::setup(&options, &mut steps)
+    };
+    assert!(report.stop.is_none());
+    assert_eq!(report.code(), manyhands::results::ResultCode::Ok);
+    ssh_privacy::clean(format!("{report:?}").as_bytes(), &store_probes)?;
+
+    // The owner approves the definitions.
+    let store = fixed(factory::FactoryStore::open_or_create(&directory))?;
+    let repository_url = factory::RepositoryUrl::parse(&url).ok_or(FixtureError)?;
+    let now = time::OffsetDateTime::now_utc();
+    let approved = [
+        (factory::WORKFLOW_PATH, workflow.as_bytes()),
+        (agent_path.as_str(), CLOSER.as_bytes()),
+    ];
+    let entries: Vec<factory::ApprovalEntry<'_>> = approved
+        .iter()
+        .map(|(path, bytes)| {
+            factory::ApprovalEntry::file(
+                &repository_url,
+                path,
+                bytes,
+                factory::DefinitionDigest::of(bytes),
+                factory::PriorState::Absent,
+                factory::ApprovedBy::Approve,
+                now,
+            )
+        })
+        .collect();
+    fixed(store.approve_all(&entries))?;
+
+    // A person publishes the ticket on its own branch, approved.
+    let branch = format!("refs/heads/manyhands/ticket/{T}");
+    let ticket = commit(
+        &peer,
+        seed,
+        &[(TP, Some((approved_ticket().as_bytes(), MODE)))],
+    )?;
+    fixed(peer.reference(&branch, ticket, true, "owned fixture update"))?;
+    push_peer(&peer, &server, &branch)?;
+
+    // The dispatcher with a host: no lock, the publisher serves the polls.
+    let service = fixed(RepositoryService::open_at(&directory.join("data")))?
+        .with_agent_socket_for_testing(None)
+        .with_factory_directory(Some(directory.clone()));
+    let config = fixed(factory::read_factory_config(&directory).map_err(|_| ()))?;
+    let mut credentials = session();
+    let mut publisher = factory::ServicePolls::new(&service, &mut credentials);
+    let mut never = NeverPolls;
+    let mut host = InProcessHost(SetsMergeReady);
+    let mut sleep = |_: std::time::Duration| {};
+    let mut dispatcher = fixed(factory::Dispatcher::new(
+        &service,
+        &store,
+        factory::DispatcherOptions {
+            directory: &directory,
+            config: &config,
+            clock: Arc::new(SystemClock),
+            started_nanos: 0,
+            dry_run: false,
+            prompts: None,
+        },
+        None,
+        &mut never,
+        &mut sleep,
+    ))?
+    .with_host(&mut host, &mut publisher);
+    let bare = fixed(git2::Repository::open_bare(server.repository_path()))?;
+    let closed = |bare: &git2::Repository| {
+        primary_ticket(bare).is_some_and(|text| text.contains("closed_at:"))
+    };
+    let mut events = Vec::new();
+    for _ in 0..12 {
+        let tick = dispatcher.tick();
+        assert_eq!(tick.stop, None);
+        events.extend(tick.events);
+        if closed(&bare) {
+            break;
+        }
+    }
+
+    // The SSH remote's primary holds the closure, made by the dispatcher,
+    // with no worker on the ticket, and the ticket's branch is gone.
+    let text = primary_ticket(&bare).ok_or(FixtureError)?;
+    assert!(text.contains("closed_at:"));
+    assert!(
+        text.lines().any(|line| line.starts_with("closed_by:")
+            && line.contains(factory::DISPATCHER_NAME)
+            && line.contains(factory::FACTORY_EMAIL)),
+        "{text}"
+    );
+    assert!(!text.lines().any(|line| line.starts_with("worker")));
+    assert!(bare.refname_to_id(&branch).is_err());
+    let words: Vec<String> = events
+        .iter()
+        .filter_map(|event| {
+            let json: serde_json::Value = serde_json::from_str(&event.to_json()).ok()?;
+            json["event"].as_str().map(str::to_owned)
+        })
+        .collect();
+    for word in ["run_started", "published", "closed"] {
+        assert!(words.iter().any(|seen| seen == word), "{word}: {words:?}");
+    }
+
+    // Nothing private reached the store, the events or the logs.
+    for event in &events {
+        ssh_privacy::clean(event.to_line().as_bytes(), &probes)?;
+        ssh_privacy::clean(event.to_json().as_bytes(), &probes)?;
+    }
+    ssh_privacy::scan(&directory, &store_probes)?;
+    ssh_privacy::scan(&directory.join("logs"), &probes)?;
+    Ok(())
+}
+
+/// The ticket's file on the primary of the bare remote.
+fn primary_ticket(bare: &git2::Repository) -> Option<String> {
+    let tip = bare.refname_to_id(MAIN).ok()?;
+    let tree = bare.find_commit(tip).ok()?.tree().ok()?;
+    let entry = tree.get_path(Path::new(TP)).ok()?;
+    Some(String::from_utf8_lossy(bare.find_blob(entry.id()).ok()?.content()).into_owned())
 }
