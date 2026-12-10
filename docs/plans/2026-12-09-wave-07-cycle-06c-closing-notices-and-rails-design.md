@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-0z35y (`01M9BTJTH2JDEB6X5H54W11P45`). Cycle document: [Cycle 06c](../Cycles/wave-07-cycle-06c-closing-notices-and-rails.md). Plan: [Cycle 06c implementation plan](2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-09. Not yet approved. Revision 1 (`e8faa472`) had three independent reviews; revision 2 (`ee6b59d3`) answered them and the owner's decisions 4 to 7, and had a scoped and an adversarial re-review; revision 3 (`ec33dfb4`) answered those, stating the close's stops and the clear as tables of required outcomes in the Cycle document (K-1, K-10, K-13), and had a third review; revision 4 answers it in the tables' rows and has not been independently reviewed.
+Status: **approved**, 2026-12-09 (decision 8): revision 4 (Cycle document `9113fb70`, design `780365b2`, plan `fcfc7f75`). Revisions 1 to 3 had independent reviews; revision 4 has not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 1, 2, 7 and 10 and the final review. Implementation: authorized, 2026-12-09 (decision 9). Revision 1 (`e8faa472`) had three independent reviews; revision 2 (`ee6b59d3`) answered them and the owner's decisions 4 to 7, and had a scoped and an adversarial re-review; revision 3 (`ec33dfb4`) answered those, stating the close's stops and the clear as tables of required outcomes in the Cycle document (K-1, K-10, K-13), and had a third review; revision 4 answers it in the tables' rows and has not been independently reviewed.
 
 ## Intent And Approval Boundary
 
