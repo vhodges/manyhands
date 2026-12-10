@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 06c design](2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-design.md), under the [Cycle document](../Cycles/wave-07-cycle-06c-closing-notices-and-rails.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 4, 2026-12-09. Not yet approved. Revision 1 (`0eb96594`) had three independent reviews, revision 2 (`e0b50105`) a scoped and an adversarial re-review, and revision 3 (`4cf5e94f`) a third review; revision 4 has not been independently reviewed.
+Status: **approved**, 2026-12-09 (decision 8): revision 4 (Cycle document `9113fb70`, design `780365b2`, plan `fcfc7f75`). Revisions 1 to 3 had independent reviews; revision 4 has not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 1, 2, 7 and 10 and the final review. Implementation: authorized, 2026-12-09 (decision 9). Revision 1 (`0eb96594`) had three independent reviews, revision 2 (`e0b50105`) a scoped and an adversarial re-review, and revision 3 (`4cf5e94f`) a third review; revision 4 has not been independently reviewed.
 
 ## Global Constraints
 
