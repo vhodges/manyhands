@@ -1213,10 +1213,10 @@ fn adoption_registers_and_records() {
         .reference("refs/remotes/origin/feature", world.initial, true, "again")
         .unwrap();
     let baseline = world.record(URL_X).and_then(|record| record.baseline);
-    let mut again = Script::new(Host::Unpinned);
+    let mut again = Script::new(Host::Pinned);
     let second = world.run(Some(&key), &mut again);
     failures.extend(expect_code(&second, ResultCode::Ok));
-    if !again.log.is_empty() {
+    if again.log != ["observe"] {
         failures.push(format!("the second run took steps: {:?}", again.log));
     }
     if repository

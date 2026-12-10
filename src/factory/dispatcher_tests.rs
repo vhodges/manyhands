@@ -2455,9 +2455,16 @@ fn failures_and_what_they_stop() {
                         );
                     }
                     checks.equal(
-                        "no skip event and nothing told",
+                        "no skip event; told only at the second poll (E-19)",
                         (count_of(&lines, "skipped "), world.told()),
-                        (0, vec![]),
+                        (
+                            0,
+                            if index == 0 {
+                                vec![]
+                            } else {
+                                vec![("record:x".to_owned(), "record_failed".to_owned())]
+                            },
+                        ),
                     );
                     rows.checked(
                         &format!("a Git error in recording, poll {}", index + 1),
