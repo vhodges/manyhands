@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-pwd36 (`01M91AMB7EBV4A8Z83CFEEZSVY`), branch `manyhands/ticket/01M91AMB7EBV4A8Z83CFEEZSVY`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 07 design](../plans/2026-12-09-wave-07-cycle-07-workers-sandbox-design.md). Plan: [Cycle 07 implementation plan](../plans/2026-12-09-wave-07-cycle-07-workers-sandbox-implementation.md).
 
-Status: **draft**, revision 5, 2026-12-10. Revisions 1 to 3 were each independently reviewed, and revision 4 had a focused check of its answers to round 3 (the owner's choice, 2026-12-10); revision 5 applies that check's findings and has not been independently reviewed. Not approved. Nothing has been run.
+Status: **approved**, 2026-12-10 (decision 21): revision 5 (Cycle document `aadcf86b`, design `557fde5d`, plan `c89ff6e9`), with the approval's edits in revision 6. Revisions 1 to 3 had independent reviews and revision 4 a focused check; revisions 5 and 6 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 6a and 6b and the final review. Implementation: authorized, 2026-12-10 (decision 22). Named edits E-1 to E-12 are approved, and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins; any other edit to an existing test stops for the owner. Nothing has been run.
 
 Revision history:
 
@@ -19,6 +19,8 @@ Revision history:
 - Revision 4: a scoped re-review of revision 3 (2 Blocking, 5 Important, 11 Minor) and an adversarial re-review (2 Blocking, 6 Important, 10 Minor), each finding checked before it was applied. No stage inherits the dispatcher's terminal (K-2, K-8); `end`'s results are rows of K-8, and a signal the host sends is never the worker's fault (R-24); a stage's leftover processes are killed when its outermost process exits (K-7); `pack` refuses every special file and history-changing file in the clone (K-9); credential masks come from a fixed list recomputed for each sandbox (K-11); `factory status` shows `harness_unavailable` (K-12); the probes' wording (K-13); the starting mechanism for finding a stage's processes under pasta's process namespace is corrected (design Part D). After the owner's choice, one reviewer checked only that revision 4 answers round 3.
 - Revision 4 (`4811335d`, `b6f9a3e3`, `a8252865`).
 - Revision 5: the focused check of revision 4 (no new Blocking; 2 Important, one of them round 3's I5 not yet resolved; 14 Minor), each finding checked before it was applied. `pack`'s private home is on the sandbox's own temporary folder, so an ended `prepare` cannot stop `pack` (K-2); the probe reads its targets from a file, so its standard input can be tested (K-5); new rows for a stage whose process 1 never appears, a stage a mask refuses, an `end` after the run's end, and `pack_out` with a live run (K-7, K-8); the stale text the check listed. Not independently reviewed.
+- Revision 5 (`aadcf86b`, `557fde5d`, `c89ff6e9`) was approved by the owner (decision 21), with R-24 confirmed (decision 20), and implementation authorized (decision 22).
+- Revision 6: the approval's edits only: decisions 20 to 22, the status lines and the Open Questions. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -178,7 +180,7 @@ Planned; nothing has been run.
 
 ## Product-Owner Decisions
 
-Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 to 15 of 2026-12-10, answering the first review; decisions 16 to 19 of 2026-12-10, answering the second:
+Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 to 15 of 2026-12-10, answering the first review; decisions 16 to 19 of 2026-12-10, answering the second; decisions 20 to 22 of 2026-12-10, the approval:
 
 1. **Two Cycles** (2026-12-09). This ticket keeps the sandbox, the pasta network, the host, the pack bounds, a custom harness, the run's log, `factory run`'s host and `factory check`'s sandbox probes; Cycle 07b (vh-d0s9y), filed the same day, takes the built-in harnesses, the rate-limit patterns, the harness home and its credential file, `factory login`, `factory follow` and the real harness run.
 2. **The returned pack holds no deltas** (2026-12-09); `flate2` becomes a direct dependency.
@@ -199,6 +201,9 @@ Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 t
 17. **The Nix daemon is opt-in per machine** (2026-12-10): mounted only when `factory.toml` says `nix_daemon = true` and decision 10's condition holds; turning it on accepts, as a Known Limit, that Nix builds (fixed-output derivations) reach the host's network. Chosen over decision 10 alone and over never mounting it.
 18. **A seccomp program closes the kernel keyring** (2026-12-10): `keyctl`, `add_key` and `request_key` answer `EPERM` in every sandbox, built for x86_64 and aarch64, test-first with a design checkpoint. Chosen over a Known Limit.
 19. **Credential files inside `sandbox_paths` are masked** (2026-12-10) with an empty file or folder, as the ticket-loop script hides paths; `factory check` lists them. Chosen over leaving them to the operator.
+20. **R-24 confirmed** (2026-12-10): decision 16's "a signal" is one the host did not send, so a `pack` that Cycle 06c's timeout or `factory stop --now` ends is not the worker's fault, and an ended run packs out as after any run.
+21. **Approval** (2026-12-10). The owner approved the three documents at revision 5, the named edits E-1 to E-12 and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins (each logged in the execution ledger), and subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 6a and 6b and the final review. Cycle 07b waits on this Cycle; Cycle 06c is close to merging.
+22. **Implementation authorized** (2026-12-10).
 
 ## Known Limits
 
@@ -226,7 +231,7 @@ Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 t
 
 ## Open Questions
 
-None open. The owner answered nine on 2026-12-09 and ten on 2026-12-10 (decisions 10 to 19).
+None. The owner answered nine on 2026-12-09 and ten on 2026-12-10 (decisions 10 to 19), confirmed R-24 (decision 20), approved the documents, the named test edits and the execution method (decision 21), and authorized implementation (decision 22).
 
 **Notes for other records at approval** (the planning skill's step 9): a ticket comment records decisions 8 to 19; Cycle 07b's ticket (vh-d0s9y) gets a note with the obligations above; Cycle 06c's planning gets the note above; a follow-up ticket is filed for decision 14; the Wave 07 document's Cycle 07 section gains iproute2, the seccomp program and the Nix daemon setting in its boxes.
 
