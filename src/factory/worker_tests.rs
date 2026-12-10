@@ -154,6 +154,8 @@ impl Dispatch {
             ticket: ticket(),
             primary: "main".to_owned(),
             prompt: "Do the ticket.".to_owned(),
+            harness: "claude".to_owned(),
+            model: None,
         }
     }
 }

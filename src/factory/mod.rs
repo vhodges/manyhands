@@ -59,7 +59,8 @@ pub use choose::{
 };
 pub use config::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
-    RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
+    HarnessSpec, RefusedRoots, RepositoryEntry, parse_factory_config, read_factory_config,
+    refuse_sandbox_paths, runnable_harnesses, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
@@ -105,7 +106,7 @@ pub use setup::{
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
     prepare_directory, setup,
 };
-pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status};
+pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status, status_with_harnesses};
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
     WaitingChange, WaitingFile, approved_coverage, waiting,

@@ -913,6 +913,46 @@ fn would_take(world: &World, worker: &str, agent: &str, name: &str) -> String {
 
 // -- Step 1 -----------------------------------------------------------------
 
+/// A dispatcher given the harnesses the machine can run pauses the agent whose
+/// harness is not among them and chooses nothing for its worker (K-12).
+#[test]
+fn a_dispatcher_pauses_an_agent_for_its_harness() {
+    let world = World::ready(&["x"]);
+    let incoming = world.publish("x", &[("incoming.txt", b"incoming\n")]);
+    crate::repository::synthetic_fetch(vec![("refs/heads/main".to_owned(), incoming)]);
+    let mut credentials = SessionCredentials::new(PromptGate::new(Nobody));
+    let mut polls = ServicePolls::new(&world.service, &mut credentials);
+    let mut sleep = Sleeper::new(&world).into_fn();
+    let lock = FactoryLock::acquire(&world.lock_path()).unwrap();
+    let mut dispatcher = Dispatcher::new(
+        &world.service,
+        &world.store,
+        DispatcherOptions {
+            directory: &world.directory,
+            config: &world.config,
+            clock: world.clock.clone(),
+            started_nanos: t0_nanos(),
+            dry_run: true,
+            prompts: None,
+        },
+        Some(&lock),
+        &mut polls,
+        &mut sleep,
+    )
+    .unwrap()
+    .with_harnesses(["codex".to_owned()].into());
+    let events = brief(&dispatcher.tick().events);
+    let pauses: Vec<&String> = events
+        .iter()
+        .filter(|line| line.starts_with("paused "))
+        .collect();
+    assert_eq!(pauses, ["paused implementer x harness_unavailable"]);
+    assert!(
+        !events.iter().any(|line| line.starts_with("would_take ")),
+        "{events:?}"
+    );
+}
+
 /// One repository set up in a temporary factory, a published primary with a
 /// workflow and one agent approved in the store, and a ready ticket in the
 /// agent's queue. The test installs a new commit and its tracking ref and the

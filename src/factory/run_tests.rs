@@ -2032,6 +2032,16 @@ fn a_ticket_taken(checks: &mut Checks) {
             "and the prompt filled with the ticket",
             request.prompt.contains(&ticket.to_string()) && !request.prompt.contains("{ticket}"),
         );
+        checks.equal(
+            "and the agent's harness",
+            request.harness.clone(),
+            "claude".to_owned(),
+        );
+        checks.equal(
+            "and no model, as the agent names none",
+            request.model.clone(),
+            None,
+        );
     }
     checks.that(
         "run_started is printed",

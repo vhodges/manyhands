@@ -63,6 +63,11 @@ pub struct RunRequest {
     pub primary: String,
     /// The filled prompt.
     pub prompt: String,
+    /// The harness the agent's definition names; empty for a request that
+    /// only packs out and whose agent is no longer defined.
+    pub harness: String,
+    /// The model the agent's definition names, when it names one.
+    pub model: Option<String>,
 }
 
 impl RunRequest {

@@ -1,11 +1,21 @@
+use std::ffi::OsString;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::time::Duration;
 
 use tempfile::TempDir;
 
+#[cfg(unix)]
+use super::RefusedRoots;
+#[cfg(unix)]
+use super::config::refuse_with;
 use super::{
-    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, FactoryConfig, RepositoryEntry,
-    RepositoryUrl, parse_factory_config, read_factory_config, valid_worker_name,
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, FactoryConfig, HarnessSpec,
+    RepositoryEntry, RepositoryUrl, parse_factory_config, read_factory_config, valid_worker_name,
 };
+#[cfg(target_os = "linux")]
+use super::{refuse_sandbox_paths, runnable_harnesses};
 
 /// A row: its label, the text, and the (key, code) pairs it must give.
 type Row = (&'static str, String, Vec<(&'static str, &'static str)>);
@@ -79,6 +89,9 @@ fn the_settings_parse() {
             workers("implementer", &["Grace Hopper", "Ada"]),
             workers("reviewer", &["Seven of Nine"]),
         ],
+        harnesses: vec![],
+        sandbox_paths: vec![],
+        nix_daemon: false,
     };
     assert_eq!(parse_factory_config(full), Ok(expected));
 
@@ -97,6 +110,9 @@ fn the_settings_parse() {
         poll_interval: Duration::from_secs(300),
         repositories: vec![entry("hub", "git@example.com:org/hub.git")],
         agents: Vec::new(),
+        harnesses: vec![],
+        sandbox_paths: vec![],
+        nix_daemon: false,
     };
     assert_eq!(parse_factory_config(&minimal), Ok(expected));
 
@@ -535,5 +551,651 @@ fn reading_the_file() {
     std::fs::write(directory.path().join(CONFIG_FILE), "operator = [").unwrap();
     check("not TOML", read(&directory), file_problem("not_toml"));
 
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn spec(name: &str, command: &[&str], model_args: &[&str]) -> HarnessSpec {
+    let own = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
+    HarnessSpec {
+        name: name.to_owned(),
+        command: own(command),
+        model_args: own(model_args),
+    }
+}
+
+/// A file with `top` among its top-level keys and `tables` after them.
+fn file(top: &str, tables: &str) -> String {
+    format!("{OPERATOR}{top}{REPOSITORY}{tables}")
+}
+
+/// What a file that parses gives of this Cycle's keys.
+type Keys = (Vec<HarnessSpec>, Vec<&'static str>, bool);
+
+/// What the parse of `harnesses_and_sandbox_paths`' rows is: the problems, or
+/// the keys.
+enum Outcome {
+    Problems(Vec<(&'static str, &'static str)>),
+    Keys(Keys),
+}
+
+fn outcome(text: &str) -> String {
+    match parse_factory_config(text) {
+        Ok(config) => format!(
+            "{:?}",
+            (
+                config.harnesses,
+                config
+                    .sandbox_paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                config.nix_daemon
+            )
+        ),
+        Err(problems) => format!("{:?}", pairs(&problems)),
+    }
+}
+
+fn expected_outcome(expected: &Outcome) -> String {
+    match expected {
+        Outcome::Problems(problems) => {
+            let owned: Vec<(String, &str)> = problems
+                .iter()
+                .map(|(key, code)| ((*key).to_owned(), *code))
+                .collect();
+            format!("{owned:?}")
+        }
+        Outcome::Keys((harnesses, paths, daemon)) => {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            format!("{:?}", (harnesses, paths, daemon))
+        }
+    }
+}
+
+/// `[harness.*]`, `sandbox_paths` and `nix_daemon` at parse time (K-11), and
+/// `refuse_sandbox_paths` against a machine laid out in a temporary folder.
+#[test]
+fn harnesses_and_sandbox_paths() {
+    use Outcome::{Keys, Problems};
+    let tool = "[harness.tool]\ncommand = [\"tool\", \"--dir={worktree}\", \"{prompt}\"]\n";
+    let rows: Vec<(&str, String, Outcome)> = vec![
+        (
+            "a harness with a model",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"--dir={worktree}\", \"{prompt}\"]\nmodel_args = [\"--model\", \"{model}\"]\n\n[harness.other-1]\ncommand = [\"/opt/x/other\", \"{prompt}\"]\n",
+            ),
+            Keys((
+                vec![
+                    spec(
+                        "tool",
+                        &["tool", "--dir={worktree}", "{prompt}"],
+                        &["--model", "{model}"],
+                    ),
+                    spec("other-1", &["/opt/x/other", "{prompt}"], &[]),
+                ],
+                vec![],
+                false,
+            )),
+        ),
+        (
+            "an empty model_args, a path and the daemon",
+            file(
+                "sandbox_paths = [\"/opt/toolchains\", \"/srv/a b/c\"]\nnix_daemon = true\n",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nmodel_args = []\n",
+            ),
+            Keys((
+                vec![spec("tool", &["tool", "{prompt}"], &[])],
+                vec!["/opt/toolchains", "/srv/a b/c"],
+                true,
+            )),
+        ),
+        (
+            "an empty sandbox_paths",
+            file("sandbox_paths = []\nnix_daemon = false\n", ""),
+            Keys((vec![], vec![], false)),
+        ),
+        (
+            "harness is not a table",
+            file("harness = 1\n", ""),
+            Problems(vec![("harness", "wrong_type")]),
+        ),
+        (
+            "a harness that is not a table",
+            file("", "[harness]\ntool = 1\n"),
+            Problems(vec![("harness.tool", "wrong_type")]),
+        ),
+        (
+            "a name that does not match",
+            file(
+                "",
+                "[harness.Bad_Name]\ncommand = [\"tool\", \"{prompt}\"]\n",
+            ),
+            Problems(vec![("harness.Bad_Name", "invalid_name")]),
+        ),
+        (
+            "no command",
+            file("", "[harness.tool]\nmodel_args = [\"{model}\"]\n"),
+            Problems(vec![("harness.tool.command", "missing_key")]),
+        ),
+        (
+            "a command that is not a list",
+            file("", "[harness.tool]\ncommand = \"tool {prompt}\"\n"),
+            Problems(vec![("harness.tool.command", "wrong_type")]),
+        ),
+        (
+            "an argument that is not text",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", 1, \"{prompt}\"]\n",
+            ),
+            Problems(vec![("harness.tool.command[1]", "wrong_type")]),
+        ),
+        (
+            "an empty command",
+            file("", "[harness.tool]\ncommand = []\n"),
+            Problems(vec![("harness.tool.command", "empty_list")]),
+        ),
+        (
+            "an empty argument",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"\", \"{prompt}\"]\n",
+            ),
+            Problems(vec![("harness.tool.command[1]", "invalid_command")]),
+        ),
+        (
+            "an empty program",
+            file("", "[harness.tool]\ncommand = [\"\", \"{prompt}\"]\n"),
+            Problems(vec![("harness.tool.command[0]", "invalid_command")]),
+        ),
+        (
+            "a control character",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"to\\tol\", \"{prompt}\", \"a\\u0000b\"]\n",
+            ),
+            Problems(vec![
+                ("harness.tool.command[0]", "invalid_command"),
+                ("harness.tool.command[2]", "invalid_command"),
+            ]),
+        ),
+        (
+            "a placeholder that is not known",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{nope}\", \"{prompt}\"]\n",
+            ),
+            Problems(vec![("harness.tool.command[1]", "invalid_command")]),
+        ),
+        (
+            "{model} in command",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\", \"{model}\"]\n",
+            ),
+            Problems(vec![("harness.tool.command[2]", "invalid_command")]),
+        ),
+        (
+            "no {prompt}",
+            file("", "[harness.tool]\ncommand = [\"tool\", \"{worktree}\"]\n"),
+            Problems(vec![("harness.tool.command", "invalid_command")]),
+        ),
+        (
+            "a placeholder that is not closed",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\", \"{\"]\n",
+            ),
+            Problems(vec![("harness.tool.command[2]", "invalid_command")]),
+        ),
+        (
+            "model_args that is not a list",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nmodel_args = \"--model\"\n",
+            ),
+            Problems(vec![("harness.tool.model_args", "wrong_type")]),
+        ),
+        (
+            "a model_args argument that is not text",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nmodel_args = [true]\n",
+            ),
+            Problems(vec![("harness.tool.model_args[0]", "wrong_type")]),
+        ),
+        (
+            "{prompt}, an empty argument and a control character in model_args",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nmodel_args = [\"{prompt}\", \"\", \"m\\n\"]\n",
+            ),
+            Problems(vec![
+                ("harness.tool.model_args[0]", "invalid_command"),
+                ("harness.tool.model_args[1]", "invalid_command"),
+                ("harness.tool.model_args[2]", "invalid_command"),
+            ]),
+        ),
+        (
+            "{worktree} in model_args",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nmodel_args = [\"{worktree}\"]\n",
+            ),
+            Problems(vec![("harness.tool.model_args[0]", "invalid_command")]),
+        ),
+        (
+            "another key",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\ncolour = 1\n",
+            ),
+            Problems(vec![("harness.tool.colour", "unknown_key")]),
+        ),
+        (
+            "nix_daemon that is not a boolean",
+            file("nix_daemon = \"yes\"\n", ""),
+            Problems(vec![("nix_daemon", "wrong_type")]),
+        ),
+        (
+            "sandbox_paths that is not a list",
+            file("sandbox_paths = \"/opt\"\n", ""),
+            Problems(vec![("sandbox_paths", "wrong_type")]),
+        ),
+        (
+            "entries that are not valid paths",
+            file(
+                "sandbox_paths = [\"/opt/ok\", \"opt/x\", \"/a/../b\", \"/a/./b\", \"/a\\tb\", 3, \"\"]\n",
+                "",
+            ),
+            Problems(vec![
+                ("sandbox_paths[1]", "invalid_sandbox_path"),
+                ("sandbox_paths[2]", "invalid_sandbox_path"),
+                ("sandbox_paths[3]", "invalid_sandbox_path"),
+                ("sandbox_paths[4]", "invalid_sandbox_path"),
+                ("sandbox_paths[5]", "wrong_type"),
+                ("sandbox_paths[6]", "invalid_sandbox_path"),
+            ]),
+        ),
+        (
+            "the problems come in the file's order",
+            file(
+                "nix_daemon = 1\nsandbox_paths = [\"x\"]\n",
+                &format!("{tool}colour = 1\n"),
+            ),
+            Problems(vec![
+                ("nix_daemon", "wrong_type"),
+                ("sandbox_paths[0]", "invalid_sandbox_path"),
+                ("harness.tool.colour", "unknown_key"),
+            ]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (label, text, expected) in &rows {
+        let (actual, expected) = (outcome(text), expected_outcome(expected));
+        if actual != expected {
+            wrong.push(format!("{label}:\n  got  {actual}\n  want {expected}"));
+        }
+    }
+    #[cfg(unix)]
+    refusals(&mut wrong);
+    assert!(
+        wrong.is_empty(),
+        "{} wrong ({} parse rows, then the refusals): {wrong:#?}",
+        wrong.len(),
+        rows.len()
+    );
+}
+
+/// A valid file whose `sandbox_paths` are `paths`.
+#[cfg(unix)]
+fn config_with_paths(paths: &[PathBuf]) -> FactoryConfig {
+    let mut config = parse_factory_config(&file("", "")).expect("a valid file");
+    config.sandbox_paths = paths.to_vec();
+    config
+}
+
+/// The keys of the problems `result` holds, or the entries it allows.
+#[cfg(unix)]
+fn refused_keys(result: Result<Vec<PathBuf>, Vec<ConfigProblem>>) -> String {
+    match result {
+        Ok(allowed) => format!("allowed {allowed:?}"),
+        Err(problems) => format!("{:?}", pairs(&problems)),
+    }
+}
+
+/// The rows of `harnesses_and_sandbox_paths` that look at the machine: links
+/// into refused places, the home and a folder under it, a folder the
+/// operator's own tools give, and what does not exist.
+#[cfg(unix)]
+fn refusals(wrong: &mut Vec<String>) {
+    use std::fs::{create_dir_all, write};
+    use std::os::unix::fs::symlink;
+
+    let base = TempDir::new().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let factory = root.join("factory");
+    let data = root.join("data");
+    let tools = root.join("tools");
+    for folder in [
+        home.join(".ssh/sub"),
+        home.join(".config/gh"),
+        home.join(".claude"),
+        home.join(".local"),
+        home.join("work/tools"),
+        home.join("work/.cargo"),
+        factory.join("sub"),
+        data.join("sub"),
+        tools.clone(),
+        root.join("run/user/1000"),
+    ] {
+        create_dir_all(folder).unwrap();
+    }
+    write(home.join(".claude.json"), "{}").unwrap();
+    symlink(home.join(".ssh"), root.join("to-ssh")).unwrap();
+    symlink(&factory, root.join("to-factory")).unwrap();
+    symlink(&tools, root.join("to-tools")).unwrap();
+    symlink(&home, root.join("to-home")).unwrap();
+    symlink(home.join("work"), home.join("short")).unwrap();
+    symlink(root.join("nowhere"), root.join("dangling")).unwrap();
+    let roots = RefusedRoots {
+        factory_directory: factory.clone(),
+        home: home.clone(),
+        data_directory: Some(data.clone()),
+    };
+    let system = [root.join("run").to_string_lossy().into_owned()];
+    let system: Vec<&str> = system.iter().map(String::as_str).collect();
+
+    // Each entry with what it must be: allowed (as its canonical path), or
+    // refused. A missing one is skipped.
+    let refused: Vec<(&str, PathBuf)> = vec![
+        ("the folder that holds the home", root.clone()),
+        ("the home", home.clone()),
+        ("a link to the home", root.join("to-home")),
+        ("the factory directory", factory.clone()),
+        ("a folder in the factory directory", factory.join("sub")),
+        ("a link to the factory directory", root.join("to-factory")),
+        ("the data directory", data.clone()),
+        ("a folder in the data directory", data.join("sub")),
+        ("a credential folder", home.join(".ssh")),
+        ("a folder in a credential folder", home.join(".ssh/sub")),
+        ("a link to a credential folder", root.join("to-ssh")),
+        ("a folder that holds one", home.join(".config")),
+        ("one that holds one that is not there", home.join(".local")),
+        ("a credential folder of a harness", home.join(".claude")),
+        ("a credential file", home.join(".claude.json")),
+        ("a system folder given", root.join("run")),
+        ("a folder in one", root.join("run/user/1000")),
+    ];
+    let allowed: Vec<(&str, PathBuf, PathBuf)> = vec![
+        ("a folder beside the home", tools.clone(), tools.clone()),
+        ("a link to it", root.join("to-tools"), tools.clone()),
+        (
+            "a folder under the home",
+            home.join("work"),
+            home.join("work"),
+        ),
+        (
+            "a folder under that",
+            home.join("work/tools"),
+            home.join("work/tools"),
+        ),
+        (
+            "a link under the home",
+            home.join("short"),
+            home.join("work"),
+        ),
+    ];
+    let skipped = [root.join("missing"), root.join("dangling")];
+
+    let mut all: Vec<PathBuf> = refused.iter().map(|(_, path)| path.clone()).collect();
+    let first_allowed = all.len();
+    all.extend(allowed.iter().map(|(_, path, _)| path.clone()));
+    all.extend(skipped.iter().cloned());
+    let want: Vec<(String, &str)> = (0..first_allowed)
+        .map(|index| (format!("sandbox_paths[{index}]"), "invalid_sandbox_path"))
+        .collect();
+    let got = refused_keys(refuse_with(&config_with_paths(&all), &roots, &system));
+    if got != format!("{want:?}") {
+        wrong.push(format!(
+            "the refused entries:\n  got  {got}\n  want {want:?}"
+        ));
+    }
+    // Without a refused entry among them, what is allowed is answered in
+    // order, canonical, with the missing ones left out.
+    let mut fine: Vec<PathBuf> = allowed.iter().map(|(_, path, _)| path.clone()).collect();
+    fine.extend(skipped.iter().cloned());
+    let canonical: Vec<PathBuf> = allowed.iter().map(|(_, _, found)| found.clone()).collect();
+    let got = refused_keys(refuse_with(&config_with_paths(&fine), &roots, &system));
+    if got != format!("allowed {canonical:?}") {
+        wrong.push(format!("the allowed entries: {got}, want {canonical:?}"));
+    }
+    // The roots may be given as links, and the data directory may be absent.
+    let by_link = RefusedRoots {
+        factory_directory: root.join("to-factory"),
+        home: root.join("to-home"),
+        data_directory: None,
+    };
+    let entries = [
+        home.clone(),
+        factory.join("sub"),
+        data.clone(),
+        tools.clone(),
+    ];
+    let got = refused_keys(refuse_with(&config_with_paths(&entries), &by_link, &system));
+    let want = vec![
+        ("sandbox_paths[0]".to_owned(), "invalid_sandbox_path"),
+        ("sandbox_paths[1]".to_owned(), "invalid_sandbox_path"),
+    ];
+    if got != format!("{want:?}") {
+        wrong.push(format!(
+            "the roots as links:\n  got  {got}\n  want {want:?}"
+        ));
+    }
+    // The system's own folders and a link into one, with the real list.
+    #[cfg(target_os = "linux")]
+    {
+        symlink("/proc", root.join("to-proc")).unwrap();
+        let entries: Vec<PathBuf> = ["/proc", "/proc/self", "/sys", "/dev", "/run", "/tmp", "/"]
+            .iter()
+            .map(PathBuf::from)
+            .chain([root.join("to-proc")])
+            .collect();
+        let want: Vec<(String, &str)> = (0..entries.len())
+            .map(|index| (format!("sandbox_paths[{index}]"), "invalid_sandbox_path"))
+            .collect();
+        let got = refused_keys(refuse_sandbox_paths(&config_with_paths(&entries), &roots));
+        if got != format!("{want:?}") {
+            wrong.push(format!(
+                "the system folders:\n  got  {got}\n  want {want:?}"
+            ));
+        }
+    }
+}
+
+fn os(arguments: &[&str]) -> Vec<OsString> {
+    arguments.iter().map(OsString::from).collect()
+}
+
+/// Expansion with and without a model and `model_args` (R-7): the command's
+/// `{prompt}` and `{worktree}` in every argument, one pass, no shell.
+#[test]
+fn harness_commands_expand() {
+    let worktree = Path::new("/work/tree");
+    let with_model = spec(
+        "tool",
+        &["tool", "--dir={worktree}", "-p", "{prompt}"],
+        &["--model", "{model}"],
+    );
+    let plain = spec("tool", &["tool", "{prompt}", "{worktree}", "{prompt}"], &[]);
+    let joined = spec(
+        "tool",
+        &["tool", "-x", "{prompt}"],
+        &["--model={model}", "-v"],
+    );
+    type Row<'a> = (
+        &'a str,
+        &'a HarnessSpec,
+        &'a str,
+        Option<&'a str>,
+        Vec<OsString>,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a model with model_args goes right after the program",
+            &with_model,
+            "Do it.",
+            Some("opus"),
+            os(&[
+                "tool",
+                "--model",
+                "opus",
+                "--dir=/work/tree",
+                "-p",
+                "Do it.",
+            ]),
+        ),
+        (
+            "no model passes no model_args",
+            &with_model,
+            "Do it.",
+            None,
+            os(&["tool", "--dir=/work/tree", "-p", "Do it."]),
+        ),
+        (
+            "a model with no model_args is not passed",
+            &plain,
+            "Do it.",
+            Some("opus"),
+            os(&["tool", "Do it.", "/work/tree", "Do it."]),
+        ),
+        (
+            "a model inside an argument, and a plain one",
+            &joined,
+            "go",
+            Some("m-1"),
+            os(&["tool", "--model=m-1", "-v", "-x", "go"]),
+        ),
+        (
+            "a prompt holding placeholders and shell text stays one argument, as it is",
+            &with_model,
+            "a {worktree} {model} {prompt}; $(rm -rf /) \"q\"\n'x'",
+            Some("{prompt}"),
+            os(&[
+                "tool",
+                "--model",
+                "{prompt}",
+                "--dir=/work/tree",
+                "-p",
+                "a {worktree} {model} {prompt}; $(rm -rf /) \"q\"\n'x'",
+            ]),
+        ),
+        (
+            "an empty prompt is an empty argument",
+            &plain,
+            "",
+            None,
+            os(&["tool", "", "/work/tree", ""]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (label, harness, prompt, model, expected) in &rows {
+        let got = harness.expand(prompt, worktree, *model);
+        if got != *expected {
+            wrong.push(format!("{label}:\n  got  {got:?}\n  want {expected:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows wrong: {wrong:#?}",
+        wrong.len(),
+        rows.len()
+    );
+}
+
+/// Which harnesses this machine can run: a program that is a regular
+/// executable file, as an absolute path or on `PATH`'s absolute entries, whose
+/// links resolve into a folder the sandbox mounts or an allowed entry.
+#[cfg(target_os = "linux")]
+#[test]
+fn runnable_harnesses_need_a_mounted_program() {
+    use std::fs::{Permissions, create_dir_all, set_permissions, write};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let base = TempDir::new().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let (mounted, outside) = (root.join("mounted"), root.join("outside"));
+    create_dir_all(&mounted).unwrap();
+    create_dir_all(&outside).unwrap();
+    create_dir_all(mounted.join("folder")).unwrap();
+    let program = |directory: &Path, name: &str, mode: u32| {
+        write(directory.join(name), "#!/bin/sh\n").unwrap();
+        set_permissions(directory.join(name), Permissions::from_mode(mode)).unwrap();
+    };
+    program(&mounted, "inside", 0o755);
+    program(&mounted, "plain", 0o644);
+    program(&outside, "elsewhere", 0o755);
+    program(&outside, "twin", 0o755);
+    program(&mounted, "twin", 0o755);
+    symlink(mounted.join("inside"), outside.join("points-in")).unwrap();
+    symlink(outside.join("elsewhere"), mounted.join("points-out")).unwrap();
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let search =
+        std::env::join_paths([Path::new("relative/bin"), Path::new(""), &mounted, &outside])
+            .unwrap();
+
+    let programs: Vec<(&str, String, bool)> = vec![
+        ("absolute, mounted", text(&mounted.join("inside")), true),
+        ("absolute, outside", text(&outside.join("elsewhere")), false),
+        ("on the path, mounted", "inside".to_owned(), true),
+        ("on the path, outside", "elsewhere".to_owned(), false),
+        (
+            "on the path in two, the first is mounted",
+            "twin".to_owned(),
+            true,
+        ),
+        ("not executable", text(&mounted.join("plain")), false),
+        ("a folder", text(&mounted.join("folder")), false),
+        ("missing", text(&mounted.join("absent")), false),
+        ("missing on the path", "absent".to_owned(), false),
+        (
+            "a link out of the mounted folder",
+            text(&mounted.join("points-out")),
+            false,
+        ),
+        (
+            "a link into it from outside",
+            text(&outside.join("points-in")),
+            true,
+        ),
+        ("relative with a slash", "mounted/inside".to_owned(), false),
+        ("a system program by path", "/bin/sh".to_owned(), true),
+        ("a system program on the path", "sh".to_owned(), false),
+    ];
+    let mut config = parse_factory_config(&file("", "")).expect("a valid file");
+    config.harnesses = programs
+        .iter()
+        .enumerate()
+        .map(|(index, (_, program, _))| spec(&format!("h{index}"), &[program, "{prompt}"], &[]))
+        .collect();
+    let got = runnable_harnesses(&config, std::slice::from_ref(&mounted), &search);
+    let mut wrong = Vec::new();
+    for (index, (label, _, runnable)) in programs.iter().enumerate() {
+        if got.contains(&format!("h{index}")) != *runnable {
+            wrong.push(format!("{label}: expected runnable {runnable}"));
+        }
+    }
+    // The system folders alone, and a path that is only system folders.
+    let got = runnable_harnesses(&config, &[], &std::env::join_paths(["/bin"]).unwrap());
+    let system: Vec<usize> = (0..programs.len())
+        .filter(|index| got.contains(&format!("h{index}")))
+        .collect();
+    if system != [12, 13] {
+        wrong.push(format!(
+            "with no allowed entry and /bin on the path: {system:?}"
+        ));
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
