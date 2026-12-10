@@ -197,6 +197,10 @@ pub(super) struct Report {
     pub events: Vec<EventKind>,
     pub told: Vec<Voiced>,
     pub stop: Option<StopReason>,
+    /// The recordings made, in order: a repository's name and whether Git
+    /// could read its clone (K-14, carried finding 1). A clone that fails
+    /// Cycle 05's checks is neither.
+    pub recordings: Vec<(String, bool)>,
 }
 
 /// Where a step stands after a piece of its work.
@@ -339,6 +343,7 @@ fn recorded(env: &RunEnv<'_>, repo: &Repo, report: &mut Report) {
         .and_then(|git| record_fetch(env.store, &git, &repo.source, &repo.remote, &repo.primary));
     match result {
         Ok(found) => {
+            report.recordings.push((repo.name.clone(), true));
             if found.commits + found.comment_events + found.change_events > 0 {
                 report.events.push(EventKind::Recorded {
                     repository: repo.name.clone(),
@@ -349,7 +354,8 @@ fn recorded(env: &RunEnv<'_>, repo: &Repo, report: &mut Report) {
             }
         }
         Err(ObserveError::Store(_)) => report.stop = Some(StopReason::Store),
-        Err(_) => {}
+        Err(ObserveError::Git(_)) => report.recordings.push((repo.name.clone(), false)),
+        Err(ObserveError::Repository(_)) => {}
     }
 }
 

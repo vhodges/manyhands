@@ -30,6 +30,9 @@ use time::OffsetDateTime;
 
 use super::FactoryRecords;
 use super::history_fixture::{comment_path, comment_text, item_id};
+use super::run_tests::{
+    HostKind, Opts as RunOpts, RunWorld, SkewClock, WireHandle, drive as drive_run,
+};
 use super::table_tests::{Checks, Rows};
 use super::{
     AGENTS_DIRECTORY, ApprovedBy, DefinitionDigest, Dispatcher, DispatcherOptions, Event,
@@ -3631,6 +3634,143 @@ fn a_killed_poll_is_resent_at_start() {
             ends_with_stop(&events, "unlock_required", "unlock_required"),
         );
         rows.checked("a resend that answers a key code stops run", checks);
+    }
+    rows.finish();
+}
+
+/// Plants a ref that makes recording the clone fail on Git, and says so.
+fn plant_bad_ref(clone: &Path) {
+    let planted = clone.join(".git/refs/remotes/origin/planted");
+    fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    fs::write(&planted, format!("{}\n", "1".repeat(40))).unwrap();
+}
+
+fn unplant_bad_ref(clone: &Path) {
+    fs::remove_file(clone.join(".git/refs/remotes/origin/planted")).unwrap();
+}
+
+/// The `record:` tellings the store holds.
+fn record_told(world: &World) -> Vec<(String, String)> {
+    world
+        .told()
+        .into_iter()
+        .filter(|(subject, _)| subject.starts_with("record:"))
+        .collect()
+}
+
+/// A repository whose recording fails on Git at two recordings in a row, at
+/// the tick's or a run's, is told to the operator once under
+/// `record:<repository>` with `record_failed`; a recording that succeeds
+/// forgets it, and the count starts over (Cycle 06c, K-14 item 1, R-29).
+#[test]
+fn a_recording_that_fails_twice_is_told() {
+    let mut rows = Rows::new();
+
+    // The tick's own recording.
+    {
+        let world = World::ready(&["x", "y"]);
+        let clone = world.clone_path("x");
+        plant_bad_ref(&clone);
+        let script = Script::new(&world);
+        drive(
+            &world,
+            &world.config,
+            Options::default(),
+            &script,
+            Sleeper::new(&world),
+            |d| {
+                // (tick at second, what to do first, `record:` tellings after,
+                // the log's lines about `record:` after)
+                type Row = (i64, Option<bool>, Vec<(&'static str, &'static str)>, usize);
+                let table: [Row; 6] = [
+                    (0, None, vec![], 0),
+                    (300, None, vec![("record:x", "record_failed")], 1),
+                    // Told once: a third failure says nothing more.
+                    (600, None, vec![("record:x", "record_failed")], 1),
+                    // A recording that succeeds forgets it.
+                    (900, Some(false), vec![], 1),
+                    // The count starts over: one failure is not told.
+                    (1200, Some(true), vec![], 1),
+                    (1500, None, vec![("record:x", "record_failed")], 2),
+                ];
+                for (index, (second, plant, told, logged)) in table.iter().enumerate() {
+                    match plant {
+                        Some(true) => plant_bad_ref(&clone),
+                        Some(false) => unplant_bad_ref(&clone),
+                        None => {}
+                    }
+                    world.clock.set(*second);
+                    let tick = d.tick();
+                    let mut checks = Checks::new();
+                    checks.equal("no stop", tick.stop, None);
+                    checks.equal(
+                        "what is told under record:",
+                        record_told(&world),
+                        told.iter()
+                            .map(|(subject, reason)| ((*subject).to_owned(), (*reason).to_owned()))
+                            .collect::<Vec<_>>(),
+                    );
+                    checks.equal(
+                        "notices logged for record_failed",
+                        world
+                            .notices()
+                            .iter()
+                            .filter(|notice| notice["reason"] == "record_failed")
+                            .count(),
+                        *logged,
+                    );
+                    checks.equal(
+                        "y, whose recording is fine, is never told",
+                        world
+                            .told()
+                            .iter()
+                            .filter(|(subject, _)| subject == "record:y")
+                            .count(),
+                        0,
+                    );
+                    rows.checked(&format!("tick recording, tick {}", index + 1), checks);
+                }
+            },
+        );
+    }
+
+    // A run's recording counts too: the tick's own poll recorded fine and the
+    // run's poll, the second one, does not; the tick after, whose poll
+    // fails as well, is the second in a row.
+    {
+        let rw = RunWorld::new(&["Ada"]);
+        let clone = rw.world.clone_path("alpha");
+        let wire = WireHandle::default();
+        {
+            let clone = clone.clone();
+            wire.before_poll(2, move || plant_bad_ref(&clone));
+        }
+        let skew = Arc::new(SkewClock::default());
+        drive_run(
+            &rw,
+            RunOpts::new()
+                .host(HostKind::Instant)
+                .wire(&wire)
+                .skew(&skew),
+            |d| {
+                let first = d.tick();
+                let mut checks = Checks::new();
+                checks.equal("no stop", first.stop, None);
+                checks.that("the run's poll was the second", wire.polls() >= 2);
+                checks.equal("one failure is not told", record_told(&rw.world), vec![]);
+                rows.checked("a run's recording, the first tick", checks);
+                skew.skip(301);
+                let second = d.tick();
+                let mut checks = Checks::new();
+                checks.equal("no stop", second.stop, None);
+                checks.equal(
+                    "the run's failure counted: the second is told",
+                    record_told(&rw.world),
+                    vec![("record:alpha".to_owned(), "record_failed".to_owned())],
+                );
+                rows.checked("a run's recording, the second tick", checks);
+            },
+        );
     }
     rows.finish();
 }

@@ -60,6 +60,9 @@ const NOTICE_BUDGET: Duration = Duration::from_secs(60);
 pub(super) type SendNotice =
     fn(Option<&[String]>, &Notice, &Path, Duration, &mut dyn FnMut(Duration)) -> NoticeOutcome;
 
+/// How many recordings in a row fail on Git before the operator is told (K-14).
+const RECORD_FAILURES_TOLD: u32 = 2;
+
 /// The wait between looks at the interrupt, the stop requests and the lock.
 const STEP: Duration = Duration::from_secs(1);
 
@@ -254,6 +257,9 @@ struct Overrides {
     /// Repositories whose recording failed on Git: their tickets are left out
     /// of the tick's choices.
     left_out: HashSet<String>,
+    /// The recordings the tick made, polls' and runs', in order: a
+    /// repository's name and whether Git could read its clone (K-14).
+    recordings: Vec<(String, bool)>,
 }
 
 fn clone_path(directory: &Path, name: &str) -> PathBuf {
@@ -1300,6 +1306,7 @@ fn absorb(
     now: OffsetDateTime,
     events: &mut Vec<Event>,
     told: &mut Vec<run::Voiced>,
+    recordings: &mut Vec<(String, bool)>,
 ) -> Option<StopReason> {
     events.extend(
         report
@@ -1308,6 +1315,7 @@ fn absorb(
             .map(|kind| Event { at: now, kind }),
     );
     told.extend(report.told);
+    recordings.extend(report.recordings);
     report.stop
 }
 
@@ -1379,6 +1387,9 @@ pub struct Dispatcher<'a> {
     once_runs: Vec<i64>,
     /// The tick's telling left an owed notice unattempted (K-12).
     unattempted: bool,
+    /// By repository: how many recordings in a row failed on Git. Kept in
+    /// memory: a restart starts over (R-29).
+    record_failures: HashMap<String, u32>,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -1414,6 +1425,7 @@ impl<'a> Dispatcher<'a> {
             until: Until::Stopped,
             once_runs: Vec::new(),
             unattempted: false,
+            record_failures: HashMap::new(),
         })
     }
 
@@ -1597,7 +1609,13 @@ impl<'a> Dispatcher<'a> {
                 let mut env = self.run_env(&repos, &serving, &workflows, &mut counts);
                 run::pay_owed(&mut env, &mut report);
             }
-            if let Some(reason) = absorb(report, now, &mut events, &mut told) {
+            if let Some(reason) = absorb(
+                report,
+                now,
+                &mut events,
+                &mut told,
+                &mut overrides.recordings,
+            ) {
                 // Nothing more happens in the tick (ruling 8-11).
                 return TickResult {
                     events,
@@ -1684,7 +1702,13 @@ impl<'a> Dispatcher<'a> {
                             run::advance(&mut env, run, false, &mut report);
                         }
                     }
-                    if let Some(reason) = absorb(report, now, &mut events, &mut told) {
+                    if let Some(reason) = absorb(
+                        report,
+                        now,
+                        &mut events,
+                        &mut told,
+                        &mut overrides.recordings,
+                    ) {
                         // Nothing more happens in the tick (ruling 8-11).
                         return TickResult {
                             events,
@@ -1761,7 +1785,13 @@ impl<'a> Dispatcher<'a> {
                     stop: Some(StopReason::Store),
                 };
             }
-            if let Some(reason) = absorb(report, now, &mut events, &mut told) {
+            if let Some(reason) = absorb(
+                report,
+                now,
+                &mut events,
+                &mut told,
+                &mut overrides.recordings,
+            ) {
                 // Nothing more happens in the tick (ruling 8-11).
                 return TickResult {
                     events,
@@ -1774,6 +1804,7 @@ impl<'a> Dispatcher<'a> {
         match self.tell(
             survey.as_ref(),
             &answers,
+            &overrides.recordings,
             &told,
             now,
             &mut events,
@@ -2160,6 +2191,7 @@ impl<'a> Dispatcher<'a> {
                 comment_events,
                 change_events,
             }) => {
+                overrides.recordings.push((name.to_owned(), true));
                 if commits + comment_events + change_events > 0 {
                     events.push(self.event(
                         now,
@@ -2176,6 +2208,7 @@ impl<'a> Dispatcher<'a> {
                 overrides.changed.insert(name.to_owned(), problem);
             }
             Err(ObserveError::Git(_)) => {
+                overrides.recordings.push((name.to_owned(), false));
                 events.push(self.event(
                     now,
                     EventKind::Error {
@@ -2341,10 +2374,12 @@ impl Dispatcher<'_> {
     /// a check before each for a stop request, a lost lock and a Ctrl-C (R-12,
     /// R-34): the stop that ends the telling is the `Ok`. A store failure is
     /// the `Err`.
+    #[allow(clippy::too_many_arguments)]
     fn tell(
         &mut self,
         survey: Option<&Survey>,
         answers: &[(String, ResultCode)],
+        recordings: &[(String, bool)],
         runs: &[run::Voiced],
         now: OffsetDateTime,
         events: &mut Vec<Event>,
@@ -2420,6 +2455,40 @@ impl Dispatcher<'_> {
                         self.store.untell(&subject)?;
                     }
                 }
+            }
+        }
+        // A repository's recordings that fail on Git two in a row are told
+        // once under `record:`; one that succeeds forgets it (K-14, R-29).
+        // The tick counts once, by the last recording it made.
+        let mut last: Vec<(&str, bool)> = Vec::new();
+        for (repository, read) in recordings {
+            match last.iter_mut().find(|(name, _)| name == repository) {
+                Some(seen) => seen.1 = *read,
+                None => last.push((repository, *read)),
+            }
+        }
+        for (repository, read) in last {
+            let subject = format!("record:{repository}");
+            if read {
+                self.record_failures.remove(repository);
+                if !dry {
+                    self.store.untell_all(&subject)?;
+                }
+                continue;
+            }
+            let failures = self
+                .record_failures
+                .entry(repository.to_owned())
+                .or_default();
+            *failures += 1;
+            if *failures >= RECORD_FAILURES_TOLD {
+                tellings.push(Telling {
+                    subject,
+                    repository: repository.to_owned(),
+                    reason: "record_failed".to_owned(),
+                    detail: format!("recording {repository} failed on Git"),
+                    ..Telling::default()
+                });
             }
         }
         for (repository, code) in answers {
