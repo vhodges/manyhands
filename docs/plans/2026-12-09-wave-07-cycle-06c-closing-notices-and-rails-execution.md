@@ -98,6 +98,8 @@ None yet.
 - 3-1 (Task 3 report): `take_clear_requests` marks every request it reads taken, while K-10's first row leaves a request waiting untaken; Task 10 adds a read that does not mark, or takes only the requests it starts, and its design checkpoint decides — the store's call signatures were fixed by the plan — cost if wrong: a waiting request reads as taken in `factory status` until Task 10.
 - 3-2: `last_run` (Cycle 06b's baseline for `changed_since`) still reads its own end list, without `timed_out`, `stopped` and `rate_limited`; Task 8 decides whether those count as runs that reached the host for it — cost if wrong: an agent's `changed_since` baseline skips such a run.
 - 3-3: `counts().last_result` is the latest counted run's outcome, or its end when it has none, as K-11 pairs it with the counted runs; Task 11 uses it as built — cost if wrong: a ticket whose last run was not counted shows an older result.
+- 5-1 (Task 5 report): a notice owed for a repository `factory.toml` no longer lists is told to the operator alone, with an empty repository name, since no approved workflow or published file can name its person — cost if wrong: such a ticket's person is not told.
+- 5-2: `untell_all`, and `untell` for the operator's row, also clear the subject's `notice_attempts`, so a forgotten subject raised again orders as never attempted (Task 3 review Minor 3) — cost if wrong: none.
 - P-3: Task 11 removes the `--watch` and `--id` refusals and their tests (E-4) and makes them work; Task 12 rewrites every remaining text that names Cycle 06b, the help summaries for `--watch` and `--id` included — the File Map gives the texts to Task 12 — cost if wrong: for one task the help says `--watch` arrives with Cycle 06b while it works.
 
 ## Dead Code
