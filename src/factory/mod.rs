@@ -25,6 +25,7 @@ mod exchange;
 mod governance;
 mod guard;
 mod history;
+mod host;
 mod identity;
 mod lock;
 mod merge;
@@ -164,6 +165,8 @@ mod guard_tests;
 mod history_fixture;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod host_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]

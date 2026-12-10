@@ -15,7 +15,6 @@ use super::sandbox::Tools;
 ///
 /// Until Task 6a this checks only the tools on the process's `PATH` and a
 /// bare `bwrap --unshare-all --ro-bind / / true`.
-#[expect(dead_code)]
 pub(crate) fn sandbox_or_skip(test: &str) -> Option<Tools> {
     let require = std::env::var_os("MANYHANDS_REQUIRE_SANDBOX").is_some_and(|value| value == "1");
     let path = std::env::var_os("PATH").unwrap_or_default();
