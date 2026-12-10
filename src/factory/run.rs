@@ -108,11 +108,11 @@ impl Repo {
         format!("refs/heads/manyhands/ticket/{ticket}")
     }
 
-    fn published_branch(&self, ticket: &ItemId) -> String {
+    pub(super) fn published_branch(&self, ticket: &ItemId) -> String {
         format!("refs/remotes/{}/manyhands/ticket/{ticket}", self.remote)
     }
 
-    fn published_primary(&self) -> String {
+    pub(super) fn published_primary(&self) -> String {
         format!("refs/remotes/{}/{}", self.remote, self.primary)
     }
 
@@ -362,7 +362,7 @@ enum Candidacy {
 }
 
 /// The text of `path` at `reference`, when both exist.
-fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
+pub(super) fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
     let tip = git.refname_to_id(reference).ok()?;
     let tree = git.find_commit(tip).ok()?.tree().ok()?;
     let entry = tree.get_path(Path::new(path)).ok()?;
@@ -370,11 +370,11 @@ fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
     String::from_utf8(blob.content().to_vec()).ok()
 }
 
-fn ticket_path(ticket: &ItemId) -> String {
+pub(super) fn ticket_path(ticket: &ItemId) -> String {
     format!(".manyhands/tickets/{ticket}/ticket.md")
 }
 
-fn parse_ticket(ticket: &ItemId, text: &str) -> Option<Ticket> {
+pub(super) fn parse_ticket(ticket: &ItemId, text: &str) -> Option<Ticket> {
     match canonical::parse_item(Path::new(&ticket_path(ticket)), text) {
         Ok(CanonicalItem::Ticket(file)) => Some(file),
         _ => None,

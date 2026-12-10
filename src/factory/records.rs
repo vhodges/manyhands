@@ -1497,8 +1497,9 @@ impl FactoryStore {
         )?)
     }
 
-    /// The tickets whose state holds a flag or a park, with that state, by
-    /// source and ticket (K-14: every one is told once).
+    /// The tickets whose state holds a flag, a park or a stuck mark, with that
+    /// state, by source and ticket (K-14, K-7: every one is told once per
+    /// recipient).
     pub fn marked_tickets(
         &self,
     ) -> Result<Vec<(RepositoryUrl, ItemId, TicketStateRecord)>, FactoryStoreError> {
@@ -1507,7 +1508,8 @@ impl FactoryStore {
         }
         let mut statement = self.connection.prepare(
             "SELECT source, ticket FROM ticket_state
-             WHERE flagged IS NOT NULL OR parked IS NOT NULL ORDER BY source, ticket",
+             WHERE flagged IS NOT NULL OR parked IS NOT NULL OR stuck IS NOT NULL
+             ORDER BY source, ticket",
         )?;
         let keys: Vec<(String, String)> = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -2255,26 +2257,42 @@ impl FactoryStore {
         Ok(())
     }
 
-    /// Forgets that `subject` was told to the operator; nothing happens if it
-    /// was not. A person's telling stays.
+    /// Forgets that `subject` was told to the operator, and the operator's
+    /// attempts to be told it; nothing happens if there were none. A person's
+    /// telling stays.
     pub fn untell(&self, subject: &str) -> Result<(), FactoryStoreError> {
+        let rails = self.has_rails()?;
         let transaction = self.write_transaction()?;
         transaction.execute(
             "DELETE FROM notices_told WHERE subject = ?1 AND recipient = ?2",
             params![subject, OPERATOR],
         )?;
+        if rails {
+            transaction.execute(
+                "DELETE FROM notice_attempts WHERE subject = ?1 AND recipient = ?2",
+                params![subject, OPERATOR],
+            )?;
+        }
         transaction.commit()?;
         Ok(())
     }
 
-    /// Forgets that `subject` was told, to every recipient; nothing happens
-    /// if it was not told.
+    /// Forgets that `subject` was told, to every recipient, and every attempt
+    /// to tell it, so that a subject raised again is a new notice and orders
+    /// as one never attempted (R-34); nothing happens if there were none.
     pub fn untell_all(&self, subject: &str) -> Result<(), FactoryStoreError> {
+        let rails = self.has_rails()?;
         let transaction = self.write_transaction()?;
         transaction.execute(
             "DELETE FROM notices_told WHERE subject = ?1",
             params![subject],
         )?;
+        if rails {
+            transaction.execute(
+                "DELETE FROM notice_attempts WHERE subject = ?1",
+                params![subject],
+            )?;
+        }
         transaction.commit()?;
         Ok(())
     }

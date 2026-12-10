@@ -24,17 +24,18 @@ use time::OffsetDateTime;
 
 use super::paths::{is_definition_hidden, is_hidden};
 use super::pause::skip_reason;
+use super::recipients::person;
 use super::records::stamp;
 use super::run;
 use super::setup::{CloneFacts, clone_state};
-use super::{Candidate, ChoiceInput};
 use super::{
-    CloneState, FactoryConfig, FactoryLock, FactoryStore, FactoryStoreError, FetchRecord,
+    Audience, CloneState, FactoryConfig, FactoryLock, FactoryStore, FactoryStoreError, FetchRecord,
     GateHandle, IdleReason, Notice, NoticeOutcome, ObserveError, PauseInput, PauseReason,
-    RegisteredSet, RepositoryFacts, RepositoryRecord, RepositoryUrl, Serving, SkipReason,
+    RegisteredSet, RepositoryFacts, RepositoryRecord, RepositoryUrl, Serving, SkipReason, StopKind,
     StoreChoiceState, WaitingFile, WorkerChoice, approved_coverage, candidates, choose, governance,
     record_fetch, send_notice, serving, waiting,
 };
+use super::{Candidate, ChoiceInput};
 use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun, Workflow};
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
@@ -46,6 +47,16 @@ use crate::results::{FailureClass, ResultCode};
 
 /// How long a notice command may run, counted in the sleeper's steps (R-11).
 const NOTICE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How much of a tick's time its notice commands may spend, measured by the
+/// durations their waits pass to the sleeper (R-34): a command starts only
+/// while at least [`NOTICE_LIMIT`] of it remains.
+const NOTICE_BUDGET: Duration = Duration::from_secs(60);
+
+/// What the dispatcher sends a notice through: `send_notice` unless a test
+/// says otherwise (F-14).
+pub(super) type SendNotice =
+    fn(Option<&[String]>, &Notice, &Path, Duration, &mut dyn FnMut(Duration)) -> NoticeOutcome;
 
 /// The wait between looks at the interrupt, the stop requests and the lock.
 const STEP: Duration = Duration::from_secs(1);
@@ -1013,7 +1024,6 @@ fn is_told_failure(code: ResultCode) -> bool {
 }
 
 /// What a notice says, before it is cleaned and sent.
-#[derive(Default)]
 struct Telling {
     subject: String,
     repository: String,
@@ -1026,6 +1036,69 @@ struct Telling {
     detail: String,
     /// Not a notice: the subject is forgotten (ruling 9-6).
     forget: bool,
+    /// Who it is for; resolved into recipients when it is told (R-9).
+    audience: Audience,
+    /// Owed from the store's outbox: told until every recipient is told, and
+    /// then removed from it.
+    owed: bool,
+}
+
+impl Default for Telling {
+    fn default() -> Self {
+        Self {
+            subject: String::new(),
+            repository: String::new(),
+            ticket: String::new(),
+            slug: String::new(),
+            title: String::new(),
+            reason: String::new(),
+            detail: String::new(),
+            forget: false,
+            audience: Audience::Operator,
+            owed: false,
+        }
+    }
+}
+
+/// One recipient of a notice (K-7): the role its telling is stored under,
+/// `operator` or `person:<identity>`, and the identity the command is told.
+#[derive(Clone, Debug)]
+struct Recipient {
+    key: String,
+    identity: String,
+}
+
+/// What resolving a notice's person needs, from the tick's survey: the
+/// repositories as a run's steps see them, and the approved workflows.
+struct Context<'c> {
+    repos: Vec<run::Repo>,
+    workflows: &'c BTreeMap<String, Workflow>,
+}
+
+/// Where the telling of a tick stands: the time the notice commands' waits
+/// have taken, and the interrupt as it was when the telling began (a Ctrl-C
+/// already pressed, as during a drain, ends nothing).
+struct Round<'i> {
+    spent: Duration,
+    interrupted: &'i dyn Fn() -> bool,
+    was_interrupted: bool,
+}
+
+/// How the telling of a batch of notices ended.
+enum Flow {
+    /// Every notice that could be told was.
+    Done,
+    /// The tick's budget for notice commands is spent (R-34).
+    Spent,
+    /// A stop, a lost lock or a Ctrl-C ends the telling (R-12).
+    Stop(StopReason),
+}
+
+/// A step of the telling: notices told in one order, or a subject forgotten
+/// after the notices before it were told.
+enum Step<'t> {
+    Batch(Vec<&'t Telling>),
+    Forget(&'t str),
 }
 
 /// What a call into a run's steps said: its events (at `now`) go on, its
@@ -1099,6 +1172,11 @@ pub struct Dispatcher<'a> {
     /// `run` has written its start to the store, so ticks write heartbeats.
     running: bool,
     last_tick: Option<OffsetDateTime>,
+    /// How a notice is sent.
+    send: SendNotice,
+    /// The strongest stop request taken and not yet acted on, `stop_now`
+    /// over `stop` (R-12, K-9).
+    pending_stop: Option<StopKind>,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -1128,7 +1206,22 @@ impl<'a> Dispatcher<'a> {
             sent_poll: false,
             running: false,
             last_tick: None,
+            send: send_notice,
+            pending_stop: None,
         })
+    }
+
+    /// Sends notices through `send` (F-14).
+    #[cfg(test)]
+    pub(super) fn with_sender(mut self, send: SendNotice) -> Self {
+        self.send = send;
+        self
+    }
+
+    /// The strongest stop request taken and not yet acted on.
+    #[cfg(test)]
+    pub(super) fn pending_stop(&self) -> Option<StopKind> {
+        self.pending_stop
     }
 
     /// Turns runs on (R-18): the dispatcher starts runs on `host`, and
@@ -1150,9 +1243,14 @@ impl<'a> Dispatcher<'a> {
     /// tick that could not gather polls nothing, and the key is still to be
     /// checked.
     pub fn tick(&mut self) -> TickResult {
+        self.tick_with(&|| false)
+    }
+
+    /// `tick`, told whether the operator has pressed Ctrl-C (R-12).
+    pub(super) fn tick_with(&mut self, interrupted: &dyn Fn() -> bool) -> TickResult {
         let first = self.first_tick;
         self.sent_poll = false;
-        let result = self.tick_steps(first);
+        let result = self.tick_steps(first, interrupted);
         if first && self.sent_poll {
             self.first_tick = false;
             if let Some(gate) = &self.options.prompts {
@@ -1162,11 +1260,25 @@ impl<'a> Dispatcher<'a> {
         result
     }
 
+    /// Takes the stop requests made since the dispatcher started, keeping the
+    /// strongest kind as the pending stop (`stop_now` over `stop`, K-9); says
+    /// whether there were any.
+    fn take_stop_requests(&mut self) -> Result<bool, FactoryStoreError> {
+        let kinds = self.store.take_stop_requests(self.options.started_nanos)?;
+        for kind in &kinds {
+            self.pending_stop = Some(match (self.pending_stop, kind) {
+                (Some(StopKind::StopNow), _) | (_, StopKind::StopNow) => StopKind::StopNow,
+                _ => StopKind::Stop,
+            });
+        }
+        Ok(!kinds.is_empty())
+    }
+
     fn event(&self, at: OffsetDateTime, kind: EventKind) -> Event {
         Event { at, kind }
     }
 
-    fn tick_steps(&mut self, first: bool) -> TickResult {
+    fn tick_steps(&mut self, first: bool, interrupted: &dyn Fn() -> bool) -> TickResult {
         let now = self.options.clock.now();
         self.last_tick = Some(now);
         let config = self.options.config;
@@ -1175,9 +1287,9 @@ impl<'a> Dispatcher<'a> {
         let mut stop: Option<StopReason> = None;
 
         // 1. The stop requests.
-        match self.store.take_stop_requests(self.options.started_nanos) {
-            Ok(requests) if !requests.is_empty() => stop = Some(StopReason::Request),
-            Ok(_) => {}
+        match self.take_stop_requests() {
+            Ok(true) => stop = Some(StopReason::Request),
+            Ok(false) => {}
             Err(_) => {
                 return TickResult {
                     events,
@@ -1394,14 +1506,24 @@ impl<'a> Dispatcher<'a> {
         }
 
         // 6. The notices.
-        if self
-            .tell(survey.as_ref(), &answers, &told, now, &mut events)
-            .is_err()
-        {
-            return TickResult {
-                events,
-                stop: Some(StopReason::Store),
-            };
+        match self.tell(
+            survey.as_ref(),
+            &answers,
+            &told,
+            now,
+            &mut events,
+            interrupted,
+        ) {
+            Ok(Some(reason)) => {
+                stop.get_or_insert(reason);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                return TickResult {
+                    events,
+                    stop: Some(StopReason::Store),
+                };
+            }
         }
         if let Some(survey) = survey {
             self.survey = Some(survey);
@@ -1792,9 +1914,14 @@ fn survey_events(last: Option<&Survey>, now: &Survey) -> Vec<EventKind> {
 }
 
 impl Dispatcher<'_> {
-    /// Step 6 (K-12): the operator is told of each skip, pause and poll
-    /// failure that is new or whose reason changed, and a subject whose reason
-    /// ended is forgotten. A store failure is the `Err`.
+    /// Step 6 (K-12, K-7): the operator is told of each skip, pause and poll
+    /// failure that is new or whose reason changed, a ticket's person and the
+    /// operator of each flag, park and stuck ticket, and each recipient of
+    /// each notice a step owes, once per reason; a subject whose reason ended
+    /// is forgotten. All are told in one order, within the tick's budget, with
+    /// a check before each for a stop request, a lost lock and a Ctrl-C (R-12,
+    /// R-34): the stop that ends the telling is the `Ok`. A store failure is
+    /// the `Err`.
     fn tell(
         &mut self,
         survey: Option<&Survey>,
@@ -1802,9 +1929,45 @@ impl Dispatcher<'_> {
         runs: &[run::Voiced],
         now: OffsetDateTime,
         events: &mut Vec<Event>,
-    ) -> Result<(), FactoryStoreError> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Option<StopReason>, FactoryStoreError> {
         let dry = self.options.dry_run;
         let mut tellings = Vec::new();
+        // The notices a step owes come first: they are the oldest (R-34).
+        for owed in self.store.owed_notices()? {
+            let entry = self
+                .options
+                .config
+                .repositories
+                .iter()
+                .find(|entry| entry.url == owed.source);
+            // A repository `factory.toml` no longer lists has no clone to read
+            // a person from: its notice goes to the operator (R-33).
+            let (repository, audience, slug, title) = match entry {
+                Some(entry) => {
+                    let (slug, title) = self.labels(survey, &entry.name, &owed.ticket);
+                    (entry.name.clone(), owed.audience, slug, title)
+                }
+                None => (
+                    String::new(),
+                    Audience::Operator,
+                    String::new(),
+                    String::new(),
+                ),
+            };
+            tellings.push(Telling {
+                subject: owed.subject,
+                repository,
+                ticket: owed.ticket.to_string(),
+                slug,
+                title,
+                reason: owed.reason,
+                detail: owed.detail.unwrap_or_default(),
+                forget: false,
+                audience,
+                owed: true,
+            });
+        }
         if let Some(survey) = survey {
             let mut current = HashSet::new();
             for (repository, reason) in &survey.serving.skipped {
@@ -1879,7 +2042,7 @@ impl Dispatcher<'_> {
                 title,
                 reason: told.reason.clone(),
                 detail: told.detail.clone(),
-                forget: false,
+                ..Telling::default()
             });
         }
         for (source, ticket, state) in self.store.marked_tickets()? {
@@ -1892,7 +2055,11 @@ impl Dispatcher<'_> {
             else {
                 continue;
             };
-            for (kind, text) in [("flag", &state.flagged), ("park", &state.parked)] {
+            for (kind, text) in [
+                ("flag", &state.flagged),
+                ("park", &state.parked),
+                ("stuck", &state.stuck),
+            ] {
                 let Some(marked) = text
                     .as_deref()
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -1912,24 +2079,332 @@ impl Dispatcher<'_> {
                     title,
                     reason: reason.to_owned(),
                     detail: format!(
-                        "{ticket} in {} is {} by run {run}: {reason}",
+                        "{ticket} in {} is {} run {run}: {reason}",
                         entry.name,
-                        if kind == "flag" { "flagged" } else { "parked" }
+                        match kind {
+                            "flag" => "flagged by",
+                            "park" => "parked by",
+                            _ => "stuck at",
+                        }
                     ),
-                    forget: false,
+                    audience: Audience::PersonAndOperator,
+                    ..Telling::default()
                 });
             }
         }
+
+        // A forgotten subject whose notice was not told before it in this
+        // tick is forgotten first; the others after the notices before them.
+        let mut told_before: HashSet<&str> = HashSet::new();
+        let mut hoisted: Vec<&str> = Vec::new();
+        let mut steps: Vec<Step<'_>> = Vec::new();
         for telling in &tellings {
             if telling.forget {
-                if !dry {
-                    self.store.untell(&telling.subject)?;
+                if told_before.contains(telling.subject.as_str()) {
+                    steps.push(Step::Forget(&telling.subject));
+                } else {
+                    hoisted.push(&telling.subject);
                 }
             } else {
-                self.deliver(telling, now, events, false)?;
+                told_before.insert(&telling.subject);
+                match steps.last_mut() {
+                    Some(Step::Batch(batch)) => batch.push(telling),
+                    _ => steps.push(Step::Batch(vec![telling])),
+                }
             }
         }
-        Ok(())
+        if !dry {
+            for subject in hoisted {
+                self.store.untell_all(subject)?;
+            }
+        }
+
+        // The persons are read from the survey's repositories and approved
+        // workflows; without a survey nobody's person can be told this tick.
+        let context = survey
+            .filter(|_| {
+                tellings
+                    .iter()
+                    .any(|telling| telling.audience != Audience::Operator)
+            })
+            .map(|survey| {
+                let roots: Vec<PathBuf> = survey
+                    .facts
+                    .iter()
+                    .map(|facts| facts.root.clone())
+                    .collect();
+                Context {
+                    repos: run::Repo::of(self.options.config, self.options.directory, &roots),
+                    workflows: &survey.workflows,
+                }
+            });
+        let mut round = Round {
+            spent: Duration::ZERO,
+            interrupted,
+            was_interrupted: interrupted(),
+        };
+        let mut flow = Flow::Done;
+        for step in steps {
+            match step {
+                Step::Forget(subject) => {
+                    if !dry {
+                        self.store.untell_all(subject)?;
+                    }
+                }
+                Step::Batch(batch) => {
+                    if matches!(flow, Flow::Done) {
+                        flow =
+                            self.deliver_batch(&batch, context.as_ref(), now, events, &mut round)?;
+                    }
+                }
+            }
+        }
+        Ok(match flow {
+            Flow::Stop(reason) => Some(reason),
+            Flow::Done | Flow::Spent => None,
+        })
+    }
+
+    /// Tells each notice of `batch` to each of its recipients not yet told
+    /// its reason, in one order: those never attempted first, oldest first,
+    /// then those whose last attempt failed (R-34). Before each notice it
+    /// checks the budget and then for a stop (R-12).
+    fn deliver_batch(
+        &mut self,
+        batch: &[&Telling],
+        context: Option<&Context<'_>>,
+        now: OffsetDateTime,
+        events: &mut Vec<Event>,
+        round: &mut Round<'_>,
+    ) -> Result<Flow, FactoryStoreError> {
+        let dry = self.options.dry_run;
+        let mut clones: HashMap<String, Option<Repository>> = HashMap::new();
+        let mut resolved: Vec<Vec<Recipient>> = Vec::with_capacity(batch.len());
+        let mut keys: Vec<(String, String)> = Vec::new();
+        let mut due: Vec<Option<(usize, usize)>> = Vec::new();
+        for (index, telling) in batch.iter().enumerate() {
+            let recipients = self
+                .recipients(telling, context, &mut clones)
+                .unwrap_or_default();
+            let mut pending = false;
+            for (position, recipient) in recipients.iter().enumerate() {
+                if !self.is_told(telling, recipient)? {
+                    keys.push((telling.subject.clone(), recipient.key.clone()));
+                    due.push(Some((index, position)));
+                    pending = true;
+                }
+            }
+            // Every recipient was told already: an owed notice that a stop
+            // left in the outbox leaves it now.
+            if telling.owed
+                && !pending
+                && !dry
+                && let Some(first) = recipients.first()
+            {
+                self.store
+                    .notice_told(&telling.subject, &first.key, &telling.reason, now, true)?;
+            }
+            resolved.push(recipients);
+        }
+        for key in self.store.notice_order(&keys)? {
+            let Some(slot) =
+                (0..keys.len()).find(|slot| keys[*slot] == key && due[*slot].is_some())
+            else {
+                continue;
+            };
+            let Some((index, position)) = due[slot].take() else {
+                continue;
+            };
+            let telling = batch[index];
+            let recipients = &resolved[index];
+            if !dry {
+                // The same subject and reason raised twice in a tick is told
+                // once: the first telling made the second not due.
+                if self.is_told(telling, &recipients[position])? {
+                    continue;
+                }
+                if round.spent + NOTICE_LIMIT > NOTICE_BUDGET {
+                    return Ok(Flow::Spent);
+                }
+                if let Some(reason) = self.between_notices(round)? {
+                    return Ok(Flow::Stop(reason));
+                }
+            }
+            self.send_to(
+                telling,
+                &recipients[position],
+                recipients,
+                now,
+                events,
+                &mut round.spent,
+                false,
+            )?;
+        }
+        Ok(Flow::Done)
+    }
+
+    /// Before a notice: whether a stop request was made (taken, and kept with
+    /// its kind), the lock was lost, or a Ctrl-C came that was not already
+    /// pressed when the telling began (R-12).
+    fn between_notices(
+        &mut self,
+        round: &Round<'_>,
+    ) -> Result<Option<StopReason>, FactoryStoreError> {
+        if self.take_stop_requests()? {
+            return Ok(Some(StopReason::Request));
+        }
+        if self.lock.is_some_and(|lock| !lock.still_held()) {
+            return Ok(Some(StopReason::LockLost));
+        }
+        if !round.was_interrupted && (round.interrupted)() {
+            return Ok(Some(StopReason::Interrupt));
+        }
+        Ok(None)
+    }
+
+    /// Whether `recipient` was told `telling`'s reason.
+    fn is_told(&self, telling: &Telling, recipient: &Recipient) -> Result<bool, FactoryStoreError> {
+        Ok(self
+            .store
+            .told_to(&telling.subject, &recipient.key)?
+            .is_some_and(|reason| reason == telling.reason))
+    }
+
+    /// Who `telling` is for, resolved now (R-9): the operator, or the
+    /// ticket's person (K-7) and the operator, as the audience says; a person
+    /// whose identity is the operator's is the operator, once. `None` when a
+    /// person is wanted and the survey that gives one is missing: the notice
+    /// waits for the next tick.
+    fn recipients(
+        &self,
+        telling: &Telling,
+        context: Option<&Context<'_>>,
+        clones: &mut HashMap<String, Option<Repository>>,
+    ) -> Option<Vec<Recipient>> {
+        let operator = Recipient {
+            key: "operator".to_owned(),
+            identity: self.options.config.operator.clone(),
+        };
+        if telling.audience == Audience::Operator {
+            return Some(vec![operator]);
+        }
+        let context = context?;
+        let who = telling
+            .ticket
+            .parse::<ItemId>()
+            .ok()
+            .zip(
+                context
+                    .repos
+                    .iter()
+                    .find(|repo| repo.name == telling.repository),
+            )
+            .and_then(|(ticket, repo)| {
+                let git = clones
+                    .entry(repo.name.clone())
+                    .or_insert_with(|| Repository::open(&repo.root).ok())
+                    .as_ref()?;
+                Some(person(
+                    git,
+                    repo,
+                    &ticket,
+                    context.workflows,
+                    &operator.identity,
+                ))
+            })
+            .unwrap_or_else(|| operator.identity.clone());
+        let person = (who != operator.identity).then(|| Recipient {
+            key: format!("person:{who}"),
+            identity: who,
+        });
+        Some(match (telling.audience, person) {
+            (Audience::Person, Some(person)) => vec![person],
+            (Audience::PersonAndOperator, Some(person)) => vec![person, operator],
+            _ => vec![operator],
+        })
+    }
+
+    /// Tells `recipient` `telling`, or says it would not in a dry run, and
+    /// records the attempt and, when it went, the telling; the notice leaves
+    /// the outbox in the same transaction as the telling that completes it.
+    /// The time its waits take is added to `spent`. With `lenient`, a failing
+    /// store is ignored.
+    #[allow(clippy::too_many_arguments)]
+    fn send_to(
+        &mut self,
+        telling: &Telling,
+        recipient: &Recipient,
+        everyone: &[Recipient],
+        now: OffsetDateTime,
+        events: &mut Vec<Event>,
+        spent: &mut Duration,
+        lenient: bool,
+    ) -> Result<(), FactoryStoreError> {
+        let result = if self.options.dry_run {
+            NoticeResult::NotSent
+        } else {
+            let notice = Notice {
+                subject: telling.subject.clone(),
+                repository: telling.repository.clone(),
+                ticket: telling.ticket.clone(),
+                slug: telling.slug.clone(),
+                title: telling.title.clone(),
+                reason: telling.reason.clone(),
+                detail: telling.detail.clone(),
+                recipient: recipient.identity.clone(),
+            };
+            let log = self.options.directory.join("logs").join("notices.log");
+            let config = self.options.config;
+            let send = self.send;
+            let sleep = &mut *self.sleep;
+            let mut waited = Duration::ZERO;
+            let outcome = send(
+                config.notify.as_deref(),
+                &notice,
+                &log,
+                NOTICE_LIMIT,
+                &mut |step| {
+                    waited += step;
+                    sleep(step);
+                },
+            );
+            *spent += waited;
+            NoticeResult::from(outcome)
+        };
+        events.push(self.event(
+            now,
+            EventKind::Notice {
+                subject: telling.subject.clone(),
+                reason: telling.reason.clone(),
+                outcome: result,
+            },
+        ));
+        if self.options.dry_run {
+            return Ok(());
+        }
+        let recorded = self
+            .store
+            .notice_attempted(&telling.subject, &recipient.key, now, !result.delivered())
+            .and_then(|()| {
+                if !result.delivered() {
+                    return Ok(());
+                }
+                let mut finished = telling.owed;
+                for other in everyone.iter().filter(|other| other.key != recipient.key) {
+                    finished &= self.is_told(telling, other)?;
+                }
+                self.store.notice_told(
+                    &telling.subject,
+                    &recipient.key,
+                    &telling.reason,
+                    now,
+                    finished,
+                )
+            });
+        match recorded {
+            Err(error) if !lenient => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// A ticket's short code and title as the published index has them (K-14),
@@ -1962,6 +2437,7 @@ impl Dispatcher<'_> {
     /// same reason: sends it (a dry run only says it would not), and records
     /// it told only when it was sent or logged, so that a failed one is tried
     /// again at the next tick. With `lenient`, a failing store is ignored.
+    /// It is the dispatcher's own stop, which is told to the operator alone.
     fn deliver(
         &mut self,
         telling: &Telling,
@@ -1969,49 +2445,26 @@ impl Dispatcher<'_> {
         events: &mut Vec<Event>,
         lenient: bool,
     ) -> Result<(), FactoryStoreError> {
-        match self.store.told(&telling.subject) {
-            Ok(Some(reason)) if reason == telling.reason => return Ok(()),
-            Ok(_) => {}
+        let operator = Recipient {
+            key: "operator".to_owned(),
+            identity: self.options.config.operator.clone(),
+        };
+        match self.is_told(telling, &operator) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
             Err(error) if !lenient => return Err(error),
             Err(_) => {}
         }
-        let result = if self.options.dry_run {
-            NoticeResult::NotSent
-        } else {
-            let notice = Notice {
-                subject: telling.subject.clone(),
-                repository: telling.repository.clone(),
-                ticket: telling.ticket.clone(),
-                slug: telling.slug.clone(),
-                title: telling.title.clone(),
-                reason: telling.reason.clone(),
-                detail: telling.detail.clone(),
-                recipient: self.options.config.operator.clone(),
-            };
-            let log = self.options.directory.join("logs").join("notices.log");
-            NoticeResult::from(send_notice(
-                self.options.config.notify.as_deref(),
-                &notice,
-                &log,
-                NOTICE_LIMIT,
-                &mut *self.sleep,
-            ))
-        };
-        events.push(self.event(
+        let mut spent = Duration::ZERO;
+        self.send_to(
+            telling,
+            &operator,
+            std::slice::from_ref(&operator),
             now,
-            EventKind::Notice {
-                subject: telling.subject.clone(),
-                reason: telling.reason.clone(),
-                outcome: result,
-            },
-        ));
-        if result.delivered() {
-            match self.store.tell(&telling.subject, &telling.reason, now) {
-                Err(error) if !lenient => return Err(error),
-                _ => {}
-            }
-        }
-        Ok(())
+            events,
+            &mut spent,
+            lenient,
+        )
     }
 
     /// When the next tick is due: the interval after this tick, or earlier
@@ -2045,9 +2498,9 @@ impl Dispatcher<'_> {
             if interrupted() {
                 return Some(StopReason::Interrupt);
             }
-            match self.store.take_stop_requests(self.options.started_nanos) {
-                Ok(requests) if !requests.is_empty() => return Some(StopReason::Request),
-                Ok(_) => {}
+            match self.take_stop_requests() {
+                Ok(true) => return Some(StopReason::Request),
+                Ok(false) => {}
                 Err(_) => return Some(StopReason::Store),
             }
             if self.lock.is_some_and(|lock| !lock.still_held()) {
@@ -2130,7 +2583,7 @@ impl Dispatcher<'_> {
         // Ctrl-C, and the dispatcher stops once none is running.
         let mut pending: Option<StopReason> = None;
         while reason.is_none() {
-            let tick = self.tick();
+            let tick = self.tick_with(interrupted);
             for event in tick.events {
                 write(event, &mut broken);
             }

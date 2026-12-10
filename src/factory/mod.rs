@@ -36,6 +36,7 @@ mod problems;
 mod prompt;
 mod prompt_gate;
 mod read;
+mod recipients;
 mod records;
 mod run;
 mod setup;
@@ -166,6 +167,8 @@ mod lock_tests;
 mod merge_tests;
 #[cfg(test)]
 mod notice_tests;
+#[cfg(test)]
+mod notices_tests;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]
