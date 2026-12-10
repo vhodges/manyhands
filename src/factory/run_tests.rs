@@ -95,12 +95,21 @@ impl RunWorld {
 
     /// As `new`, with `agent` the text of the agent's file.
     pub(super) fn with_agent(workers: &[&str], agent: &str) -> Self {
-        let mut world = World::build_with(
-            &[(REPOSITORY, Kind::Ready)],
-            &[(AGENT, workers)],
-            None,
-            &[(AGENT, agent)],
-        );
+        Self::with_agents(&[(AGENT, workers, agent)])
+    }
+
+    /// As `with_agent`, with each of `agents` given as its name, its workers
+    /// and the text of its file.
+    pub(super) fn with_agents(agents: &[(&str, &[&str], &str)]) -> Self {
+        let named: Vec<(&str, &[&str])> = agents
+            .iter()
+            .map(|(name, workers, _)| (*name, *workers))
+            .collect();
+        let texts: Vec<(&str, &str)> = agents
+            .iter()
+            .map(|(name, _, text)| (*name, *text))
+            .collect();
+        let mut world = World::build_with(&[(REPOSITORY, Kind::Ready)], &named, None, &texts);
         // Every service of a test is told there is no agent to ask for keys.
         let throwaway =
             crate::repository::RepositoryService::open_at(&world.root.path().join("throwaway"))
