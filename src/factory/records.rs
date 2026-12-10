@@ -257,6 +257,16 @@ impl RunEnded {
         }
     }
 
+    /// Whether a run that ended so, having `reached` the host or not, is one
+    /// whose host failed to start it (K-8): it did not reach the host and
+    /// ended `failed:<reason>` with a reason that is not `not_this_run` (the
+    /// clone was never prepared for it) or `cleared` (a clear ended it). The
+    /// one definition for the run that ends and for the runs before it.
+    pub fn start_failure(&self, reached: bool) -> bool {
+        !reached
+            && matches!(self, Self::Failed(reason) if reason != "not_this_run" && reason != "cleared")
+    }
+
     fn parse(text: &str) -> Result<Self, FactoryStoreError> {
         let corrupt = || FactoryStoreError::Corrupt(format!("the run end {text:?}"));
         match text {
@@ -2715,9 +2725,7 @@ impl FactoryStore {
     /// Whether the latest run of kind `run` of `worker` before run `before`,
     /// not counting runs that ended `not_started` (a run that did not begin
     /// neither is nor breaks a row of failures, K-8), ended with its host
-    /// failing to start it: its `start` failed or it ended
-    /// `failed:prepare_failed`, which is to say it did not reach the host and
-    /// ended `failed:<reason>` other than `not_this_run`.
+    /// failing to start it ([`RunEnded::start_failure`]).
     pub fn host_failed_before(&self, worker: &str, before: i64) -> Result<bool, FactoryStoreError> {
         if !self.has_rails()? {
             return Ok(false);
@@ -2733,9 +2741,9 @@ impl FactoryStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(row.is_some_and(|(ended, reached)| {
-            !reached && ended.starts_with("failed:") && ended != "failed:not_this_run"
-        }))
+        row.map(|(ended, reached)| RunEnded::parse(&ended).map(|end| end.start_failure(reached)))
+            .transpose()
+            .map(|failed| failed.unwrap_or(false))
     }
 
     /// The latest `limit` runs of `ticket` of `source`, of every kind, newest

@@ -554,6 +554,14 @@ fn until_idle_stops_when_nothing_is_left() {
             "a run: wait told under another repository's name does not excuse this run",
             a_wait_of_another_repository,
         ),
+        (
+            "a run at running holds it, whatever run: subject is told for its ticket",
+            a_running_run_with_a_stale_subject,
+        ),
+        (
+            "a run that ended keeping its ticket leaves a subject that excuses no later run at started",
+            a_run_after_one_that_waited,
+        ),
     ]);
 }
 
@@ -944,6 +952,55 @@ fn a_wait_of_another_repository(checks: &mut Checks) {
     let tick = quiet(&world, |dispatcher| dispatcher.tick());
     checks.equal(
         "a run: wait told under another repository's name does not excuse this run",
+        tick.stop,
+        None,
+    );
+}
+
+/// A run in progress waits on nothing, whatever `run:` subject its ticket
+/// still has from a wait that is over (K-12).
+fn a_running_run_with_a_stale_subject(checks: &mut Checks) {
+    let world = bare();
+    let ticket = world_ticket(&world);
+    let run = unended_run(&world, &ticket);
+    world
+        .store
+        .advance(
+            run,
+            RunStep::Running,
+            TestClock::at(0),
+            &StepChange::default(),
+        )
+        .unwrap();
+    told(&world, &format!("run:alpha:{ticket}"));
+    let tick = quiet(&world, |dispatcher| dispatcher.tick());
+    checks.equal(
+        "a run at running with a told run: subject holds it",
+        tick.stop,
+        None,
+    );
+}
+
+/// A run that waited, was ended with the ticket kept, and a new run of the
+/// ticket: the new run, at `started`, is not excused by the old wait.
+fn a_run_after_one_that_waited(checks: &mut Checks) {
+    let world = bare();
+    let ticket = world_ticket(&world);
+    ended_run(&world, &ticket, StepChange::default());
+    told(&world, &format!("run:alpha:{ticket}"));
+    let run = unended_run(&world, &ticket);
+    world
+        .store
+        .advance(
+            run,
+            RunStep::Started,
+            TestClock::at(0),
+            &StepChange::default(),
+        )
+        .unwrap();
+    let tick = quiet(&world, |dispatcher| dispatcher.tick());
+    checks.equal(
+        "the new run at started holds it, the old wait's subject notwithstanding",
         tick.stop,
         None,
     );

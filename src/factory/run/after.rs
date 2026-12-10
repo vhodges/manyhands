@@ -169,18 +169,26 @@ pub(super) fn interrupted(
 ) {
     let request = request_of(env, run, repo);
     let now = env.clock.now();
-    // A run the dispatcher was ending ends as it was ended (K-13).
+    // A run the dispatcher was ending ends as it was ended (K-13), and a run
+    // that reached the host forgets the `worker:` subject as any does (K-8).
+    let Some(written) = store_failed(
+        report,
+        rails::ends(env, run, rails::ended_at_restart(run), false, now),
+    ) else {
+        return;
+    };
     let change = StepChange {
         window_ended: Some(now),
-        ..rails::ended_as(rails::ended_at_restart(run))
+        ..written.change.clone()
     };
     match env.host.pack_out(&request) {
         Ok(()) => {
             let advanced = env.store.advance(run.run, RunStep::Returned, now, &change);
-            if store_failed(report, advanced).is_some()
-                && let Some(progress) = reload(env, run.run, report)
-            {
-                returned(env, &progress, repo, report);
+            if store_failed(report, advanced).is_some() {
+                written.said(report);
+                if let Some(progress) = reload(env, run.run, report) {
+                    returned(env, &progress, repo, report);
+                }
             }
         }
         Err(HostFailure::NotThisRun) => {
@@ -364,24 +372,38 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
         let request = request_of(env, run, repo);
         match env.host.pack_out(&request) {
             Ok(()) => {
+                // A run packed out after a restart that could not ask at
+                // first was interrupted, or ended as the dispatcher was
+                // ending it (K-13), and reached the host: it forgets the
+                // `worker:` subject (K-8).
+                let written = if unset_end {
+                    let end = rails::ended_at_restart(run);
+                    let now = env.clock.now();
+                    let Some(written) =
+                        store_failed(report, rails::ends(env, run, end, false, now))
+                    else {
+                        return;
+                    };
+                    Some(written)
+                } else {
+                    None
+                };
                 let advanced = env.store.advance(
                     run.run,
                     RunStep::Returned,
                     env.clock.now(),
                     &StepChange {
                         pack_owed: Some(false),
-                        // A run packed out after a restart that could not ask
-                        // at first was interrupted, or ended as the
-                        // dispatcher was ending it (K-13).
-                        ..if unset_end {
-                            rails::ended_as(rails::ended_at_restart(run))
-                        } else {
-                            StepChange::default()
-                        }
+                        ..written
+                            .as_ref()
+                            .map_or_else(StepChange::default, |written| written.change.clone())
                     },
                 );
                 if store_failed(report, advanced).is_none() {
                     return;
+                }
+                if let Some(written) = written {
+                    written.said(report);
                 }
             }
             Err(HostFailure::NotThisRun) => {

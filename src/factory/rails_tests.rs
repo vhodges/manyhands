@@ -307,6 +307,22 @@ fn the_rails() {
             "a restart with a run whose ending is timed_out: it ends timed_out, not interrupted",
             a_restart_after_the_ending,
         ),
+        (
+            "a stop --now taken at the tick with a run going and the lock lost: nothing is ended, the dispatcher stops for the lock",
+            stop_now_with_the_lock_lost,
+        ),
+        (
+            "a run that ended by itself before a stop --now reaches it ends as it exited: not stopped, no ending_run",
+            stop_now_after_a_run_ended_by_itself,
+        ),
+        (
+            "a restart that ends a run that reached the host forgets the worker: subject, so the next host failure is told",
+            a_restart_forgets_the_worker_subject,
+        ),
+        (
+            "a run a clear ended is not a host failure, so a start failure after it writes no backoff",
+            a_cleared_run_before_a_start_failure,
+        ),
     ]);
 }
 
@@ -378,7 +394,7 @@ fn a_run_short_of_the_timeout(checks: &mut Checks) {
     let made = MadeHandle::default();
     let skew = Arc::new(SkewClock::default());
     forget_graces();
-    let config = with_rails(&rw, rails(1, 15));
+    let config = with_rails(&rw, rails(10, 15));
     let opts = Opts::new()
         .host(HostKind::PatientRun)
         .harness(commenting(&made))
@@ -386,10 +402,10 @@ fn a_run_short_of_the_timeout(checks: &mut Checks) {
         .skew(&skew);
     let ticks = drive(&rw, opts, |dispatcher| {
         let mut ticks = vec![dispatcher.tick()];
-        // Short of the timeout by a margin the wall clock's own time between
-        // this and the tick cannot spend; the boundary itself is pinned,
-        // exactly, by `a_run_is_due_at_its_deadline`.
-        skew.skip(50);
+        // Short of the timeout by a minute, a margin the wall clock's own
+        // time between this and the tick cannot spend; the boundary itself is
+        // pinned, exactly, by `a_run_is_due_at_its_deadline`.
+        skew.skip(9 * 60);
         ticks.push(dispatcher.tick());
         ticks
     });
@@ -1313,6 +1329,145 @@ fn a_restart_after_the_ending(checks: &mut Checks) {
         (Some(RunEnded::TimedOut), true, Some(RunOutcome::Published)),
     );
     checks.equal("it counts once", counts(&rw, &ticket).runs, 1);
+}
+
+/// K-9: every ending is a write, so the lock is checked before it, also at
+/// the tick's first step: a `stop --now` taken there with a run going ends
+/// nothing when the lock was lost.
+fn stop_now_with_the_lock_lost(checks: &mut Checks) {
+    let (rw, _) = world(&["Ada"]);
+    let made = MadeHandle::default();
+    forget_graces();
+    let person = rw.person();
+    let directory = rw.world.directory.clone();
+    let opts = Opts::new()
+        .host(HostKind::PatientRun)
+        .harness(commenting(&made));
+    let (first, second) = drive(&rw, opts, |dispatcher| {
+        let first = dispatcher.tick();
+        person.takes_the_lock();
+        request(&directory, &[StopKind::StopNow]);
+        (first, dispatcher.tick())
+    });
+    checks.equal(
+        "the first tick began the run, and the second stops for the lock",
+        (rw.run(1).step, first.stop, second.stop),
+        (RunStep::Running, None, Some(StopReason::LockLost)),
+    );
+    checks.equal(
+        "nothing was written or asked of the host: no ending, no grace, nothing printed",
+        (rw.run(1).ending, graces(), ending_runs(&second.events)),
+        (None, Vec::new(), Vec::new()),
+    );
+}
+
+/// A run whose host already reports its end has ended: a `stop --now` that
+/// reaches it first does not record the end as `stopped`.
+fn stop_now_after_a_run_ended_by_itself(checks: &mut Checks) {
+    let (rw, _) = world(&["Ada"]);
+    let made = MadeHandle::default();
+    forget_graces();
+    let directory = rw.world.directory.clone();
+    let backstop = Rc::new(RefCell::new(lock_lost_at(&rw, 3000)));
+    let opts = Opts::new()
+        .host(HostKind::Instant)
+        .harness(commenting(&made))
+        .skewed()
+        .sleeping(move |count| {
+            if count == 1 {
+                request(&directory, &[StopKind::StopNow]);
+            }
+            (backstop.borrow_mut())(count);
+        });
+    let (stop, events) = drive(&rw, opts, running);
+    let progress = rw.run(1);
+    checks.equal(
+        "the dispatcher stops for the request, and the run ended as it exited",
+        (stop, progress.ended, progress.ending),
+        (StopReason::Request, Some(RunEnded::Exited(0)), None),
+    );
+    checks.equal(
+        "no ending_run is printed, and the host was not asked to end it",
+        (ending_runs(&events), graces()),
+        (Vec::new(), Vec::new()),
+    );
+}
+
+/// K-8: a run that reaches the host forgets the `worker:` subject, also when
+/// a restart ends it, so that the worker's next host failure is told.
+fn a_restart_forgets_the_worker_subject(checks: &mut Checks) {
+    let (rw, _) = world(&["Ada"]);
+    let made = MadeHandle::default();
+    drive(
+        &rw,
+        Opts::new()
+            .host(HostKind::PatientRun)
+            .harness(commenting(&made)),
+        |dispatcher| {
+            dispatcher.tick();
+        },
+    );
+    rw.world
+        .store
+        .notice_told(
+            "worker:Ada",
+            "operator",
+            "host_failed",
+            TestClock::at(0),
+            false,
+        )
+        .unwrap();
+    checks.equal(
+        "fixture: the run is at running and the worker: subject is told",
+        (rw.run(1).step, rw.told("worker:Ada")),
+        (RunStep::Running, Some("host_failed".to_owned())),
+    );
+    drive(&rw, Opts::new(), |dispatcher| {
+        dispatcher.tick();
+    });
+    checks.equal(
+        "the second dispatcher ends the run interrupted, and forgets the subject",
+        (rw.run(1).ended, rw.told("worker:Ada")),
+        (Some(RunEnded::Interrupted), None),
+    );
+}
+
+/// One definition of a host that failed to start: a run a clear ended
+/// (`failed:cleared`, which did not reach the host) is not one.
+fn a_cleared_run_before_a_start_failure(checks: &mut Checks) {
+    let (rw, ticket) = world(&["Ada"]);
+    let skew = Arc::new(SkewClock::default());
+    let run = rw.seed_run("Ada", &ticket);
+    rw.world
+        .store
+        .advance(
+            run,
+            RunStep::Ended,
+            OffsetDateTime::now_utc(),
+            &StepChange {
+                ended: Some(RunEnded::Failed("cleared".to_owned())),
+                outcome: Some(RunOutcome::NoChange),
+                reached_host: Some(false),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    drive(
+        &rw,
+        Opts::new().host(HostKind::Refusing).skew(&skew),
+        |dispatcher| {
+            dispatcher.tick();
+        },
+    );
+    checks.equal(
+        "the start failure is the worker's first: no backoff, and no worker: notice",
+        (
+            rw.runs().len(),
+            backoffs(&rw, skew_now(&skew)).len(),
+            rw.told("worker:Ada"),
+        ),
+        (2, 0, None),
+    );
 }
 
 // -- the pieces -------------------------------------------------------------

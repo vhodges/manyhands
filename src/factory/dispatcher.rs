@@ -1293,13 +1293,6 @@ enum Flow {
     Stop(StopReason),
 }
 
-/// A step of the telling: notices told in one order, or a subject forgotten
-/// after the notices before it were told.
-enum Step<'t> {
-    Batch(Vec<&'t Telling>),
-    Forget(&'t str),
-}
-
 /// What a call into a run's steps said: its events (at `now`) go on, its
 /// notices are queued, and the stop it asks for is answered.
 fn absorb(
@@ -1517,6 +1510,11 @@ impl<'a> Dispatcher<'a> {
             || !(stop_now || timeouts)
         {
             return None;
+        }
+        // Every ending is a write: the lock is checked before any (K-9), at
+        // each of the three places that end runs.
+        if self.lock.is_some_and(|lock| !lock.still_held()) {
+            return Some(StopReason::LockLost);
         }
         let Ok(runs) = self.store.unended_runs() else {
             return Some(StopReason::Store);
@@ -1898,6 +1896,12 @@ impl<'a> Dispatcher<'a> {
         }
         let told = self.store.told_all()?;
         for run in self.store.unended_runs()? {
+            // A run in progress waits on nothing, whatever `run:` subject its
+            // ticket still has from a wait that is over (K-12): the drain is
+            // for a stop, not a reason to be idle.
+            if matches!(run.step, RunStep::Started | RunStep::Running) {
+                return Ok(false);
+            }
             // A run's waits are told under `run:` and its own repository's
             // name, whatever its kind (`waits_on`, `not_listed`); a `clear:`
             // notice is the owed end of an ended clear and waits for nothing.
@@ -2376,7 +2380,7 @@ impl Dispatcher<'_> {
     /// R-34): the stop that ends the telling is the `Ok`. A store failure is
     /// the `Err`.
     #[allow(clippy::too_many_arguments)]
-    fn tell(
+    pub(super) fn tell(
         &mut self,
         survey: Option<&Survey>,
         answers: &[(String, ResultCode)],
@@ -2583,24 +2587,28 @@ impl Dispatcher<'_> {
             }
         }
 
-        // A forgotten subject whose notice was not told before it in this
-        // tick is forgotten first; the others after the notices before them.
-        let mut told_before: HashSet<&str> = HashSet::new();
+        // Every notice of the tick is told in one order (K-7, R-34), whatever
+        // is forgotten in it. A subject forgotten before all its notices of
+        // this tick, or with one still to come, is forgotten first; one
+        // forgotten after its last notice is forgotten after the telling,
+        // even a telling cut short.
+        let mut batch: Vec<&Telling> = Vec::new();
         let mut hoisted: Vec<&str> = Vec::new();
-        let mut steps: Vec<Step<'_>> = Vec::new();
-        for telling in &tellings {
-            if telling.forget {
-                if told_before.contains(telling.subject.as_str()) {
-                    steps.push(Step::Forget(&telling.subject));
-                } else {
-                    hoisted.push(&telling.subject);
-                }
+        let mut forgotten_after: Vec<&str> = Vec::new();
+        for (position, telling) in tellings.iter().enumerate() {
+            if !telling.forget {
+                batch.push(telling);
+                continue;
+            }
+            let told = |others: &[Telling]| {
+                others
+                    .iter()
+                    .any(|other| !other.forget && other.subject == telling.subject)
+            };
+            if told(&tellings[..position]) && !told(&tellings[position + 1..]) {
+                forgotten_after.push(&telling.subject);
             } else {
-                told_before.insert(&telling.subject);
-                match steps.last_mut() {
-                    Some(Step::Batch(batch)) => batch.push(telling),
-                    _ => steps.push(Step::Batch(vec![telling])),
-                }
+                hoisted.push(&telling.subject);
             }
         }
         if !dry {
@@ -2633,20 +2641,10 @@ impl Dispatcher<'_> {
             interrupted,
             was_interrupted: interrupted(),
         };
-        let mut flow = Flow::Done;
-        for step in steps {
-            match step {
-                Step::Forget(subject) => {
-                    if !dry {
-                        self.store.untell_all(subject)?;
-                    }
-                }
-                Step::Batch(batch) => {
-                    if matches!(flow, Flow::Done) {
-                        flow =
-                            self.deliver_batch(&batch, context.as_ref(), now, events, &mut round)?;
-                    }
-                }
+        let flow = self.deliver_batch(&batch, context.as_ref(), now, events, &mut round)?;
+        if !dry {
+            for subject in forgotten_after {
+                self.store.untell_all(subject)?;
             }
         }
         // The budget spent or a stop ended the telling: an owed notice left
@@ -2777,9 +2775,10 @@ impl Dispatcher<'_> {
 
     /// Who `telling` is for, resolved now (R-9): the operator, or the
     /// ticket's person (K-7) and the operator, as the audience says; a person
-    /// whose identity is the operator's is the operator, once. `None` when a
-    /// person is wanted and the survey that gives one is missing: the notice
-    /// waits for the next tick.
+    /// whose identity is the operator's is the operator, once. Without the
+    /// survey that gives a person, the operator alone is told of a mark (its
+    /// person at the next tick with a survey), and `None` for a notice that
+    /// is the person's alone: it waits for the next tick.
     fn recipients(
         &self,
         telling: &Telling,
@@ -2793,7 +2792,11 @@ impl Dispatcher<'_> {
         if telling.audience == Audience::Operator {
             return Some(vec![operator]);
         }
-        let context = context?;
+        // Without a survey nobody's person is known this tick: the operator is
+        // still told of a mark, and the person at the next tick with one.
+        let Some(context) = context else {
+            return (telling.audience == Audience::PersonAndOperator).then(|| vec![operator]);
+        };
         let who = telling
             .ticket
             .parse::<ItemId>()

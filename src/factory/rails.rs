@@ -109,6 +109,12 @@ pub(super) fn end_run(env: &mut RunEnv<'_>, run: &RunProgress, cause: Ending, re
     let Some(at) = env.live.iter().position(|(id, _)| *id == run.run) else {
         return;
     };
+    // A run whose host already reports its end has ended: the wait or the
+    // tick records that end, not a timeout or a stop it got in first (the
+    // host answers the same at every asking).
+    if env.live[at].1.finished().is_some() {
+        return;
+    }
     let Some(entry) = env
         .config
         .repositories
@@ -224,7 +230,7 @@ pub(super) fn ends(
         if change.reached_host == Some(true) {
             forgets = Some(format!("worker:{}", run.worker));
         }
-        let host_failed = start_failed || end == RunEnded::Failed("prepare_failed".to_owned());
+        let host_failed = end.start_failure(change.reached_host == Some(true));
         let reason = if end == RunEnded::RateLimited {
             Some("rate_limited")
         } else if host_failed && env.store.host_failed_before(&run.worker, run.run)? {

@@ -25,11 +25,12 @@ use git2::{Oid, Repository, Signature, Time};
 use time::OffsetDateTime;
 
 use super::dispatcher_tests::{Kind, TestClock, World, agent_path};
+use super::run::{Told, Voiced};
 use super::table_tests::{Checks, Rows};
 use super::{
     Audience, Dispatcher, DispatcherOptions, FactoryLock, FactoryStore, Notice, NoticeOutcome,
     OwedNotice, Polls, RunKind, RunStep, StepChange, StopKind, StopReason, TicketChange,
-    TicketFlag, TicketPark, TicketStuck, WORKFLOW_PATH, record_fetch,
+    TicketFlag, TicketPark, TicketStuck, WORKFLOW_PATH, record_fetch, survey_at,
 };
 use crate::canonical::ItemId;
 use crate::repository::RequestId;
@@ -1240,5 +1241,135 @@ fn a_forgotten_subject_is_never_attempted_again() {
             .unwrap(),
         vec![key("fresh", "operator"), key("other", "operator")],
     );
+    rows.finish();
+}
+
+// -- one order, and a tick without a survey ---------------------------------
+
+/// K-7: a tick whose survey could not be gathered still tells the operator of
+/// a mark, as Cycle 06b told it; the ticket's person is told at the next tick
+/// that has a survey, and the operator is not told twice.
+#[test]
+fn a_tick_without_a_survey_tells_the_operator_of_a_mark() {
+    reset();
+    let world = World::ready(&["alpha"]);
+    let ticket: ItemId = world.first_ticket("alpha").parse().unwrap();
+    world.publish(
+        "alpha",
+        &[(
+            &ticket_path(&ticket),
+            ticket_text(&ticket, Some(ADA)).as_bytes(),
+        )],
+    );
+    flag(&world, "alpha", &ticket, "unknown_id");
+    let subject = subject_of("flag", "alpha", &ticket);
+    let mut rows = Rows::new();
+    drive(&world, ResultCode::Ok, |dispatcher, _| {
+        let mut events = Vec::new();
+        dispatcher
+            .tell(None, &[], &[], &[], at(0), &mut events, &|| false)
+            .unwrap();
+        rows.equal(
+            "with no survey the operator alone is told of the flag",
+            take_sent(),
+            vec![(subject.clone(), OPERATOR.to_owned())],
+        );
+        let survey = survey_at(
+            &world.service,
+            &world.store,
+            &world.config,
+            &world.directory,
+            at(1),
+        )
+        .unwrap_or_else(|error| panic!("the survey: {}", error.code().as_str()));
+        dispatcher
+            .tell(Some(&survey), &[], &[], &[], at(1), &mut events, &|| false)
+            .unwrap();
+        rows.equal(
+            "the next tick with a survey tells the person, and the operator is not told twice",
+            take_sent(),
+            vec![(subject.clone(), ADA.to_owned())],
+        );
+    });
+    rows.finish();
+}
+
+/// K-7: all the notices of a tick are told in one order, whatever is
+/// forgotten in the tick. A start failure tells `run:` and lets go of it in
+/// the same tick; the notices that failed before rank after the tick's new
+/// ones, the new flag included, so they cannot spend the budget ahead of it.
+#[test]
+fn a_tick_tells_in_one_order_whatever_it_forgets() {
+    reset();
+    let world = World::ready(&["alpha"]);
+    let ticket: ItemId = world.first_ticket("alpha").parse().unwrap();
+    let owed = ["close:alpha:a:1", "close:alpha:b:1"];
+    owe(
+        &world,
+        "alpha",
+        &ticket,
+        &owed
+            .iter()
+            .map(|subject| (*subject, Audience::Operator, "stopped"))
+            .collect::<Vec<_>>(),
+    );
+    // Their commands hang the whole limit, whenever they are tried.
+    let hang = || {
+        behave(|notice, sleep| {
+            if notice.subject.starts_with("close:") {
+                sleep(THIRTY);
+                NoticeOutcome::Killed
+            } else {
+                NoticeOutcome::Sent
+            }
+        });
+    };
+    let run_subject = format!("run:alpha:{ticket}");
+    let mut rows = Rows::new();
+    drive(&world, ResultCode::Ok, |dispatcher, _| {
+        let mut events = Vec::new();
+        hang();
+        dispatcher
+            .tell(None, &[], &[], &[], at(0), &mut events, &|| false)
+            .unwrap();
+        take_sent();
+        // The next tick: a flag is raised, and a start failure is told and
+        // forgotten.
+        flag(&world, "alpha", &ticket, "unknown_id");
+        let told = [
+            Voiced::Tell(Told {
+                subject: run_subject.clone(),
+                repository: "alpha".to_owned(),
+                ticket: ticket.clone(),
+                reason: "prepare_failed".to_owned(),
+                detail: "its host failed to start the run".to_owned(),
+            }),
+            Voiced::Forget(run_subject.clone()),
+        ];
+        hang();
+        dispatcher
+            .tell(None, &[], &[], &told, at(1), &mut events, &|| false)
+            .unwrap();
+        rows.equal(
+            "the new notices come first, the flag among them, and the two that failed before go last",
+            take_sent(),
+            vec![
+                (run_subject.clone(), OPERATOR.to_owned()),
+                (subject_of("flag", "alpha", &ticket), OPERATOR.to_owned()),
+                (owed[0].to_owned(), OPERATOR.to_owned()),
+                (owed[1].to_owned(), OPERATOR.to_owned()),
+            ],
+        );
+        rows.equal(
+            "the start failure's subject is forgotten after it was told",
+            world
+                .store
+                .told_all()
+                .unwrap()
+                .iter()
+                .any(|(subject, _)| *subject == run_subject),
+            false,
+        );
+    });
     rows.finish();
 }
