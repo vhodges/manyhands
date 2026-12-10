@@ -1,0 +1,95 @@
+# Wave 07 Cycle 06c Execution Ledger: Closing, Notices, Rails And Operating Commands
+
+Ticket: vh-0z35y (`01M9BTJTH2JDEB6X5H54W11P45`), branch `manyhands/ticket/01M9BTJTH2JDEB6X5H54W11P45`. Plan: `01M9EESR9XYFW1A0HMA9MP23J8` (`docs/plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md`, approved at `57751ffe`). Design: `01M9EESQ6H3GSYV4ZNS4WB0FCH` (`701ee654`). Cycle document: `01M9EESP3AJB4BPG6EDZWS4T8D` (`62851fb6`).
+
+Authority: the Cycle document's decisions 1 to 9 (decision 8, the approval of revision 4, the consent change of design R-5 and the named edits E-1 to E-16; decision 9, the authorization, both 2026-12-09). Execution: subagent-driven, Sonnet 5.5 at high effort as the implementer, the most capable model for the design checkpoints of Tasks 1, 2, 7 and 10 and for the final review. The peer session `manyhands-99` (Cycle 07) is told before each cargo command.
+
+## Baseline
+
+- Task 0, 2026-12-09: `git fetch origin`, `git merge origin/main` in the ticket worktree: already up to date (planning's comments had merged main). origin/main `c21a5394`; ticket HEAD `1892ef4b`, then `e99440bc` after the status save. Never rebased.
+- Ticket status `in_progress` saved and published (`e99440bc`).
+- Baseline `devenv shell -- cargo check --all-features --locked` at `e99440bc`: passed, 64 s.
+
+## Corrections
+
+(Task 0's re-check of the design's F-1 to F-23 and E-1 to E-16 at `e99440bc`, by a read-only agent; none changes a decision or ruling.)
+
+- C-1: F-1 and R-1 count 25 `CloseTicketRequest` literals; HEAD has 18 literals, 6 return types and 1 destructure. R-1 stands.
+- C-2: F-23's context child error return is `promotion/run.rs:869-871`, not `:874-876`.
+- C-3: F-23's abandon of a gone context is `promotion/run.rs:861-868`.
+- C-4: F-3's `primary_advanced` is `closure/checkpoint.rs:819-826` (the answer at `:824`).
+- C-5: F-5's fetch is `remote/sync.rs:8996-9003`, its advertisement `:9004-9010`; `:9011-9030` compares them with the tracking refs.
+- C-6: E-1 adds the exact migration-name lists a fourth migration breaks: `records_tests.rs:157-160` and `:1741-1745` (`"definition_approvals,dispatcher,rails,runs"`) and `store_tests.rs:305`; `TABLES`' count 17 changes with it.
+- C-7: `RunEnv.workflows` is `run.rs:162`.
+- C-8: `let_go`'s closed-ticket release is `run/after.rs:713-716`.
+- C-9: `RUNS_SQL` is `store.rs:599`; `migrate` `:632-643` (IMMEDIATE at `:638`).
+- C-10: `deliver`'s `send_notice` call is `dispatcher.rs:1949-1955`.
+- C-11: the guard's window check is `guard.rs:760` (`check_new_commits` at `:702`, the window read at `:709-710`).
+- C-12: `ConfigProblemCode::ALL` is `config.rs:140`.
+- C-13: the parser's own `FactoryConfig` literal (`config.rs:302`) changes in Task 4 too (production, not E-2); so do `ChoiceInput` (`dispatcher.rs:352`, Task 8) and `FactoryStatus` (`status.rs:109`, Task 11).
+- C-14: the `factory status` doc text is `src/bin/manyhands-cli/dispatcher.rs:979-980`; `factory_stop` is `:711`.
+- C-15: `show_item` is `read/items.rs:2881`.
+- C-16: `PromotionIo::synchronize` is `promotion/run.rs:23-30`; `synchronize_promotion_child_observed` ends `:6391`.
+
+**E-9's sites** (no test matches the eight enums exhaustively; these pin lists):
+
+1. `records_tests.rs:1058` (`runs_steps_ends_and_outcomes`) iterates `RunStep::ALL`: no edit; it exercises the new CHECK once `Acting` and `Clearing` are in `ALL`.
+2. `records_tests.rs:1067-1082` (same test) pairs five `RunEnded` values with `RunOutcome::ALL[n]`: `Cleared` is appended last to `RunOutcome::ALL`; the new ends get rows of their own in Task 3's new test, not in this array (named edit only if Task 3 must touch it, logged).
+3. `dispatcher_tests.rs:2630` `samples()` and 4. `:3338-3350` (the `StopReason` table), in `events_change_only_when_state_changes`: not compile-checked; Task 12's new test `each_event_reads_as_designed` covers the new events and stop reasons, so these stay unedited.
+5. `src/bin/manyhands-cli/catalog_tests.rs:182` (`catalog_repository_rules_and_planned_metadata_match_the_design`): Task 9 adds `"clear"` to the factory verbs that refuse `--repo`.
+6. `tests/support/cli.rs:236` `CLI_CASES` (pinned by `tests/cli.rs:108`): Task 9 adds `factory_clear` for its golden.
+
+**E-10's sites:** none to edit. The six Cycle 06b sites that count a flag's or park's notices (`run_tests.rs:2407, 3354, 6035, 8184`; `restart_tests.rs:536, 592`) all resolve to the operator, since no fixture's queue has an owner and no test ticket an assignee; they stay green unchanged as controls.
+
+**Test addressing** for exact-name filters: lib `factory::<module>_tests::<test>`; `repository::closure::run_tests::`, `repository::closure::checkpoint::tests::`, `repository::closure::observe::tests::`; a new `tips_tests.rs` attaches as `repository::closure::tips_tests::`; a new `factory_close_tests.rs` in `bind/mod.rs` as `repository::mutation::bind::factory_close_tests::`; `--test cli factory::<test>`; `--bin manyhands-cli dispatcher::tests::<test>` and `catalog::tests::<test>`. Most `run_tests` and `restart_tests` cases are rows of one table `#[test]`: a row is run through its table's test name.
+
+
+## Pre-flight Scan
+
+| Tasks | Shared file or interface | Produces / consumes | Finding |
+| --- | --- | --- | --- |
+| 1, 2 | `close_ticket_expecting`, `ClosureTips` | 1 produces `pub(in crate::repository)`; 2 calls it from `mutation/progress.rs`, inside `crate::repository` | consistent |
+| 2, 7 | `Publisher::close -> CloseAnswer { code, unfinished }`; `Wire` (`run_tests.rs`) | 2 adds the method and `Wire`'s forwarding; 7's table injects `merge_required` "through `Wire`" | 2 gives `Wire` forwarding only; 7 needs scripted close answers. Ruling P-1. |
+| 3, 6, 7, 10 | `RunStep::{Acting, Clearing}`, `OwedKind::Close` arms in `run.rs` | 3 adds arms that leave the run where it is; 6, 7 and 10 fill them | consistent |
+| 3, 4 | `RunEnded::{TimedOut, Stopped, RateLimited}` (3), `RunEnd::RateLimited` (4) | each adds arms in every exhaustive match of its enum | consistent |
+| 3, 8 | `worker_backoffs`, `StepChange.backoff`, `backoffs(now)` | 3 records; 8 writes and reads | consistent |
+| 3, 9 | `ClearListing`, `request_clear` (store) | 3 produces; 9 consumes | consistent |
+| 3, 5, 7, 10, 13 | `StepChange.notices`, `owed_notices`, `notice_told`, `notice_attempted`, `notice_order` | 3 records; 5 tells; 7 and 10 owe notices; 13 adds `record:` | consistent |
+| 4, 8 | `WorkerRun::end`, `RunEnd::RateLimited`, `PatientRun`, `TestHost::rate_limited` | 4 produces; 8 consumes | consistent |
+| 5, 7, 8, 10, 12 | `dispatcher.rs` (`tell`, events), `dispatcher_tests.rs` (`brief_one`, E-11) | each event task adds `brief_one`'s arm in its own commit | consistent |
+| 6, 7 | `run/act.rs`, `act_tests.rs` | 6 leaves the `close` arm at `acting`; 7 fills it | consistent |
+| 7, 14 | the `BeforeCloseSent` hook (`run.rs`) | Task 7's Files add it; the File Map's Task 14 row also names it | Ruling P-2. |
+| 8, 10 | `choose.rs` (8: backoff; 10: runs of kind `clear` hold no worker), `records.rs` (`worker_has_unended_run`) | sequential edits of one file | consistent |
+| 8, 10 | the stuck mark | 8 writes it; 10 clears it | consistent |
+| 9, 10 | the clear request and its listing | 9 writes; 10 takes | consistent |
+| 9, 11 | `src/bin/manyhands-cli/dispatcher.rs`, `dispatcher_tests.rs` | 9 adds `factory clear`'s handler; 11 the status members, `--id` and `--watch` | sequential edits |
+| 9, 12, 16 | `docs/RFC/cli-contract.md` | 9 writes the taxonomy entry and `factory clear`'s row; 12 rewrites the `run`, `stop` and `status` rows; 16 writes the dated amendment recording them | consistent |
+| 11, 12 | `--watch`/`--id` refusal (`dispatcher.rs:997`) and its help summaries (`catalog.rs:143, 149`) | 11 removes the refusal and its tests (E-4); 12 rewrites the help texts | Ruling P-3. |
+| 13, 15 | `factory setup`'s host step | 13 changes it; 15's SSH case calls `setup` | consistent: 15 runs after 13 |
+| 14, 15 | everything before them | consume only | consistent |
+
+Each task's own text: Task 1's row "a session whose key cannot be used before the checkpoint" needs a seam session that can withhold its key, which `RemoteWorld`'s `NoPassphrase` provider does not offer as written; Task 1's design checkpoint decides how (U-6). Task 9's and Task 11's undeterminable-directory cases are in-process (revision 4); their files agree. Every other task's tests and files agree with each other.
+
+## Owner Decisions In Execution
+
+None yet.
+
+## Rulings
+
+- P-1: Task 7 may extend `Wire` (test support in `run_tests.rs`) with scripted close answers for the rows that inject a code — E-14 names `Wire`'s `close`; scripting it is part of that edit — cost if wrong: a test-support change outside E-14's words, visible in Task 7's diff.
+- P-2: Task 7 adds the `BeforeCloseSent` hook (its Files list); Task 14 only uses it — the hook belongs with the step it interrupts — cost if wrong: none, one task or the other.
+- T0-1: E-9's sites 5 and 6 are named edits of Task 9; sites 1 to 4 need no edit (the new rows go in new tests) — E-9 is the approved class for this Cycle's names in pinned lists — cost if wrong: a pinned list caught at the task's own test run.
+- T0-2: E-10 has no site to edit; the person-recipient behavior is tested by Tasks 5 to 7 and 14 — cost if wrong: none.
+- P-3: Task 11 removes the `--watch` and `--id` refusals and their tests (E-4) and makes them work; Task 12 rewrites every remaining text that names Cycle 06b, the help summaries for `--watch` and `--id` included — the File Map gives the texts to Task 12 — cost if wrong: for one task the help says `--watch` arrives with Cycle 06b while it works.
+
+## Dead Code
+
+(Items marked `#[cfg_attr(not(test), expect(dead_code))]` until a later task uses them, with the task that removes the mark.)
+
+## Tasks
+
+## Red Runs
+
+## Gate Runs
+
+## Review And Closure
