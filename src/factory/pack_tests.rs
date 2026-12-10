@@ -315,6 +315,52 @@ fn returned_objects() {
         Err(WorkerFault::TreeTooDeep),
     );
 
+    // A subtree shared at two depths: T127 is 127 trees tall and the root
+    // holds it directly (depth 2, within the bound) and under a chain of 254
+    // (depth 129 and more). Whichever the walk meets first, the tree is 255
+    // deep.
+    let mut chain = {
+        let blob = repo.blob(b"x").unwrap();
+        let mut builder = repo.treebuilder(None).unwrap();
+        builder.insert("f", blob, 0o100_644).unwrap();
+        builder.write().unwrap()
+    };
+    let mut shared = chain;
+    for height in 2..=254 {
+        let mut builder = repo.treebuilder(None).unwrap();
+        builder.insert("d", chain, 0o040_000).unwrap();
+        chain = builder.write().unwrap();
+        if height == 127 {
+            shared = chain;
+        }
+    }
+    let mut builder = repo.treebuilder(None).unwrap();
+    builder.insert("a", chain, 0o040_000).unwrap();
+    builder.insert("z", shared, 0o040_000).unwrap();
+    let root = builder.write().unwrap();
+    let signature = Signature::new("Tess", "tess@example.com", &Time::new(1_000, 0)).unwrap();
+    let shared_deep = repo
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "shared",
+            &repo.find_tree(root).unwrap(),
+            &[],
+        )
+        .unwrap();
+    check(
+        &mut failures,
+        "a subtree shared at two depths",
+        distinct(objects_to_return(
+            &repo,
+            &[(name("w"), shared_deep)],
+            &[],
+            &bounds(),
+        )),
+        Err(WorkerFault::TreeTooDeep),
+    );
+
     // The bounds, on the new-file commit: three objects.
     let sizes: Vec<u64> = [added, tree_of(&repo, added), blob_of(&repo, added, "new")]
         .iter()
