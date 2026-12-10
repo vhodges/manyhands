@@ -27,7 +27,10 @@ use std::{
 
 use git2::{BranchType, Oid, Repository};
 
-use super::{FactoryIdentity, WorkerFolders};
+use super::{
+    ExchangeBounds, FactoryIdentity, WorkerFolders,
+    pack::{PackError, objects_to_return, write_pack},
+};
 use crate::{
     canonical::ItemId,
     repository::{
@@ -270,9 +273,11 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
     fs::write(request.run_file(), request.run.to_string()).map_err(failed(failure))
 }
 
-/// Writes `out/pack` and `out/refs` from the worker's clone (K-8): one ref
-/// line `<id> <ref>` per branch of `repo`, in name order, and the pack of
-/// every object those branches reach that the refs in do not. Refuses with
+/// Writes `out/pack` and `out/refs` from the worker's clone (K-8, K-9): one
+/// ref line `<id> <ref>` per branch of `repo`, in name order, each with its
+/// direct target, and a pack of whole objects (no deltas) holding the objects
+/// those branches reach that the refs in do not. A worker's fault in packing
+/// gives an empty `out/pack` and an empty `out/refs` and is `Ok`. Refuses with
 /// [`HostFailure::NotThisRun`], writing nothing, unless `out/run` names the
 /// run.
 pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
@@ -293,54 +298,98 @@ pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
         return Err(HostFailure::NotThisRun);
     }
 
-    let clone = Repository::open(request.clone_root()).map_err(failed(failure))?;
-    let mut branches = BTreeMap::new();
-    for branch in clone
-        .branches(Some(BranchType::Local))
-        .map_err(failed(failure))?
-    {
-        let (branch, _) = branch.map_err(failed(failure))?;
-        let name = branch.get().name().ok_or(failure)?.to_owned();
-        let tip = branch
-            .get()
-            .resolve()
-            .and_then(|resolved| resolved.peel_to_commit())
-            .map_err(failed(failure))?;
-        branches.insert(name, tip.id());
-    }
     let given = read_refs_in(&request.folders.input.join("refs")).map_err(failed(failure))?;
+    let given: Vec<Oid> = given.into_iter().map(|(_, oid)| oid).collect();
+    let bounds = ExchangeBounds::default();
 
-    let mut walk = clone.revwalk().map_err(failed(failure))?;
-    for oid in branches.values() {
-        walk.push(*oid).map_err(failed(failure))?;
+    // A worker's fault is an empty pack and no refs, which the dispatcher
+    // refuses and flags (R-18); `out/run` stays to name the run.
+    if let Packed::Fault = pack_returns(request, &given, &bounds)? {
+        let output = &request.folders.output;
+        empty_output(output).map_err(failed(failure))?;
+        create_fresh(&output.join("pack")).map_err(failed(failure))?;
+        create_fresh(&output.join("refs")).map_err(failed(failure))?;
     }
-    for (_, oid) in &given {
-        walk.hide(*oid).map_err(failed(failure))?;
-    }
-    let mut builder = clone.packbuilder().map_err(failed(failure))?;
-    builder.insert_walk(&mut walk).map_err(failed(failure))?;
+    Ok(())
+}
 
-    let pack_path = request.folders.output.join("pack");
-    let mut pack = create_fresh(&pack_path).map_err(failed(failure))?;
-    let mut written = Ok(());
-    let built = builder.foreach(|chunk| match pack.write_all(chunk) {
-        Ok(()) => true,
-        Err(error) => {
-            written = Err(error);
-            false
-        }
-    });
-    written.map_err(failed(failure))?;
-    built.map_err(failed(failure))?;
+/// What packing the clone's branches came to.
+enum Packed {
+    /// `out/pack` and `out/refs` are written.
+    Written,
+    /// The worker's clone, or its objects, are what the bounds and Git refuse.
+    Fault,
+}
+
+/// Lists the clone's local branches, each with its direct target and its name
+/// as bytes, in name order, and writes `out/pack` and then `out/refs`. A
+/// clone that does not open, a branch that cannot be read, a pack over the
+/// limit and everything [`objects_to_return`] refuses are the worker's fault;
+/// failing to write `out/` is [`HostFailure::PackFailed`].
+fn pack_returns(
+    request: &RunRequest,
+    given: &[Oid],
+    bounds: &ExchangeBounds,
+) -> Result<Packed, HostFailure> {
+    let failure = HostFailure::PackFailed;
+    let Ok(clone) = Repository::open(request.clone_root()) else {
+        return Ok(Packed::Fault);
+    };
+    let Ok(tips) = branch_tips(&clone) else {
+        return Ok(Packed::Fault);
+    };
+    let Ok(objects) = objects_to_return(&clone, &tips, given, bounds) else {
+        return Ok(Packed::Fault);
+    };
+
+    let mut pack = create_fresh(&request.folders.output.join("pack")).map_err(failed(failure))?;
+    match write_pack(&clone, &objects, &mut pack, bounds.pack_bytes) {
+        Ok(()) => {}
+        Err(PackError::Fault(_)) => return Ok(Packed::Fault),
+        Err(PackError::Io(_)) => return Err(failure),
+    }
     pack.flush().map_err(failed(failure))?;
 
-    let list: String = branches
-        .iter()
-        .map(|(name, oid)| format!("{oid} {name}\n"))
-        .collect();
+    let mut list = String::new();
+    for (name, oid) in &tips {
+        // `objects_to_return` checked each name as UTF-8.
+        let name = std::str::from_utf8(name).map_err(failed(failure))?;
+        list.push_str(&format!("{oid} {name}\n"));
+    }
     create_fresh(&request.folders.output.join("refs"))
         .and_then(|mut refs| refs.write_all(list.as_bytes()))
-        .map_err(failed(failure))
+        .map_err(failed(failure))?;
+    Ok(Packed::Written)
+}
+
+/// Every local branch of `clone` with its full name as bytes and its direct
+/// target, in name order.
+fn branch_tips(clone: &Repository) -> Result<Vec<(Vec<u8>, Oid)>, git2::Error> {
+    let mut tips = BTreeMap::new();
+    for branch in clone.branches(Some(BranchType::Local))? {
+        let (branch, _) = branch?;
+        let Some(target) = branch.get().resolve()?.target() else {
+            return Err(git2::Error::from_str("a branch has no target"));
+        };
+        tips.insert(branch.get().name_bytes().to_vec(), target);
+    }
+    Ok(tips.into_iter().collect())
+}
+
+/// Removes everything in `out` but the run file.
+fn empty_output(out: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(out)? {
+        let entry = entry?;
+        if entry.file_name() == "run" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The conversion of any error into `failure`.

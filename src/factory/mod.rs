@@ -30,6 +30,7 @@ mod lock;
 mod merge;
 mod notice;
 mod observe;
+mod pack;
 mod paths;
 mod pause;
 mod problems;
@@ -168,6 +169,8 @@ mod merge_tests;
 mod notice_tests;
 #[cfg(test)]
 mod observe_tests;
+#[cfg(test)]
+mod pack_tests;
 #[cfg(test)]
 mod paths_tests;
 #[cfg(test)]

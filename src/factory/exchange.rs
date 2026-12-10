@@ -26,6 +26,8 @@ use std::{
 
 use git2::{Oid, Reference, Repository};
 
+use super::pack::scan_pack;
+
 /// The ref a returned branch is kept under until its run is over.
 const RUN_REFS: &str = "refs/manyhands-factory/runs/";
 
@@ -41,7 +43,7 @@ pub struct WorkerFolders {
     pub work: PathBuf,
 }
 
-/// The four bounds on what a worker returns. Production's are the default;
+/// The bounds on what a worker returns. Production's are the default;
 /// tests inject small ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExchangeBounds {
@@ -53,16 +55,23 @@ pub struct ExchangeBounds {
     pub pack_bytes: u64,
     /// The most objects a pack's header may count.
     pub pack_objects: u32,
+    /// The most bytes one object may inflate to.
+    pub object_bytes: u64,
+    /// The most bytes all of a pack's objects may inflate to together.
+    pub inflated_bytes: u64,
 }
 
 impl Default for ExchangeBounds {
-    /// 1 MiB and 10,000 lines; 1 GiB and 1,000,000 objects.
+    /// 1 MiB and 10,000 lines; 1 GiB and 1,000,000 objects; 512 MiB an
+    /// object and 4 GiB in all, inflated.
     fn default() -> Self {
         Self {
             ref_bytes: 1024 * 1024,
             ref_lines: 10_000,
             pack_bytes: 1024 * 1024 * 1024,
             pack_objects: 1_000_000,
+            object_bytes: 512 * 1024 * 1024,
+            inflated_bytes: 4 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -105,6 +114,12 @@ pub enum ExchangeRefusal {
     PackRefused,
     /// A listed ref names an object the clone does not hold.
     ObjectMissing,
+    /// The pack has an entry that is a delta.
+    PackDelta,
+    /// The pack has an object whose declared size is over the bound.
+    ObjectTooLarge,
+    /// The pack's objects inflate to more than the bound together.
+    InflatedTooLarge,
 }
 
 impl ExchangeRefusal {
@@ -119,6 +134,9 @@ impl ExchangeRefusal {
             Self::TooManyObjects => "too_many_objects",
             Self::PackRefused => "pack_refused",
             Self::ObjectMissing => "object_missing",
+            Self::PackDelta => "pack_delta",
+            Self::ObjectTooLarge => "object_too_large",
+            Self::InflatedTooLarge => "inflated_too_large",
         }
     }
 }
@@ -361,7 +379,9 @@ fn create_new(path: &Path) -> Result<File, ExchangeError> {
 
 /// Opens `out/refs` and `out/pack` without following a link or blocking,
 /// checks that each is a regular file, reads the ref list and the pack's
-/// header, and refuses what the bounds or K-7 forbid. Nothing is indexed. What
+/// header, scans every entry of the pack ([`scan_pack`]: no delta, no size
+/// over a bound, every stream whole) and leaves the file at byte 12, and
+/// refuses what the bounds or K-7 forbid. Nothing is indexed. What
 /// the worker's files are is [`ExchangeFailure::Refused`]; an I/O error on the
 /// dispatcher's side is [`ExchangeFailure::Local`].
 pub fn read_returned(
@@ -395,6 +415,20 @@ pub fn read_returned(
     if objects > bounds.pack_objects {
         return Err(ExchangeRefusal::TooManyObjects.into());
     }
+    // Every entry is read before libgit2 sees the file: no delta, no size over
+    // a bound, every stream whole.
+    let mut watched = Watched {
+        file: &pack,
+        failed: false,
+    };
+    let scanned = scan_pack(&mut watched, pack_length, &header, &bounds);
+    if watched.failed {
+        return Err(local_io(&pack_path, &io::Error::other("a read failed")));
+    }
+    scanned?;
+    (&pack)
+        .seek(SeekFrom::Start(12))
+        .map_err(|error| local_io(&pack_path, &error))?;
     Ok(Returned {
         refs,
         objects,
@@ -403,6 +437,23 @@ pub fn read_returned(
         pack_length,
         header,
     })
+}
+
+/// A pack file that notes when a read of it fails, so that the dispatcher's
+/// own I/O error is told apart from a pack the scan refuses.
+struct Watched<'a> {
+    file: &'a File,
+    failed: bool,
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buffer);
+        if matches!(&read, Err(error) if error.kind() != io::ErrorKind::Interrupted) {
+            self.failed = true;
+        }
+        read
+    }
 }
 
 /// An I/O error on the dispatcher's side at `path`.

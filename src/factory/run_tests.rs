@@ -3637,11 +3637,9 @@ fn corrupts_the_refs(request: &RunRequest) {
 fn loses_the_tree(request: &RunRequest) {
     let clone = Repository::open(request.clone_root()).unwrap();
     let tip = clone.refname_to_id(&branch_ref(&request.ticket)).unwrap();
-    let mut builder = clone.packbuilder().unwrap();
-    builder.insert_object(tip, None).unwrap();
-    let mut pack = git2::Buf::new();
-    builder.write_buf(&mut pack).unwrap();
-    fs::write(request.folders.output.join("pack"), &*pack).unwrap();
+    let mut pack = Vec::new();
+    super::pack::write_pack(&clone, &[tip], &mut pack, u64::MAX).unwrap();
+    fs::write(request.folders.output.join("pack"), &pack).unwrap();
 }
 
 // -- after a run: reading, the guard, flags ---------------------------------
