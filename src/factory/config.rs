@@ -18,8 +18,10 @@ use std::{
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use super::{
-    DISPATCHER_NAME, RepositoryUrl, agent::is_valid_name, is_factory_address,
-    sandbox::is_executable_file,
+    DISPATCHER_NAME, RepositoryUrl,
+    agent::is_valid_name,
+    is_factory_address,
+    sandbox::{MOUNTED, is_executable_file},
 };
 use crate::canonical::is_valid_identity;
 
@@ -320,20 +322,6 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
     }
     paths
 }
-
-/// The folders the sandbox mounts whatever `sandbox_paths` says (K-2).
-const MOUNTED: [&str; 10] = [
-    "/usr",
-    "/bin",
-    "/sbin",
-    "/lib",
-    "/lib32",
-    "/lib64",
-    "/etc",
-    "/nix/store",
-    "/nix/var/nix/profiles",
-    "/run/current-system",
-];
 
 /// The harnesses of `config` this machine can run (K-12): those whose program
 /// (the first argument of `command`) is a regular executable file, as an
