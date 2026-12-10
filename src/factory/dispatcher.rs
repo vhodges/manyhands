@@ -50,6 +50,11 @@ const NOTICE_LIMIT: Duration = Duration::from_secs(30);
 /// The wait between looks at the interrupt, the stop requests and the lock.
 const STEP: Duration = Duration::from_secs(1);
 
+/// The grace a timed-out run's harness is given between `SIGTERM` and
+/// `SIGKILL` (K-8). Task 8's timeout uses it.
+#[expect(dead_code, reason = "Task 8's timeout uses it")]
+pub const END_GRACE: Duration = Duration::from_secs(60);
+
 /// Polls a repository once, as an ordinary operation, under `request`.
 pub trait Polls {
     fn poll(&mut self, root: &Path, request: &RequestId) -> ResultCode;

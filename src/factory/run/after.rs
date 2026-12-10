@@ -79,7 +79,9 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
     // lose the host's end (it answers the same at every asking).
     let now = env.clock.now();
     let (ended, packed) = match end {
+        // Task 8 records a rate-limited run as such; until then it is an exit.
         RunEnd::Exited(status) => (RunEnded::Exited(status), Ok(())),
+        RunEnd::RateLimited => (RunEnded::Exited(0), Ok(())),
         RunEnd::Failed(failure) => {
             let request = request_of(env, run, repo);
             (

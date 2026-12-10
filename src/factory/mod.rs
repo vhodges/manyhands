@@ -57,7 +57,7 @@ pub use choose::{
 };
 pub use config::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
-    RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
+    Rails, RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;

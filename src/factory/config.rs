@@ -30,6 +30,16 @@ const WORKER_NAME_LIMIT: usize = 64;
 const DEFAULT_INTERVAL: u64 = 300;
 /// The shortest and longest poll interval, in seconds.
 const INTERVAL_RANGE: std::ops::RangeInclusive<i64> = 60..=86_400;
+/// The shortest and longest run timeout and backoff, in minutes.
+const MINUTES_RANGE: std::ops::RangeInclusive<i64> = 1..=1440;
+/// The fewest and most runs a ticket may be given.
+const RUNS_RANGE: std::ops::RangeInclusive<i64> = 1..=1000;
+/// The run timeout, in minutes, when the file gives none.
+const DEFAULT_RUN_TIMEOUT_MINUTES: u64 = 180;
+/// The most counted runs of a ticket when the file gives none.
+const DEFAULT_MAX_RUNS: u32 = 15;
+/// The rate-limit backoff, in minutes, when the file gives none.
+const DEFAULT_BACKOFF_MINUTES: u64 = 30;
 
 /// The template `factory setup` writes when there is no file: every line a
 /// comment. A line of prose starts with `##`; an example starts with a
@@ -45,6 +55,15 @@ pub const CONFIG_TEMPLATE: &str = "\
 ##
 ## Seconds between polls, from 60 to 86400. The default is 300.
 # poll_interval_seconds = 300
+##
+## Minutes a run may go on before it is ended, from 1 to 1440. The default is 180.
+# run_timeout_minutes = 180
+##
+## Runs a ticket may have, counting those that made no commit, before it is marked stuck, from 1 to 1000. The default is 15.
+# max_runs = 15
+##
+## Minutes a worker begins no run after a rate limit or two failures to start a run, from 1 to 1440. The default is 30.
+# rate_limit_backoff_minutes = 30
 ##
 ## One table per repository. The name is the clone's folder: lower case letters, digits and `-`, starting with a letter. The url is an SSH URL.
 # [[repository]]
@@ -69,6 +88,31 @@ pub struct FactoryConfig {
     pub repositories: Vec<RepositoryEntry>,
     /// The agents that run here and their workers, in file order.
     pub agents: Vec<AgentWorkers>,
+    /// The limits on a ticket's runs.
+    pub rails: Rails,
+}
+
+/// The rails (K-8): how long a run may take, how many runs a ticket may
+/// count, and how long a worker rests after a rate limit or two host
+/// failures. The defaults are 180 minutes, 15 runs and 30 minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rails {
+    /// The longest a run may go on before it is ended.
+    pub run_timeout: Duration,
+    /// The most counted runs a ticket may have before it is stuck.
+    pub max_runs: u32,
+    /// How long a worker begins no run after its backoff starts.
+    pub rate_limit_backoff: Duration,
+}
+
+impl Default for Rails {
+    fn default() -> Self {
+        Self {
+            run_timeout: Duration::from_secs(DEFAULT_RUN_TIMEOUT_MINUTES * 60),
+            max_runs: DEFAULT_MAX_RUNS,
+            rate_limit_backoff: Duration::from_secs(DEFAULT_BACKOFF_MINUTES * 60),
+        }
+    }
 }
 
 /// One `[[repository]]` table.
@@ -276,6 +320,7 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
     let mut operator = None;
     let mut notify = None;
     let mut interval = None;
+    let mut rails = Rails::default();
     let mut repositories = None;
     let mut agents = Vec::new();
     for (key, item) in document.iter() {
@@ -283,6 +328,21 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
             "operator" => operator = reader.operator(item),
             "notify" => notify = reader.notify(item),
             "poll_interval_seconds" => interval = reader.interval(item),
+            "run_timeout_minutes" => {
+                if let Some(minutes) = reader.bounded(key, item, &MINUTES_RANGE) {
+                    rails.run_timeout = Duration::from_secs(minutes * 60);
+                }
+            }
+            "max_runs" => {
+                if let Some(runs) = reader.bounded(key, item, &RUNS_RANGE) {
+                    rails.max_runs = u32::try_from(runs).unwrap_or(DEFAULT_MAX_RUNS);
+                }
+            }
+            "rate_limit_backoff_minutes" => {
+                if let Some(minutes) = reader.bounded(key, item, &MINUTES_RANGE) {
+                    rails.rate_limit_backoff = Duration::from_secs(minutes * 60);
+                }
+            }
             "repository" => repositories = Some(reader.repositories(item)),
             "agents" => agents = reader.agents(item),
             other => reader.add(other, ConfigProblemCode::UnknownKey),
@@ -305,6 +365,7 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
             poll_interval: Duration::from_secs(interval.unwrap_or(DEFAULT_INTERVAL)),
             repositories,
             agents,
+            rails,
         }),
         _ => unreachable!("a key that is absent or wrong is a problem"),
     }
@@ -388,15 +449,26 @@ impl Reader {
     }
 
     fn interval(&mut self, item: &Item) -> Option<u64> {
-        let Some(seconds) = item.as_value().and_then(Value::as_integer) else {
-            self.add("poll_interval_seconds", ConfigProblemCode::WrongType);
+        self.bounded("poll_interval_seconds", item, &INTERVAL_RANGE)
+    }
+
+    /// The integer a value holds when it is within `range` (`wrong_type`
+    /// when it is not an integer, `out_of_range` when it is outside).
+    fn bounded(
+        &mut self,
+        key: &str,
+        item: &Item,
+        range: &std::ops::RangeInclusive<i64>,
+    ) -> Option<u64> {
+        let Some(number) = item.as_value().and_then(Value::as_integer) else {
+            self.add(key, ConfigProblemCode::WrongType);
             return None;
         };
-        if !INTERVAL_RANGE.contains(&seconds) {
-            self.add("poll_interval_seconds", ConfigProblemCode::OutOfRange);
+        if !range.contains(&number) {
+            self.add(key, ConfigProblemCode::OutOfRange);
             return None;
         }
-        u64::try_from(seconds).ok()
+        u64::try_from(number).ok()
     }
 
     /// Every `[[repository]]` table, or the problems of those that are not

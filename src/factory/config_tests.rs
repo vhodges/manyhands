@@ -3,8 +3,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use super::{
-    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, FactoryConfig, RepositoryEntry,
-    RepositoryUrl, parse_factory_config, read_factory_config, valid_worker_name,
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, FactoryConfig, Rails,
+    RepositoryEntry, RepositoryUrl, parse_factory_config, read_factory_config, valid_worker_name,
 };
 
 /// A row: its label, the text, and the (key, code) pairs it must give.
@@ -79,6 +79,7 @@ fn the_settings_parse() {
             workers("implementer", &["Grace Hopper", "Ada"]),
             workers("reviewer", &["Seven of Nine"]),
         ],
+        rails: Rails::default(),
     };
     assert_eq!(parse_factory_config(full), Ok(expected));
 
@@ -97,6 +98,7 @@ fn the_settings_parse() {
         poll_interval: Duration::from_secs(300),
         repositories: vec![entry("hub", "git@example.com:org/hub.git")],
         agents: Vec::new(),
+        rails: Rails::default(),
     };
     assert_eq!(parse_factory_config(&minimal), Ok(expected));
 
@@ -123,6 +125,169 @@ fn the_settings_parse() {
     assert!(config.notify.is_some());
     assert!(!config.repositories.is_empty());
     assert!(!config.agents.is_empty());
+}
+
+/// A row of the rails table: its label, the line the file gains, and the
+/// rails it gives or the (key, code) pairs that refuse it.
+type RailsRow = (
+    &'static str,
+    &'static str,
+    Result<Rails, Vec<(String, &'static str)>>,
+);
+
+/// The rails keys: what the rows of the table give, as `Rails` or as the
+/// (key, code) pairs that refuse them.
+#[test]
+fn the_rails_keys_parse() {
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+    let rails = |timeout: u64, runs: u32, backoff: u64| {
+        Ok(Rails {
+            run_timeout: minutes(timeout),
+            max_runs: runs,
+            rate_limit_backoff: minutes(backoff),
+        })
+    };
+    let refused = |key: &'static str, code: &'static str| Err(vec![(key.to_owned(), code)]);
+    // Each row is a line the file gains; a control row pins what stays as it
+    // is.
+    let table: Vec<RailsRow> = vec![
+        ("absent keys (control)", "", rails(180, 15, 30)),
+        (
+            "run_timeout_minutes = 1",
+            "run_timeout_minutes = 1\n",
+            rails(1, 15, 30),
+        ),
+        (
+            "run_timeout_minutes = 1440",
+            "run_timeout_minutes = 1440\n",
+            rails(1440, 15, 30),
+        ),
+        ("max_runs = 1", "max_runs = 1\n", rails(180, 1, 30)),
+        ("max_runs = 1000", "max_runs = 1000\n", rails(180, 1000, 30)),
+        (
+            "rate_limit_backoff_minutes = 1",
+            "rate_limit_backoff_minutes = 1\n",
+            rails(180, 15, 1),
+        ),
+        (
+            "rate_limit_backoff_minutes = 1440",
+            "rate_limit_backoff_minutes = 1440\n",
+            rails(180, 15, 1440),
+        ),
+        (
+            "all three",
+            "run_timeout_minutes = 5\nmax_runs = 6\nrate_limit_backoff_minutes = 7\n",
+            rails(5, 6, 7),
+        ),
+        (
+            "a zero timeout",
+            "run_timeout_minutes = 0\n",
+            refused("run_timeout_minutes", "out_of_range"),
+        ),
+        (
+            "a timeout of 1441",
+            "run_timeout_minutes = 1441\n",
+            refused("run_timeout_minutes", "out_of_range"),
+        ),
+        (
+            "a negative timeout",
+            "run_timeout_minutes = -1\n",
+            refused("run_timeout_minutes", "out_of_range"),
+        ),
+        (
+            "zero runs",
+            "max_runs = 0\n",
+            refused("max_runs", "out_of_range"),
+        ),
+        (
+            "1001 runs",
+            "max_runs = 1001\n",
+            refused("max_runs", "out_of_range"),
+        ),
+        (
+            "a zero backoff",
+            "rate_limit_backoff_minutes = 0\n",
+            refused("rate_limit_backoff_minutes", "out_of_range"),
+        ),
+        (
+            "a backoff of 1441",
+            "rate_limit_backoff_minutes = 1441\n",
+            refused("rate_limit_backoff_minutes", "out_of_range"),
+        ),
+        (
+            "a string timeout",
+            "run_timeout_minutes = \"180\"\n",
+            refused("run_timeout_minutes", "wrong_type"),
+        ),
+        (
+            "a float timeout",
+            "run_timeout_minutes = 1.5\n",
+            refused("run_timeout_minutes", "wrong_type"),
+        ),
+        (
+            "a string max_runs",
+            "max_runs = \"15\"\n",
+            refused("max_runs", "wrong_type"),
+        ),
+        (
+            "a float max_runs",
+            "max_runs = 15.0\n",
+            refused("max_runs", "wrong_type"),
+        ),
+        (
+            "a string backoff",
+            "rate_limit_backoff_minutes = \"30\"\n",
+            refused("rate_limit_backoff_minutes", "wrong_type"),
+        ),
+        (
+            "a float backoff",
+            "rate_limit_backoff_minutes = 30.5\n",
+            refused("rate_limit_backoff_minutes", "wrong_type"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, line, expected) in table {
+        let text = format!("{line}{OPERATOR}{REPOSITORY}");
+        let got = match parse_factory_config(&text) {
+            Ok(config) => Ok(config.rails),
+            Err(problems) => Err(pairs(&problems)),
+        };
+        if got != expected {
+            wrong.push(format!("{row}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Each rails key is one commented example line of the template, which is a
+/// line of a valid file once uncommented.
+#[test]
+fn the_template_names_the_rails_keys() {
+    let mut wrong = Vec::new();
+    for key in [
+        "run_timeout_minutes",
+        "max_runs",
+        "rate_limit_backoff_minutes",
+    ] {
+        let examples: Vec<&str> = CONFIG_TEMPLATE
+            .lines()
+            .filter(|line| {
+                line.strip_prefix("# ")
+                    .is_some_and(|rest| rest.starts_with(&format!("{key} = ")))
+            })
+            .collect();
+        let mentions = CONFIG_TEMPLATE.matches(key).count();
+        if examples.len() != 1 || mentions != 1 {
+            wrong.push(format!("{key}: {examples:?}, {mentions} mentions"));
+            continue;
+        }
+        let line = examples[0].strip_prefix("# ").unwrap();
+        let text = format!("{line}\n{OPERATOR}{REPOSITORY}");
+        if parse_factory_config(&text).is_err() {
+            wrong.push(format!("{key}: {line:?} does not parse"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// One row per parse-level code with the key it names, and the order.

@@ -890,6 +890,14 @@ pub(super) enum HostKind {
     /// The run reports a failure to prepare at its first asking, as a host
     /// that never made the worker's clone does.
     PrepareFails,
+    /// The run is prepared, run and packed out as `Instant`'s is, then
+    /// reports no end until it is asked to end, and then `Exited(143)`.
+    #[allow(dead_code)] // Task 8's rails tests use it, and remove this.
+    PatientRun,
+    /// The run is prepared, run and packed out as `Instant`'s is, and ends
+    /// `RateLimited`.
+    #[allow(dead_code)] // Task 8's rails tests use it, and remove this.
+    RateLimited,
 }
 
 /// A run that never reports an end.
@@ -898,6 +906,42 @@ struct NeverEnds;
 impl WorkerRun for NeverEnds {
     fn finished(&mut self) -> Option<RunEnd> {
         None
+    }
+
+    fn end(&mut self, _: Duration) {}
+}
+
+/// A host whose runs are prepared, run and packed out as [`TestHost`]'s are,
+/// and then report no end until they are asked to end (`PatientRun`). It
+/// never sleeps: the test decides when the run ends.
+pub(super) struct PatientHost(pub(super) TestHost);
+
+impl WorkerHost for PatientHost {
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, super::HostFailure> {
+        // The harness has run and the results are packed out, as after any
+        // run, before the run reports anything.
+        self.0.start(run)?;
+        Ok(Box::new(PatientRun { ended: false }))
+    }
+
+    fn pack_out(&mut self, run: &RunRequest) -> Result<(), super::HostFailure> {
+        self.0.pack_out(run)
+    }
+}
+
+/// The run of a [`PatientHost`].
+pub(super) struct PatientRun {
+    /// Whether the run was asked to end.
+    ended: bool,
+}
+
+impl WorkerRun for PatientRun {
+    fn finished(&mut self) -> Option<RunEnd> {
+        self.ended.then_some(RunEnd::Exited(143))
+    }
+
+    fn end(&mut self, _: Duration) {
+        self.ended = true;
     }
 }
 
@@ -943,6 +987,10 @@ impl WorkerRun for HookedRun {
             hook();
         }
         end
+    }
+
+    fn end(&mut self, grace: Duration) {
+        self.inner.end(grace);
     }
 }
 
@@ -1133,6 +1181,8 @@ pub(super) fn drive<R>(
         HostKind::SlowFailing => Box::new(SlowHost::new(harness()).failing_at(FailAt::Prepare)),
         HostKind::Endless => Box::new(EndlessHost),
         HostKind::PrepareFails => Box::new(TestHost::new(harness()).failing_at(FailAt::Prepare)),
+        HostKind::PatientRun => Box::new(PatientHost(TestHost::new(harness_of(opts.script)))),
+        HostKind::RateLimited => Box::new(TestHost::new(harness_of(opts.script)).rate_limited()),
     };
     let mut host = SpyHost {
         inner,

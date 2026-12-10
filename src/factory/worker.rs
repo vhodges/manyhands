@@ -23,6 +23,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use git2::{BranchType, Oid, Repository};
@@ -169,6 +170,8 @@ pub enum RunEnd {
     /// The host failed, with this reason. The dispatcher then calls
     /// [`WorkerHost::pack_out`].
     Failed(HostFailure),
+    /// The harness's rate limit ended the run; the host packed out.
+    RateLimited,
 }
 
 /// A run in progress.
@@ -176,6 +179,12 @@ pub trait WorkerRun {
     /// The run's end, or `None` while it goes on. Once there is an end, every
     /// asking answers the same one.
     fn finished(&mut self) -> Option<RunEnd>;
+
+    /// Ask the host to end the run's harness now: `SIGTERM`, then `SIGKILL`
+    /// once `grace` has passed. Never blocks; the host then packs out as after
+    /// any run, and `finished` reports the end. Ending a run that has ended
+    /// does nothing.
+    fn end(&mut self, grace: Duration);
 }
 
 /// Starts runs.
@@ -407,13 +416,27 @@ struct ScriptedRun {
     end: RunEnd,
     after: u32,
     asked: u32,
+    /// Whether the end has been reported: a run that has ended is not ended
+    /// again.
+    reported: bool,
 }
 
 #[cfg(test)]
 impl WorkerRun for ScriptedRun {
     fn finished(&mut self) -> Option<RunEnd> {
         self.asked = self.asked.saturating_add(1);
-        (self.asked >= self.after).then_some(self.end)
+        let end = (self.asked >= self.after).then_some(self.end);
+        self.reported |= end.is_some();
+        end
+    }
+
+    /// The run ends as a harness does that was sent `SIGTERM`: `Exited(143)`
+    /// at the next asking.
+    fn end(&mut self, _: Duration) {
+        if !self.reported {
+            self.end = RunEnd::Exited(143);
+            self.after = 1;
+        }
     }
 }
 
@@ -433,6 +456,7 @@ pub struct TestHost {
     harness: Box<dyn Harness>,
     fail_at: Option<FailAt>,
     after: u32,
+    rate_limited: bool,
 }
 
 #[cfg(test)]
@@ -442,12 +466,19 @@ impl TestHost {
             harness: Box::new(harness),
             fail_at: None,
             after: 1,
+            rate_limited: false,
         }
     }
 
     /// Fails at `point`.
     pub fn failing_at(mut self, point: FailAt) -> Self {
         self.fail_at = Some(point);
+        self
+    }
+
+    /// Ends its runs `RateLimited`, after the harness and the pack out.
+    pub fn rate_limited(mut self) -> Self {
+        self.rate_limited = true;
         self
     }
 
@@ -468,6 +499,7 @@ impl TestHost {
             HarnessEnd::Failed => return failed(HostFailure::HarnessFailed),
         };
         match self.pack_out(request) {
+            Ok(()) if self.rate_limited => RunEnd::RateLimited,
             Ok(()) => RunEnd::Exited(status),
             Err(failure) => failed(failure),
         }
@@ -482,6 +514,7 @@ impl WorkerHost for TestHost {
             end,
             after: self.after,
             asked: 0,
+            reported: false,
         }))
     }
 
