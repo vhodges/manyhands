@@ -39,8 +39,8 @@ use super::{RunEnded, RunOutcome, WorkerHost, WorkerRun, Workflow};
 use crate::canonical::ItemId;
 use crate::repository::keys::{SessionCredentialProvider, SessionCredentials};
 use crate::repository::{
-    CancellationToken, Clock, DefinitionTip, Mutation, MutationCall, NoProgress, PollOnceInput,
-    RepositoryService, RequestId, TicketOrder,
+    CancellationToken, Clock, ClosureTips, DefinitionTip, Mutation, MutationCall, NoProgress,
+    PollOnceInput, RepositoryService, RequestId, TicketOrder,
 };
 use crate::results::{FailureClass, ResultCode};
 
@@ -105,6 +105,27 @@ pub trait Publisher: Polls {
     /// Asks `request` to stop, so that a further call under it frees the
     /// reservation.
     fn cancel(&mut self, request: &RequestId) -> ResultCode;
+
+    /// Closes `ticket` in the clone at `root` against `tips` under `request`,
+    /// as the factory's own close (K-2): no confirmation, the consent is the
+    /// operator's standing one.
+    fn close(
+        &mut self,
+        root: &Path,
+        ticket: &ItemId,
+        tips: ClosureTips,
+        request: &RequestId,
+    ) -> CloseAnswer;
+}
+
+/// What a close answered: its code, and whether the registry holds an
+/// unfinished closure operation of the ticket after the answer (K-13, ruling
+/// 2-4): a close that stopped for the operator, a transient stop the same
+/// request continues, and a close blocked by an operation already in the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseAnswer {
+    pub code: ResultCode,
+    pub unfinished: bool,
 }
 
 impl<P: SessionCredentialProvider> Publisher for ServicePolls<'_, P> {
@@ -116,6 +137,23 @@ impl<P: SessionCredentialProvider> Publisher for ServicePolls<'_, P> {
 
     fn cancel(&mut self, request: &RequestId) -> ResultCode {
         self.service.cancel_request(*request).code
+    }
+
+    fn close(
+        &mut self,
+        root: &Path,
+        ticket: &ItemId,
+        tips: ClosureTips,
+        request: &RequestId,
+    ) -> CloseAnswer {
+        let envelope =
+            self.service
+                .factory_ticket_close(*request, root, ticket, tips, self.credentials);
+        // Read after the answer: the registry's state, not the envelope's.
+        CloseAnswer {
+            code: envelope.code,
+            unfinished: self.service.factory_close_unfinished(root, ticket),
+        }
     }
 }
 

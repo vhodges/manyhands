@@ -62,8 +62,8 @@ pub use config::{
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
-    Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
-    Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+    CloseAnswer, Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult,
+    Polls, Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
 };
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,

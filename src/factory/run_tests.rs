@@ -50,17 +50,17 @@ use super::run::{self, calls};
 use super::table_tests::{Checks, Rows};
 use super::worker::{FailAt, FakeHarness, HarnessEnd, HarnessInvocation, SlowHost, TestHost};
 use super::{
-    Dispatcher, DispatcherOptions, Event, EventKind, FactoryConfig, FactoryIdentity, FactoryLock,
-    GuardPass, OwedKind, Polls, Publisher, RecordsSnapshot, RepositoryUrl, RunEnd, RunEnded,
-    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, ServicePolls, StepChange, StopKind,
-    StopReason, TickResult, TicketChange, TicketFlag, WorkerHost, WorkerRun,
+    CloseAnswer, Dispatcher, DispatcherOptions, Event, EventKind, FactoryConfig, FactoryIdentity,
+    FactoryLock, GuardPass, OwedKind, Polls, Publisher, RecordsSnapshot, RepositoryUrl, RunEnd,
+    RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, ServicePolls, StepChange,
+    StopKind, StopReason, TickResult, TicketChange, TicketFlag, WorkerHost, WorkerRun,
 };
 use crate::canonical::ItemId;
 use crate::repository::keys::SessionCredentials;
 use crate::repository::transport::local_remote::{LocalRemoteGuard, NoPassphrase, redirect};
 use crate::repository::{
-    AuthoringKind, BringIn, BringInPlan, CancellationToken, Clock, CommentAddInput, Mutation,
-    MutationCall, NoProgress, OperationId, PollOnceInput, RefreshRepositoryRequest,
+    AuthoringKind, BringIn, BringInPlan, CancellationToken, Clock, ClosureTips, CommentAddInput,
+    Mutation, MutationCall, NoProgress, OperationId, PollOnceInput, RefreshRepositoryRequest,
     RegisterSharedKeyOutcome, RegisterSharedKeyRequest, RelationshipWrite, RepositoryService,
     RequestId, SharedKeyOwnership, SystemClock, TicketCreateInput, TicketDraft, TicketFieldsWrite,
     TicketSaveInput,
@@ -851,6 +851,16 @@ impl Publisher for Wire<'_> {
             .log
             .push(Sent::Cancel { request: *request });
         self.real.cancel(request)
+    }
+
+    fn close(
+        &mut self,
+        root: &Path,
+        ticket: &ItemId,
+        tips: ClosureTips,
+        request: &RequestId,
+    ) -> CloseAnswer {
+        self.real.close(root, ticket, tips, request)
     }
 }
 

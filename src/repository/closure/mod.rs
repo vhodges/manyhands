@@ -743,7 +743,6 @@ impl RepositoryService {
     /// `close_ticket_observed`, closing against `tips` and no other commits:
     /// it never merges into the ticket's branch or the primary what moved
     /// after them, and ends each stop as K-1's table says (Cycle 06c).
-    #[cfg_attr(not(test), expect(dead_code))] // Task 2's dispatcher calls it.
     pub(super) fn close_ticket_expecting<P: SessionCredentialProvider>(
         &self,
         request: CloseTicketRequest,
