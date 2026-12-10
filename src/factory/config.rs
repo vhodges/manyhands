@@ -18,10 +18,8 @@ use std::{
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use super::{
-    DISPATCHER_NAME, RepositoryUrl,
-    agent::is_valid_name,
-    is_factory_address,
-    sandbox::{first_executable, is_executable_file},
+    DISPATCHER_NAME, RepositoryUrl, agent::is_valid_name, is_factory_address,
+    sandbox::is_executable_file,
 };
 use crate::canonical::is_valid_identity;
 
@@ -324,22 +322,24 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 }
 
 /// The folders the sandbox mounts whatever `sandbox_paths` says (K-2).
-const MOUNTED: [&str; 8] = [
+const MOUNTED: [&str; 10] = [
     "/usr",
     "/bin",
     "/sbin",
     "/lib",
     "/lib32",
     "/lib64",
+    "/etc",
     "/nix/store",
+    "/nix/var/nix/profiles",
     "/run/current-system",
 ];
 
 /// The harnesses of `config` this machine can run (K-12): those whose program
 /// (the first argument of `command`) is a regular executable file, as an
-/// absolute path or found on the absolute entries of `path`, and which, with
-/// its links resolved, lies in a folder the sandbox mounts or in one of the
-/// `allowed` entries (as [`refuse_sandbox_paths`] answers them).
+/// absolute path or found on the absolute entries of `path`, both where it is
+/// found and with its links resolved lying in a folder the sandbox mounts or
+/// in one of the `allowed` entries (as [`refuse_sandbox_paths`] answers them).
 pub fn runnable_harnesses(
     config: &FactoryConfig,
     allowed: &[PathBuf],
@@ -358,21 +358,39 @@ pub fn runnable_harnesses(
         .collect()
 }
 
+/// Whether the sandbox finds `program` running: the first candidate it can
+/// see is an executable regular file. Inside the sandbox a program is found
+/// through the sandbox's own folders, so a candidate counts only when the path
+/// it is found at lies, by its components, in a mounted folder or an allowed
+/// entry, and its fully resolved path lies in one too. A candidate the sandbox
+/// cannot see, such as one in `~/.local/bin`, is passed over for a later one
+/// that it can.
 fn program_is_mounted(program: &str, allowed: &[PathBuf], path: &OsStr) -> bool {
     let named = Path::new(program);
-    let found = if named.is_absolute() {
-        is_executable_file(named).then(|| named.to_owned())
-    } else if program.contains('/') {
-        None
-    } else {
-        first_executable(path, program)
+    let seen = |candidate: &Path| {
+        is_executable_file(candidate)
+            && lies_in_mounted(candidate, allowed)
+            && fs::canonicalize(candidate).is_ok_and(|resolved| lies_in_mounted(&resolved, allowed))
     };
-    found
-        .and_then(|found| fs::canonicalize(found).ok())
-        .is_some_and(|resolved| {
-            MOUNTED.iter().any(|folder| resolved.starts_with(folder))
-                || allowed.iter().any(|entry| resolved.starts_with(entry))
-        })
+    if named.is_absolute() {
+        seen(named)
+    } else if program.contains('/') {
+        false
+    } else {
+        std::env::split_paths(path)
+            .filter(|directory| directory.is_absolute())
+            .any(|directory| seen(&directory.join(program)))
+    }
+}
+
+/// Whether `path`, as written, lies in a folder the sandbox mounts or in an
+/// allowed entry. A `..` component makes the written path say nothing.
+fn lies_in_mounted(path: &Path, allowed: &[PathBuf]) -> bool {
+    !path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+        && (MOUNTED.iter().any(|folder| path.starts_with(folder))
+            || allowed.iter().any(|entry| path.starts_with(entry)))
 }
 
 /// One `[[repository]]` table.

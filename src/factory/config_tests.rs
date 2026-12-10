@@ -1116,8 +1116,9 @@ fn harness_commands_expand() {
 }
 
 /// Which harnesses this machine can run: a program that is a regular
-/// executable file, as an absolute path or on `PATH`'s absolute entries, whose
-/// links resolve into a folder the sandbox mounts or an allowed entry.
+/// executable file, as an absolute path or on `PATH`'s absolute entries, both
+/// found at a path in a folder the sandbox mounts or an allowed entry and with
+/// its links resolved there; the first copy the sandbox can see counts.
 #[cfg(target_os = "linux")]
 #[test]
 fn runnable_harnesses_need_a_mounted_program() {
@@ -1141,6 +1142,7 @@ fn runnable_harnesses_need_a_mounted_program() {
     program(&mounted, "twin", 0o755);
     symlink(mounted.join("inside"), outside.join("points-in")).unwrap();
     symlink(outside.join("elsewhere"), mounted.join("points-out")).unwrap();
+    symlink(&outside, mounted.join("through")).unwrap();
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let search =
         std::env::join_paths([Path::new("relative/bin"), Path::new(""), &mounted, &outside])
@@ -1166,9 +1168,14 @@ fn runnable_harnesses_need_a_mounted_program() {
             false,
         ),
         (
-            "a link into it from outside",
+            "a link into it, found at a path the sandbox lacks",
             text(&outside.join("points-in")),
-            true,
+            false,
+        ),
+        (
+            "found in a mounted folder through a link to one that is not",
+            text(&mounted.join("through").join("elsewhere")),
+            false,
         ),
         ("relative with a slash", "mounted/inside".to_owned(), false),
         ("a system program by path", "/bin/sh".to_owned(), true),
@@ -1192,10 +1199,23 @@ fn runnable_harnesses_need_a_mounted_program() {
     let system: Vec<usize> = (0..programs.len())
         .filter(|index| got.contains(&format!("h{index}")))
         .collect();
-    if system != [12, 13] {
+    let last = programs.len() - 1;
+    if system != [last - 1, last] {
         wrong.push(format!(
             "with no allowed entry and /bin on the path: {system:?}"
         ));
+    }
+    // A copy the sandbox cannot see, earlier on the path, does not hide one it
+    // can see later; one it cannot see at all stays unrunnable.
+    let mut config = parse_factory_config(&file("", "")).expect("a valid file");
+    config.harnesses = vec![
+        spec("shadowed", &["twin", "{prompt}"], &[]),
+        spec("unseen", &["elsewhere", "{prompt}"], &[]),
+    ];
+    let early = std::env::join_paths([&outside, &mounted]).unwrap();
+    let got = runnable_harnesses(&config, std::slice::from_ref(&mounted), &early);
+    if got.iter().map(String::as_str).collect::<Vec<_>>() != ["shadowed"] {
+        wrong.push(format!("an unmounted copy first on the path: {got:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

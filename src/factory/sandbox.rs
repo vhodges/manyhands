@@ -61,7 +61,7 @@ impl Tools {
 
 /// The first absolute entry of `path` holding an executable regular file
 /// called `name`. Relative and empty entries never count.
-pub(super) fn first_executable(path: &OsStr, name: &str) -> Option<PathBuf> {
+fn first_executable(path: &OsStr, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(name))
