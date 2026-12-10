@@ -667,6 +667,13 @@ fn the_harness_cannot_start(tools: &Tools, how: &str) -> Result<(), String> {
                 ..fixture.tools.clone()
             });
         }
+        "pasta starts but cannot set itself up" => {
+            // It never runs its command: no `launch`, no marker, no info.
+            options.tools = Some(Tools {
+                pasta: fixture.tool_script("pasta-fails", "echo 'pasta: no namespace' >&2\nexit 1"),
+                ..fixture.tools.clone()
+            });
+        }
         "launch cannot open its info file" => {
             // The folder cannot be removed as a file and cannot be opened as
             // one, so `launch` fails its descriptors and writes its marker.
@@ -678,6 +685,12 @@ fn the_harness_cannot_start(tools: &Tools, how: &str) -> Result<(), String> {
     let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
     ends_with(end, RunEnd::Failed(HostFailure::HarnessFailed))?;
     ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    if how == "launch cannot open its info file" {
+        ensure!(
+            present(&fixture.control().join("launch-failed-harness")),
+            "launch did not fail on its info file (no marker)"
+        );
+    }
     Ok(())
 }
 
@@ -689,6 +702,12 @@ fn a_stage_whose_launch_fails(tools: &Tools, stage: &str) -> Result<(), String> 
     fs::create_dir(fixture.control().join(format!("info-{stage}"))).expect("a folder");
     let mut host = fixture.host(scripted(": > \"$HOME/ran\""));
     let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+    // The folder was left for `launch`, which failed on it and wrote its
+    // marker: the row reaches `launch`'s own failure.
+    ensure!(
+        present(&fixture.control().join(format!("launch-failed-{stage}"))),
+        "launch did not fail on its info file (no marker)"
+    );
     match stage {
         "prepare" => {
             ends_with(end, RunEnd::Failed(HostFailure::PrepareFailed))?;
@@ -743,11 +762,9 @@ fn a_mask_refuses_a_stage(tools: &Tools, stage: &str) -> Result<(), String> {
     };
     options.read_only.push(entry.clone());
     let mut host = fixture.host(options);
+    // "As if it had failed itself" (K-7): `start` returns a run, whose end is
+    // the stage's failure; `start`'s own refusal is the unknown harness's only.
     match host.start(&fixture.request(HARNESS)) {
-        // `prepare` is the only stage `start` spawns.
-        Err(failure) if stage == "prepare" => {
-            ensure!(failure == wanted, "start answered {failure}");
-        }
         Err(failure) => return Err(format!("start answered {failure}")),
         Ok(mut run) => {
             let end = drive(run.as_mut(), &mut || Ok(()))?;
@@ -816,6 +833,27 @@ fn pack_cannot_write(tools: &Tools) -> Result<(), String> {
     });
     let _ = fs::set_permissions(fixture.out(), fs::Permissions::from_mode(0o700));
     ends_with(ended?, RunEnd::Failed(HostFailure::PackFailed))
+}
+
+/// The `launch` of `pack` can write neither its info file nor its marker (the
+/// control folder is read-only): its 125 alone is `failed:pack_failed`, not
+/// the worker's fault (design checkpoint ruling).
+fn pack_launch_without_a_marker(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let gate = Gate::new(&fixture);
+    let mut host = fixture.host(scripted(&gate.script(0)));
+    let control = fixture.control().to_owned();
+    let ended = run_gated(&mut host, &fixture.request(HARNESS), &gate, || {
+        fs::set_permissions(&control, fs::Permissions::from_mode(0o500))
+            .map_err(|error| error.kind().to_string())
+    });
+    let _ = fs::set_permissions(&control, fs::Permissions::from_mode(0o700));
+    ends_with(ended?, RunEnd::Failed(HostFailure::PackFailed))?;
+    ensure!(
+        !present(&control.join("launch-failed-pack")),
+        "launch wrote its marker"
+    );
+    Ok(())
 }
 
 /// `pack`'s home is private and on the sandbox's own temporary folder: a work
@@ -962,10 +1000,8 @@ fn the_log_has_no_escapes(tools: &Tools) -> Result<(), String> {
         );
     }
     ensure!(
-        lines
-            .iter()
-            .any(|line| line.ends_with('c') && !line.contains("evil")),
-        "the title sequence's text is in the log: {lines:?}"
+        lines.contains(&"c"),
+        "the title sequence is not removed whole: {lines:?}"
     );
     Ok(())
 }
@@ -1117,6 +1153,7 @@ fn rows() -> Vec<Row> {
     ];
     for how in [
         "pasta cannot be started",
+        "pasta starts but cannot set itself up",
         "the host's addresses cannot be read",
         "launch cannot add a rule",
         "launch cannot open its info file",
@@ -1128,6 +1165,9 @@ fn rows() -> Vec<Row> {
                     "K-7 the harness: the host's addresses cannot be read"
                 }
                 "launch cannot add a rule" => "K-7 the harness: launch cannot add a rule",
+                "pasta starts but cannot set itself up" => {
+                    "K-7 the harness: pasta starts but cannot set itself up"
+                }
                 _ => "K-7 the harness: launch cannot open its info file",
             },
             move |tools| the_harness_cannot_start(tools, how),
@@ -1173,6 +1213,10 @@ fn rows() -> Vec<Row> {
     }
     rows.push(row("K-7 pack exits 3", pack_is_not_this_run));
     rows.push(row("K-7 pack cannot write out/", pack_cannot_write));
+    rows.push(row(
+        "K-7 the launch of pack can write neither its info file nor its marker",
+        pack_launch_without_a_marker,
+    ));
     rows.push(row(
         "K-7 pack's home is private: no home folder in the work folder",
         pack_needs_no_home_in_the_work_folder,
@@ -1221,4 +1265,1451 @@ fn a_run_and_its_stages() {
         }
     }
     assert!(failures.is_empty(), "rows failed:\n{}", failures.join("\n"));
+}
+
+// The design checkpoint (Task 6a, Step 2) ------------------------------------
+//
+// Design F-15's experiments 1 to 3 and 6 to 10, U-6 and U-7, repeated in real
+// sandboxes built by `sandbox::command` and started here, without the host:
+// each row shows the fact a mechanism of design Part D or Part B rests on.
+// Where a row's claim could be untrue on another machine, a control variant
+// shows that the row can fail. DNS and outbound connections need the
+// internet and are records of the Task 6a report, not rows (R-21).
+
+/// The variable that makes [`experiment_child`] run: a JSON object with the
+/// `action`, the `result` file and the action's own fields.
+const EXPERIMENT: &str = "MANYHANDS_HOST_TEST_EXPERIMENT";
+/// The worker program inside every sandbox.
+const PROGRAM_INSIDE: &str = "/run/manyhands/bin/manyhands-cli";
+
+/// What a harness-shaped sandbox's experiment runs inside: the test binary,
+/// read-only at the program's path (F-15 8), doing what [`EXPERIMENT`] says.
+#[test]
+fn experiment_child() {
+    let Some(json) = std::env::var_os(EXPERIMENT) else {
+        return;
+    };
+    let asked: serde_json::Value =
+        serde_json::from_str(&json.to_string_lossy()).expect("the experiment is JSON");
+    let result = PathBuf::from(asked["result"].as_str().expect("a result file"));
+    let text = |key: &str| asked[key].as_str().unwrap_or_default().to_owned();
+    match asked["action"].as_str().unwrap_or_default() {
+        "connect" => {
+            let mut lines = String::new();
+            for target in asked["targets"].as_array().cloned().unwrap_or_default() {
+                let target = target.as_str().unwrap_or_default().to_owned();
+                let outcome = match inside_address(&target) {
+                    Some(address) => connect_outcome(std::net::TcpStream::connect_timeout(
+                        &address,
+                        Duration::from_secs(1),
+                    )),
+                    None => "no-address".to_owned(),
+                };
+                lines.push_str(&format!("{target} {outcome}\n"));
+            }
+            let _ = fs::write(&result, lines);
+        }
+        "listen" => {
+            let port: u16 = text("port").parse().unwrap_or(0);
+            let listener = std::net::TcpListener::bind(("::", port))
+                .or_else(|_| std::net::TcpListener::bind(("0.0.0.0", port)));
+            let Ok(listener) = listener else {
+                let _ = fs::write(&result, "no-listener\n");
+                std::process::exit(0);
+            };
+            let _ = listener.set_nonblocking(true);
+            let _ = fs::write(&result, "listening\n");
+            for _ in 0..500 {
+                if listener.accept().is_ok() {
+                    let _ = fs::write(&result, "listening\naccepted\n");
+                }
+                std::thread::sleep(STEP);
+            }
+        }
+        "keyring" => {
+            use super::process::{KeyringCall, keyring_call};
+            let mut lines = String::new();
+            for call in [
+                KeyringCall::Keyctl,
+                KeyringCall::AddKey,
+                KeyringCall::RequestKey,
+            ] {
+                let answer = match keyring_call(call) {
+                    Ok(()) => "ok".to_owned(),
+                    Err(error) if error.raw_os_error() == Some(libc::EPERM) => "eperm".to_owned(),
+                    Err(error) => format!("errno-{}", error.raw_os_error().unwrap_or(0)),
+                };
+                lines.push_str(&format!("{} {answer}\n", call.name()));
+            }
+            let _ = fs::write(&result, lines);
+        }
+        "hold" => {
+            // Memory that takes the kernel a while to free when the process
+            // is killed, so that a namespace's teardown can be seen.
+            let held = vec![1u8; 512 << 20];
+            let _ = fs::write(&result, format!("held {}\n", held.len()));
+            for _ in 0..3_000 {
+                std::thread::sleep(STEP);
+            }
+            std::hint::black_box(&held);
+        }
+        "git" => {
+            let _ = fs::write(&result, "opening\n");
+            let opened = git2::Repository::open(text("repository"))
+                .and_then(|repository| repository.config().map(|_| ()));
+            let _ = fs::write(&result, format!("opening\nreturned {}\n", opened.is_ok()));
+        }
+        other => {
+            let _ = fs::write(&result, format!("no such action {other}\n"));
+        }
+    }
+    std::process::exit(0);
+}
+
+/// `target` as an address inside the sandbox: `gateway:<port>` is the
+/// namespace's default IPv4 gateway, and an IPv6 address written with `%` is
+/// given the first interface that is not loopback as its scope.
+fn inside_address(target: &str) -> Option<std::net::SocketAddr> {
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV6};
+    if let Some(port) = target.strip_prefix("gateway:") {
+        let routes = fs::read_to_string("/proc/net/route").ok()?;
+        let gateway = routes.lines().skip(1).find_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields.get(1) == Some(&"00000000"))
+                .then(|| u32::from_str_radix(fields.get(2)?, 16).ok())
+                .flatten()
+        })?;
+        return Some(SocketAddr::from((
+            Ipv4Addr::from(gateway.swap_bytes()),
+            port.parse().ok()?,
+        )));
+    }
+    if let Some((address, port)) = target
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("%]:"))
+    {
+        let interfaces = fs::read_to_string("/proc/net/if_inet6").ok()?;
+        let scope = interfaces.lines().find_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields.get(5) != Some(&"lo"))
+                .then(|| u32::from_str_radix(fields.get(1)?, 16).ok())
+                .flatten()
+        })?;
+        return Some(SocketAddr::V6(SocketAddrV6::new(
+            address.parse().ok()?,
+            port.parse().ok()?,
+            0,
+            scope,
+        )));
+    }
+    target.parse().ok()
+}
+
+fn connect_outcome(connected: std::io::Result<std::net::TcpStream>) -> String {
+    match connected {
+        Ok(_) => "ok".to_owned(),
+        Err(error) => match error.raw_os_error() {
+            Some(libc::EACCES) => "eacces".to_owned(),
+            Some(libc::ECONNREFUSED) => "refused".to_owned(),
+            Some(libc::ENETUNREACH | libc::EHOSTUNREACH) => "unreachable".to_owned(),
+            _ if error.kind() == std::io::ErrorKind::TimedOut => "timeout".to_owned(),
+            Some(code) => format!("errno-{code}"),
+            None => format!("{:?}", error.kind()),
+        },
+    }
+}
+
+/// A worker's folders, its control folder and the tools, for sandboxes this
+/// test starts itself.
+struct Lab {
+    root: TempDir,
+    tools: Tools,
+    work: PathBuf,
+    control: PathBuf,
+    mounts: super::sandbox::WorkerMounts,
+}
+
+/// What one sandbox of a row differs in.
+#[derive(Default)]
+struct Sandboxed {
+    blocked: Vec<super::sandbox::Blocked>,
+    read_only: Vec<PathBuf>,
+    resolv: Option<PathBuf>,
+    extra: Vec<(OsString, OsString)>,
+}
+
+impl Lab {
+    fn new(tools: &Tools) -> Lab {
+        use super::sandbox::{Mount, WorkerMounts};
+        let root = TempDir::new().expect("a scratch folder");
+        let work = root.path().join("workers/w");
+        for folder in ["repo", "data", "home", "build", "cache"] {
+            fs::create_dir_all(work.join(folder)).expect("a work folder");
+        }
+        let control = root.path().join("exchange/w");
+        for folder in ["in", "out"] {
+            fs::create_dir_all(control.join(folder)).expect("an exchange folder");
+        }
+        fs::write(control.join("resolv.conf"), "nameserver 198.18.0.53\n").expect("resolv.conf");
+        let mount = |path: PathBuf| Mount {
+            source: path.clone(),
+            target: path,
+        };
+        let mounts = WorkerMounts {
+            work: mount(work.clone()),
+            input: mount(control.join("in")),
+            output: mount(control.join("out")),
+        };
+        Lab {
+            root,
+            tools: tools.clone(),
+            work,
+            control,
+            mounts,
+        }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.work.join("home")
+    }
+
+    fn out(&self) -> PathBuf {
+        self.control.join("out")
+    }
+
+    /// The canonical `ip`, which the sandbox sees in the Nix store.
+    fn ip(&self) -> PathBuf {
+        fs::canonicalize(&self.tools.ip).unwrap_or_else(|_| self.tools.ip.clone())
+    }
+
+    fn command(
+        &self,
+        shape: super::sandbox::Shape,
+        inner: &[OsString],
+        how: &Sandboxed,
+    ) -> super::sandbox::SandboxCommand {
+        use super::sandbox::{SandboxSpec, Shape, command};
+        let mut extra = how.extra.clone();
+        if let Some(value) = std::env::var_os("LD_LIBRARY_PATH") {
+            extra.push((OsString::from("LD_LIBRARY_PATH"), value));
+        }
+        let program = WorkerProgram {
+            path: std::env::current_exe().expect("the test binary"),
+            prefix: ["--exact", "factory::host_tests::stage_child", "--nocapture"]
+                .map(OsString::from)
+                .to_vec(),
+            selector: StageSelector::Variable,
+            extra,
+        };
+        let own = fs::metadata("/proc/self").expect("/proc/self");
+        let passed: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let masks = masks(&how.read_only).expect("no refused name");
+        let chdir = match shape {
+            Shape::Harness => self.work.join("repo"),
+            Shape::Prepare | Shape::Pack => self.work.clone(),
+        };
+        let spec = SandboxSpec {
+            shape,
+            tools: &self.tools,
+            program: &program,
+            mounts: &self.mounts,
+            control: &self.control,
+            read_only: &how.read_only,
+            masks: &masks,
+            nix_daemon: false,
+            resolv_target: how.resolv.as_deref(),
+            blocked: &how.blocked,
+            chdir: &chdir,
+            uid: own.uid(),
+            gid: own.gid(),
+            passed: &passed,
+        };
+        command(&spec, inner)
+    }
+
+    /// A harness-shaped sandbox running `inner`, with the host's addresses
+    /// prohibited and `resolv.conf` bound where `/etc/resolv.conf` leads.
+    fn harness(&self, inner: &[OsString], extra: Vec<(OsString, OsString)>) -> Started {
+        let how = Sandboxed {
+            blocked: host_blocked(&self.tools.ip),
+            resolv: Some(super::sandbox::resolv_target(Path::new("/etc/resolv.conf"))),
+            extra,
+            ..Sandboxed::default()
+        };
+        self.start(&self.command(super::sandbox::Shape::Harness, inner, &how))
+    }
+
+    /// Starts `command` as the host would: its own process group, standard
+    /// input `/dev/null`, its output into `<root>/output-<n>`.
+    fn start(&self, command: &super::sandbox::SandboxCommand) -> Started {
+        use std::os::unix::process::CommandExt;
+        let output = self
+            .root
+            .path()
+            .join(format!("output-{}", names(self.root.path()).len()));
+        let file = File::create(&output).expect("an output file");
+        let child = Command::new(&command.program)
+            .args(&command.args)
+            .env_clear()
+            .envs(command.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(file.try_clone().expect("the file again")))
+            .stderr(Stdio::from(file))
+            .process_group(0)
+            .spawn()
+            .expect("the sandbox's first process starts");
+        Started { child, output }
+    }
+
+    /// A harness running the experiment child with `asked` (to which the
+    /// result file is added), until it ends; the result's text.
+    fn experiment(&self, mut asked: serde_json::Value) -> Result<String, String> {
+        let result = self.home().join("result");
+        asked["result"] = serde_json::Value::from(result.display().to_string());
+        let mut started = self.harness(
+            &experiment_inner(),
+            vec![(
+                OsString::from(EXPERIMENT),
+                OsString::from(asked.to_string()),
+            )],
+        );
+        let status = started.wait()?;
+        ensure!(
+            status.code() == Some(0),
+            "the experiment's sandbox ended {status:?}: {}",
+            started.output_text()
+        );
+        Ok(read_text(&result))
+    }
+}
+
+fn experiment_inner() -> Vec<OsString> {
+    [
+        PROGRAM_INSIDE,
+        "--exact",
+        "factory::host_tests::experiment_child",
+        "--nocapture",
+    ]
+    .map(OsString::from)
+    .to_vec()
+}
+
+fn sh_inner(script: &str) -> Vec<OsString> {
+    ["/bin/sh", "-c", script].map(OsString::from).to_vec()
+}
+
+/// A sandbox's first process (pasta, or `launch`) as the test started it.
+struct Started {
+    child: std::process::Child,
+    output: PathBuf,
+}
+
+impl Started {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn output_text(&self) -> String {
+        read_text(&self.output)
+    }
+
+    /// Reaps the first process, within 30 s, or kills its group.
+    fn wait(&mut self) -> Result<std::process::ExitStatus, String> {
+        for _ in 0..3_000 {
+            if let Some(status) = self.child.try_wait().map_err(|error| error.to_string())? {
+                return Ok(status);
+            }
+            sleeper(STEP);
+        }
+        let _ = signal_group(self.pid(), "KILL");
+        let _ = self.child.wait();
+        Err("the sandbox had not ended after 30 s".to_owned())
+    }
+
+    /// Ends the sandbox: SIGKILL to the first process's group, then reaps it.
+    fn kill(&mut self) {
+        let _ = signal_group(self.pid(), "KILL");
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.kill();
+        }
+    }
+}
+
+/// Waits through the sleeper, at most `steps` steps, for `condition`.
+fn until(steps: u32, mut condition: impl FnMut() -> bool) -> bool {
+    for _ in 0..steps {
+        if condition() {
+            return true;
+        }
+        sleeper(STEP);
+    }
+    condition()
+}
+
+/// Sends `signal` to process group `group`, from a `kill` child.
+fn signal_group(group: u32, signal: &str) -> Result<(), String> {
+    let status = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "kill -s \"$0\" -- \"-$1\"",
+            signal,
+            &group.to_string(),
+        ])
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("kill could not run: {}", error.kind()))?;
+    ensure!(status.success(), "kill -{signal} -{group} failed");
+    Ok(())
+}
+
+/// Fields of `/proc/<pid>/stat`, read after the last `)`.
+#[derive(Clone, Copy, Debug)]
+struct ProcStat {
+    state: char,
+    parent: u32,
+    group: u32,
+    start: u64,
+}
+
+fn proc_stat(pid: u32) -> Option<ProcStat> {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = text.rsplit_once(')')?.1.split_whitespace().collect();
+    Some(ProcStat {
+        state: fields.first()?.chars().next()?,
+        parent: fields.get(1)?.parse().ok()?,
+        group: fields.get(2)?.parse().ok()?,
+        start: fields.get(19)?.parse().ok()?,
+    })
+}
+
+/// The children of `pid`, from the host's `/proc/<pid>/task/<pid>/children`.
+fn children_of(pid: u32) -> Vec<u32> {
+    fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(|word| word.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The children of every thread of `pid`. A thread's `children` lists only
+/// what that thread forked; the test binary's `launch` runs on libtest's
+/// thread, so its `ip` children are not under `task/<pid>`.
+fn children_of_every_thread(pid: u32) -> Vec<u32> {
+    fs::read_dir(format!("/proc/{pid}/task"))
+        .map(|tasks| {
+            tasks
+                .flatten()
+                .flat_map(|task| {
+                    fs::read_to_string(task.path().join("children"))
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .filter_map(|word| word.parse().ok())
+                        .collect::<Vec<u32>>()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `pid`'s numbers in each of its process namespaces, the host's first.
+fn namespace_pids(pid: u32) -> Vec<u32> {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("NSpid:").map(|numbers| {
+                    numbers
+                        .split_whitespace()
+                        .filter_map(|word| word.parse().ok())
+                        .collect()
+                })
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn command_name(pid: u32) -> String {
+    read_text(Path::new(&format!("/proc/{pid}/comm")))
+        .trim()
+        .to_owned()
+}
+
+/// The processes of process group `group` other than `except`.
+fn group_members(group: u32, except: u32) -> Vec<u32> {
+    processes()
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .filter(|pid| *pid != except)
+        .filter(|pid| proc_stat(*pid).is_some_and(|stat| stat.group == group))
+        .collect()
+}
+
+/// Whether the process `pid` that started at `start` still runs (a zombie
+/// does not).
+fn still_running(pid: u32, start: u64) -> bool {
+    proc_stat(pid).is_some_and(|stat| stat.start == start && stat.state != 'Z')
+}
+
+/// The processes whose environment holds `MH_MARK=<marker>`: a scripted
+/// harness's processes after it exported it (not pasta or bubblewrap, whose
+/// words only quote the script).
+fn exported(marker: &str) -> Vec<u32> {
+    let wanted = format!("MH_MARK={marker}\0");
+    processes()
+        .into_iter()
+        .filter(|(_, path)| {
+            fs::read(path.join("environ")).is_ok_and(|bytes| contains(&bytes, wanted.as_bytes()))
+        })
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// The host's own addresses, read on the host (F-15 10), but loopback: the
+/// interface and the address.
+fn host_addresses(ip: &Path) -> Vec<(String, std::net::IpAddr)> {
+    let Ok(output) = Command::new(ip).args(["-j", "addr", "show"]).output() else {
+        return Vec::new();
+    };
+    let interfaces: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    let mut found = Vec::new();
+    for interface in interfaces.as_array().cloned().unwrap_or_default() {
+        let name = interface["ifname"].as_str().unwrap_or_default().to_owned();
+        for info in interface["addr_info"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let Some(address) = info["local"]
+                .as_str()
+                .and_then(|text| text.parse::<std::net::IpAddr>().ok())
+                .filter(|address| !address.is_loopback())
+            {
+                found.push((name.clone(), address));
+            }
+        }
+    }
+    found
+}
+
+/// The host's addresses as prohibited ranges of one address each.
+fn host_blocked(ip: &Path) -> Vec<super::sandbox::Blocked> {
+    host_addresses(ip)
+        .into_iter()
+        .map(|(_, address)| super::sandbox::Blocked {
+            address,
+            prefix: if address.is_ipv4() { 32 } else { 128 },
+        })
+        .collect()
+}
+
+fn is_link_local(address: &std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+    }
+}
+
+/// `address:port` as a connect target of [`experiment_child`].
+fn target(address: &std::net::IpAddr, port: u16) -> String {
+    match address {
+        std::net::IpAddr::V4(v4) => format!("{v4}:{port}"),
+        std::net::IpAddr::V6(v6) if is_link_local(address) => format!("[{v6}%]:{port}"),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    }
+}
+
+/// The result lines of a connect experiment, by target.
+fn outcomes(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(target, outcome)| (target.to_owned(), outcome.to_owned()))
+        .collect()
+}
+
+/// `command` with pasta's defaults: no `-t/-u/-T/-U none`, no `--no-map-gw`
+/// (the control variant of F-15 1).
+fn with_pasta_defaults(command: &super::sandbox::SandboxCommand) -> super::sandbox::SandboxCommand {
+    let end = command
+        .args
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(0);
+    let mut args = Vec::new();
+    let mut at = 0;
+    while at < command.args.len() {
+        let argument = &command.args[at];
+        if at < end
+            && ["-t", "-u", "-T", "-U"].iter().any(|flag| argument == flag)
+            && command
+                .args
+                .get(at + 1)
+                .is_some_and(|value| value == "none")
+        {
+            at += 2;
+            continue;
+        }
+        if at < end && argument == "--no-map-gw" {
+            at += 1;
+            continue;
+        }
+        args.push(argument.clone());
+        at += 1;
+    }
+    super::sandbox::SandboxCommand {
+        program: command.program.clone(),
+        args,
+        env: command.env.clone(),
+    }
+}
+
+/// A port below the ephemeral range that nothing on the host holds.
+fn free_low_port() -> u16 {
+    let offset = (std::process::id() % 4000) as u16;
+    (0..400)
+        .map(|step| 21_000 + (offset + step * 7) % 8_000)
+        .find(|port| {
+            std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
+                && std::net::TcpListener::bind(("::1", *port)).is_ok()
+        })
+        .expect("a free port")
+}
+
+// F-15 1 ---------------------------------------------------------------------
+
+/// pasta forwards no host loopback port in and the gateway is not the host;
+/// with pasta's defaults both reach the host (the control).
+fn no_host_port_is_forwarded_in(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    // Below the ephemeral range, which pasta's `auto` forwarding skips.
+    let port = free_low_port();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    let _v6 = std::net::TcpListener::bind(("::1", port));
+    let targets = [
+        format!("127.0.0.1:{port}"),
+        format!("[::1]:{port}"),
+        format!("gateway:{port}"),
+    ];
+    let asked = serde_json::json!({ "action": "connect", "targets": targets });
+    let closed = outcomes(&lab.experiment(asked.clone())?);
+    for target in &targets {
+        let outcome = closed.get(target).map(String::as_str).unwrap_or("missing");
+        ensure!(
+            outcome != "ok" && outcome != "missing",
+            "{target} answered inside: {outcome}"
+        );
+    }
+    // The control: pasta's defaults.
+    let result = lab.home().join("result");
+    let mut asked = asked;
+    asked["result"] = serde_json::Value::from(result.display().to_string());
+    let how = Sandboxed {
+        resolv: Some(super::sandbox::resolv_target(Path::new("/etc/resolv.conf"))),
+        extra: vec![(
+            OsString::from(EXPERIMENT),
+            OsString::from(asked.to_string()),
+        )],
+        ..Sandboxed::default()
+    };
+    let command = lab.command(super::sandbox::Shape::Harness, &experiment_inner(), &how);
+    let mut started = lab.start(&with_pasta_defaults(&command));
+    started.wait()?;
+    let open = outcomes(&read_text(&result));
+    eprintln!("F-15 1 closed: {closed:?}; with pasta's defaults: {open:?}");
+    ensure!(
+        open.get(&targets[0]).is_some_and(|outcome| outcome == "ok")
+            && open.get(&targets[2]).is_some_and(|outcome| outcome == "ok"),
+        "with pasta's defaults the host's loopback and the gateway did not answer: {open:?}"
+    );
+    drop(listener);
+    Ok(())
+}
+
+/// A port a harness listens on is not bound on the host; with pasta's
+/// defaults it is (the control).
+fn no_port_is_forwarded_out(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    for defaults in [false, true] {
+        let port = free_low_port();
+        let result = lab.home().join("result");
+        let _ = fs::remove_file(&result);
+        let asked = serde_json::json!({
+            "action": "listen", "port": port.to_string(),
+            "result": result.display().to_string(),
+        });
+        let how = Sandboxed {
+            blocked: host_blocked(&lab.tools.ip),
+            resolv: Some(super::sandbox::resolv_target(Path::new("/etc/resolv.conf"))),
+            extra: vec![(
+                OsString::from(EXPERIMENT),
+                OsString::from(asked.to_string()),
+            )],
+            ..Sandboxed::default()
+        };
+        let command = lab.command(super::sandbox::Shape::Harness, &experiment_inner(), &how);
+        let command = if defaults {
+            with_pasta_defaults(&command)
+        } else {
+            command
+        };
+        let mut started = lab.start(&command);
+        ensure!(
+            until(1_000, || read_text(&result).starts_with("listening")),
+            "the listener inside did not start: {}",
+            started.output_text()
+        );
+        let reached = until(350, || {
+            ["127.0.0.1", "::1"].iter().any(|host| {
+                std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::new(host.parse().unwrap(), port),
+                    Duration::from_millis(100),
+                )
+                .is_ok()
+            })
+        });
+        started.wait()?;
+        eprintln!("F-15 1 inbound, pasta's defaults {defaults}: reached {reached}");
+        ensure!(
+            reached == defaults,
+            "with pasta's defaults {defaults}, the host reached the listener inside: {reached}"
+        );
+    }
+    Ok(())
+}
+
+// F-15 2 ---------------------------------------------------------------------
+
+/// The host's other addresses, the metadata addresses and link-local fail at
+/// once with EACCES under `launch`'s rules; without the host's own rules a
+/// host address absent from the namespace answers (the control).
+fn the_rules_refuse_the_host_and_the_metadata(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let listener = std::net::TcpListener::bind(("::", 0)).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let host = host_addresses(&lab.tools.ip);
+    let mut targets: Vec<String> = host.iter().map(|(_, a)| target(a, port)).collect();
+    let fixed = [
+        "169.254.169.254:80".to_owned(),
+        "100.100.100.200:80".to_owned(),
+        "[fd00:ec2::254]:80".to_owned(),
+    ];
+    targets.extend(fixed.iter().cloned());
+    let asked = serde_json::json!({ "action": "connect", "targets": targets });
+    let closed = outcomes(&lab.experiment(asked.clone())?);
+    eprintln!("F-15 2 with the rules: {closed:?}");
+    for target in &targets {
+        let outcome = closed.get(target).map(String::as_str).unwrap_or("missing");
+        ensure!(outcome != "ok", "{target} answered inside");
+    }
+    ensure!(
+        fixed[..2].iter().all(|target| closed[target] == "eacces"),
+        "a metadata address did not fail with EACCES: {closed:?}"
+    );
+    let v6 = Path::new("/proc/net/if_inet6").exists();
+    ensure!(
+        ["eacces", "unreachable"].contains(&closed[&fixed[2]].as_str()),
+        "fd00:ec2::254 did not fail at once: {closed:?}"
+    );
+    for (_, address) in host.iter().filter(|(_, a)| is_link_local(a) && v6) {
+        let outcome = &closed[&target(address, port)];
+        ensure!(
+            outcome == "eacces",
+            "link-local {address} answered {outcome}"
+        );
+    }
+    // The control: no rule for the host's own addresses.
+    let result = lab.home().join("result");
+    let mut asked = asked;
+    asked["result"] = serde_json::Value::from(result.display().to_string());
+    let how = Sandboxed {
+        resolv: Some(super::sandbox::resolv_target(Path::new("/etc/resolv.conf"))),
+        extra: vec![(
+            OsString::from(EXPERIMENT),
+            OsString::from(asked.to_string()),
+        )],
+        ..Sandboxed::default()
+    };
+    let mut started =
+        lab.start(&lab.command(super::sandbox::Shape::Harness, &experiment_inner(), &how));
+    started.wait()?;
+    let open = outcomes(&read_text(&result));
+    eprintln!("F-15 2 without the host's rules: {open:?}");
+    let interfaces: std::collections::BTreeSet<&String> =
+        host.iter().map(|(name, _)| name).collect();
+    if interfaces.len() > 1 {
+        ensure!(
+            open.values().any(|outcome| outcome == "ok"),
+            "without the rules no host address answered: {open:?}"
+        );
+    }
+    drop(listener);
+    Ok(())
+}
+
+/// The rules are in place before the harness starts, only `local` precedes
+/// them, and the harness cannot remove one; its `resolv.conf` names the
+/// forwarder.
+fn the_harness_cannot_remove_a_rule(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let ip = lab.ip().display().to_string();
+    let script = format!(
+        "'{ip}' rule list > \"$HOME/before\"\n\
+         '{ip}' rule del priority 100 2> /dev/null; echo $? > \"$HOME/deleted\"\n\
+         '{ip}' rule list > \"$HOME/after\"\n\
+         cat /etc/resolv.conf > \"$HOME/resolv\"\n"
+    );
+    let mut started = lab.harness(&sh_inner(&script), Vec::new());
+    started.wait()?;
+    let before = read_text(&lab.home().join("before"));
+    eprintln!("F-15 2 rules inside:\n{before}");
+    ensure!(
+        before.lines().any(|line| line.starts_with("100:")
+            && line.contains("169.254.0.0/16")
+            && line.contains("prohibit")),
+        "no prohibit rule at 100: {before:?}"
+    );
+    for line in before.lines() {
+        let priority: u32 = line
+            .split(':')
+            .next()
+            .and_then(|p| p.trim().parse().ok())
+            .unwrap_or(0);
+        ensure!(
+            priority >= 100 || line.ends_with("lookup local"),
+            "a rule precedes the prohibit rules: {line:?}"
+        );
+    }
+    ensure!(
+        read_text(&lab.home().join("deleted")).trim() != "0",
+        "the harness removed a rule"
+    );
+    ensure!(
+        read_text(&lab.home().join("after")) == before,
+        "the rules changed"
+    );
+    ensure!(
+        read_text(&lab.home().join("resolv")) == "nameserver 198.18.0.53\n",
+        "the harness's resolv.conf is not the forwarder's"
+    );
+    Ok(())
+}
+
+// F-15 3 ---------------------------------------------------------------------
+
+/// `resolv.conf` bound at a link's target under the sandbox's `/run` and
+/// under `/var/run` (which the sandbox does not mount) is read through the
+/// link; bubblewrap refuses to bind onto a link.
+fn resolv_conf_through_links(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let links = lab.root.path().join("links");
+    fs::create_dir(&links).map_err(|e| e.to_string())?;
+    let cases = [
+        ("run-link", "/run/mh-resolv/resolv.conf"),
+        ("var-link", "/var/run/mh-resolv/resolv.conf"),
+    ];
+    for (name, at) in cases {
+        symlink(at, links.join(name)).map_err(|e| e.to_string())?;
+    }
+    eprintln!(
+        "F-15 3 this host's resolv target: {}",
+        super::sandbox::resolv_target(Path::new("/etc/resolv.conf")).display()
+    );
+    for (name, at) in cases {
+        let how = Sandboxed {
+            read_only: vec![links.clone()],
+            resolv: Some(PathBuf::from(at)),
+            ..Sandboxed::default()
+        };
+        let script = format!("cat '{}' > \"$HOME/seen\"\n", links.join(name).display());
+        let command = lab.command(super::sandbox::Shape::Harness, &sh_inner(&script), &how);
+        let mut started = lab.start(&command);
+        let status = started.wait()?;
+        let seen = read_text(&lab.home().join("seen"));
+        ensure!(
+            status.code() == Some(0) && seen == "nameserver 198.18.0.53\n",
+            "{name}: {status:?}, read {seen:?}: {}",
+            started.output_text()
+        );
+    }
+    let how = Sandboxed {
+        read_only: vec![links.clone()],
+        resolv: Some(links.join("run-link")),
+        ..Sandboxed::default()
+    };
+    let command = lab.command(super::sandbox::Shape::Harness, &sh_inner("exit 0"), &how);
+    let mut started = lab.start(&command);
+    let status = started.wait()?;
+    let output = started.output_text();
+    ensure!(
+        status.code() == Some(1) && output.contains("symlink"),
+        "a bind onto a link: {status:?}: {output}"
+    );
+    Ok(())
+}
+
+// F-15 6 ---------------------------------------------------------------------
+
+/// pasta closes inherited descriptors beyond the standard three; without
+/// pasta the same descriptor is inherited (the control).
+fn pasta_closes_inherited_descriptors(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let file = File::create(lab.root.path().join("inherited")).map_err(|e| e.to_string())?;
+    super::process::inheritable(&file).map_err(|e| e.to_string())?;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+    let script = format!("[ -e /proc/$$/fd/{fd} ] && echo open || echo closed");
+    let seen = |program: &Path, before: &[&str]| -> Result<String, String> {
+        let output = Command::new(program)
+            .args(before)
+            .args(["/bin/sh", "-c", &script])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let through_pasta = seen(
+        &lab.tools.pasta,
+        &[
+            "--config-net",
+            "--quiet",
+            "-t",
+            "none",
+            "-u",
+            "none",
+            "-T",
+            "none",
+            "-U",
+            "none",
+            "--",
+        ],
+    )?;
+    let direct = seen(Path::new("/usr/bin/env"), &[])?;
+    drop(file);
+    eprintln!("F-15 6 descriptor {fd}: through pasta {through_pasta}, directly {direct}");
+    ensure!(
+        through_pasta == "closed" && direct == "open",
+        "through pasta {through_pasta:?}, directly {direct:?}"
+    );
+    Ok(())
+}
+
+/// For a moment after pasta starts, the only child of its command can be
+/// `ip`, in pasta's process group; bubblewrap's process 1 leads a group of
+/// its own, which tells them apart.
+fn ip_before_bwrap_and_how_to_tell_them_apart(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let mut started = lab.harness(&sh_inner(": > \"$HOME/ready\"; exec sleep 30"), Vec::new());
+    let pasta = started.pid();
+    let mut seen_ip = 0;
+    let mut in_pastas_group: Vec<String> = Vec::new();
+    let mut wrong = Vec::new();
+    let mut process_1 = None;
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < Duration::from_secs(10) {
+        for command in children_of(pasta) {
+            for grandchild in children_of_every_thread(command) {
+                let (Some(stat), name) = (proc_stat(grandchild), command_name(grandchild)) else {
+                    continue;
+                };
+                if stat.group == grandchild {
+                    // A leader of its own group: only bubblewrap's process 1,
+                    // after its `--new-session`.
+                    if name == "bwrap" {
+                        process_1 = Some(grandchild);
+                    } else {
+                        wrong.push(format!("{name} leads its own group"));
+                    }
+                } else if stat.group == pasta {
+                    // `ip`, a child between its fork and its exec, or process 1
+                    // before its `setsid`: none leads a group.
+                    if name == "ip" {
+                        seen_ip += 1;
+                    } else {
+                        in_pastas_group.push(name);
+                    }
+                } else {
+                    wrong.push(format!("{name} in group {}", stat.group));
+                }
+            }
+        }
+        if process_1.is_some() {
+            break;
+        }
+    }
+    started.kill();
+    in_pastas_group.sort();
+    in_pastas_group.dedup();
+    eprintln!(
+        "F-15 6 ip seen as the grandchild {seen_ip} times; others in pasta's group {in_pastas_group:?}; bwrap's process 1 {process_1:?}"
+    );
+    ensure!(wrong.is_empty(), "other grandchildren: {wrong:?}");
+    ensure!(
+        process_1.is_some(),
+        "bubblewrap's process 1 was never found"
+    );
+    Ok(())
+}
+
+// U-7 ------------------------------------------------------------------------
+
+/// How the harness's processes are found under pasta: pasta's command is
+/// process 1 of a process namespace of pasta's own and in pasta's group;
+/// bubblewrap's process 1, a child of it, leads the group that holds the
+/// harness, and `info-harness` does not hold its host process ID. SIGTERM to
+/// that group reaches the harness; pasta then exits by itself with 143, and
+/// at that moment nothing of the sandbox remains.
+fn the_harness_is_found_through_pasta(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let marker = format!("mh-u7-term-{}", std::process::id());
+    let script = format!(
+        "export MH_MARK='{marker}'\nsleep 300 &\nsleep 300 &\n: > \"$HOME/ready\"\nexec sleep 301\n"
+    );
+    let mut started = lab.harness(&sh_inner(&script), Vec::new());
+    ensure!(
+        until(1_000, || lab.home().join("ready").exists()),
+        "the harness did not start: {}",
+        started.output_text()
+    );
+    let pasta = started.pid();
+    let commands = children_of(pasta);
+    ensure!(commands.len() == 1, "pasta's children: {commands:?}");
+    let command = commands[0];
+    let command_stat = proc_stat(command).ok_or("pasta's child vanished")?;
+    ensure!(
+        namespace_pids(command).last() == Some(&1),
+        "pasta's child is not process 1 of a namespace: {:?}",
+        namespace_pids(command)
+    );
+    ensure!(
+        command_stat.group == pasta,
+        "pasta's child left pasta's group"
+    );
+    ensure!(
+        command_name(command) == "bwrap",
+        "pasta's child is {}",
+        command_name(command)
+    );
+    let leaders: Vec<u32> = children_of(command)
+        .into_iter()
+        .filter(|pid| proc_stat(*pid).is_some_and(|stat| stat.group == *pid))
+        .collect();
+    ensure!(leaders.len() == 1, "bubblewrap's process 1: {leaders:?}");
+    let process_1 = leaders[0];
+    let info = read_text(&lab.control.join("info-harness"));
+    let info: serde_json::Value = serde_json::from_str(&info).unwrap_or_default();
+    let recorded = info["child-pid"].as_u64().unwrap_or(0);
+    ensure!(
+        recorded != u64::from(process_1)
+            && namespace_pids(process_1).get(1).map(|n| u64::from(*n)) == Some(recorded),
+        "info-harness names {recorded}; process 1 is {:?} in its namespaces",
+        namespace_pids(process_1)
+    );
+    let harness = exported(&marker);
+    ensure!(harness.len() >= 3, "the harness's processes: {harness:?}");
+    for pid in &harness {
+        ensure!(
+            proc_stat(*pid).is_some_and(|stat| stat.group == process_1),
+            "harness process {pid} is not in process 1's group"
+        );
+    }
+    signal_group(process_1, "TERM")?;
+    let status = started.wait()?;
+    let left = exported(&marker);
+    eprintln!("U-7 SIGTERM to process 1's group: pasta {status:?}, left at once {left:?}");
+    ensure!(status.code() == Some(143), "pasta ended {status:?}");
+    ensure!(
+        left.is_empty(),
+        "processes {left:?} remained when pasta was reaped"
+    );
+    ensure!(
+        proc_stat(command).is_none(),
+        "pasta's child remained when pasta was reaped"
+    );
+    Ok(())
+}
+
+/// SIGKILL to pasta's group: pasta can become a zombie while its namespace
+/// is still being torn down, so pasta's end alone does not show the sandbox
+/// gone. Kept unreaped, pasta's zombie holds its group's number; the sandbox
+/// is gone once no other process is in pasta's group.
+fn after_a_kill_the_sandbox_is_gone_when_pastas_group_is_empty(
+    tools: &Tools,
+) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let mut windows = Vec::new();
+    for round in 0..5 {
+        let marker = format!("mh-u7-kill-{}-{round}", std::process::id());
+        let ready = lab.home().join(format!("ready-{round}"));
+        // Rounds 3 and 4: the harness holds 512 MiB, which its namespace's
+        // teardown must free.
+        let holds = round >= 3;
+        let script = if holds {
+            format!(
+                "export MH_MARK='{marker}'\nsleep 300 &\nexec {}\n",
+                experiment_inner()
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        } else {
+            format!(
+                "export MH_MARK='{marker}'\nsleep 300 &\nsleep 300 &\n: > '{}'\nexec sleep 301\n",
+                ready.display()
+            )
+        };
+        let asked = serde_json::json!({
+            "action": "hold", "result": ready.display().to_string(),
+        });
+        let mut started = lab.harness(
+            &sh_inner(&script),
+            vec![(
+                OsString::from(EXPERIMENT),
+                OsString::from(asked.to_string()),
+            )],
+        );
+        ensure!(
+            until(1_000, || ready.exists()),
+            "the harness did not start: {}",
+            started.output_text()
+        );
+        let pasta = started.pid();
+        let command = *children_of(pasta).first().ok_or("pasta has no child")?;
+        signal_group(pasta, "KILL")?;
+        ensure!(
+            until(1_000, || proc_stat(pasta)
+                .is_some_and(|stat| stat.state == 'Z')),
+            "pasta did not become a zombie"
+        );
+        // What "pasta reaped" would have reported at this moment.
+        let command_left = proc_stat(command).map(|stat| stat.state);
+        let harness_left = exported(&marker).len();
+        let emptied = until(1_000, || group_members(pasta, pasta).is_empty());
+        let left = exported(&marker);
+        let status = started.wait()?;
+        windows.push(format!(
+            "round {round} (holds memory {holds}): pasta's child {command_left:?}, {harness_left} harness processes when pasta was first seen a zombie; pasta {status:?}"
+        ));
+        ensure!(emptied, "pasta's group did not empty");
+        ensure!(
+            left.is_empty(),
+            "processes {left:?} remained once pasta's group was empty"
+        );
+        ensure!(proc_stat(command).is_none(), "pasta's child remained");
+    }
+    eprintln!("U-7 SIGKILL to pasta's group:\n{}", windows.join("\n"));
+    Ok(())
+}
+
+// F-15 7 and 8 ---------------------------------------------------------------
+
+/// The keyring calls answer EPERM inside (the seccomp program); outside they
+/// do not (the control). The experiment child is the test binary, in a root
+/// holding only the system folders, the Nix store and the binary (F-15 8).
+fn the_keyring_is_closed(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let inside = lab.experiment(serde_json::json!({ "action": "keyring" }))?;
+    let outside = super::process::keyring_call(super::process::KeyringCall::Keyctl);
+    eprintln!("F-15 7 inside: {inside:?}; keyctl outside: {outside:?}");
+    ensure!(
+        inside == "keyctl eperm\nadd_key eperm\nrequest_key eperm\n",
+        "the keyring calls inside: {inside:?}"
+    );
+    ensure!(
+        !outside.is_err_and(|error| error.raw_os_error() == Some(libc::EPERM)),
+        "keyctl answers EPERM outside too"
+    );
+    Ok(())
+}
+
+/// A harness can make a nested user namespace (decision 11) and take every
+/// permission from the root of a folder it has bound, which `prepare` must
+/// give back (K-6).
+fn nested_namespaces_and_the_work_roots_mode(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let cache = lab.work.join("cache");
+    let script = format!(
+        "unshare -U true; echo $? > \"$HOME/nested\"\nchmod 000 '{}'; echo $? > \"$HOME/chmod\"\n",
+        cache.display()
+    );
+    let mut started = lab.harness(&sh_inner(&script), Vec::new());
+    started.wait()?;
+    let mode = fs::metadata(&cache).map_or(0o777, |metadata| metadata.mode() & 0o777);
+    let _ = fs::set_permissions(&cache, fs::Permissions::from_mode(0o700));
+    let nested = read_text(&lab.home().join("nested"));
+    eprintln!("F-15 7 nested user namespace: {nested:?}; cache's mode after: {mode:o}");
+    ensure!(
+        nested.trim() == "0",
+        "no nested user namespace: {nested:?}: {}",
+        started.output_text()
+    );
+    ensure!(
+        mode == 0,
+        "the harness could not chmod its cache's root: {mode:o}"
+    );
+    Ok(())
+}
+
+// F-15 9 ---------------------------------------------------------------------
+
+/// A FIFO in place of a clone's `.git/config` holds libgit2 inside the
+/// sandbox until it is killed (why `pack` walks `.git` first).
+fn a_fifo_config_holds_libgit2(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let clone = lab.work.join("repo/clone");
+    git2::Repository::init(&clone).map_err(|e| e.to_string())?;
+    let config = clone.join(".git/config");
+    fs::remove_file(&config).map_err(|e| e.to_string())?;
+    ensure!(
+        Command::new("mkfifo")
+            .arg(&config)
+            .status()
+            .is_ok_and(|s| s.success()),
+        "mkfifo failed"
+    );
+    let result = lab.home().join("result");
+    let asked = serde_json::json!({
+        "action": "git", "repository": clone.display().to_string(),
+        "result": result.display().to_string(),
+    });
+    let mut started = lab.harness(
+        &experiment_inner(),
+        vec![(
+            OsString::from(EXPERIMENT),
+            OsString::from(asked.to_string()),
+        )],
+    );
+    ensure!(
+        until(1_000, || read_text(&result).starts_with("opening")),
+        "the child did not start: {}",
+        started.output_text()
+    );
+    let ended = until(100, || matches!(started.child.try_wait(), Ok(Some(_))));
+    started.kill();
+    let text = read_text(&result);
+    eprintln!("F-15 9 libgit2 on a FIFO config: ended by itself {ended}; {text:?}");
+    ensure!(!ended && text == "opening\n", "libgit2 returned: {text:?}");
+    Ok(())
+}
+
+// F-15 10 --------------------------------------------------------------------
+
+/// A bubblewrap that fails after cloning its child (an info descriptor it
+/// cannot write) exits 1 and leaves the child blocked in the stage's process
+/// group; SIGKILL to the group removes it.
+fn a_bwrap_that_fails_after_cloning(tools: &Tools) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let script = "exec 4< /dev/null; exec \"$0\" --die-with-parent --new-session --unshare-user \
+                  --unshare-pid --info-fd 4 --ro-bind / / -- /bin/sh -c 'exit 0'";
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .arg(&tools.bwrap)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let group = child.id();
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let left = group_members(group, group);
+    let names: Vec<String> = left.iter().map(|pid| command_name(*pid)).collect();
+    eprintln!("F-15 10 bwrap failing after its clone: {status:?}, left in its group {names:?}");
+    if !left.is_empty() {
+        signal_group(group, "KILL")?;
+    }
+    let emptied = until(500, || group_members(group, group).is_empty());
+    ensure!(status.code() == Some(1), "bwrap ended {status:?}");
+    ensure!(!left.is_empty(), "nothing was left in the stage's group");
+    ensure!(emptied, "the group's SIGKILL left processes");
+    Ok(())
+}
+
+/// Some of the host's addresses are absent inside pasta's namespace, so they
+/// must be read on the host.
+fn the_hosts_addresses_are_read_on_the_host(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let ip = lab.ip().display().to_string();
+    let script = format!("'{ip}' -j addr show > \"$HOME/addresses\"\n");
+    let mut started = lab.harness(&sh_inner(&script), Vec::new());
+    started.wait()?;
+    let inside: serde_json::Value =
+        serde_json::from_str(&read_text(&lab.home().join("addresses"))).unwrap_or_default();
+    let inside: Vec<String> = inside
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|interface| {
+            interface["addr_info"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|info| info["local"].as_str().map(str::to_owned))
+        .collect();
+    let host = host_addresses(&lab.tools.ip);
+    let absent: Vec<String> = host
+        .iter()
+        .filter(|(_, address)| !inside.contains(&address.to_string()))
+        .map(|(name, address)| format!("{name} {address}"))
+        .collect();
+    eprintln!("F-15 10 host addresses absent inside: {absent:?}");
+    let interfaces: std::collections::BTreeSet<&String> =
+        host.iter().map(|(name, _)| name).collect();
+    ensure!(
+        !inside.is_empty(),
+        "no address read inside: {}",
+        started.output_text()
+    );
+    if interfaces.len() > 1 {
+        ensure!(
+            !absent.is_empty(),
+            "every host address is inside pasta's namespace"
+        );
+    }
+    Ok(())
+}
+
+/// Part D for `prepare` and `pack`: `info-<stage>`'s `child-pid` is a host
+/// process ID, process 1 of the stage's namespace, outside the outermost
+/// process's group; after SIGKILL to that group the stage is complete once
+/// process 1 is gone or a zombie, judged by its start time.
+fn a_pack_stages_process_1_is_a_host_process(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let hang = lab.out().join("hang-started");
+    let how = Sandboxed {
+        extra: vec![(
+            OsString::from(PACK_HOOK),
+            OsString::from(format!("hang:{}", hang.display())),
+        )],
+        ..Sandboxed::default()
+    };
+    let command = lab.command(super::sandbox::Shape::Pack, &[], &how);
+    let mut started = lab.start(&command);
+    ensure!(
+        until(1_000, || hang.exists()),
+        "pack did not start: {}",
+        started.output_text()
+    );
+    let outermost = started.pid();
+    let info: serde_json::Value =
+        serde_json::from_str(&read_text(&lab.control.join("info-pack"))).unwrap_or_default();
+    let process_1 = info["child-pid"].as_u64().unwrap_or(0) as u32;
+    let stat = proc_stat(process_1).ok_or("info-pack names no process")?;
+    ensure!(
+        namespace_pids(process_1) == [process_1, 1],
+        "info-pack's process is not process 1 of a namespace: {:?}",
+        namespace_pids(process_1)
+    );
+    ensure!(
+        stat.parent == outermost,
+        "process 1's parent is {}",
+        stat.parent
+    );
+    ensure!(
+        stat.group != outermost,
+        "process 1 is in the outermost's group"
+    );
+    let marker = hang.display().to_string();
+    signal_group(outermost, "KILL")?;
+    let _ = started.child.wait();
+    let at_reap = still_running(process_1, stat.start);
+    let gone = until(1_000, || !still_running(process_1, stat.start));
+    let left = until(100, || marked(&marker).is_empty());
+    eprintln!("Part D pack: process 1 still running when the outermost was reaped: {at_reap}");
+    ensure!(gone, "process 1 outlived the stage");
+    ensure!(
+        left,
+        "processes of the stage remained: {:?}",
+        marked(&marker)
+    );
+    Ok(())
+}
+
+type Experiment = (&'static str, fn(&Tools) -> Result<(), String>);
+
+#[test]
+fn the_design_checkpoint() {
+    let Some(tools) = sandbox_or_skip("factory::host_tests::the_design_checkpoint") else {
+        return;
+    };
+    let experiments: [Experiment; 15] = [
+        (
+            "F-15 1 no host port is forwarded in; the gateway is not the host",
+            no_host_port_is_forwarded_in,
+        ),
+        (
+            "F-15 1 no port listened on inside is bound on the host",
+            no_port_is_forwarded_out,
+        ),
+        (
+            "F-15 2 the rules refuse the host's addresses and the metadata",
+            the_rules_refuse_the_host_and_the_metadata,
+        ),
+        (
+            "F-15 2 the harness cannot remove a rule",
+            the_harness_cannot_remove_a_rule,
+        ),
+        (
+            "F-15 3 resolv.conf through links",
+            resolv_conf_through_links,
+        ),
+        (
+            "F-15 6 pasta closes inherited descriptors",
+            pasta_closes_inherited_descriptors,
+        ),
+        (
+            "F-15 6 ip before bwrap, told apart by group",
+            ip_before_bwrap_and_how_to_tell_them_apart,
+        ),
+        (
+            "U-7 the harness is found through pasta",
+            the_harness_is_found_through_pasta,
+        ),
+        (
+            "U-7 after a kill, the sandbox is gone when pasta's group is empty",
+            after_a_kill_the_sandbox_is_gone_when_pastas_group_is_empty,
+        ),
+        ("F-15 7 the keyring is closed", the_keyring_is_closed),
+        (
+            "F-15 7 nested namespaces and the work root's mode",
+            nested_namespaces_and_the_work_roots_mode,
+        ),
+        (
+            "F-15 9 a FIFO config holds libgit2",
+            a_fifo_config_holds_libgit2,
+        ),
+        (
+            "F-15 10 a bwrap that fails after cloning",
+            a_bwrap_that_fails_after_cloning,
+        ),
+        (
+            "F-15 10 the host's addresses are read on the host",
+            the_hosts_addresses_are_read_on_the_host,
+        ),
+        (
+            "Part D a pack stage's process 1 is a host process",
+            a_pack_stages_process_1_is_a_host_process,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, experiment) in experiments {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| experiment(&tools))) {
+            Ok(Ok(())) => eprintln!("passed: {name}"),
+            Ok(Err(reason)) => failures.push(format!("{name}: {reason}")),
+            Err(_) => failures.push(format!("{name}: the row panicked")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "experiments failed:\n{}",
+        failures.join("\n")
+    );
 }
