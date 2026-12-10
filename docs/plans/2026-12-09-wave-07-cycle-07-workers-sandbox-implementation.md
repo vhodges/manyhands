@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 07 design](2026-12-09-wave-07-cycle-07-workers-sandbox-design.md), under the [Cycle document](../Cycles/wave-07-cycle-07-workers-sandbox.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 5, 2026-12-10. Revisions 1 to 3 were each independently reviewed; revision 4 had a focused check of its answers to round 3; revision 5 applies that check's findings and has not been independently reviewed. Not approved. Nothing has been run. Tasks 6a and 6b are test-first against the Cycle document's outcome tables K-7 and K-8, each with a design checkpoint.
+Status: **approved**, 2026-12-10 (decision 21): revision 5 (Cycle document `aadcf86b`, design `557fde5d`, plan `c89ff6e9`), with the approval's edits in revision 6. Revisions 1 to 3 had independent reviews and revision 4 a focused check; revisions 5 and 6 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 6a and 6b and the final review. Implementation: authorized, 2026-12-10 (decision 22). Named edits E-1 to E-12 are approved, and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins; any other edit to an existing test stops for the owner. Nothing has been run. Tasks 6a and 6b are test-first against the Cycle document's outcome tables K-7 and K-8, each with a design checkpoint.
 
 ## Global Constraints
 
