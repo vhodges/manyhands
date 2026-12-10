@@ -1132,7 +1132,9 @@ fn a_poll_brought_the_moved_primary_in() {
     let _ = scene.poll();
     let result = scene.close_plain(&request);
     let answered = answer_of(&result);
-    assert_ne!(answered, Answer::Closed, "the close stops for the operator");
+    // The tracking primary is not the one the tips name: a stop for the
+    // operator with the written checkpoint kept.
+    assert_eq!(answered, Answer::Code("recovery_required"));
     let want = Want {
         answer: vec![answered],
         bare_primary: Tip::At(pushed),

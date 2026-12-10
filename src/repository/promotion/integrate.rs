@@ -137,26 +137,28 @@ pub(in super::super) fn prepare_integration_for<L: Lifecycle>(
     // written effect may resume: that needs none. Only when it does not
     // resume is the preview taken, outside the lease, and the resume asked
     // again under the lease taken after it.
-    // With a written checkpoint, a close with tips integrates only over the
-    // primary its tips name: a published primary that is another is a stop
-    // for the operator, never an abandon of what is written, and never a
-    // merge with what moved.
-    if let (Some(tips), Some(parent)) = (record.tips, parent)
-        && parent.effect_written()
-        && published_primary(
-            &repository,
-            &record.context.primary_branch,
-            record.publication_remote.as_deref(),
-        ) != Some(tips.published_primary)
-    {
-        return Err(L::Error::recovery_required());
-    }
     let mut observation = match parent {
         Some(parent) if parent.effect_written() => None,
         _ => Some(prepare()?),
     };
     let (observation, lease) = loop {
         let lease = repository_lease(&repository, &root, RepositoryOperation::Read)?;
+        // With a written checkpoint, a close with tips integrates only over
+        // the primary its tips name, checked under the lease that the resume
+        // reads its base under (a poll cannot move the tracking primary
+        // between the two): a published primary that is another is a stop for
+        // the operator, never an abandon of what is written, and never a
+        // merge with what moved.
+        if let (Some(tips), Some(parent)) = (record.tips, parent)
+            && parent.effect_written()
+            && published_primary(
+                &repository,
+                &record.context.primary_branch,
+                record.publication_remote.as_deref(),
+            ) != Some(tips.published_primary)
+        {
+            return Err(L::Error::recovery_required());
+        }
         if let Some(parent) = parent
             && let Some(old_primary) =
                 written_primary::<L::Error>(&repository, &primary_ref, parent.effect_written())?
