@@ -80,6 +80,14 @@ None yet.
 - P-2: Task 7 adds the `BeforeCloseSent` hook (its Files list); Task 14 only uses it — the hook belongs with the step it interrupts — cost if wrong: none, one task or the other.
 - T0-1: E-9's sites 5 and 6 are named edits of Task 9; sites 1 to 4 need no edit (the new rows go in new tests) — E-9 is the approved class for this Cycle's names in pinned lists — cost if wrong: a pinned list caught at the task's own test run.
 - T0-2: E-10 has no site to edit; the person-recipient behavior is tested by Tasks 5 to 7 and 14 — cost if wrong: none.
+- 1-1 (Task 1 checkpoint, B-1): with tips, the close's context synchronization refuses any update of the clone's ticket branch, a fast-forward included, before recording or pushing it, and answers `external_change`; carried by a private argument of `synchronize_remote_observed_inner`, not a new `SynchronizationSettings` field (whose const is pinned in `tests/mutation_remote.rs:421`) — a fast-forward to a person's closure would otherwise integrate and push what the approval check never saw, against K-1 — cost if wrong: a close whose published ticket branch only gained the dispatcher's own commits is refused and handed back.
+- 1-2 (B-2): a stop after the checkpoint that is not transient ends the parent's reservation row as `end_parent_row` does (`lifecycle_record.rs:571`, with an `interrupted` sibling) in `finish_steps`, so no reservation stays held (K-1); a test sends the stopped close again through `close_ticket` and it finishes — `acknowledge` keeps a close's row reserved (`reservation.rs:748-762`) — cost if wrong: a later continuation must re-take the row, which `restart_remote_lifecycle` does.
+- 1-3 (I-1): `synchronize_promotion_child_observed` keeps its signature; a sibling takes the settings, so its five test callers do not change — cost if wrong: two near-identical entry points.
+- 1-4 (I-2): the tips ride on `IntegrationRequest` and are checked in `prepare_integration_for`, not on `LeasedIntegration` (four test literals); after the checkpoint a mismatch answers `recovery_required`, since `external_change` there abandons a written checkpoint (`run.rs:949`) — cost if wrong: none found.
+- 1-5 (I-3): a row moves only the tracking primary at `Recording` (K-1's row 4, the published-primary half) — cost if wrong: none.
+- 1-6 (I-4): "transient" is decided by the code the binding answers (K-1's list), pinned by a table-driven unit test that also covers the codes the seam cannot produce; `remote_unavailable` is not transient, and `KeySourceChanged` (which answers `external_change`) is not a key stop; one row stops transiently after the checkpoint and is then continued to a close — cost if wrong: a code classed wrongly is caught by the unit table.
+- 1-7 (C-2): a replay of the same operation after a stop before the checkpoint may answer `external_change` (the abandoned record keeps a refusal); the factory's request replays its own stored answer (Task 2) — cost if wrong: the library's replay code differs from its first answer, which the dispatcher never sees.
+- 1-8 (Task 1 report, M-10): no row for the published primary without a publication remote — every factory clone has one, and the seam's world always does — cost if wrong: that branch of Part A's consent check is covered by reading only.
 - P-3: Task 11 removes the `--watch` and `--id` refusals and their tests (E-4) and makes them work; Task 12 rewrites every remaining text that names Cycle 06b, the help summaries for `--watch` and `--id` included — the File Map gives the texts to Task 12 — cost if wrong: for one task the help says `--watch` arrives with Cycle 06b while it works.
 
 ## Dead Code
@@ -89,6 +97,8 @@ None yet.
 ## Tasks
 
 ## Red Runs
+
+- Task 1, `repository::closure::tips_tests::a_close_with_tips`: phase 1, 15 rows, 14 red against a `todo!()` stub, the control green; phase 2, 17 rows, 16 red, the control green; then green.
 
 ## Gate Runs
 
