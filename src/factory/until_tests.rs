@@ -531,7 +531,7 @@ fn until_idle_stops_when_nothing_is_left() {
             a_run_that_waits,
         ),
         (
-            "a clear that waits on a told clear: reason does not hold it",
+            "a clear that waits on a told run: reason (as production tells it) does not hold it",
             a_clear_that_waits,
         ),
         (
@@ -541,6 +541,18 @@ fn until_idle_stops_when_nothing_is_left() {
         (
             "(control) a run of another ticket that waits does not excuse this run",
             a_wait_of_another_ticket,
+        ),
+        (
+            "a run mid-flight with a stale clear: notice on its ticket holds it",
+            a_stale_clear_notice,
+        ),
+        (
+            "a clear notice, even the clear run's own request, excuses no clear run",
+            a_clear_notice_excuses_no_clear_run,
+        ),
+        (
+            "a run: wait told under another repository's name does not excuse this run",
+            a_wait_of_another_repository,
         ),
     ]);
 }
@@ -867,10 +879,11 @@ fn a_clear_that_waits(checks: &mut Checks) {
         .store
         .start_clears(&ticket, request, &[world.url("alpha")], TestClock::at(0))
         .unwrap();
-    told(&world, &format!("clear:alpha:{ticket}:{request}"));
+    // A clear run's waits are told under `run:`, through `waits_on`.
+    told(&world, &format!("run:alpha:{ticket}"));
     let tick = quiet(&world, |dispatcher| dispatcher.tick());
     checks.equal(
-        "an unended clear waiting on a told clear: reason does not hold it",
+        "an unended clear waiting on its told run: reason does not hold it",
         tick.stop,
         Some(StopReason::Idle),
     );
@@ -883,6 +896,54 @@ fn a_run_that_waits_on_nothing(checks: &mut Checks) {
     let tick = quiet(&world, |dispatcher| dispatcher.tick());
     checks.equal(
         "an unended run that waits on nothing told holds it",
+        tick.stop,
+        None,
+    );
+}
+
+/// A `clear:` notice is the owed end of an ended clear run: it is no wait, so
+/// a stale one, or a sibling clear run's, excuses no run of the ticket.
+fn a_stale_clear_notice(checks: &mut Checks) {
+    let world = bare();
+    let ticket = world_ticket(&world);
+    unended_run(&world, &ticket);
+    told(&world, &format!("clear:alpha:{ticket}:1"));
+    let tick = quiet(&world, |dispatcher| dispatcher.tick());
+    checks.equal(
+        "a run mid-flight with a stale clear: notice on its ticket holds it",
+        tick.stop,
+        None,
+    );
+}
+
+fn a_clear_notice_excuses_no_clear_run(checks: &mut Checks) {
+    let world = bare();
+    let ticket = world_ticket(&world);
+    let request = world
+        .store
+        .request_clear(&ticket, &ClearListing::default(), TestClock::at(0))
+        .unwrap();
+    world
+        .store
+        .start_clears(&ticket, request, &[world.url("alpha")], TestClock::at(0))
+        .unwrap();
+    told(&world, &format!("clear:alpha:{ticket}:{request}"));
+    let tick = quiet(&world, |dispatcher| dispatcher.tick());
+    checks.equal(
+        "a clear run that waits on nothing it told holds it, whatever clear: notice exists",
+        tick.stop,
+        None,
+    );
+}
+
+fn a_wait_of_another_repository(checks: &mut Checks) {
+    let world = bare();
+    let ticket = world_ticket(&world);
+    unended_run(&world, &ticket);
+    told(&world, &format!("run:beta:{ticket}"));
+    let tick = quiet(&world, |dispatcher| dispatcher.tick());
+    checks.equal(
+        "a run: wait told under another repository's name does not excuse this run",
         tick.stop,
         None,
     );

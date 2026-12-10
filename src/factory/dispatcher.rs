@@ -22,6 +22,7 @@ use git2::Repository;
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
+use super::clear::name_of;
 use super::paths::{is_definition_hidden, is_hidden};
 use super::pause::skip_reason;
 use super::rails;
@@ -1815,8 +1816,9 @@ impl<'a> Dispatcher<'a> {
     /// its action and letting go, having reached the host (R-28). `Idle`: no
     /// worker chose a ticket, no worker in backoff holds a ticket, no clear
     /// request is untaken, every owed notice was attempted at the tick, and
-    /// every run or clear not ended waits on a reason told under `run:` or
-    /// `clear:`.
+    /// every run or clear not ended waits on a reason told under `run:` with
+    /// its own repository's name (a clear run's waits are told so, too;
+    /// `clear:` is the owed end of an ended clear, never a wait).
     fn stop_for_until(
         &self,
         survey: Option<&Survey>,
@@ -1864,12 +1866,43 @@ impl<'a> Dispatcher<'a> {
         }
         let told = self.store.told_all()?;
         for run in self.store.unended_runs()? {
+            // A run's waits are told under `run:` and its own repository's
+            // name, whatever its kind (`waits_on`, `not_listed`); a `clear:`
+            // notice is the owed end of an ended clear and waits for nothing.
+            let names = self.wait_names(&run.source)?;
             let ticket = run.ticket.to_string();
-            if !told.iter().any(|(subject, _)| is_wait_of(subject, &ticket)) {
+            let waits = told.iter().any(|(subject, _)| {
+                names
+                    .iter()
+                    .any(|name| *subject == format!("run:{name}:{ticket}"))
+            });
+            if !waits {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// The names a run of `source` tells its waits under (`run:<name>:...`):
+    /// the `factory.toml` entry's, the name the repository was registered
+    /// under, and the last segment of its URL, which a repository no longer
+    /// listed is told by.
+    fn wait_names(&self, source: &RepositoryUrl) -> Result<Vec<String>, FactoryStoreError> {
+        let mut names = Vec::new();
+        if let Some(entry) = self
+            .options
+            .config
+            .repositories
+            .iter()
+            .find(|entry| entry.url == *source)
+        {
+            names.push(entry.name.clone());
+        }
+        if let Some(registered) = self.store.repository(source)? {
+            names.push(registered.name);
+        }
+        names.push(name_of(source));
+        Ok(names)
     }
 
     /// The environment a run's steps work in (R-18), made of the dispatcher's
@@ -2297,21 +2330,6 @@ fn reached_and_ended(store: &FactoryStore, began: &[i64]) -> Result<bool, Factor
         }
     }
     Ok(false)
-}
-
-/// Whether a notice told under `subject` is a wait of `ticket`'s run or clear
-/// (K-12): `run:<repository>:<ticket>` or
-/// `clear:<repository>:<ticket>:<request>`.
-fn is_wait_of(subject: &str, ticket: &str) -> bool {
-    if let Some(rest) = subject.strip_prefix("run:") {
-        return rest.rsplit(':').next() == Some(ticket);
-    }
-    if let Some(rest) = subject.strip_prefix("clear:") {
-        return rest
-            .rsplit_once(':')
-            .is_some_and(|(before, _)| before.rsplit(':').next() == Some(ticket));
-    }
-    false
 }
 
 impl Dispatcher<'_> {
