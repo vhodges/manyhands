@@ -8,19 +8,19 @@ manyhands_kind: document
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give the factory a real worker host: a bubblewrap sandbox by allow-list with pasta's network and prohibit rules for the host's and the link-local addresses, the worker's side run as an internal stage of `manyhands-cli`, a host that runs prepare, harness and pack and ends runs leaving nothing behind, a returned pack with no deltas checked before indexing, a custom harness from `factory.toml`, a log per run, `factory check`'s sandbox probes, and `factory run` started with the host.
+**Goal:** Give the factory a real worker host: a bubblewrap sandbox by allow-list with a seccomp program, pasta's network and prohibit rules for the host's and the link-local addresses, the worker's side run as an internal stage of `manyhands-cli`, a host that runs prepare, harness and pack and ends runs leaving nothing behind, a returned pack with no deltas checked before indexing, a custom harness from `factory.toml`, a log per run, `factory check`'s sandbox probes, and `factory run` started with the host.
 
-**Architecture:** New factory modules `sandbox` (argument lists and environments), `stage` (the internal entry's stages and the probes), `process` (spawning and signals, the only new `unsafe`), `host` (the `SandboxHost` and its runs), `pack` (the pack writer and the scan) and `check` (`factory check`), compiled on every platform with their process calls behind `cfg(target_os = "linux")`; changes to Cycle 06b's `worker`, `exchange`, `run` and `run/after` modules, Cycle 06's `config`, `pause` and `dispatcher` modules, the CLI's `main`, `catalog`, `dispatch` and `dispatcher`, and one result code. Devenv, the Build workflow and AGENTS.md gain the tools.
+**Architecture:** New factory modules `sandbox` (argument lists, environments and the seccomp program), `stage` (the internal entry's stages, `launch` among them, and the probes), `process` (spawning, signals and the session-key calls: the only new `unsafe`), `host` (the `SandboxHost` and its runs), `pack` (the pack writer and the scan) and `check` (`factory check`), compiled on every platform with their process calls behind `cfg(target_os = "linux")`; changes to Cycle 06b's `worker`, `exchange`, `run` and `run/after` modules, Cycle 06's `config`, `pause` and `dispatcher` modules, the CLI's `main`, `catalog`, `dispatch` and `dispatcher`, and one result code. Devenv, the Build workflow and AGENTS.md gain the tools.
 
 **Tech Stack:** Rust, `git2` 0.20.4, `flate2` and `sha1` (new direct dependencies at the versions `Cargo.lock` holds), `libc` (`prctl`, `getppid`, `keyctl`, `kill`), `serde_json`, `toml_edit`; bubblewrap, pasta (`passt`) and `ip` (iproute2) at run time.
 
 **Spec:** [Cycle 07 design](2026-12-09-wave-07-cycle-07-workers-sandbox-design.md), under the [Cycle document](../Cycles/wave-07-cycle-07-workers-sandbox.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 2, 2026-12-10. Revision 1 had three independent reviews; revision 2 has not been independently reviewed. Not approved. Nothing has been run.
+Status: **draft**, revision 3, 2026-12-10. Revisions 1 and 2 were each independently reviewed; revision 3 has not been. Not approved. Nothing has been run. Tasks 6a and 6b are test-first against the Cycle document's outcome tables K-7 and K-8, each with a design checkpoint.
 
 ## Global Constraints
 
-**Precondition.** The owner has approved the three documents, the named test edits (design E-1 to E-13) and the execution method, and authorized implementation. Task 0 does not start before that.
+**Precondition.** The owner has approved the three documents, the named test edits (design E-1 to E-12) and the execution method, and authorized implementation. Task 0 does not start before that.
 
 **Roles.** The orchestrator runs the tasks, or dispatches one implementer per task and then a fresh reviewer, one at a time. It alone writes the ledger and ticket comments and publishes the ticket branch. Implementers never dispatch subagents and never edit ticket, comment or ledger files.
 
@@ -44,7 +44,7 @@ Status: **draft**, revision 2, 2026-12-10. Revision 1 had three independent revi
 
 **Fixtures.** Repositories in temporary directories; commits with fixed `git2::Signature`s and times; a local Git identity in every clone; `HEAD` set explicitly after `Repository::init`; `with_agent_socket_for_testing(None)` on every service; no test sets an environment variable in its own process (a child's environment is set on its `Command`); the worker program, the scripted harnesses and the test settings as the design's Testing section has them; real-sandbox tests begin with `sandbox_or_skip`.
 
-**Test edits.** Only the named edits E-1 to E-13 of the design, as Task 0 confirms them, and any edit that only adds this Cycle's names, fields, rows or configuration to a list, literal, table or test-written file a test pins (asked of the owner at approval), each logged in the ledger. Any other pre-existing test that fails is logged as E-14 onward with its reason, and its edit waits for the owner's approval.
+**Test edits.** Only the named edits E-1 to E-12 of the design, as Task 0 confirms them, and any edit that only adds this Cycle's names, fields, rows or configuration to a list, literal, table or test-written file a test pins (asked of the owner at approval), each logged in the ledger. Any other pre-existing test that fails is logged as E-13 onward with its reason, and its edit waits for the owner's approval.
 
 **Intermediate commits.** Every commit compiles and passes the static gates and the tests it changed. An item that only a later task calls carries `#[cfg_attr(not(test), expect(dead_code))]` (or `#[expect(dead_code)]` for `cfg(test)` items), with a ledger line naming the task that removes the attribute.
 
@@ -74,11 +74,11 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 ## Review Focus
 
-- **The sandbox hides the host**: the operator's keys, agent socket, keyring, home, factory directory and store, the D-Bus and X11 sockets, the host's services on any of its addresses, the link-local ranges and the Nix daemon of a trusted operator are absent or unreachable from the harness's sandbox; nothing inside is reachable from the host; each probe is shown to fail where its hazard is present. Tasks 5 and 7.
-- **Nothing outlives a run**: a harness that ignores SIGTERM is killed after the grace; `pack_out` ends a live harness first; a dispatcher killed mid-run leaves no process; an end is reported only after the stage's process 1 is gone. Task 6b.
+- **The sandbox hides the host**: the operator's keys, agent socket, kernel keys (the seccomp program), home, factory directory and store, credential files inside `sandbox_paths`, the D-Bus and X11 sockets, the host's services on any of its addresses, the link-local ranges and the Nix daemon (unless opted in for an untrusted operator) are absent or unreachable from the harness's sandbox; nothing inside is reachable from the host; each probe is shown to fail where its hazard is present. Tasks 5 and 7.
+- **Nothing outlives a run, and nothing blocks for ever**: K-8's table, a pasta killed while `launch` runs included; a `pack` that hangs on a FIFO or crashes is flagged after its deadline. Tasks 6a and 6b.
 - **The harness cannot touch what the dispatcher trusts**: no exchange folder in its sandbox, no write to its log file, no change to its work folder's mode; read-only folders and planted links in its caches do not stop the next run. Tasks 5 and 6a.
-- **A hostile pack**: deltas of both kinds, an oversized object, too much inflated in all, a truncated or overlong zlib stream, trailing bytes, a branch at a blob, an unreadable clone. Each refuses or flags; none waits for ever. Task 2.
-- **The configuration**: every problem of the new keys, the canonical refusals of `sandbox_paths`, and an agent whose harness is unknown or whose program is missing paused, not failing. Task 3.
+- **A hostile pack or clone**: deltas of both kinds, an oversized object, too much inflated in all, a truncated or overlong zlib stream, trailing bytes, a branch at a blob, a deep tree, an unreadable clone, a FIFO control file. Each refuses or flags; none waits for ever. Tasks 2 and 5.
+- **The configuration**: every problem of the new keys, the canonical refusals and masks of `sandbox_paths`, `nix_daemon`, and an agent whose harness is unknown or whose program is missing paused, not failing. Task 3.
 
 ---
 
@@ -88,11 +88,11 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 | --- | --- | --- |
 | `devenv.nix`, `.github/workflows/build.yml`, `AGENTS.md`, `src/factory/sandbox.rs` (`Tools`), `src/factory/sandbox_support.rs`, `sandbox_tests.rs` | 1 | The tools, CI, AGENTS.md and the test gate (Part A) |
 | `Cargo.toml`, `Cargo.lock`, `src/factory/pack.rs`, `pack_tests.rs`, `worker.rs` (`pack_worker`), `exchange.rs`, `exchange_tests.rs` and `run_tests.rs` (E-10) | 2 | The pack writer and the scan (Part E) |
-| `src/factory/config.rs`, `config_tests.rs` (E-9), `pause.rs`, `pause_tests.rs` (E-8), `dispatcher.rs` (the `harnesses` set), `worker.rs` (`RunRequest`), `run.rs`, `run/after.rs`, tests' `RunRequest` literals (E-11) and test-written `factory.toml` files (E-13); `schemas/v1/factory_{run,setup,status}.schema.json` | 3 | `factory.toml`'s keys, the run request and the pause (Part F) |
+| `src/factory/config.rs`, `config_tests.rs` (E-9), `pause.rs`, `pause_tests.rs` (E-8), `dispatcher.rs` (`with_harnesses`), `worker.rs` (`RunRequest`), `run.rs`, `run/after.rs`, tests' `RunRequest` literals (E-11); `schemas/v1/factory_{run,setup,status}.schema.json` | 3 | `factory.toml`'s keys, the run request and the pause (Part F) |
 | `src/factory/sandbox.rs`, `sandbox_tests.rs` | 4 | The sandbox builder (Part B) |
-| `src/factory/stage.rs`, `stage_tests.rs`, `worker.rs` (`prepare_worker`'s folders), `src/bin/manyhands-cli.rs`, `tests/cli/factory.rs` (the `--factory-worker` rows) | 5 | The internal stages, K-6, the probes' logic (Parts C and G) |
-| `src/factory/process.rs`, `host.rs`, `host_tests.rs`, `sandbox_support.rs` | 6a | Spawning, the host's stages and the log (Part D) |
-| `src/factory/host.rs`, `host_tests.rs` | 6b | Ending a run, waiting, what outlives a run (Part D) |
+| `src/factory/stage.rs`, `stage_tests.rs`, `src/factory/process.rs` (the session-key calls, `set_parent_death_signal`, `inheritable`), `worker.rs` (`prepare_worker`'s folders and removal, `pack_worker`'s checks), `src/bin/manyhands-cli.rs`, `tests/cli/factory.rs` (the `--factory-worker` rows) | 5 | The internal stages with `launch`, K-6, the probes' logic (Parts C and G) |
+| `src/factory/process.rs` (`spawn`, signals), `host.rs`, `host_tests.rs`, `sandbox_support.rs` | 6a | Spawning, K-7's stages and the log (Part D) |
+| `src/factory/host.rs`, `host_tests.rs` | 6b | K-8: ending a run, `pack_out`'s deadline, what outlives a run (Part D) |
 | `src/factory/check.rs`, `check_tests.rs`; the CLI's `catalog.rs`, `dispatch.rs`, `dispatcher.rs`, `dispatcher_tests.rs`, `catalog_tests.rs` (E-3); `schemas/v1/factory_check.schema.json`; `tests/cli/factory.rs` (E-4 and rows), `tests/cli/inventory.rs` (E-1), the help goldens (E-2), the `factory_check` golden, `tests/support/cli.rs` and `tests/mutation_contract.rs` (E-6), `tests/read_contract.rs` (E-7); `docs/RFC/cli-contract.md` (D-5's taxonomy row and counts) | 7 | `factory check` (Part G) |
 | `src/results.rs`, `src/results_tests.rs` (E-5), `src/repository/mutation/outcome.rs`, `schemas/v1/{envelope,request}.schema.json`, `tests/mutation_contract.rs` (E-6), `src/factory/dispatcher.rs` (`Unused`), the CLI's `dispatcher.rs` and `dispatcher_tests.rs` (E-12), `tests/cli/factory.rs` and the `factory_run` golden | 8 | `factory run` given its host, `sandbox_unavailable` (Part H) |
 | `src/factory/end_to_end_tests.rs`; `docs/RFC/implementation-queues.md`, `docs/RFC/cli-contract.md`, `docs/PRD/implementation-queues.md`, the two `errors-and-exit-codes.md`, `docs/research/wave-03-api-audit.md` | 9 | The sandboxed end-to-end row; D-1 to D-7 |
@@ -105,7 +105,7 @@ Dependencies: Task 4 uses Task 1's `Tools`; Task 5 uses Tasks 2 and 4; Task 6a u
 
 - [ ] **Step 1:** Confirm the precondition: the approvals and the authorization are recorded in the Cycle document.
 - [ ] **Step 2:** In the worktree, `git fetch origin` and `git merge origin/main` (never rebase); record the merge commit; publish. If Cycle 06c has merged, record which of its interfaces are on main (`WorkerRun::end`, `RunEnd::RateLimited`, the library's `--once` and `--until-idle`, its `factory.toml` keys) and recompute every count the design states "at the merge".
-- [ ] **Step 3:** Re-check every citation of design F-1 to F-15 at the merged HEAD. Confirm E-1 to E-13 by reading the tests; list, with exact names, every `RunRequest` literal (E-11), every test-written `factory.toml` whose agents run (E-13), and every pre-existing test each task runs. Record each correction as C-n; a correction that changes a decision or a ruling stops for the owner.
+- [ ] **Step 3:** Re-check every citation of design F-1 to F-15 at the merged HEAD. Confirm E-1 to E-12 by reading the tests; list, with exact names, every `RunRequest` literal (E-11) and every pre-existing test each task runs. Record each correction as C-n; a correction that changes a decision or a ruling stops for the owner.
 - [ ] **Step 4:** Create the ledger with sections Baseline, Corrections, Tasks, Rulings, Dead code, Red runs, Checkpoint records, Gate runs, Review and closure.
 - [ ] **Step 5:** Run `devenv shell -- cargo check --all-features --locked` once as the baseline and record its time.
 - [ ] **Step 6:** Commit the ledger, publish, and add the Task 0 ticket comment.
@@ -127,67 +127,67 @@ Dependencies: Task 4 uses Task 1's `Tools`; Task 5 uses Tasks 2 and 4; Task 6a u
 
 **Files:** `Cargo.toml`, `Cargo.lock`; `src/factory/pack.rs`, `pack_tests.rs`; `src/factory/worker.rs` (`pack_worker`); `src/factory/exchange.rs`; `exchange_tests.rs` and `run_tests.rs` (E-10).
 
-**Interfaces:** design Part E: `objects_to_return`, `write_pack` (with its `limit`), `scan_pack`; `ExchangeBounds { .., object_bytes: u64, inflated_bytes: u64 }`; `ExchangeRefusal::{PackDelta, ObjectTooLarge, InflatedTooLarge}`; `RunRequest`'s `pack_bytes` reaches `pack_worker` through `WorkerRequest` in Task 5 (until then `pack_worker` takes `ExchangeBounds::default().pack_bytes`; ledger line).
+**Interfaces:** design Part E: `objects_to_return` (iterative, depth bound 128, with the bounds), `write_pack` (with its limit), `scan_pack`, `WorkerFault`; `ExchangeBounds { .., object_bytes: u64, inflated_bytes: u64 }`; `ExchangeRefusal::{PackDelta, ObjectTooLarge, InflatedTooLarge}`. Until Task 5 passes the bounds through `in/request`, `pack_worker` uses `ExchangeBounds::default()` (ledger line).
 
-- [ ] **Step 1:** Add `flate2 = "1.1"` and `sha1 = "0.11"` (default features) to `[dependencies]`; run `devenv shell -- cargo check --all-features` once; `git diff Cargo.lock` must show only the root package's dependency list gaining the two; then `--locked` passes.
+- [ ] **Step 1:** Add `flate2 = "1.1"` and `sha1 = "0.11"` (default features); run `devenv shell -- cargo check --all-features` once; `git diff Cargo.lock` must show only the root package's dependency list gaining the two; then `--locked` passes.
 - [ ] **Step 2:** Write `returned_objects` and `the_scan`; red against stubs.
 - [ ] **Step 3:** Implement the three functions; green.
-- [ ] **Step 4:** `pack_worker` with them (direct targets, the limit, an unreadable clone giving an empty pack); `read_returned` scans after the header and seeks back; the bounds and refusals. Apply E-10, settling the two changed rows' codes by running them, and run each test Task 0 named for this task by exact name.
+- [ ] **Step 4:** `pack_worker` with them: direct targets, names as bytes, a worker's fault giving an empty `out/pack` and `out/refs`; `read_returned` scans after the header and seeks back; the bounds and refusals. Apply E-10, settling the two changed rows' codes by running them, and run each test Task 0 named for this task by exact name.
 - [ ] **Step 5:** Static gates; commit; publish.
 
 ### Task 3: `factory.toml`'s Keys, The Run Request And The Pause
 
 **Files:** as the File Map's Task 3 row.
 
-**Interfaces:** design Part F: `HarnessSpec { name, command, model_args }` and `expand`; `FactoryConfig { .., harnesses, sandbox_paths }`; `ConfigProblemCode::InvalidSandboxPath`; `read_factory_config`'s canonical check; `RunRequest { .., harness: String, model: Option<String> }`; `PauseInput { .., harnesses: &BTreeSet<String> }`; `PauseReason::HarnessUnavailable`; `pub fn runnable_harnesses(config: &FactoryConfig, path: &OsStr) -> BTreeSet<String>`.
+**Interfaces:** design Part F: `HarnessSpec { name, command, model_args }` and `expand`; `FactoryConfig { .., harnesses, sandbox_paths, nix_daemon }`; `ConfigProblemCode::InvalidSandboxPath`; `pub fn refuse_sandbox_paths(config: &FactoryConfig, roots: &RefusedRoots) -> Result<(Vec<PathBuf>, Vec<Mask>), Vec<ConfigProblem>>` (`Mask` is defined here and re-used by Task 4); `RunRequest { .., harness: String, model: Option<String> }`; `PauseInput { .., harnesses: Option<&BTreeSet<String>> }`; `PauseReason::HarnessUnavailable`; `Dispatcher::with_harnesses(set)`; `pub fn runnable_harnesses(config: &FactoryConfig, allowed: &[PathBuf], path: &OsStr) -> BTreeSet<String>`.
 
-- [ ] **Step 1:** Write `harnesses_and_sandbox_paths` and `harness_commands_expand`; red against stubs; implement the parsing, the canonical check, the problems, the template lines (`sandbox_paths` before the first table header) and `expand`; green. Add `invalid_sandbox_path` to the three schemas' enums; run `read_contract`'s enum test by exact name.
+- [ ] **Step 1:** Write `harnesses_and_sandbox_paths` and `harness_commands_expand`; red against stubs; implement the parsing, `refuse_sandbox_paths` with its masks, the problems, the template lines (`sandbox_paths` and `nix_daemon` before the first table header) and `expand`; green. Add `invalid_sandbox_path` to the three schemas' enums; run `read_contract`'s enum test by exact name.
 - [ ] **Step 2:** Apply E-9; run `the_settings_parse` and the setup and CLI template tests by exact name.
-- [ ] **Step 3:** The pause: write E-8's rows first, red; implement `runnable_harnesses` and the pause; apply E-13 to every test-written `factory.toml` Task 0 listed; green; add `harness_unavailable` to `factory_status.schema.json`; run the `read_contract` pause test and each `dispatcher_tests`, `choose_tests` and `status_tests` test Task 0 listed by exact name.
+- [ ] **Step 3:** The pause: write E-8's rows first, red; implement `runnable_harnesses`, the `Option` and `with_harnesses`; green; add `harness_unavailable` to `factory_status.schema.json`; run the `read_contract` pause test by exact name, and one `dispatcher_tests` test with agents to confirm `None` pauses nothing.
 - [ ] **Step 4:** Extend `RunRequest`, `started` and `request_of`; apply E-11; run each test Task 0 listed by exact name.
 - [ ] **Step 5:** Static gates; commit; publish; Task 3 ticket comment (Tasks 1 to 3).
 
-### Task 4: The Sandbox Builder
+### Task 4: The Sandbox Builder And The Seccomp Program
 
 **Files:** `src/factory/sandbox.rs`, `sandbox_tests.rs`.
 
-**Interfaces:** design Part B: `Shape`, `SandboxSpec`, `ResolvMount`, `SandboxCommand`, `command`, K-3's constants; `WorkerProgram` and `StageSelector` (design Part C), defined here because the builder mounts the program; `pub fn resolv_target(etc_resolv: &Path) -> PathBuf`.
+**Interfaces:** design Part B: `Shape`, `Mount`, `WorkerMounts`, `Blocked`, `SandboxSpec`, `SandboxCommand`, `command`, `seccomp_program`, `Arch`, K-3's constants, `pub fn resolv_target(etc_resolv: &Path) -> PathBuf`; `WorkerProgram` and `StageSelector` (design Part C), defined here because the builder mounts the program.
 
-- [ ] **Step 1:** Write `the_arguments` (rows: each shape; with and without the Nix daemon; a resolv.conf whose target is under `/run`; blocked addresses; two `sandbox_paths`; uid 1000, gid 100) and `the_environment`; red against a stub.
+- [ ] **Step 1:** Write `the_arguments` (rows: each shape; the daemon or not; scratch mounts whose source and target differ; masks; a resolv target under `/run`; prohibited addresses; two `sandbox_paths`; uid 1000, gid 100), `the_environment` and `the_seccomp_program` (with the test's own classic-BPF interpreter); red against stubs.
 - [ ] **Step 2:** Implement; green.
 - [ ] **Step 3:** Static gates; commit; publish.
 
-### Task 5: The Internal Stages, The Caches And The Probes' Logic
+### Task 5: The Internal Stages, `launch`, The Caches And The Probes' Logic
 
-**Files:** `src/factory/stage.rs`, `stage_tests.rs`; `src/factory/worker.rs` (`prepare_worker`'s folders; `pack_worker` takes the request's bound); `src/bin/manyhands-cli.rs` (`main`); `tests/cli/factory.rs`.
+**Files:** `src/factory/stage.rs`, `stage_tests.rs`; `src/factory/process.rs` (`set_parent_death_signal`, `inheritable`, `session_keys`, `add_session_key`, `remove_session_key`); `src/factory/worker.rs` (`prepare_worker`'s iterative removal and folders; `pack_worker` reading `in/request`'s bounds; the control-file checks); `src/bin/manyhands-cli.rs` (`main`); `tests/cli/factory.rs`.
 
 **Interfaces:** `pub fn run_stage(args: &[OsString], input: &mut dyn Read, output: &mut dyn Write) -> i32`; `WorkerRequest`; `ProbeTargets`, `ProbeReport`, `pub fn probe(targets: &ProbeTargets) -> ProbeReport`; `#[cfg(test)] fn worker_child()`.
 
-- [ ] **Step 1:** Write `the_cache_configuration_is_removed`, `the_probe_sees_the_host` (each probe target outside any sandbox, against a hazard the test sets up: a listener on `0.0.0.0`, an abstract socket, a present path, a set variable, a key in a test keyring of the process's own, a reachable link-local route where the machine has one, or the row records that it has none) and `stages_and_their_statuses`; red against stubs.
-- [ ] **Step 2:** Implement the stages, K-6, the probes and `worker_child`; green. `net` is implemented here and exercised in Task 6a.
-- [ ] **Step 3:** `main`'s `--factory-worker` branch. Write the two CLI rows first (`--factory-worker probe` with `{}` prints a report as its last line; `--factory-worker nonsense` exits 2), red, then green.
+- [ ] **Step 1:** Write `the_cache_configuration_is_removed`, `stages_and_their_statuses` (a FIFO `.git/config` refused without blocking, by the test's own deadline through the sleeper; a worker's fault giving an empty pack) and `the_probe_sees_the_host` (each probe outside any sandbox against a hazard the test sets up: a listener on `0.0.0.0` and `::`, an abstract socket, a present path, a set variable, a marker key added to the test process's own session keyring with `add_session_key`, a reachable link-local route where the machine has one or a record that it has none); red against stubs.
+- [ ] **Step 2:** Implement the stages (with `launch`, whose rules and `exec` are exercised in Task 6a), K-6, the pack stage's checks, the probes and `worker_child`; the `process.rs` calls listed above (design R-2); green.
+- [ ] **Step 3:** `main`'s `--factory-worker` branch. Write the two CLI rows first (`--factory-worker probe` with `{}` prints a report as its last line; `--factory-worker nonsense` exits 2; both `cfg(target_os = "linux")`), red, then green.
 - [ ] **Step 4:** Static gates; commit; publish.
 
-### Task 6a: Spawning, The Host's Stages And The Log (test first, design checkpoint)
+### Task 6a: Spawning And The Run's Stages (test first, design checkpoint)
 
-**Files:** `src/factory/process.rs`; `src/factory/host.rs`, `host_tests.rs`; `src/factory/sandbox_support.rs`.
+**Files:** `src/factory/process.rs` (`spawn`, `signal_group`, `signal_process`); `src/factory/host.rs`, `host_tests.rs`; `src/factory/sandbox_support.rs`.
 
-**Interfaces:** design Part D: `process::{spawn, signal_group, signal_process}`; `SandboxSettings`; `SandboxHost: WorkerHost`; `SandboxRun: WorkerRun`; `pub fn sandbox_starts(settings: &SandboxSettings) -> Result<(), String>`.
+**Interfaces:** design Part D: `SandboxSettings`, `NixSetting`, `SandboxHost: WorkerHost` (`start`, and `pack_out` without its deadline), `SandboxRun: WorkerRun`, the log's pumps, `pub fn sandbox_starts(settings: &SandboxSettings, scratch: &Path) -> Result<(), String>`, and the scratch worker's folders (Part G), which `sandbox_starts` uses.
 
-- [ ] **Step 1:** Write `a_run_and_its_stages` with the scripted harnesses (design Testing); red against a stub host.
-- [ ] **Step 2:** **Design checkpoint**, on the most capable model: repeat as rows of the table, or as ledger records where they need the internet, design F-15's experiments 1 to 3 and 6 to 8 (the listeners, the gateway, inbound forwarding, the rules and their removal refused, the host's other addresses, IPv6 link-local, the resolv.conf link, the keyring, nested namespaces, the work root's mode, a test binary in the root, DNS and an outbound connection as ledger records); settle U-6. A finding that changes K-2 to K-7 stops for the owner.
-- [ ] **Step 3:** Implement `process.rs` (design R-2's `unsafe` and nothing more), the stages, the log's pumps and `sandbox_starts`; green. Switch `sandbox_or_skip` to `sandbox_starts` and remove its `expect(dead_code)`.
+- [ ] **Step 1:** Write `a_run_and_its_stages`: one row per line of the Cycle document's K-7 table, in real sandboxes, with the scripted harnesses (design Testing), and rows for the log's content, escapes and cut; red against a stub host.
+- [ ] **Step 2:** **Design checkpoint**, on the most capable model: repeat design F-15's experiments 1 to 3 and 6 to 9 as rows or, where they need the internet, ledger records (the listeners, the gateway, inbound forwarding, the rules and their removal refused, the host's other addresses, IPv6 link-local, the resolv.conf link, the keyring with the seccomp program, nested namespaces, the work root's mode, a test binary in the root, a FIFO in the clone, DNS and an outbound connection); settle U-6 and U-7. The checkpoint may change design Part D's mechanism; a finding that changes a K-7 outcome, or K-2 to K-4, stops for the owner.
+- [ ] **Step 3:** Implement `spawn` and the signal calls (design R-2), the stages, the log's pumps and `sandbox_starts`; green. Switch `sandbox_or_skip` to `sandbox_starts` and remove its `expect(dead_code)`.
 - [ ] **Step 4:** Static gates; commit; publish; Task 6a ticket comment (Tasks 4 to 6a, with the checkpoint's records).
 
-### Task 6b: Ending A Run, Waiting, And What Outlives A Run (test first, design checkpoint)
+### Task 6b: Ending A Run, `pack_out`'s Deadline And What Outlives A Run (test first, design checkpoint)
 
 **Files:** `src/factory/host.rs`, `host_tests.rs`.
 
-**Interfaces:** `SandboxRun::end(&mut self, grace: Duration)` (the inherent method, or `WorkerRun::end` if Cycle 06c has merged: Task 0 or the latest merge says); `pack_out`; the wait for process 1; `impl Drop for SandboxHost`.
+**Interfaces:** `SandboxRun::end(&mut self, grace: Duration)` (the inherent method, or `WorkerRun::end` if Cycle 06c has merged); `pack_out` with its deadline (decision 16); `impl Drop for SandboxHost`.
 
-- [ ] **Step 1:** Write `nothing_outlives_a_run` (design Testing); red against the Task 6a host.
-- [ ] **Step 2:** **Design checkpoint**, on the most capable model: repeat F-15 4 and 5 as rows (SIGTERM to pasta and to the session, SIGKILL to pasta and the processes still dying after `waitpid`, the parent killed with and without the parent-death signal) and settle U-4 (no child spawned off the dispatcher's thread). A finding that changes K-8 stops for the owner.
-- [ ] **Step 3:** Implement `end`, `pack_out`'s ending, the wait and `Drop`; green.
+- [ ] **Step 1:** Write `nothing_outlives_a_run`: one row per line of the Cycle document's K-8 table, in real sandboxes, including a parent killed while its sandbox runs (a re-executed test child, as `lock_tests.rs:58-66` runs one, that starts a sandbox, writes its pasta's process ID and is SIGKILLed; the row waits, through the sleeper, for that process's `/proc` entry to go, up to 5 seconds), pasta killed while `launch` runs, and a `pack` that hangs on a FIFO until the (shortened, injected) deadline; red against the Task 6a host.
+- [ ] **Step 2:** **Design checkpoint**, on the most capable model: repeat F-15 4 and 5 as rows and settle U-4 (no child spawned off the dispatcher's thread). The checkpoint may change the mechanism; a finding that changes a K-8 outcome stops for the owner.
+- [ ] **Step 3:** Implement `end`, `pack_out`'s ending and deadline, the worker's-fault empty pack, and `Drop`; green.
 - [ ] **Step 4:** Static gates; commit; publish; Task 6b ticket comment.
 
 ### Task 7: `factory check`
@@ -196,9 +196,9 @@ Dependencies: Task 4 uses Task 1's `Tools`; Task 5 uses Tasks 2 and 4; Task 6a u
 
 **Interfaces:** design Part G: `CheckInput`, `NixTrust`, `CheckReport`, `Check`, `CheckState`, `check`; the CLI's `factory_check`; the Nix trust query (U-5).
 
-- [ ] **Step 1:** Write `the_sandbox_hides_the_host` (real; every check `Ok` with test settings); red against a stub.
-- [ ] **Step 2:** Implement `check` and its scratch worker; read `nix store info --json`'s output on this machine once and record it (U-5); green.
-- [ ] **Step 3:** The verb: catalog entry, dispatch arm, `factory_check` in the CLI's `dispatcher.rs`, the schema, the contract's taxonomy row and counts (D-5's part that `tests/cli/inventory.rs` reads). Write the rows first (`tests/cli/factory.rs`: refuses `--repo`; the golden with `PATH` holding no tool; the off-Linux row; `dispatcher_tests.rs`: `invalid_path` with no factory directory), red, then green. Apply E-1 to E-4, E-6's `DATA_ROOTS` and `CLI_CASES`, and E-7, each run by exact name.
+- [ ] **Step 1:** Write `the_sandbox_hides_the_host` (real; every check `Ok` with test settings) and `a_weakened_sandbox_shows_its_hazards` (design R-23); red against a stub.
+- [ ] **Step 2:** Implement `check` over Task 6a's scratch worker, its probe targets as design Part G's table has them, and the Nix trust query; read `nix store info --json`'s output on this machine once and record it (U-5); green.
+- [ ] **Step 3:** The verb: catalog entry, dispatch arm, `factory_check` in the CLI's `dispatcher.rs`, the schema, the contract's taxonomy row and counts (D-5's part that `tests/cli/inventory.rs` reads). Write the rows first (`tests/cli/factory.rs`, `cfg(target_os = "linux")` where they need it: refuses `--repo`; the golden with `PATH` holding no tool, every check after the tools `Skipped`; the off-Linux row; `dispatcher_tests.rs`: `invalid_path` with no factory directory), red, then green. Apply E-1 to E-4, E-6's `DATA_ROOTS` and `CLI_CASES`, and E-7, each run by exact name.
 - [ ] **Step 4:** Static gates; commit; publish.
 
 ### Task 8: `factory run` Given Its Host, And `sandbox_unavailable`
@@ -208,8 +208,8 @@ Dependencies: Task 4 uses Task 1's `Tools`; Task 5 uses Tasks 2 and 4; Task 6a u
 **Interfaces:** `ResultCode::SandboxUnavailable`; `pub struct Unused; impl Polls for Unused`; `RunEnvironment`'s `sandbox` stand-in; `answer_run` as design Part H.
 
 - [ ] **Step 1:** The code: `results.rs` after the factory's others, the `recovery` arm, the two schemas, E-5 and E-6's code list; run the tests Task 0 named by exact name.
-- [ ] **Step 2:** Apply E-12; run its two tests by exact name.
-- [ ] **Step 3:** Write the rows first (`tests/cli/factory.rs`: `factory run` with `PATH` holding no tool answers `sandbox_unavailable`, with its golden in `CLI_CASES`; `dispatcher_tests.rs`: a refusing stand-in answers `sandbox_unavailable` before the lock, and `--dry-run` never asks it), red; implement the check's place, the production stand-in (tools, Nix trust, start check, settings) and the host's construction; green. Run `--dry-run`'s existing rows by exact name.
+- [ ] **Step 2:** Apply E-12 (`run_with`'s `RunEnvironment` and the one built at `dispatcher_tests.rs:1232`); run its two tests by exact name.
+- [ ] **Step 3:** Write the rows first (`tests/cli/factory.rs`: `factory run` with `PATH` holding no tool answers `sandbox_unavailable`, with its golden in `CLI_CASES`; `dispatcher_tests.rs`: a refusing stand-in answers `sandbox_unavailable` before the lock, and `--dry-run` never asks it), red; implement the check's place, the production stand-in (tools, `refuse_sandbox_paths`, Nix trust, start check, settings), the host's construction and `with_harnesses` for `--dry-run` too; green. Run `--dry-run`'s existing rows by exact name.
 - [ ] **Step 4:** If Cycle 06c has merged: make `--once` and `--until-idle` available through its library loop, rewrite their messages and pinned tests (C06c obligation 2), run them; otherwise record that the obligation stays with whichever merges second.
 - [ ] **Step 5:** Static gates; commit; publish; Task 8 ticket comment (Tasks 6b to 8).
 
@@ -235,15 +235,15 @@ Dependencies: Task 4 uses Task 1's `Tools`; Task 5 uses Tasks 2 and 4; Task 6a u
 | Item | Task |
 | --- | --- |
 | A1, K-1 (the tools), K-15, decisions 4 and 15 | 1 |
-| A8, K-9, decisions 2 and 9, R-5, R-9, R-18, E-10 | 2 |
-| A9, A10, K-11, K-12, decisions 7, 12 and 13, R-7, R-19, E-8, E-9, E-11, E-13 | 3 |
-| A2, K-2, K-3, K-4 (the arguments), decision 10 (the mount), R-10, R-14, R-16 | 4 |
-| A4, A5, K-5, K-6, decision 5, R-1, R-11, the probes' logic | 5 |
-| A6, K-7, K-10, R-2, R-15, R-17, R-21, U-6, F-15 1 to 3 and 6 to 8 | 6a |
-| A7, K-8, R-3, R-4, U-4, F-15 4 and 5 | 6b |
-| A3, A11, K-1 (the start check), K-13, decision 10 (the check), R-13, U-5, E-1 to E-4, E-6, E-7, D-5 (taxonomy and counts) | 7 |
+| A8, K-9, decisions 2, 9 and 16 (the writer's faults), R-5, R-9, R-18, E-10 | 2 |
+| A9, A10, K-11, K-12, decisions 7, 12, 13, 17 (the key) and 19, R-7, R-19, R-22, E-8, E-9, E-11 | 3 |
+| A2, K-2, K-3, K-4 (the arguments), decisions 10, 17 (the mount) and 18, R-10, R-14, R-16 | 4 |
+| A4, A5, K-5, K-6, decisions 5 and 16 (the control files), R-1, R-11, the probes' logic | 5 |
+| A6, K-7, K-10, R-2, R-15, R-17, R-21, U-6, U-7, F-15 1 to 3 and 6 to 9 | 6a |
+| A7, K-8, decision 16 (the deadline), R-3, R-4, U-4, F-15 4 and 5 | 6b |
+| A3, A11, K-1 (the start check), K-13, decisions 10 and 17 (the check), R-13, R-23, U-5, E-1 to E-4, E-6, E-7, D-5 (taxonomy and counts) | 7 |
 | A12 (CLI), K-14, decision 6, R-6, R-8, R-12, R-20, E-5, E-6, E-12, C06c obligation 2 | 8 |
 | A12 (end to end), A13, D-1 to D-7 | 9 |
 | A14, U-3 (after merge) | 10 |
 
-The Review Focus lines are pinned by Tasks 2, 3, 5, 6a, 6b and 7, as each line says. Every interface a task consumes is produced by an earlier task: `Tools` (1) before the builder (4); `HarnessSpec` (3) and the builder (4) and the stages (5) before the host (6a); the host (6a, 6b) before `check` (7) and `factory run` (8).
+The Review Focus lines are pinned by Tasks 2, 3, 5, 6a, 6b and 7, as each line says. Every interface a task consumes is produced by an earlier task: `Tools` (1) before the builder (4); `Mask` and `HarnessSpec` (3) and the builder (4) and the stages and `process.rs`'s first calls (5) before the host (6a); the host and its scratch worker (6a, 6b) before `check` (7) and `factory run` (8).
