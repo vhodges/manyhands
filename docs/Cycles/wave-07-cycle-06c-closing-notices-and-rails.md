@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-0z35y (`01M9BTJTH2JDEB6X5H54W11P45`), branch `manyhands/ticket/01M9BTJTH2JDEB6X5H54W11P45`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 06c design](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-design.md). Plan: [Cycle 06c implementation plan](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-09. Not yet approved. Nothing has been run.
+Status: **approved**, 2026-12-09 (decision 8): revision 4 (Cycle document `9113fb70`, design `780365b2`, plan `fcfc7f75`). Revisions 1 to 3 had independent reviews; revision 4 has not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 1, 2, 7 and 10 and the final review. Implementation: authorized, 2026-12-09 (decision 9). Nothing has been run.
 
 Revision history:
 
@@ -202,7 +202,7 @@ K-15. **Events.** `factory run` prints the new events `closed`, `handed_back`, `
 
 ## Product-Owner Decisions
 
-Decisions 1 to 3 of 2026-12-09, answering the planning questions; decisions 4 to 7 of 2026-12-09, answering the first review's questions:
+Decisions 1 to 3 of 2026-12-09, answering the planning questions; decisions 4 to 7 of 2026-12-09, answering the first review's questions; decisions 8 and 9 of 2026-12-09, the approval and the authorization:
 
 1. **One Cycle** (2026-12-09). The close and notify actions, notices to people, the rails, `stop --now`, `factory clear`, `factory status --watch` and `--id`, `--once` and `--until-idle`, the carried findings and the SSH case stay in this Cycle. Chosen over a split into 06c and 06d.
 2. **`factory clear` is a request to the dispatcher** (2026-12-09). The command checks the ticket and records a request in the store, as `factory stop` does; the dispatcher, the clone's only writer, carries it out at its next tick or start, publishing a park's resolution with the key it holds. Chosen over a clear that works directly with the factory stopped, and over both.
@@ -211,6 +211,8 @@ Decisions 1 to 3 of 2026-12-09, answering the planning questions; decisions 4 to
 5. **The rails count runs that reached the host** (2026-12-09), as Cycle 06b's ruling 5-1 does: a run that failed to prepare or start, and `not_started`, `rate_limited`, `release` and `clear` runs, count for nothing; a run that ended timed out, stopped, interrupted or failed counts as no commit; a ticket its run closed is never made stuck; and a worker whose host fails to start twice in a row backs off as after a rate limit, the operator told once. Chosen over counting every run.
 6. **The worker record is removed before a factory close** (2026-12-09), in the close action's preliminary publication, so the closed ticket on the primary carries no worker (`MH-FIELD-004`). Chosen over keeping it as a Known Limit.
 7. **A park clears only with its kept work** (2026-12-09). A conflict park clears only when the ticket's branch contains the run's kept tip, otherwise `park_unresolved`; a park whose ticket was closed or whose published branch a person deleted is cleared in the store only, publishing nothing. Chosen over publishing whatever the branch holds.
+8. **Approval** (2026-12-09). The owner approved the three documents at revision 4 (Cycle document `9113fb70`, design `780365b2`, plan `fcfc7f75`); the consent for the factory's close at its binding, so that it needs no confirmation while `ticket close` from every front end still does (design R-5); the named edits E-1 to E-16 of the design, with the classes E-9 and E-10 named in the ledger by Task 0 and limited to adding this Cycle's names or the person's notice; and subagent-driven execution, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 1, 2, 7 and 10 and the final review.
+9. **Implementation authorized** (2026-12-09).
 
 ## Known Limits
 
@@ -232,7 +234,7 @@ Decisions 1 to 3 of 2026-12-09, answering the planning questions; decisions 4 to
 
 ## Open Questions
 
-None. The owner answered three on 2026-12-09 at planning (decisions 1 to 3) and four after the first review (decisions 4 to 7).
+None. The owner answered three on 2026-12-09 at planning (decisions 1 to 3) and four after the first review (decisions 4 to 7), approved the documents and the consent change of R-5 (decision 8), and authorized implementation (decision 9).
 
 **Notes for other records at approval** (the planning skill's step 9): Cycle 07's ticket (vh-pwd36) and Cycle 07b's ticket (vh-d0s9y) get a note with this Cycle's obligations on them; the Wave 07 document's Cycle 06c section names this Cycle's documents.
 
