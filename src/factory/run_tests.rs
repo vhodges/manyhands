@@ -3115,9 +3115,9 @@ fn a_host_that_fails_to_start(checks: &mut Checks) {
         Some("prepare_failed".to_owned()),
     );
     checks.equal(
-        "each tick's choice takes the ticket again: three runs after two ticks",
+        "the second failure in a row put Ada in backoff: two runs after two ticks",
         second,
-        3,
+        2,
     );
     checks.equal("telling nothing new", rw.notices_of("prepare_failed"), 1);
 }
@@ -5764,13 +5764,18 @@ fn a_later_run_is_told(checks: &mut Checks) {
     // reason is told again.
     {
         let (rw, ticket, _, _) = seeded();
-        let counts = drive(&rw, Opts::new().host(HostKind::Refusing), |dispatcher| {
+        let skew = Arc::new(SkewClock::default());
+        let opts = Opts::new().host(HostKind::Refusing).skew(&skew);
+        let counts = drive(&rw, opts, |dispatcher| {
             dispatcher.tick();
             let first = rw.notices_of("prepare_failed");
             // A person removes Ada's record on the published branch: the next
             // run writes and publishes it again, then fails to start.
             rw.person()
                 .pushes_ticket(&ticket, "build", "Body.\n", false);
+            // The two failures in a row put Ada in backoff for 30 minutes
+            // (K-8): the clock passes it before the second tick.
+            skew.skip(1805);
             dispatcher.tick();
             (first, rw.notices_of("prepare_failed"))
         });
