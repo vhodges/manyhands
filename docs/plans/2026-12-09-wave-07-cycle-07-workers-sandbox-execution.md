@@ -65,10 +65,15 @@ Each task against itself:
 ## Tasks
 
 - Task 0: complete. Merge (no-op), baseline, citations (C-1 to C-8), pre-flight scan (P-1, P-2), this ledger.
+- Task 1: complete (commits 1cb4f130..2e68ad2c, review clean: spec compliant, task quality approved, 0 Critical, 0 Important, 4 Minor). `Tools`, `MissingTool`, `Tools::find`; `sandbox_or_skip` (`Option<Tools>`, P-3); Devenv's bubblewrap, passt and iproute2 and `MANYHANDS_REQUIRE_SANDBOX`; the Build workflow's packages and sysctl step; AGENTS.md's sentence. Tests: `factory::sandbox_tests::{tools_are_found_in_order, missing_tools_are_named, the_gate_skips_or_fails_without_tools}`, red first; static gates clean; the gate's hand check under Devenv answered the Nix paths of the three tools. Parked Minors for the final review: (1) `sandbox_tests.rs:5,9` imports used only in a `cfg(unix)` test warn on a Windows test build; (2) no row pins an empty `PATH` entry apart from a relative one; (3) the gate's "bwrap exits non-zero" branch has no test; (4) AGENTS.md's paragraph is indented under the static-gates bullet.
 
 ## Dead code
 
+- Task 1: `#[cfg_attr(not(test), expect(dead_code))]` on `Tools`, `MissingTool`, `MissingTool::name`, `Tools::find` (first used in production by Task 6a or 7); `#[expect(dead_code)]` on `sandbox_or_skip` (Task 6a).
+
 ## Red runs
+
+- Task 1: `tools_are_found_in_order` and `the_gate_skips_or_fails_without_tools` red against stubs, then green (implementer's report `task-1-report.md`).
 
 ## Checkpoint records
 
