@@ -88,17 +88,23 @@ None yet.
 - 1-6 (I-4): "transient" is decided by the code the binding answers (K-1's list), pinned by a table-driven unit test that also covers the codes the seam cannot produce; `remote_unavailable` is not transient, and `KeySourceChanged` (which answers `external_change`) is not a key stop; one row stops transiently after the checkpoint and is then continued to a close — cost if wrong: a code classed wrongly is caught by the unit table.
 - 1-7 (C-2): a replay of the same operation after a stop before the checkpoint may answer `external_change` (the abandoned record keeps a refusal); the factory's request replays its own stored answer (Task 2) — cost if wrong: the library's replay code differs from its first answer, which the dispatcher never sees.
 - 1-8 (Task 1 report, M-10): no row for the published primary without a publication remote — every factory clone has one, and the seam's world always does — cost if wrong: that branch of Part A's consent check is covered by reading only.
+- 1-9 (Task 1 notes the checkpoint review asked for): M-5, a primary child that stops for anything not transient is let go with `let_go`; a `false` answer (a retained child, such as `identity_required`, which `refuse_divergence` should make unreachable) would leave its row held, and Task 1's code ignores it (task review Minor 1, deferred). M-6, a cleanup's own reservation answering `busy` or `poll_yielding` reads as `recovery_required` and so as a stop, not a transient one; the factory's clone is private to the dispatcher, so it is unlikely; recorded here, a Known Limit if the final review finds it reachable. M-12, a primary child that refuses after verifying its own earlier push stores `recovery_required` while the closure is on the remote; K-13's reading by state (closed by this close, unfinished) handles it in Task 7.
 - P-3: Task 11 removes the `--watch` and `--id` refusals and their tests (E-4) and makes them work; Task 12 rewrites every remaining text that names Cycle 06b, the help summaries for `--watch` and `--id` included — the File Map gives the texts to Task 12 — cost if wrong: for one task the help says `--watch` arrives with Cycle 06b while it works.
 
 ## Dead Code
 
 (Items marked `#[cfg_attr(not(test), expect(dead_code))]` until a later task uses them, with the task that removes the mark.)
 
+- `close_ticket_expecting` (`src/repository/closure/mod.rs`): Task 2 removes the mark when `factory_ticket_close` calls it (checkpoint M-7).
+
 ## Tasks
+
+- Task 0: complete (`e99440bc`..`8750dbd0`; comment `f623ea5a`).
+- Task 1: complete (`f623ea5a`..`1c230d5e`). Phase 1: the table `a_close_with_tips` red and the checkpoint questions answered (U-1: the seam serves the close's guarded removal, so no transport change and the narrower SSH tier stands; U-5: the primary child's refusal answers `recovery_required`; U-6: the runner places per row). Design checkpoint (most capable model): proceed with changes, 2 Blocking, 4 Important, 12 Minor, ruled as 1-1 to 1-9. Phase 2 (`2a0fce80`): Part A, 17 rows and a classification unit test, the five existing closure tests by exact name, the static gates. Task review: one Important (the post-checkpoint tips check outside the lease); fix round 1 (`1c230d5e`) moved it under the lease and pinned the poll row to `recovery_required`; re-review clean. Deferred Minors, for the final review: ignored failures of `interrupt_parent_row`'s transaction and `let_go` (`promotion/run.rs`), the classifier test's completeness, the classifier's missing red run, the new table also running in six SSH-harness targets that compile the library by path (about 3 minutes; Task 17's timings), and polish.
 
 ## Red Runs
 
-- Task 1, `repository::closure::tips_tests::a_close_with_tips`: phase 1, 15 rows, 14 red against a `todo!()` stub, the control green; phase 2, 17 rows, 16 red, the control green; then green.
+- Task 1, `repository::closure::tips_tests::a_close_with_tips`: phase 1, 15 rows, 14 red against a `todo!()` stub, the control green; phase 2, 17 rows, 16 red, the control green; then green. Three rows ("nothing moved", "cancelled before the checkpoint", "a key that cannot be used") were green on a stub that delegated to `close_ticket_observed`: they pin behavior that stays as it is, and are red only through `todo!()` (checkpoint M-8). `transient_stops_are_those_whose_code_is_k1s_list` had no red run (task review Minor 3); it is a classification table that a constant stub would fail.
 
 ## Gate Runs
 
