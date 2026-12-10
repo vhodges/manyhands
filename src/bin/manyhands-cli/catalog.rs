@@ -148,6 +148,12 @@ const FACTORY_TICKET: OptionSpec = option(
     false,
     "Show one ticket's history in the factory. Arrives with Cycle 06b.",
 );
+const CLEAR_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1555,6 +1561,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[WATCH, FACTORY_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "clear",
+        summary: "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[CLEAR_TICKET],
         kind: Kind::Read,
     },
 ];

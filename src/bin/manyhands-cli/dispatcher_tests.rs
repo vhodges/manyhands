@@ -1464,3 +1464,29 @@ fn platform_unsupported_is_one_blocked_envelope() {
         assert_eq!(output.status, 3);
     }
 }
+
+/// A service with no factory directory cannot be asked to clear anything: the
+/// answer is `invalid_path`, as `factory status` gives, before the store is
+/// looked for. A malformed ID is `invalid_id`, before the directory is looked
+/// at. In process, since `MANYHANDS_FACTORY_DIR` empty fails at startup and
+/// unset falls back to the account's own directory, which no test may read.
+#[test]
+fn clear_of_an_undeterminable_directory_is_invalid_path() {
+    let own = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    for (id, code) in [(TICKET, "invalid_path"), ("not-a-ulid", "invalid_id")] {
+        let output = factory_clear(
+            &service,
+            &session(true),
+            &matches(&["clear", "--id", id]),
+            &Probe(true),
+        );
+        assert_eq!(output.status, 2, "{id}");
+        let value = envelope(&output);
+        assert_eq!(value["code"], code, "{value}");
+        assert_eq!(value["command"], "factory clear", "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
+    }
+}

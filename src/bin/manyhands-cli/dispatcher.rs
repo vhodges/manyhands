@@ -1,8 +1,9 @@
 //! The factory's dispatcher verbs (Wave 07 Cycle 06, design Part H):
-//! `factory setup`, `factory run`, `factory stop` and `factory status`.
+//! `factory setup`, `factory run`, `factory stop`, `factory status` and, from
+//! Cycle 06c, `factory clear`.
 //!
-//! `factory stop` and `factory status` are catalogued as reads, as
-//! `factory approve` is. Neither creates anything: the factory directory's
+//! `factory stop`, `factory status` and `factory clear` are catalogued as
+//! reads, as `factory approve` is. Neither creates anything: the factory directory's
 //! store, `store.sqlite3` in the factory directory, is opened only when its
 //! file exists (K-1). Each handler
 //! takes what the machine supplies as a parameter, the lock path (`status`)
@@ -20,12 +21,13 @@ use std::{
 
 use clap::ArgMatches;
 use manyhands::{
+    canonical::ItemId,
     factory::{
-        Candidate, ConfigProblem, Consent as SetupConsent, ConsentRequest, Dispatcher,
-        DispatcherOptions, Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore,
-        LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
-        SetupStop, StopKind, StopReason, check_directory, quote_text, read_factory_config, running,
-        setup, status,
+        Candidate, ClearListing, ClearRefusal, ConfigProblem, Consent as SetupConsent,
+        ConsentRequest, Dispatcher, DispatcherOptions, Event, FactoryConfig, FactoryLock,
+        FactoryStatus, FactoryStore, LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps,
+        SetupOptions, SetupReport, SetupStop, StopKind, StopReason, check_directory, quote_text,
+        read_factory_config, request_clear, running, setup, status,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -1008,6 +1010,160 @@ pub fn factory_status(
     let status = status(directory, lock, probe);
     let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
     envelope_output(session.json, &envelope, |_| status_text(&status))
+}
+
+/// One part `factory clear` listed, with the run it belongs to.
+#[derive(Debug, Serialize)]
+pub struct ClearDto {
+    pub part: &'static str,
+    pub run: i64,
+}
+
+/// What `factory clear` listed in one repository.
+#[derive(Debug, Serialize)]
+pub struct ClearRepositoryDto {
+    pub repository: String,
+    pub clears: Vec<ClearDto>,
+}
+
+/// The data of `factory clear`.
+#[derive(Debug, Serialize)]
+pub struct FactoryClearDto {
+    pub ticket: String,
+    pub repositories: Vec<ClearRepositoryDto>,
+    /// The request this answer wrote; none when it wrote none.
+    pub request: Option<i64>,
+    /// A dispatcher is running by the store's record and its process.
+    pub dispatcher_running: bool,
+}
+
+fn clear_data(
+    ticket: &ItemId,
+    listing: &ClearListing,
+    request: Option<i64>,
+    dispatcher_running: bool,
+) -> FactoryClearDto {
+    FactoryClearDto {
+        ticket: ticket.to_string(),
+        repositories: listing
+            .repositories
+            .iter()
+            .map(|listed| ClearRepositoryDto {
+                repository: listed.repository.as_str().to_owned(),
+                clears: listed
+                    .clears
+                    .iter()
+                    .map(|(part, run)| ClearDto {
+                        part: part.as_str(),
+                        run: *run,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        request,
+        dispatcher_running,
+    }
+}
+
+/// The answer of `factory clear` for the factory at `directory`: `ok` with the
+/// request it recorded, `already_applied` with nothing to clear, or
+/// `item_not_found` when the store holds nothing of the ticket (K-10, R-21).
+fn clear_answer(
+    directory: Option<&Path>,
+    id: &str,
+    probe: &dyn ProcessProbe,
+    now: &dyn Fn() -> OffsetDateTime,
+) -> Result<Envelope<FactoryClearDto>, ReadError> {
+    let ticket: ItemId = id.parse().map_err(|_| ReadError::invalid_id())?;
+    let scope = || Scope {
+        item_id: Some(ticket.to_string()),
+        ..Scope::default()
+    };
+    let directory =
+        directory.ok_or_else(|| ReadError::new(ResultCode::InvalidPath).with_scope(scope()))?;
+    match request_clear(directory, &ticket, now(), probe) {
+        Ok(requested) => Ok(Envelope::read_success(
+            "factory clear",
+            scope(),
+            clear_data(
+                &ticket,
+                &requested.listing,
+                Some(requested.request),
+                requested.dispatcher_running,
+            ),
+        )),
+        Err(ClearRefusal::AlreadyApplied {
+            listing,
+            dispatcher_running,
+        }) => Ok(Envelope::read_answer(
+            "factory clear",
+            scope(),
+            ResultCode::AlreadyApplied,
+            clear_data(&ticket, &listing, None, dispatcher_running),
+        )),
+        Err(ClearRefusal::ItemNotFound) => {
+            Err(ReadError::new(ResultCode::ItemNotFound).with_scope(scope()))
+        }
+        Err(ClearRefusal::Failed(_)) => {
+            Err(ReadError::new(ResultCode::InternalError).with_scope(scope()))
+        }
+    }
+}
+
+/// `factory clear` in words: one line for the request and one for each part,
+/// written as `factory status` writes its facts.
+fn clear_text(data: &FactoryClearDto) -> Human {
+    let request = data
+        .request
+        .map_or_else(|| "null".to_owned(), |request| request.to_string());
+    let mut out = format!(
+        "clear ticket={} request={request} dispatcher_running={}\n",
+        quote_text(&data.ticket),
+        data.dispatcher_running
+    );
+    let mut notes = Vec::new();
+    for repository in &data.repositories {
+        for clear in &repository.clears {
+            out.push_str(&format!(
+                "part repository={} part={} run={}\n",
+                quote_text(&repository.repository),
+                clear.part,
+                clear.run
+            ));
+        }
+    }
+    if data.request.is_none() {
+        notes.push("Nothing of this ticket can be cleared.".to_owned());
+    } else if !data.dispatcher_running {
+        notes.push(
+            "No dispatcher is running: the request waits for the next factory run.".to_owned(),
+        );
+    }
+    Human { stdout: out, notes }
+}
+
+/// `factory clear --id <ticket>`: lists what can be cleared of the ticket in
+/// the factory's store, with the run each part belongs to, and records a
+/// request for the running dispatcher to carry out (Cycle 06c, K-10). It takes
+/// no lock and reads no key; the store is the only thing it writes.
+pub fn factory_clear(
+    service: &RepositoryService,
+    session: &Session,
+    args: &ArgMatches,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    let Some(id) = args.get_one::<String>("id") else {
+        return failure_output(session.json, &internal().to_envelope("factory clear"), None);
+    };
+    match clear_answer(
+        service.factory_directory(),
+        id,
+        probe,
+        &OffsetDateTime::now_utc,
+    ) {
+        Ok(envelope) => envelope_output(session.json, &envelope, clear_text),
+        Err(error) => failure_output(session.json, &error.to_envelope("factory clear"), None),
+    }
 }
 
 #[cfg(test)]

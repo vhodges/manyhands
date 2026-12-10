@@ -678,6 +678,14 @@ pub fn dispatch(
                 &manyhands::repository::SystemProbe,
             );
         }
+        "factory clear" => {
+            return crate::dispatcher::factory_clear(
+                service,
+                session,
+                args,
+                &manyhands::repository::SystemProbe,
+            );
+        }
         "item sync" => return crate::collaboration::item_sync(service, session, command, args),
         "item republish" => {
             return crate::collaboration::item_republish(service, session, command, args);

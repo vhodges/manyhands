@@ -113,6 +113,8 @@ const NO_INPUT: &[&str] = &[
     "factory run",
     "factory stop",
     "factory status",
+    // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
+    "factory clear",
 ];
 
 /// The output schemas a verb's `data` is published by: a read's, a mutation's
@@ -380,6 +382,8 @@ const DATA: &[(&str, &[&str])] = &[
     ("factory run", &["factory_run"]),
     ("factory stop", &["factory_stop"]),
     ("factory status", &["factory_status"]),
+    // Wave 07 Cycle 06c: the request to clear what a ticket's runs left.
+    ("factory clear", &["factory_clear"]),
 ];
 
 fn manifest() -> &'static Path {
@@ -513,7 +517,7 @@ fn the_catalog_and_the_rfc_taxonomies_name_the_same_verbs() {
         extra.is_empty(),
         "in an RFC table, not catalogued: {extra:?}"
     );
-    assert_eq!(catalogued.len(), 99);
+    assert_eq!(catalogued.len(), 100);
 }
 
 #[test]

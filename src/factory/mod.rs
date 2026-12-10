@@ -17,6 +17,7 @@
 mod agent;
 mod approval;
 mod choose;
+mod clear;
 mod config;
 mod diff;
 mod digest;
@@ -57,6 +58,7 @@ pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,
     choose,
 };
+pub use clear::{ClearRefusal, ClearRequested, request_clear};
 pub use config::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
     Rails, RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
@@ -144,6 +146,8 @@ mod agent_tests;
 mod approval_tests;
 #[cfg(test)]
 mod choose_tests;
+#[cfg(test)]
+mod clear_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
