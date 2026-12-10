@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-pwd36 (`01M91AMB7EBV4A8Z83CFEEZSVY`). Cycle document: [Cycle 07](../Cycles/wave-07-cycle-07-workers-sandbox.md). Plan: [Cycle 07 implementation plan](2026-12-09-wave-07-cycle-07-workers-sandbox-implementation.md).
 
-Status: **draft**, revision 3, 2026-12-10. Revision 1 had three independent reviews and revision 2 a scoped re-review and an adversarial re-review; revision 3 answers them and the owner's decisions 16 to 19, and has not been independently reviewed. Not approved. Nothing has been run.
+Status: **draft**, revision 4, 2026-12-10. Revisions 1 to 3 were each independently reviewed (three, two and two reviews); revision 4 answers round 3 and has a focused check of those answers, as the owner chose. Not approved. Nothing has been run.
 
 ## Intent And Approval Boundary
 
@@ -62,7 +62,8 @@ F-15. **The experiments**, with `pasta --config-net --quiet` around `bwrap`:
 6. pasta closes inherited descriptors beyond the standard three. For about 30 ms after pasta starts, the only child of pasta's child can be `ip`, not bwrap's process 1.
 7. A key added to the dispatcher's session keyring is readable inside; with a new session keyring joined, `/proc/keys` still lists the operator's keys, and a key with user-read permission still gives its payload. A harness can make a nested user namespace, `chmod` a bind-mounted folder's root, or `chmod 000` a folder.
 8. A Rust test binary runs in a root holding only the system folders, `/nix` and the binary.
-9. A FIFO in place of a clone's `.git/config` hangs git in a read-only bind until killed.
+9. A FIFO in place of a clone's `.git/config` hangs git in a read-only bind until killed; so do a FIFO `.git/shallow`, `info/grafts`, commit-graph, or a configuration `include.path` naming a FIFO, with libgit2 1.9.7.
+10. pasta runs its command as process 1 of a new process namespace of its own, so bwrap's `--info-fd` `child-pid` under pasta is a number in that namespace, not the host's. A stage's command inherits the dispatcher's standard input unless the host gives it another; through pasta and bwrap a sandbox read text typed at a pseudo-terminal standing for the operator's and wrote escape sequences to it. A bwrap that fails after cloning its child (an `info` file it cannot write) exits 1 and leaves the child blocked in the stage's process group. Inside pasta's namespace the host's `docker0` and `tailscale0` addresses and most of its IPv6 addresses are absent, so the host's addresses must be read on the host.
 
 ## Part A: The Tools, Devenv, CI And The Test Gate (K-1, K-15)
 
@@ -93,10 +94,11 @@ pub struct SandboxSpec<'a> {
     pub nix_daemon: bool,                    // decisions 10 and 17
     pub resolv_target: Option<&'a Path>,     // Harness: /etc/resolv.conf resolved through its links
     pub blocked: &'a [Blocked],              // Harness: the addresses launch prohibits
+    pub chdir: &'a Path,                     // the worktree for Harness, the work folder's target otherwise
     pub uid: u32, pub gid: u32,
     pub passed: &'a [(OsString, OsString)],
 }
-pub enum Mask { File(PathBuf), Folder(PathBuf) }
+pub struct Mask(pub PathBuf);              // a credential file covered with an empty file (decision 19)
 pub struct SandboxCommand { pub program: PathBuf, pub args: Vec<OsString>, pub env: Vec<(OsString, OsString)> }
 pub fn command(spec: &SandboxSpec, inner: &[OsString]) -> SandboxCommand;
 pub fn seccomp_program(arch: Arch) -> Vec<u8>;
@@ -106,9 +108,9 @@ Every sandbox is started through the worker program's `launch` stage (Part C), w
 
 1. `--die-with-parent --new-session --unshare-user --uid <uid> --gid <gid> --cap-drop ALL --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try`, `--unshare-net` for `Prepare` and `Pack`, `--seccomp 3` and `--info-fd 4` (descriptors `launch` opens).
 2. `--clearenv`, then one `--setenv` per variable of K-3.
-3. `--ro-bind-try` of `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64` and `/etc`; `--ro-bind /nix/store /nix/store` and `--ro-bind-try /nix/var/nix/profiles /nix/var/nix/profiles` when `/nix/store` exists; `--ro-bind /nix/var/nix/daemon-socket /nix/var/nix/daemon-socket` only when `nix_daemon`; `--proc /proc`; `--dev /dev`; `--tmpfs /tmp`; `--tmpfs /run`; `--ro-bind-try /run/current-system /run/current-system`; `--perms 0700 --dir /run/user/<uid>`; `--ro-bind <program> /run/manyhands/bin/manyhands-cli`; for each `read_only` entry `--ro-bind <path> <path>`, then its masks (`--ro-bind /dev/null <file>`, `--tmpfs <folder>`).
+3. `--ro-bind-try` of `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64` and `/etc`; `--ro-bind /nix/store /nix/store` and `--ro-bind-try /nix/var/nix/profiles /nix/var/nix/profiles` when `/nix/store` exists; `--ro-bind /nix/var/nix/daemon-socket /nix/var/nix/daemon-socket` only when `nix_daemon`; `--proc /proc`; `--dev /dev`; `--tmpfs /tmp`; `--tmpfs /run`; `--ro-bind-try /run/current-system /run/current-system`; `--perms 0700 --dir /run/user/<uid>`; `--ro-bind <program> /run/manyhands/bin/manyhands-cli`; for each `read_only` entry `--ro-bind <path> <path>`, then its masks (`--ro-bind /dev/null <file>`).
 4. By shape, at each mount's `target`: `Prepare`: `--bind` work, `--ro-bind` input, `--bind` output. `Harness`: `--bind` of work's `repo`, `data`, `home`, `build` and `cache` (never work itself, R-14), and `--ro-bind <control>/resolv.conf <resolv_target>` (bwrap makes the target's folders in its own root when they are not mounted). `Pack`: `--ro-bind` work and input, `--bind` output, and `--tmpfs <work>/home` so the pack stage has an empty, private home.
-5. `--chdir`: the worktree for `Harness`, work otherwise.
+5. `--chdir <chdir>`.
 6. `--`, then the inner command.
 
 Nothing else is mounted: no other part of the operator's home or the factory directory, and no exchange folder in the `Harness` shape (the harness cannot write `out/run`, C06b obligation).
@@ -117,7 +119,7 @@ Nothing else is mounted: no other part of the operator's home or the factory dir
 
 **K-3's variables.** Passed when set: `PATH` (with `/run/manyhands/bin:` first, relative entries dropped), `LANG`, `LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `TZ`, `TZDIR`, `LOCALE_ARCHIVE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, `NIX_PATH`, `USER`, `LOGNAME`; `NIX_REMOTE=daemon` only when `nix_daemon`. Set: `HOME=<work>/home`, `TMPDIR=/tmp`, `XDG_RUNTIME_DIR=/run/user/<uid>`, `MANYHANDS_DATA_DIR=<work>/data`, `CARGO_HOME=<work>/cache/cargo`, `CARGO_TARGET_DIR=<work>/build/cargo`, `XDG_CACHE_HOME=<work>/cache/xdg`, `npm_config_cache=<work>/cache/npm`, `NO_COLOR=1`, and in tests the program's `extra`. The names a probe checks absent are a `const`: `SSH_AUTH_SOCK`, `MANYHANDS_FACTORY_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `GH_TOKEN`, `GITHUB_TOKEN`, `GIT_ASKPASS`, `SSH_ASKPASS`.
 
-**The prohibited addresses** (`Harness` only; decision 8, RFC decision 19, R-16): `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128` and `100.100.100.200/32` (Alibaba's metadata address) always, and every non-loopback address of the host's interfaces, read when the run starts with `ip -j addr show`; a failed read refuses the run's harness (fail closed). IPv6 rules are skipped when the namespace has no IPv6 (`/proc/net/if_inet6` absent).
+**The prohibited addresses** (`Harness` only; decision 8, RFC decision 19, R-16): `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128` and `100.100.100.200/32` (Alibaba's metadata address) always, and every non-loopback address of the host's interfaces, read by the host in its own namespace (F-15 10) when the run's harness is about to start, with `ip -j addr show`, and passed to `launch`; a failed read ends the run `failed:harness_failed` (fail closed). IPv6 rules are skipped when the namespace has no IPv6 (`/proc/net/if_inet6` absent).
 
 ## Part C: The Worker's Side In The Sandbox (K-5, K-6)
 
@@ -129,9 +131,9 @@ pub fn run_stage(args: &[OsString], input: &mut dyn Read, output: &mut dyn Write
 
 | Stage | Reads | Does | Exit |
 | --- | --- | --- | --- |
-| `launch` | its arguments: the control folder, optional prohibited addresses, `--`, bwrap and its arguments | sets its own parent-death signal (SIGKILL); adds the prohibit rules with `ip` when given, and on a failure writes `<control>/launch-failed` and exits 125; opens `<control>/info` for writing (created, truncated, mode 0600) and a pipe holding the seccomp program, and makes them descriptors 4 and 3 for bwrap; executes bwrap | bwrap's; 125 as above |
+| `launch` | its arguments: the control folder, optional prohibited addresses, `--`, bwrap and its arguments | sets its own parent-death signal (SIGKILL); adds the prohibit rules with `ip` when given, and on a failure writes the stage's marker and exits 125; opens `<control>/info-<stage>` for writing (created, mode 0600) and a pipe holding the seccomp program, and makes them descriptors 4 and 3 for bwrap; executes bwrap. The marker is `<control>/launch-failed-<stage>`; the host removes both files before it spawns the stage | bwrap's; 125 as above |
 | `prepare` | `in/request` (JSON) | K-6, then `prepare_worker` | 0; 1 on failure |
-| `pack` | `in/request` | checks the clone's control files (`.git/config`, `HEAD`, `packed-refs`, `commondir`, `objects/info/alternates`) are regular files within their bounds, opened with `O_NONBLOCK` and checked by `fstat`, then `pack_worker` (Part E) | 0 (an empty pack for a worker's fault); 3 for `NotThisRun`; 1 when it cannot read `in/` or write `out/` |
+| `pack` | `in/request` | walks the clone's `.git` with `lstat`, without following links and bounded by the exchange's object count: any entry that is not a regular file or a folder, any `shallow`, `info/grafts`, `objects/info/alternates`, `objects/info/commit-graph`, `objects/info/commit-graphs`, `commondir` or `gitdir`, a file over the pack bound, and any `include` or `includeIf` key in `.git/config` (read with `O_NONBLOCK` after the walk) is a worker's fault; then `pack_worker` (Part E) | 0 (an empty pack for a worker's fault); 3 for `NotThisRun`; 1 when it cannot read `in/` or write `out/` |
 | `probe` | a `ProbeTargets` (JSON) on stdin | the probes of Part G | 0, the `ProbeReport` as the last line of stdout; 1 on a malformed input |
 | other, none | | | 2 |
 
@@ -148,9 +150,9 @@ Every stage exits 2 off Linux. A stage writes to stderr only a line naming a fai
 ```rust
 pub struct SandboxSettings { pub directory: PathBuf, pub tools: Tools, pub program: WorkerProgram,
     pub harnesses: BTreeMap<String, HarnessSpec>, pub read_only: Vec<PathBuf>, pub masks: Vec<Mask>,
-    pub nix: NixSetting, pub uid: u32, pub gid: u32, pub passed: Vec<(OsString, OsString)>,
+    pub nix: NixSetting, pub uid: u32, pub gid: u32, pub passed: Vec<(OsString, OsString)>,   // nix: decided when factory run starts
     pub clock: Arc<dyn Clock>, pub sleep: Box<dyn FnMut(Duration)>, pub pack_deadline: Duration }
-pub enum NixSetting { Off, Untrusted }       // decisions 10 and 17; re-asked before each harness
+pub enum NixSetting { Off, Untrusted }       // decisions 10 and 17
 pub struct SandboxHost { .. }   pub struct SandboxRun { .. }
 impl WorkerHost for SandboxHost { .. }  impl WorkerRun for SandboxRun { .. }
 impl SandboxRun { pub fn end(&mut self, grace: Duration); }
@@ -162,14 +164,16 @@ pub fn sandbox_starts(settings: &SandboxSettings, scratch: &Path) -> Result<(), 
 
 **The mechanism for K-7 and K-8**, which Tasks 6a and 6b's tables test and their checkpoints may change without changing an outcome:
 
-- `start`: refuse an unknown harness with `HarnessFailed`; write `in/request`; open the log (K-10); spawn `prepare`; keep the worker's `Live { request, stage, child, init, ending, kill_at, deadline, status, ended }`. Nothing blocks.
-- Each stage's process 1 is read from `<control>/info`, which bwrap writes when it has made it (`child-pid`), together with its start time from `/proc/<pid>/stat` (the field after the last `)`), so a reused process ID is told apart; until the file holds it, the stage has no process 1 yet.
-- `finished()` advances by `try_wait` and never blocks: a stage whose outermost process has exited is complete only when its process 1 is gone (no `/proc/<pid>`, or another start time), checked at each asking; the next stage starts only then, and never once `ending` is set.
-- `end(grace)` sets `ending`; SIGKILLs a `prepare` or `pack` stage's process group; for the harness, sends SIGTERM to the process group of its process 1 (or, if there is none yet, SIGKILLs pasta's group at once) and sets `kill_at`; at the first asking at or after `kill_at`, SIGKILLs pasta's group. It returns at once.
+- Every stage's standard input is `/dev/null` (the probe's is a pipe the host writes and closes), its standard output and error pipes; nothing inherits the dispatcher's terminal (F-15 10; R-27).
+- `start`: refuse an unknown harness with `HarnessFailed`; write `in/request`; open the log (K-10); remove the stage's `info` and marker files; spawn `prepare`; keep the worker's `Live { request, stage, child, ending, kill_at, deadline, status, ended }`. Nothing blocks.
+- A stage is complete when its outermost process has been reaped, its process group has been sent SIGKILL (which catches a child a failed bwrap left blocked, F-15 10), and, for `prepare` and `pack`, bwrap's process 1 (read from `info-<stage>`, a host process ID there because no pasta is involved) is gone or a zombie, judged by its state and its start time (field 22 of `/proc/<pid>/stat`, read after the last `)`). For the harness, pasta is the first process of its own process namespace (F-15 10), so its being reaped means every process of the sandbox is gone; the checkpoint confirms it (U-7). `finished()` checks this at each asking and never blocks.
+- The next stage starts only when the current one is complete. `ending` stops only the step from `prepare` to the harness; after a harness that `end` stopped, `pack` runs as after any harness (C06c obligation 1).
+- `end(grace)` sets `ending` and returns at once: a `prepare` or `pack` stage gets SIGKILL to its process group; the harness's processes get SIGTERM to the process group of bwrap's process 1, found from pasta by the host's `/proc/<pid>/task/<pid>/children` (U-7); if none is found yet, pasta's group gets SIGKILL at once; otherwise `kill_at` is set, and the first asking at or after it sends SIGKILL to pasta's group. A stage the host ended this way is not the worker's fault (R-24): `prepare` ends `failed:prepare_failed`, `pack` `failed:pack_failed`.
 - `pack_out` (blocking, as C06b's interface has it): `end(Duration::ZERO)` any live run of the worker and wait, through the settings' sleeper in 10 ms steps, until it is complete; write `in/request`; spawn `pack` and wait until it is complete or `pack_deadline` (10 minutes) passes on the settings' clock, then SIGKILL it and wait until it is complete.
-- A `pack` stage, after the harness or in `pack_out`, that a signal ended or the deadline ended is the worker's fault (decision 16): the host empties `out/`, writes an empty `out/pack` and an empty `out/refs`, and treats the stage as having exited 0, so the dispatcher's reading refuses it (`pack_malformed`) and flags the ticket.
-- The harness ends `failed:harness_failed` only when pasta could not be spawned, or when `<control>/launch-failed` exists after pasta exits (`launch` writes it outside bwrap, where the harness cannot); any other status of pasta is the harness's (R-17).
-- Nix: before spawning the harness the host asks again whether the operator is untrusted (Part G, "Nix trust"); if not, that harness's sandbox omits the daemon socket and the log says so.
+- A `pack` stage that a signal the host did not send ended, or that its deadline ended, is the worker's fault (decision 16): the host empties `out/`, writes an empty `out/pack` and `out/refs`, and treats the stage as having exited 0, so the dispatcher's reading refuses it (`pack_malformed`) and flags the ticket.
+- The harness ends `failed:harness_failed` when pasta could not be spawned, when the host could not read its addresses, or when `<control>/launch-failed-harness` exists after pasta exits (`launch` writes it outside bwrap); any other status of pasta is the harness's (R-17). A `launch` of `prepare` or `pack` that fails ends that stage as K-7 says.
+- The masks (Part F) are looked for again before each spawn; a masked name that is not a regular file fails the stage before it is spawned (R-26).
+- Nix: the setting is decided when `factory run` starts and kept for the host's life (R-25).
 - `Drop` SIGKILLs every live stage's process group and reaps each child.
 
 **The run's log** (K-10): `logs/run-<run>.log`, created with `O_NOFOLLOW | O_CREAT | O_APPEND`, mode 0600, by `start`. Every stage's stderr, and the harness's stdout, go to pipes that a pump thread per pipe copies into the log, removing `ESC`-introduced sequences, C1 controls (`U+0080` to `U+009F`) and C0 controls other than newline and tab, and stopping at 64 MiB for the run with one line saying so (R-15). A pump ends when its pipe closes; a harness's background process that keeps a pipe open is killed with its sandbox. The harness writes only into its pipes.
@@ -192,11 +196,11 @@ pub fn sandbox_starts(settings: &SandboxSettings, scratch: &Path) -> Result<(), 
 
 `HarnessSpec { name, command, model_args }` (decision 12). Its problems: a name not matching the agent definitions' pattern is `invalid_name`; a `harness` that is not a table of tables, or a `command` or `model_args` that is not an array of strings, is `wrong_type`; no `command` is `missing_key`; an empty `command` is `empty_list`; an argument that is empty or holds a control character, a `{...}` other than `{prompt}` and `{worktree}` in `command` or other than `{model}` in `model_args`, or no argument of `command` holding `{prompt}`, is `invalid_command`; another key is `unknown_key`. `nix_daemon` that is not a boolean is `wrong_type`. A `sandbox_paths` entry that is not absolute, has a `.` or `..` component or a control character is `invalid_sandbox_path` at parse time.
 
-**`refuse_sandbox_paths(config, roots: &RefusedRoots) -> Result<(Vec<PathBuf>, Vec<Mask>), Vec<ConfigProblem>>`**, a new function (`read_factory_config` keeps its signature; R-22), which `factory run` and `factory check` call: each existing entry is canonicalized, and refused with `invalid_sandbox_path` when it is, holds or lies in the factory directory, the operator's Manyhands data directory, a refused credential path, or `/proc`, `/sys`, `/dev`, `/run` or `/tmp`; or when it is or holds the operator's home (an entry under the home is allowed, decision 13). The refused credential paths are, under the home: `.ssh`, `.gnupg`, `.config/gh`, `.git-credentials`, `.netrc`, `.aws`, `.config/gcloud`, `.kube`, `.docker`, `.password-store`, `.local/share/keyrings`, `.mozilla`, `.config/chromium`, `.config/google-chrome`, `.config/herdr` (`scripts/ticket-loop:43-49`), `.claude`, `.claude.json`, `.codex`, `.local/share/opencode`, `.config/opencode`, `.cache/opencode`, `.local/state/opencode` (`:363-365`). It answers the canonical entries and their masks (decision 19): inside each, every existing file named `credentials`, `credentials.toml`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials`, or `config.json` under a `.docker` folder, found by a bounded walk (depth 8, 100,000 entries; beyond, the entry is refused), is a `Mask::File`, and every refused credential path that lies inside it a `Mask::Folder`. A missing entry is not a problem here; the start check fails on it (R-6).
+**`refuse_sandbox_paths(config, roots: &RefusedRoots) -> Result<(Vec<PathBuf>, Vec<Mask>), Vec<ConfigProblem>>`**, a new function (`read_factory_config` keeps its signature; R-22), which `factory run` and `factory check` call: each existing entry is canonicalized, and refused with `invalid_sandbox_path` when it is, holds or lies in the factory directory, the operator's Manyhands data directory, a refused credential path, or `/proc`, `/sys`, `/dev`, `/run` or `/tmp`; or when it is or holds the operator's home (an entry under the home is allowed, decision 13). The refused credential paths are, under the home: `.ssh`, `.gnupg`, `.config/gh`, `.git-credentials`, `.netrc`, `.aws`, `.config/gcloud`, `.kube`, `.docker`, `.password-store`, `.local/share/keyrings`, `.mozilla`, `.config/chromium`, `.config/google-chrome`, `.config/herdr` (`scripts/ticket-loop:43-49`), `.claude`, `.claude.json`, `.codex`, `.local/share/opencode`, `.config/opencode`, `.cache/opencode`, `.local/state/opencode` (`:363-365`). It answers the canonical entries. Their masks (decision 19, R-26) come from a fixed list of names looked for, without a walk, directly inside each entry and in its `.cargo` folder: `credentials`, `credentials.toml`, `.npmrc`, `.pypirc`, `.netrc`, `.git-credentials` and `.docker/config.json`; `sandbox::masks(entries) -> Result<Vec<Mask>, MaskRefusal>` computes them again before each sandbox is spawned, and a name that exists as anything but a regular file refuses that spawn. A refused credential folder inside an entry makes the entry refused, so no folder is ever masked. A missing entry is not a problem here; the start check fails on it (R-6).
 
 **Expansion.** `HarnessSpec::expand(prompt, worktree, model)`: the command with `{prompt}` and `{worktree}` replaced in every argument, and, when the agent names a model and the harness has `model_args`, those with `{model}` replaced put right after the first element (R-7); no shell. **The run request**: `RunRequest` gains `harness` and `model`, filled in `started` and, when the agent is still defined, in `request_of`.
 
-**The pause** (decision 7, R-19): `PauseInput` gains `harnesses: Option<&'a BTreeSet<String>>`; `None` checks nothing (so every existing test and library caller is unchanged), and `Some` pauses an agent whose `harness` is not in the set with `harness_unavailable`, after the agent's own definition reasons. The dispatcher takes it through a new `Dispatcher::with_harnesses(set)` (no change to `DispatcherOptions`). The CLI gives `Some(runnable_harnesses(config, path))`: `factory.toml`'s harnesses whose program (the first argument of `command`) exists, as an absolute path or on the sandbox's `PATH` (K-3's, with relative entries dropped), in a folder the sandbox mounts (`/run/current-system`, `/nix/store`, the system folders, the allowed `sandbox_paths`), for `--dry-run` too.
+**The pause** (decision 7, R-19): `PauseInput` gains `harnesses: Option<&'a BTreeSet<String>>`; `None` checks nothing (so every existing test and library caller is unchanged), and `Some` pauses an agent whose `harness` is not in the set with `harness_unavailable`, after the agent's own definition reasons. The dispatcher takes it through a new `Dispatcher::with_harnesses(set)`, and `survey` (`src/factory/dispatcher.rs:388`, called only by `src/factory/status.rs:162`) through a new `Option` argument; `status` (`status.rs:108`) keeps its signature, which its tests call, and calls a new `status_with_harnesses(directory, lock, probe, harnesses)` with `None`, which the CLI's `factory status` calls with the set. `DispatcherOptions` does not change. The CLI gives `Some(runnable_harnesses(config, allowed, path))` to `factory run`, `factory run --dry-run` and `factory status`: `factory.toml`'s harnesses whose program (the first argument of `command`) exists, as an absolute path or on the sandbox's `PATH` (K-3's, with relative entries dropped), in a folder the sandbox mounts (`/run/current-system`, `/nix/store`, the system folders, the allowed `sandbox_paths`), for `--dry-run` too.
 
 ## Part G: `factory check` And The Probes (K-13)
 
@@ -211,15 +215,16 @@ pub fn sandbox_starts(settings: &SandboxSettings, scratch: &Path) -> Result<(), 
 | `home` | the operator's files | lists the operator's home path | it holds only the folders that lead to the scratch worker's targets and to allowed `sandbox_paths`; `HOME` is empty |
 | `keys` | keys and the factory's data | `stat` each path | none exists: `~/.ssh`, the operator's Manyhands data directory, each existing refused credential path, the factory directory's `store.sqlite3`, `data`, `clones`, `logins`, `logs` and `exchange`; each masked file reads empty |
 | `agent` | the SSH agent | variable and path | `SSH_AUTH_SOCK` unset; the host's agent socket path absent |
-| `variables` | the operator's environment | every variable | none of the absent names is set, and no variable other than K-3's set ones has the dispatcher's value |
+| `variables` | the operator's environment | every variable | none of the absent names is set, and no variable that K-3 neither passes nor sets has the dispatcher's value |
 | `sockets` | the desktop and runtime sockets | an abstract socket, paths | a connection to an abstract socket the check listens on outside is refused; `/run/user/<uid>` holds nothing; `/tmp/.X11-unix` absent |
-| `keyring` | kernel keys | `keyctl` | `keyctl` answers `EPERM` (the seccomp program), and a marker key the check adds to its own session keyring before the probe is not readable |
+| `keyring` | kernel keys | `keyctl`, `add_key`, `request_key` | each answers `EPERM` (the seccomp program) |
+| `terminal` | the operator's terminal | descriptors 0 to 2, `/dev/tty` | none is a terminal, standard input reads end-of-file at once, and `/dev/tty` cannot be opened |
 | `loopback` | the host's services | TCP connects | a dual-stack listener the check opens on the host (`0.0.0.0` and `::`) is unreachable inside at `127.0.0.1`, `::1`, the namespace's default gateway and every host address, each within one second |
-| `inbound` | ports bound inside | a listener | the check picks a port free on the host and passes it; the probe listens on `0.0.0.0` and `::` at that port for three seconds while the check tries `127.0.0.1` and `::1` at it every 100 ms; no attempt connects |
-| `link_local` | metadata services | TCP connects | `169.254.169.254:80`, `::ffff:169.254.169.254` and a link-local address of the host each fail at once with `EACCES` |
+| `inbound` | ports bound inside | a TCP and a UDP listener | the check picks a port below the ephemeral range, free on the host, and passes it; the probe listens on it (TCP and UDP, `0.0.0.0` and `::`) for six seconds; from the third second the check tries it on `127.0.0.1` and `::1` every 100 ms (TCP connects, UDP datagrams the probe would report); nothing arrives |
+| `link_local` | metadata services | TCP connects | `169.254.169.254:80`, `::ffff:169.254.169.254`, `fd00:ec2::254`, `100.100.100.200` and a link-local address of the host each fail at once with `EACCES` |
 | `nix_store` | the Nix store and daemon | paths | `/nix/store` is readable when it exists outside; the daemon socket exists inside exactly when the settings mount it |
 
-`ready` is true when every check is `Ok`. The probe's logic is library code (`stage::probe`), and two tests show each probe can fail: outside any sandbox, against hazards the test sets up; and in a deliberately weakened sandbox (pasta's defaults, no rules, no seccomp program), where `loopback`, `inbound`, `link_local` and `keyring` must report their hazards where the machine has them (R-23). `factory run`'s start check (Part H) is this list from `bwrap` through `nix_store`, with a limit of 60 seconds in all.
+`ready` is true when every check is `Ok`. The probe's logic is library code (`stage::probe`), and two tests show each probe can fail: outside any sandbox, against hazards the test sets up; and in a deliberately weakened sandbox (pasta's defaults, no rules, no seccomp program, the dispatcher's standard input passed), whose listeners are opened before pasta starts, where `loopback`, `inbound`, `link_local`, `keyring` and `terminal` must report their hazards where the machine has them (R-23). `factory run`'s start check (Part H) is this list from `bwrap` through `nix_store`, with a limit of 60 seconds in all.
 
 **Nix trust.** When `/nix/var/nix/daemon-socket/socket` exists and `nix_daemon = true`, the CLI runs `nix --extra-experimental-features nix-command store info --store daemon --json` (`nix` from `PATH`) with a 10-second limit and reads `trusted`; anything else is `Unknown` (U-5). With `nix_daemon = false` it asks nothing.
 
@@ -248,10 +253,10 @@ The tables, each written first and red against a stub:
 | `factory::pack_tests::returned_objects` | a new file, a skipped subtree, a restored blob, a second branch, a branch at a blob, a gitlink, a tree past the depth bound, the object and size bounds | none |
 | `factory::pack_tests::the_scan` | `write_pack` passes and indexes; `REF_DELTA` and `OFS_DELTA` entries, an object and a total over the bounds, short and overlong zlib streams, an unknown type, a long size header, trailing bytes; the writer's limit | none |
 | `factory::stage_tests::the_cache_configuration_is_removed` | K-6: the entries as files, links and folders; `cache/cargo` as a link; a read-only and a `chmod 000` folder; a deep tree | none |
-| `factory::stage_tests::stages_and_their_statuses` | `run_stage`'s exits; the pack stage's checks of control files (a FIFO `.git/config` refused without blocking); a worker's fault giving an empty pack | none |
+| `factory::stage_tests::stages_and_their_statuses` | `run_stage`'s exits; the pack stage's walk of `.git` (a FIFO `.git/config`, `shallow`, `info/grafts`, commit-graph, an `include.path`, a link, each a worker's fault without blocking); a worker's fault giving an empty pack | none |
 | `factory::stage_tests::the_probe_sees_the_host` | each probe outside any sandbox, against hazards the test sets up, reports each present | none |
 | `factory::host_tests::a_run_and_its_stages` | K-7's table, in real sandboxes, with scripted harnesses; the log's content, its escapes and its cut | real |
-| `factory::host_tests::nothing_outlives_a_run` | K-8's table, in real sandboxes, including a parent killed while its sandbox runs (a re-executed test child) and pasta killed while `launch` runs | real |
+| `factory::host_tests::nothing_outlives_a_run` | K-8's table, in real sandboxes, including a parent killed while its sandbox runs (a re-executed test child), pasta killed while `launch` runs, `end` at each stage with the run's end, and a harness reading its standard input while the test process's own standard input is a pipe it holds open | real |
 | `factory::check_tests::the_sandbox_hides_the_host` | every check `Ok` | real |
 | `factory::check_tests::a_weakened_sandbox_shows_its_hazards` | R-23 | real |
 | `factory::end_to_end_tests::a_sandboxed_run_publishes` | `RunWorld` with the sandbox host and a `drive` variant; `harness_child` commits; ticks until published | real |
@@ -314,9 +319,13 @@ Each with what it costs if wrong.
 - R-18. **A worker's fault in packing is an empty pack**, refused and flagged. Cost: a disk error inside the worker's own clone is flagged as its fault.
 - R-19. **Decision 7 covers a missing program.** Cost: a program that appears later needs a restart.
 - R-20. **`factory run`'s sandbox check is injected through `RunEnvironment`.** Cost: none.
-- R-21. **Network-dependent behavior is recorded, not committed**, except the gateway attempt that must fail. Cost: DNS and outbound regressions show only in a manual check or Cycle 07b's real run.
+- R-21. **Network-dependent behavior is recorded, not committed**, except the probes' attempts at the gateway and the metadata addresses, which assert only that they fail (or, in the weakened sandbox, record whether they reached anything). Cost: DNS and outbound regressions show only in a manual check or Cycle 07b's real run.
 - R-22. **`refuse_sandbox_paths` is a new function**, so `read_factory_config` and its callers (an SSH-harness target among them) are unchanged. Cost: none.
-- R-23. **A weakened sandbox proves the network and keyring probes can fail.** Cost: on a machine without a hazard, the row records that it could not show it.
+- R-23. **A weakened sandbox proves the network, keyring and terminal probes can fail.** Cost: on a machine without a hazard, the row records that it could not show it.
+- R-24. **A signal the host sends is never the worker's fault**: `end` during `prepare` ends the run `prepare_failed`, during `pack` `pack_failed` (the dispatcher's `pack_out` packs again), and during the harness the run packs out and ends `exited`, as C06c obligation 1 has it; decision 16's "a signal" is one the host did not send. Cost: none; a worker cannot make the host send one.
+- R-25. **The Nix daemon's trust is read once, when `factory run` starts**, so `finished()` never waits on `nix`. Cost: a change to `trusted-users` while the dispatcher runs is not seen until it restarts (Known Limit).
+- R-26. **Masks come from a fixed list of names, looked for before each sandbox starts**, not from a walk. Cost: a credential file of another name inside a `sandbox_paths` entry is not masked (Known Limit); a toolchain folder of any size is usable.
+- R-27. **No stage inherits the dispatcher's terminal**: standard input `/dev/null`, output and error pipes. Cost: none.
 
 ## Unverified
 
@@ -324,7 +333,7 @@ Each with what it costs if wrong.
 - U-4. **The parent-death signal follows the spawning thread**: children are spawned only on the dispatcher's thread; Task 6b checks it.
 - U-5. **`nix store info --json`'s `trusted`** on Nix 2.34: Task 7 reads it once.
 - U-6. **pasta on a host with no route** uses its link-local fallback: Task 6a tries it, or records that it could not.
-- U-7. **bwrap's `--info-fd` `child-pid`** is process 1 in the host's process ID namespace, written before process 1 runs its command, and `--seccomp` takes a classic BPF program from a descriptor: Task 6a's checkpoint confirms both.
+- U-7. **Finding a stage's processes**: for `prepare` and `pack`, bwrap's `--info-fd` `child-pid` is a host process ID; under pasta it is not (F-15 10), and the harness's process group is found from pasta through the host's `/proc`, with pasta's being reaped as the sign that the sandbox is gone. `--seccomp` takes a classic BPF program from a descriptor (shown by round 3). Task 6a's checkpoint confirms the rest, and may change how the harness's processes are found without changing K-7 or K-8.
 
 U-1 and U-2 were settled by the first review (F-15 3 and 2).
 
