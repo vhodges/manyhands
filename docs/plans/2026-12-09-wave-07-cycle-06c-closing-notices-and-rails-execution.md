@@ -105,6 +105,8 @@ None yet.
 (Items marked `#[cfg_attr(not(test), expect(dead_code))]` until a later task uses them, with the task that removes the mark.)
 
 - `close_ticket_expecting` (`src/repository/closure/mod.rs`): Task 2 removes the mark when `factory_ticket_close` calls it (checkpoint M-7). Removed in Task 2 (`c5b25603`).
+- `END_GRACE` (`src/factory/dispatcher.rs`): `#[expect(dead_code)]` (clippy also flags it in the test build); Task 8 removes it.
+- `HostKind::PatientRun` and `HostKind::RateLimited` (`src/factory/run_tests.rs`): `#[allow(dead_code)]`, since `expect` is unfulfilled in the integration-test builds that include `run_tests.rs` by path; Task 8 removes both.
 
 ## Tasks
 
