@@ -966,6 +966,8 @@ fn after_the_checkpoint_the_primary_moved() {
             "{label}: {reference} holds what moved"
         );
     }
+    // The closure merge the clone holds, which the resume must publish.
+    let closure = clone.refname_to_id("refs/heads/main").unwrap();
     // Sent again, the request answers what it stored and writes nothing.
     let written = scene.written();
     answers(
@@ -987,13 +989,22 @@ fn after_the_checkpoint_the_primary_moved() {
         ResultCode::Ok,
         "{label}: operation resume: {resumed:?}"
     );
-    // The resume goes on as a person's close does (the Known Limit): the
-    // primary then holds both the closure and the peer's commit.
+    // The resume goes on as a person's close does (the Known Limit): it
+    // merges what moved, so the primary is a new commit that descends from
+    // both the peer's commit and the clone's closure merge.
     let bare = git2::Repository::open_bare(&scene.world.bare).unwrap();
     let primary = bare.refname_to_id("refs/heads/main").unwrap();
     assert!(
-        primary == pushed || bare.graph_descendant_of(primary, pushed).unwrap(),
+        primary != pushed && primary != closure,
+        "{label}: the resume made a merge of its own"
+    );
+    assert!(
+        bare.graph_descendant_of(primary, pushed).unwrap(),
         "{label}: the primary holds the peer's commit"
+    );
+    assert!(
+        bare.graph_descendant_of(primary, closure).unwrap(),
+        "{label}: the primary holds the clone's closure merge"
     );
     assert_eq!(scene.unfinished(), None, "{label}: the resume finished it");
 }

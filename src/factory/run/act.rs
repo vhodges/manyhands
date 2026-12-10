@@ -136,9 +136,6 @@ enum Judged {
         code: ResultCode,
         first_cancelled: bool,
     },
-    /// Not paid: the closure cannot be seen yet (the poll did not bring it);
-    /// the same request replays its answer.
-    Unseen,
     /// Paid; handed back with this reason.
     HandBack(ResultCode),
     /// Paid; the close stopped for the operator.
@@ -155,6 +152,14 @@ fn judge(closure: Closure, unfinished: bool, code: ResultCode, cancelled_before:
             first_cancelled: false,
         },
         Closure::ByThisClose => Judged::Closed { left: Some(code) },
+        // A transient code that left the close's operation unfinished keeps
+        // the close owed (owner decision 2, 2026-12-10): sent again, the
+        // library's refusal finishes the request, and the next judgment pays
+        // it `closed_elsewhere`.
+        Closure::ByAPerson if unfinished && transient_code(code) => Judged::Owed {
+            code,
+            first_cancelled: false,
+        },
         Closure::ByAPerson => Judged::ClosedElsewhere {
             left: unfinished.then_some(code),
         },
@@ -176,12 +181,14 @@ fn judge(closure: Closure, unfinished: bool, code: ResultCode, cancelled_before:
                 };
             }
             // An answer that says the ticket was closed, with no closure to
-            // be seen: the poll did not bring it in.
+            // be seen on the published primary (owner decision 1,
+            // 2026-12-10): the close stops, told to the operator, and nothing
+            // more is sent.
             if matches!(
                 code,
                 ResultCode::Ok | ResultCode::AlreadyApplied | ResultCode::DiscoveryPending
             ) {
-                return Judged::Unseen;
+                return Judged::Stopped(code);
             }
             if unfinished {
                 Judged::Stopped(code)
@@ -264,12 +271,25 @@ fn handback_notice(
     }
 }
 
+/// The operator's notice that a close stopped. `unfinished`: the close left
+/// its closure operation unfinished in the factory's registry, which must not
+/// be resumed (it merges what moved without the approval check): it is
+/// abandoned and the clone's primary and ticket branch are reset to their
+/// published tips. With nothing left, the notice says so. It carries the
+/// ticket and a code, no path, ref name or commit ID.
 fn close_notice(
     repo: &Repo,
     run: &RunProgress,
     code: ResultCode,
+    unfinished: bool,
     at: time::OffsetDateTime,
 ) -> OwedNotice {
+    let left = if unfinished {
+        "its operation is left unfinished: do not resume it, abandon it (operation abandon), \
+         then reset the clone's primary and ticket branch to their published tips"
+    } else {
+        "nothing of it is left to recover"
+    };
     OwedNotice {
         subject: format!("close:{}:{}:{}", repo.name, run.ticket, run.run),
         source: run.source.clone(),
@@ -277,7 +297,7 @@ fn close_notice(
         audience: Audience::Operator,
         reason: code.as_str().to_owned(),
         detail: Some(format!(
-            "the close of {} stopped with {}; its operation is left to recovery",
+            "the close of {} stopped with {}; {left}",
             run.ticket,
             code.as_str()
         )),
@@ -588,8 +608,14 @@ pub(super) fn send_close(
         return false;
     }
     crash!(report.before_paid(OwedKind::Close), false);
-    let closure = Repository::open(&repo.root)
-        .map_or(Closure::Open, |git| closure_of(&git, repo, &run.ticket));
+    // A clone that cannot be opened waits, the close still owed: the resend
+    // replays the answer, and the state is read when the clone opens.
+    let Ok(git) = Repository::open(&repo.root) else {
+        waits_on(report, repo, &run.ticket, "repository_unreadable");
+        return false;
+    };
+    let closure = closure_of(&git, repo, &run.ticket);
+    drop(git);
     let at = env.clock.now();
     let judged = judge(
         closure,
@@ -609,7 +635,7 @@ pub(super) fn send_close(
     match judged {
         Judged::Closed { left } => {
             let notices = left
-                .map(|code| close_notice(repo, run, code, at))
+                .map(|code| close_notice(repo, run, code, true, at))
                 .into_iter()
                 .collect();
             let event = EventKind::Closed {
@@ -627,7 +653,7 @@ pub(super) fn send_close(
         }
         Judged::ClosedElsewhere { left } => {
             let notices = left
-                .map(|code| close_notice(repo, run, code, at))
+                .map(|code| close_notice(repo, run, code, true, at))
                 .into_iter()
                 .collect();
             finish(
@@ -656,7 +682,7 @@ pub(super) fn send_close(
                     ActionResult::CloseStopped,
                     Some(code.as_str().to_owned()),
                     None,
-                    vec![close_notice(repo, run, code, at)],
+                    vec![close_notice(repo, run, code, answer.unfinished, at)],
                     Some(event),
                 ),
                 report,
@@ -680,7 +706,6 @@ pub(super) fn send_close(
             }
             false
         }
-        Judged::Unseen => false,
     }
 }
 
@@ -721,8 +746,12 @@ mod judge_tests {
                     );
                     expect(
                         Closure::ByAPerson,
-                        Judged::ClosedElsewhere {
-                            left: unfinished.then_some(code),
+                        if unfinished && transient {
+                            owed
+                        } else {
+                            Judged::ClosedElsewhere {
+                                left: unfinished.then_some(code),
+                            }
                         },
                     );
                     let open = if is_key_code(code) {
@@ -740,7 +769,8 @@ mod judge_tests {
                         code,
                         ResultCode::Ok | ResultCode::AlreadyApplied | ResultCode::DiscoveryPending
                     ) {
-                        Judged::Unseen
+                        // An unseen closure stops the close (owner decision 1).
+                        Judged::Stopped(code)
                     } else if unfinished {
                         Judged::Stopped(code)
                     } else {

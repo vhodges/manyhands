@@ -948,7 +948,6 @@ pub(crate) trait Binding {
     /// Whether a request of this binding runs only with a confirmation: its
     /// command's answer, except for the one binding that carries the
     /// operator's standing consent in place of one (R-5).
-    ///
     fn needs_confirmation(&self) -> bool {
         self.command().needs_confirmation()
     }

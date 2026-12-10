@@ -553,10 +553,11 @@ enum Tip {
 /// What a poll right after is to answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Poll {
+    /// `ok`, also after a stop past the checkpoint that leaves its operation
+    /// unfinished: the poll that follows is not refused for it (ruling 7-14;
+    /// the dispatcher's `let_go` polls after a close, so it does not wait
+    /// and the repository is not skipped for a `recovery_required` poll).
     Ok,
-    /// Anything but `busy`: a stop past the checkpoint leaves its operation
-    /// to recovery, and a poll is not refused for a reservation.
-    NotBusy,
     /// A transient stop holds its reservation for the same request, so a poll
     /// may be refused.
     Any,
@@ -699,7 +700,6 @@ fn check(
     let polled = scene.poll();
     match want.poll {
         Poll::Ok => assert_eq!(polled, ResultCode::Ok, "{label}: the poll"),
-        Poll::NotBusy => assert_ne!(polled, ResultCode::Busy, "{label}: the poll"),
         Poll::Any => {}
     }
 }
@@ -1071,7 +1071,7 @@ fn after_the_checkpoint_the_primary_moved(
         not_merged: Some(pushed),
         unfinished: true,
         checkpoint: true,
-        poll: Poll::NotBusy,
+        poll: Poll::Ok,
     };
     check(scene, label, operation, result, &want, false);
 }
@@ -1146,7 +1146,7 @@ fn a_poll_brought_the_moved_primary_in() {
         not_merged: None,
         unfinished: true,
         checkpoint: true,
-        poll: Poll::NotBusy,
+        poll: Poll::Ok,
     };
     check(
         &scene,
@@ -1225,7 +1225,7 @@ fn a_peer_pushes_the_ticket_branch_after_the_checkpoint() {
         not_merged: None,
         unfinished: true,
         checkpoint: true,
-        poll: Poll::NotBusy,
+        poll: Poll::Ok,
     };
     check(
         &scene,

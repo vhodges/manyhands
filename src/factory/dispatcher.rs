@@ -116,7 +116,8 @@ impl<P: SessionCredentialProvider> Polls for ServicePolls<'_, P> {
 
 /// What a dispatcher with a host publishes through (design Part G): the
 /// polls of [`Polls`], one synchronization of a ticket's branch under a
-/// request ID that never merges (K-2), and the cancelling of a request. One
+/// request ID that never merges (K-2), the cancelling of a request and the
+/// factory's close of a ticket against expected tips (K-2). One
 /// session's credentials serve all of them, so with a host the publisher also
 /// polls, in place of the [`Polls`] given to [`Dispatcher::new`].
 pub trait Publisher: Polls {

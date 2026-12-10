@@ -944,7 +944,7 @@ fn record_removed_status_kept(checks: &mut Checks, s: &Scene) {
 
 #[test]
 fn the_close_action() {
-    let rows: [(&str, Row); 29] = [
+    let rows: [(&str, Row); 32] = [
         (
             "an approval that holds: polled, brought in and published with the record removed, then owed and closed under one request with the tips, polled and recorded after the answer; closed by this close",
             a_close_that_holds,
@@ -1027,6 +1027,18 @@ fn the_close_action() {
         (
             "recovery_required with the ticket not closed: close_stopped, one close: notice, the record removed, never sent again",
             |checks| stopped_for_the_operator(checks, ResultCode::RecoveryRequired),
+        ),
+        (
+            "ok with no closure on the published primary (owner decision 1): close_stopped with the code, one close: notice that says nothing is left, the ticket let go, sent once",
+            an_unseen_closure_stops_the_close,
+        ),
+        (
+            "a transient answer that left the operation unfinished, then a person's closure on the primary (owner decision 2): owed and sent again under the same request, then closed_elsewhere, nobody told of the close",
+            a_persons_closure_after_a_transient_answer,
+        ),
+        (
+            "a clone that cannot be opened after the answer: told once under run: with repository_unreadable, the run waits at acting, the close still owed and unpaid",
+            an_unreadable_clone_after_the_answer,
         ),
         (
             "a cleanup stopped after this close published the primary, transport_unavailable: owed, sent again under the same request, closed",
@@ -1581,6 +1593,11 @@ fn unlock_required_then_a_restart(checks: &mut Checks) {
     closed_by_this_close(checks, &s, &events_of(&ticks));
 }
 
+/// The answer is scripted (`Instead`), so no closure operation is left in the
+/// registry and the hold's release here is the dispatcher's own. What the
+/// poll that follows a real stop past the checkpoint answers is pinned in
+/// `repository::closure::tips_tests` (`ok`, ruling 7-14), which is what
+/// `let_go`'s poll meets.
 fn stopped_for_the_operator(checks: &mut Checks, code: ResultCode) {
     let s = Scene::new(Before::Approved);
     s.wire.answer_close([CloseScript::Instead(code, true)]);
@@ -1616,6 +1633,19 @@ fn stopped_for_the_operator(checks: &mut Checks, code: ResultCode) {
             vec![code.as_str().to_owned()],
         ),
     );
+    let detail = told_as(&s.rw, code.as_str())
+        .into_iter()
+        .next()
+        .map(|(_, _, detail)| detail)
+        .unwrap_or_default();
+    checks.that(
+        "its text says the operation is left, to be abandoned and not resumed, and carries no ref or path",
+        detail.contains("operation abandon")
+            && detail.contains("do not resume")
+            && !detail.contains("operation resume")
+            && !detail.contains("refs/")
+            && !detail.contains('/'),
+    );
     checks.equal(
         "sent once and never again; the ticket is not closed on the primary; the hold is released",
         (
@@ -1624,6 +1654,154 @@ fn stopped_for_the_operator(checks: &mut Checks, code: ResultCode) {
             s.rw.holder(&s.ticket),
         ),
         (1, false, None),
+    );
+}
+
+/// Owner decision 1: an answer that says the ticket was closed, while the
+/// published primary shows no closure, stops the close and tells the
+/// operator, whatever else the close did. The ticket is let go and no status
+/// is written.
+fn an_unseen_closure_stops_the_close(checks: &mut Checks) {
+    let s = Scene::new(Before::Approved);
+    s.wire
+        .answer_close([CloseScript::Instead(ResultCode::Ok, false)]);
+    let events = events_of(&s.ticks(4));
+    checks.equal(
+        "the run is over, close_stopped with the code, paid",
+        (s.rw.run(s.run).step, s.result(), s.unpaid()),
+        (
+            RunStep::Ended,
+            Some((ActionResult::CloseStopped, Some("ok".to_owned()))),
+            0,
+        ),
+    );
+    record_removed_status_kept(checks, &s);
+    checks.equal(
+        "`close_stopped` is printed with the code, one close: notice, and the wait is not told under run:",
+        (
+            closing(&events),
+            subjects(&events, "close:"),
+            s.waits_told(&events),
+        ),
+        (
+            vec!["close_stopped:ok".to_owned()],
+            vec![format!("close:alpha:{}:{}", s.ticket, s.run)],
+            Vec::<String>::new(),
+        ),
+    );
+    let notices = told_as(&s.rw, "ok");
+    checks.equal(
+        "told to the operator only, for this ticket",
+        notices
+            .iter()
+            .map(|(recipient, ticket, _)| (recipient.clone(), ticket.clone()))
+            .collect::<Vec<_>>(),
+        vec![(OLIVE.to_owned(), s.ticket.to_string())],
+    );
+    let detail = notices.first().map(|(_, _, detail)| detail.as_str());
+    checks.that(
+        "its text says nothing is left, and points at no recovery",
+        detail
+            .is_some_and(|text| text.contains("nothing of it is left") && !text.contains("resume")),
+    );
+    checks.equal(
+        "sent once and never again; the ticket is not closed on the primary; the hold is released",
+        (
+            s.wire.closes().len(),
+            s.main_text().contains("closed_at:"),
+            s.rw.holder(&s.ticket),
+        ),
+        (1, false, None),
+    );
+}
+
+/// Owner decision 2: a person's closure judged with a transient code while
+/// the close left its operation unfinished keeps the close owed; the resend
+/// reaches the library's refusal and is then paid `closed_elsewhere`.
+fn a_persons_closure_after_a_transient_answer(checks: &mut Checks) {
+    let s = Scene::new(Before::Approved);
+    s.wire.answer_close([
+        CloseScript::Instead(ResultCode::TransportUnavailable, true),
+        CloseScript::Instead(ResultCode::TicketClosed, false),
+    ]);
+    {
+        let (person, ticket) = (s.person(), s.ticket.clone());
+        s.wire.before_close(1, move || {
+            person.moves_primary(&ticket_file(&ticket), &closed_by_pat(&ticket));
+        });
+    }
+    let events = events_of(&s.ticks(5));
+    checks.equal(
+        "the run is over, closed_elsewhere, paid",
+        (s.rw.run(s.run).step, s.result(), s.unpaid()),
+        (
+            RunStep::Ended,
+            Some((ActionResult::ClosedElsewhere, None)),
+            0,
+        ),
+    );
+    checks.equal(
+        "the transient code was told once under run:, nobody is told of the close, and nothing of it is printed",
+        (
+            s.waits_told(&events),
+            subjects(&events, "close:"),
+            closing(&events),
+        ),
+        (
+            vec!["transport_unavailable".to_owned()],
+            Vec::<String>::new(),
+            Vec::<String>::new(),
+        ),
+    );
+    checks.equal(
+        "sent twice, under one request; the hold is released",
+        (
+            s.wire
+                .closes()
+                .iter()
+                .map(|(_, request, _)| *request)
+                .collect::<std::collections::HashSet<RequestId>>()
+                .len(),
+            s.wire.closes().len(),
+            s.rw.holder(&s.ticket),
+        ),
+        (1, 2, None),
+    );
+}
+
+/// A clone that cannot be opened when the answer is read does not read as
+/// an open ticket: the run waits at `acting`, told once under run:, and the
+/// close stays owed and unpaid, to be sent again under its request.
+fn an_unreadable_clone_after_the_answer(checks: &mut Checks) {
+    let s = Scene::new(Before::Approved);
+    s.wire
+        .answer_close([CloseScript::Instead(ResultCode::Ok, false)]);
+    let clone = s.rw.world.clone_path("alpha");
+    let head = if clone.join(".git").exists() {
+        clone.join(".git")
+    } else {
+        clone
+    }
+    .join("HEAD");
+    let away = head.with_file_name("HEAD.away");
+    s.wire
+        .before_close(1, move || fs::rename(&head, &away).unwrap());
+    let events = events_of(&s.ticks(3));
+    checks.equal(
+        "told once under run: with repository_unreadable",
+        s.waits_told(&events),
+        vec!["repository_unreadable".to_owned()],
+    );
+    checks.equal(
+        "sent once; the run waits at acting with no result, the close owed and unpaid; nothing of a stop is told",
+        (
+            s.wire.closes().len(),
+            s.rw.run(s.run).step,
+            s.result(),
+            s.owed_closes().iter().map(|(_, _, paid)| *paid).collect::<Vec<_>>(),
+            closing(&events),
+        ),
+        (1, RunStep::Acting, None, vec![false], Vec::<String>::new()),
     );
 }
 
