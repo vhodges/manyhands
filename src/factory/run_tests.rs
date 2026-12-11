@@ -1004,6 +1004,9 @@ pub(super) struct Opts {
     /// takes no time and the library's commit times still fall inside a run's
     /// window.
     skewed: bool,
+    /// A host of the test's own making, in place of `host`'s test host (the
+    /// end-to-end test's sandbox host).
+    own_host: Option<Box<dyn WorkerHost>>,
 }
 
 /// What a harness does in the worker's clone.
@@ -1025,7 +1028,14 @@ impl Opts {
             at_the_end: None,
             config: None,
             skewed: false,
+            own_host: None,
         }
+    }
+
+    /// The dispatcher's host is `host`, not a test host.
+    pub(super) fn own_host(mut self, host: impl WorkerHost + 'static) -> Self {
+        self.own_host = Some(Box::new(host));
+        self
     }
 
     /// The dispatcher reads `config` instead of the world's `factory.toml`.
@@ -1117,12 +1127,17 @@ pub(super) fn drive<R>(
         real: ServicePolls::new(&world.service, &mut credentials),
         state: opts.wire.clone(),
     };
-    let inner: Box<dyn WorkerHost> = match opts.host {
-        HostKind::Instant => Box::new(TestHost::new(harness_of(opts.script))),
-        HostKind::Refusing => Box::new(RefusingHost),
-        HostKind::SlowFailing => Box::new(SlowHost::new(harness()).failing_at(FailAt::Prepare)),
-        HostKind::Endless => Box::new(EndlessHost),
-        HostKind::PrepareFails => Box::new(TestHost::new(harness()).failing_at(FailAt::Prepare)),
+    let inner: Box<dyn WorkerHost> = match opts.own_host {
+        Some(own) => own,
+        None => match opts.host {
+            HostKind::Instant => Box::new(TestHost::new(harness_of(opts.script))),
+            HostKind::Refusing => Box::new(RefusingHost),
+            HostKind::SlowFailing => Box::new(SlowHost::new(harness()).failing_at(FailAt::Prepare)),
+            HostKind::Endless => Box::new(EndlessHost),
+            HostKind::PrepareFails => {
+                Box::new(TestHost::new(harness()).failing_at(FailAt::Prepare))
+            }
+        },
     };
     let mut host = SpyHost {
         inner,

@@ -24,6 +24,12 @@
 //! guard with the wall clock and drives `tick` directly, never sleeping
 //! (ruling 12-1, R-29), and reports every check that did not hold.
 //!
+//! `a_sandboxed_run_publishes` (Cycle 07, Linux only) is the same
+//! dispatcher over a real [`SandboxHost`]: one ticket, whose run's three
+//! stages and harness start in real sandboxes, the harness being the test
+//! binary (`harness_child`) setting the ticket's status through the library,
+//! and the run's commit published to the bare repository of the seam.
+//!
 //! The module is Unix-only: the exchange's folders are (R-28).
 
 #![cfg(unix)]
@@ -550,4 +556,199 @@ fn implement_refuse_and_park() {
     let mut report = Rows::new();
     report.checked("implement_refuse_and_park", checks);
     report.finish();
+}
+
+// -- a sandboxed run (Cycle 07) ---------------------------------------------
+
+#[cfg(target_os = "linux")]
+mod sandboxed {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::factory::{
+        FactoryIdentity, HarnessSpec, NixSetting, SandboxHost, SandboxSettings,
+        run_tests::sets_the_status, sandbox::PROGRAM_IN_SANDBOX, sandbox_support::sandbox_or_skip,
+        worker::HarnessInvocation,
+    };
+    use crate::repository::{RepositoryService, SystemClock};
+
+    /// A variable of the worker program's `extra` list that makes
+    /// [`harness_child`] act; without it the test returns at once, as it does
+    /// in an ordinary run of the suite.
+    const HARNESS_CHILD: &str = "MANYHANDS_TEST_END_TO_END_HARNESS";
+    /// The harness every agent of the run names.
+    const HARNESS: &str = "scripted";
+    /// How long the run is given: a run that never ends fails the test
+    /// instead of hanging it.
+    const SANDBOX_RUN: Duration = Duration::from_secs(60);
+
+    /// The harness's side of the run, in the test binary mounted as the worker
+    /// program (R-11): works in the ticket's worktree (the sandbox's working
+    /// directory) as the worker would, setting the ticket to `review_ready`
+    /// through the library in the worker's own data directory. Exits 0, or
+    /// with the test harness's 101 when a call fails.
+    #[test]
+    fn harness_child() {
+        if std::env::var_os(HARNESS_CHILD).is_none() {
+            return;
+        }
+        let worktree = std::env::current_dir().expect("the harness starts in the worktree");
+        let ticket: ItemId = worktree
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("the worktree is named for its ticket")
+            .parse()
+            .expect("the worktree is named for its ticket");
+        let root = worktree
+            .ancestors()
+            .nth(3)
+            .expect("the worktree is in .manyhands/worktrees of the clone")
+            .to_owned();
+        let data =
+            PathBuf::from(std::env::var_os("MANYHANDS_DATA_DIR").expect("the data directory"));
+        let invocation = HarnessInvocation {
+            root,
+            worktree,
+            data: data.clone(),
+            prompt: String::new(),
+            identity: FactoryIdentity::worker("Ada"),
+        };
+        let service = RepositoryService::open_at(&data)
+            .expect("the worker's data directory opens")
+            .with_agent_socket_for_testing(None);
+        let end = sets_the_status(&ticket, "review_ready")(&invocation, &service);
+        std::process::exit(match end {
+            HarnessEnd::Exited(status) => status,
+            HarnessEnd::Failed => 1,
+        });
+    }
+
+    /// The host's settings over the world's factory directory: the kit's tools
+    /// and worker program (the test binary), and a harness that is the same
+    /// binary again, running [`harness_child`].
+    fn settings(
+        rw: &RunWorld,
+        kit: &crate::factory::sandbox_support::SandboxKit,
+    ) -> SandboxSettings {
+        let own = fs::metadata("/proc/self").expect("/proc/self");
+        let mut program = kit.program.clone();
+        program.extra.push((HARNESS_CHILD.into(), "1".into()));
+        SandboxSettings {
+            directory: rw.world.directory.clone(),
+            tools: kit.tools.clone(),
+            program,
+            harnesses: BTreeMap::from([(
+                HARNESS.to_owned(),
+                HarnessSpec {
+                    name: HARNESS.to_owned(),
+                    command: [
+                        PROGRAM_IN_SANDBOX,
+                        "--exact",
+                        "factory::end_to_end_tests::sandboxed::harness_child",
+                        "--nocapture",
+                        "{prompt}",
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                    model_args: Vec::new(),
+                },
+            )]),
+            read_only: Vec::new(),
+            nix: NixSetting::Off,
+            uid: own.uid(),
+            gid: own.gid(),
+            passed: std::env::vars_os().collect(),
+            clock: Arc::new(SystemClock),
+            sleep: Box::new(std::thread::sleep),
+            pack_deadline: Duration::from_secs(600),
+        }
+    }
+
+    /// One ticket, run by the dispatcher through a real `SandboxHost`: `prepare`
+    /// builds the worker's clone from the exchange, the harness (the test
+    /// binary, behind pasta) changes the ticket's status, `pack` returns the
+    /// commit, and the dispatcher guards it, merges it and publishes it, with
+    /// the worker's record gone. The run's log is the host's.
+    #[test]
+    fn a_sandboxed_run_publishes() {
+        let Some(kit) = sandbox_or_skip("factory::end_to_end_tests::a_sandboxed_run_publishes")
+        else {
+            return;
+        };
+        let rw = RunWorld::with_agent(
+            &["Ada"],
+            &AGENT_TAKING_OPEN.replace("harness: claude", &format!("harness: {HARNESS}")),
+        );
+        let ticket = rw.ticket(0);
+        // As `ticket create` leaves it: on its own published branch.
+        rw.on_its_own_branch(&ticket);
+        let host = SandboxHost::new(settings(&rw, &kit));
+
+        let mut ticks = Vec::new();
+        drive(&rw, Opts::new().own_host(host), |dispatcher| {
+            let deadline = Instant::now() + SANDBOX_RUN;
+            while Instant::now() < deadline {
+                ticks.push(dispatcher.tick());
+                if all_over(&rw, 1) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let events = events_of(&ticks);
+
+        let mut checks = Checks::new();
+        checks.that("one run was made and it is over", all_over(&rw, 1));
+        let Some(run) = the_run_of(&rw, &ticket) else {
+            checks.that("the ticket had exactly one run", false);
+            let mut report = Rows::new();
+            report.checked("a_sandboxed_run_publishes", checks);
+            report.finish();
+            return;
+        };
+        ended_as(
+            &mut checks,
+            &rw,
+            run.run,
+            RunEnded::Exited(0),
+            RunOutcome::Published,
+        );
+        checks.equal(
+            "run_started, published, let_go and run_ended, in that order",
+            run_events(&events, run.run, &ticket),
+            vec!["run_started", "published", "let_go", "run_ended"],
+        );
+        checks.equal(
+            "published at the status the sandboxed harness left, with the record gone",
+            published(&rw, &ticket).1.map(|text| {
+                (
+                    text.contains("status: review_ready"),
+                    text.contains("worker:"),
+                )
+            }),
+            Some((true, false)),
+        );
+        checks.equal("the hold is released", rw.holder(&ticket), None);
+        nothing_owed(&mut checks, &rw, run.run);
+        refs_are(&mut checks, &rw, run.run, false);
+        let log = rw
+            .world
+            .directory
+            .join("logs")
+            .join(format!("run-{}.log", run.run));
+        checks.equal(
+            "the host opened the run's log with mode 0600",
+            fs::metadata(&log)
+                .map(|log| log.permissions().mode() & 0o777)
+                .ok(),
+            Some(0o600),
+        );
+        let mut report = Rows::new();
+        report.checked("a_sandboxed_run_publishes", checks);
+        report.finish();
+    }
 }
