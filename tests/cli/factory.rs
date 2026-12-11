@@ -2357,50 +2357,6 @@ fn factory_setup_writes_the_template() {
     assert!(stderr.contains("problem key="), "{stderr}");
 }
 
-/// `--once` and `--until-idle` are catalogued and answer `command_unavailable`
-/// until Cycle 07, before the directory is read: nothing is created.
-#[cfg(target_os = "linux")]
-fn factory_run_flag_is_not_available_yet(flag: &str) {
-    let own = tempfile::tempdir().unwrap();
-    let env = CliEnv::new(own.path().to_owned());
-    let absent = env.home.path().join("no-factory-directory");
-    let refused = checked(
-        &["factory", "run", flag, "--json"],
-        &env,
-        &[],
-        2,
-        "command_unavailable",
-        Some("factory_run.schema.json"),
-    );
-    assert_eq!(refused["command"], "factory run", "{refused}");
-    assert_eq!(refused["data"]["code"], "command_unavailable", "{refused}");
-    assert!(
-        refused["data"]["reason"].as_str().unwrap().contains(flag),
-        "{refused}"
-    );
-    let text = run(&["factory", "run", flag], &env, &[]);
-    assert_eq!(text.status, 2);
-    assert!(text.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 07"),
-        "{}",
-        String::from_utf8_lossy(&text.stderr)
-    );
-    assert!(!absent.exists(), "the factory directory was made");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn factory_run_once_is_not_available_yet() {
-    factory_run_flag_is_not_available_yet("--once");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn factory_run_until_idle_is_not_available_yet() {
-    factory_run_flag_is_not_available_yet("--until-idle");
-}
-
 /// With no `factory.toml`, `factory run` answers `invalid_configuration` in
 /// one envelope: no event is written, and nothing is created, in a directory
 /// that is there or one that is not. It stops before the lock.

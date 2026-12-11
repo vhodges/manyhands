@@ -33,7 +33,7 @@ use manyhands::{
         Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, INBOUND_MILLIS, LOCK_PATH,
         LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls,
         ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason, TicketDetail,
-        Unused, WorkerHost, WorkerProgram, check, check_directory, nix_trust, quote_text,
+        Until, Unused, WorkerHost, WorkerProgram, check, check_directory, nix_trust, quote_text,
         read_factory_config, refuse_sandbox_paths, request_clear, runnable_harnesses, running,
         setup, status_of, tools_found,
     },
@@ -704,6 +704,19 @@ fn sandbox_host(
     }
 }
 
+/// When the dispatcher stops besides a stop request, an interrupt and a
+/// failure: after one run that reached the host for `--once`, when nothing is
+/// left to do for `--until-idle`, and only for a cause otherwise (K-12).
+fn until_of(once: bool, until_idle: bool) -> Until {
+    if once {
+        Until::OneRun
+    } else if until_idle {
+        Until::Idle
+    } else {
+        Until::Stopped
+    }
+}
+
 /// `factory run`, past the platform check, in the order of K-10 step 1:
 /// the flags, `factory.toml` and the directory, the sandbox's start check
 /// (unless `--dry-run`), the time, the lock, the store and the data
@@ -740,19 +753,6 @@ fn answer_run(
             Some("Give at most one of --dry-run, --once and --until-idle.".to_owned()),
             &[],
         );
-    }
-    for (flag, given) in [("--once", once), ("--until-idle", until_idle)] {
-        if given {
-            return run_refusal(
-                json,
-                render::UNAVAILABLE_CODE,
-                None,
-                Some(format!(
-                    "factory run {flag} arrives with Cycle 07, which gives the factory its worker host."
-                )),
-                &[],
-            );
-        }
     }
     let Some(directory) = service.factory_directory() else {
         return run_plain(json, ResultCode::InvalidPath);
@@ -865,6 +865,7 @@ fn answer_run(
     if let Some(harnesses) = harnesses {
         dispatcher = dispatcher.with_harnesses(harnesses);
     }
+    dispatcher = dispatcher.until(until_of(once, until_idle));
     let reason = window(&mut |interrupted| {
         dispatcher.run(
             &mut |event| write_event(&mut **out, json, event),

@@ -3066,13 +3066,13 @@
           {
             "name": "--once",
             "required": false,
-            "summary": "Run until one run that reached the host has ended, then stop. Arrives with Cycle 07, which gives the factory its worker host.",
+            "summary": "Run until one run that reached the host has ended, then stop.",
             "value": null
           },
           {
             "name": "--until-idle",
             "required": false,
-            "summary": "Run until nothing is left to do, then stop. Arrives with Cycle 07, which gives the factory its worker host.",
+            "summary": "Run until nothing is left to do, then stop.",
             "value": null
           }
         ],

@@ -122,13 +122,13 @@ const ONCE: OptionSpec = option(
     "--once",
     None,
     false,
-    "Run until one run that reached the host has ended, then stop. Arrives with Cycle 07, which gives the factory its worker host.",
+    "Run until one run that reached the host has ended, then stop.",
 );
 const UNTIL_IDLE: OptionSpec = option(
     "--until-idle",
     None,
     false,
-    "Run until nothing is left to do, then stop. Arrives with Cycle 07, which gives the factory its worker host.",
+    "Run until nothing is left to do, then stop.",
 );
 const NOW: OptionSpec = option(
     "--now",

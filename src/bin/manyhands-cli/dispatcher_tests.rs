@@ -1592,20 +1592,6 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
     let rows: Vec<(&Path, Vec<&str>, &str, i32, &str)> = vec![
         (
             absent.as_path(),
-            vec!["--once"],
-            "command_unavailable",
-            2,
-            "factory run --once arrives with Cycle 07, which gives the factory its worker host.",
-        ),
-        (
-            absent.as_path(),
-            vec!["--until-idle"],
-            "command_unavailable",
-            2,
-            "factory run --until-idle arrives with Cycle 07, which gives the factory its worker host.",
-        ),
-        (
-            absent.as_path(),
             vec!["--dry-run", "--once"],
             "usage_error",
             2,
@@ -1677,7 +1663,7 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
                     "{value}"
                 );
             }
-            "command_unavailable" | "usage_error" => {
+            "usage_error" => {
                 assert!(
                     data["reason"]
                         .as_str()
@@ -1711,6 +1697,77 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
         );
         assert_eq!(directory.is_dir().then(|| entries(directory)), inside);
     }
+}
+
+/// `--once` and `--until-idle` are not refused (merge item 5): each reaches
+/// the library's `until` with its own value, and a run given `--until-idle`
+/// over a factory with nothing to do stops after its first tick for `idle`,
+/// with the code `ok`, without ever waiting (the sleeper panics). The
+/// library's own loop is tested by Cycle 06c's `until_tests`.
+#[cfg(unix)]
+#[test]
+fn once_and_until_idle_reach_the_librarys_until_and_are_not_refused() {
+    for (flags, once, until_idle, until) in [
+        (vec![], false, false, Until::Stopped),
+        (vec!["--once"], true, false, Until::OneRun),
+        (vec!["--until-idle"], false, true, Until::Idle),
+    ] {
+        let given = matches(&[&["run"][..], &flags[..]].concat());
+        assert_eq!(
+            until_of(given.get_flag("once"), given.get_flag("until-idle")),
+            until,
+            "{flags:?}"
+        );
+        assert_eq!(
+            (given.get_flag("once"), given.get_flag("until-idle")),
+            (once, until_idle)
+        );
+    }
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let mut out = Recorder::default();
+    let answered = run_with(
+        &directory,
+        &["--until-idle"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert!(answered.stdout.is_empty() && answered.stderr.is_empty());
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    assert_eq!(events[0]["event"], "started", "{events:?}");
+    let stopped = events.last().unwrap();
+    assert_eq!(stopped["event"], "stopped", "{events:?}");
+    assert_eq!(stopped["reason"], "idle", "{events:?}");
+    assert_eq!(stopped["code"], "ok", "{events:?}");
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+
+    // `--once` is no refusal either: it starts and, with no run to wait for,
+    // goes on until an interrupt.
+    let own = tempfile::tempdir().unwrap();
+    let mut out = Recorder::default();
+    let mut sleep = |_: std::time::Duration| {};
+    let answered = answer_run(
+        &service_for(own.path(), &directory),
+        &mut session(true),
+        &matches(&["run", "--once"]),
+        Some(&lock),
+        &Probe(false),
+        &mut RunEnvironment {
+            out: &mut out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| true),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
+        },
+    );
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    assert_eq!(events[0]["event"], "started", "{events:?}");
+    assert_eq!(events.last().unwrap()["reason"], "interrupt", "{events:?}");
 }
 
 /// The directory and each folder must be a private directory and no link
