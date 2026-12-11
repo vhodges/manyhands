@@ -2048,14 +2048,20 @@ impl FactoryStore {
 
     /// The latest run of `agent` on `ticket` whose harness ran, by its place
     /// in the order: a run that ended `exited`, `interrupted`, `timed_out`,
-    /// `stopped`, `failed:harness_failed` or `failed:pack_failed`, or one from
-    /// before the `runs` migration. A run that ended `not_started`, one that
-    /// failed to prepare (`prepare_failed`), to be this run's
-    /// (`not_this_run`) or to start, and one whose end is not set are not, so
-    /// none moves the factory conditions' baseline (K-6, ruling 5-1). Nor is
-    /// a run that ended `rate_limited` (Cycle 06c, ruling 3-2): its harness
-    /// ran, but the rate limit ended it before it did what its comments or
-    /// changes asked, so the ticket stays the agent's to take when its
+    /// `stopped` or `failed:pack_failed`, or one from before the `runs`
+    /// migration. A run that ended `not_started`, one that failed to prepare
+    /// (`prepare_failed`), to be this run's (`not_this_run`) or to start, one
+    /// that ended `failed:harness_failed` and one whose end is not set are not,
+    /// so none moves the factory conditions' baseline (K-6, ruling 5-1). Since
+    /// Cycle 07 the host ends a run `failed:harness_failed` when its own setup
+    /// of the harness's sandbox failed, before the harness ran, so such a run
+    /// is a failure of the host to start it, as `prepare_failed` is (merge
+    /// item 8, the owner's ruling of 2026-12-11): were it to move the baseline
+    /// it would use up the comment or change that triggered it, and the ticket
+    /// would not be taken again for that trigger once the host backoff ended.
+    /// Nor is a run that ended `rate_limited` (Cycle 06c, ruling 3-2): its
+    /// harness ran, but the rate limit ended it before it did what its comments
+    /// or changes asked, so the ticket stays the agent's to take when its
     /// worker's backoff is over. A run the dispatcher ended (`timed_out`,
     /// `stopped`) ran as long as it was let, so it moves the baseline as an
     /// `interrupted` one does. The end is read, not the step: a run at
@@ -2078,7 +2084,6 @@ impl FactoryStore {
                      WHERE source = ?1 AND ticket = ?2 AND agent = ?3
                        AND (run_progress.run IS NULL OR run_progress.ended LIKE 'exited:%'
                             OR run_progress.ended IN ('interrupted', 'timed_out', 'stopped',
-                                                      'failed:harness_failed',
                                                       'failed:pack_failed'))
                      ORDER BY began_sequence DESC, runs.id DESC LIMIT 1"
                 } else {

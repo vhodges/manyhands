@@ -1803,7 +1803,7 @@ fn stuck_and_the_baseline_follow_the_ends() {
         (RunEnded::Interrupted, true),
         (RunEnded::TimedOut, true),
         (RunEnded::Stopped, true),
-        (RunEnded::Failed("harness_failed".to_owned()), true),
+        (RunEnded::Failed("harness_failed".to_owned()), false),
         (RunEnded::Failed("pack_failed".to_owned()), true),
         (RunEnded::RateLimited, false),
         (RunEnded::NotStarted, false),

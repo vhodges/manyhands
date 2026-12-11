@@ -1268,7 +1268,11 @@ fn a_ticket_with_an_unended_run_is_not_chosen() {
         ),
         ("a run that ended not_started", 2, true),
         ("a run that exited", 3, false),
-        ("a run that failed in the harness", 4, false),
+        (
+            "a run that failed in the harness (the host's setup of it)",
+            4,
+            true,
+        ),
         ("a run that was interrupted", 5, false),
         ("a run from before the migration", 6, false),
         ("a run not ended", 7, true),
@@ -1282,7 +1286,8 @@ fn a_ticket_with_an_unended_run_is_not_chosen() {
 
     // Only a run whose harness ran moves the baseline: the reviewer's runs
     // that failed to prepare, to start or to be this run's do not; those that
-    // failed in the harness or the pack do.
+    // failed in the pack do (a `harness_failed` end is the host's setup of the
+    // harness failing, before it ran).
     for (n, reason) in [
         (4, "prepare_failed"),
         (5, "pack_failed"),
