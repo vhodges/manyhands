@@ -126,7 +126,8 @@
             "publication_off",
             "pull_request_mode",
             "platform_unsupported",
-            "factory_running"
+            "factory_running",
+            "sandbox_unavailable"
           ]
         },
         "message": {
