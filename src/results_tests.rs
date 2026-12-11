@@ -31,7 +31,7 @@ const ENVELOPE_FIELDS: [&str; 11] = [
 /// order, then the mutation codes of the design's Result Mapping table,
 /// class by class in its order.
 /// The two CLI codes follow `invalid_input`.
-const DESIGN_CODES: [(&str, Option<FailureClass>); 79] = [
+const DESIGN_CODES: [(&str, Option<FailureClass>); 80] = [
     ("ok", None),
     ("invalid_path", Some(FailureClass::Input)),
     ("not_repository", Some(FailureClass::Input)),
@@ -111,6 +111,7 @@ const DESIGN_CODES: [(&str, Option<FailureClass>); 79] = [
     ("pull_request_mode", Some(FailureClass::Blocked)),
     ("platform_unsupported", Some(FailureClass::Blocked)),
     ("factory_running", Some(FailureClass::Blocked)),
+    ("sandbox_unavailable", Some(FailureClass::Blocked)),
 ];
 
 /// The codes a read returns, in its envelope or in its data.
@@ -241,6 +242,7 @@ fn result_code_messages_are_fixed() {
         "This repository works by pull requests; the command needs a direct repository.",
         "The factory runs only on Linux in this release.",
         "A factory dispatcher is already running on this machine.",
+        "The sandbox's tools are missing or cannot start.",
     ];
     let actual: Vec<_> = ResultCode::ALL.iter().map(|code| code.message()).collect();
     assert_eq!(actual, expected);

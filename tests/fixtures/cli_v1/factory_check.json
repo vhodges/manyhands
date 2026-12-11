@@ -1,0 +1,121 @@
+{
+  "code": "ok",
+  "command": "factory check",
+  "data": {
+    "checks": [
+      {
+        "name": "bwrap",
+        "reason": "bwrap was not found on PATH",
+        "state": "missing"
+      },
+      {
+        "name": "pasta",
+        "reason": "pasta was not found on PATH",
+        "state": "missing"
+      },
+      {
+        "name": "ip",
+        "reason": "ip was not found on PATH",
+        "state": "missing"
+      },
+      {
+        "name": "nix_daemon",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "sandbox_paths",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "sandbox",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "network",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "home",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "keys",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "agent",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "variables",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "sockets",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "keyring",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "terminal",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "loopback",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "inbound",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "link_local",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      },
+      {
+        "name": "nix_store",
+        "reason": "a check it needs did not pass",
+        "state": "skipped"
+      }
+    ],
+    "ready": false
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}

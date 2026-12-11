@@ -166,7 +166,8 @@
                   "empty_list",
                   "invalid_worker_name",
                   "dispatcher_name",
-                  "duplicate_worker"
+                  "duplicate_worker",
+                  "invalid_sandbox_path"
                 ]
               }
             }

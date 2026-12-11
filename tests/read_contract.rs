@@ -732,8 +732,8 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
     let effects = "effects.schema.json";
     use manyhands::canonical::{ForgeKind, Integration};
     use manyhands::factory::{
-        Action, ConfigProblemCode, DefinitionProblemCode, GovernanceState, IdleReason, PauseReason,
-        RepositoryState, SkipReason, StopKind, UnreadReason, WaitingChange,
+        Action, CheckState, ConfigProblemCode, DefinitionProblemCode, GovernanceState, IdleReason,
+        PauseReason, RepositoryState, SkipReason, StopKind, UnreadReason, WaitingChange,
     };
     use manyhands::repository::{
         ApprovalByWrite, ContextCleanupMutationType, ContextCleanupPending,
@@ -852,6 +852,11 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             "factory_stop.schema.json",
             "requested",
             StopKind::ALL.map(StopKind::as_str).to_vec(),
+        ),
+        (
+            "factory_check.schema.json",
+            "checks.items.state",
+            CheckState::ALL.map(CheckState::as_str).to_vec(),
         ),
         (
             "factory_run.schema.json",
