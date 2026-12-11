@@ -44,8 +44,8 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::{
-    HarnessSpec, HomeSource, HostFailure, Login, RunEnd, RunRequest, WorkerFolders, WorkerHost,
-    WorkerRun,
+    ErrorEvent, HarnessSpec, HomeSource, HostFailure, Login, RunEnd, RunRequest, WorkerFolders,
+    WorkerHost, WorkerRun,
     host::{LOG_CUT_NOTICE, NixSetting, SandboxHost, SandboxRun, SandboxSettings},
     sandbox::{StageSelector, TEST_WORKER_ARGS, Tools, WorkerProgram, masks},
     sandbox_support::sandbox_or_skip,
@@ -116,13 +116,6 @@ fn stage_child() {
     let words: Vec<String> =
         serde_json::from_str(&json.to_string_lossy()).expect("the variable holds a JSON array");
     let stage = words.first().cloned().unwrap_or_default();
-    // THROWAWAY (Task 4's design checkpoint): the token's hand-over as design
-    // Part C starts it, done here before the real `launch` so that no
-    // production code is written yet.
-    if stage == "secret-launch" {
-        std::process::exit(secret_launch(words));
-    }
-
     let stdin_hook = match stage.as_str() {
         "prepare" => std::env::var_os(STDIN_PREPARE_HOOK),
         "pack" => std::env::var_os(STDIN_PACK_HOOK),
@@ -2777,6 +2770,7 @@ impl Lab {
             passed: &passed,
             sources: &[],
             login: None,
+            profile: &[],
         };
         command(&spec, inner)
     }
@@ -4841,6 +4835,10 @@ fn login_host(
     let mut spec = settings.harnesses.remove(HARNESS).expect("the harness");
     spec.name = name.to_owned();
     spec.login = Some(login);
+    if name == "codex" {
+        // As the built-in has it: Codex's rules judge the login.
+        spec.error_event = Some(ErrorEvent::Codex);
+    }
     adjust(&mut spec);
     settings.harnesses.insert(name.to_owned(), spec);
     SandboxHost::new(settings)
@@ -4915,6 +4913,84 @@ fn hand_over_file(fixture: &Fixture) -> PathBuf {
     fixture.control().join("secret-harness")
 }
 
+/// The parent of `pid`, from its `stat`.
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The harness stage's processes: its first process (pasta, which this
+/// test's host started), and everything under it. Pasta's own environment is
+/// not readable (it makes itself non-dumpable), so it is found from a
+/// process under it whose environment names the worker's control folder in
+/// `launch`'s words: the first of its ancestors that this test started.
+fn harness_stage_tree(control: &Path) -> Result<Vec<u32>, String> {
+    let own = std::process::id();
+    let needle = format!("[\"launch\",\"harness\",\"{}\"", control.display());
+    let under = processes()
+        .into_iter()
+        .find_map(|(pid, path)| {
+            let environment = fs::read(path.join("environ")).ok()?;
+            contains(&environment, needle.as_bytes()).then_some(pid)
+        })
+        .ok_or("no process of the harness stage names its worker")?;
+    let mut first = under;
+    while let Some(parent) = parent_of(first) {
+        if parent == own {
+            break;
+        }
+        if parent <= 1 {
+            return Err("the harness stage's first process is not this test's child".to_owned());
+        }
+        first = parent;
+    }
+    let mut tree = vec![first];
+    let mut at = 0;
+    while at < tree.len() {
+        for child in children_of_every_thread(tree[at]) {
+            if !tree.contains(&child) {
+                tree.push(child);
+            }
+        }
+        at += 1;
+    }
+    Ok(tree)
+}
+
+/// The names (`comm`) of the processes of `tree` whose environment holds
+/// `needle`. A process that has gone is passed over, and so is pasta, whose
+/// environment nobody can read; any other whose environment cannot be read
+/// is a failure, never a pass.
+fn environment_holders(tree: &[u32], needle: &str) -> Result<Vec<String>, String> {
+    let mut holders = Vec::new();
+    for pid in tree {
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        match fs::read(format!("/proc/{pid}/environ")) {
+            Ok(bytes) if contains(&bytes, needle.as_bytes()) => holders.push(comm),
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(_) if comm.starts_with("pasta") || comm.starts_with("passt") => {}
+            Err(error) => {
+                return Err(format!(
+                    "the environment of process {pid} ({comm}) cannot be read: {:?}",
+                    error.kind()
+                ));
+            }
+        }
+    }
+    Ok(holders)
+}
+
 /// A token login's harness that prints its token and writes what it saw,
 /// then waits at the gate; the token is in no command line meanwhile, the
 /// hand-over file is gone and only the harness's own process holds the token
@@ -4923,17 +4999,14 @@ fn the_token_reaches_the_harness(tools: &Tools) -> Result<(), String> {
     let fixture = Fixture::new(tools);
     keep(&fixture, HARNESS, "token", format!("{TOKEN}\n").as_bytes());
     let gate = Gate::new(&fixture);
-    let marker = format!("mh-login-marker-{}", std::process::id());
     let script = format!(
-        ": {marker}\necho \"$CLAUDE_CODE_OAUTH_TOKEN\" > seen-token\n\
+        "echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > seen-token\n\
          echo \"the token is $CLAUDE_CODE_OAUTH_TOKEN\"\n\
          echo \"and again $CLAUDE_CODE_OAUTH_TOKEN\" >&2\n{}",
         gate.script(0)
     );
     let mut host = login_host(&fixture, HARNESS, &script, token_login(), |_| {});
-    let mut live = Vec::new();
     let end = run_gated(&mut host, &fixture.request(HARNESS), &gate, || {
-        let own = std::process::id();
         let on_lines: Vec<u32> = on_a_command_line(TOKEN.as_bytes());
         ensure!(
             on_lines.is_empty(),
@@ -4943,23 +5016,19 @@ fn the_token_reaches_the_harness(tools: &Tools) -> Result<(), String> {
             !present(&hand_over_file(&fixture)),
             "the hand-over file is there while the harness runs"
         );
-        for (pid, path) in processes() {
-            if pid == own {
-                continue;
-            }
-            if fs::read(path.join("environ")).is_ok_and(|bytes| contains(&bytes, TOKEN.as_bytes()))
-            {
-                let line = fs::read(path.join("cmdline")).unwrap_or_default();
-                live.push(contains(&line, marker.as_bytes()));
-            }
-        }
+        let tree = harness_stage_tree(fixture.control())?;
+        let holders = environment_holders(&tree, TOKEN)?;
+        ensure!(
+            !holders.is_empty(),
+            "no process of the run holds the token in its environment"
+        );
+        ensure!(
+            holders.iter().all(|comm| comm == "sh"),
+            "a process other than the harness holds the token in its environment: {holders:?}"
+        );
         Ok(())
     })?;
     ends_with(end, RunEnd::Exited(0))?;
-    ensure!(
-        !live.is_empty() && live.iter().all(|harness| *harness),
-        "the token is in the environment of processes that are not the harness: {live:?}"
-    );
     let seen = read_text(&worktree_file(&fixture, "seen-token"));
     ensure!(
         seen.trim_end() == TOKEN,
@@ -4993,12 +5062,13 @@ fn the_token_is_the_one_read_at_the_start(tools: &Tools) -> Result<(), String> {
     ensure!(long.len() == 4096, "the long token is {}", long.len());
     let token = keep(&fixture, HARNESS, "token", long.as_bytes());
     let script = "echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > seen-token\n\
-                  echo \"$X\" > seen-x\necho \"$Y\" > seen-y\n\
+                  echo \"$X\" > seen-x\necho \"$Y\" > seen-y\necho \"$Z\" > seen-z\n\
                   echo \"printed $CLAUDE_CODE_OAUTH_TOKEN\"\nexit 0";
     let mut host = login_host(&fixture, HARNESS, script, token_login(), |spec| {
         spec.environment = vec![
             ("X".to_owned(), "--args".to_owned()),
             ("Y".to_owned(), "{home}/y".to_owned()),
+            ("Z".to_owned(), "--secret".to_owned()),
         ];
     });
     let mut run = begin(&mut host, &fixture.request(HARNESS))?;
@@ -5021,7 +5091,11 @@ fn the_token_is_the_one_read_at_the_start(tools: &Tools) -> Result<(), String> {
             == format!("{}/y", fixture.home().display()),
         "{{home}} was not filled in"
     );
-    for name in ["seen-token", "seen-x", "seen-y"] {
+    ensure!(
+        read_text(&worktree_file(&fixture, "seen-z")).trim_end() == "--secret",
+        "a variable whose value is --secret did not reach the harness as it is"
+    );
+    for name in ["seen-token", "seen-x", "seen-y", "seen-z"] {
         fs::remove_file(worktree_file(&fixture, name)).expect("the harness's own file");
     }
     let log = fixture.log_text();
@@ -5114,6 +5188,10 @@ fn an_unusable_login_stops_the_run(tools: &Tools) -> Result<(), String> {
     fn token() -> Login {
         token_login()
     }
+    let over_a_mebibyte = format!(
+        "{{\"tokens\":{{}},\"pad\":\"{}\"}}",
+        "a".repeat(1024 * 1024)
+    );
     let long_valid = "a".repeat(4097);
     let too_big = "a".repeat(16 * 1024 + 1);
     let cases: Vec<(String, &'static str, Login, &'static str, Vec<u8>)> = vec![
@@ -5214,6 +5292,20 @@ fn an_unusable_login_stops_the_run(tools: &Tools) -> Result<(), String> {
             codex(),
             "auth.json",
             b"{\"OPENAI_API_KEY\":null}".to_vec(),
+        ),
+        (
+            "a Codex file over 1 MiB".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            over_a_mebibyte.clone().into_bytes(),
+        ),
+        (
+            "an OpenCode export over 1 MiB".into(),
+            "opencode",
+            imported(),
+            "auth.json",
+            over_a_mebibyte.into_bytes(),
         ),
         (
             "an empty Codex file".into(),
@@ -5497,6 +5589,10 @@ fn codex_redaction_takes_its_token_fields(tools: &Tools) -> Result<(), String> {
     )?;
     let log = fixture.log_text();
     ensure!(
+        log.contains("\"account_id\""),
+        "the harness did not print the login's file: {log:?}"
+    );
+    ensure!(
         !log.contains(id) && !log.contains(access) && !log.contains(refresh),
         "the log holds a token field: {log:?}"
     );
@@ -5504,7 +5600,9 @@ fn codex_redaction_takes_its_token_fields(tools: &Tools) -> Result<(), String> {
         log.contains(account) && log.contains(other),
         "a value that is not a token field was redacted: {log:?}"
     );
-    // A key is redacted too.
+    // A key is redacted too. (One fixture at a time: the seam is the process's.)
+    drop(host);
+    drop(fixture);
     let fixture = Fixture::new(tools);
     let key = "sk-made-up-api-key-0123456789abcdefghij";
     keep(
@@ -5552,7 +5650,10 @@ fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String>
         "opencode",
         "cat \"$HOME/imported\"; echo\n\
          ls /run/manyhands/login > seen-login 2>&1\nexit 0",
-        imported_login("cat \"$1\" > \"$HOME/imported\"; cat \"$1\"; echo"),
+        imported_login(
+            "cat \"$1\" > \"$HOME/imported\"; cat \"$1\"; echo\n\
+             if (echo more >> \"$1\") 2>/dev/null; then : > \"$HOME/writable\"; fi",
+        ),
         |_| {},
     );
     ends_with(
@@ -5562,6 +5663,10 @@ fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String>
     ensure!(
         read_text(&fixture.home().join("imported")).contains(long),
         "the import did not read the login"
+    );
+    ensure!(
+        !present(&fixture.home().join("writable")),
+        "the imported login's file is writable in prepare"
     );
     ensure!(
         read_text(&worktree_file(&fixture, "seen-login")).trim_end() != "auth.json",
@@ -5576,6 +5681,8 @@ fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String>
         "the log does not show prepare's and the harness's output redacted: {log:?}"
     );
     // A failing import fails `prepare`: never counted.
+    drop(host);
+    drop(fixture);
     let fixture = Fixture::new(tools);
     keep(&fixture, "opencode", "auth.json", b"{\"kept\":true}");
     let mut host = login_host(
@@ -5591,6 +5698,122 @@ fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String>
     )
 }
 
+/// A token login's host with `pasta` replaced by a script that runs `before`
+/// and then `rest`; the harness's script is `: > $HOME/ran`.
+fn token_host_with_pasta(fixture: &Fixture, before: &str, rest: &str) -> SandboxHost {
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script("pasta", &format!("{before}\n{rest}")),
+        ..fixture.tools.clone()
+    });
+    let mut settings = fixture.settings(options);
+    settings
+        .harnesses
+        .get_mut(HARNESS)
+        .expect("the harness")
+        .login = Some(token_login());
+    SandboxHost::new(settings)
+}
+
+/// K-5's token table, row 5: `launch` cannot get the token, or gets one not
+/// of K-7's form, and the run ends `failed:harness_failed` with `launch`'s
+/// marker, the harness never run, nothing hanging and the file gone. A pasta
+/// of the test's own changes the hand-over file and then runs the real one.
+fn a_launch_that_cannot_get_the_token(tools: &Tools) -> Result<(), String> {
+    for how in [
+        "the file is gone",
+        "the file holds a token that is not of K-7's form",
+        "the file is a FIFO with no writer",
+        "the file is a link to a token",
+    ] {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, HARNESS, "token", TOKEN.as_bytes());
+        let file = hand_over_file(&fixture);
+        let file = file.display();
+        let elsewhere = fixture.scratch.path().join("elsewhere");
+        fs::write(&elsewhere, TOKEN).expect("a file to link to");
+        let change = match how {
+            "the file is gone" => format!("rm -f '{file}'"),
+            "the file holds a token that is not of K-7's form" => {
+                format!("printf 'a token with a space' > '{file}'")
+            }
+            "the file is a FIFO with no writer" => format!("rm -f '{file}'; mkfifo '{file}'"),
+            _ => format!("rm -f '{file}'; ln -s '{}' '{file}'", elsewhere.display()),
+        };
+        let real = fixture.tools.pasta.display().to_string();
+        let mut host = token_host_with_pasta(&fixture, &change, &format!("exec '{real}' \"$@\""));
+        let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+        ends_with(end, RunEnd::Failed(HostFailure::HarnessFailed))
+            .map_err(|reason| format!("{how}: {reason}"))?;
+        ensure!(
+            present(&fixture.control().join("launch-failed-harness")),
+            "{how}: launch wrote no marker"
+        );
+        ensure!(
+            !present(&fixture.home().join("ran")),
+            "{how}: the harness ran"
+        );
+        ensure!(
+            !present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is left"
+        );
+        let holding = files_holding(&fixture, TOKEN);
+        ensure!(
+            holding.is_empty(),
+            "{how}: the token is in the run's files {holding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// K-5's token table, the file's end: a run that the host ends (`end`,
+/// `pack_out`, dropping the host) while pasta has not yet reached `launch`
+/// leaves no hand-over file once it has ended. A pasta of the test's own
+/// says that it started and waits at a FIFO, never running `launch`.
+fn the_host_ending_a_run_removes_the_hand_over_file(tools: &Tools) -> Result<(), String> {
+    for how in ["end", "pack_out", "the host is dropped"] {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, HARNESS, "token", TOKEN.as_bytes());
+        let started = fixture.scratch.path().join("pasta-started");
+        let gate = fixture.scratch.path().join("pasta-gate");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&gate)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        let rest = format!(
+            ": > '{}'\nread -r _ < '{}'\nexit 1",
+            started.display(),
+            gate.display()
+        );
+        let mut host = token_host_with_pasta(&fixture, "", &rest);
+        let request = fixture.request(HARNESS);
+        let mut run = start_run(&mut host, &request)?;
+        until_there(&mut run, &started)?;
+        ensure!(
+            present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is not there while pasta waits"
+        );
+        match how {
+            "end" => {
+                end_at_once(&mut run, Duration::from_secs(1))?;
+                settle(&mut run)?;
+            }
+            "pack_out" => {
+                let _ = host.pack_out(&request);
+            }
+            _ => drop(host),
+        }
+        ensure!(
+            !present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is left once the run has ended"
+        );
+    }
+    Ok(())
+}
+
 type LoginRow = (&'static str, fn(&Tools) -> Result<(), String>);
 
 /// K-5, in real sandboxes: how each kind of login reaches the harness, the
@@ -5601,7 +5824,7 @@ fn the_login_reaches_the_harness() {
     let Some(kit) = sandbox_or_skip("factory::host_tests::the_login_reaches_the_harness") else {
         return;
     };
-    let rows: [LoginRow; 8] = [
+    let rows: [LoginRow; 10] = [
         (
             "the token reaches the harness and nothing else, redacted",
             the_token_reaches_the_harness,
@@ -5613,6 +5836,14 @@ fn the_login_reaches_the_harness() {
         (
             "the hand-over file does not outlive the run",
             the_hand_over_file_does_not_outlive_the_run,
+        ),
+        (
+            "a launch that cannot get the token fails the run",
+            a_launch_that_cannot_get_the_token,
+        ),
+        (
+            "a host that ends a run removes the hand-over file",
+            the_host_ending_a_run_removes_the_hand_over_file,
         ),
         (
             "an unusable login stops the run before it starts",
@@ -5644,240 +5875,4 @@ fn the_login_reaches_the_harness() {
         }
     }
     assert!(failures.is_empty(), "rows failed:\n{}", failures.join("\n"));
-}
-
-// THROWAWAY: Task 4's design checkpoint (Step 1b) ------------------------------
-//
-// Not part of the Cycle's tests; deleted once the checkpoint is reviewed. The
-// token's hand-over as design Part C starts it, tried in a real sandbox
-// without production code: `secret-launch` (a stage word only this test file
-// knows) does what the real `launch` is to do before it goes on as `launch`.
-
-/// The made-up token of the experiment: K-7's form, and as long as it may be.
-fn experiment_token() -> String {
-    let mut token = String::from("made-up-token.");
-    while token.len() < 4096 {
-        token.push_str("AbC123_-xYz.");
-    }
-    token.truncate(4096);
-    token
-}
-
-/// What `launch` is to do for a token (design Part C), then the real `launch`
-/// with `--args`' value made the pipe's descriptor.
-fn secret_launch(mut words: Vec<String>) -> i32 {
-    use std::io::Read;
-    use std::os::fd::AsRawFd;
-    let control = PathBuf::from(&words[2]);
-    let Some(separator) = words.iter().position(|word| word == "--") else {
-        return 2;
-    };
-    let Some(args_at) = words[separator..].iter().position(|word| word == "--args") else {
-        return 2;
-    };
-    let args_at = separator + args_at + 1;
-    let path = control.join("secret-harness");
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
-    else {
-        return 125;
-    };
-    let mut token = Vec::new();
-    if file.take(16 * 1024).read_to_end(&mut token).is_err() {
-        return 125;
-    }
-    let _ = fs::remove_file(&path);
-    let Ok((reader, mut writer)) = std::io::pipe() else {
-        return 125;
-    };
-    let mut payload = b"--setenv\0CLAUDE_CODE_OAUTH_TOKEN\0".to_vec();
-    payload.extend_from_slice(&token);
-    payload.push(0);
-    if writer.write_all(&payload).is_err() {
-        return 125;
-    }
-    drop(writer);
-    if super::process::inheritable(&reader).is_err() {
-        return 125;
-    }
-    words[args_at] = reader.as_raw_fd().to_string();
-    words[0] = "launch".to_owned();
-    let arguments: Vec<OsString> = words.into_iter().map(OsString::from).collect();
-    let status = run_stage(&arguments, &mut std::io::stdin(), &mut std::io::stdout());
-    drop(reader);
-    status
-}
-
-/// Every file under `root` (links not followed) that holds `needle`.
-fn lab_files_holding(root: &Path, needle: &[u8]) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(folder) = pending.pop() {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let kind = fs::symlink_metadata(&path).unwrap().file_type();
-            if kind.is_dir() {
-                pending.push(path);
-            } else if kind.is_file() && fs::read(&path).is_ok_and(|bytes| contains(&bytes, needle))
-            {
-                found.push(path);
-            }
-        }
-    }
-    found
-}
-
-#[test]
-#[ignore = "throwaway: Task 4's design checkpoint"]
-fn the_token_handover_experiment() {
-    use super::sandbox::Shape;
-    let Some(kit) = sandbox_or_skip("factory::host_tests::the_token_handover_experiment") else {
-        return;
-    };
-    let lab = Lab::new(&kit.tools);
-    let token = experiment_token();
-    let control = lab.control.clone();
-    let secret = control.join("secret-harness");
-
-    // The host's side: a new private file, written just before the spawn.
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&secret)
-            .expect("the hand-over file");
-        file.write_all(token.as_bytes()).expect("the token");
-    }
-    assert_eq!(
-        fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-
-    let gate = lab.home().join("gate");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&gate)
-            .status()
-            .expect("mkfifo")
-            .success()
-    );
-    let script = "echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > \"$HOME/seen\"\n\
-        echo \"$PROFILE\" > \"$HOME/profile\"\n\
-        ls /proc/$$/fd > \"$HOME/fds\"\n\
-        : > \"$HOME/ready\"\n\
-        read -r _ < \"$HOME/gate\"\nexit 0";
-    let how = Sandboxed {
-        blocked: host_blocked(&lab.tools.ip),
-        resolv: Some(super::sandbox::resolv_target(Path::new("/etc/resolv.conf"))),
-        ..Sandboxed::default()
-    };
-    let mut built = lab.command(Shape::Harness, &sh_inner(script), &how);
-    // The command as Part C has it: `--args` right after `--clearenv`, and a
-    // profile variable whose value is `--args` among the `--setenv`s.
-    for (name, value) in &mut built.env {
-        if name != TEST_WORKER_ARGS {
-            continue;
-        }
-        let mut words: Vec<String> =
-            serde_json::from_str(&value.to_string_lossy()).expect("the words");
-        assert_eq!(words[0], "launch");
-        words[0] = "secret-launch".to_owned();
-        let clear = words.iter().position(|word| word == "--clearenv").unwrap();
-        words.splice(clear + 1..clear + 1, ["--args".to_owned(), "0".to_owned()]);
-        let last = words.iter().rposition(|word| word == "--setenv").unwrap();
-        words.splice(
-            last + 3..last + 3,
-            ["--setenv", "PROFILE", "--args"].map(str::to_owned),
-        );
-        *value = OsString::from(serde_json::to_string(&words).unwrap());
-    }
-    let mut started = lab.start(&built);
-    let ready = lab.home().join("ready");
-    assert!(
-        until(3_000, || ready.exists()),
-        "the harness never started: {}",
-        started.output_text()
-    );
-
-    // While the run lives: every process of the machine.
-    let mut in_cmdline = Vec::new();
-    let mut in_environ = Vec::new();
-    let mut args_lines = Vec::new();
-    for (pid, path) in processes() {
-        let cmdline = fs::read(path.join("cmdline")).unwrap_or_default();
-        let shown = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-        if contains(&cmdline, token.as_bytes()) {
-            in_cmdline.push(pid);
-        }
-        if shown.contains("--args") && shown.contains("--clearenv") {
-            let at = shown.find("--clearenv").unwrap();
-            args_lines.push(format!(
-                "{pid}: {}",
-                &shown[at..(at + 120).min(shown.len())]
-            ));
-        }
-        if fs::read(path.join("environ")).is_ok_and(|bytes| contains(&bytes, token.as_bytes())) {
-            let comm = read_text(&path.join("comm")).trim().to_owned();
-            in_environ.push(format!("{pid} ({comm}): {}", &shown[..shown.len().min(60)]));
-        }
-    }
-    eprintln!("EXPERIMENT cmdline holders: {in_cmdline:?}");
-    eprintln!("EXPERIMENT environ holders: {in_environ:#?}");
-    eprintln!("EXPERIMENT bwrap argument lines: {args_lines:#?}");
-    eprintln!(
-        "EXPERIMENT the file while the stage runs: present {}",
-        present(&secret)
-    );
-    eprintln!(
-        "EXPERIMENT harness fds: {:?}",
-        read_text(&lab.home().join("fds"))
-    );
-
-    // Release the gate and let the run end.
-    let mut released = false;
-    assert!(until(3_000, || {
-        if released {
-            return true;
-        }
-        match OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&gate)
-        {
-            Ok(mut fifo) => {
-                released = fifo.write_all(b"go\n").is_ok();
-                released
-            }
-            Err(_) => false,
-        }
-    }));
-    let status = started.wait().expect("the sandbox ends");
-    eprintln!(
-        "EXPERIMENT status {status:?}; output {:?}",
-        started.output_text()
-    );
-    let seen = read_text(&lab.home().join("seen"));
-    let profile = read_text(&lab.home().join("profile"));
-    eprintln!(
-        "EXPERIMENT harness saw the token: {}; PROFILE = {:?}",
-        seen.trim_end() == token,
-        profile.trim_end()
-    );
-    let _ = fs::remove_file(lab.home().join("seen"));
-    let kept = lab_files_holding(lab.root.path(), token.as_bytes());
-    eprintln!("EXPERIMENT files holding the token after the run: {kept:?}");
-    eprintln!(
-        "EXPERIMENT the hand-over file after the run: present {}",
-        present(&secret)
-    );
-    assert!(in_cmdline.is_empty());
-    assert_eq!(seen.trim_end(), token);
-    assert_eq!(profile.trim_end(), "--args");
-    assert!(kept.is_empty());
-    assert!(!present(&secret));
-    assert_eq!(status.code(), Some(0));
 }

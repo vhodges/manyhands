@@ -4,13 +4,18 @@
 //! `manyhands-cli --factory-worker <stage> [arguments]` is checked before any
 //! other parsing (R-1) and runs one stage through [`run_stage`]:
 //!
-//! - `launch <stage> <control> [<ip> <address>/<prefix> ...] -- <bwrap> ...`
-//!   is the first process of every sandbox. It sets its own parent-death
-//!   signal, adds a policy rule that prohibits each address (a harness's
-//!   sandbox only), opens `<control>/info-<stage>` and a pipe holding the
-//!   seccomp program, wherever their descriptors land, writes those numbers
-//!   after bubblewrap's `--info-fd` and `--seccomp`, and executes it. Any
-//!   failure (a program without either option included) writes `<control>/launch-failed-<stage>` and exits 125.
+//! - `launch <stage> <control> [--secret <NAME> <FILE>] [<ip> <address>/<prefix> ...] -- <bwrap> ...`
+//!   is the first process of every sandbox. For a token (a harness's
+//!   sandbox only) it first reads `<FILE>` and removes it, checks the token's
+//!   form (K-7's) and keeps it for a pipe holding
+//!   `--setenv <NAME> <token>`; it then sets its own parent-death signal,
+//!   adds a policy rule that prohibits each address (a harness's sandbox
+//!   only), opens `<control>/info-<stage>` and a pipe holding the seccomp
+//!   program, wherever their descriptors land, writes those numbers after
+//!   bubblewrap's `--info-fd`, `--seccomp` and, for a token, `--args`, and
+//!   executes it. Any failure (a program without either option, or with a
+//!   token and no `--args`, included) writes `<control>/launch-failed-<stage>`
+//!   and exits 125; no reason holds a token.
 //! - `prepare [<request>]` reads the run's request and runs
 //!   [`prepare_worker`](super::prepare_worker), which makes the work folder
 //!   ready as K-6 says first; exit 0, or 1.
@@ -213,7 +218,7 @@ mod linux {
         },
         os::{
             fd::AsRawFd,
-            unix::{fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
         },
         path::{Path, PathBuf},
         process::{Command, Stdio},
@@ -222,9 +227,11 @@ mod linux {
     };
 
     use serde::{Deserialize, Serialize};
+    use zeroize::Zeroizing;
 
     use super::super::{
         ExchangeBounds, FactoryIdentity, HomePlan, HostFailure, RunRequest, WorkerFolders,
+        login::{TOKEN_BOUND, is_token, read_login},
         prepare_worker,
         process::{KeyringCall, inheritable, keyring_call, set_parent_death_signal},
         sandbox::{ABSENT_VARIABLES, Arch, seccomp_program},
@@ -537,10 +544,34 @@ mod linux {
         (at < command.len()).then_some(at)
     }
 
+    /// The token `launch` is handed in `file`, as the bytes a pipe holds for
+    /// bubblewrap's `--args`: `--setenv`, the variable and the token, each
+    /// ended by a NUL. The file is read and removed at once, and a failure to
+    /// do either (or a token not of K-7's form) is the reason, which holds
+    /// nothing of the file.
+    fn take_secret(name: &OsString, file: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        let read = read_login(file, TOKEN_BOUND);
+        // Removed whatever was read: a link or a FIFO put there goes too.
+        let removed = fs::remove_file(file);
+        let token = read.map_err(|_| "the token could not be read")?;
+        if removed.is_err() {
+            return Err("the token's file could not be removed");
+        }
+        if !is_token(&token) {
+            return Err("the token is not of the form that is allowed");
+        }
+        let mut payload = Zeroizing::new(b"--setenv\0".to_vec());
+        payload.extend_from_slice(name.as_bytes());
+        payload.push(0);
+        payload.extend_from_slice(&token);
+        payload.push(0);
+        Ok(payload)
+    }
+
     fn launch(args: &[OsString]) -> i32 {
         let usage = || {
             eprintln!(
-                "launch: usage: launch <stage> <control> [<ip> <prefix> ...] -- <program> ..."
+                "launch: usage: launch <stage> <control> [--secret <name> <file>] [<ip> <prefix> ...] -- <program> ..."
             );
             2
         };
@@ -561,11 +592,36 @@ mod linux {
         else {
             return usage();
         };
-        let prohibited = &args[2..separator];
+        let mut prohibited = &args[2..separator];
+        // `--secret` is looked for before `--` only: after it, a word that
+        // reads so is one of the program's.
+        let mut secret = None;
+        if prohibited.first().is_some_and(|word| word == "--secret") {
+            let (Some(name), Some(file)) = (prohibited.get(1), prohibited.get(2)) else {
+                return usage();
+            };
+            if name.is_empty() || name.as_bytes().contains(&b'=') {
+                return usage();
+            }
+            secret = Some((name, Path::new(file)));
+            prohibited = &prohibited[3..];
+        }
         let command = &args[separator + 1..];
-        if command.is_empty() || (stage != "harness" && !prohibited.is_empty()) {
+        if command.is_empty()
+            || (stage != "harness" && (!prohibited.is_empty() || secret.is_some()))
+        {
             return usage();
         }
+
+        // The token first: read and removed before anything else can fail, so
+        // that the file outlives no failure of this stage.
+        let payload = match secret {
+            Some((name, file)) => match take_secret(name, file) {
+                Ok(payload) => Some(payload),
+                Err(reason) => return launch_failed(&control, stage, reason),
+            },
+            None => None,
+        };
 
         if set_parent_death_signal().is_err() {
             return launch_failed(&control, stage, "the parent-death signal could not be set");
@@ -598,6 +654,17 @@ mod linux {
                 "the program takes no --seccomp or --info-fd",
             );
         };
+        // A token's `--args` is looked for only when there is a token: a
+        // variable whose value is `--args` is a value, not the option.
+        let args_at = match payload {
+            Some(_) => match option_value_at(&command, "--args") {
+                Some(at) => Some(at),
+                None => {
+                    return launch_failed(&control, stage, "the program takes no --args");
+                }
+            },
+            None => None,
+        };
         let Ok((seccomp, mut writer)) = io::pipe() else {
             return launch_failed(&control, stage, "the pipe could not be made");
         };
@@ -616,13 +683,34 @@ mod linux {
         let Ok(info) = info else {
             return launch_failed(&control, stage, "the info file could not be opened");
         };
+        // The token's pipe is made only now, after the rules were added, so
+        // that no `ip` inherited it, and it is full before it is passed on.
+        let secret_pipe = match (&payload, args_at) {
+            (Some(payload), Some(at)) => {
+                let Ok((reader, mut writer)) = io::pipe() else {
+                    return launch_failed(&control, stage, "the pipe could not be made");
+                };
+                if writer.write_all(payload).is_err() {
+                    return launch_failed(&control, stage, "the token could not be passed on");
+                }
+                drop(writer);
+                command[at] = reader.as_raw_fd().to_string().into();
+                Some(reader)
+            }
+            _ => None,
+        };
         command[seccomp_at] = seccomp.as_raw_fd().to_string().into();
         command[info_at] = info.as_raw_fd().to_string().into();
-        if inheritable(&seccomp).is_err() || inheritable(&info).is_err() {
+        if inheritable(&seccomp).is_err()
+            || inheritable(&info).is_err()
+            || secret_pipe
+                .as_ref()
+                .is_some_and(|reader| inheritable(reader).is_err())
+        {
             return launch_failed(&control, stage, "the descriptors could not be passed on");
         }
         let error = Command::new(&command[0]).args(&command[1..]).exec();
-        drop((seccomp, info));
+        drop((seccomp, info, secret_pipe));
         launch_failed(
             &control,
             stage,

@@ -556,6 +556,45 @@ fn stages_and_their_statuses() {
                 .to_vec(),
             2,
         ),
+        (
+            "launch of prepare with a secret",
+            [
+                "launch", "prepare", "/c", "--secret", "NAME", "/f", "--", "/x",
+            ]
+            .map(OsStr::new)
+            .to_vec(),
+            2,
+        ),
+        (
+            "launch with a secret and no file",
+            ["launch", "harness", "/c", "--secret", "NAME"]
+                .map(OsStr::new)
+                .to_vec(),
+            2,
+        ),
+        (
+            "launch with a secret and no name",
+            ["launch", "harness", "/c", "--secret", "--", "/x"]
+                .map(OsStr::new)
+                .to_vec(),
+            2,
+        ),
+        (
+            "launch with an empty variable name",
+            ["launch", "harness", "/c", "--secret", "", "/f", "--", "/x"]
+                .map(OsStr::new)
+                .to_vec(),
+            2,
+        ),
+        (
+            "launch with a variable name that holds =",
+            [
+                "launch", "harness", "/c", "--secret", "A=B", "/f", "--", "/x",
+            ]
+            .map(OsStr::new)
+            .to_vec(),
+            2,
+        ),
         ("probe without a file", vec![OsStr::new("probe")], 2),
         (
             "probe with a missing file",
@@ -1005,6 +1044,217 @@ fn launch_hands_bubblewrap_its_descriptors() {
         assert!(control.join("launch-failed-harness").exists(), "{name}");
     }
     assert!(!control.join("ran-anyway").exists());
+
+    // The token (K-5, R-5, R-32): `--secret <NAME> <FILE>` before the
+    // addresses. `launch` reads the file, removes it, checks K-7's form and
+    // gives the program `--setenv <NAME> <token>` through the pipe whose
+    // descriptor replaces `--args`' value, which it finds only because there
+    // is a secret.
+    let token = "made-up-token.0123456789_ABCDEFGHIJ-klmnopq";
+    let secret = control.join("secret-harness");
+    let payload = control.join("payload");
+    let fds = control.join("ip-fds");
+    let fake_ip = temp.path().join("ip-lists-descriptors");
+    fs::write(
+        &fake_ip,
+        format!("#!/bin/sh\nls /proc/$$/fd >> '{}'\n", fds.display()),
+    )
+    .unwrap();
+    mode(&fake_ip, 0o700);
+    let reads_the_pipe = format!(
+        "cat <&\"$6\" > '{control_text}/payload'; echo child-pid >&\"$4\"; \
+         echo \"$2 $4 $6\" > '{control_text}/numbers'"
+    );
+    let secret_program = |script: &str| -> Vec<OsString> {
+        let mut words: Vec<OsString> = ["launch", "harness"]
+            .iter()
+            .map(OsString::from)
+            .chain([
+                control.clone().into_os_string(),
+                "--secret".into(),
+                "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                secret.clone().into_os_string(),
+                fake_ip.clone().into_os_string(),
+                "169.254.0.0/16".into(),
+                "--".into(),
+            ])
+            .collect();
+        words.extend(
+            [
+                "/bin/sh",
+                "-c",
+                script,
+                "sh",
+                "--seccomp",
+                "3",
+                "--info-fd",
+                "4",
+                "--args",
+                "ARGS",
+            ]
+            .map(OsString::from),
+        );
+        words
+    };
+    let clear = || {
+        for file in [
+            "payload",
+            "numbers",
+            "ip-fds",
+            "launch-failed-harness",
+            "ran-anyway",
+        ] {
+            let _ = fs::remove_file(control.join(file));
+        }
+        let _ = fs::remove_file(&secret);
+        let _ = fs::remove_dir(&secret);
+    };
+    // A token of the right form: the pipe holds the three words, the file is
+    // gone, nothing of the token is in an output, and `ip` inherited no pipe.
+    clear();
+    fs::write(&secret, token).unwrap();
+    let output = run(&secret_program(&reads_the_pipe));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fs::read(&payload).unwrap(),
+        format!("--setenv\0CLAUDE_CODE_OAUTH_TOKEN\0{token}\0").into_bytes()
+    );
+    assert!(!secret.exists(), "the file is left");
+    assert!(!control.join("launch-failed-harness").exists());
+    let numbers = fs::read_to_string(control.join("numbers")).unwrap();
+    assert!(
+        !numbers.contains("ARGS"),
+        "--args kept its placeholder: {numbers}"
+    );
+    let listed = fs::read_to_string(&fds).unwrap();
+    assert!(
+        listed
+            .split_whitespace()
+            // 255 is the shell's own copy of its script.
+            .all(|fd| ["0", "1", "2", "255"].contains(&fd)),
+        "`ip` inherited descriptors: {listed:?}"
+    );
+    for text in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(text).contains(token));
+    }
+
+    // Every refusal: the marker, status 125, nothing executed, the file gone
+    // (a folder cannot be removed as a file), and no reason holds the token.
+    let long = "a".repeat(4097);
+    let too_big = "a".repeat(16 * 1024 + 1);
+    let touch_script = format!("touch '{control_text}/ran-anyway'");
+    type Refusal<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let refusals: Vec<Refusal> = vec![
+        ("the file is missing", Box::new(|| {})),
+        (
+            "an empty file",
+            Box::new(|| fs::write(&secret, "").unwrap()),
+        ),
+        (
+            "a link to a token",
+            Box::new(|| {
+                let target = temp.path().join("a-token");
+                fs::write(&target, token).unwrap();
+                symlink(&target, &secret).unwrap();
+            }),
+        ),
+        ("a FIFO with no writer", Box::new(|| make_fifo(&secret))),
+        ("a folder", Box::new(|| fs::create_dir(&secret).unwrap())),
+        (
+            "a token over 16 KiB",
+            Box::new(|| fs::write(&secret, &too_big).unwrap()),
+        ),
+        (
+            "a token over 4,096 characters",
+            Box::new(|| fs::write(&secret, &long).unwrap()),
+        ),
+        (
+            "a token under 20 characters",
+            Box::new(|| fs::write(&secret, &token[..19]).unwrap()),
+        ),
+        (
+            "a token with a space",
+            Box::new(|| fs::write(&secret, "made-up-token with a space inside").unwrap()),
+        ),
+        (
+            "a token with a line break",
+            Box::new(|| fs::write(&secret, format!("{token}\n")).unwrap()),
+        ),
+        (
+            "a token with a character that is not allowed",
+            Box::new(|| fs::write(&secret, format!("{token}'")).unwrap()),
+        ),
+    ];
+    for (name, plant) in &refusals {
+        clear();
+        plant();
+        let launch = secret_program(&touch_script);
+        let launch: Vec<&OsStr> = launch.iter().map(OsString::as_os_str).collect();
+        let mut process = child(&launch).spawn().unwrap();
+        // A FIFO with no writer must not hold `launch`.
+        let mut status = None;
+        for _ in 0..3_000 {
+            if let Some(done) = process.try_wait().unwrap() {
+                status = Some(done);
+                break;
+            }
+            sleeper(Duration::from_millis(10));
+        }
+        let Some(status) = status else {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!("{name}: launch did not end");
+        };
+        assert_eq!(status.code(), Some(125), "{name}");
+        assert!(control.join("launch-failed-harness").exists(), "{name}");
+        assert!(!control.join("ran-anyway").exists(), "{name}");
+        if *name != "a folder" {
+            assert!(
+                fs::symlink_metadata(&secret).is_err(),
+                "{name}: the file is left"
+            );
+        }
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut process.stderr.take().unwrap(), &mut stderr).unwrap();
+        assert!(
+            !stderr.contains(token) && !stderr.contains("a space"),
+            "{name}: {stderr}"
+        );
+    }
+
+    // `--secret` with a program that has no `--args`: refused, the file gone.
+    clear();
+    fs::write(&secret, token).unwrap();
+    let mut without_args = secret_program(&touch_script);
+    without_args.truncate(without_args.len() - 2);
+    assert_eq!(run(&without_args).status.code(), Some(125));
+    assert!(control.join("launch-failed-harness").exists());
+    assert!(!control.join("ran-anyway").exists());
+    assert!(!secret.exists());
+
+    // Without `--secret`, a word `--args` is the program's own (a variable
+    // whose value it is): launch leaves it alone and reads no file.
+    clear();
+    fs::write(&secret, token).unwrap();
+    let mut plain = secret_program(&format!(
+        "echo \"$@\" > '{control_text}/seen'; echo child-pid >&\"$4\""
+    ));
+    plain.drain(3..6);
+    plain.extend(["--setenv", "X", "--args"].map(OsString::from));
+    // The script's `$@` starts at the option words; the placeholder pair goes.
+    let at = plain.iter().position(|word| word == "--args").unwrap();
+    plain.drain(at..at + 2);
+    assert_eq!(run(&plain).status.code(), Some(0));
+    assert!(
+        fs::read_to_string(control.join("seen"))
+            .unwrap()
+            .contains("--setenv X --args")
+    );
+    assert!(
+        secret.exists(),
+        "a launch without --secret removed the file"
+    );
+    clear();
 }
 
 // K-13 -----------------------------------------------------------------

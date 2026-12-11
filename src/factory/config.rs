@@ -277,8 +277,8 @@ impl HarnessSpec {
     /// The variables set for the harness alone, with `{home}` replaced by
     /// `home` in each value.
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 4's `command()` sets them")
+        all(not(test), not(target_os = "linux")),
+        expect(dead_code, reason = "the host that sets them is Linux's")
     )]
     pub(super) fn environment_for(&self, home: &Path) -> Vec<(OsString, OsString)> {
         let values: [(&str, &OsStr); 1] = [("home", home.as_os_str())];

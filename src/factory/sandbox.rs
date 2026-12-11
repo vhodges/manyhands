@@ -177,6 +177,13 @@ pub(super) const SOURCES_IN_SANDBOX: &str = "/run/manyhands/sources";
 /// Where a login is mounted, as `<this>/<file name>`.
 pub(super) const LOGIN_IN_SANDBOX: &str = "/run/manyhands/login";
 
+/// The file in the control folder that carries a token to `launch` (R-32).
+pub(super) const HAND_OVER: &str = "secret-harness";
+/// What `--args` is given until `launch` replaces it with the descriptor of
+/// the pipe: not a number, so that bubblewrap refuses it, never reads a
+/// stream that is not the token's, and the harness does not start without it.
+pub(super) const ARGS_PLACEHOLDER: &str = "ARGS";
+
 /// The worker program inside every sandbox.
 pub(super) const PROGRAM_IN_SANDBOX: &str = "/run/manyhands/bin/manyhands-cli";
 /// The folder of it, which `PATH` names first.
@@ -386,6 +393,9 @@ pub struct SandboxSpec<'a> {
     pub sources: &'a [PathBuf],
     /// The login a stage is given beside the worker's folders.
     pub login: Option<LoginMount>,
+    /// `Harness`: the profile's own variables, set after the sandbox's as
+    /// `--setenv` pairs (R-6).
+    pub profile: &'a [(OsString, OsString)],
 }
 
 /// A login as a sandbox mounts it, at `/run/manyhands/login`.
@@ -394,6 +404,14 @@ pub enum LoginMount {
     /// `Prepare`: an imported login's kept file, read-only, at
     /// `/run/manyhands/login/<its file name>` (K-5).
     File(PathBuf),
+    /// `Harness`: a shared login's kept folder, read-write, at
+    /// `/run/manyhands/login` (R-2).
+    Folder(PathBuf),
+    /// `Harness`: a token login. Nothing is mounted: the token reaches the
+    /// harness as this variable, through `launch` and bubblewrap's
+    /// `--args` pipe (R-5), from the file [`HAND_OVER`] in the control
+    /// folder.
+    Variable(String),
 }
 
 /// A process to start: the program, its arguments and its whole environment.
@@ -435,6 +453,10 @@ pub fn command(spec: &SandboxSpec, inner: &[OsString]) -> SandboxCommand {
     let bwrap = bwrap_arguments(spec, inner_command);
 
     let mut words: Vec<OsString> = vec!["launch".into(), stage.into(), spec.control.into()];
+    if let (Shape::Harness, Some(LoginMount::Variable(name))) = (spec.shape, &spec.login) {
+        words.extend(["--secret".into(), name.into()]);
+        words.push(spec.control.join(HAND_OVER).into_os_string());
+    }
     if spec.shape == Shape::Harness {
         // `launch` runs `ip` itself, so it is given the program as found.
         words.push(spec.tools.ip.clone().into());
@@ -635,8 +657,20 @@ fn bwrap_arguments(
     }
     // 2. The environment.
     args.push("--clearenv");
+    // A token's variable comes from `launch`, through a pipe, so that it is
+    // on no command line: placed right after `--clearenv`, before any
+    // `--setenv`, so that `launch` finds it first whatever a variable's value
+    // holds (R-33).
+    if spec.shape == Shape::Harness && matches!(spec.login, Some(LoginMount::Variable(_))) {
+        args.push("--args").push(ARGS_PLACEHOLDER);
+    }
     for (name, value) in sandbox_environment(spec, inner_variables) {
         args.bind("--setenv", name, value);
+    }
+    if spec.shape == Shape::Harness {
+        for (name, value) in spec.profile {
+            args.bind("--setenv", name, value);
+        }
     }
     // 3. The system, the runtime folders, the program, the allowed folders
     // and their masks. A folder under /run is bound after the tmpfs on it.
@@ -690,6 +724,9 @@ fn bwrap_arguments(
                     mounts.work.source.join(folder),
                     mounts.work.target.join(folder),
                 );
+            }
+            if let Some(LoginMount::Folder(folder)) = &spec.login {
+                args.bind("--bind", folder, LOGIN_IN_SANDBOX);
             }
             if let Some(target) = spec.resolv_target {
                 args.bind("--ro-bind", spec.control.join("resolv.conf"), target);

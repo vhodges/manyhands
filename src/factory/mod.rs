@@ -33,6 +33,8 @@ mod home;
 mod host;
 mod identity;
 mod lock;
+#[cfg(target_os = "linux")]
+mod login;
 mod merge;
 mod notice;
 mod observe;
@@ -204,6 +206,8 @@ mod host_tests;
 mod identity_tests;
 #[cfg(test)]
 mod lock_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod login_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]

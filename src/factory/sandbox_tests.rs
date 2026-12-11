@@ -390,6 +390,7 @@ fn the_arguments() {
         passed: &passed,
         sources: &[],
         login: None,
+        profile: &[],
     };
     let mut failures = Vec::new();
     let mut check =
@@ -686,52 +687,177 @@ fn the_arguments() {
             "do the thing",
         ]),
     ]);
+    let harness_expected = SandboxCommand {
+        program: PathBuf::from("/t/pasta"),
+        args: cat(vec![
+            os(&[
+                "--config-net",
+                "--quiet",
+                "-t",
+                "none",
+                "-u",
+                "none",
+                "-T",
+                "none",
+                "-U",
+                "none",
+                "--no-map-gw",
+                "--dns-forward",
+                "198.18.0.53",
+                "--",
+                "/opt/mh/manyhands-cli",
+                "--factory-worker",
+                "launch",
+                "harness",
+                "/f/exchange/w1",
+                "/t/ip",
+                "169.254.0.0/16",
+                "fe80::/10",
+                "fd00:ec2::254/128",
+                "100.100.100.200/32",
+                "192.0.2.7/32",
+                "fd00:db8::5/128",
+                "--",
+                "/t/bwrap",
+            ]),
+            harness_bwrap,
+        ]),
+        env: pairs(&[
+            ("PATH", "/usr/bin:/nix/x/bin"),
+            ("LANG", "C"),
+            ("TZ", "UTC"),
+        ]),
+    };
+    check("harness", &harness, &inner, harness_expected.clone());
+
+    // Rows: the harness's login (K-5, R-5, R-6, R-33), as the harness row
+    // with what the login adds. A token: `launch` is told its variable and
+    // the hand-over file, and `--args` stands right after `--clearenv`, before
+    // any `--setenv`, as a placeholder `launch` replaces; the token is in no
+    // word. A shared login: its folder bound read-write after the worker's
+    // folders. A profile's variables: `--setenv` pairs after the sandbox's
+    // own. A login given to another shape is not used.
+    let at = |args: &[OsString], word: &str| args.iter().position(|arg| arg == word).unwrap();
+    let after_setenvs =
+        |args: &[OsString]| args.iter().rposition(|arg| arg == "--setenv").unwrap() + 3;
+    let with = |edit: &dyn Fn(&mut Vec<OsString>)| {
+        let mut expected = harness_expected.clone();
+        edit(&mut expected.args);
+        expected
+    };
+    let token_variable = LoginMount::Variable("CLAUDE_CODE_OAUTH_TOKEN".to_owned());
     check(
-        "harness",
-        &harness,
-        &inner,
-        SandboxCommand {
-            program: PathBuf::from("/t/pasta"),
-            args: cat(vec![
-                os(&[
-                    "--config-net",
-                    "--quiet",
-                    "-t",
-                    "none",
-                    "-u",
-                    "none",
-                    "-T",
-                    "none",
-                    "-U",
-                    "none",
-                    "--no-map-gw",
-                    "--dns-forward",
-                    "198.18.0.53",
-                    "--",
-                    "/opt/mh/manyhands-cli",
-                    "--factory-worker",
-                    "launch",
-                    "harness",
-                    "/f/exchange/w1",
-                    "/t/ip",
-                    "169.254.0.0/16",
-                    "fe80::/10",
-                    "fd00:ec2::254/128",
-                    "100.100.100.200/32",
-                    "192.0.2.7/32",
-                    "fd00:db8::5/128",
-                    "--",
-                    "/t/bwrap",
-                ]),
-                harness_bwrap,
-            ]),
-            env: pairs(&[
-                ("PATH", "/usr/bin:/nix/x/bin"),
-                ("LANG", "C"),
-                ("TZ", "UTC"),
-            ]),
+        "harness with a token login",
+        &SandboxSpec {
+            login: Some(token_variable.clone()),
+            ..harness.clone()
         },
+        &inner,
+        with(&|args| {
+            let launch = at(args, "harness") + 2;
+            args.splice(
+                launch..launch,
+                os(&[
+                    "--secret",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "/f/exchange/w1/secret-harness",
+                ]),
+            );
+            let clear = at(args, "--clearenv") + 1;
+            args.splice(clear..clear, os(&["--args", "ARGS"]));
+        }),
     );
+    let shared = PathBuf::from("/f/logins/codex");
+    check(
+        "harness with a shared login",
+        &SandboxSpec {
+            login: Some(LoginMount::Folder(shared.clone())),
+            ..harness.clone()
+        },
+        &inner,
+        with(&|args| {
+            let resolv = args
+                .windows(2)
+                .position(|pair| pair[0] == "--ro-bind" && pair[1] == "/f/exchange/w1/resolv.conf")
+                .unwrap();
+            args.splice(
+                resolv..resolv,
+                os(&["--bind", "/f/logins/codex", "/run/manyhands/login"]),
+            );
+        }),
+    );
+    let profile = pairs(&[("X", "--args"), ("CODEX_HOME", "/f/workers/w1/home/.codex")]);
+    check(
+        "harness with the profile's variables",
+        &SandboxSpec {
+            profile: &profile,
+            ..harness.clone()
+        },
+        &inner,
+        with(&|args| {
+            let end = after_setenvs(args);
+            args.splice(
+                end..end,
+                os(&[
+                    "--setenv",
+                    "X",
+                    "--args",
+                    "--setenv",
+                    "CODEX_HOME",
+                    "/f/workers/w1/home/.codex",
+                ]),
+            );
+        }),
+    );
+    check(
+        "harness with a token login and a profile variable whose value is --args",
+        &SandboxSpec {
+            login: Some(token_variable.clone()),
+            profile: &profile[..1],
+            ..harness.clone()
+        },
+        &inner,
+        with(&|args| {
+            let launch = at(args, "harness") + 2;
+            args.splice(
+                launch..launch,
+                os(&[
+                    "--secret",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "/f/exchange/w1/secret-harness",
+                ]),
+            );
+            let clear = at(args, "--clearenv") + 1;
+            args.splice(clear..clear, os(&["--args", "ARGS"]));
+            let end = after_setenvs(args);
+            args.splice(end..end, os(&["--setenv", "X", "--args"]));
+        }),
+    );
+    for shape in [Shape::Prepare, Shape::Pack] {
+        let plain = SandboxSpec {
+            shape,
+            ..base.clone()
+        };
+        check(
+            "a token, a shared folder and a profile are the harness's alone",
+            &SandboxSpec {
+                login: Some(token_variable.clone()),
+                profile: &profile,
+                ..plain.clone()
+            },
+            &[],
+            command(&plain, &[]),
+        );
+        check(
+            "a shared folder is the harness's alone",
+            &SandboxSpec {
+                login: Some(LoginMount::Folder(shared.clone())),
+                ..plain.clone()
+            },
+            &[],
+            command(&plain, &[]),
+        );
+    }
 
     // Row: harness with nothing optional: no resolv bind, no host address,
     // only the four fixed prohibitions, a prefix past its family's width
@@ -1173,6 +1299,7 @@ fn the_environment() {
             passed,
             sources: &[],
             login: None,
+            profile: &[],
         };
         setenv_and_env(&spec)
     };

@@ -46,15 +46,17 @@ use std::{
 };
 
 use time::OffsetDateTime;
+use zeroize::Zeroizing;
 
 use super::{
     ExchangeBounds, FactoryIdentity, HarnessSpec, HomeBounds, HomePlan, HomeSource, HostFailure,
     Login, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
+    login::{KeptLogin, Redactor},
     process::{self, signal_group, signal_process},
     sandbox::{
-        Blocked, HARNESS_FOLDERS, LoginMount, Mask, Mount, PASSED_VARIABLES, PROGRAM_IN_SANDBOX,
-        SET_VARIABLES, SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts, WorkerProgram,
-        command, masks, resolv_target,
+        Blocked, HAND_OVER, HARNESS_FOLDERS, LoginMount, Mask, Mount, PASSED_VARIABLES,
+        PROGRAM_IN_SANDBOX, SET_VARIABLES, SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts,
+        WorkerProgram, command, masks, resolv_target,
     },
     stage::{ProbeReport, ProbeTargets, write_worker_request},
 };
@@ -402,20 +404,22 @@ impl Filter {
     }
 }
 
-/// Copies `pipe` into `log` until it closes, cleaned.
-fn pump(mut pipe: impl Read + Send + 'static, log: Log) -> JoinHandle<()> {
+/// Copies `pipe` into `log` until it closes, cleaned and then redacted of
+/// the run's login by a state of this pump's own (R-25).
+fn pump(mut pipe: impl Read + Send + 'static, log: Log, mut redactor: Redactor) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut filter = Filter::default();
         let mut buffer = [0u8; 8192];
         loop {
             match pipe.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(read) => log.write(&filter.feed(&buffer[..read])),
+                Ok(read) => log.write(&redactor.feed(&filter.feed(&buffer[..read]))),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        log.write(&filter.finish());
+        log.write(&redactor.feed(&filter.finish()));
+        log.write(&redactor.finish());
     })
 }
 
@@ -447,6 +451,11 @@ struct Stage {
     /// it started, as first seen: only that process is ever waited for or
     /// signalled as the stage's own.
     process_one: Option<(u32, u64)>,
+    /// The file that carried a token to `launch` (R-32), which the stage
+    /// owns: it is removed when the stage is complete, when it is dropped and
+    /// when it could not be started, so it outlives no stage however the
+    /// stage ends.
+    hand_over: Option<PathBuf>,
 }
 
 /// The fields of `/proc/<pid>/stat` after the process's name.
@@ -598,7 +607,43 @@ fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
     for pump in stage.pumps.drain(..) {
         let _ = pump.join();
     }
+    if stage.status.is_some() {
+        remove_hand_over(stage);
+    }
     stage.status
+}
+
+/// Removes the stage's hand-over file, whatever it has become.
+fn remove_hand_over(stage: &mut Stage) {
+    if let Some(path) = stage.hand_over.take() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Writes `token` as a new private file `HAND_OVER` in `control`, which no
+/// sandbox mounts, and returns its path. A file an earlier run left, a link
+/// included, is removed first and never followed.
+fn write_hand_over(control: &Path, token: &[u8]) -> io::Result<PathBuf> {
+    let path = control.join(HAND_OVER);
+    remove_leftover(control);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    if let Err(error) = file.write_all(token).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// Removes a hand-over file that an earlier run left (the dispatcher was
+/// killed between the write and `launch`'s read), as what it is.
+fn remove_leftover(control: &Path) {
+    let _ = fs::remove_file(control.join(HAND_OVER));
 }
 
 fn info_name(shape: Shape) -> String {
@@ -621,6 +666,7 @@ impl Drop for Stage {
         {
             let _ = signal_process(process_one.0, libc::SIGKILL);
         }
+        remove_hand_over(self);
     }
 }
 
@@ -725,7 +771,43 @@ struct HomeMounts {
     login: Option<LoginMount>,
 }
 
+/// What a run's stages are started with, as read when the run started.
+#[derive(Clone, Copy)]
+struct Kept<'a> {
+    home: &'a HomeMounts,
+    login: &'a RunLogin,
+}
+
+/// What the host keeps of a run's login, read when the run starts (K-5): how
+/// the harness's sandbox is given it, the token, and the values every stage's
+/// output is redacted of.
+#[derive(Default)]
+struct RunLogin {
+    /// The harness's: a shared login's folder, or a token's variable.
+    mount: Option<LoginMount>,
+    token: Option<Zeroizing<Vec<u8>>>,
+    values: Arc<Vec<Zeroizing<Vec<u8>>>>,
+}
+
 impl Config {
+    /// The login of `spec` as the host keeps it for a run, read once, or
+    /// `None` when it cannot be used (R-12, R-31).
+    fn run_login(&self, spec: &HarnessSpec) -> Option<RunLogin> {
+        let kept = KeptLogin::read(&self.directory, spec)?;
+        let mount = match &spec.login {
+            Some(Login::Token { variable, .. }) => Some(LoginMount::Variable(variable.clone())),
+            Some(Login::Shared { .. }) => Some(LoginMount::Folder(
+                self.directory.join("logins").join(&spec.name),
+            )),
+            Some(Login::Imported { .. }) | None => None,
+        };
+        Some(RunLogin {
+            mount,
+            token: kept.token,
+            values: Arc::new(kept.values),
+        })
+    }
+
     /// The home plan of a run of `spec` (K-4), and what its `prepare`
     /// mounts to carry it out: the harness's allowed `home_sources` that
     /// exist now (a source gone since the host started is left out, so its
@@ -784,8 +866,9 @@ impl Config {
         log: &Log,
         deadline: Option<OffsetDateTime>,
         addresses: Option<&[Blocked]>,
-        home: &HomeMounts,
+        kept: Kept,
     ) -> Result<Stage, &'static str> {
+        let Kept { home, login } = kept;
         let folders = Folders::of(request).ok_or("the worker's folders are not usable")?;
         // The files of an earlier stage, as files only: a folder left there
         // is `launch`'s to fail on.
@@ -793,6 +876,7 @@ impl Config {
         let _ = fs::remove_file(folders.control.join(marker_name(shape)));
         let masked = masks(&self.read_only).map_err(|refusal| refusal.reason)?;
         let worktree = request.worktree();
+        let mut profile: Vec<(OsString, OsString)> = Vec::new();
         let (inner, chdir, blocked, resolv): (Vec<OsString>, &Path, Vec<Blocked>, Option<PathBuf>) =
             match shape {
                 Shape::Harness => {
@@ -807,6 +891,7 @@ impl Config {
                     let conf = folders.control.join("resolv.conf");
                     fs::write(&conf, RESOLV_CONF)
                         .map_err(|_| "the sandbox's resolv.conf could not be written")?;
+                    profile = spec.environment_for(&folders.mounts.work.target.join("home"));
                     (
                         spec.expand(&request.prompt, &worktree, request.model.as_deref()),
                         &worktree,
@@ -842,20 +927,42 @@ impl Config {
             } else {
                 &[]
             },
-            login: if shape == Shape::Prepare {
-                home.login.clone()
-            } else {
-                None
+            login: match shape {
+                Shape::Prepare => home.login.clone(),
+                Shape::Harness => login.mount.clone(),
+                Shape::Pack => None,
             },
+            profile: &profile,
         };
-        start_process(
-            &command(&spec, &inner),
+        let built = command(&spec, &inner);
+        // The token's file is written last, just before the spawn, from what
+        // the host read when the run started; the stage owns it from here.
+        let hand_over = match (shape, &login.mount, &login.token) {
+            (Shape::Harness, Some(LoginMount::Variable(_)), Some(token)) => Some(
+                write_hand_over(&folders.control, token)
+                    .map_err(|_| "the token could not be handed over")?,
+            ),
+            _ => None,
+        };
+        match start_process(
+            &built,
             shape,
             folders.control.clone(),
             log,
             deadline,
-        )
-        .map_err(|_| "the stage's first process could not be started")
+            &login.values,
+        ) {
+            Ok(mut stage) => {
+                stage.hand_over = hand_over;
+                Ok(stage)
+            }
+            Err(_) => {
+                if let Some(path) = hand_over {
+                    let _ = fs::remove_file(path);
+                }
+                Err("the stage's first process could not be started")
+            }
+        }
     }
 }
 
@@ -866,8 +973,9 @@ fn start_process(
     control: PathBuf,
     log: &Log,
     deadline: Option<OffsetDateTime>,
+    values: &Arc<Vec<Zeroizing<Vec<u8>>>>,
 ) -> io::Result<Stage> {
-    start_captured(built, shape, control, log, deadline, None)
+    start_captured(built, shape, control, log, deadline, None, values)
 }
 
 /// The most bytes of a captured standard output: a probe's report is a line.
@@ -903,6 +1011,7 @@ fn start_captured(
     log: &Log,
     deadline: Option<OffsetDateTime>,
     captured: Option<Arc<Mutex<Vec<u8>>>>,
+    values: &Arc<Vec<Zeroizing<Vec<u8>>>>,
 ) -> io::Result<Stage> {
     let mut process = Command::new(&built.program);
     process
@@ -914,11 +1023,11 @@ fn start_captured(
     if let Some(stdout) = child.stdout.take() {
         match captured {
             Some(into) => pumps.push(capture(stdout, into)),
-            None => pumps.push(pump(stdout, log.clone())),
+            None => pumps.push(pump(stdout, log.clone(), Redactor::new(values.clone()))),
         }
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(pump(stderr, log.clone()));
+        pumps.push(pump(stderr, log.clone(), Redactor::new(values.clone())));
     }
     Ok(Stage {
         shape,
@@ -933,6 +1042,7 @@ fn start_captured(
         killed: false,
         host_ended: false,
         process_one: None,
+        hand_over: None,
     })
 }
 
@@ -1030,6 +1140,8 @@ struct RunState {
     harness: Option<i32>,
     /// What `prepare` mounts for the home, as read when the run started.
     home: HomeMounts,
+    /// The run's login as read when the run started.
+    login: RunLogin,
     /// `end` was asked: the harness no longer follows `prepare`.
     ending: bool,
     end: Option<RunEnd>,
@@ -1059,7 +1171,10 @@ impl RunState {
             &log,
             deadline,
             self.addresses.as_deref(),
-            &self.home,
+            Kept {
+                home: &self.home,
+                login: &self.login,
+            },
         ) {
             Ok(stage) => self.stage = Some(stage),
             Err(reason) => {
@@ -1238,6 +1353,7 @@ impl SandboxRun {
                 addresses: None,
                 harness: None,
                 home: HomeMounts::default(),
+                login: RunLogin::default(),
                 ending: false,
                 end: Some(end),
             })),
@@ -1330,6 +1446,15 @@ impl SandboxHost {
         let Some(spec) = self.shared.config.harnesses.get(&run.harness) else {
             return Err(HostFailure::HarnessFailed);
         };
+        // The login is looked at before anything starts, and read once: what
+        // the run hands over and redacts is what it read here (R-12, R-32).
+        let Some(login) = self.shared.config.run_login(spec) else {
+            return Err(HostFailure::HarnessFailed);
+        };
+        if let Some(folders) = Folders::of(run) {
+            // An earlier run's leftover, if the dispatcher was killed.
+            remove_leftover(&folders.control);
+        }
         // The plan is the host's, whatever the request carried.
         let (home, mounts) = self.shared.config.home_of(spec);
         let mut filled = run.clone();
@@ -1357,6 +1482,7 @@ impl SandboxHost {
             addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
             home: mounts,
+            login,
             ending: false,
             end: None,
         };
@@ -1409,17 +1535,32 @@ impl WorkerHost for SandboxHost {
             }
             return Err(failure);
         }
+        // A hand-over file the dispatcher's death left is removed here, the
+        // recovery path of such a run.
+        if let Some(folders) = Folders::of(run) {
+            remove_leftover(&folders.control);
+        }
         Self::write_request(run).map_err(|_| failure)?;
         let log = Log::open(&self.log_path(run)).map_err(|_| failure)?;
         let config = &self.shared.config;
         let deadline = later(config.clock.now(), config.pack_deadline);
+        // What the run's login is, if it can still be read, is redacted from
+        // `pack`'s output too.
+        let login = config
+            .harnesses
+            .get(&run.harness)
+            .and_then(|spec| config.run_login(spec))
+            .unwrap_or_default();
         let mut stage = match config.spawn_stage(
             run,
             Shape::Pack,
             &log,
             deadline,
             None,
-            &HomeMounts::default(),
+            Kept {
+                home: &HomeMounts::default(),
+                login: &login,
+            },
         ) {
             Ok(stage) => stage,
             Err(reason) => {
@@ -1594,6 +1735,7 @@ impl ScratchWorker {
             passed: build.passed,
             sources: &[],
             login: None,
+            profile: &[],
         }
     }
 
@@ -1715,6 +1857,7 @@ pub(super) fn run_scratch(
         &log,
         None,
         Some(captured.clone()),
+        &Arc::new(Vec::new()),
     )
     .map_err(|_| ScratchError::NotStarted)?;
     let started = clock.now();
