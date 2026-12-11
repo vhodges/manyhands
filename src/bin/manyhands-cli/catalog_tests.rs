@@ -135,6 +135,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory run",
             "factory stop",
             "factory status",
+            // Wave 07 Cycle 07: the sandbox's check.
+            "factory check",
         ],
     ),
 ];
@@ -179,7 +181,10 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("id", "new")
                         | ("request", "show" | "cancel")
                         | ("queue", "list" | "show")
-                        | ("factory", "approve" | "setup" | "run" | "stop" | "status")
+                        | (
+                            "factory",
+                            "approve" | "setup" | "run" | "stop" | "status" | "check"
+                        )
                 );
                 assert_eq!(
                     command.repo,

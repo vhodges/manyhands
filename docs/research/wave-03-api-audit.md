@@ -22,6 +22,14 @@ id: "01M48VZ76MZ72AQY9C7R4ZAWQV"
 
 ## Authority, revision and limits
 
+### Wave 07 Cycle 07 refresh (2026-12-10)
+
+Amended 2026-12-10 by Wave 07 Cycle 07 (vh-pwd36): the factory's sandbox host and worker stages add one verb, `factory check`, and one result code. The verb is not one of C5's request verbs: it is a read with no request record, the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verb, as the factory's other verbs are in none. The CLI contract's counts become 100 verbs, 52 of them mutating, 28 of them input-taking (`tests/cli/inventory.rs`).
+
+**New code.** `sandbox_unavailable`: blocked, exit 3, message "The sandbox's tools are missing or cannot start.", no recovery action. It is the answer of `factory run`, unless `--dry-run`, when the sandbox's start check fails, after the checks of the directory and its folders and before the lock, with `factory_run`'s data (`code`, `path` null, `reason`, `problems`) and nothing created; its reason names only the check that failed, and its `problems` are the `invalid_sandbox_path` problems of `factory.toml` when `sandbox_paths` is the cause. It is appended after `factory_running` in every ordered list, and a `factory_run` golden (`factory_run_sandbox_unavailable`) produces it, so `tests/mutation_contract.rs` lists it in `CODES_NO_MUTATION_GOLDEN_HAS` and not in `CODES_NO_FIXTURE_CAN_PRODUCE`. `platform_unsupported` is also the answer of `factory check` off Linux, with `factory_run`'s data.
+
+**New verb.** `factory check`: a read, refusing `--repo`, with no options, answering `ok` with the data `factory_check` (`ready` and `checks`, each with a `name`, a `state` of `ok`, `failed`, `missing` or `skipped`, and a `reason`) whatever the checks find; `invalid_path` and `invalid_configuration` as `factory run` answers them. Two enumerations grow with it: the `paused` reasons of `factory_status` gain `harness_unavailable` (twelve in all), and the `factory.toml` problem codes of `factory_run`, `factory_setup` and `factory_status` gain `invalid_sandbox_path` (twenty-one in all). `tests/read_contract.rs` pins `factory_check`'s `state` among the enumerations, and `tests/mutation_contract.rs` lists `factory_check` among the data roots.
+
 ### Wave 07 Cycle 06 refresh (2026-12-07)
 
 Amended 2026-12-07 by Wave 07 Cycle 06 (vh-eqzn3): the factory's dispatcher foundations add four verbs, `factory setup`, `factory run`, `factory stop` and `factory status`, and two result codes. The verbs are not C5's request verbs: the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verbs, as Cycle 04's writes did not.
@@ -624,8 +632,9 @@ that binds them. Groups **S**, **M**, **P**, **R**, **U**, **C**, **I**, **T** a
 an upper bound, not a promise that a fixture can force the path. C5 adds no
 `ResultCode`; the one that joined later is `pull_request_mode`, added by Wave 07
 Cycle 04 for the four definition writes below, and `platform_unsupported` and
-`factory_running` joined after it with Wave 07 Cycle 06's factory verbs, which
-are in no row of this table.
+`factory_running` joined after it with Wave 07 Cycle 06's factory verbs, and
+`sandbox_unavailable` after those with Wave 07 Cycle 07's start check of
+`factory run`; the factory's verbs are in no row of this table.
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |

@@ -1,0 +1,15 @@
+---
+id: 01M9J3MX8VGVEEBM5H7BQYWCCE
+item_id: 01M91AMB7EBV4A8Z83CFEEZSVY
+created_at: 2026-12-11T08:31:25.325306706Z
+created_by: Vince Hodges <vince@imbas.ca>
+manyhands_managed: true
+manyhands_kind: comment
+---
+Review-ready, 2026-12-11. Branch at `5bf5e3a6` (published); main `c21a5394` is merged in and `git merge-tree` against it is clean. Cycle 06c has not merged; the full merge checklist between the two Cycles is in the execution ledger (Task 10). The Cycle document (acceptance results, Known Limits, Review Record) and the design (Amendments In Execution) are saved and published.
+
+Since the last checkpoint: Task 9 added `factory::end_to_end_tests::sandboxed::a_sandboxed_run_publishes`, a real sandboxed run whose commit is published, in about 4 s. It also wrote the amendments D-1 to D-7, which its review checked twice against the code. Task 10's final review ran in two halves on the most capable model. Neither found a Critical issue. They found three Important issues, two now fixed: the depth bound's stored-height arm had no regression row, and `scripts/ticket-loop`'s box had no `/dev/net/tun`, so pasta could not start in a loop session (confirmed by hand). The third, that containers and VMs on the host's own bridges are reachable from the harness, is a Known Limit and an open question below. One fix wave took 13 items, including three fail-open paths in the host and `launch` and a refusal of `sandbox_paths` entries holding the Nix daemon's socket; its re-review found everything addressed but a placement nit in AGENTS.md (parked).
+
+Gates. The static gates are clean. Fast tier at `a29ca8ff`: 7,135 passed and 5 failed in 137 minutes, and all five pass alone. Four are the desktop scheduler tests known to fail under load; the fifth was the new end-to-end row, which ran past its 60 s bound under the tier's load, so the bound is now 300 s (`5484468a`). `mutation_remote`: 811 SSH cases passed (53 min). `cli_remote`: 167 passed (13 min). The Windows and macOS builds were audited by reading only, with no compile error found; native CI after merge would confirm them.
+
+For the owner: (1) should the harness also be blocked from containers and VMs on the host's bridges (docker0, virbr0, podman)? That changes K-4; today it is a Known Limit. (2) Do you approve `scripts/ticket-loop`'s box binding `/dev/net/tun`? Loop sessions need it to run the sandbox tests; the cost is that a loop process could attach to an existing persistent tun or tap device your user owns. (3) The PRD change is a dated note, as Cycle 06b's was; do you want version 0.5 and a changelog entry? (4) Closing inherited descriptors before the `prepare` and `pack` sandboxes needs a new call under R-2: file a follow-up? (5) The `harness_failed` routing at the merge with Cycle 06c is being asked in 06c's session.

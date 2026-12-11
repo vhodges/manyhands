@@ -16,6 +16,7 @@
 
 mod agent;
 mod approval;
+mod check;
 mod choose;
 mod config;
 mod diff;
@@ -25,20 +26,27 @@ mod exchange;
 mod governance;
 mod guard;
 mod history;
+#[cfg(target_os = "linux")]
+mod host;
 mod identity;
 mod lock;
 mod merge;
 mod notice;
 mod observe;
+mod pack;
 mod paths;
 mod pause;
 mod problems;
+#[cfg(target_os = "linux")]
+mod process;
 mod prompt;
 mod prompt_gate;
 mod read;
 mod records;
 mod run;
+mod sandbox;
 mod setup;
+mod stage;
 mod status;
 mod store;
 mod take;
@@ -51,19 +59,24 @@ pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
 };
+pub use check::{
+    Check, CheckInput, CheckReport, CheckState, INBOUND_MILLIS, NIX_DAEMON_SOCKET, NixTrust, check,
+    nix_trust, parse_nix_trust, tools_found,
+};
 pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,
     choose,
 };
 pub use config::{
     AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
-    RepositoryEntry, parse_factory_config, read_factory_config, valid_worker_name,
+    HarnessSpec, RefusedRoots, RepositoryEntry, parse_factory_config, read_factory_config,
+    refuse_sandbox_paths, runnable_harnesses, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
-    Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+    Publisher, ServicePolls, StopReason, Survey, TickResult, Unused, quote_text, survey,
 };
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
@@ -76,6 +89,8 @@ pub use governance::{
 pub use guard::{
     GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
 };
+#[cfg(target_os = "linux")]
+pub use host::{NixSetting, SandboxHost, SandboxRun, SandboxSettings, sandbox_starts};
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
@@ -98,12 +113,16 @@ pub use records::{
     StopKind, TicketChange, TicketEventKind, TicketFlag, TicketPark, TicketStateRecord,
     next_sequence, running,
 };
+#[cfg(target_os = "linux")]
+pub use sandbox::{MissingTool, Tools};
+pub use sandbox::{StageSelector, WorkerProgram};
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
     prepare_directory, setup,
 };
-pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status};
+pub use stage::{ProbeReport, ProbeResult, ProbeTargets, probe, run_stage};
+pub use status::{FactoryStatus, RepositoryStatus, WorkerStatus, status, status_with_harnesses};
 pub use store::{
     Approval, ApprovalEntry, ApprovedBy, FactoryStore, FactoryStoreError, PriorState, UnreadReason,
     WaitingChange, WaitingFile, approved_coverage, waiting,
@@ -138,6 +157,8 @@ mod agent_tests;
 #[cfg(test)]
 mod approval_tests;
 #[cfg(test)]
+mod check_tests;
+#[cfg(test)]
 mod choose_tests;
 #[cfg(test)]
 mod config_tests;
@@ -158,6 +179,8 @@ mod history_fixture;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
+mod host_tests;
+#[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
 mod lock_tests;
@@ -167,6 +190,8 @@ mod merge_tests;
 mod notice_tests;
 #[cfg(test)]
 mod observe_tests;
+#[cfg(test)]
+mod pack_tests;
 #[cfg(test)]
 mod paths_tests;
 #[cfg(test)]
@@ -186,7 +211,13 @@ mod restart_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]
+mod sandbox_support;
+#[cfg(test)]
+mod sandbox_tests;
+#[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod stage_tests;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]
