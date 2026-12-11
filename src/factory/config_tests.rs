@@ -1899,6 +1899,55 @@ fn home_sources_are_refused() {
             wrong.push(format!("{label}:\n  got  {got:?}\n  want {expected:?}"));
         }
     }
+    // A home whose `.claude` and `.codex` are links (a Stow tree), with the
+    // credential files not there yet: a source that resolves into the linked
+    // folder holds the place they will be, so it is refused, as the design's
+    // own `~/.claude/skills` example needs.
+    {
+        let stowed = root.join("stowed-home");
+        let (claude_real, codex_real) = (root.join("stow/claude"), root.join("stow/codex"));
+        for folder in [
+            stowed.join(".agents"),
+            claude_real.join("agents"),
+            codex_real.clone(),
+        ] {
+            create_dir_all(folder).unwrap();
+        }
+        symlink(&claude_real, stowed.join(".claude")).unwrap();
+        symlink(&codex_real, stowed.join(".codex")).unwrap();
+        symlink(&claude_real, claude_real.join("skills")).unwrap();
+        symlink(&codex_real, stowed.join(".agents/to-codex")).unwrap();
+        let stowed_roots = RefusedRoots {
+            home: stowed,
+            ..roots.clone()
+        };
+        let rows: Vec<(&str, HarnessSpec, Refusal)> = vec![
+            (
+                "~/.claude/skills links to the linked ~/.claude",
+                claude(&["~/.claude/skills"]),
+                refused(&[0]),
+            ),
+            (
+                "a folder in the linked ~/.claude",
+                claude(&["~/.claude/agents"]),
+                allowed(&[(claude_real.join("agents"), ".claude/agents")]),
+            ),
+            (
+                "a link to the linked ~/.codex, where auth.json will be",
+                codex(&["~/.agents/to-codex"]),
+                refused(&[0]),
+            ),
+        ];
+        for (label, harness, expected) in &rows {
+            let got = refuse_home_sources_with(harness, &stowed_roots, &system, &socket)
+                .map_err(|problems| (0..problems.len()).collect::<Vec<usize>>());
+            if got != *expected {
+                wrong.push(format!(
+                    "a stowed home, {label}:\n  got  {got:?}\n  want {expected:?}"
+                ));
+            }
+        }
+    }
     // A home that cannot be found refuses every entry.
     let unknown = RefusedRoots {
         home: PathBuf::new(),
@@ -1918,7 +1967,7 @@ fn home_sources_are_refused() {
         wrong.is_empty(),
         "{} of {} rows wrong: {wrong:#?}",
         wrong.len(),
-        rows.len() + 1
+        rows.len() + 4
     );
 }
 

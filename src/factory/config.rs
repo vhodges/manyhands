@@ -623,10 +623,10 @@ pub(super) fn refuse_home_sources_with(
     resolved_refused.extend(given_and_resolved(nix_daemon_directory));
     for home in &homes {
         for name in CREDENTIAL_PATHS.iter().filter(|name| !own_folder(name)) {
-            resolved_refused.extend(given_and_resolved(&home.join(name)));
+            resolved_refused.extend(given_and_resolved_through(&home.join(name)));
         }
         for path in &kept_paths {
-            resolved_refused.extend(given_and_resolved(&home.join(path)));
+            resolved_refused.extend(given_and_resolved_through(&home.join(path)));
         }
     }
     let related = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
@@ -731,6 +731,33 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
         && resolved != path
     {
         paths.push(resolved);
+    }
+    paths
+}
+
+/// `path` as given and as resolved, where a part that does not exist yet is
+/// kept as it is: the longest existing ancestor is resolved and the rest
+/// appended, so that a file not there yet (a login to come) is placed where its
+/// folder's links lead.
+fn given_and_resolved_through(path: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![path.to_owned()];
+    let mut rest = PathBuf::new();
+    let mut ancestor = path;
+    loop {
+        if let Ok(resolved) = fs::canonicalize(ancestor) {
+            let through = resolved.join(&rest);
+            if through != path {
+                paths.push(through);
+            }
+            break;
+        }
+        match (ancestor.parent(), ancestor.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest = Path::new(name).join(&rest);
+                ancestor = parent;
+            }
+            _ => break,
+        }
     }
     paths
 }
