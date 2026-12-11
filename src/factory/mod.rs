@@ -25,6 +25,7 @@ mod exchange;
 mod governance;
 mod guard;
 mod history;
+#[cfg(target_os = "linux")]
 mod host;
 mod identity;
 mod lock;
@@ -83,6 +84,8 @@ pub use governance::{
 pub use guard::{
     GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
 };
+#[cfg(target_os = "linux")]
+pub use host::{NixSetting, SandboxHost, SandboxRun, SandboxSettings, sandbox_starts};
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };

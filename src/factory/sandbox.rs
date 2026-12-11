@@ -8,10 +8,9 @@
 //! The only reads of the machine are [`resolv_target`]'s links and
 //! [`masks`]' `lstat`s.
 //!
-//! The worker's stages (Task 5) use its seccomp program, its architectures
-//! and its variable names; until the host (Task 6a) calls the rest, the rest
-//! is used only by its tests.
-#![cfg_attr(not(test), expect(dead_code))]
+//! The host (`host.rs`, Linux only) builds every sandbox through [`command`];
+//! off Linux nothing calls this module outside tests.
+#![cfg_attr(all(not(target_os = "linux"), not(test)), expect(dead_code))]
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -151,7 +150,7 @@ pub const ABSENT_VARIABLES: [&str; 10] = [
 pub const TEST_WORKER_ARGS: &str = "MANYHANDS_TEST_WORKER_ARGS";
 
 /// The worker program inside every sandbox.
-const PROGRAM_IN_SANDBOX: &str = "/run/manyhands/bin/manyhands-cli";
+pub(super) const PROGRAM_IN_SANDBOX: &str = "/run/manyhands/bin/manyhands-cli";
 /// The folder of it, which `PATH` names first.
 const SANDBOX_BIN: &str = "/run/manyhands/bin";
 /// `pack`'s empty home, a temporary folder of the sandbox's own `/run`.
@@ -292,7 +291,10 @@ impl WorkerProgram {
     /// What the program's command line and environment hold to run `words`
     /// (a stage and its arguments): the prefix and the words, or, for a test
     /// program, the prefix and one JSON variable.
-    fn invocation(&self, words: Vec<OsString>) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+    pub(super) fn invocation(
+        &self,
+        words: Vec<OsString>,
+    ) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
         match self.selector {
             StageSelector::Arguments => {
                 let mut arguments = self.prefix.clone();

@@ -198,8 +198,9 @@ pub fn run_stage(args: &[OsString], input: &mut dyn Read, output: &mut dyn Write
 }
 
 #[cfg(target_os = "linux")]
-#[cfg_attr(not(test), expect(unused_imports))]
-pub(super) use linux::{prohibit_arguments, request_path_from, write_worker_request};
+pub(super) use linux::write_worker_request;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use linux::{prohibit_arguments, request_path_from};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -293,7 +294,6 @@ mod linux {
 
     /// Writes `request` and `bounds` as the request file at `path`, mode 0600,
     /// replacing one an earlier stage left.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(in super::super) fn write_worker_request(
         request: &RunRequest,
         bounds: &ExchangeBounds,

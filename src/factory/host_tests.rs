@@ -39,7 +39,7 @@ use time::OffsetDateTime;
 
 use super::{
     HarnessSpec, HostFailure, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
-    host::{NixSetting, SandboxHost, SandboxSettings},
+    host::{LOG_CUT_NOTICE, NixSetting, SandboxHost, SandboxSettings},
     sandbox::{StageSelector, TEST_WORKER_ARGS, Tools, WorkerProgram, masks},
     sandbox_support::sandbox_or_skip,
     stage::run_stage,
@@ -1013,20 +1013,21 @@ fn the_log_is_cut(tools: &Tools) -> Result<(), String> {
     let mut host = fixture.host(scripted("yes xxxxxxxx | head -c 70000000\nexit 0\n"));
     let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
     ends_with(end, RunEnd::Exited(0))?;
-    let size = fs::metadata(fixture.log()).map_or(0, |metadata| metadata.len());
-    ensure!(
-        size.abs_diff(LOG_BOUND) <= 4096,
-        "the log is {size} bytes, not about 64 MiB"
-    );
     let text = fixture.log_text();
-    let last = text.lines().next_back().unwrap_or_default();
     ensure!(
-        !last.is_empty() && last != "xxxxxxxx" && last.len() < 200,
-        "the log's last line is not a notice: {last:?}"
+        text.ends_with(LOG_CUT_NOTICE),
+        "the log does not end with the notice: {:?}",
+        text.lines().next_back()
     );
     ensure!(
-        text.matches(last).count() == 1,
-        "the notice is not one line"
+        text.matches(LOG_CUT_NOTICE).count() == 1,
+        "the notice is not there once"
+    );
+    // At most 64 MiB before the notice, which is on a line of its own.
+    let before = (text.len() - LOG_CUT_NOTICE.len()) as u64;
+    ensure!(
+        before == LOG_BOUND || before == LOG_BOUND + 1,
+        "{before} bytes precede the notice, not 64 MiB"
     );
     Ok(())
 }
