@@ -53,14 +53,23 @@ Path forms: `--lib factory::…`; the binary `--bin manyhands-cli dispatcher::te
 ## Tasks
 
 - Task 0: complete. The ledger, the references, the corrections C-1 to C-4 and E-13, the baseline.
+- Task 1: complete (commits 41c6615e..65dcb339, review clean: spec ✅, quality approved; one Important finding answered by ruling T1-1, five Minor findings carried to the final review). Implementer Sonnet 5.5 (`a18262af`), reviewer the most capable model. Tests by exact name, all green but the one T1-1 names: `factory::harness_tests::the_built_in_profiles`, `factory::config_tests::{harness_commands_expand, harnesses_and_sandbox_paths}` and Task 1's list; two real-sandbox rows ran, not skipped; static gates clean. `Cargo.lock` changed by one line (`regex` in the root package). E-13 needed no edit: the test sets its own harness list.
 
 ## Rulings
 
+- Ruling T1-1: the binary's `dispatcher::tests::status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name` is red from 65dcb339 until Task 2 on a machine where `claude` is on a mounted `PATH` (the built-in `claude` is now runnable without a login until Task 2 adds the login rule); Task 2's E-4 makes it green and runs it by exact name — E-4's new expectation needs Task 2's rule, so it cannot be fixed in Task 1 — cost if wrong: one intermediate commit with a red binary test on such a machine.
+- Final-review carry (Task 1 Minors, `task-1-review.md`): `login.files` and `rewrite` accept a path ending `/` such as `a/`, which parses but cannot become a link, so the typo shows as a failed `prepare` rather than a configuration problem; the template's `environment` note names fewer refused names than the reader refuses; `{home}` is pinned in another test than the design names; nits.
+
 ## Dead code
+
+- `HarnessSpec::environment_for` (Task 4 removes the attribute); `ErrorEvent::message`, `RateLimit` and its `new` and `matches` (Task 5).
 
 ## `unsafe`
 
 ## Red runs
+
+- Task 1 Step 2: `the_built_in_profiles` written before the code: 37 compile errors (no items).
+- Task 1 Step 4: the reader was written in the same sitting as Step 3, so the red run was against the new key arms disabled: `harnesses_and_sandbox_paths` 10 of 39 parse rows wrong; green restored.
 
 ## Manual checks
 
