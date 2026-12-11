@@ -10,7 +10,7 @@ manyhands_kind: document
 
 `scripts/ticket-loop` runs one harness over a hand-written list of tickets, in one clone, and has the agent hand-edit Manyhands files. This Wave replaces it with an optional, configurable factory in Manyhands. People put tickets in queues and give them a priority and an assignee. Agents defined in the repository take work from those queues and run in sandboxed workers that hold no key. A dispatcher checks every run's work, publishes it, and closes a ticket only after a person has approved it. A repository without factory definitions is unchanged, apart from the new optional fields and the ready order.
 
-Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, ten since Cycle 06 was split in two on 2026-12-07 and Cycle 06b on 2026-12-08. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
+Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, eleven since Cycle 06 was split in two on 2026-12-07, Cycle 06b on 2026-12-08 and Cycle 07 on 2026-12-09. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
 
 Each ticket is one Cycle with its own branch and worktree, and carries `wave: "07"` and its `cycle` number as front-matter fields. Tick a ticket's last box when `ticket close` has merged it.
 
@@ -26,7 +26,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Implementation Cycles
 
-Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycles 06c and 07 on Cycle 06b, and Cycle 08 on Cycles 02, 06b, 06c and 07.
+Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycles 06c and 07 on Cycle 06b, Cycle 07b on Cycles 06c and 07, and Cycle 08 on Cycles 02, 06b, 06c, 07 and 07b.
 
 ### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
 
@@ -85,13 +85,15 @@ Split on 2026-12-07 by the owner's decision, made while the Cycle was planned (i
 
 Split on 2026-12-08 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle runs workers, checks and publishes their work, flags and parks tickets; Cycle 06c closes, notifies, applies the rails and clears. Cycle 07 can run alongside Cycle 06c.
 
-- [ ] The test seam for publication, the factory's synchronization, the worker record, bringing in and adoption
-- [ ] The store's runs, the exchange, the worker host and the fake harness
-- [ ] Runs in the tick: the guard, publishing, flags, parks, letting go and restart
-- [ ] The end-to-end library test with a fake harness
-- [ ] Reviewed and closed
+- [x] The test seam for publication, the factory's synchronization, the worker record, bringing in and adoption
+- [x] The store's runs, the exchange, the worker host and the fake harness
+- [x] Runs in the tick: the guard, publishing, flags, parks, letting go and restart
+- [x] The end-to-end library test with a fake harness
+- [x] Reviewed and closed (merged 2026-12-09 at `889cc515`)
 
 ### Cycle 06c, vh-0z35y: The dispatcher: closing, notices, rails and operating commands
+
+Planned on 2026-12-09 as one Cycle (its decision 1), with the documents the owner approved the same day (its decision 8): [Cycle 06c](../Cycles/wave-07-cycle-06c-closing-notices-and-rails.md), [design](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-design.md) and [plan](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md).
 
 - [ ] The `close` action, with a close that stops when the ticket or the primary moved, and the `notify` action
 - [ ] Notices about tickets to their people, and the rails
@@ -99,12 +101,24 @@ Split on 2026-12-08 by the owner's decision, made while the Cycle was planned (i
 - [ ] One SSH case: the dispatcher publishes and closes
 - [ ] Reviewed and closed
 
-### Cycle 07, vh-pwd36: Workers: sandbox, network, harnesses and logins
+### Cycle 07, vh-pwd36: Workers: sandbox, network and the host
 
-- [ ] The bubblewrap sandbox by allow-list, and the pasta network namespace
-- [ ] Per-worker caches and build output; only the Nix store shared
-- [ ] Harness profiles, the harness home rebuilt per run, `factory login`
-- [ ] `factory check` and `factory follow`
+Split on 2026-12-09 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle builds the sandbox, the network and the host that runs workers, and Cycle 07b the built-in harnesses, the harness home, `factory login` and `factory follow`. It can run alongside Cycle 06c. Its documents, approved by the owner on 2026-12-10 (its decision 21): [Cycle 07](../Cycles/wave-07-cycle-07-workers-sandbox.md), [design](../plans/2026-12-09-wave-07-cycle-07-workers-sandbox-design.md) and [plan](../plans/2026-12-09-wave-07-cycle-07-workers-sandbox-implementation.md).
+
+- [x] The bubblewrap sandbox by allow-list, with a seccomp filter on the kernel keyring, and the pasta network with `ip` rules for the host's and the link-local addresses
+- [x] The sandbox host: the worker's side in the sandbox, ending a run, and `factory run` given its host
+- [x] Per-worker caches and build output; only the Nix store shared, and the Nix daemon only by opt-in for an untrusted operator
+- [x] The returned pack's bounds: no deltas, and its inflated size
+- [x] A custom harness, `sandbox_paths` with credentials masked, and one log per run
+- [x] `factory check`'s sandbox probes; bubblewrap, passt and iproute2 in Devenv and the Build workflow
+- [x] Reviewed and closed (merged 2026-12-11 at `add81c63`)
+
+### Cycle 07b, vh-d0s9y: Workers: harnesses, harness homes and logins
+
+- [ ] Harness profiles for Claude Code, Codex and OpenCode, and the rate-limit patterns
+- [ ] The harness home rebuilt per run, keeping only the credential file
+- [ ] `factory login`, by sign-in flows that need no browser on the factory's machine
+- [ ] `factory check`'s harness and login checks, and `factory follow`
 - [ ] One real harness run on a test ticket
 - [ ] Reviewed and closed
 

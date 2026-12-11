@@ -74,6 +74,16 @@ mod terminal;
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().collect();
+    // The worker's side of a sandboxed run (design R-1, K-5): checked before
+    // any other parsing, and in no help, catalog or inventory.
+    if args.get(1).is_some_and(|first| first == "--factory-worker") {
+        let status = manyhands::factory::run_stage(
+            &args[2..],
+            &mut std::io::stdin(),
+            &mut std::io::stdout(),
+        );
+        std::process::exit(status);
+    }
     let invocation = parse::parse(args);
     render::write_and_exit(startup::run(invocation, &mut RealStartup));
 }
