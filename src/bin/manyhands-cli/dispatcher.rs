@@ -12,7 +12,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -25,9 +25,10 @@ use manyhands::{
         Candidate, CheckInput, CheckReport, ConfigProblem, ConfigProblemCode,
         Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions, Event,
         FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, LOCK_PATH, LockError,
-        NIX_DAEMON_SOCKET, PromptGate, RefusedRoots, ServicePolls, ServiceSteps, SetupOptions,
-        SetupReport, SetupStop, StopKind, StopReason, WorkerProgram, check, check_directory,
-        nix_trust, quote_text, read_factory_config, refuse_sandbox_paths, running, setup, status,
+        NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls, ServiceSteps,
+        SetupOptions, SetupReport, SetupStop, StopKind, StopReason, WorkerProgram, check,
+        check_directory, nix_trust, quote_text, read_factory_config, refuse_sandbox_paths, running,
+        setup, status, tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -1034,7 +1035,11 @@ pub struct CheckEnvironment<'a> {
     /// `None` when the home cannot be determined.
     pub home: Option<PathBuf>,
     pub program: PathBuf,
-    /// Runs the checks; the nix trust has been asked by then.
+    /// Asks the Nix daemon whether the operator is trusted, given
+    /// `nix_daemon` and `PATH`; asked only when `nix_daemon` is true and the
+    /// tools are found, so that no wait comes before a check that is skipped.
+    pub nix: &'a mut dyn FnMut(bool, &OsStr) -> NixTrust,
+    /// Runs the checks.
     pub run: &'a mut dyn FnMut(&CheckInput) -> CheckReport,
 }
 
@@ -1113,13 +1118,11 @@ fn answer_check(
         Err(problems) => return refuse(ResultCode::InvalidConfiguration, &problems),
     };
     let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
-    let nix = nix_trust(
-        config.nix_daemon,
-        Path::new(NIX_DAEMON_SOCKET),
-        &environment.path,
-        &mut std::thread::sleep,
-        &SystemClock,
-    );
+    let nix = if config.nix_daemon && tools_found(&environment.path) {
+        (environment.nix)(config.nix_daemon, &environment.path)
+    } else {
+        NixTrust::NoDaemon
+    };
     let roots = RefusedRoots {
         factory_directory: directory.clone(),
         home: home.clone(),
@@ -1168,6 +1171,15 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
             &[],
         );
     };
+    let mut nix = |nix_daemon: bool, path: &OsStr| {
+        nix_trust(
+            nix_daemon,
+            Path::new(NIX_DAEMON_SOCKET),
+            path,
+            &mut std::thread::sleep,
+            &SystemClock,
+        )
+    };
     let mut run = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
     answer_check(
         service,
@@ -1177,6 +1189,7 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
             passed: std::env::vars_os().collect(),
             home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()),
             program,
+            nix: &mut nix,
             run: &mut run,
         },
     )

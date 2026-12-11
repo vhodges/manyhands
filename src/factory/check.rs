@@ -25,7 +25,10 @@ use std::{
     time::Duration,
 };
 
-use super::{sandbox::WorkerProgram, stage::PROBES};
+use super::{
+    sandbox::{Tools, WorkerProgram},
+    stage::PROBES,
+};
 use crate::repository::Clock;
 
 /// Where the Nix daemon listens.
@@ -104,7 +107,7 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
-    fn new(checks: Vec<Check>) -> CheckReport {
+    pub(super) fn new(checks: Vec<Check>) -> CheckReport {
         CheckReport {
             ready: checks.iter().all(|check| check.state == CheckState::Ok),
             checks,
@@ -175,6 +178,12 @@ pub fn parse_nix_trust(output: &[u8]) -> NixTrust {
     }
 }
 
+/// Whether all three tools, `bwrap`, `pasta` and `ip`, are on `path`: the
+/// caller asks the Nix daemon only when the checks that follow will run.
+pub fn tools_found(path: &OsStr) -> bool {
+    Tools::find(path).is_ok()
+}
+
 /// Runs every check. `sleep` and `clock` are how the check waits for the
 /// sandboxes it starts and bounds itself by [`CheckInput::limit`]. Off Linux
 /// there is no sandbox: every check is `Skipped`.
@@ -218,10 +227,10 @@ pub fn nix_trust(
     }
 }
 
-#[cfg(target_os = "linux")]
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use linux::{Bait, InboundTries, probe_targets};
+pub(super) use linux::{Bait, InboundTries, probe_check, probe_targets};
 
+#[cfg(target_os = "linux")]
 mod linux {
     use std::{
         collections::BTreeMap,
@@ -233,7 +242,7 @@ mod linux {
         },
         os::{
             linux::net::SocketAddrExt,
-            unix::{fs::MetadataExt, net::UnixListener},
+            unix::{fs::MetadataExt, net::UnixListener, process::CommandExt},
         },
         path::{Path, PathBuf},
         process::{Command, Stdio},
@@ -253,6 +262,7 @@ mod linux {
                 HostAddress, ScratchBuild, ScratchEnd, ScratchError, ScratchWorker,
                 own_variable_names, read_host_addresses, run_scratch,
             },
+            process::signal_group,
             sandbox::{
                 Blocked, Mask, MissingTool, SandboxCommand, Shape, Tools, first_executable, masks,
             },
@@ -480,7 +490,7 @@ mod linux {
     }
 
     /// A probe's check, from what it reported.
-    fn probe_check(name: &'static str, report: &ProbeReport) -> Check {
+    pub(in super::super) fn probe_check(name: &'static str, report: &ProbeReport) -> Check {
         match report.get(name) {
             None => failed(name, "the probe did not report"),
             Some(result) if !result.ran => failed(name, "the probe had nothing to try"),
@@ -850,6 +860,7 @@ mod linux {
         let Some(nix) = first_executable(path, "nix") else {
             return NixTrust::Unknown;
         };
+        // In a group of its own, so that a timeout kills what it started too.
         let Ok(mut child) = Command::new(nix)
             .args([
                 "--extra-experimental-features",
@@ -863,6 +874,7 @@ mod linux {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
         else {
             return NixTrust::Unknown;
@@ -882,14 +894,31 @@ mod linux {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) if clock.now() < deadline => sleep(STEP),
                 _ => {
-                    let _ = child.kill();
+                    // Killed before it is reaped, so that its group number is
+                    // still its own.
+                    let _ = signal_group(child.id(), libc::SIGKILL);
                     let _ = child.wait();
                     break None;
                 }
             }
         };
+        // The reader is waited for only until the bound: a process that kept
+        // the pipe open must not hold the check.
+        let mut read_to_end = true;
         if let Some(reader) = reader {
-            let _ = reader.join();
+            while !reader.is_finished() {
+                if clock.now() >= deadline {
+                    read_to_end = false;
+                    break;
+                }
+                sleep(STEP);
+            }
+            if read_to_end {
+                let _ = reader.join();
+            }
+        }
+        if !read_to_end {
+            return NixTrust::Unknown;
         }
         match status {
             Some(status) if status.success() => {

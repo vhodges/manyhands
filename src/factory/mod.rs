@@ -61,7 +61,7 @@ pub use approval::{
 };
 pub use check::{
     Check, CheckInput, CheckReport, CheckState, NIX_DAEMON_SOCKET, NixTrust, check, nix_trust,
-    parse_nix_trust,
+    parse_nix_trust, tools_found,
 };
 pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,

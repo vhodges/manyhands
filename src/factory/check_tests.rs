@@ -28,14 +28,14 @@ use time::OffsetDateTime;
 
 use super::{
     check::{
-        Bait, Check, CheckInput, CheckState, InboundTries, NixTrust, check, nix_trust,
-        parse_nix_trust, probe_targets,
+        Bait, Check, CheckInput, CheckReport, CheckState, InboundTries, NixTrust, check, nix_trust,
+        parse_nix_trust, probe_check, probe_targets,
     },
     host::{ScratchBuild, ScratchWorker, read_host_addresses},
     process::signal_group,
     sandbox::{SandboxCommand, TEST_WORKER_ARGS, WorkerProgram},
     sandbox_support::sandbox_or_skip,
-    stage::{PROBES, ProbeReport},
+    stage::{PROBES, ProbeReport, ProbeResult},
 };
 use crate::repository::{Clock, SystemClock};
 
@@ -78,7 +78,9 @@ fn input(root: &Path, program: WorkerProgram) -> CheckInput {
     write(home.join(".aws/credentials"), "a token");
     let data = root.join("data");
     write(data.join("registry.sqlite3"), "a registry");
-    let directory = root.join("factory");
+    // The factory directory is under the operator's home, as the default one
+    // is.
+    let directory = home.join(".local/share/manyhands-factory");
     for name in [
         "store.sqlite3",
         "data/x",
@@ -119,7 +121,15 @@ fn the_sandbox_hides_the_host() {
     let Some(kit) = sandbox_or_skip("factory::check_tests::the_sandbox_hides_the_host") else {
         return;
     };
-    let input = input(kit.scratch.path(), kit.program.clone());
+    let mut input = input(kit.scratch.path(), kit.program.clone());
+    // An allowed entry under the home, holding a credential file that is
+    // covered.
+    let toolchains = input.home.join("toolchains");
+    fs::create_dir_all(&toolchains).expect("a folder");
+    fs::write(toolchains.join("tool"), "a tool").expect("a file");
+    fs::write(toolchains.join(".npmrc"), "a token").expect("a file");
+    input.sandbox_paths = vec![toolchains.clone()];
+    input.allowed = Some(vec![toolchains.clone()]);
     let before = names(&input.directory);
     let report = check(&input, &mut real_sleep, &SystemClock);
     assert_eq!(
@@ -146,11 +156,15 @@ fn the_sandbox_hides_the_host() {
     assert_eq!(names(&input.directory), before);
     // No reason names a path of the operator's (home, data directory or the
     // factory directory).
+    let covered = &report.checks[4];
+    assert_eq!(covered.name, "sandbox_paths");
+    assert!(covered.reason.contains(".npmrc"), "{}", covered.reason);
     for check in &report.checks {
         for path in [
             &input.home,
             input.data_directory.as_ref().unwrap(),
             &input.directory,
+            &toolchains,
         ] {
             assert!(
                 !check.reason.contains(&*path.to_string_lossy()),
@@ -304,8 +318,6 @@ fn a_weakened_sandbox_shows_its_hazards() {
     };
     drop(held);
     let text = reader.join().expect("the reader");
-    // Nothing of the sandbox is left over.
-    let _ = signal_group(child.id(), libc::SIGKILL);
     assert_eq!(status.and_then(|status| status.code()), Some(0), "{text}");
     let report = ProbeReport::from_output(&text).expect("the probe's report");
     assert_eq!(
@@ -365,6 +377,22 @@ fn a_weakened_sandbox_shows_its_hazards() {
             );
         }
     }
+    // Through the check's own mapping, each hazard is a failed check and the
+    // report is not ready.
+    let mapped: Vec<Check> = PROBES
+        .iter()
+        .map(|name| probe_check(name, &report))
+        .collect();
+    let mut hazards = vec!["terminal", "loopback", "inbound", "link_local"];
+    if !findings("keyring").is_empty() {
+        hazards.push("keyring");
+    }
+    for name in hazards {
+        let check = mapped.iter().find(|check| check.name == name).unwrap();
+        assert_eq!(check.state, CheckState::Failed, "{name}: {}", check.reason);
+        assert_eq!(check.reason, findings(name).join("; "), "{name}");
+    }
+    assert!(!CheckReport::new(mapped).ready);
     // What the weakening did not touch still passes.
     for name in ["home", "agent", "sockets", "nix_store"] {
         let found = findings(name);
@@ -395,22 +423,22 @@ fn a_check_is_skipped_when_one_it_needs_did_not_pass() {
         name: &'static str,
         tools: &'static [&'static str],
         change: fn(&mut CheckInput, &Path),
-        /// The states of the first checks, to `sandbox_paths`; every later
-        /// check is `Skipped`.
-        expect: [CheckState; 5],
+        /// The states of the first checks, to `sandbox`; every later check is
+        /// `Skipped`.
+        expect: [CheckState; 6],
     }
     let rows = [
         Row {
             name: "no tool found",
             tools: &[],
             change: |_, _| {},
-            expect: [Missing, Missing, Missing, Skipped, Skipped],
+            expect: [Missing, Missing, Missing, Skipped, Skipped, Skipped],
         },
         Row {
             name: "pasta missing",
             tools: &["bwrap", "ip"],
             change: |_, _| {},
-            expect: [Ok, Missing, Ok, Skipped, Skipped],
+            expect: [Ok, Missing, Ok, Skipped, Skipped, Skipped],
         },
         Row {
             name: "a trusted operator with nix_daemon true",
@@ -419,7 +447,7 @@ fn a_check_is_skipped_when_one_it_needs_did_not_pass() {
                 input.nix_daemon = true;
                 input.nix = NixTrust::Trusted;
             },
-            expect: [Ok, Ok, Ok, Failed, Ok],
+            expect: [Ok, Ok, Ok, Failed, Ok, Skipped],
         },
         Row {
             name: "an unknown operator with nix_daemon true",
@@ -428,7 +456,7 @@ fn a_check_is_skipped_when_one_it_needs_did_not_pass() {
                 input.nix_daemon = true;
                 input.nix = NixTrust::Unknown;
             },
-            expect: [Ok, Ok, Ok, Failed, Ok],
+            expect: [Ok, Ok, Ok, Failed, Ok, Skipped],
         },
         Row {
             name: "an entry of sandbox_paths that does not exist",
@@ -437,7 +465,7 @@ fn a_check_is_skipped_when_one_it_needs_did_not_pass() {
                 input.sandbox_paths = vec![root.join("absent")];
                 input.allowed = Some(Vec::new());
             },
-            expect: [Ok, Ok, Ok, Ok, Failed],
+            expect: [Ok, Ok, Ok, Ok, Failed, Skipped],
         },
         Row {
             name: "an entry of sandbox_paths that is refused",
@@ -446,7 +474,28 @@ fn a_check_is_skipped_when_one_it_needs_did_not_pass() {
                 input.sandbox_paths = vec![root.to_owned()];
                 input.allowed = None;
             },
-            expect: [Ok, Ok, Ok, Ok, Failed],
+            expect: [Ok, Ok, Ok, Ok, Failed, Skipped],
+        },
+        // With nix_daemon true and no daemon, or an untrusted operator, the
+        // check passes and the sandbox is tried (the program is not there, so
+        // it does not start).
+        Row {
+            name: "nix_daemon true with no daemon",
+            tools: &["bwrap", "pasta", "ip"],
+            change: |input, _| {
+                input.nix_daemon = true;
+                input.nix = NixTrust::NoDaemon;
+            },
+            expect: [Ok, Ok, Ok, Ok, Ok, Failed],
+        },
+        Row {
+            name: "nix_daemon true with an untrusted operator",
+            tools: &["bwrap", "pasta", "ip"],
+            change: |input, _| {
+                input.nix_daemon = true;
+                input.nix = NixTrust::Untrusted;
+            },
+            expect: [Ok, Ok, Ok, Ok, Ok, Failed],
         },
     ];
     for row in rows {
@@ -582,4 +631,123 @@ fn the_nix_trust_is_read_from_the_daemon() {
         waited >= Duration::from_secs(10) && waited <= Duration::from_secs(11),
         "{waited:?}"
     );
+
+    // A `nix` that answered but left a process holding its output open does
+    // not hold the check past the bound either.
+    script(r#"echo '{"trusted":true}'; sleep 3 &"#);
+    let clock = Moved(Mutex::new(start));
+    let mut waited = Duration::ZERO;
+    let answer = nix_trust(
+        true,
+        &socket,
+        &path,
+        &mut |_| {
+            std::thread::sleep(Duration::from_millis(1));
+            waited += Duration::from_secs(1);
+            *clock.0.lock().expect("the clock") = start + waited;
+        },
+        &clock,
+    );
+    assert_eq!(answer, NixTrust::Unknown);
+    assert!(waited <= Duration::from_secs(11), "{waited:?}");
+}
+
+/// What the check makes of the probes' report (no process): a probe with a
+/// finding, with several, one that did not run and one the report lacks each
+/// give a failed check whose reason says why, and the report is not ready; a
+/// report with no finding gives every probe `ok`.
+#[test]
+fn a_probe_that_found_a_hazard_fails_its_check() {
+    let report = |changed: &[(&str, bool, &[&str])], leave_out: Option<&str>| ProbeReport {
+        probes: PROBES
+            .iter()
+            .filter(|name| Some(**name) != leave_out)
+            .map(|name| {
+                let (ran, findings) = changed
+                    .iter()
+                    .find(|(changed, _, _)| changed == name)
+                    .map_or((true, &[][..]), |(_, ran, findings)| (*ran, *findings));
+                ProbeResult {
+                    name: (*name).to_owned(),
+                    ran,
+                    findings: findings
+                        .iter()
+                        .map(|finding| (*finding).to_owned())
+                        .collect(),
+                }
+            })
+            .collect(),
+    };
+    let checks = |report: &ProbeReport| -> Vec<Check> {
+        PROBES
+            .iter()
+            .map(|name| probe_check(name, report))
+            .collect()
+    };
+    // No finding: every probe passes and the report is ready.
+    let clean = CheckReport::new(checks(&report(&[], None)));
+    assert!(clean.ready);
+    assert!(
+        clean
+            .checks
+            .iter()
+            .all(|check| check.state == CheckState::Ok)
+    );
+    assert_eq!(clean.checks.len(), PROBES.len());
+    // Each hazard, alone in an otherwise clean report.
+    for (label, changed, leave_out, name, reason) in [
+        (
+            "one finding",
+            vec![("home", true, &["an entry is not allowed"][..])],
+            None,
+            "home",
+            "an entry is not allowed",
+        ),
+        (
+            "several findings",
+            vec![(
+                "loopback",
+                true,
+                &["answered at 127.0.0.1", "answered at ::1"][..],
+            )],
+            None,
+            "loopback",
+            "answered at 127.0.0.1; answered at ::1",
+        ),
+        (
+            "a probe that did not run",
+            vec![("keys", false, &[][..])],
+            None,
+            "keys",
+            "the probe had nothing to try",
+        ),
+        (
+            "a probe the report lacks",
+            vec![],
+            Some("inbound"),
+            "inbound",
+            "the probe did not report",
+        ),
+    ] {
+        let found = CheckReport::new(checks(&report(&changed, leave_out)));
+        assert!(!found.ready, "{label}");
+        let check = found
+            .checks
+            .iter()
+            .find(|check| check.name == name)
+            .unwrap();
+        assert_eq!(check.state, CheckState::Failed, "{label}");
+        assert_eq!(check.reason, reason, "{label}");
+        // The others stay `ok`.
+        assert_eq!(
+            found
+                .checks
+                .iter()
+                .filter(|check| check.state == CheckState::Ok)
+                .count(),
+            PROBES.len() - 1,
+            "{label}"
+        );
+        assert_eq!(found.first_problem().map(|check| check.name), Some(name));
+    }
 }

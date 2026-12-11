@@ -4,7 +4,8 @@ use manyhands::{
     canonical::ItemId,
     factory::{
         Candidate, ConfigProblem, ConfigProblemCode, FactoryStatus, FactoryStore, IdleReason,
-        PauseReason, RepositoryState, RepositoryStatus, SkipReason, StopKind, WorkerStatus,
+        NixTrust, PauseReason, RepositoryState, RepositoryStatus, SkipReason, StopKind,
+        WorkerStatus,
     },
     repository::ProcessProbe,
 };
@@ -586,8 +587,22 @@ fn check_of(
     json: bool,
     home: Option<PathBuf>,
 ) -> (Output, Vec<CheckInput>) {
+    let (output, given, _) = check_with(service, json, home, "/tools".into(), NixTrust::Unknown);
+    (output, given)
+}
+
+/// [`check_of`] with the `PATH` the check is given and the answer the Nix
+/// daemon gives, and how often it was asked.
+fn check_with(
+    service: &RepositoryService,
+    json: bool,
+    home: Option<PathBuf>,
+    path: OsString,
+    answer: NixTrust,
+) -> (Output, Vec<CheckInput>, usize) {
     use manyhands::factory::{Check, CheckState};
     let given = std::cell::RefCell::new(Vec::new());
+    let asked = std::cell::Cell::new(0);
     let mut run = |input: &CheckInput| {
         given.borrow_mut().push(input.clone());
         CheckReport {
@@ -606,18 +621,23 @@ fn check_of(
             ],
         }
     };
+    let mut nix = |_: bool, _: &OsStr| {
+        asked.set(asked.get() + 1);
+        answer
+    };
     let output = answer_check(
         service,
         &session(json),
         &mut CheckEnvironment {
-            path: OsString::from("/tools"),
+            path,
             passed: vec![(OsString::from("A"), OsString::from("1"))],
             home,
             program: PathBuf::from("/bin/the-program"),
+            nix: &mut nix,
             run: &mut run,
         },
     );
-    (output, given.into_inner())
+    (output, given.into_inner(), asked.get())
 }
 
 /// `factory check` refuses before it runs a check when no factory directory
@@ -718,18 +738,85 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
     }
 }
 
+/// The Nix daemon is asked only when `nix_daemon` is true and the three tools
+/// are found, so that no wait comes before a check that is skipped; its answer
+/// reaches the checks.
+#[cfg(unix)]
+#[test]
+fn check_asks_the_nix_daemon_only_when_the_checks_will_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let home = Some(tempfile::tempdir().unwrap().path().to_owned());
+    let tools = tempfile::tempdir().unwrap();
+    for tool in ["bwrap", "pasta", "ip"] {
+        let path = tools.path().join(tool);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let none = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = service_for(own.path(), directory.path());
+    let configuration = |nix_daemon: bool| {
+        format!(
+            "operator = \"Ada Lovelace <ada@example.com>\"\nnix_daemon = {nix_daemon}\n\
+             [[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n"
+        )
+    };
+    for (daemon, path, answer, asks, expected) in [
+        // No tool: nothing is asked, the check will be skipped.
+        (true, none.path(), NixTrust::Trusted, 0, NixTrust::NoDaemon),
+        // The tools are there: one question, its answer reaches the checks.
+        (
+            true,
+            tools.path(),
+            NixTrust::Untrusted,
+            1,
+            NixTrust::Untrusted,
+        ),
+        (true, tools.path(), NixTrust::Trusted, 1, NixTrust::Trusted),
+        (true, tools.path(), NixTrust::Unknown, 1, NixTrust::Unknown),
+        // `nix_daemon = false` asks nothing.
+        (
+            false,
+            tools.path(),
+            NixTrust::Trusted,
+            0,
+            NixTrust::NoDaemon,
+        ),
+    ] {
+        std::fs::write(directory.path().join("factory.toml"), configuration(daemon)).unwrap();
+        let (output, given, asked) = check_with(
+            &service,
+            true,
+            home.clone(),
+            path.as_os_str().to_owned(),
+            answer,
+        );
+        assert_eq!(output.status, 0, "{daemon} {path:?}");
+        let [input] = given.as_slice() else {
+            panic!("the checks ran once");
+        };
+        assert_eq!(asked, asks, "{daemon} {path:?} {answer:?}");
+        assert_eq!(input.nix, expected, "{daemon} {path:?} {answer:?}");
+        assert_eq!(input.nix_daemon, daemon);
+    }
+}
+
 /// What the configuration says reaches the checks: `sandbox_paths` as written,
 /// the entries `refuse_sandbox_paths` allows, none when it refuses one.
+#[cfg(unix)]
 #[test]
 fn check_is_given_the_sandbox_paths_the_configuration_names() {
     let own = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let home = Some(home.path().to_owned());
-    // Not under `/tmp`, which no entry may lie in.
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let toolchains = tempfile::tempdir_in(here).unwrap();
+    // Not under `/tmp`, which no entry may lie in: a folder of the build's
+    // own, which is ignored by Git.
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    std::fs::create_dir_all(&here).unwrap();
+    let toolchains = tempfile::tempdir_in(&here).unwrap();
     let toolchains = std::fs::canonicalize(toolchains.path()).unwrap();
-    let directory = tempfile::tempdir_in(here).unwrap();
+    let directory = tempfile::tempdir_in(&here).unwrap();
     std::fs::create_dir(directory.path().join("clones")).unwrap();
     let service = service_for(own.path(), directory.path());
     let configuration = |entry: &Path| {
