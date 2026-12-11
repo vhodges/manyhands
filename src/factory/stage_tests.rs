@@ -595,6 +595,36 @@ fn stages_and_their_statuses() {
             .to_vec(),
             2,
         ),
+        (
+            "launch of login with a secret",
+            [
+                "launch", "login", "/c", "--secret", "NAME", "/f", "--", "/x",
+            ]
+            .map(OsStr::new)
+            .to_vec(),
+            2,
+        ),
+        ("login with nothing", vec![OsStr::new("login")], 2),
+        (
+            "login with a count that is no number",
+            ["login", "/f", "two", "--", "/x"].map(OsStr::new).to_vec(),
+            2,
+        ),
+        (
+            "login with fewer words than its count",
+            ["login", "/f", "3", "a", "b"].map(OsStr::new).to_vec(),
+            2,
+        ),
+        (
+            "login without the separator",
+            ["login", "/f", "1", "a", "/x"].map(OsStr::new).to_vec(),
+            2,
+        ),
+        (
+            "login with nothing to run",
+            ["login", "/f", "0", "--"].map(OsStr::new).to_vec(),
+            2,
+        ),
         ("probe without a file", vec![OsStr::new("probe")], 2),
         (
             "probe with a missing file",
@@ -647,6 +677,68 @@ fn stages_and_their_statuses() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+
+    // `login` (Part E): the command's status is its own; an export runs only
+    // after a command that exited 0, with its output in a new private file;
+    // a step of the stage's own that fails is 125.
+    let export_file = temp.path().join("export");
+    let login = |count: &str, export: &[&str], command: &[&str]| -> (i32, Vec<u8>) {
+        let mut words: Vec<&OsStr> = vec![
+            OsStr::new("login"),
+            export_file.as_os_str(),
+            OsStr::new(count),
+        ];
+        words.extend(export.iter().map(OsStr::new));
+        words.push(OsStr::new("--"));
+        words.extend(command.iter().map(OsStr::new));
+        stage(&words)
+    };
+    let sh = |script: &'static str| -> [&'static str; 3] { ["/bin/sh", "-c", script] };
+    // The command's own status, with no export.
+    assert_eq!(login("0", &[], &sh("exit 3")), (3, Vec::new()));
+    assert_eq!(login("0", &[], &sh("kill -9 $$")), (137, Vec::new()));
+    assert_eq!(
+        login("0", &[], &["/nonexistent/program"]),
+        (125, Vec::new()),
+        "a program that cannot be run"
+    );
+    assert!(!present(&export_file), "no export, no file");
+    // A failed command runs no export.
+    assert_eq!(login("3", &sh("echo kept"), &sh("exit 1")), (1, Vec::new()));
+    assert!(!present(&export_file), "a failed sign-in exports nothing");
+    // A command that exits 0, then the export: its output, and only that,
+    // is the file's.
+    assert_eq!(
+        login("3", &sh("echo exported"), &sh("exit 0")),
+        (0, Vec::new())
+    );
+    assert_eq!(fs::read_to_string(&export_file).unwrap(), "exported\n");
+    assert_eq!(
+        fs::metadata(&export_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // The file is made new: one that is there stops the stage.
+    assert_eq!(
+        login("3", &sh("echo again"), &sh("exit 0")),
+        (125, Vec::new())
+    );
+    assert_eq!(fs::read_to_string(&export_file).unwrap(), "exported\n");
+    fs::remove_file(&export_file).unwrap();
+    // A link in its place is not followed.
+    let elsewhere = temp.path().join("elsewhere");
+    symlink(&elsewhere, &export_file).unwrap();
+    assert_eq!(
+        login("3", &sh("echo linked"), &sh("exit 0")),
+        (125, Vec::new())
+    );
+    assert!(!present(&elsewhere), "the link was not followed");
+    fs::remove_file(&export_file).unwrap();
+    // An export that fails leaves no file and is the stage's own failure.
+    assert_eq!(
+        login("3", &sh("echo half; exit 2"), &sh("exit 0")),
+        (125, Vec::new())
+    );
+    assert!(!present(&export_file), "a failed export leaves nothing");
 
     // Where a stage finds its request when it is not told: from the work
     // folder it runs in.
@@ -1001,10 +1093,10 @@ fn launch_hands_bubblewrap_its_descriptors() {
         .map(|directory| directory.join("true"))
         .find(|candidate| candidate.is_file())
         .expect("`true` is on PATH");
-    let harness = |ip: &Path| {
+    let harness_or_login = |stage: &str, ip: &Path| {
         run_child(&[
             OsStr::new("launch"),
-            OsStr::new("harness"),
+            OsStr::new(stage),
             control.as_os_str(),
             ip.as_os_str(),
             OsStr::new("169.254.0.0/16"),
@@ -1020,28 +1112,43 @@ fn launch_hands_bubblewrap_its_descriptors() {
             OsStr::new("4"),
         ])
     };
+    let harness = |ip: &Path| harness_or_login("harness", ip);
     assert_eq!(harness(&success).status.code(), Some(0));
     assert!(!control.join("launch-failed-harness").exists());
     assert_eq!(harness(Path::new("/bin/sh")).status.code(), Some(125));
     assert!(control.join("launch-failed-harness").exists());
+    // A sign-in's `launch` is given the same, and writes its own marker.
+    assert_eq!(harness_or_login("login", &success).status.code(), Some(0));
+    assert!(!control.join("launch-failed-login").exists());
+    assert_eq!(
+        harness_or_login("login", Path::new("/bin/sh"))
+            .status
+            .code(),
+        Some(125)
+    );
+    assert!(control.join("launch-failed-login").exists());
+    fs::remove_file(control.join("launch-failed-login")).unwrap();
 
-    // A harness's `launch` fails closed when it is given no `ip` or no prefix:
-    // the marker, status 125, and the program is never executed.
-    for (name, prohibited) in [
-        ("no ip", vec![]),
-        ("an ip and no prefix", vec![success.as_os_str()]),
-    ] {
-        let _ = fs::remove_file(control.join("launch-failed-harness"));
-        let mut words = vec![
-            OsStr::new("launch"),
-            OsStr::new("harness"),
-            control.as_os_str(),
-        ];
-        words.extend(prohibited);
-        words.extend(["--", "/bin/sh", "-c", &touch, "sh"].map(OsStr::new));
-        words.extend(options.map(OsStr::new));
-        assert_eq!(run_child(&words).status.code(), Some(125), "{name}");
-        assert!(control.join("launch-failed-harness").exists(), "{name}");
+    // A harness's and a sign-in's `launch` fail closed when given no `ip` or
+    // no prefix: the marker, status 125, and the program is never executed.
+    for stage in ["harness", "login"] {
+        for (name, prohibited) in [
+            ("no ip", vec![]),
+            ("an ip and no prefix", vec![success.as_os_str()]),
+        ] {
+            let marker = control.join(format!("launch-failed-{stage}"));
+            let _ = fs::remove_file(&marker);
+            let mut words = vec![OsStr::new("launch"), OsStr::new(stage), control.as_os_str()];
+            words.extend(prohibited);
+            words.extend(["--", "/bin/sh", "-c", &touch, "sh"].map(OsStr::new));
+            words.extend(options.map(OsStr::new));
+            assert_eq!(
+                run_child(&words).status.code(),
+                Some(125),
+                "{stage}: {name}"
+            );
+            assert!(marker.exists(), "{stage}: {name}");
+        }
     }
     assert!(!control.join("ran-anyway").exists());
 

@@ -75,7 +75,7 @@ const COMPLETE_STEPS: u32 = 1_500;
 /// The most a scratch sandbox of [`sandbox_starts`] may take.
 const SCRATCH_LIMIT: Duration = Duration::from_secs(30);
 /// What the sandbox's `resolv.conf` says (R-10).
-const RESOLV_CONF: &str = "nameserver 198.18.0.53\n";
+pub(super) const RESOLV_CONF: &str = "nameserver 198.18.0.53\n";
 
 /// Whether the sandbox may reach the Nix daemon (decisions 10 and 17): decided
 /// when `factory run` starts and kept for the host's life.
@@ -525,7 +525,7 @@ fn pump(
 // A stage ---------------------------------------------------------------------
 
 /// One stage's processes while it runs.
-struct Stage {
+pub(super) struct Stage {
     shape: Shape,
     /// The `exchange/<worker>` folder holding `launch`'s files.
     control: PathBuf,
@@ -630,9 +630,10 @@ fn process_one_alive((pid, start): (u32, u64)) -> bool {
 }
 
 /// Records the stage's process 1 when it is first seen (from `info-<stage>`,
-/// a host process ID for `prepare` and `pack`).
+/// a host process ID for `prepare` and `pack`). A harness's and a login's is
+/// a number of pasta's namespace, so neither is tracked (R-34).
 fn track_process_one(stage: &mut Stage) {
-    if stage.shape == Shape::Harness || stage.process_one.is_some() {
+    if stage.shape.networked() || stage.process_one.is_some() {
         return;
     }
     if let Some(pid) = info_child(&stage.control.join(info_name(stage.shape)))
@@ -661,7 +662,7 @@ fn info_child(path: &Path) -> Option<u32> {
 
 /// Asks `stage` whether it is complete, and its status when it is. Never
 /// blocks.
-fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
+pub(super) fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
     track_process_one(stage);
     if let Some(child) = stage.child.as_mut() {
         if !stage.deadline_hit
@@ -1007,6 +1008,8 @@ impl Config {
                     Vec::new(),
                     None,
                 ),
+                // A sign-in is started by `start_login`, never as a run's stage.
+                Shape::Login => return Err("a run does not sign in"),
             };
         let spec = SandboxSpec {
             shape,
@@ -1032,7 +1035,7 @@ impl Config {
             login: match shape {
                 Shape::Prepare => home.login.clone(),
                 Shape::Harness => login.mount.clone(),
-                Shape::Pack => None,
+                Shape::Pack | Shape::Login => None,
             },
             profile: &profile,
         };
@@ -1153,6 +1156,40 @@ fn start_captured(
         pumps,
         tails,
         deadline,
+        deadline_hit: false,
+        kill_at: None,
+        killed: false,
+        host_ended: false,
+        process_one: None,
+        hand_over: None,
+    })
+}
+
+/// Starts `built` as a sign-in (`factory login`, Part E): `process::spawn_on`
+/// gives it `terminal` as its three streams, so it has no pumps, no tails and
+/// no deadline, and it is tracked and ended as a harness is (R-34). `control`
+/// is the folder `launch` writes its files in.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(super) fn start_on_terminal(
+    built: &SandboxCommand,
+    control: PathBuf,
+    terminal: &File,
+) -> io::Result<Stage> {
+    let mut process = Command::new(&built.program);
+    process
+        .args(&built.args)
+        .env_clear()
+        .envs(built.env.iter().map(|(name, value)| (name, value)));
+    let child = process::spawn_on(&mut process, terminal)?;
+    Ok(Stage {
+        shape: Shape::Login,
+        control,
+        pid: child.id(),
+        child: Some(child),
+        status: None,
+        pumps: Vec::new(),
+        tails: None,
+        deadline: None,
         deadline_hit: false,
         kill_at: None,
         killed: false,
@@ -1330,6 +1367,8 @@ impl RunState {
                 }
                 None => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
             },
+            // A run starts no sign-in; its end is a failure if one ever came.
+            Shape::Login => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
             Shape::Pack => {
                 let code = self.harness.unwrap_or(0);
                 self.end = Some(match packed(stage, status) {
@@ -1367,39 +1406,7 @@ impl RunState {
         let Some(stage) = self.stage.as_mut() else {
             return;
         };
-        // A stage whose outermost process has already exited is left to end
-        // as it would have: nothing is sent and nothing is marked.
-        let running =
-            stage.child.is_some() && proc_stat(stage.pid).is_some_and(|stat| stat.state != 'Z');
-        if !running {
-            return;
-        }
-        stage.host_ended = true;
-        match stage.shape {
-            // R-24: the stage ends as one that failed, not the worker's fault.
-            Shape::Prepare | Shape::Pack => {
-                let _ = signal_group(stage.pid, libc::SIGKILL);
-            }
-            Shape::Harness => match bwrap_process_one(stage.pid) {
-                Some(one) => {
-                    // Only the group of bubblewrap's process 1 gets a signal
-                    // a process can catch: pasta itself exits 0 on SIGTERM
-                    // without the harness having seen it.
-                    // A grace too long to add to the time is never.
-                    stage.kill_at = later(config.clock.now(), grace);
-                    // The one signal sent to a group whose leader the host did
-                    // not spawn. Its number was read from `/proc` a moment
-                    // before, and a process 1 that has gone in that time would
-                    // have to be replaced by a process that leads a group of
-                    // the same number within microseconds: reuse is theoretical.
-                    let _ = signal_group(one, libc::SIGTERM);
-                }
-                None => {
-                    stage.killed = true;
-                    let _ = signal_group(stage.pid, libc::SIGKILL);
-                }
-            },
-        }
+        end_stage(stage, &*config.clock, grace);
     }
 
     /// Ends the run for `pack_out` or `Drop` (ruling 6b-1): its live stage is
@@ -1441,6 +1448,46 @@ impl RunState {
         self.stage = None;
         self.end = Some(RunEnd::Failed(verdict));
         true
+    }
+}
+
+/// Ends `stage` the host's way (K-8), never waiting: a `prepare` or `pack`
+/// is killed (R-24: the stage ends as one that failed, not the worker's
+/// fault); a harness's or a login's processes get SIGTERM and, once `grace`
+/// has passed on `clock`, the whole sandbox is killed at the first asking of
+/// [`poll_stage`]; when bubblewrap's process 1 is not there yet the sandbox is
+/// killed at once. A stage whose outermost process has already exited is left
+/// to end as it would have: nothing is sent and nothing is marked.
+pub(super) fn end_stage(stage: &mut Stage, clock: &dyn Clock, grace: Duration) {
+    let running =
+        stage.child.is_some() && proc_stat(stage.pid).is_some_and(|stat| stat.state != 'Z');
+    if !running {
+        return;
+    }
+    stage.host_ended = true;
+    match stage.shape {
+        Shape::Prepare | Shape::Pack => {
+            let _ = signal_group(stage.pid, libc::SIGKILL);
+        }
+        Shape::Harness | Shape::Login => match bwrap_process_one(stage.pid) {
+            Some(one) => {
+                // Only the group of bubblewrap's process 1 gets a signal
+                // a process can catch: pasta itself exits 0 on SIGTERM
+                // without the harness having seen it.
+                // A grace too long to add to the time is never.
+                stage.kill_at = later(clock.now(), grace);
+                // The one signal sent to a group whose leader the host did
+                // not spawn. Its number was read from `/proc` a moment
+                // before, and a process 1 that has gone in that time would
+                // have to be replaced by a process that leads a group of
+                // the same number within microseconds: reuse is theoretical.
+                let _ = signal_group(one, libc::SIGTERM);
+            }
+            None => {
+                stage.killed = true;
+                let _ = signal_group(stage.pid, libc::SIGKILL);
+            }
+        },
     }
 }
 

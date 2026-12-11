@@ -949,6 +949,116 @@ fn the_arguments() {
         },
     );
 
+    // Row: the login (Part E): the harness's isolation, pasta and prohibited
+    // addresses, `launch login`, the worker program's `login` stage as the
+    // command, the signing-in home (`mounts.work`) as the only folder bound
+    // and as `HOME`, `TERM` when the operator's terminal has one, a resolv
+    // bind, and none of the work folder's variables or the worker's folders.
+    let signing_in = WorkerMounts {
+        work: mount(
+            "/f/logins/.signing-in/codex/home",
+            "/f/logins/.signing-in/codex/home",
+        ),
+        ..real_mounts()
+    };
+    let login_control = PathBuf::from("/f/logins/.signing-in/codex/control");
+    let login_home = PathBuf::from("/f/logins/.signing-in/codex/home");
+    let login_passed = pairs(&[
+        ("PATH", "/usr/bin"),
+        ("TERM", "xterm-256color"),
+        ("GITHUB_TOKEN", "secret"),
+    ]);
+    let login = SandboxSpec {
+        shape: Shape::Login,
+        mounts: &signing_in,
+        control: &login_control,
+        resolv_target: Some(&resolv),
+        blocked: &wide,
+        chdir: &login_home,
+        passed: &login_passed,
+        ..base.clone()
+    };
+    let login_inner = os(&[
+        "/f/logins/.signing-in/codex/home/export",
+        "2",
+        "codex",
+        "export",
+        "--",
+        "codex",
+        "login",
+    ]);
+    check(
+        "login",
+        &login,
+        &login_inner,
+        SandboxCommand {
+            program: PathBuf::from("/t/pasta"),
+            args: cat(vec![
+                os(&[
+                    "--config-net",
+                    "--quiet",
+                    "-t",
+                    "none",
+                    "-u",
+                    "none",
+                    "-T",
+                    "none",
+                    "-U",
+                    "none",
+                    "--no-map-gw",
+                    "--dns-forward",
+                    "198.18.0.53",
+                    "--",
+                    "/opt/mh/manyhands-cli",
+                    "--factory-worker",
+                    "launch",
+                    "login",
+                    "/f/logins/.signing-in/codex/control",
+                    "/t/ip",
+                    "169.254.0.0/16",
+                    "fe80::/10",
+                    "fd00:ec2::254/128",
+                    "100.100.100.200/32",
+                    "10.1.2.3/32",
+                    "2001:db8::1/128",
+                    "--",
+                    "/t/bwrap",
+                ]),
+                head("1000", "100", false),
+                environment(&[
+                    ("PATH", "/run/manyhands/bin:/usr/bin"),
+                    ("TERM", "xterm-256color"),
+                    ("HOME", "/f/logins/.signing-in/codex/home"),
+                    ("TMPDIR", "/tmp"),
+                    ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ]),
+                system(false, "1000"),
+                os(&[
+                    "--bind",
+                    "/f/logins/.signing-in/codex/home",
+                    "/f/logins/.signing-in/codex/home",
+                    "--ro-bind",
+                    "/f/logins/.signing-in/codex/control/resolv.conf",
+                    "/run/systemd/resolve/stub-resolv.conf",
+                    "--chdir",
+                    "/f/logins/.signing-in/codex/home",
+                    "--",
+                    "/run/manyhands/bin/manyhands-cli",
+                    "--factory-worker",
+                    "login",
+                    "/f/logins/.signing-in/codex/home/export",
+                    "2",
+                    "codex",
+                    "export",
+                    "--",
+                    "codex",
+                    "login",
+                ]),
+            ]),
+            env: pairs(&[("PATH", "/usr/bin")]),
+        },
+    );
+
     // Row: pack over a check's scratch mounts (source and target differ),
     // run by the test binary: the stage and its arguments in a JSON
     // variable, outside and inside; the private home; the program's extra.
@@ -1394,6 +1504,42 @@ fn the_environment() {
         failures.push(format!("harness outer: got {outer:#?}"));
     }
 
+    // Row: the login has its own set: the home it is given, `TMPDIR` and
+    // `XDG_RUNTIME_DIR`, and none of the work folder's variables (`NO_COLOR`
+    // included); `TERM` follows the passed ones when the host has it, and
+    // never otherwise.
+    let mut login_inner = strings(&expected_passed);
+    login_inner.extend(strings(&[
+        ("HOME", "/f/workers/w1"),
+        ("TMPDIR", "/tmp"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+    ]));
+    login_inner.push(("EXTRA_TEST_VARIABLE".into(), "kept".into()));
+    let (inner, outer) = spec_with(Shape::Login, false, &everything);
+    if inner != login_inner {
+        failures.push(format!("login: expected {login_inner:#?}, got {inner:#?}"));
+    }
+    if outer != expected_outer {
+        failures.push(format!("login outer: got {outer:#?}"));
+    }
+    let mut with_term = everything.clone();
+    with_term.extend(pairs(&[("TERM", "dumb")]));
+    let (inner, outer) = spec_with(Shape::Login, false, &with_term);
+    let mut login_term = strings(&expected_passed);
+    login_term.push(("TERM".into(), "dumb".into()));
+    login_term.extend(strings(&[
+        ("HOME", "/f/workers/w1"),
+        ("TMPDIR", "/tmp"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+    ]));
+    login_term.push(("EXTRA_TEST_VARIABLE".into(), "kept".into()));
+    if inner != login_term {
+        failures.push(format!("login with TERM: got {inner:#?}"));
+    }
+    if outer != expected_outer {
+        failures.push(format!("login with TERM, outer: got {outer:#?}"));
+    }
+
     // Row: pack's home is the sandbox's own temporary folder.
     let mut pack_inner = strings(&expected_passed);
     pack_inner.extend(set_variables(
@@ -1456,7 +1602,7 @@ fn the_environment() {
 
     // Rows: whatever the dispatcher holds, the sandbox's names are K-3's
     // and no name a probe checks absent is among them, in every shape.
-    for shape in [Shape::Prepare, Shape::Harness, Shape::Pack] {
+    for shape in [Shape::Prepare, Shape::Harness, Shape::Login, Shape::Pack] {
         for nix in [false, true] {
             let (inner, outer) = spec_with(shape, nix, &everything);
             for (name, _) in &inner {

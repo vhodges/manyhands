@@ -2761,7 +2761,7 @@ impl Lab {
         let masks = masks(&how.read_only).expect("no refused name");
         let chdir = match shape {
             Shape::Harness => self.work.join("repo"),
-            Shape::Prepare | Shape::Pack => self.work.clone(),
+            Shape::Prepare | Shape::Pack | Shape::Login => self.work.clone(),
         };
         let spec = SandboxSpec {
             shape,

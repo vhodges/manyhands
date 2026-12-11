@@ -3,7 +3,15 @@
 
 #![cfg(target_os = "linux")]
 
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command, sync::Arc};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
 
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -11,8 +19,12 @@ use zeroize::Zeroizing;
 use super::{
     ErrorEvent, Login,
     harness::built_in,
+    host::{RESOLV_CONF, host_addresses, poll_stage, start_on_terminal},
     login::{FILE_BOUND, KeptLogin, ReadProblem, Redactor, TOKEN_BOUND, is_token, read_login},
+    sandbox::{MOUNTED, Mount, SandboxSpec, Shape, WorkerMounts, command, masks, resolv_target},
+    sandbox_support::sandbox_or_skip,
 };
+use crate::repository::SystemClock;
 
 fn make_fifo(path: &Path) {
     assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
@@ -322,4 +334,152 @@ fn the_host_keeps_what_it_redacts() {
     let kept = KeptLogin::read(directory, &none).unwrap();
     assert!(kept.token.is_none() && kept.values.is_empty());
     assert_eq!(codex.error_event, Some(ErrorEvent::Codex));
+}
+
+// By hand (U-1) -------------------------------------------------------------
+
+/// The variable that carries the command `sign_in_by_hand` runs, split on
+/// spaces: a word is what the program is given, with the quotes it holds.
+const SIGN_IN_COMMAND: &str = "MANYHANDS_SIGN_IN_BY_HAND";
+/// The variable that names more folders for the sign-in's sandbox to show
+/// read-only, separated as `PATH` is, when the program's own folders are not
+/// enough (an interpreter's packages, say).
+const SIGN_IN_MOUNTS: &str = "MANYHANDS_SIGN_IN_MOUNTS";
+
+/// Where `program` is on `path`, as a command line finds it.
+fn found_on(program: &str, path: &OsStr) -> Option<PathBuf> {
+    if program.contains('/') {
+        return Some(PathBuf::from(program));
+    }
+    std::env::split_paths(path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The folders the sandbox is to show for `program`: the one it was found in
+/// and the one its link leads to, where the sandbox does not show them
+/// already.
+fn program_folders(program: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let resolved = fs::canonicalize(program).ok();
+    for path in [Some(program.to_owned()), resolved].into_iter().flatten() {
+        if let Some(folder) = path.parent()
+            && !MOUNTED.iter().any(|mounted| folder.starts_with(mounted))
+            && !folders.iter().any(|known| known == folder)
+        {
+            folders.push(folder.to_owned());
+        }
+    }
+    folders
+}
+
+/// Runs the command that `MANYHANDS_SIGN_IN_BY_HAND` holds (a program and its
+/// arguments, split on spaces) in the login shape (Part E), on the terminal
+/// device of the process that runs this test, and waits for it to end. The
+/// owner runs it at their own terminal (U-1) to see what each sign-in
+/// program does there; nothing is signed in unless the operator finishes the
+/// sign-in, and nothing of it is kept: the home is a temporary folder that
+/// goes with the test.
+///
+/// It prints that it started and how it ended, and never what the program
+/// wrote or read. Ctrl-C at a program that does not read it as input ends this
+/// test, and the sandbox goes with it; a program that leaves its terminal in
+/// a mode of its own may need `reset` afterwards.
+#[test]
+#[ignore = "run by hand at a terminal, with MANYHANDS_SIGN_IN_BY_HAND naming the command"]
+fn sign_in_by_hand() {
+    let words: Vec<String> = std::env::var(SIGN_IN_COMMAND)
+        .unwrap_or_default()
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        !words.is_empty(),
+        "{SIGN_IN_COMMAND} names the command to run, its words separated by spaces"
+    );
+    let terminal = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        // Opening it must not make it this process's controlling terminal.
+        .custom_flags(libc::O_NOCTTY)
+        .open("/dev/tty")
+        .expect("this test runs at a terminal: /dev/tty cannot be opened");
+    let kit = sandbox_or_skip("sign_in_by_hand")
+        .expect("the sandbox's tools (bubblewrap, pasta, ip) are on PATH and start");
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found =
+        found_on(&words[0], &path).unwrap_or_else(|| panic!("`{}` is not on PATH", words[0]));
+    let mut read_only = program_folders(&found);
+    for extra in std::env::split_paths(&std::env::var_os(SIGN_IN_MOUNTS).unwrap_or_default()) {
+        if extra.is_absolute() && !read_only.contains(&extra) {
+            read_only.push(extra);
+        }
+    }
+
+    // The login folder as `factory login` makes it: a home and a control
+    // folder, private.
+    let login = tempfile::TempDir::new().unwrap();
+    let make = |name: &str| {
+        let folder = login.path().join(name);
+        fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+        folder
+    };
+    let (home, control) = (make("home"), make("control"));
+    fs::write(control.join("resolv.conf"), RESOLV_CONF).unwrap();
+    let blocked = host_addresses(&kit.tools.ip).expect("the host's addresses can be read");
+    let masked = masks(&read_only).expect("the program's folders hold no credential name");
+    let resolv = resolv_target(Path::new("/etc/resolv.conf"));
+    let own = fs::metadata("/proc/self").unwrap();
+    let passed: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let here = Mount {
+        source: home.clone(),
+        target: home.clone(),
+    };
+    // The login shape mounts only the home; the other two are unused.
+    let mounts = WorkerMounts {
+        work: here.clone(),
+        input: here.clone(),
+        output: here,
+    };
+    let spec = SandboxSpec {
+        shape: Shape::Login,
+        tools: &kit.tools,
+        program: &kit.program,
+        mounts: &mounts,
+        control: &control,
+        read_only: &read_only,
+        masks: &masked,
+        nix_daemon: false,
+        resolv_target: Some(&resolv),
+        blocked: &blocked,
+        chdir: &home,
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: &passed,
+        sources: &[],
+        login: None,
+        profile: &[],
+    };
+    // No export: the count is 0.
+    let mut inner: Vec<OsString> = vec![
+        home.join("export").into_os_string(),
+        "0".into(),
+        "--".into(),
+    ];
+    inner.extend(words.iter().map(OsString::from));
+    let built = command(&spec, &inner);
+
+    println!("sign-in started: the command runs in the login sandbox on this terminal");
+    let mut stage =
+        start_on_terminal(&built, control.clone(), &terminal).expect("the sign-in sandbox starts");
+    let status = loop {
+        if let Some(status) = poll_stage(&mut stage, &SystemClock) {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    println!("\nsign-in ended: {status}");
 }

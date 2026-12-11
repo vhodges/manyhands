@@ -244,7 +244,7 @@ fn directory_paths(directory: &Path) -> Vec<PathBuf> {
 }
 
 /// What looking at one path of the factory directory found.
-enum Inspected {
+pub(super) enum Inspected {
     /// A private directory, not a link.
     Fine,
     /// Nothing is there.
@@ -253,7 +253,7 @@ enum Inspected {
 
 /// Looks at `path` without making anything: a path that is there must be a
 /// directory and not a link, and neither its group nor others may access it.
-fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
+pub(super) fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             Err(refusal(path, RefusalKind::Link, "is a symbolic link"))
@@ -340,7 +340,7 @@ fn others_can_access(_: &fs::Metadata) -> bool {
 }
 
 /// Makes `path` and the folders above it that are missing, each 0700.
-fn make_private_directory(path: &Path) -> io::Result<()> {
+pub(super) fn make_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

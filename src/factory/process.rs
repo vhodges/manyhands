@@ -7,11 +7,14 @@
 //! three keyring calls a probe makes to see that the seccomp program refuses
 //! them. The host adds its own beside them: [`spawn`], which starts a stage's
 //! first process in a process group of its own with a parent-death signal and
-//! a session keyring of its own, and [`signal_group`] and [`signal_process`].
+//! a session keyring of its own, [`spawn_on`], which does the same with the
+//! operator's terminal as the stage's three streams, and [`signal_group`] and
+//! [`signal_process`].
 //!
 //! Linux only: the module is not compiled elsewhere, and every caller is
 //! behind the same `cfg`.
 
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
@@ -148,13 +151,38 @@ const KEYCTL_JOIN_SESSION_KEYRING: libc::c_long = 1;
 /// Children are spawned only on the dispatcher's thread, because the
 /// parent-death signal follows the thread (U-4).
 pub(super) fn spawn(command: &mut Command) -> io::Result<Child> {
-    let dispatcher = libc::pid_t::try_from(std::process::id())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    guard(command)?;
+    command.spawn()
+}
+
+/// [`spawn`] for a stage that talks to the operator's terminal (the sign-in
+/// of `factory login`, R-19): the same process group, parent-death signal and
+/// session keyring, with the three standard streams the descriptor of the
+/// terminal device `terminal` (three duplicates of it), so that nothing is
+/// piped and the host reads and copies nothing of what the program writes.
+/// The process is not made a session leader here: bubblewrap's
+/// `--new-session` does that further in, so that the terminal is no longer
+/// the sign-in program's controlling terminal and no job-control signal can
+/// stop it.
+pub(super) fn spawn_on(command: &mut Command, terminal: &File) -> io::Result<Child> {
+    command
+        .stdin(Stdio::from(terminal.try_clone()?))
+        .stdout(Stdio::from(terminal.try_clone()?))
+        .stderr(Stdio::from(terminal.try_clone()?));
+    guard(command)?;
+    command.spawn()
+}
+
+/// What [`spawn`] and [`spawn_on`] share: the process group of its own and
+/// the child's guard before `exec`.
+fn guard(command: &mut Command) -> io::Result<()> {
+    let dispatcher = libc::pid_t::try_from(std::process::id())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    command.process_group(0);
     // SAFETY: the closure runs in the forked child before `exec`, where only
     // async-signal-safe calls are allowed. It makes exactly three: `prctl`,
     // `getppid` and `syscall(SYS_keyctl, ...)`, each a raw system call that
@@ -182,7 +210,7 @@ pub(super) fn spawn(command: &mut Command) -> io::Result<Child> {
             Ok(())
         });
     }
-    command.spawn()
+    Ok(())
 }
 
 /// Sends `signal` to every process of process group `group`. A group that no

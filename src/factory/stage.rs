@@ -1,16 +1,17 @@
 //! The worker's side of a run, as the internal stages of `manyhands-cli`
-//! (K-5, K-6, K-13): `launch`, `prepare`, `pack` and `probe`.
+//! (K-5, K-6, K-13): `launch`, `prepare`, `pack`, `probe` and `login`.
 //!
 //! `manyhands-cli --factory-worker <stage> [arguments]` is checked before any
 //! other parsing (R-1) and runs one stage through [`run_stage`]:
 //!
 //! - `launch <stage> <control> [--secret <NAME> <FILE>] [<ip> <address>/<prefix> ...] -- <bwrap> ...`
-//!   is the first process of every sandbox. For a token (a harness's
-//!   sandbox only) it first reads `<FILE>` and removes it, checks the token's
+//!   is the first process of every sandbox (the stages `prepare`, `harness`,
+//!   `login` and `pack`; addresses go to `harness` and `login` only). For a
+//!   token (a harness's sandbox only) it first reads `<FILE>` and removes it, checks the token's
 //!   form (K-7's) and keeps it for a pipe holding
 //!   `--setenv <NAME> <token>`; it then sets its own parent-death signal,
-//!   adds a policy rule that prohibits each address (a harness's sandbox
-//!   only), opens `<control>/info-<stage>` and a pipe holding the seccomp
+//!   adds a policy rule that prohibits each address (a harness's and a
+//!   sign-in's sandbox only), opens `<control>/info-<stage>` and a pipe holding the seccomp
 //!   program, wherever their descriptors land, writes those numbers after
 //!   bubblewrap's `--info-fd`, `--seccomp` and, for a token, `--args`, and
 //!   executes it. Any failure (a program without either option, or with a
@@ -24,6 +25,11 @@
 //!   walk of the clone's `.git`; exit 0 (an empty pack for a worker's fault),
 //!   3 when `out/run` does not name the run, 4 when it cannot read `in/` or
 //!   write `out/`.
+//! - `login <file> <count> <export>... -- <command>...` runs a harness's
+//!   sign-in `<command>` on the terminal it inherits and, when it exits 0 and
+//!   `<count>` is not 0, runs the export (the `<count>` words after the
+//!   count) with its output in the new file `<file>`; exit with the command's
+//!   status, or 125 when a step of its own fails (Part E of Cycle 07b).
 //! - `probe <targets>` reads a [`ProbeTargets`] and writes a [`ProbeReport`]
 //!   as the last line of standard output.
 //!
@@ -218,7 +224,12 @@ mod linux {
         },
         os::{
             fd::AsRawFd,
-            unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
+            unix::{
+                ffi::OsStrExt,
+                fs::OpenOptionsExt,
+                net::UnixStream,
+                process::{CommandExt, ExitStatusExt},
+            },
         },
         path::{Path, PathBuf},
         process::{Command, Stdio},
@@ -259,6 +270,7 @@ mod linux {
             "prepare" => prepare(rest),
             "pack" => pack(rest),
             "probe" => probe_stage(rest, output),
+            "login" => login(rest),
             _ => {
                 eprintln!("manyhands-cli --factory-worker: unknown stage");
                 2
@@ -578,7 +590,7 @@ mod linux {
         let Some(stage) = args
             .first()
             .and_then(|stage| stage.to_str())
-            .filter(|stage| matches!(*stage, "prepare" | "harness" | "pack"))
+            .filter(|stage| matches!(*stage, "prepare" | "harness" | "login" | "pack"))
         else {
             return usage();
         };
@@ -607,8 +619,11 @@ mod linux {
             prohibited = &prohibited[3..];
         }
         let command = &args[separator + 1..];
+        // Only a sandbox with a network is given addresses to prohibit (a
+        // harness's and a sign-in's), and only a harness's is given a token.
         if command.is_empty()
-            || (stage != "harness" && (!prohibited.is_empty() || secret.is_some()))
+            || (!matches!(stage, "harness" | "login") && !prohibited.is_empty())
+            || (stage != "harness" && secret.is_some())
         {
             return usage();
         }
@@ -626,9 +641,9 @@ mod linux {
         if set_parent_death_signal().is_err() {
             return launch_failed(&control, stage, "the parent-death signal could not be set");
         }
-        // A harness's `launch` fails closed: without the `ip` path and at
-        // least one prefix it would add no rule and go on.
-        if stage == "harness" && prohibited.len() < 2 {
+        // A harness's and a sign-in's `launch` fails closed: without the `ip`
+        // path and at least one prefix it would add no rule and go on.
+        if matches!(stage, "harness" | "login") && prohibited.len() < 2 {
             return launch_failed(&control, stage, "no address is prohibited");
         }
         if let Some((ip, prefixes)) = prohibited.split_first()
@@ -716,6 +731,85 @@ mod linux {
             stage,
             &format!("the program could not be executed: {:?}", error.kind()),
         )
+    }
+
+    // login -----------------------------------------------------------------
+
+    /// The status of a `login` whose own step failed: the export that could
+    /// not be run or written, or the sign-in program that could not be run.
+    const LOGIN_FAILED: i32 = 125;
+
+    /// `login <export-file> <export-count> <export-args>... -- <command>...`
+    /// (Part E): runs `<command>` as a child with this process's own standard
+    /// streams, which are the operator's terminal. When it exits 0 and the
+    /// count is not 0, runs the `<export-count>` words that follow the count
+    /// (a program and its arguments) with its standard output going to
+    /// `<export-file>`, a new file of mode 0600. Exits with the command's
+    /// status (128 plus the signal for one that was killed), or 125 when a
+    /// step of its own fails, the export included. The stage writes nothing
+    /// to standard output, and names no path and no output of the program in
+    /// what it says on standard error.
+    fn login(args: &[OsString]) -> i32 {
+        let usage = || {
+            eprintln!("login: usage: login <file> <count> <export>... -- <command> ...");
+            2
+        };
+        let Some(file) = args.first().filter(|file| !file.is_empty()) else {
+            return usage();
+        };
+        let Some(count) = args
+            .get(1)
+            .and_then(|count| count.to_str())
+            .and_then(|count| count.parse::<usize>().ok())
+        else {
+            return usage();
+        };
+        let Some(separator) = count.checked_add(2).filter(|at| *at < args.len()) else {
+            return usage();
+        };
+        if args[separator] != "--" {
+            return usage();
+        }
+        let export = &args[2..separator];
+        let command = &args[separator + 1..];
+        if command.is_empty() {
+            return usage();
+        }
+        let status = match Command::new(&command[0]).args(&command[1..]).status() {
+            Ok(status) => status,
+            Err(_) => {
+                eprintln!("login: the sign-in program could not be run");
+                return LOGIN_FAILED;
+            }
+        };
+        let code = status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+        if code != 0 || export.is_empty() {
+            return code;
+        }
+        // The export's output is new and private, and not a link's target.
+        let target = Path::new(file);
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(target);
+        let Ok(output) = created else {
+            eprintln!("login: the export's file could not be made");
+            return LOGIN_FAILED;
+        };
+        let exported = Command::new(&export[0])
+            .args(&export[1..])
+            .stdout(output)
+            .status();
+        if matches!(exported, Ok(status) if status.success()) {
+            return 0;
+        }
+        let _ = fs::remove_file(target);
+        eprintln!("login: the export did not complete");
+        LOGIN_FAILED
     }
 
     // probe -----------------------------------------------------------------
