@@ -11,11 +11,16 @@ Execution: subagent-driven (decision 19): Sonnet 5.5 at high effort implements; 
 - Baseline (Task 0 Step 5): `devenv shell -- cargo check --all-features --locked` clean, 57.53 s (cargo's timer), 2026-12-11. The Cycle 06c session confirmed it runs no cargo, so the build machine is this Cycle's.
 - References (Task 0 Step 3): every citation of design F-1 to F-24 holds at `b7af5d57`, none moved by more than 3 lines (a read-only check of 2026-12-11); the round 1 to 3 reviews had checked them at `99e58670`, and nothing but ticket files changed since.
 
+## Owner Decisions During Execution
+
+- Decision 21 (2026-12-11, to be recorded in the Cycle document at review-ready): the owner uses OpenCode with a ChatGPT sign-in and does not use the Codex harness. Decision 2 stands: an exported ChatGPT login works until the first renewal during a run (ChatGPT replaces its refresh token), then runs fail and count until `factory login --harness opencode` again (decision 16). Cycle 08's real OpenCode runs record how long a ChatGPT export lasts; if it is short, a follow-up adds a write-back. U-1 runs for Claude Code and OpenCode only; Codex's first sign-in waits for whoever uses it (Cycle 08's obligation 3).
+
 ## Corrections
 
 - C-1: `SandboxSpec` is also built seven times in `sandbox_tests.rs` (:376, :565, :688, :786, :860, :955 inside `the_arguments`, :1098 inside `the_environment`), which E-12 omits; they are E-3's tests, and the change only adds this Cycle's fields to their literals (decision 18). Task 3 edits them.
 - C-2: `config_tests.rs:724` (the helper `spec()`) builds a `HarnessSpec` and E-12 omits it; adding the new fields is covered by decision 18. Task 1 edits it.
 - C-3: the binary's `dispatcher::tests::the_production_sandbox_check_names_only_the_check_that_failed` asserts `settings.harnesses.keys() == ["claude"]` (`dispatcher_tests.rs:2974`); with the built-ins first it becomes `["claude", "codex", "opencode"]`, which only adds this Cycle's names to a pinned list (decision 18). Logged as E-13. Run in Tasks 1, 2 and 7.
+- C-5: Task 6 Step 1 added `Shape::Login` to an exhaustive `match` in `host_tests.rs:2764`, which would not compile otherwise; it only adds this Cycle's name (decision 18).
 - C-4: E-12's `end_to_end_tests.rs:1196` and `dispatcher_tests.rs:1527` are fields inside literals that begin at :1194 and :1517.
 - None changes a decision or a ruling.
 
