@@ -675,7 +675,8 @@ mod sandboxed {
     /// the worker's record gone. The run's log is the host's.
     #[test]
     fn a_sandboxed_run_publishes() {
-        let Some(kit) = sandbox_or_skip("factory::end_to_end_tests::a_sandboxed_run_publishes")
+        let Some(kit) =
+            sandbox_or_skip("factory::end_to_end_tests::sandboxed::a_sandboxed_run_publishes")
         else {
             return;
         };
