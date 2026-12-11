@@ -169,6 +169,14 @@ pub(super) const SET_VARIABLES: [&str; 10] = [
 #[cfg(test)]
 pub const TEST_WORKER_ARGS: &str = "MANYHANDS_TEST_WORKER_ARGS";
 
+/// The folder the sandbox's own mounts are under: the worker program, the
+/// harness home's sources and the login.
+pub(super) const MOUNTS_IN_SANDBOX: &str = "/run/manyhands";
+/// Where `prepare` finds the n-th `home_sources` entry, at `<this>/<n>`.
+pub(super) const SOURCES_IN_SANDBOX: &str = "/run/manyhands/sources";
+/// Where a login is mounted, as `<this>/<file name>`.
+pub(super) const LOGIN_IN_SANDBOX: &str = "/run/manyhands/login";
+
 /// The worker program inside every sandbox.
 pub(super) const PROGRAM_IN_SANDBOX: &str = "/run/manyhands/bin/manyhands-cli";
 /// The folder of it, which `PATH` names first.
@@ -372,6 +380,20 @@ pub struct SandboxSpec<'a> {
     pub gid: u32,
     /// The dispatcher's environment; only K-3's names are used.
     pub passed: &'a [(OsString, OsString)],
+    /// `Prepare`: the harness home's sources, the n-th bound read-only at
+    /// `/run/manyhands/sources/<n>` when it exists (R-27), in the order of the
+    /// run's home plan.
+    pub sources: &'a [PathBuf],
+    /// The login a stage is given beside the worker's folders.
+    pub login: Option<LoginMount>,
+}
+
+/// A login as a sandbox mounts it, at `/run/manyhands/login`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginMount {
+    /// `Prepare`: an imported login's kept file, read-only, at
+    /// `/run/manyhands/login/<its file name>` (K-5).
+    File(PathBuf),
 }
 
 /// A process to start: the program, its arguments and its whole environment.
@@ -648,6 +670,18 @@ fn bwrap_arguments(
             args.bind("--bind", &mounts.work.source, &mounts.work.target);
             args.bind("--ro-bind", &mounts.input.source, &mounts.input.target);
             args.bind("--bind", &mounts.output.source, &mounts.output.target);
+            for (number, source) in spec.sources.iter().enumerate() {
+                args.bind(
+                    "--ro-bind-try",
+                    source,
+                    format!("{SOURCES_IN_SANDBOX}/{number}"),
+                );
+            }
+            if let Some(LoginMount::File(file)) = &spec.login
+                && let Some(name) = file.file_name()
+            {
+                args.bind("--ro-bind", file, Path::new(LOGIN_IN_SANDBOX).join(name));
+            }
         }
         Shape::Harness => {
             for folder in HARNESS_FOLDERS {

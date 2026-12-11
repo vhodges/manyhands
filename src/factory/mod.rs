@@ -28,6 +28,7 @@ mod governance;
 mod guard;
 mod harness;
 mod history;
+mod home;
 #[cfg(target_os = "linux")]
 mod host;
 mod identity;
@@ -96,6 +97,7 @@ pub use governance::{
 pub use guard::{
     GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
 };
+pub use home::{HomeBounds, HomePlan};
 #[cfg(target_os = "linux")]
 pub use host::{NixSetting, SandboxHost, SandboxRun, SandboxSettings, sandbox_starts};
 pub use identity::{

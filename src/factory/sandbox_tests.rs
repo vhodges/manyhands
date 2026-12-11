@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::sandbox::{
-    ABSENT_VARIABLES, Arch, Blocked, MOUNTED, Mask, MissingTool, Mount, SandboxCommand,
+    ABSENT_VARIABLES, Arch, Blocked, LoginMount, MOUNTED, Mask, MissingTool, Mount, SandboxCommand,
     SandboxSpec, Shape, StageSelector, Tools, WorkerMounts, WorkerProgram, command, masks,
     resolv_target, resolve_through, seccomp_program,
 };
@@ -388,6 +388,8 @@ fn the_arguments() {
         uid: 1000,
         gid: 100,
         passed: &passed,
+        sources: &[],
+        login: None,
     };
     let mut failures = Vec::new();
     let mut check =
@@ -531,6 +533,65 @@ fn the_arguments() {
             env: pairs(&[("PATH", "/usr/bin:/bin"), ("LANG", "en_US.UTF-8")]),
         },
     );
+
+    // Row: prepare with two home sources and an imported login's file: each
+    // source `--ro-bind-try` at its number, in order, after the worker's
+    // folders, then the file read-only at its own name; `pack` and the harness
+    // are not given them.
+    let sources = [
+        PathBuf::from("/nix/store/aaa-skills"),
+        PathBuf::from("/home/o/.claude/CLAUDE.md"),
+    ];
+    let login = Some(LoginMount::File(PathBuf::from(
+        "/f/logins/opencode/auth.json",
+    )));
+    let plain = command(&base, &[]);
+    let at = plain
+        .args
+        .iter()
+        .position(|argument| argument == "--chdir")
+        .expect("the working directory");
+    let mut with_sources = plain.clone();
+    with_sources.args.splice(
+        at..at,
+        os(&[
+            "--ro-bind-try",
+            "/nix/store/aaa-skills",
+            "/run/manyhands/sources/0",
+            "--ro-bind-try",
+            "/home/o/.claude/CLAUDE.md",
+            "/run/manyhands/sources/1",
+            "--ro-bind",
+            "/f/logins/opencode/auth.json",
+            "/run/manyhands/login/auth.json",
+        ]),
+    );
+    check(
+        "prepare with sources and an imported login",
+        &SandboxSpec {
+            sources: &sources,
+            login: login.clone(),
+            ..base.clone()
+        },
+        &[],
+        with_sources,
+    );
+    for shape in [Shape::Pack, Shape::Harness] {
+        let bare = SandboxSpec {
+            shape,
+            ..base.clone()
+        };
+        check(
+            "only prepare is given sources and a login",
+            &SandboxSpec {
+                sources: &sources,
+                login: login.clone(),
+                ..bare.clone()
+            },
+            &[],
+            command(&bare, &[]),
+        );
+    }
 
     // Row: harness with the daemon, a resolv target under /run, prohibited
     // addresses (one repeating a fixed one), two sandbox_paths with a mask,
@@ -1110,6 +1171,8 @@ fn the_environment() {
             uid: 1000,
             gid: 100,
             passed,
+            sources: &[],
+            login: None,
         };
         setenv_and_env(&spec)
     };

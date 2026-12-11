@@ -44,7 +44,8 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::{
-    HarnessSpec, HostFailure, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
+    HarnessSpec, HomeSource, HostFailure, Login, RunEnd, RunRequest, WorkerFolders, WorkerHost,
+    WorkerRun,
     host::{LOG_CUT_NOTICE, NixSetting, SandboxHost, SandboxRun, SandboxSettings},
     sandbox::{StageSelector, TEST_WORKER_ARGS, Tools, WorkerProgram, masks},
     sandbox_support::sandbox_or_skip,
@@ -2768,6 +2769,8 @@ impl Lab {
             uid: own.uid(),
             gid: own.gid(),
             passed: &passed,
+            sources: &[],
+            login: None,
         };
         command(&spec, inner)
     }
@@ -4588,4 +4591,174 @@ fn the_design_checkpoint() {
         "experiments failed:\n{}",
         failures.join("\n")
     );
+}
+
+// The harness home (K-4) -----------------------------------------------------
+
+/// Every entry under `root`, links not followed, as `d <path>`, `f <path>` or
+/// `l <path> -> <target>`, in order.
+fn tree(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                found.push(format!("l {name} -> {}", target.display()));
+            } else if kind.is_dir() {
+                found.push(format!("d {name}"));
+                pending.push(path);
+            } else {
+                found.push(format!("f {name}"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A first run's scripted harness leaves files in the home; a second run, with
+/// two sources (a folder with a link inside, and a file whose text holds the
+/// operator's home), a third that is gone by the time the run starts, and a
+/// `rewrite` file, finds the home holding exactly the copies and the rewritten
+/// text, and nothing of the first run.
+#[test]
+fn the_home_is_rebuilt() {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::the_home_is_rebuilt") else {
+        return;
+    };
+    if let Err(reason) = the_home_is_rebuilt_in(&kit.tools) {
+        panic!("{reason}");
+    }
+}
+
+fn the_home_is_rebuilt_in(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let leave = "echo first > \"$HOME/first-run.txt\"\nmkdir -p \"$HOME/.claude/skills\"\n\
+                 echo stale > \"$HOME/.claude/skills/stale\"\nexit 0\n";
+    let mut host = fixture.host(scripted(leave));
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    drop(host);
+    ensure!(
+        present(&fixture.home().join("first-run.txt")),
+        "the first run left nothing in the home"
+    );
+
+    let sources = fixture.scratch.path().join("sources");
+    let folder = sources.join("skills");
+    fs::create_dir_all(folder.join("inner")).expect("a source folder");
+    fs::write(folder.join("a.txt"), "a").expect("a file");
+    fs::write(folder.join("inner/b.txt"), "b").expect("a file");
+    symlink("a.txt", folder.join("ln")).expect("a link");
+    symlink("/nonexistent", folder.join("dangling")).expect("a link");
+    let operator = fixture.scratch.path().join("operator");
+    let file = sources.join("cfg.json");
+    fs::write(
+        &file,
+        format!("{{\"dir\":\"{}/.claude\"}}", operator.display()),
+    )
+    .expect("a file");
+    let gone = sources.join("gone.txt");
+    fs::write(&gone, "gone").expect("a file");
+
+    let mut settings = fixture.settings(scripted("exit 0"));
+    settings.operator_home = operator;
+    settings
+        .harnesses
+        .get_mut(HARNESS)
+        .expect("the harness")
+        .rewrite = vec![PathBuf::from(".claude/cfg.json")];
+    settings.home_sources.insert(
+        HARNESS.to_owned(),
+        [
+            (&folder, ".claude/skills"),
+            (&file, ".claude/cfg.json"),
+            (&gone, ".gone.txt"),
+        ]
+        .map(|(source, target)| HomeSource {
+            source: source.clone(),
+            target: PathBuf::from(target),
+        })
+        .to_vec(),
+    );
+    let mut host = SandboxHost::new(settings);
+    // Gone after the host started, before the run did.
+    fs::remove_file(&gone).expect("the source goes");
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    let wanted = [
+        "d .claude",
+        "d .claude/skills",
+        "d .claude/skills/inner",
+        "f .claude/cfg.json",
+        "f .claude/skills/a.txt",
+        "f .claude/skills/inner/b.txt",
+        "l .claude/skills/dangling -> /nonexistent",
+        "l .claude/skills/ln -> a.txt",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let found = tree(&fixture.home());
+    ensure!(
+        found == wanted,
+        "the home holds {found:#?}, not {wanted:#?}"
+    );
+    let text = read_text(&fixture.home().join(".claude/cfg.json"));
+    ensure!(
+        text == format!("{{\"dir\":\"{}/.claude\"}}", fixture.home().display()),
+        "the rewritten file reads {text:?}"
+    );
+    ensure!(fixture.packed(), "pack did not run after the harness");
+
+    // An imported login's file is in `prepare`'s sandbox alone, at its own
+    // name, and the import runs there with its caches in the sandbox's /tmp
+    // after the home is filled; a failing import fails `prepare`.
+    let logins = fixture.factory.join("logins").join(HARNESS);
+    fs::create_dir_all(&logins).expect("the login's folder");
+    fs::write(logins.join("auth.json"), "{\"kept\":true}").expect("the login");
+    let import = |script: &str| {
+        let mut settings = fixture.settings(scripted("exit 0"));
+        let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
+        spec.login = Some(Login::Imported {
+            command: vec!["signin".to_owned()],
+            export: vec!["export".to_owned()],
+            import: ["/bin/sh", "-c", script, "import"]
+                .map(str::to_owned)
+                .to_vec(),
+        });
+        SandboxHost::new(settings)
+    };
+    let mut host =
+        import("cat \"$1\" > \"$HOME/imported\"\necho \"$XDG_CACHE_HOME\" > \"$HOME/xdg\"");
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    ensure!(
+        tree(&fixture.home()) == ["f imported", "f xdg"],
+        "the home holds {:?}",
+        tree(&fixture.home())
+    );
+    ensure!(
+        read_text(&fixture.home().join("imported")) == "{\"kept\":true}",
+        "the import did not read the login's file"
+    );
+    ensure!(
+        read_text(&fixture.home().join("xdg")).starts_with("/tmp/"),
+        "the import's cache is not in /tmp"
+    );
+    let mut host = import("exit 5");
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Failed(HostFailure::PrepareFailed),
+    )?;
+    Ok(())
 }

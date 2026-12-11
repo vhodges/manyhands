@@ -224,7 +224,8 @@ mod linux {
     use serde::{Deserialize, Serialize};
 
     use super::super::{
-        ExchangeBounds, FactoryIdentity, HostFailure, RunRequest, WorkerFolders, prepare_worker,
+        ExchangeBounds, FactoryIdentity, HomePlan, HostFailure, RunRequest, WorkerFolders,
+        prepare_worker,
         process::{KeyringCall, inheritable, keyring_call, set_parent_death_signal},
         sandbox::{ABSENT_VARIABLES, Arch, seccomp_program},
         worker::pack_worker_within,
@@ -279,6 +280,9 @@ mod linux {
         prompt: String,
         harness: String,
         model: Option<String>,
+        /// A request an earlier host wrote has no plan: it fills nothing.
+        #[serde(default)]
+        home: HomePlan,
         bounds: BoundsFile,
     }
 
@@ -312,6 +316,7 @@ mod linux {
             prompt: request.prompt.clone(),
             harness: request.harness.clone(),
             model: request.model.clone(),
+            home: request.home.clone(),
             bounds: BoundsFile {
                 ref_bytes: bounds.ref_bytes,
                 ref_lines: bounds.ref_lines,
@@ -393,6 +398,7 @@ mod linux {
             prompt: file.prompt,
             harness: file.harness,
             model: file.model,
+            home: file.home,
         };
         let bounds = ExchangeBounds {
             ref_bytes: file.bounds.ref_bytes,

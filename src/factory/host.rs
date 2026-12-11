@@ -48,13 +48,13 @@ use std::{
 use time::OffsetDateTime;
 
 use super::{
-    ExchangeBounds, FactoryIdentity, HarnessSpec, HomeSource, HostFailure, RunEnd, RunRequest,
-    WorkerFolders, WorkerHost, WorkerRun,
+    ExchangeBounds, FactoryIdentity, HarnessSpec, HomeBounds, HomePlan, HomeSource, HostFailure,
+    Login, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
     process::{self, signal_group, signal_process},
     sandbox::{
-        Blocked, HARNESS_FOLDERS, Mask, Mount, PASSED_VARIABLES, PROGRAM_IN_SANDBOX, SET_VARIABLES,
-        SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts, WorkerProgram, command, masks,
-        resolv_target,
+        Blocked, HARNESS_FOLDERS, LoginMount, Mask, Mount, PASSED_VARIABLES, PROGRAM_IN_SANDBOX,
+        SET_VARIABLES, SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts, WorkerProgram,
+        command, masks, resolv_target,
     },
     stage::{ProbeReport, ProbeTargets, write_worker_request},
 };
@@ -123,9 +123,7 @@ struct Config {
     tools: Tools,
     program: WorkerProgram,
     harnesses: BTreeMap<String, HarnessSpec>,
-    #[expect(dead_code, reason = "Task 3's `start_run` fills the home plan from it")]
     operator_home: PathBuf,
-    #[expect(dead_code, reason = "Task 3's `start_run` fills the home plan from it")]
     home_sources: BTreeMap<String, Vec<HomeSource>>,
     read_only: Vec<PathBuf>,
     nix: NixSetting,
@@ -718,7 +716,65 @@ impl Folders {
     }
 }
 
+/// What `prepare`'s sandbox mounts for the run's home: the sources that exist
+/// when the run starts, in the order of its home plan's targets, and the
+/// imported login's file.
+#[derive(Default)]
+struct HomeMounts {
+    sources: Vec<PathBuf>,
+    login: Option<LoginMount>,
+}
+
 impl Config {
+    /// The home plan of a run of `spec` (K-4), and what its `prepare`
+    /// mounts to carry it out: the harness's allowed `home_sources` that
+    /// exist now (a source gone since the host started is left out, so its
+    /// target and mount are too), its `rewrite`, a shared login's links, its
+    /// cleared caches and an imported login's import command.
+    fn home_of(&self, spec: &HarnessSpec) -> (HomePlan, HomeMounts) {
+        let existing: Vec<&HomeSource> = self
+            .home_sources
+            .get(&spec.name)
+            .into_iter()
+            .flatten()
+            .filter(|source| source.source.exists())
+            .collect();
+        let (links, import, login) = match &spec.login {
+            Some(Login::Shared { links, .. }) => (links.clone(), None, None),
+            Some(Login::Imported { import, .. }) => (
+                Vec::new(),
+                Some(import.clone()),
+                Some(LoginMount::File(
+                    self.directory
+                        .join("logins")
+                        .join(&spec.name)
+                        .join("auth.json"),
+                )),
+            ),
+            Some(Login::Token { .. }) | None => (Vec::new(), None, None),
+        };
+        let plan = HomePlan {
+            operator_home: self.operator_home.clone(),
+            targets: existing
+                .iter()
+                .map(|source| source.target.clone())
+                .collect(),
+            rewrite: spec.rewrite.clone(),
+            links,
+            cleared_caches: spec.cleared_caches.clone(),
+            import,
+            bounds: HomeBounds::default(),
+        };
+        let mounts = HomeMounts {
+            sources: existing
+                .iter()
+                .map(|source| source.source.clone())
+                .collect(),
+            login,
+        };
+        (plan, mounts)
+    }
+
     /// Spawns one stage of `request`'s worker. `Err` is the reason it was
     /// not started, in plain words that name no path; the stage never ran.
     fn spawn_stage(
@@ -728,6 +784,7 @@ impl Config {
         log: &Log,
         deadline: Option<OffsetDateTime>,
         addresses: Option<&[Blocked]>,
+        home: &HomeMounts,
     ) -> Result<Stage, &'static str> {
         let folders = Folders::of(request).ok_or("the worker's folders are not usable")?;
         // The files of an earlier stage, as files only: a folder left there
@@ -779,6 +836,17 @@ impl Config {
             uid: self.uid,
             gid: self.gid,
             passed: &self.passed,
+            // What the home needs is `prepare`'s alone.
+            sources: if shape == Shape::Prepare {
+                &home.sources
+            } else {
+                &[]
+            },
+            login: if shape == Shape::Prepare {
+                home.login.clone()
+            } else {
+                None
+            },
         };
         start_process(
             &command(&spec, &inner),
@@ -960,6 +1028,8 @@ struct RunState {
     addresses: Option<Vec<Blocked>>,
     /// The harness's status, once it has ended.
     harness: Option<i32>,
+    /// What `prepare` mounts for the home, as read when the run started.
+    home: HomeMounts,
     /// `end` was asked: the harness no longer follows `prepare`.
     ending: bool,
     end: Option<RunEnd>,
@@ -989,6 +1059,7 @@ impl RunState {
             &log,
             deadline,
             self.addresses.as_deref(),
+            &self.home,
         ) {
             Ok(stage) => self.stage = Some(stage),
             Err(reason) => {
@@ -1166,6 +1237,7 @@ impl SandboxRun {
                 stage: None,
                 addresses: None,
                 harness: None,
+                home: HomeMounts::default(),
                 ending: false,
                 end: Some(end),
             })),
@@ -1255,9 +1327,14 @@ impl SandboxHost {
     /// rather than a boxed [`WorkerRun`], which the host's own tests need to
     /// reach the run's state and to end it through [`SandboxRun::end`].
     pub fn start_run(&mut self, run: &RunRequest) -> Result<SandboxRun, HostFailure> {
-        if !self.shared.config.harnesses.contains_key(&run.harness) {
+        let Some(spec) = self.shared.config.harnesses.get(&run.harness) else {
             return Err(HostFailure::HarnessFailed);
-        }
+        };
+        // The plan is the host's, whatever the request carried.
+        let (home, mounts) = self.shared.config.home_of(spec);
+        let mut filled = run.clone();
+        filled.home = home;
+        let run = &filled;
         let ended = |shared: &Rc<Shared>| -> Result<SandboxRun, HostFailure> {
             Ok(SandboxRun::ended(
                 Rc::clone(shared),
@@ -1279,6 +1356,7 @@ impl SandboxHost {
             // does: `finished` never waits on `ip`.
             addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
+            home: mounts,
             ending: false,
             end: None,
         };
@@ -1335,7 +1413,14 @@ impl WorkerHost for SandboxHost {
         let log = Log::open(&self.log_path(run)).map_err(|_| failure)?;
         let config = &self.shared.config;
         let deadline = later(config.clock.now(), config.pack_deadline);
-        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, deadline, None) {
+        let mut stage = match config.spawn_stage(
+            run,
+            Shape::Pack,
+            &log,
+            deadline,
+            None,
+            &HomeMounts::default(),
+        ) {
             Ok(stage) => stage,
             Err(reason) => {
                 log.note("pack", reason);
@@ -1468,6 +1553,7 @@ impl ScratchWorker {
             prompt: String::new(),
             harness: String::new(),
             model: None,
+            home: HomePlan::default(),
         };
         Some(ScratchWorker {
             mounts,
@@ -1506,6 +1592,8 @@ impl ScratchWorker {
             uid: build.uid,
             gid: build.gid,
             passed: build.passed,
+            sources: &[],
+            login: None,
         }
     }
 
