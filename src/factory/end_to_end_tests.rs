@@ -583,8 +583,8 @@ mod sandboxed {
     /// The harness every agent of the run names.
     const HARNESS: &str = "scripted";
     /// How long the run is given: a run that never ends fails the test
-    /// instead of hanging it.
-    const SANDBOX_RUN: Duration = Duration::from_secs(60);
+    /// instead of hanging it. The bound must allow for the parallel fast tier's load, where the run took more than 60 s; the green path returns as soon as the run is published.
+    const SANDBOX_RUN: Duration = Duration::from_secs(300);
 
     /// The harness's side of the run, in the test binary mounted as the worker
     /// program (R-11): works in the ticket's worktree (the sandbox's working
