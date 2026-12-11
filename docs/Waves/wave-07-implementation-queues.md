@@ -105,13 +105,13 @@ Planned on 2026-12-09 as one Cycle (its decision 1), with the documents the owne
 
 Split on 2026-12-09 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle builds the sandbox, the network and the host that runs workers, and Cycle 07b the built-in harnesses, the harness home, `factory login` and `factory follow`. It can run alongside Cycle 06c. Its documents, approved by the owner on 2026-12-10 (its decision 21): [Cycle 07](../Cycles/wave-07-cycle-07-workers-sandbox.md), [design](../plans/2026-12-09-wave-07-cycle-07-workers-sandbox-design.md) and [plan](../plans/2026-12-09-wave-07-cycle-07-workers-sandbox-implementation.md).
 
-- [ ] The bubblewrap sandbox by allow-list, with a seccomp filter on the kernel keyring, and the pasta network with `ip` rules for the host's and the link-local addresses
-- [ ] The sandbox host: the worker's side in the sandbox, ending a run, and `factory run` given its host
-- [ ] Per-worker caches and build output; only the Nix store shared, and the Nix daemon only by opt-in for an untrusted operator
-- [ ] The returned pack's bounds: no deltas, and its inflated size
-- [ ] A custom harness, `sandbox_paths` with credentials masked, and one log per run
-- [ ] `factory check`'s sandbox probes; bubblewrap, passt and iproute2 in Devenv and the Build workflow
-- [ ] Reviewed and closed
+- [x] The bubblewrap sandbox by allow-list, with a seccomp filter on the kernel keyring, and the pasta network with `ip` rules for the host's and the link-local addresses
+- [x] The sandbox host: the worker's side in the sandbox, ending a run, and `factory run` given its host
+- [x] Per-worker caches and build output; only the Nix store shared, and the Nix daemon only by opt-in for an untrusted operator
+- [x] The returned pack's bounds: no deltas, and its inflated size
+- [x] A custom harness, `sandbox_paths` with credentials masked, and one log per run
+- [x] `factory check`'s sandbox probes; bubblewrap, passt and iproute2 in Devenv and the Build workflow
+- [x] Reviewed and closed (merged 2026-12-11 at `add81c63`)
 
 ### Cycle 07b, vh-d0s9y: Workers: harnesses, harness homes and logins
 
