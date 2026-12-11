@@ -1557,6 +1557,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         options: &[WATCH, FACTORY_TICKET],
         kind: Kind::Read,
     },
+    CommandSpec {
+        resource: "factory",
+        verb: "check",
+        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
 ];
 
 pub fn find(resource: &str, verb: &str) -> Option<&'static CommandSpec> {

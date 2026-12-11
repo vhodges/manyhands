@@ -7,6 +7,7 @@
 //! this directory's store with the process's liveness (R-22); the machine's
 //! lock is a second witness that only says when another holds it.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -106,6 +107,18 @@ fn private(_: &fs::Metadata) -> bool {
 /// Reads what the factory at `directory` is. `lock` is the machine's lock
 /// file (none where it cannot be tested).
 pub fn status(directory: &Path, lock: Option<&Path>, probe: &dyn ProcessProbe) -> FactoryStatus {
+    status_with_harnesses(directory, lock, probe, None)
+}
+
+/// [`status`], with the harnesses this machine can run: an agent whose
+/// harness is not among them shows as paused with `harness_unavailable`.
+/// With `None`, no agent is paused for its harness.
+pub fn status_with_harnesses(
+    directory: &Path,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    harnesses: Option<&BTreeSet<String>>,
+) -> FactoryStatus {
     let mut status = FactoryStatus {
         directory: directory.to_owned(),
         set_up: false,
@@ -159,7 +172,7 @@ pub fn status(directory: &Path, lock: Option<&Path>, probe: &dyn ProcessProbe) -
         .then(|| RepositoryService::open_at(&data).ok())
         .flatten();
     let surveyed = match (&service, &store) {
-        (Some(service), Some(store)) => survey(service, store, &config, directory).ok(),
+        (Some(service), Some(store)) => survey(service, store, &config, directory, harnesses).ok(),
         _ => None,
     };
     let polls = store

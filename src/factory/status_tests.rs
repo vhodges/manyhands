@@ -7,6 +7,7 @@
 
 #![cfg(unix)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -15,7 +16,7 @@ use super::dispatcher_tests::{AGENT, Kind, TestClock, World, agent_path};
 use super::table_tests::{Checks, Rows};
 use super::{
     Candidate, FactoryLock, FactoryStore, IdleReason, PauseReason, RepositoryState, SkipReason,
-    prepare_directory, read_factory_config, running, status,
+    prepare_directory, read_factory_config, running, status, status_with_harnesses,
 };
 use crate::repository::ProcessProbe;
 
@@ -295,6 +296,49 @@ fn status_of_a_factory() {
         rows.checked("a set-up factory", checks);
     }
     rows.finish();
+}
+
+/// With the harnesses this machine can run, `status_with_harnesses` shows an
+/// agent whose harness is not among them paused, and its worker idle for it;
+/// with the harness, or with none given, nothing is paused (K-12).
+#[test]
+fn status_with_the_harnesses_the_machine_runs() {
+    let world = World::build(
+        &[("x", Kind::Ready)],
+        &[("implementer", &["Ada"]), ("reviewer", &["Grace"])],
+        None,
+    );
+    let probe = Pids(vec![]);
+    let lock = world.lock_path();
+    let paused = |harnesses: Option<&[&str]>| {
+        let set: Option<BTreeSet<String>> =
+            harnesses.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+        let seen = status_with_harnesses(&world.directory, Some(&lock), &probe, set.as_ref());
+        (
+            seen.paused,
+            seen.workers
+                .iter()
+                .map(|worker| worker.idle)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let unavailable = |agent: &str| {
+        (
+            agent.to_owned(),
+            "x".to_owned(),
+            PauseReason::HarnessUnavailable,
+        )
+    };
+    assert_eq!(
+        paused(Some(&["codex"])),
+        (
+            vec![unavailable("implementer"), unavailable("reviewer")],
+            vec![Some(IdleReason::Paused), Some(IdleReason::Paused)]
+        ),
+        "a set that lacks claude"
+    );
+    assert!(paused(Some(&["claude"])).0.is_empty(), "a set with claude");
+    assert!(paused(None).0.is_empty(), "no set");
 }
 
 /// Whether a dispatcher runs is this directory's store (a start, no stop, a

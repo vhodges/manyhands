@@ -98,7 +98,8 @@
               "empty_list",
               "invalid_worker_name",
               "dispatcher_name",
-              "duplicate_worker"
+              "duplicate_worker",
+              "invalid_sandbox_path"
             ]
           }
         }
@@ -320,7 +321,8 @@
               "workflow_hidden",
               "agent_invalid",
               "agent_waiting",
-              "agent_hidden"
+              "agent_hidden",
+              "harness_unavailable"
             ]
           }
         }

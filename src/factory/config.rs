@@ -7,16 +7,22 @@
 //! because it keeps the file's order, which `toml::Table` does not.
 
 use std::{
-    collections::HashSet,
-    fs::{File, OpenOptions},
+    collections::{BTreeSet, HashSet},
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use super::{DISPATCHER_NAME, RepositoryUrl, agent::is_valid_name, is_factory_address};
+use super::{
+    DISPATCHER_NAME, RepositoryUrl,
+    agent::is_valid_name,
+    is_factory_address,
+    sandbox::{MOUNTED, is_executable_file},
+};
 use crate::canonical::is_valid_identity;
 
 /// The settings file's name in the factory directory.
@@ -46,6 +52,12 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## Seconds between polls, from 60 to 86400. The default is 300.
 # poll_interval_seconds = 300
 ##
+## Folders besides the system's that a worker's sandbox may read, as absolute paths: a toolchain, say. Not the factory directory, the Manyhands data directory, your home folder or a folder with credentials in it; a folder under your home is fine. A folder that holds the Nix daemon's socket (`/nix`, `/nix/var`) is refused unless `nix_daemon` is true: it holds the Nix daemon's socket, so set `nix_daemon = true` to share it. A file in one named like a credential file (`.npmrc`, `credentials`, ...) is hidden from the worker.
+# sandbox_paths = [\"/opt/toolchains\"]
+##
+## Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`. A user the daemon trusts is as powerful as root over Nix builds, so leave it off unless you need it. The default is false.
+# nix_daemon = false
+##
 ## One table per repository. The name is the clone's folder: lower case letters, digits and `-`, starting with a letter. The url is an SSH URL.
 # [[repository]]
 # name = \"hub\"
@@ -54,6 +66,11 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## One table per agent that runs here, named as its file in the repository's definitions is. Each worker has a name of its own across all agents: letters, digits, spaces, `.`, `-` and `_`, starting with a letter. `Manyhands Factory` is the dispatcher's.
 # [agents.implementer]
 # workers = [\"Grace Hopper\", \"Ada\"]
+##
+## One table per harness an agent's `harness` may name. `command` is the program and its arguments, run with no shell: one argument holds `{prompt}`, any may hold `{worktree}`. `model_args` are put right after the program when the agent names a model; `{model}` stands for it. Without `model_args` the model is not passed.
+# [harness.my-tool]
+# command = [\"my-tool\", \"--dir\", \"{worktree}\", \"{prompt}\"]
+# model_args = [\"--model\", \"{model}\"]
 ";
 
 /// A parsed, valid `factory.toml`.
@@ -69,6 +86,350 @@ pub struct FactoryConfig {
     pub repositories: Vec<RepositoryEntry>,
     /// The agents that run here and their workers, in file order.
     pub agents: Vec<AgentWorkers>,
+    /// The `[harness.<name>]` tables, in file order.
+    pub harnesses: Vec<HarnessSpec>,
+    /// The `sandbox_paths`, as the file wrote them (absolute, no `.` or `..`
+    /// component): [`refuse_sandbox_paths`] judges them against the machine.
+    pub sandbox_paths: Vec<PathBuf>,
+    /// Whether the sandbox may reach the Nix daemon; false when the file does
+    /// not say.
+    pub nix_daemon: bool,
+}
+
+impl FactoryConfig {
+    /// What a factory with no `factory.toml` runs on, for `factory check`,
+    /// which needs no `factory setup`: no repository, agent, harness or
+    /// `sandbox_paths`, and no Nix daemon.
+    pub fn without_file() -> FactoryConfig {
+        FactoryConfig {
+            operator: String::new(),
+            notify: None,
+            poll_interval: Duration::from_secs(DEFAULT_INTERVAL),
+            repositories: Vec::new(),
+            agents: Vec::new(),
+            harnesses: Vec::new(),
+            sandbox_paths: Vec::new(),
+            nix_daemon: false,
+        }
+    }
+}
+
+/// One `[harness.<name>]` table: how the factory runs an agent's harness.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessSpec {
+    /// The name an agent's `harness` key gives.
+    pub name: String,
+    /// The program and its arguments; one holds `{prompt}`, any may hold
+    /// `{worktree}`.
+    pub command: Vec<String>,
+    /// What goes after the program when the agent names a model, each argument
+    /// possibly holding `{model}`; empty when the table has none.
+    pub model_args: Vec<String>,
+}
+
+impl HarnessSpec {
+    /// The command to run, with no shell: `command` with `{prompt}` and
+    /// `{worktree}` replaced in every argument and, when the agent names a
+    /// `model` and the table has `model_args`, those with `{model}` replaced
+    /// put right after the program (R-7). Each replaced text is put in once,
+    /// as it is: a prompt that holds `{worktree}` keeps it.
+    pub fn expand(&self, prompt: &str, worktree: &Path, model: Option<&str>) -> Vec<OsString> {
+        let values: [(&str, &OsStr); 2] = [
+            ("prompt", OsStr::new(prompt)),
+            ("worktree", worktree.as_os_str()),
+        ];
+        let mut command = self.command.iter().map(|argument| fill(argument, &values));
+        let mut expanded: Vec<OsString> = command.next().into_iter().collect();
+        if let Some(model) = model {
+            let values = [("model", OsStr::new(model))];
+            expanded.extend(
+                self.model_args
+                    .iter()
+                    .map(|argument| fill(argument, &values)),
+            );
+        }
+        expanded.extend(command);
+        expanded
+    }
+}
+
+/// `template` with each `{name}` of `values` replaced, in one pass.
+fn fill(template: &str, values: &[(&str, &OsStr)]) -> OsString {
+    let mut filled = OsString::new();
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        filled.push(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let known = values.iter().find(|(name, _)| {
+            tail.strip_prefix(name)
+                .is_some_and(|after| after.starts_with('}'))
+        });
+        match known {
+            Some((name, value)) => {
+                filled.push(value);
+                rest = &tail[name.len() + 1..];
+            }
+            None => {
+                filled.push("{");
+                rest = tail;
+            }
+        }
+    }
+    filled.push(rest);
+    filled
+}
+
+/// Whether `argument` may be in a harness command: not empty, no control
+/// character, and no brace but those of the `allowed` placeholders.
+fn valid_argument(argument: &str, allowed: &[&str]) -> bool {
+    if argument.is_empty() || argument.chars().any(char::is_control) {
+        return false;
+    }
+    let mut rest = argument;
+    while let Some(at) = rest.find(['{', '}']) {
+        let tail = &rest[at..];
+        let name = allowed.iter().find(|name| {
+            tail.strip_prefix('{')
+                .and_then(|inner| inner.strip_prefix(**name))
+                .is_some_and(|after| after.starts_with('}'))
+        });
+        match name {
+            Some(name) => rest = &tail[name.len() + 2..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Whether `text` may be a `sandbox_paths` entry as far as the text goes:
+/// absolute (a leading `/`, whatever the platform), with no `.` or `..`
+/// component and no control character. The machine decides the rest, in
+/// [`refuse_sandbox_paths`].
+fn valid_sandbox_path(text: &str) -> bool {
+    text.starts_with('/')
+        && !text.chars().any(char::is_control)
+        && !text.split('/').any(|part| part == "." || part == "..")
+}
+
+/// The folders on this machine a `sandbox_paths` entry must not be, hold or
+/// lie in: the ones the operator's own tools give.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedRoots {
+    /// The factory directory.
+    pub factory_directory: PathBuf,
+    /// The operator's home folder: an entry may not be or hold it, but may lie
+    /// under it.
+    pub home: PathBuf,
+    /// The operator's Manyhands data directory, when there is one.
+    pub data_directory: Option<PathBuf>,
+}
+
+/// The folder the sandbox mounts, when `nix_daemon` is true, to reach the Nix
+/// daemon's socket.
+pub(super) const NIX_DAEMON_DIRECTORY: &str = "/nix/var/nix/daemon-socket";
+
+/// The folders no entry may be, hold or lie in, whatever else is said.
+const SYSTEM_REFUSED: [&str; 5] = ["/proc", "/sys", "/dev", "/run", "/tmp"];
+
+/// What is refused under the home: the credentials and logins of the tools an
+/// operator uses.
+const CREDENTIAL_PATHS: [&str; 22] = [
+    ".ssh",
+    ".gnupg",
+    ".config/gh",
+    ".git-credentials",
+    ".netrc",
+    ".aws",
+    ".config/gcloud",
+    ".kube",
+    ".docker",
+    ".password-store",
+    ".local/share/keyrings",
+    ".mozilla",
+    ".config/chromium",
+    ".config/google-chrome",
+    ".config/herdr",
+    ".claude",
+    ".claude.json",
+    ".codex",
+    ".local/share/opencode",
+    ".config/opencode",
+    ".cache/opencode",
+    ".local/state/opencode",
+];
+
+/// The credential and login paths under `home` that `sandbox_paths` may not
+/// reach, as `factory check` shows that the sandbox hides each that exists.
+#[cfg(target_os = "linux")]
+pub(super) fn credential_paths(home: &Path) -> Vec<PathBuf> {
+    CREDENTIAL_PATHS
+        .iter()
+        .map(|name| home.join(name))
+        .collect()
+}
+
+/// The `sandbox_paths` entries of `config` the sandbox may mount (K-11): each
+/// existing entry with its links resolved, in the file's order. An entry that
+/// does not exist is left out, not a problem here: the start check fails on
+/// it (R-6). One that is, holds or lies in the factory directory, the data
+/// directory, a credential path under the home or `/proc`, `/sys`, `/dev`,
+/// `/run` or `/tmp`, or that is or holds the home, or, when `nix_daemon` is
+/// false, that is, holds or lies in the Nix daemon's socket folder (`/nix` or
+/// `/nix/var` would mount it whatever `nix_daemon` says), is refused with
+/// `invalid_sandbox_path` at `sandbox_paths[<index>]`; an entry under the home
+/// is allowed. Every folder of `roots` is resolved here, so a caller may give
+/// it as a link; one that cannot be resolved is compared as it is given.
+pub fn refuse_sandbox_paths(
+    config: &FactoryConfig,
+    roots: &RefusedRoots,
+) -> Result<Vec<PathBuf>, Vec<ConfigProblem>> {
+    refuse_with(
+        config,
+        roots,
+        &SYSTEM_REFUSED,
+        Path::new(NIX_DAEMON_DIRECTORY),
+    )
+}
+
+/// [`refuse_sandbox_paths`] with the system folders and the Nix daemon's
+/// socket folder given, so that a test may keep its folders in `/tmp`.
+pub(super) fn refuse_with(
+    config: &FactoryConfig,
+    roots: &RefusedRoots,
+    system: &[&str],
+    nix_daemon_directory: &Path,
+) -> Result<Vec<PathBuf>, Vec<ConfigProblem>> {
+    let home = fs::canonicalize(&roots.home).unwrap_or_else(|_| roots.home.clone());
+    let mut refused = given_and_resolved(&roots.factory_directory);
+    refused.extend(
+        roots
+            .data_directory
+            .iter()
+            .flat_map(|path| given_and_resolved(path)),
+    );
+    for name in CREDENTIAL_PATHS {
+        refused.extend(given_and_resolved(&home.join(name)));
+    }
+    for folder in system {
+        refused.extend(given_and_resolved(Path::new(folder)));
+    }
+    // Without `nix_daemon` the socket stays out of the sandbox, which an
+    // entry that holds it (judged by components) would mount.
+    let nix_daemon = if config.nix_daemon {
+        Vec::new()
+    } else {
+        given_and_resolved(nix_daemon_directory)
+    };
+    let mut allowed = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in config.sandbox_paths.iter().enumerate() {
+        let resolved = match fs::canonicalize(entry) {
+            Ok(resolved) => resolved,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => {
+                problems.push(sandbox_path_problem(index));
+                continue;
+            }
+        };
+        let related = |other: &PathBuf| resolved.starts_with(other) || other.starts_with(&resolved);
+        if refused.iter().any(related)
+            || nix_daemon.iter().any(related)
+            || resolved == home
+            || home.starts_with(&resolved)
+        {
+            problems.push(sandbox_path_problem(index));
+        } else {
+            allowed.push(resolved);
+        }
+    }
+    if problems.is_empty() {
+        Ok(allowed)
+    } else {
+        Err(problems)
+    }
+}
+
+fn sandbox_path_problem(index: usize) -> ConfigProblem {
+    ConfigProblem {
+        key: format!("sandbox_paths[{index}]"),
+        code: ConfigProblemCode::InvalidSandboxPath,
+    }
+}
+
+/// `path` as given and, when it resolves to another, as resolved.
+fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![path.to_owned()];
+    if let Ok(resolved) = fs::canonicalize(path)
+        && resolved != path
+    {
+        paths.push(resolved);
+    }
+    paths
+}
+
+/// The harnesses of `config` this machine can run (K-12): those whose program
+/// (the first argument of `command`) is a regular executable file, as an
+/// absolute path or found on the absolute entries of `path`, both where it is
+/// found and with its links resolved lying in a folder the sandbox mounts or
+/// in one of the `allowed` entries (as [`refuse_sandbox_paths`] answers them).
+pub fn runnable_harnesses(
+    config: &FactoryConfig,
+    allowed: &[PathBuf],
+    path: &OsStr,
+) -> BTreeSet<String> {
+    config
+        .harnesses
+        .iter()
+        .filter(|harness| {
+            harness
+                .command
+                .first()
+                .is_some_and(|program| program_is_mounted(program, allowed, path))
+        })
+        .map(|harness| harness.name.clone())
+        .collect()
+}
+
+/// Whether the sandbox finds `program` running: the first candidate it can
+/// see is an executable regular file. Inside the sandbox a program is found
+/// through the sandbox's own folders, so a candidate counts only when the path
+/// it is found at lies, by its components, in a mounted folder or an allowed
+/// entry, and its fully resolved path lies in one too. A candidate the sandbox
+/// cannot see, such as one in `~/.local/bin`, is passed over for a later one
+/// that it can.
+fn program_is_mounted(program: &str, allowed: &[PathBuf], path: &OsStr) -> bool {
+    let named = Path::new(program);
+    let seen = |candidate: &Path| {
+        is_executable_file(candidate)
+            && lies_in_mounted(candidate, allowed)
+            && fs::canonicalize(candidate).is_ok_and(|resolved| lies_in_mounted(&resolved, allowed))
+    };
+    if named.is_absolute() {
+        seen(named)
+    } else if program.contains('/') {
+        false
+    } else {
+        std::env::split_paths(path)
+            .filter(|directory| directory.is_absolute())
+            .any(|directory| seen(&directory.join(program)))
+    }
+}
+
+/// Whether `path`, as written, lies in a folder the sandbox mounts or in an
+/// allowed entry. A `..` component makes the written path say nothing.
+fn lies_in_mounted(path: &Path, allowed: &[PathBuf]) -> bool {
+    !path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+        && (MOUNTED.iter().any(|folder| path.starts_with(folder))
+            || allowed.iter().any(|entry| path.starts_with(entry)))
 }
 
 /// One `[[repository]]` table.
@@ -133,11 +494,13 @@ pub enum ConfigProblemCode {
     DispatcherName,
     /// A worker's name used twice.
     DuplicateWorker,
+    /// A `sandbox_paths` entry the sandbox may not mount.
+    InvalidSandboxPath,
 }
 
 impl ConfigProblemCode {
     /// Every code, in the order the design lists them.
-    pub const ALL: [ConfigProblemCode; 20] = [
+    pub const ALL: [ConfigProblemCode; 21] = [
         Self::MissingFile,
         Self::NotRegular,
         Self::TooLarge,
@@ -158,6 +521,7 @@ impl ConfigProblemCode {
         Self::InvalidWorkerName,
         Self::DispatcherName,
         Self::DuplicateWorker,
+        Self::InvalidSandboxPath,
     ];
 
     /// The published snake-case text.
@@ -183,6 +547,7 @@ impl ConfigProblemCode {
             Self::InvalidWorkerName => "invalid_worker_name",
             Self::DispatcherName => "dispatcher_name",
             Self::DuplicateWorker => "duplicate_worker",
+            Self::InvalidSandboxPath => "invalid_sandbox_path",
         }
     }
 }
@@ -278,6 +643,9 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
     let mut interval = None;
     let mut repositories = None;
     let mut agents = Vec::new();
+    let mut harnesses = Vec::new();
+    let mut sandbox_paths = Vec::new();
+    let mut nix_daemon = false;
     for (key, item) in document.iter() {
         match key {
             "operator" => operator = reader.operator(item),
@@ -285,6 +653,9 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
             "poll_interval_seconds" => interval = reader.interval(item),
             "repository" => repositories = Some(reader.repositories(item)),
             "agents" => agents = reader.agents(item),
+            "harness" => harnesses = reader.harnesses(item),
+            "sandbox_paths" => sandbox_paths = reader.sandbox_paths(item),
+            "nix_daemon" => nix_daemon = reader.nix_daemon(item).unwrap_or(false),
             other => reader.add(other, ConfigProblemCode::UnknownKey),
         }
     }
@@ -305,6 +676,9 @@ pub fn parse_factory_config(text: &str) -> Result<FactoryConfig, Vec<ConfigProbl
             poll_interval: Duration::from_secs(interval.unwrap_or(DEFAULT_INTERVAL)),
             repositories,
             agents,
+            harnesses,
+            sandbox_paths,
+            nix_daemon,
         }),
         _ => unreachable!("a key that is absent or wrong is a problem"),
     }
@@ -558,6 +932,130 @@ impl Reader {
             self.add(format!("{location}.workers"), ConfigProblemCode::MissingKey);
         }
         workers
+    }
+
+    /// Every `[harness.<name>]` table, in file order.
+    fn harnesses(&mut self, item: &Item) -> Vec<HarnessSpec> {
+        let Some(table) = item.as_table_like() else {
+            self.add("harness", ConfigProblemCode::WrongType);
+            return Vec::new();
+        };
+        let mut harnesses = Vec::new();
+        for (name, item) in table.iter() {
+            let location = format!("harness.{name}");
+            let valid = is_valid_name(name);
+            if !valid {
+                self.add(location.as_str(), ConfigProblemCode::InvalidName);
+            }
+            let Some(table) = item.as_table_like() else {
+                self.add(location, ConfigProblemCode::WrongType);
+                continue;
+            };
+            if let Some(harness) = self.harness(&location, name, table)
+                && valid
+            {
+                harnesses.push(harness);
+            }
+        }
+        harnesses
+    }
+
+    /// One harness, when the table has no problem.
+    fn harness(
+        &mut self,
+        location: &str,
+        name: &str,
+        table: &dyn TableLike,
+    ) -> Option<HarnessSpec> {
+        let before = self.problems.len();
+        let mut command = None;
+        let mut model_args = Vec::new();
+        for (key, item) in table.iter() {
+            let at = format!("{location}.{key}");
+            match key {
+                "command" => command = self.arguments(&at, item, &["prompt", "worktree"]),
+                "model_args" => {
+                    model_args = self.arguments(&at, item, &["model"]).unwrap_or_default();
+                }
+                _ => self.add(at, ConfigProblemCode::UnknownKey),
+            }
+        }
+        if !table.contains_key("command") {
+            self.add(format!("{location}.command"), ConfigProblemCode::MissingKey);
+        }
+        if self.problems.len() != before {
+            return None;
+        }
+        Some(HarnessSpec {
+            name: name.to_owned(),
+            command: command?,
+            model_args,
+        })
+    }
+
+    /// The arguments of a `command` (placeholders `{prompt}` and
+    /// `{worktree}`, one of them `{prompt}`, and not empty) or of `model_args`
+    /// (`{model}`), or the problems of the list.
+    fn arguments(&mut self, at: &str, item: &Item, allowed: &[&str]) -> Option<Vec<String>> {
+        let Some(array) = item.as_value().and_then(Value::as_array) else {
+            self.add(at, ConfigProblemCode::WrongType);
+            return None;
+        };
+        let is_command = allowed.contains(&"prompt");
+        if is_command && array.is_empty() {
+            self.add(at, ConfigProblemCode::EmptyList);
+            return None;
+        }
+        let mut arguments = Vec::new();
+        let mut valid = true;
+        for (index, value) in array.iter().enumerate() {
+            let place = format!("{at}[{index}]");
+            let Some(argument) = value.as_str() else {
+                self.add(place, ConfigProblemCode::WrongType);
+                valid = false;
+                continue;
+            };
+            if !valid_argument(argument, allowed) {
+                self.add(place, ConfigProblemCode::InvalidCommand);
+                valid = false;
+            }
+            arguments.push(argument.to_owned());
+        }
+        if is_command
+            && arguments.len() == array.len()
+            && !arguments
+                .iter()
+                .any(|argument| argument.contains("{prompt}"))
+        {
+            self.add(at, ConfigProblemCode::InvalidCommand);
+            valid = false;
+        }
+        valid.then_some(arguments)
+    }
+
+    fn sandbox_paths(&mut self, item: &Item) -> Vec<PathBuf> {
+        let Some(array) = item.as_value().and_then(Value::as_array) else {
+            self.add("sandbox_paths", ConfigProblemCode::WrongType);
+            return Vec::new();
+        };
+        let mut paths = Vec::new();
+        for (index, value) in array.iter().enumerate() {
+            let at = format!("sandbox_paths[{index}]");
+            match value.as_str() {
+                None => self.add(at, ConfigProblemCode::WrongType),
+                Some(text) if valid_sandbox_path(text) => paths.push(PathBuf::from(text)),
+                Some(_) => self.add(at, ConfigProblemCode::InvalidSandboxPath),
+            }
+        }
+        paths
+    }
+
+    fn nix_daemon(&mut self, item: &Item) -> Option<bool> {
+        let value = item.as_value().and_then(Value::as_bool);
+        if value.is_none() {
+            self.add("nix_daemon", ConfigProblemCode::WrongType);
+        }
+        value
     }
 
     fn workers(&mut self, location: &str, item: &Item) -> Option<Vec<String>> {
