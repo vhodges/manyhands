@@ -346,6 +346,8 @@ impl Fixture {
                     cleared_caches: Vec::new(),
                 },
             )]),
+            operator_home: PathBuf::new(),
+            home_sources: BTreeMap::new(),
             read_only: options.read_only,
             nix: NixSetting::Off,
             uid: own.uid(),

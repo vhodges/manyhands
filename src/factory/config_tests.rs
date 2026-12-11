@@ -1583,6 +1583,345 @@ fn refusals(wrong: &mut Vec<String>) {
     }
 }
 
+/// `refuse_home_sources` against a machine laid out in a temporary folder
+/// (K-4, R-38): what is refused as written and as resolved, what is left out
+/// for not being there, and what is allowed with its resolved source and its
+/// target in the home.
+#[cfg(unix)]
+#[test]
+fn home_sources_are_refused() {
+    use std::fs::{create_dir_all, write};
+    use std::os::unix::fs::symlink;
+
+    use super::HomeSource;
+    use super::config::refuse_home_sources_with;
+
+    /// What a row expects: the allowed sources, or the indexes refused.
+    type Refusal = Result<Vec<HomeSource>, Vec<usize>>;
+
+    let base = TempDir::new().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let (factory, data) = (home.join("factory"), home.join("data"));
+    let (outside, store) = (root.join("outside"), root.join("nix/store"));
+    let socket = root.join("nix/var/nix/daemon-socket");
+    let run = root.join("run");
+    for folder in [
+        home.join(".claude/agents/sub"),
+        home.join(".claude/commands"),
+        home.join(".agents/skills"),
+        home.join(".codex"),
+        home.join(".config/opencode/agents"),
+        home.join(".ssh/sub"),
+        home.join(".tool/a/b"),
+        home.join("work/tools"),
+        factory.join("sub"),
+        data.clone(),
+        outside.join("skills"),
+        store.clone(),
+        socket.clone(),
+        run.join("x"),
+    ] {
+        create_dir_all(folder).unwrap();
+    }
+    for file in [
+        home.join(".claude/.credentials.json"),
+        home.join(".claude.json"),
+        home.join(".claude/commands/x.md"),
+        home.join(".codex/config.toml"),
+        home.join(".tool/other"),
+        store.join("abc"),
+    ] {
+        write(file, "x").unwrap();
+    }
+    let claude_links: Vec<(&str, PathBuf)> = vec![
+        ("store-file", store.join("abc")),
+        ("to-outside", outside.join("skills")),
+        ("to-run", run.join("x")),
+        ("to-factory", factory.clone()),
+        ("to-ssh", home.join(".ssh")),
+        ("skills", home.join(".claude")),
+        ("to-credentials", home.join(".claude/.credentials.json")),
+        ("to-socket", socket.clone()),
+        ("to-home", home.clone()),
+        ("dangling", root.join("nowhere")),
+        #[cfg(target_os = "linux")]
+        ("to-proc", PathBuf::from("/proc")),
+    ];
+    for (name, target) in &claude_links {
+        symlink(target, home.join(".claude").join(name)).unwrap();
+    }
+    let roots = RefusedRoots {
+        factory_directory: factory.clone(),
+        home: home.clone(),
+        data_directory: Some(data.clone()),
+    };
+    let system: Vec<String> = [run.to_string_lossy().into_owned()]
+        .into_iter()
+        .chain(["/proc", "/sys", "/dev"].map(str::to_owned))
+        .collect();
+    let system: Vec<&str> = system.iter().map(String::as_str).collect();
+
+    let built_in = |index: usize, sources: &[&str]| {
+        let mut harness = built_in_harnesses()[index].clone();
+        harness.home_sources = own(sources);
+        harness
+    };
+    let claude = |sources: &[&str]| built_in(0, sources);
+    let codex = |sources: &[&str]| built_in(1, sources);
+    let tool = |sources: &[&str]| {
+        let mut harness = spec("tool", &["tool", "{prompt}"], &[]);
+        harness.login = Some(Login::Shared {
+            command: own(&["tool", "login"]),
+            files: vec![PathBuf::from(".tool/auth.json")],
+            links: vec![PathBuf::from(".tool/auth.json")],
+        });
+        harness.credential_files = vec![PathBuf::from(".tool/secret")];
+        harness.home_sources = own(sources);
+        harness
+    };
+    let allowed = |pairs: &[(PathBuf, &str)]| -> Refusal {
+        Ok(pairs
+            .iter()
+            .map(|(source, target)| HomeSource {
+                source: source.clone(),
+                target: PathBuf::from(target),
+            })
+            .collect())
+    };
+    let refused = |indexes: &[usize]| -> Refusal { Err(indexes.to_vec()) };
+    let outside_text = outside.join("skills").to_string_lossy().into_owned();
+    let home_text = home.to_string_lossy().into_owned();
+    let absolute_file = home
+        .join(".claude/commands/x.md")
+        .to_string_lossy()
+        .into_owned();
+
+    let mut rows: Vec<(&str, HarnessSpec, Refusal)> = vec![
+        (
+            "a built-in's own folder",
+            claude(&["~/.claude/agents"]),
+            allowed(&[(home.join(".claude/agents"), ".claude/agents")]),
+        ),
+        (
+            "a file in it, written absolute",
+            claude(&[&absolute_file]),
+            allowed(&[(home.join(".claude/commands/x.md"), ".claude/commands/x.md")]),
+        ),
+        (
+            "another built-in's own folder is not this one's",
+            claude(&["~/.agents/skills"]),
+            refused(&[0]),
+        ),
+        ("outside the home", claude(&[&outside_text]), refused(&[0])),
+        ("the home, absolute", claude(&[&home_text]), refused(&[0])),
+        ("the home, as ~/", claude(&["~/"]), refused(&[0])),
+        (
+            "~/.claude holds .credentials.json",
+            claude(&["~/.claude"]),
+            refused(&[0]),
+        ),
+        (
+            "the credential file itself",
+            claude(&["~/.claude/.credentials.json"]),
+            refused(&[0]),
+        ),
+        (
+            "a built-in's entry outside its own folders",
+            claude(&["~/work/tools"]),
+            refused(&[0]),
+        ),
+        (
+            "its own credential path outside them",
+            claude(&["~/.claude.json"]),
+            refused(&[0]),
+        ),
+        (
+            "a missing entry is left out",
+            claude(&["~/.claude/absent", "~/.claude/agents"]),
+            allowed(&[(home.join(".claude/agents"), ".claude/agents")]),
+        ),
+        (
+            "a dangling link is left out",
+            claude(&["~/.claude/dangling"]),
+            allowed(&[]),
+        ),
+        (
+            "a target outside the home, a Nix store file, is allowed",
+            claude(&["~/.claude/store-file"]),
+            allowed(&[(store.join("abc"), ".claude/store-file")]),
+        ),
+        (
+            "a link to a folder beside the home",
+            claude(&["~/.claude/to-outside"]),
+            allowed(&[(outside.join("skills"), ".claude/to-outside")]),
+        ),
+        (
+            "~/.claude/skills linking to ~/.claude",
+            claude(&["~/.claude/skills"]),
+            refused(&[0]),
+        ),
+        (
+            "a link to the credential file",
+            claude(&["~/.claude/to-credentials"]),
+            refused(&[0]),
+        ),
+        (
+            "a link to a system folder",
+            claude(&["~/.claude/to-run"]),
+            refused(&[0]),
+        ),
+        (
+            "a link to the factory directory",
+            claude(&["~/.claude/to-factory"]),
+            refused(&[0]),
+        ),
+        (
+            "a link to a credential folder that is not its own",
+            claude(&["~/.claude/to-ssh"]),
+            refused(&[0]),
+        ),
+        (
+            "a link to the Nix daemon's folder",
+            claude(&["~/.claude/to-socket"]),
+            refused(&[0]),
+        ),
+        (
+            "a link to the home",
+            claude(&["~/.claude/to-home"]),
+            refused(&[0]),
+        ),
+        (
+            "overlapping entries are each refused, the others stay",
+            claude(&[
+                "~/.claude/agents",
+                "~/.claude/commands",
+                "~/.claude/agents/sub",
+            ]),
+            refused(&[0, 2]),
+        ),
+        (
+            "the same entry twice",
+            claude(&["~/.claude/commands", "~/.claude/commands"]),
+            refused(&[0, 1]),
+        ),
+        (
+            "problems are at the refused entries' indexes",
+            claude(&["~/.claude/agents", "~/.ssh", "~/.claude/commands"]),
+            refused(&[1]),
+        ),
+        (
+            "a built-in's login link that is not there yet",
+            codex(&["~/.codex/auth.lock"]),
+            refused(&[0]),
+        ),
+        (
+            "a built-in's login file",
+            codex(&["~/.codex/auth.json"]),
+            refused(&[0]),
+        ),
+        (
+            "~/.codex holds its login",
+            codex(&["~/.codex"]),
+            refused(&[0]),
+        ),
+        (
+            "~/.codex's other files",
+            codex(&["~/.codex/config.toml", "~/.agents/skills"]),
+            allowed(&[
+                (home.join(".codex/config.toml"), ".codex/config.toml"),
+                (home.join(".agents/skills"), ".agents/skills"),
+            ]),
+        ),
+        (
+            "a custom harness's login file, which does not exist yet",
+            tool(&["~/.tool/auth.json"]),
+            refused(&[0]),
+        ),
+        ("a folder that holds it", tool(&["~/.tool"]), refused(&[0])),
+        (
+            "its credential file",
+            tool(&["~/.tool/secret"]),
+            refused(&[0]),
+        ),
+        (
+            "a neighbour of the login file",
+            tool(&["~/.tool/other"]),
+            allowed(&[(home.join(".tool/other"), ".tool/other")]),
+        ),
+        ("a credential folder", tool(&["~/.ssh"]), refused(&[0])),
+        ("a folder in it", tool(&["~/.ssh/sub"]), refused(&[0])),
+        (
+            "another harness's folder",
+            tool(&["~/.config/opencode/agents"]),
+            refused(&[0]),
+        ),
+        (
+            "a folder of the home",
+            tool(&["~/work/tools"]),
+            allowed(&[(home.join("work/tools"), "work/tools")]),
+        ),
+        ("the factory directory", tool(&["~/factory"]), refused(&[0])),
+        ("a folder in it", tool(&["~/factory/sub"]), refused(&[0])),
+        ("the data directory", tool(&["~/data"]), refused(&[0])),
+        ("a relative entry", tool(&["work/tools"]), refused(&[0])),
+        (
+            "a parent component",
+            tool(&["~/work/../.ssh"]),
+            refused(&[0]),
+        ),
+        ("no entry", tool(&[]), allowed(&[])),
+    ];
+    #[cfg(target_os = "linux")]
+    rows.push((
+        "a link into /proc",
+        claude(&["~/.claude/to-proc"]),
+        refused(&[0]),
+    ));
+    let mut wrong = Vec::new();
+    for (label, harness, expected) in &rows {
+        let got = refuse_home_sources_with(harness, &roots, &system, &socket).map_err(|problems| {
+            problems
+                .iter()
+                .map(|problem| {
+                    let prefix = format!("harness.{}.home_sources[", harness.name);
+                    assert_eq!(problem.code, ConfigProblemCode::InvalidSandboxPath);
+                    problem
+                        .key
+                        .strip_prefix(&prefix)
+                        .and_then(|rest| rest.strip_suffix(']'))
+                        .and_then(|index| index.parse::<usize>().ok())
+                        .unwrap_or(usize::MAX)
+                })
+                .collect::<Vec<usize>>()
+        });
+        if got != *expected {
+            wrong.push(format!("{label}:\n  got  {got:?}\n  want {expected:?}"));
+        }
+    }
+    // A home that cannot be found refuses every entry.
+    let unknown = RefusedRoots {
+        home: PathBuf::new(),
+        ..roots.clone()
+    };
+    let got = refuse_home_sources_with(
+        &claude(&["~/.claude/agents", "/nonexistent/x"]),
+        &unknown,
+        &system,
+        &socket,
+    )
+    .map_err(|problems| problems.len());
+    if got != Err(2) {
+        wrong.push(format!("an unknown home: {got:?}"));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows wrong: {wrong:#?}",
+        wrong.len(),
+        rows.len() + 1
+    );
+}
+
 fn os(arguments: &[&str]) -> Vec<OsString> {
     arguments.iter().map(OsString::from).collect()
 }
@@ -1741,6 +2080,7 @@ fn runnable_harnesses_need_a_mounted_program() {
     let base = TempDir::new().unwrap();
     let root = base.path().canonicalize().unwrap();
     let (mounted, outside) = (root.join("mounted"), root.join("outside"));
+    let logins = root.join("logins");
     create_dir_all(&mounted).unwrap();
     create_dir_all(&outside).unwrap();
     create_dir_all(mounted.join("folder")).unwrap();
@@ -1800,7 +2140,13 @@ fn runnable_harnesses_need_a_mounted_program() {
         .enumerate()
         .map(|(index, (_, program, _))| spec(&format!("h{index}"), &[program, "{prompt}"], &[]))
         .collect();
-    let got = runnable_harnesses(&config, std::slice::from_ref(&mounted), &search);
+    let got = runnable_harnesses(
+        &config,
+        std::slice::from_ref(&mounted),
+        &search,
+        &logins,
+        &|_| true,
+    );
     let mut wrong = Vec::new();
     for (index, (label, _, runnable)) in programs.iter().enumerate() {
         if got.contains(&format!("h{index}")) != *runnable {
@@ -1808,7 +2154,13 @@ fn runnable_harnesses_need_a_mounted_program() {
         }
     }
     // The system folders alone, and a path that is only system folders.
-    let got = runnable_harnesses(&config, &[], &std::env::join_paths(["/bin"]).unwrap());
+    let got = runnable_harnesses(
+        &config,
+        &[],
+        &std::env::join_paths(["/bin"]).unwrap(),
+        &logins,
+        &|_| true,
+    );
     let system: Vec<usize> = (0..programs.len())
         .filter(|index| got.contains(&format!("h{index}")))
         .collect();
@@ -1826,9 +2178,126 @@ fn runnable_harnesses_need_a_mounted_program() {
         spec("unseen", &["elsewhere", "{prompt}"], &[]),
     ];
     let early = std::env::join_paths([&outside, &mounted]).unwrap();
-    let got = runnable_harnesses(&config, std::slice::from_ref(&mounted), &early);
+    let got = runnable_harnesses(
+        &config,
+        std::slice::from_ref(&mounted),
+        &early,
+        &logins,
+        &|_| true,
+    );
     if got.iter().map(String::as_str).collect::<Vec<_>>() != ["shadowed"] {
         wrong.push(format!("an unmounted copy first on the path: {got:?}"));
+    }
+    // The sources and the login (K-9): a harness is runnable when its
+    // sources are allowed and its login, when it has one, is kept as a
+    // regular, non-empty file under `logins/<harness>/` (a link, a folder, an
+    // empty file and a missing one are not); a login's every file counts.
+    let program = text(&mounted.join("inside"));
+    let command = own(&["login"]);
+    let kinds: [(&str, Login, &[&str]); 3] = [
+        (
+            "token",
+            Login::Token {
+                command: command.clone(),
+                variable: "A_VARIABLE".to_owned(),
+            },
+            &["token"],
+        ),
+        (
+            "shared",
+            Login::Shared {
+                command: command.clone(),
+                files: vec![PathBuf::from(".tool/auth.json")],
+                links: vec![PathBuf::from(".tool/auth.json")],
+            },
+            &["auth.json"],
+        ),
+        (
+            "imported",
+            Login::Imported {
+                command: command.clone(),
+                export: command.clone(),
+                import: command.clone(),
+            },
+            &["auth.json"],
+        ),
+    ];
+    write(root.join("a-secret"), "made-up").unwrap();
+    let mut expected: Vec<(String, bool)> = Vec::new();
+    let mut harnesses = Vec::new();
+    let mut named = |name: String, login: Option<Login>, runnable: bool| {
+        let mut harness = spec(&name, &[&program, "{prompt}"], &[]);
+        harness.login = login;
+        expected.push((name, runnable));
+        harnesses.push(harness);
+        harnesses.len() - 1
+    };
+    for (kind, login, files) in &kinds {
+        for state in ["kept", "missing", "empty", "link", "folder"] {
+            let name = format!("{kind}-{state}");
+            named(name.clone(), Some(login.clone()), state == "kept");
+            let folder = logins.join(&name);
+            create_dir_all(&folder).unwrap();
+            for file in *files {
+                let at = folder.join(file);
+                match state {
+                    "kept" => write(&at, "made-up").unwrap(),
+                    "empty" => write(&at, "").unwrap(),
+                    "link" => symlink(root.join("a-secret"), &at).unwrap(),
+                    "folder" => create_dir_all(&at).unwrap(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    named("none".to_owned(), None, true);
+    // A harness with sources the machine refuses is not runnable, kept login
+    // or none.
+    named("refused".to_owned(), None, false);
+    let refused_kept = named("refused-kept".to_owned(), Some(kinds[0].1.clone()), false);
+    create_dir_all(logins.join("refused-kept")).unwrap();
+    write(logins.join("refused-kept/token"), "made-up").unwrap();
+    // Every file of a shared login must be kept.
+    let two = Login::Shared {
+        command,
+        files: vec![PathBuf::from(".a/one.json"), PathBuf::from(".a/two.json")],
+        links: Vec::new(),
+    };
+    named("two-one".to_owned(), Some(two.clone()), false);
+    named("two-both".to_owned(), Some(two), true);
+    create_dir_all(logins.join("two-one")).unwrap();
+    create_dir_all(logins.join("two-both")).unwrap();
+    write(logins.join("two-one/one.json"), "made-up").unwrap();
+    for file in ["one.json", "two.json"] {
+        write(logins.join("two-both").join(file), "made-up").unwrap();
+    }
+    assert_eq!(harnesses[refused_kept].name, "refused-kept");
+    let mut config = parse_factory_config(&file("", "")).expect("a valid file");
+    config.harnesses = harnesses;
+    let got = runnable_harnesses(
+        &config,
+        std::slice::from_ref(&mounted),
+        &search,
+        &logins,
+        &|harness| !harness.name.starts_with("refused"),
+    );
+    for (name, runnable) in &expected {
+        if got.contains(name) != *runnable {
+            wrong.push(format!("{name}: expected runnable {runnable}"));
+        }
+    }
+    // Where the login folder is not there at all, only a harness with no
+    // login is runnable.
+    let got = runnable_harnesses(
+        &config,
+        std::slice::from_ref(&mounted),
+        &search,
+        &root.join("no-logins"),
+        &|_| true,
+    );
+    let want: Vec<&str> = vec!["none", "refused"];
+    if got.iter().map(String::as_str).collect::<Vec<_>>() != want {
+        wrong.push(format!("with no logins folder: {got:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

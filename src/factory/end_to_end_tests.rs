@@ -1221,6 +1221,8 @@ mod sandboxed {
                     cleared_caches: Vec::new(),
                 },
             )]),
+            operator_home: PathBuf::new(),
+            home_sources: BTreeMap::new(),
             read_only: Vec::new(),
             nix: NixSetting::Off,
             uid: own.uid(),

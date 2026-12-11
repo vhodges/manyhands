@@ -34,8 +34,8 @@ use manyhands::{
         LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls,
         ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason, TicketDetail,
         Until, Unused, WorkerHost, WorkerProgram, check, check_directory, nix_trust, quote_text,
-        read_factory_config, refuse_sandbox_paths, request_clear, runnable_harnesses, running,
-        setup, status_of, tools_found,
+        read_factory_config, refuse_home_sources, refuse_sandbox_paths, request_clear,
+        runnable_harnesses, running, setup, status_of, tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -569,7 +569,13 @@ fn runnable_set(
     }
     let roots = refused_roots(directory, home, data_directory);
     let allowed = refuse_sandbox_paths(config, &roots).unwrap_or_default();
-    Some(runnable_harnesses(config, &allowed, path))
+    Some(runnable_harnesses(
+        config,
+        &allowed,
+        path,
+        &directory.join("logins"),
+        &|harness| refuse_home_sources(harness, &roots).is_ok(),
+    ))
 }
 
 /// Why `check` is the first that did not pass, in plain words that name no
@@ -652,6 +658,15 @@ fn sandbox_settings(
             .harnesses
             .iter()
             .map(|harness| (harness.name.clone(), harness.clone()))
+            .collect(),
+        operator_home: home.to_owned(),
+        home_sources: config
+            .harnesses
+            .iter()
+            .filter_map(|harness| {
+                let sources = refuse_home_sources(harness, &roots).ok()?;
+                Some((harness.name.clone(), sources))
+            })
             .collect(),
         read_only: allowed.unwrap_or_default(),
         nix: if config.nix_daemon && trust == NixTrust::Untrusted {

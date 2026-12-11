@@ -894,7 +894,13 @@ fn skips_and_pauses() {
                 cleared_caches: Vec::new(),
             })
             .collect();
-        let runnable = runnable_harnesses(&configured, &[], std::ffi::OsStr::new("/nonexistent"));
+        let runnable = runnable_harnesses(
+            &configured,
+            &[],
+            std::ffi::OsStr::new("/nonexistent"),
+            std::path::Path::new("/nonexistent/logins"),
+            &|_| true,
+        );
         rows.push(Row {
             label: "a harness whose program is missing is not runnable, so its agents are paused",
             got: with(Some(&runnable), &unwaiting),

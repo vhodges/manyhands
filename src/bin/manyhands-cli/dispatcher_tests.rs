@@ -1525,6 +1525,8 @@ fn passing_sandbox(query: &SandboxQuery<'_>) -> Result<SandboxSettings, SandboxR
             "/nonexistent/manyhands-cli",
         )),
         harnesses: std::collections::BTreeMap::new(),
+        operator_home: PathBuf::new(),
+        home_sources: std::collections::BTreeMap::new(),
         read_only: Vec::new(),
         nix: manyhands::factory::NixSetting::Off,
         uid: 0,
@@ -2651,10 +2653,11 @@ fn harness_pauses(value: &Value) -> Vec<(String, String)> {
 }
 
 /// `factory status` and `factory run --dry-run` give the dispatcher the
-/// harnesses this machine can run (K-12): an agent whose harness
-/// `factory.toml` does not name shows as paused with `harness_unavailable`,
-/// one it names, whose program the sandbox finds, does not, and one it names
-/// with a program that is nowhere does.
+/// harnesses this machine can run (K-12, K-9): `claude` is a built-in, so an
+/// agent of it with no harness table is paused with `harness_unavailable` for
+/// its missing login (and, where `claude` is not on `PATH`, its missing
+/// program); one whose table names a program the sandbox finds, with a login
+/// kept, is not; and one with a program that is nowhere is.
 #[cfg(target_os = "linux")]
 #[test]
 fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name() {
@@ -2670,6 +2673,12 @@ fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not
         let parent = std::fs::canonicalize(parent.path()).unwrap();
         let directory = factory_with_an_agent(&parent, tables);
         let lock = parent.join("run.lock");
+        if tables == runnable {
+            // A made-up token, kept as `factory login` keeps it, makes the
+            // built-in's login present.
+            std::fs::create_dir_all(directory.join("logins/claude")).unwrap();
+            std::fs::write(directory.join("logins/claude/token"), "made-up-token").unwrap();
+        }
 
         let status = envelope(&status_of(&directory, &lock, true));
         assert_eq!(status["code"], "ok", "{label}: {status}");

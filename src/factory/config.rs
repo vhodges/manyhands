@@ -11,7 +11,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -533,6 +533,190 @@ pub(super) fn refuse_with(
     }
 }
 
+/// One allowed `home_sources` entry (K-4): where it is on this machine, links
+/// resolved, and where it goes in a run's home.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeSource {
+    /// The entry with its links resolved; it may lie outside the home, as a Nix
+    /// store file does.
+    pub source: PathBuf,
+    /// The entry's path relative to the operator's home, which is its path
+    /// relative to the run's home.
+    pub target: PathBuf,
+}
+
+/// The `home_sources` of `harness` its run may copy (K-4, R-38).
+pub fn refuse_home_sources(
+    harness: &HarnessSpec,
+    roots: &RefusedRoots,
+) -> Result<Vec<HomeSource>, Vec<ConfigProblem>> {
+    refuse_home_sources_with(
+        harness,
+        roots,
+        &SYSTEM_REFUSED,
+        Path::new(NIX_DAEMON_DIRECTORY),
+    )
+}
+
+/// [`refuse_home_sources`] with the system folders and the Nix daemon's
+/// socket folder given, so that a test may keep its folders in `/tmp`.
+///
+/// Each entry is judged as written (after `~/` is the operator's home), then,
+/// when it exists, as resolved (K-4):
+///
+/// - as written it must lie strictly in the home; for a built-in, in one of
+///   the harness's own folders, and for a custom harness not be, hold or lie in
+///   a credential path; and it may not be, hold or lie in the factory or data
+///   directory, the harness's login paths or credential files (whether or not
+///   they exist), or another entry;
+/// - resolved, it may not be, hold or lie in a system folder, the Nix daemon's
+///   folder, the factory or data directory, the home, a credential path other
+///   than the harness's own folders, or the login paths and credential files;
+///   it may lie outside the home, as a Nix store file does.
+///
+/// An entry that does not exist is left out. A problem is at
+/// `harness.<name>.home_sources[<index>]`; a home that cannot be found refuses
+/// every entry.
+pub(super) fn refuse_home_sources_with(
+    harness: &HarnessSpec,
+    roots: &RefusedRoots,
+    system: &[&str],
+    nix_daemon_directory: &Path,
+) -> Result<Vec<HomeSource>, Vec<ConfigProblem>> {
+    let problem = |index: usize| ConfigProblem {
+        key: format!("harness.{}.home_sources[{index}]", harness.name),
+        code: ConfigProblemCode::InvalidSandboxPath,
+    };
+    if harness.home_sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    if roots.home.as_os_str().is_empty() {
+        return Err((0..harness.home_sources.len()).map(problem).collect());
+    }
+    // The home as given and as resolved: an entry may be written with either.
+    let homes = given_and_resolved(&roots.home);
+    let own_folder = |name: &str| harness.own_folders.iter().any(|own| own == Path::new(name));
+    let built_in = !harness.own_folders.is_empty();
+    // Paths under the home that no entry may be, hold or lie in, relative to
+    // it: the harness's login paths and credential files.
+    let mut kept_paths: Vec<&Path> = harness
+        .credential_files
+        .iter()
+        .map(PathBuf::as_path)
+        .collect();
+    if let Some(Login::Shared { files, links, .. }) = &harness.login {
+        kept_paths.extend(files.iter().chain(links).map(PathBuf::as_path));
+    }
+    // What the sandbox's own folders and the operator's tools hold, as given
+    // and as resolved.
+    let mut elsewhere = given_and_resolved(&roots.factory_directory);
+    elsewhere.extend(
+        roots
+            .data_directory
+            .iter()
+            .flat_map(|path| given_and_resolved(path)),
+    );
+    let mut resolved_refused = elsewhere.clone();
+    for folder in system {
+        resolved_refused.extend(given_and_resolved(Path::new(folder)));
+    }
+    resolved_refused.extend(given_and_resolved(nix_daemon_directory));
+    for home in &homes {
+        for name in CREDENTIAL_PATHS.iter().filter(|name| !own_folder(name)) {
+            resolved_refused.extend(given_and_resolved(&home.join(name)));
+        }
+        for path in &kept_paths {
+            resolved_refused.extend(given_and_resolved(&home.join(path)));
+        }
+    }
+    let related = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+
+    // Each entry as written, with its path in the home when it has one.
+    let written: Vec<Option<(PathBuf, PathBuf)>> = harness
+        .home_sources
+        .iter()
+        .map(|text| {
+            let path = match text.strip_prefix("~/") {
+                Some(rest) => roots.home.join(rest),
+                None => PathBuf::from(text),
+            };
+            let plain = path.is_absolute()
+                && path
+                    .components()
+                    .all(|part| !matches!(part, Component::ParentDir | Component::CurDir));
+            let target = homes
+                .iter()
+                .find_map(|home| path.strip_prefix(home).ok())
+                .filter(|target| target.components().next().is_some())?;
+            plain.then(|| (path.clone(), target.to_owned()))
+        })
+        .collect();
+    let mut allowed = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in written.iter().enumerate() {
+        let Some((path, target)) = entry else {
+            problems.push(problem(index));
+            continue;
+        };
+        let by_credential_path = if built_in {
+            !harness
+                .own_folders
+                .iter()
+                .any(|folder| target.starts_with(folder))
+        } else {
+            CREDENTIAL_PATHS
+                .iter()
+                .any(|name| related(target, Path::new(name)))
+        };
+        let overlaps = written.iter().enumerate().any(|(other, entry)| {
+            other != index
+                && entry
+                    .as_ref()
+                    .is_some_and(|(other_path, _)| related(path, other_path))
+        });
+        if by_credential_path
+            || overlaps
+            || kept_paths.iter().any(|kept| related(target, kept))
+            || elsewhere.iter().any(|folder| related(path, folder))
+        {
+            problems.push(problem(index));
+            continue;
+        }
+        let resolved = match fs::canonicalize(path) {
+            Ok(resolved) => resolved,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => {
+                problems.push(problem(index));
+                continue;
+            }
+        };
+        if resolved_refused
+            .iter()
+            .any(|folder| related(&resolved, folder))
+            || homes.iter().any(|home| home.starts_with(&resolved))
+        {
+            problems.push(problem(index));
+        } else {
+            allowed.push(HomeSource {
+                source: resolved,
+                target: target.clone(),
+            });
+        }
+    }
+    if problems.is_empty() {
+        Ok(allowed)
+    } else {
+        Err(problems)
+    }
+}
+
 fn sandbox_path_problem(index: usize) -> ConfigProblem {
     ConfigProblem {
         key: format!("sandbox_paths[{index}]"),
@@ -551,15 +735,21 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The harnesses of `config` this machine can run (K-12): those whose program
-/// (the first argument of `command`) is a regular executable file, as an
-/// absolute path or found on the absolute entries of `path`, both where it is
-/// found and with its links resolved lying in a folder the sandbox mounts or
-/// in one of the `allowed` entries (as [`refuse_sandbox_paths`] answers them).
+/// The harnesses of `config` this machine can run (K-12, K-9): those whose
+/// program (the first argument of `command`) is a regular executable file, as
+/// an absolute path or found on the absolute entries of `path`, both where it
+/// is found and with its links resolved lying in a folder the sandbox mounts
+/// or in one of the `allowed` entries (as [`refuse_sandbox_paths`] answers
+/// them); whose `home_sources` `sources_allowed` accepts (as
+/// [`refuse_home_sources`] answers them); and whose login, when it has one, is
+/// kept under `logins/<harness>/` as a regular, non-empty file, looked at
+/// without following links.
 pub fn runnable_harnesses(
     config: &FactoryConfig,
     allowed: &[PathBuf],
     path: &OsStr,
+    logins: &Path,
+    sources_allowed: &dyn Fn(&HarnessSpec) -> bool,
 ) -> BTreeSet<String> {
     config
         .harnesses
@@ -569,9 +759,33 @@ pub fn runnable_harnesses(
                 .command
                 .first()
                 .is_some_and(|program| program_is_mounted(program, allowed, path))
+                && sources_allowed(harness)
+                && login_is_kept(harness, logins)
         })
         .map(|harness| harness.name.clone())
         .collect()
+}
+
+/// Whether `harness`'s login is kept under `logins` (K-5): a token as
+/// `token`, an imported login as `auth.json`, a shared login as each of its
+/// files' names, each a regular, non-empty file in `logins/<harness>/`, looked
+/// at without following links and without reading. A harness with no login
+/// needs none.
+fn login_is_kept(harness: &HarnessSpec, logins: &Path) -> bool {
+    let names: Vec<Option<&OsStr>> = match &harness.login {
+        None => return true,
+        Some(Login::Token { .. }) => vec![Some(OsStr::new("token"))],
+        Some(Login::Imported { .. }) => vec![Some(OsStr::new("auth.json"))],
+        Some(Login::Shared { files, .. }) => files.iter().map(|file| file.file_name()).collect(),
+    };
+    let folder = logins.join(&harness.name);
+    !names.is_empty()
+        && names.iter().all(|name| {
+            name.is_some_and(|name| {
+                fs::symlink_metadata(folder.join(name))
+                    .is_ok_and(|kept| kept.is_file() && kept.len() > 0)
+            })
+        })
 }
 
 /// Whether the sandbox finds `program` running: the first candidate it can

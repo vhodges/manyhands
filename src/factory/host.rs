@@ -48,8 +48,8 @@ use std::{
 use time::OffsetDateTime;
 
 use super::{
-    ExchangeBounds, FactoryIdentity, HarnessSpec, HostFailure, RunEnd, RunRequest, WorkerFolders,
-    WorkerHost, WorkerRun,
+    ExchangeBounds, FactoryIdentity, HarnessSpec, HomeSource, HostFailure, RunEnd, RunRequest,
+    WorkerFolders, WorkerHost, WorkerRun,
     process::{self, signal_group, signal_process},
     sandbox::{
         Blocked, HARNESS_FOLDERS, Mask, Mount, PASSED_VARIABLES, PROGRAM_IN_SANDBOX, SET_VARIABLES,
@@ -94,6 +94,12 @@ pub struct SandboxSettings {
     pub program: WorkerProgram,
     /// The `[harness.<name>]` tables, by name.
     pub harnesses: BTreeMap<String, HarnessSpec>,
+    /// The operator's home folder: where a harness's `home_sources` are, and
+    /// the path a run's files are rewritten away from.
+    pub operator_home: PathBuf,
+    /// The allowed `home_sources` of each harness, by name; a harness whose
+    /// sources were refused has none here, and is not runnable.
+    pub home_sources: BTreeMap<String, Vec<HomeSource>>,
     /// The allowed `sandbox_paths`; the masks are computed from them before
     /// each spawn.
     pub read_only: Vec<PathBuf>,
@@ -117,6 +123,10 @@ struct Config {
     tools: Tools,
     program: WorkerProgram,
     harnesses: BTreeMap<String, HarnessSpec>,
+    #[expect(dead_code, reason = "Task 3's `start_run` fills the home plan from it")]
+    operator_home: PathBuf,
+    #[expect(dead_code, reason = "Task 3's `start_run` fills the home plan from it")]
+    home_sources: BTreeMap<String, Vec<HomeSource>>,
     read_only: Vec<PathBuf>,
     nix: NixSetting,
     uid: u32,
@@ -159,6 +169,8 @@ impl SandboxHost {
             tools,
             program,
             harnesses,
+            operator_home,
+            home_sources,
             read_only,
             nix,
             uid,
@@ -175,6 +187,8 @@ impl SandboxHost {
                     tools,
                     program,
                     harnesses,
+                    operator_home,
+                    home_sources,
                     read_only,
                     nix,
                     uid,
