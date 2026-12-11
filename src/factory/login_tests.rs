@@ -3,13 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::{
-    ffi::CString,
-    fs,
-    os::unix::{ffi::OsStrExt, fs::symlink},
-    path::Path,
-    sync::Arc,
-};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command, sync::Arc};
 
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -21,9 +15,7 @@ use super::{
 };
 
 fn make_fifo(path: &Path) {
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated path that lives through the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
 }
 
 /// `read_login`'s refusals and what it reads, by kind of file.
