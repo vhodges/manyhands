@@ -882,6 +882,16 @@ fn skips_and_pauses() {
                 name: (*name).to_owned(),
                 command: vec![format!("/nonexistent/{name}"), "{prompt}".to_owned()],
                 model_args: vec![],
+                model_after: 1,
+                environment: Vec::new(),
+                login: None,
+                rate_limit_patterns: Vec::new(),
+                error_event: None,
+                home_sources: Vec::new(),
+                rewrite: Vec::new(),
+                own_folders: Vec::new(),
+                credential_files: Vec::new(),
+                cleared_caches: Vec::new(),
             })
             .collect();
         let runnable = runnable_harnesses(&configured, &[], std::ffi::OsStr::new("/nonexistent"));

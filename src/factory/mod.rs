@@ -26,6 +26,7 @@ mod dispatcher;
 mod exchange;
 mod governance;
 mod guard;
+mod harness;
 mod history;
 #[cfg(target_os = "linux")]
 mod host;
@@ -72,9 +73,9 @@ pub use choose::{
 };
 pub use clear::{ClearRefusal, ClearRequested, request_clear};
 pub use config::{
-    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
-    HarnessSpec, Rails, RefusedRoots, RepositoryEntry, parse_factory_config, read_factory_config,
-    refuse_sandbox_paths, runnable_harnesses, valid_worker_name,
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, ErrorEvent,
+    FactoryConfig, HarnessSpec, Login, Rails, RefusedRoots, RepositoryEntry, parse_factory_config,
+    read_factory_config, refuse_sandbox_paths, runnable_harnesses, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
@@ -188,6 +189,8 @@ mod exchange_tests;
 mod governance_tests;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod harness_tests;
 #[cfg(test)]
 mod history_fixture;
 #[cfg(test)]

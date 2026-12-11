@@ -1,18 +1,19 @@
 use std::ffi::OsString;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tempfile::TempDir;
+
+use super::harness::built_in_harnesses;
 
 #[cfg(unix)]
 use super::RefusedRoots;
 #[cfg(unix)]
 use super::config::refuse_with;
 use super::{
-    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, FactoryConfig, HarnessSpec, Rails,
-    RepositoryEntry, RepositoryUrl, parse_factory_config, read_factory_config, valid_worker_name,
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, ErrorEvent,
+    FactoryConfig, HarnessSpec, Login, Rails, RepositoryEntry, RepositoryUrl, parse_factory_config,
+    read_factory_config, valid_worker_name,
 };
 #[cfg(target_os = "linux")]
 use super::{refuse_sandbox_paths, runnable_harnesses};
@@ -90,7 +91,7 @@ fn the_settings_parse() {
             workers("reviewer", &["Seven of Nine"]),
         ],
         rails: Rails::default(),
-        harnesses: vec![],
+        harnesses: built_in_harnesses().into(),
         sandbox_paths: vec![],
         nix_daemon: false,
     };
@@ -112,7 +113,7 @@ fn the_settings_parse() {
         repositories: vec![entry("hub", "git@example.com:org/hub.git")],
         agents: Vec::new(),
         rails: Rails::default(),
-        harnesses: vec![],
+        harnesses: built_in_harnesses().into(),
         sandbox_paths: vec![],
         nix_daemon: false,
     };
@@ -141,6 +142,50 @@ fn the_settings_parse() {
     assert!(config.notify.is_some());
     assert!(!config.repositories.is_empty());
     assert!(!config.agents.is_empty());
+    // The template's harness examples: a custom harness with every key of
+    // Part A, and a built-in adjusted by one.
+    let names: Vec<&str> = config.harnesses.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["claude", "codex", "opencode", "my-tool"]);
+    let custom = &config.harnesses[3];
+    assert_eq!(
+        custom.environment,
+        [("MY_TOOL_HOME".to_owned(), "{home}/.my-tool".to_owned())]
+    );
+    assert_eq!(
+        custom.rate_limit_patterns,
+        ["rate limit", "too many requests"]
+    );
+    assert_eq!(custom.home_sources, ["~/.my-tool/skills"]);
+    assert_eq!(custom.rewrite, [PathBuf::from(".my-tool/config.json")]);
+    assert_eq!(
+        custom.login,
+        Some(Login::Shared {
+            command: own(&["my-tool", "login"]),
+            files: vec![PathBuf::from(".my-tool/auth.json")],
+            links: vec![PathBuf::from(".my-tool/auth.json")],
+        })
+    );
+    assert_eq!(config.harnesses[1].rate_limit_patterns, ["usage limit"]);
+    assert_eq!(config.harnesses[1].error_event, Some(ErrorEvent::Codex));
+    // The two new problem codes come last, after `invalid_sandbox_path`.
+    assert_eq!(ConfigProblemCode::ALL.len(), 23);
+    let last: Vec<&str> = ConfigProblemCode::ALL[20..]
+        .iter()
+        .map(|code| code.as_str())
+        .collect();
+    assert_eq!(
+        last,
+        [
+            "invalid_sandbox_path",
+            "invalid_pattern",
+            "invalid_variable"
+        ]
+    );
+    // A file with no table, and none at all, has the three built-ins.
+    assert_eq!(
+        FactoryConfig::without_file().harnesses,
+        built_in_harnesses()
+    );
 }
 
 /// A row of the rails table: its label, the line the file gains, and the
@@ -719,18 +764,52 @@ fn reading_the_file() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+fn own(list: &[&str]) -> Vec<String> {
+    list.iter().map(|text| (*text).to_owned()).collect()
+}
+
+/// A custom harness: what a `[harness.<name>]` table with these two keys and
+/// no other makes.
 fn spec(name: &str, command: &[&str], model_args: &[&str]) -> HarnessSpec {
-    let own = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
     HarnessSpec {
         name: name.to_owned(),
         command: own(command),
         model_args: own(model_args),
+        model_after: 1,
+        environment: Vec::new(),
+        login: None,
+        rate_limit_patterns: Vec::new(),
+        error_event: None,
+        home_sources: Vec::new(),
+        rewrite: Vec::new(),
+        own_folders: Vec::new(),
+        credential_files: Vec::new(),
+        cleared_caches: Vec::new(),
     }
 }
 
 /// A file with `top` among its top-level keys and `tables` after them.
 fn file(top: &str, tables: &str) -> String {
     format!("{OPERATOR}{top}{REPOSITORY}{tables}")
+}
+
+/// The harnesses a file gives: the three built-ins, then the `customs`.
+fn with_built_ins(customs: Vec<HarnessSpec>) -> Vec<HarnessSpec> {
+    let mut harnesses = built_in_harnesses().to_vec();
+    harnesses.extend(customs);
+    harnesses
+}
+
+/// The built-ins with `change` made to the one named `name`, then `customs`.
+fn adjusted(name: &str, change: impl FnOnce(&mut HarnessSpec)) -> Vec<HarnessSpec> {
+    let mut harnesses = with_built_ins(Vec::new());
+    change(
+        harnesses
+            .iter_mut()
+            .find(|harness| harness.name == name)
+            .expect("a built-in"),
+    );
+    harnesses
 }
 
 /// What a file that parses gives of this Cycle's keys.
@@ -791,14 +870,14 @@ fn harnesses_and_sandbox_paths() {
                 "[harness.tool]\ncommand = [\"tool\", \"--dir={worktree}\", \"{prompt}\"]\nmodel_args = [\"--model\", \"{model}\"]\n\n[harness.other-1]\ncommand = [\"/opt/x/other\", \"{prompt}\"]\n",
             ),
             Keys((
-                vec![
+                with_built_ins(vec![
                     spec(
                         "tool",
                         &["tool", "--dir={worktree}", "{prompt}"],
                         &["--model", "{model}"],
                     ),
                     spec("other-1", &["/opt/x/other", "{prompt}"], &[]),
-                ],
+                ]),
                 vec![],
                 false,
             )),
@@ -810,7 +889,7 @@ fn harnesses_and_sandbox_paths() {
                 "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nmodel_args = []\n",
             ),
             Keys((
-                vec![spec("tool", &["tool", "{prompt}"], &[])],
+                with_built_ins(vec![spec("tool", &["tool", "{prompt}"], &[])]),
                 vec!["/opt/toolchains", "/srv/a b/c"],
                 true,
             )),
@@ -818,7 +897,7 @@ fn harnesses_and_sandbox_paths() {
         (
             "an empty sandbox_paths",
             file("sandbox_paths = []\nnix_daemon = false\n", ""),
-            Keys((vec![], vec![], false)),
+            Keys((with_built_ins(vec![]), vec![], false)),
         ),
         (
             "harness is not a table",
@@ -981,6 +1060,273 @@ fn harnesses_and_sandbox_paths() {
                 ("sandbox_paths[4]", "invalid_sandbox_path"),
                 ("sandbox_paths[5]", "wrong_type"),
                 ("sandbox_paths[6]", "invalid_sandbox_path"),
+            ]),
+        ),
+        (
+            "no table: the three built-ins",
+            file("", ""),
+            Keys((with_built_ins(vec![]), vec![], false)),
+        ),
+        (
+            "a table adjusting a built-in replaces what it sets and keeps the rest, and the file's order puts it in the built-in's place",
+            file(
+                "",
+                "[harness.mine]\ncommand = [\"mine\", \"{prompt}\"]\n\n[harness.codex]\nmodel_args = [\"--model\", \"{model}\"]\nrate_limit_patterns = [\"slow down\"]\nenvironment = { FOO = \"{home}/x\", EMPTY = \"\" }\nhome_sources = [\"~/.codex/skills\", \"/opt/x\"]\nrewrite = [\".codex/other.toml\"]\n",
+            ),
+            Keys((
+                {
+                    let mut harnesses = adjusted("codex", |codex| {
+                        codex.model_args = own(&["--model", "{model}"]);
+                        codex.rate_limit_patterns = own(&["slow down"]);
+                        codex.environment = vec![
+                            ("FOO".to_owned(), "{home}/x".to_owned()),
+                            ("EMPTY".to_owned(), String::new()),
+                        ];
+                        codex.home_sources = own(&["~/.codex/skills", "/opt/x"]);
+                        codex.rewrite = vec![PathBuf::from(".codex/other.toml")];
+                    });
+                    harnesses.push(spec("mine", &["mine", "{prompt}"], &[]));
+                    harnesses
+                },
+                vec![],
+                false,
+            )),
+        ),
+        (
+            "a built-in's command resets where the model goes, and its patterns keep its error event",
+            file(
+                "",
+                "[harness.opencode]\ncommand = [\"oc\", \"x\", \"{prompt}\"]\n\n[harness.claude]\nrate_limit_patterns = []\n",
+            ),
+            Keys((
+                {
+                    let mut harnesses = adjusted("opencode", |opencode| {
+                        opencode.command = own(&["oc", "x", "{prompt}"]);
+                        opencode.model_after = 1;
+                    });
+                    harnesses[0].rate_limit_patterns = Vec::new();
+                    assert_eq!(harnesses[0].error_event, Some(ErrorEvent::Claude));
+                    harnesses
+                },
+                vec![],
+                false,
+            )),
+        ),
+        (
+            "a built-in's table with an invalid command is not applied",
+            file(
+                "",
+                "[harness.codex]\ncommand = [\"codex\", \"no prompt\"]\n",
+            ),
+            Problems(vec![("harness.codex.command", "invalid_command")]),
+        ),
+        (
+            "a custom harness with every new key",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nenvironment = { TOOL_HOME = \"{home}/.tool\", _X9 = \"a{home}b{home}\" }\nrate_limit_patterns = [\"too many\\\\s+calls\", \"quota\"]\nhome_sources = [\"~/.tool/skills\", \"/opt/tool\"]\nrewrite = [\".tool/a.json\", \".tool/b.json\"]\nlogin = { command = [\"tool\", \"login\", \"--device\"], files = [\".tool/auth.json\", \".tool/other/token\"] }\n",
+            ),
+            Keys((
+                with_built_ins(vec![HarnessSpec {
+                    environment: vec![
+                        ("TOOL_HOME".to_owned(), "{home}/.tool".to_owned()),
+                        ("_X9".to_owned(), "a{home}b{home}".to_owned()),
+                    ],
+                    rate_limit_patterns: own(&["too many\\s+calls", "quota"]),
+                    home_sources: own(&["~/.tool/skills", "/opt/tool"]),
+                    rewrite: vec![PathBuf::from(".tool/a.json"), PathBuf::from(".tool/b.json")],
+                    login: Some(Login::Shared {
+                        command: own(&["tool", "login", "--device"]),
+                        files: vec![
+                            PathBuf::from(".tool/auth.json"),
+                            PathBuf::from(".tool/other/token"),
+                        ],
+                        links: vec![
+                            PathBuf::from(".tool/auth.json"),
+                            PathBuf::from(".tool/other/token"),
+                        ],
+                    }),
+                    ..spec("tool", &["tool", "{prompt}"], &[])
+                }]),
+                vec![],
+                false,
+            )),
+        ),
+        (
+            "login in a built-in's table is an unknown key, whatever its value",
+            file(
+                "",
+                "[harness.claude]\nlogin = { command = [\"x\"], files = [\"a\"] }\n\n[harness.codex]\nlogin = 1\n\n[harness.opencode]\ncolour = 1\n",
+            ),
+            Problems(vec![
+                ("harness.claude.login", "unknown_key"),
+                ("harness.codex.login", "unknown_key"),
+                ("harness.opencode.colour", "unknown_key"),
+            ]),
+        ),
+        (
+            "environment names and values",
+            file(
+                "",
+                concat!(
+                    "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\n",
+                    "[harness.tool.environment]\n",
+                    "ok = \"1\"\n",
+                    "\"1ST\" = \"1\"\n",
+                    "\"A-B\" = \"1\"\n",
+                    "PATH = \"1\"\n",
+                    "LANG = \"1\"\n",
+                    "HOME = \"1\"\n",
+                    "TMPDIR = \"1\"\n",
+                    "NO_COLOR = \"1\"\n",
+                    "SSH_AUTH_SOCK = \"1\"\n",
+                    "GH_TOKEN = \"1\"\n",
+                    "TERM = \"1\"\n",
+                    "MY_TOKEN = \"1\"\n",
+                    "API_KEY = \"1\"\n",
+                    "CLIENT_SECRET = \"1\"\n",
+                    "DB_PASSWORD = \"1\"\n",
+                    "TOKEN_COUNT = \"1\"\n",
+                    "GOOD = \"a\\u0007b\"\n",
+                    "BRACE = \"{prompt}\"\n",
+                    "OPEN = \"{home\"\n",
+                    "NUMBER = 1\n",
+                    "FINE = \"{home}/x\"\n",
+                ),
+            ),
+            Problems(vec![
+                ("harness.tool.environment.ok", "invalid_variable"),
+                ("harness.tool.environment.1ST", "invalid_variable"),
+                ("harness.tool.environment.A-B", "invalid_variable"),
+                ("harness.tool.environment.PATH", "invalid_variable"),
+                ("harness.tool.environment.LANG", "invalid_variable"),
+                ("harness.tool.environment.HOME", "invalid_variable"),
+                ("harness.tool.environment.TMPDIR", "invalid_variable"),
+                ("harness.tool.environment.NO_COLOR", "invalid_variable"),
+                ("harness.tool.environment.SSH_AUTH_SOCK", "invalid_variable"),
+                ("harness.tool.environment.GH_TOKEN", "invalid_variable"),
+                ("harness.tool.environment.TERM", "invalid_variable"),
+                ("harness.tool.environment.MY_TOKEN", "invalid_variable"),
+                ("harness.tool.environment.API_KEY", "invalid_variable"),
+                ("harness.tool.environment.CLIENT_SECRET", "invalid_variable"),
+                ("harness.tool.environment.DB_PASSWORD", "invalid_variable"),
+                ("harness.tool.environment.GOOD", "invalid_variable"),
+                ("harness.tool.environment.BRACE", "invalid_variable"),
+                ("harness.tool.environment.OPEN", "invalid_variable"),
+                ("harness.tool.environment.NUMBER", "wrong_type"),
+            ]),
+        ),
+        (
+            "a built-in's login variable may not be set, and environment that is not a table",
+            file(
+                "",
+                "[harness.claude]\nenvironment = { CLAUDE_CODE_OAUTH_TOKEN = \"x\", CLAUDE_CODE_OAUTH = \"x\" }\n\n[harness.codex]\nenvironment = [\"A\"]\n",
+            ),
+            Problems(vec![
+                (
+                    "harness.claude.environment.CLAUDE_CODE_OAUTH_TOKEN",
+                    "invalid_variable",
+                ),
+                ("harness.codex.environment", "wrong_type"),
+            ]),
+        ),
+        (
+            "rate_limit_patterns that do not compile, are too long or are not strings",
+            file(
+                "",
+                &format!(
+                    "[harness.tool]\ncommand = [\"tool\", \"{{prompt}}\"]\nrate_limit_patterns = [\"(\", \"ok\", 3, \"{}\", \"[a-\", \"a{{2,1}}\"]\n\n[harness.other]\ncommand = [\"o\", \"{{prompt}}\"]\nrate_limit_patterns = \"ok\"\n",
+                    "a".repeat(1025)
+                ),
+            ),
+            Problems(vec![
+                ("harness.tool.rate_limit_patterns[0]", "invalid_pattern"),
+                ("harness.tool.rate_limit_patterns[2]", "wrong_type"),
+                ("harness.tool.rate_limit_patterns[3]", "invalid_pattern"),
+                ("harness.tool.rate_limit_patterns[4]", "invalid_pattern"),
+                ("harness.tool.rate_limit_patterns[5]", "invalid_pattern"),
+                ("harness.other.rate_limit_patterns", "wrong_type"),
+            ]),
+        ),
+        (
+            "32 patterns of 1 KiB are fine, 33 are too many",
+            file(
+                "",
+                &format!(
+                    "[harness.tool]\ncommand = [\"tool\", \"{{prompt}}\"]\nrate_limit_patterns = [{}]\n\n[harness.other]\ncommand = [\"o\", \"{{prompt}}\"]\nrate_limit_patterns = [{}]\n",
+                    vec![format!("\"{}\"", "a".repeat(1024)); 32].join(", "),
+                    vec!["\"a\""; 33].join(", "),
+                ),
+            ),
+            Problems(vec![(
+                "harness.other.rate_limit_patterns",
+                "invalid_pattern",
+            )]),
+        ),
+        (
+            "home_sources that are not absolute or ~/, hold .., or are not strings",
+            file(
+                "",
+                "[harness.tool]\ncommand = [\"tool\", \"{prompt}\"]\nhome_sources = [\"~/ok\", \"/ok\", \"rel/x\", \"~\", \"~other/x\", \"~/a/../b\", \"/a/..\", \"/a\\tb\", 1, \"\"]\n\n[harness.other]\ncommand = [\"o\", \"{prompt}\"]\nhome_sources = \"~/x\"\n",
+            ),
+            Problems(vec![
+                ("harness.tool.home_sources[2]", "invalid_sandbox_path"),
+                ("harness.tool.home_sources[3]", "invalid_sandbox_path"),
+                ("harness.tool.home_sources[4]", "invalid_sandbox_path"),
+                ("harness.tool.home_sources[5]", "invalid_sandbox_path"),
+                ("harness.tool.home_sources[6]", "invalid_sandbox_path"),
+                ("harness.tool.home_sources[7]", "invalid_sandbox_path"),
+                ("harness.tool.home_sources[8]", "wrong_type"),
+                ("harness.tool.home_sources[9]", "invalid_sandbox_path"),
+                ("harness.other.home_sources", "wrong_type"),
+            ]),
+        ),
+        (
+            "rewrite entries that are absolute, hold .. or are not strings",
+            file(
+                "",
+                "[harness.claude]\nrewrite = [\".a/b\", \"/a/b\", \"../x\", \"a/../x\", 2, \"\"]\n\n[harness.codex]\nrewrite = 1\n",
+            ),
+            Problems(vec![
+                ("harness.claude.rewrite[1]", "invalid_sandbox_path"),
+                ("harness.claude.rewrite[2]", "invalid_sandbox_path"),
+                ("harness.claude.rewrite[3]", "invalid_sandbox_path"),
+                ("harness.claude.rewrite[4]", "wrong_type"),
+                ("harness.claude.rewrite[5]", "invalid_sandbox_path"),
+                ("harness.codex.rewrite", "wrong_type"),
+            ]),
+        ),
+        (
+            "a custom harness's login: its command, its files and its keys",
+            file(
+                "",
+                concat!(
+                    "[harness.a]\ncommand = [\"a\", \"{prompt}\"]\nlogin = { command = [\"a\", \"{prompt}\"], files = [\"x\"] }\n",
+                    "[harness.b]\ncommand = [\"b\", \"{prompt}\"]\nlogin = { command = [], files = [] }\n",
+                    "[harness.c]\ncommand = [\"c\", \"{prompt}\"]\nlogin = { command = [\"c\", \"\"], files = [\"/abs\", \"../up\", \"ok/x.json\", \"other/x.json\", \"y\", 4] }\n",
+                    "[harness.d]\ncommand = [\"d\", \"{prompt}\"]\nlogin = { files = [\"x\"], colour = 1 }\n",
+                    "[harness.e]\ncommand = [\"e\", \"{prompt}\"]\nlogin = { command = [\"e\"] }\n",
+                    "[harness.f]\ncommand = [\"f\", \"{prompt}\"]\nlogin = \"f login\"\n",
+                    "[harness.g]\ncommand = [\"g\", \"{prompt}\"]\nlogin = { command = \"g\", files = \"x\" }\n",
+                    "[harness.h]\ncommand = [\"h\", \"{prompt}\"]\nlogin = { command = [\"h\", \"{model}\"], files = [\"a/\", \"b\"] }\n",
+                ),
+            ),
+            Problems(vec![
+                ("harness.a.login.command[1]", "invalid_command"),
+                ("harness.b.login.command", "empty_list"),
+                ("harness.b.login.files", "empty_list"),
+                ("harness.c.login.command[1]", "invalid_command"),
+                ("harness.c.login.files[0]", "invalid_sandbox_path"),
+                ("harness.c.login.files[1]", "invalid_sandbox_path"),
+                ("harness.c.login.files[3]", "invalid_sandbox_path"),
+                ("harness.c.login.files[5]", "wrong_type"),
+                ("harness.d.login.colour", "unknown_key"),
+                ("harness.d.login.command", "missing_key"),
+                ("harness.e.login.files", "missing_key"),
+                ("harness.f.login", "wrong_type"),
+                ("harness.g.login.command", "wrong_type"),
+                ("harness.g.login.files", "wrong_type"),
+                ("harness.h.login.command[1]", "invalid_command"),
             ]),
         ),
         (
@@ -1257,6 +1603,23 @@ fn harness_commands_expand() {
         &["tool", "-x", "{prompt}"],
         &["--model={model}", "-v"],
     );
+    // A built-in's model flags belong to its subcommand (R-4).
+    let after_a_subcommand = HarnessSpec {
+        model_after: 2,
+        ..spec(
+            "tool",
+            &["tool", "run", "-x", "{prompt}"],
+            &["-m", "{model}"],
+        )
+    };
+    let before_nothing = HarnessSpec {
+        model_after: 0,
+        ..spec("tool", &["tool", "{prompt}"], &["-m", "{model}"])
+    };
+    let past_the_end = HarnessSpec {
+        model_after: 9,
+        ..spec("tool", &["tool", "{prompt}"], &["-m", "{model}"])
+    };
     type Row<'a> = (
         &'a str,
         &'a HarnessSpec,
@@ -1265,6 +1628,34 @@ fn harness_commands_expand() {
         Vec<OsString>,
     );
     let rows: Vec<Row<'_>> = vec![
+        (
+            "model_after 2 puts the model after the subcommand",
+            &after_a_subcommand,
+            "go",
+            Some("m-1"),
+            os(&["tool", "run", "-m", "m-1", "-x", "go"]),
+        ),
+        (
+            "model_after 2 with no model",
+            &after_a_subcommand,
+            "go",
+            None,
+            os(&["tool", "run", "-x", "go"]),
+        ),
+        (
+            "a model_after of 0 still keeps the program first",
+            &before_nothing,
+            "go",
+            Some("m-1"),
+            os(&["tool", "-m", "m-1", "go"]),
+        ),
+        (
+            "a model_after past the end puts the model last",
+            &past_the_end,
+            "go",
+            Some("m-1"),
+            os(&["tool", "go", "-m", "m-1"]),
+        ),
         (
             "a model with model_args goes right after the program",
             &with_model,

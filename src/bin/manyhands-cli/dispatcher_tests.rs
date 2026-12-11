@@ -2804,6 +2804,16 @@ fn the_production_sandbox_check_names_only_the_check_that_failed() {
                 name: name.to_owned(),
                 command: vec!["/bin/sh".to_owned(), "{prompt}".to_owned()],
                 model_args: Vec::new(),
+                model_after: 1,
+                environment: Vec::new(),
+                login: None,
+                rate_limit_patterns: Vec::new(),
+                error_event: None,
+                home_sources: Vec::new(),
+                rewrite: Vec::new(),
+                own_folders: Vec::new(),
+                credential_files: Vec::new(),
+                cleared_caches: Vec::new(),
             })
             .into_iter()
             .collect();
