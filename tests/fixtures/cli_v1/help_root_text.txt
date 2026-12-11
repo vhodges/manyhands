@@ -131,5 +131,6 @@ Command catalog:
   factory check  Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound. Available now.
   factory login  Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs. Available now.
   factory clear  List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it. Available now.
+  factory follow  Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.

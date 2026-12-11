@@ -3152,6 +3152,21 @@
         ],
         "repository": "refused",
         "summary": "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it."
+      },
+      {
+        "available": true,
+        "command": "factory follow",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--worker",
+            "required": false,
+            "summary": "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed."
       }
     ]
   },

@@ -2259,7 +2259,7 @@ fn factory_verbs_refuse_repo() {
     let env = CliEnv::new(own.path().to_owned());
     let repository = env.home.path().join("repository");
     let repository = repository.to_str().unwrap();
-    for verb in ["setup", "run", "stop", "status", "check", "login"] {
+    for verb in ["setup", "run", "stop", "status", "check", "login", "follow"] {
         let refused = factory_verb_cli(
             &env,
             verb,
@@ -3020,4 +3020,109 @@ fn factory_worker_nonsense_exits_2() {
             "{words:?}"
         );
     }
+}
+
+// -- factory follow -----------------------------------------------------------
+
+/// `factory follow` with no factory directory, or one with no store, answers
+/// `ok` with no run and creates nothing; a `--worker` that `factory.toml` does
+/// not name is a `usage_error` (K-10). The answer is the golden of the verb.
+#[test]
+fn factory_follow_without_a_run() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let answered = factory_verb_cli(&env, "follow", &[], 0, "ok", "factory_follow.schema.json");
+    assert_eq!(
+        answered["data"],
+        json!({"run": null, "worker": null, "text": "", "ended": true}),
+        "{answered}"
+    );
+    assert!(!absent.exists(), "the directory was created");
+    cli::assert_cli_golden("factory_follow", &answered, &[]);
+
+    let refused = factory_verb_cli(
+        &env,
+        "follow",
+        &["--worker", "Ada"],
+        2,
+        "usage_error",
+        "factory_follow.schema.json",
+    );
+    assert_eq!(refused["command"], "factory follow", "{refused}");
+    assert!(!absent.exists(), "the directory was created");
+
+    // A directory with no store: the same answer, and no store made.
+    let (factory, _own, env) = clear_world();
+    factory_verb_cli(&env, "follow", &[], 0, "ok", "factory_follow.schema.json");
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+}
+
+/// A run that has ended: its log is printed, with the characters a terminal
+/// would act on removed in human output and kept in the JSON's `text`, and the
+/// last envelope says the run ended. Nothing waits.
+#[test]
+fn factory_follow_prints_an_ended_runs_log() {
+    let (factory, _own, env) = clear_world();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    fs::create_dir(factory.path().join("logs")).unwrap();
+    let log = "plain\n\u{202e}reversed\u{200b}\n{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\\nall good\"}\n";
+    fs::write(
+        factory.path().join("logs").join(format!("run-{run}.log")),
+        log,
+    )
+    .unwrap();
+
+    let out = run_cli(&env, &["factory", "follow", "--json"]);
+    assert_eq!(out.status, 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let envelopes: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(envelopes.len(), 2, "{envelopes:?}");
+    for envelope in &envelopes {
+        support::schema::check_published("envelope.schema.json", envelope).unwrap();
+        support::schema::check_published("factory_follow.schema.json", &envelope["data"]).unwrap();
+    }
+    assert_eq!(
+        envelopes[0]["data"],
+        json!({"run": run, "worker": "Ada", "text": log, "ended": false}),
+    );
+    assert_eq!(
+        envelopes[1]["data"],
+        json!({"run": run, "worker": "Ada", "text": "", "ended": true}),
+    );
+
+    let out = run_cli(&env, &["factory", "follow"]);
+    assert_eq!(out.status, 0);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "plain\nreversed\nresult: success\ndone\n  all good\n"
+    );
+}
+
+fn run_cli(env: &CliEnv, args: &[&str]) -> cli::CliRun {
+    run(args, env, b"")
 }

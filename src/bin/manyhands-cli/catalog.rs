@@ -160,6 +160,12 @@ const HARNESS: OptionSpec = option(
     true,
     "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
 );
+const WORKER: OptionSpec = option(
+    "--worker",
+    Some("name"),
+    false,
+    "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1594,6 +1600,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "follow",
+        summary: "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[WORKER],
         kind: Kind::Read,
     },
 ];

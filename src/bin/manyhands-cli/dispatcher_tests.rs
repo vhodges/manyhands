@@ -960,7 +960,7 @@ fn a_busy_status_is_rendered_as_lines_for_its_new_members() {
 /// unlocking read does, stop and status are plain reads (decision 11).
 #[test]
 fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
-    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check", "login"]
+    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check", "login", "follow"]
         .map(|verb| catalog::find("factory", verb).unwrap().kind)
         .to_vec();
     assert_eq!(
@@ -972,10 +972,13 @@ fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
             catalog::Kind::Read,
             catalog::Kind::Read,
             catalog::Kind::UnlockingRead,
+            catalog::Kind::Read,
         ]
     );
-    // `factory login` prompts, so it is given the terminal.
+    // `factory login` prompts, so it is given the terminal; `factory follow`
+    // only reads.
     assert!(catalog::find("factory", "login").unwrap().prompts());
+    assert!(!catalog::find("factory", "follow").unwrap().prompts());
 }
 
 // --- factory check ---
@@ -2319,6 +2322,415 @@ fn clear_of_an_undeterminable_directory_is_invalid_path() {
         assert_eq!(value["command"], "factory clear", "{value}");
         assert_eq!(value["data"], Value::Null, "{value}");
     }
+}
+
+// --- factory follow (Wave 07 Cycle 07b, K-10, design Part G) ---
+
+const FOLLOW_CONFIGURATION: &str = "operator = \"Olive Operator <olive@example.com>\"\n\n[[repository]]\nname = \"x\"\nurl = \"ssh://git@example.invalid/x.git\"\n\n[agents.implementer]\nworkers = [\"Ada\"]\n";
+
+/// A factory directory with a store that holds one run of `Ada`, begun but
+/// not ended, and its `logs` folder.
+fn follow_world() -> (tempfile::TempDir, FactoryStore, i64) {
+    follow_world_of(RunKind::Run)
+}
+
+/// [`follow_world`] with a run of `kind`.
+fn follow_world_of(kind: RunKind) -> (tempfile::TempDir, FactoryStore, i64) {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("factory.toml"), FOLLOW_CONFIGURATION).unwrap();
+    std::fs::create_dir(directory.path().join("logs")).unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("ssh://git@example.invalid/x.git").unwrap(),
+            &TICKET.parse::<ItemId>().unwrap(),
+            "implementer",
+            "Ada",
+            kind,
+            OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    (directory, store, run)
+}
+
+fn end_run(store: &FactoryStore, run: i64) {
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+}
+
+/// What `factory follow` printed, the answer it ended with and how often it
+/// waited.
+struct Followed {
+    printed: Vec<u8>,
+    output: Output,
+    sleeps: usize,
+}
+
+/// `factory follow` over `directory`, with `on_sleep(n)` called at the n-th
+/// wait, a dispatcher that runs or not, and Ctrl-C pressed once `interrupt`
+/// waits have passed.
+fn follow_with(
+    directory: &Path,
+    json: bool,
+    extra: &[&str],
+    dispatcher_runs: bool,
+    interrupt: usize,
+    on_sleep: &mut dyn FnMut(usize),
+) -> Followed {
+    let own = tempfile::tempdir().unwrap();
+    let service = service_for(own.path(), directory);
+    let mut printed = Vec::new();
+    let sleeps = Cell::new(0);
+    let output = answer_follow(
+        &service,
+        json,
+        &matches(&[&["follow"], extra].concat()),
+        &mut FollowEnvironment {
+            out: &mut printed,
+            sleep: &mut |duration| {
+                assert_eq!(duration, Duration::from_secs(1));
+                sleeps.set(sleeps.get() + 1);
+                on_sleep(sleeps.get());
+            },
+            interrupted: &|| sleeps.get() >= interrupt,
+            running: &|_| dispatcher_runs,
+        },
+    );
+    Followed {
+        printed,
+        output,
+        sleeps: sleeps.get(),
+    }
+}
+
+fn envelopes_of(printed: &[u8]) -> Vec<Value> {
+    String::from_utf8(printed.to_vec())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// With no store or no run `factory follow` answers `ok` with no run, in one
+/// envelope in JSON mode and a note in human mode, and creates nothing; a
+/// store of runs of other kinds has none to follow either.
+#[test]
+fn follow_without_a_run_answers_ok_with_none() {
+    let absent = tempfile::tempdir().unwrap();
+    let absent = absent.path().join("absent");
+    let empty = tempfile::tempdir().unwrap();
+    // A store whose only run is a clear run: none to follow.
+    let (cleared, _store, _run) = follow_world_of(RunKind::Clear);
+    for directory in [absent.as_path(), empty.path(), cleared.path()] {
+        for json in [true, false] {
+            let followed = follow_with(directory, json, &[], false, usize::MAX, &mut |_| {
+                panic!("waited")
+            });
+            assert_eq!(followed.output.status, 0);
+            assert!(followed.printed.is_empty());
+            if json {
+                let value = envelope(&followed.output);
+                assert_eq!(value["code"], "ok", "{value}");
+                assert_eq!(value["command"], "factory follow", "{value}");
+                assert_eq!(
+                    value["data"],
+                    json!({"run": null, "worker": null, "text": "", "ended": true}),
+                    "{value}"
+                );
+                schema::check_published("factory_follow.schema.json", &value["data"]).unwrap();
+            } else {
+                assert!(followed.output.stdout.is_empty());
+                assert_eq!(
+                    String::from_utf8_lossy(&followed.output.stderr),
+                    "note: There is no run to follow.\n"
+                );
+            }
+        }
+    }
+    assert!(!absent.exists());
+    assert!(entries(empty.path()).is_empty());
+}
+
+/// `--worker` must be named by `factory.toml` (any spelling of its case, the
+/// file's used); a file that does not read answers with its problems.
+#[test]
+fn follow_takes_only_a_worker_the_file_names() {
+    let (directory, store, run) = follow_world();
+    end_run(&store, run);
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        "x\n",
+    )
+    .unwrap();
+    for (name, code) in [("ada", "ok"), ("Ada", "ok"), ("Grace", "usage_error")] {
+        let followed = follow_with(
+            directory.path(),
+            true,
+            &["--worker", name],
+            false,
+            usize::MAX,
+            &mut |_| panic!("waited"),
+        );
+        if code == "ok" {
+            let value = envelopes_of(&followed.printed);
+            assert_eq!(value[0]["data"]["worker"], "Ada", "{name}");
+        } else {
+            let value = envelope(&followed.output);
+            assert_eq!(value["code"], code, "{name}: {value}");
+            assert_eq!(followed.output.status, 2);
+            assert!(followed.printed.is_empty());
+        }
+    }
+    // No file: the worker is not named. A file that is wrong: its problems.
+    let bare = tempfile::tempdir().unwrap();
+    let followed = follow_with(
+        bare.path(),
+        true,
+        &["--worker", "Ada"],
+        false,
+        0,
+        &mut |_| {},
+    );
+    assert_eq!(envelope(&followed.output)["code"], "usage_error");
+    std::fs::write(bare.path().join("factory.toml"), "unknown = 1\n").unwrap();
+    let followed = follow_with(
+        bare.path(),
+        true,
+        &["--worker", "Ada"],
+        false,
+        0,
+        &mut |_| {},
+    );
+    let value = envelope(&followed.output);
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    assert_eq!(
+        value["data"]["problems"][0]["code"], "unknown_key",
+        "{value}"
+    );
+    // The file is not read without `--worker`.
+    let followed = follow_with(bare.path(), true, &[], false, 0, &mut |_| {});
+    assert_eq!(envelope(&followed.output)["code"], "ok");
+}
+
+/// A run that has ended: human output is the lines, rendered and cleared of
+/// what a terminal acts on; JSON is the log's text and then the end. Nothing
+/// is waited for.
+#[test]
+fn follow_prints_the_log_of_an_ended_run() {
+    let (directory, store, run) = follow_world();
+    let log = "plain\n\u{202e}rev\u{1b}[2Jersed\u{200b}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"a\\u001b]52;c;AA\\nb\"},{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}\n{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\"}";
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        log,
+    )
+    .unwrap();
+    end_run(&store, run);
+
+    let followed = follow_with(directory.path(), false, &[], false, usize::MAX, &mut |_| {
+        panic!("waited")
+    });
+    assert_eq!(followed.output.status, 0);
+    assert!(followed.output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(followed.printed).unwrap(),
+        "plain\nrev[2Jersed\na]52;c;AA\n  b\ntool: Bash\nresult: success\ndone\n"
+    );
+
+    let followed = follow_with(
+        directory.path(),
+        true,
+        &["--worker", "Ada"],
+        false,
+        usize::MAX,
+        &mut |_| panic!("waited"),
+    );
+    assert_eq!(followed.output.status, 0);
+    let value = envelopes_of(&followed.printed);
+    assert_eq!(value.len(), 3, "{value:?}");
+    // The text as the log has it, the unfinished last line as it is; one
+    // envelope for the whole lines and one for the line the end cut off.
+    assert_eq!(
+        value[0]["data"]["text"],
+        log.rsplit_once('\n').unwrap().0.to_owned() + "\n"
+    );
+    assert_eq!(value[1]["data"]["text"], log.rsplit_once('\n').unwrap().1);
+    assert_eq!(
+        value[2]["data"],
+        json!({"run": run, "worker": "Ada", "text": "", "ended": true})
+    );
+    for each in &value {
+        assert_eq!(each["command"], "factory follow");
+        schema::check_published("envelope.schema.json", each).unwrap();
+        schema::check_published("factory_follow.schema.json", &each["data"]).unwrap();
+    }
+    assert_eq!(value[0]["data"]["ended"], false);
+}
+
+/// A run in progress is followed as its log grows and ends with it; with no
+/// dispatcher and a log that stands still it is given up on after ten waits,
+/// with `ended` false; Ctrl-C ends it with `ok` (R-30).
+#[test]
+fn follow_ends_with_the_run_gives_up_or_is_interrupted() {
+    let (directory, store, run) = follow_world();
+    let log = directory.path().join("logs").join(format!("run-{run}.log"));
+    std::fs::write(&log, "one\n").unwrap();
+    let append = |text: &str| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    };
+
+    // It grows, and the run ends at the third wait.
+    let followed = follow_with(
+        directory.path(),
+        false,
+        &[],
+        true,
+        usize::MAX,
+        &mut |n| match n {
+            1 => append("two\n"),
+            2 => append("three\n"),
+            _ => end_run(&store, run),
+        },
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&followed.printed),
+        "one\ntwo\nthree\n"
+    );
+    assert_eq!((followed.sleeps, followed.output.status), (3, 0));
+    assert!(followed.output.stderr.is_empty());
+
+    // Not ended, no dispatcher, and the log stands still.
+    let (directory, _store, run) = follow_world();
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        "one\n",
+    )
+    .unwrap();
+    let followed = follow_with(directory.path(), false, &[], false, usize::MAX, &mut |_| {});
+    assert_eq!(String::from_utf8_lossy(&followed.printed), "one\n");
+    assert_eq!((followed.sleeps, followed.output.status), (10, 0));
+    assert_eq!(
+        String::from_utf8_lossy(&followed.output.stderr),
+        "note: No dispatcher is running and the log has not grown for 10 seconds: the run had not ended.\n"
+    );
+    let followed = follow_with(directory.path(), true, &[], false, usize::MAX, &mut |_| {});
+    let value = envelopes_of(&followed.printed);
+    assert_eq!(value.len(), 2, "{value:?}");
+    assert_eq!(value[0]["data"]["text"], "one\n");
+    assert_eq!(
+        value[1]["data"],
+        json!({"run": run, "worker": "Ada", "text": "", "ended": false})
+    );
+    assert_eq!(followed.output.status, 0);
+    assert!(followed.output.stderr.is_empty());
+
+    // Ctrl-C: `ok`, and nothing more printed.
+    for json in [false, true] {
+        let followed = follow_with(directory.path(), json, &[], true, 2, &mut |_| {});
+        assert_eq!((followed.sleeps, followed.output.status), (2, 0));
+        assert!(followed.output.stdout.is_empty() && followed.output.stderr.is_empty());
+        assert!(!followed.printed.is_empty());
+    }
+}
+
+/// A log that is a link planted in its place is not read: `invalid_path`,
+/// with what it pointed at never printed; output that cannot be written ends
+/// as an internal error.
+#[cfg(unix)]
+#[test]
+fn follow_refuses_a_planted_log_and_a_failing_output() {
+    let (directory, _store, run) = follow_world();
+    let secret = directory.path().join("secret");
+    std::fs::write(&secret, "secret\n").unwrap();
+    std::os::unix::fs::symlink(
+        &secret,
+        directory.path().join("logs").join(format!("run-{run}.log")),
+    )
+    .unwrap();
+    for json in [true, false] {
+        let followed = follow_with(directory.path(), json, &[], true, usize::MAX, &mut |_| {
+            panic!("waited")
+        });
+        assert_eq!(followed.output.status, 2, "json {json}");
+        assert!(followed.printed.is_empty());
+        let shown = if json {
+            let value = envelope(&followed.output);
+            assert_eq!(value["code"], "invalid_path", "{value}");
+            value.to_string()
+        } else {
+            let text = String::from_utf8_lossy(&followed.output.stderr).into_owned();
+            assert!(text.contains("code: invalid_path"), "{text}");
+            text
+        };
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    // A writer that fails.
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (directory, _store, run) = follow_world();
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        "x\n",
+    )
+    .unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let output = answer_follow(
+        &service_for(own.path(), directory.path()),
+        false,
+        &matches(&["follow"]),
+        &mut FollowEnvironment {
+            out: &mut Broken,
+            sleep: &mut |_| panic!("waited"),
+            interrupted: &|| false,
+            running: &|_| true,
+        },
+    );
+    assert_eq!(output.status, 1);
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+}
+
+/// A service with no factory directory cannot be followed: `invalid_path`.
+#[test]
+fn follow_of_an_undeterminable_directory_is_invalid_path() {
+    let own = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    let output = answer_follow(
+        &service,
+        true,
+        &matches(&["follow"]),
+        &mut FollowEnvironment {
+            out: &mut Vec::new(),
+            sleep: &mut |_| panic!("waited"),
+            interrupted: &|| false,
+            running: &|_| false,
+        },
+    );
+    assert_eq!(output.status, 2);
+    assert_eq!(envelope(&output)["code"], "invalid_path");
 }
 
 // --- factory run given its host (Wave 07 Cycle 07, K-14, design Part H) ---

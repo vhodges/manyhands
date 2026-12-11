@@ -141,6 +141,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory clear",
             // Wave 07 Cycle 07b: the sign-in of a harness.
             "factory login",
+            // Wave 07 Cycle 07b: the following of a run's log.
+            "factory follow",
         ],
     ),
 ];
@@ -195,6 +197,7 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                                 | "check"
                                 | "clear"
                                 | "login"
+                                | "follow"
                         )
                 );
                 assert_eq!(

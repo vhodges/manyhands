@@ -1,6 +1,6 @@
 //! The factory's dispatcher verbs (Wave 07 Cycle 06, design Part H):
 //! `factory setup`, `factory run`, `factory stop`, `factory status` and, from
-//! Cycle 06c, `factory clear`.
+//! Cycle 06c, `factory clear` and, from Cycle 07b, `factory follow`.
 //!
 //! `factory stop`, `factory status` and `factory clear` are catalogued as
 //! reads, as `factory approve` is. `status` writes nothing; `stop` and `clear`
@@ -34,11 +34,12 @@ use manyhands::{
     factory::{
         Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
         ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
-        Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, HarnessCheck,
-        HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH, LockError, MarkStatus, NIX_DAEMON_SOCKET,
-        NixTrust, PromptGate, RefusedRoots, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
-        SetupStop, StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
-        a_harness_is_usable, check, check_directory, machine_harness_checks, nix_trust, quote_text,
+        Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
+        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
+        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
+        ServicePolls, ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason,
+        TicketDetail, Until, Unused, WorkerHost, WorkerProgram, a_harness_is_usable, check,
+        check_directory, choose_run, follow, machine_harness_checks, nix_trust, quote_text,
         read_factory_config, refuse_home_sources, refuse_sandbox_paths, request_clear,
         runnable_harnesses, running, setup, status_of, tools_found,
     },
@@ -2017,6 +2018,234 @@ pub fn factory_clear(
         Ok(envelope) => envelope_output(session.json, &envelope, clear_text),
         Err(error) => failure_output(session.json, &error.to_envelope("factory clear"), None),
     }
+}
+
+/// What `factory follow` takes of the machine, so that its unit tests give it
+/// their own: where it prints, how it waits, whether Ctrl-C was pressed and
+/// whether a dispatcher runs by the store's record.
+pub struct FollowEnvironment<'a> {
+    pub out: &'a mut dyn Write,
+    pub sleep: &'a mut dyn FnMut(Duration),
+    pub interrupted: &'a dyn Fn() -> bool,
+    pub running: &'a dyn Fn(&FactoryStore) -> bool,
+}
+
+/// The data of `factory follow`: the run followed and its worker, the text of
+/// the log this envelope adds, as the log has it, and whether the run had
+/// ended when the answer was given.
+#[derive(Debug, Serialize)]
+pub struct FactoryFollowDto {
+    pub run: Option<i64>,
+    pub worker: Option<String>,
+    pub text: String,
+    pub ended: bool,
+}
+
+/// The worker `factory.toml` names as `name`, in the file's spelling, or the
+/// answer that says it names none (a file that does not read answers with its
+/// problems, as the other verbs of the factory do).
+fn named_worker(directory: &Path, name: &str, json: bool) -> Result<String, Output> {
+    let command = "factory follow";
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => {
+            return Err(refusal_with_data(
+                command,
+                json,
+                ResultCode::InvalidConfiguration,
+                None,
+                None,
+                &problems,
+            ));
+        }
+    };
+    config
+        .agents
+        .iter()
+        .flat_map(|agent| &agent.workers)
+        .find(|worker| worker.eq_ignore_ascii_case(name))
+        .cloned()
+        .ok_or_else(|| {
+            refusal(
+                json,
+                command,
+                ResultCode::UsageError,
+                Some("factory.toml names no such worker.\n".to_owned()),
+            )
+        })
+}
+
+/// `factory follow` past the choice of the directory: picks the run, prints
+/// its log and follows it (K-10, R-21, R-30). A part is the rendered lines in
+/// human mode and one `factory_follow` envelope in JSON mode.
+fn answer_follow(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    environment: &mut FollowEnvironment<'_>,
+) -> Output {
+    let command = "factory follow";
+    let scope = Scope::default;
+    let Some(directory) = service.factory_directory() else {
+        return refusal(json, command, ResultCode::InvalidPath, None);
+    };
+    let worker = match args.get_one::<String>("worker") {
+        Some(name) => match named_worker(directory, name, json) {
+            Ok(worker) => Some(worker),
+            Err(output) => return output,
+        },
+        None => None,
+    };
+    let internal = || refusal(json, command, ResultCode::InternalError, None);
+    let followed = match FactoryStore::open_existing(directory) {
+        Ok(Some(store)) => match choose_run(&store, worker.as_deref()) {
+            Ok(Some(followed)) => Some((store, followed)),
+            Ok(None) => None,
+            Err(_) => return internal(),
+        },
+        Ok(None) => None,
+        Err(_) => return internal(),
+    };
+    let Some((store, followed)) = followed else {
+        let data = FactoryFollowDto {
+            run: None,
+            worker: None,
+            text: String::new(),
+            ended: true,
+        };
+        let envelope = Envelope::read_success(command, scope(), data);
+        return envelope_output(json, &envelope, |_| Human {
+            stdout: String::new(),
+            notes: vec!["There is no run to follow.".to_owned()],
+        });
+    };
+    let FollowEnvironment {
+        out,
+        sleep,
+        interrupted,
+        running,
+    } = environment;
+    let dto = |text: String, ended: bool| FactoryFollowDto {
+        run: Some(followed.run),
+        worker: Some(followed.worker.clone()),
+        text,
+        ended,
+    };
+    let print_envelope = |out: &mut dyn Write, text: String, ended: bool| {
+        let envelope = Envelope::read_success(command, scope(), dto(text, ended));
+        let printed = envelope_output(true, &envelope, |_| Human {
+            stdout: String::new(),
+            notes: Vec::new(),
+        });
+        out.write_all(&printed.stdout).and_then(|()| out.flush())
+    };
+    let result = follow(
+        directory,
+        &store,
+        &followed,
+        &mut FollowSession {
+            out: &mut |part: Part| {
+                if json {
+                    print_envelope(&mut **out, part.text, false)
+                } else {
+                    let mut lines = String::new();
+                    for line in &part.lines {
+                        lines.push_str(line);
+                        lines.push('\n');
+                    }
+                    out.write_all(lines.as_bytes()).and_then(|()| out.flush())
+                }
+            },
+            sleep: &mut **sleep,
+            interrupted: &**interrupted,
+            running: &|| running(&store),
+        },
+    );
+    let ended = |note: Option<String>| Output {
+        stdout: Vec::new(),
+        stderr: note
+            .map(|note| format!("note: {note}\n").into_bytes())
+            .unwrap_or_default(),
+        status: 0,
+    };
+    match result {
+        Ok(FollowEnd::Interrupted) => ended(None),
+        Ok(FollowEnd::Ended) => {
+            if json && print_envelope(&mut **out, String::new(), true).is_err() {
+                return internal_output();
+            }
+            ended(None)
+        }
+        Ok(FollowEnd::Idle) => {
+            if json && print_envelope(&mut **out, String::new(), false).is_err() {
+                return internal_output();
+            }
+            ended((!json).then(|| {
+                format!(
+                    "No dispatcher is running and the log has not grown for {} seconds: the run had not ended.",
+                    FOLLOW_IDLE.as_secs()
+                )
+            }))
+        }
+        Err(FollowFault::NotRegular) => refusal(
+            json,
+            command,
+            ResultCode::InvalidPath,
+            Some("The run's log is not a regular file.\n".to_owned()),
+        ),
+        Err(FollowFault::Output(_)) => internal_output(),
+        Err(FollowFault::Log(_) | FollowFault::Store(_)) => internal(),
+    }
+}
+
+/// The end of a follow whose output could not be written: an internal error,
+/// with nothing more to print, as a watch's is.
+fn internal_output() -> Output {
+    Output {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: render::exit_status(ResultCode::InternalError.failure_class()),
+    }
+}
+
+/// `factory follow [--worker <name>]`: prints the log of a run and follows it
+/// until the run has ended and its log is read to the end, or no dispatcher
+/// runs and the log stands still for ten seconds, or Ctrl-C (K-10). It reads
+/// the factory's store and the log, and writes nothing.
+pub fn factory_follow(
+    service: &RepositoryService,
+    session: &Session,
+    args: &ArgMatches,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    interrupt::reset();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sleep = std::thread::sleep;
+    interrupt::during(|token| {
+        answer_follow(
+            service,
+            session.json,
+            args,
+            &mut FollowEnvironment {
+                out: &mut out,
+                sleep: &mut sleep,
+                interrupted: &|| token.is_cancelled(),
+                running: &|store| running(store, probe),
+            },
+        )
+    })
 }
 
 /// What `factory check` takes of the machine, so that its unit tests give it

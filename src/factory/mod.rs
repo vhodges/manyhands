@@ -24,6 +24,7 @@ mod diff;
 mod digest;
 mod dispatcher;
 mod exchange;
+mod follow;
 mod governance;
 mod guard;
 mod harness;
@@ -92,6 +93,10 @@ pub use dispatcher::{
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
     delete_run_refs, index_returned, prepare_folders, read_returned, write_pack_in,
+};
+pub use follow::{
+    FOLLOW_IDLE, FOLLOW_INTERVAL, FollowEnd, FollowFault, FollowSession, Followed, LogRead,
+    LogTail, Part, choose_run, follow, printable, render,
 };
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
@@ -193,6 +198,8 @@ mod dispatcher_tests;
 mod end_to_end_tests;
 #[cfg(test)]
 mod exchange_tests;
+#[cfg(test)]
+mod follow_tests;
 #[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
