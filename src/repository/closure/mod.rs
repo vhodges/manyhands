@@ -34,6 +34,9 @@ pub(super) mod record;
 mod run_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+#[path = "tips_tests.rs"]
+mod tips_tests;
 
 /// Declaration order is the stable order of preflight blockers and the bit
 /// order of the stored refusal mask.
@@ -413,6 +416,15 @@ pub struct CloseTicketRequest {
     /// effective Git configuration has no complete identity.
     pub confirmed_identity: Option<ConfirmedCommitIdentity>,
 }
+/// The two commits a close was prepared against, which the close for the
+/// dispatcher closes against and no others: the ticket's branch and the
+/// published primary (the remote-tracking primary with a publication remote,
+/// the local primary without one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClosureTips {
+    pub context: Oid,
+    pub published_primary: Oid,
+}
 impl fmt::Debug for CloseTicketRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CloseTicketRequest")
@@ -727,6 +739,20 @@ impl RepositoryService {
         clock: fn() -> OffsetDateTime,
     ) -> Result<TicketClosureResult, TicketClosureError> {
         lifecycle::close(self, request, session, Some(probe), progress, clock)
+    }
+    /// `close_ticket_observed`, closing against `tips` and no other commits:
+    /// it never merges into the ticket's branch or the primary what moved
+    /// after them, and ends each stop as K-1's table says (Cycle 06c).
+    pub(super) fn close_ticket_expecting<P: SessionCredentialProvider>(
+        &self,
+        request: CloseTicketRequest,
+        tips: ClosureTips,
+        session: &mut SessionCredentials<P>,
+        probe: CancellationProbe,
+        progress: &mut dyn RunObserver,
+        clock: fn() -> OffsetDateTime,
+    ) -> Result<TicketClosureResult, TicketClosureError> {
+        lifecycle::close_expecting(self, request, tips, session, probe, progress, clock)
     }
     /// `withdraw_ticket_closure`, stopping at each safe point when `probe` says
     /// so, and telling `progress` of its steps (D5 decision 11).

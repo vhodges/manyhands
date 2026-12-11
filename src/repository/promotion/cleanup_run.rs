@@ -1312,7 +1312,7 @@ impl RepositoryService {
         progress: &mut dyn RunObserver,
     ) -> Result<ContextCleanupResult, ContextCleanupError> {
         let kind = lifecycle_kind(request.kind);
-        let mut io = run::Direct(session, kind);
+        let mut io = run::Direct(session, kind, false);
         match kind {
             LifecycleKind::TicketClosure => run_cleanup_lifecycle::<
                 crate::repository::closure::lifecycle::TicketCleanup,

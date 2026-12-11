@@ -205,11 +205,12 @@ impl RepositoryService {
             None => None,
         };
         let call = self.call_context(consent.as_ref(), session);
-        // A command that needs confirmation is entered again by the one
-        // function that compares what is there with what was previewed,
-        // whatever its binding's own `reenter` is. A binding of such a
-        // command that does not give its probes is not run.
-        let entered = if binding.command().needs_confirmation() {
+        // A binding that needs confirmation (its command's answer, but for
+        // the factory's close, whose consent is the operator's standing one)
+        // is entered again by the one function that compares what is there
+        // with what was previewed, whatever its binding's own `reenter` is. A
+        // binding of such a command that does not give its probes is not run.
+        let entered = if binding.needs_confirmation() {
             match binding.as_confirmed() {
                 Some(confirmed) => confirm::reenter(confirmed, &call, &accepted, journal),
                 None => Err(Ran {

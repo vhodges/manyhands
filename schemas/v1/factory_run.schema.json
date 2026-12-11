@@ -12,7 +12,7 @@
   ],
   "properties": {
     "code": {
-      "description": "The result code of the answer: usage_error, command_unavailable, platform_unsupported, invalid_configuration, invalid_path, factory_running, internal_error, or the code of a failing open of the factory's data directory (such as busy or recovery_required).",
+      "description": "The result code of the answer: usage_error, platform_unsupported, invalid_configuration, invalid_path, factory_running, sandbox_unavailable, internal_error, or the code of a failing open of the factory's data directory (such as busy or recovery_required).",
       "type": "string"
     },
     "path": {
@@ -23,14 +23,14 @@
       ]
     },
     "reason": {
-      "description": "What is wrong with the path, or the sentence the human form adds (what a usage error or an unavailable option says), in words; null for the other codes.",
+      "description": "What is wrong with the path, or the sentence the human form adds (what a usage error or an unavailable option says), or, for sandbox_unavailable, the check that failed, in words that name no path; null for the other codes.",
       "type": [
         "string",
         "null"
       ]
     },
     "problems": {
-      "description": "For invalid_configuration, what is wrong with factory.toml, each with its dotted location, factory.toml for the whole file; empty otherwise.",
+      "description": "For invalid_configuration, and for sandbox_unavailable when sandbox_paths is the cause, what is wrong with factory.toml, each with its dotted location, factory.toml for the whole file; empty otherwise.",
       "type": "array",
       "items": {
         "description": "One fault of factory.toml.",
@@ -68,7 +68,8 @@
               "empty_list",
               "invalid_worker_name",
               "dispatcher_name",
-              "duplicate_worker"
+              "duplicate_worker",
+              "invalid_sandbox_path"
             ]
           }
         }

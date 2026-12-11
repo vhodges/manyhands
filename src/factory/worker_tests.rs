@@ -12,16 +12,18 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    time::Duration,
 };
 
 use git2::{BranchType, Oid, Repository, Signature, Time, TreeWalkMode};
 use tempfile::TempDir;
 
+use super::run_tests::PatientHost;
 use super::{
     ExchangeBounds, FactoryIdentity, WorkerFolders, prepare_folders, read_returned,
     worker::{
         FailAt, FakeHarness, HarnessEnd, HostFailure, RunEnd, RunRequest, SlowHost, TestHost,
-        WorkerHost, pack_worker, prepare_worker,
+        WorkerHost, WorkerRun, pack_worker, prepare_worker,
     },
     write_pack_in,
 };
@@ -98,13 +100,13 @@ fn save(service: &RepositoryService, root: &Path, title: &str) -> Envelope<Mutat
 
 /// The dispatcher's side of a run: a world holding one ticket, the factory
 /// folder and the worker's folders with the pack in written.
-struct Dispatch {
+pub(super) struct Dispatch {
     world: RemoteWorld,
     factory: TempDir,
 }
 
 impl Dispatch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let world = RemoteWorld::new();
         let created = execute(
             &world.service,
@@ -138,14 +140,14 @@ impl Dispatch {
     }
 
     /// The worker's folders, emptied `in` and `out`, and the pack in.
-    fn folders(&self) -> WorkerFolders {
+    pub(super) fn folders(&self) -> WorkerFolders {
         let folders = prepare_folders(self.factory.path(), WORKER).unwrap();
         let clone = Repository::open(&self.world.root).unwrap();
         write_pack_in(&clone, &self.given(), &folders).unwrap();
         folders
     }
 
-    fn request(&self, run: i64, folders: &WorkerFolders) -> RunRequest {
+    pub(super) fn request(&self, run: i64, folders: &WorkerFolders) -> RunRequest {
         RunRequest {
             run,
             worker: WORKER.to_owned(),
@@ -154,6 +156,8 @@ impl Dispatch {
             ticket: ticket(),
             primary: "main".to_owned(),
             prompt: "Do the ticket.".to_owned(),
+            harness: "claude".to_owned(),
+            model: None,
         }
     }
 }
@@ -354,6 +358,62 @@ fn the_pack_out_holds_only_new_objects() {
 }
 
 #[test]
+fn a_workers_fault_packs_nothing() {
+    let dispatch = Dispatch::new();
+    let folders = dispatch.folders();
+    let request = dispatch.request(12, &folders);
+    prepare_worker(&request).unwrap();
+    pack_worker(&request).unwrap();
+    assert!(fs::metadata(folders.output.join("pack")).unwrap().len() > 12);
+
+    // A branch whose tree is nested past the bound is the worker's fault: the
+    // call still ends, with an empty pack and an empty list in place of what
+    // an earlier call wrote, and the run file stays.
+    let clone = Repository::open(request.clone_root()).unwrap();
+    let blob = clone.blob(b"x").unwrap();
+    let mut builder = clone.treebuilder(None).unwrap();
+    builder.insert("f", blob, 0o100_644).unwrap();
+    let mut tree = builder.write().unwrap();
+    for _ in 0..128 {
+        let mut builder = clone.treebuilder(None).unwrap();
+        builder.insert("d", tree, 0o040_000).unwrap();
+        tree = builder.write().unwrap();
+    }
+    let signature =
+        Signature::new("Ada", "noreply@manyhands.invalid", &Time::new(1_000, 0)).unwrap();
+    let deep = clone
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "deep",
+            &clone.find_tree(tree).unwrap(),
+            &[],
+        )
+        .unwrap();
+    clone
+        .branch("deep", &clone.find_commit(deep).unwrap(), false)
+        .unwrap();
+    fs::write(folders.output.join("stray"), b"left over").unwrap();
+
+    pack_worker(&request).unwrap();
+    let mut left: Vec<String> = fs::read_dir(&folders.output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["pack", "refs", "run"]);
+    assert_eq!(fs::metadata(folders.output.join("pack")).unwrap().len(), 0);
+    assert_eq!(fs::metadata(folders.output.join("refs")).unwrap().len(), 0);
+    assert!(matches!(
+        read_returned(&folders, ExchangeBounds::default()),
+        Err(super::ExchangeFailure::Refused(
+            super::ExchangeRefusal::PackMalformed
+        ))
+    ));
+}
+
+#[test]
 fn the_run_file_names_the_run() {
     let dispatch = Dispatch::new();
 
@@ -469,5 +529,91 @@ fn the_test_hosts_end_as_told() {
             "pack_failed",
             "not_this_run"
         ]
+    );
+}
+
+/// Asking a run to end makes `finished` answer `Exited(143)`, whatever the
+/// host would have said; asking again, or after the end, changes nothing.
+#[test]
+fn an_ended_run_reports_its_end() {
+    let dispatch = Dispatch::new();
+    let grace = Duration::from_secs(60);
+    type Start = fn(&RunRequest) -> Box<dyn WorkerRun>;
+    let table: [(&str, Start); 3] = [
+        ("a scripted run", |request| {
+            TestHost::new(exits(0)).start(request).unwrap()
+        }),
+        ("a slow run", |request| {
+            SlowHost::new(exits(0)).start(request).unwrap()
+        }),
+        ("a patient run", |request| {
+            PatientHost(TestHost::new(exits(0))).start(request).unwrap()
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (index, (row, start)) in table.into_iter().enumerate() {
+        let folders = dispatch.folders();
+        let request = dispatch.request(20 + index as i64, &folders);
+        let mut run = start(&request);
+        run.end(grace);
+        let first = run.finished();
+        run.end(grace);
+        let then = [run.finished(), run.finished()];
+        let expected = Some(RunEnd::Exited(143));
+        if first != expected || then != [expected; 2] {
+            wrong.push(format!("{row}: {first:?} {then:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // A run that reported its end before it was asked keeps that end.
+    let folders = dispatch.folders();
+    let request = dispatch.request(30, &folders);
+    let mut run = TestHost::new(exits(0)).start(&request).unwrap();
+    assert_eq!(run.finished(), Some(RunEnd::Exited(0)));
+    run.end(grace);
+    assert_eq!(run.finished(), Some(RunEnd::Exited(0)));
+
+    // A patient run packed out before it was ended, and says nothing until
+    // it is.
+    let folders = dispatch.folders();
+    let request = dispatch.request(31, &folders);
+    let mut run = PatientHost(TestHost::new(exits(0)))
+        .start(&request)
+        .unwrap();
+    assert!(folders.output.join("pack").is_file());
+    assert!(folders.output.join("refs").is_file());
+    assert_eq!([run.finished(), run.finished()], [None, None]);
+    run.end(grace);
+    assert_eq!(run.finished(), Some(RunEnd::Exited(143)));
+}
+
+/// A rate-limited host packs out, then reports the rate limit; a failure of
+/// its own still wins.
+#[test]
+fn a_rate_limited_host_reports_it() {
+    let dispatch = Dispatch::new();
+    let folders = dispatch.folders();
+    let request = dispatch.request(40, &folders);
+    let mut run = TestHost::new(exits(0))
+        .rate_limited()
+        .start(&request)
+        .unwrap();
+    assert!(folders.output.join("pack").is_file());
+    assert_eq!(
+        [run.finished(), run.finished()],
+        [Some(RunEnd::RateLimited); 2]
+    );
+
+    let folders = dispatch.folders();
+    let request = dispatch.request(41, &folders);
+    let mut run = TestHost::new(exits(0))
+        .rate_limited()
+        .failing_at(FailAt::Pack)
+        .start(&request)
+        .unwrap();
+    assert_eq!(
+        run.finished(),
+        Some(RunEnd::Failed(HostFailure::PackFailed))
     );
 }
