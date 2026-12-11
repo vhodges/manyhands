@@ -1629,6 +1629,128 @@ fn end_during_pack(tools: &Tools) -> Result<(), String> {
     Ok(())
 }
 
+/// `end` after `prepare` exited 0 but before the run was asked (its outermost
+/// process is a zombie that nobody has reaped): no later stage starts, and
+/// the run ends `failed:prepare_failed` (K-8, `end` during `prepare`).
+fn end_after_prepare_exited(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let mut host = fixture.host(scripted(": > \"$HOME/ran\""));
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    // `prepare`'s outermost process is the one child this thread has forked
+    // and not reaped.
+    let children = read_text(Path::new("/proc/thread-self/children"));
+    let [prepare] = children
+        .split_whitespace()
+        .filter_map(|word| word.parse::<u32>().ok())
+        .collect::<Vec<_>>()[..]
+    else {
+        return Err(format!("this thread has children {children:?}, not one"));
+    };
+    // Without asking the run, which would reap it and start the harness.
+    ensure!(
+        until(END_STEPS, || proc_stat(prepare)
+            .is_some_and(|stat| stat.state == 'Z')),
+        "prepare ({prepare}) had not exited after 20 s"
+    );
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Failed(HostFailure::PrepareFailed))?;
+    ensure!(
+        !present(&fixture.control().join("info-harness")),
+        "the harness was started"
+    );
+    ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    Ok(())
+}
+
+/// `end` after pasta exited without running its command (it failed to set
+/// itself up) and before the run was asked: the host sent nothing, so the
+/// harness is not host-ended and K-7's row decides: `failed:harness_failed`.
+fn end_after_pasta_failed(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let pid_file = fixture.scratch.path().join("pasta-pid");
+    let go = fixture.scratch.path().join("pasta-go");
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script(
+            "pasta-fails-late",
+            &format!(
+                "echo $$ > '{}'\nn=0\nwhile [ ! -e '{}' ] && [ $n -lt 600 ]; do\n  \
+                 sleep 0.1\n  n=$((n+1))\ndone\nexit 1",
+                pid_file.display(),
+                go.display()
+            ),
+        ),
+        ..fixture.tools.clone()
+    });
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &pid_file)?;
+    // The run is not asked from here on, until pasta is a zombie.
+    ensure!(
+        until(END_STEPS, || read_text(&pid_file)
+            .trim()
+            .parse::<u32>()
+            .is_ok()),
+        "pasta wrote no process ID"
+    );
+    let pasta: u32 = read_text(&pid_file).trim().parse().map_err(|_| "no pid")?;
+    fs::write(&go, "").map_err(|error| error.kind().to_string())?;
+    ensure!(
+        until(END_STEPS, || proc_stat(pasta)
+            .is_some_and(|stat| stat.state == 'Z')),
+        "pasta ({pasta}) had not exited after 20 s"
+    );
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Failed(HostFailure::HarnessFailed))?;
+    ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    Ok(())
+}
+
+/// A host that ends a run in `prepare` for `pack_out` (with the run live) or
+/// by being dropped: the run answers `failed:prepare_failed` (ruling 6b-1), at
+/// every asking, with no later stage started.
+fn a_host_ends_a_run_in_prepare(tools: &Tools, how: &str) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for(how);
+    let started = fixture.out().join("prepare-started");
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options
+        .hooks
+        .push((PREPARE_HOOK, format!("hang:{}", started.display())));
+    options.hooks.push(("MH_MARK", marker.clone()));
+    options.sleep = budgeted(|| ());
+    let mut host = fixture.host(options);
+    let request = fixture.request(HARNESS);
+    let mut run = start_run(&mut host, &request)?;
+    until_there(&mut run, &started)?;
+    if how == "prepout" {
+        let answer = bounded_pack_out(&mut host, &request)?;
+        // No `out/run`: `pack` answers `not_this_run`.
+        ensure!(
+            answer == Err(HostFailure::NotThisRun),
+            "pack_out answered {answer:?}, not not_this_run"
+        );
+    } else {
+        drop(host);
+    }
+    for _ in 0..20 {
+        ensure!(
+            run.finished() == Some(RunEnd::Failed(HostFailure::PrepareFailed)),
+            "the run did not answer failed:prepare_failed"
+        );
+        sleeper(STEP);
+    }
+    nothing_marked(&marker)?;
+    ensure!(
+        !present(&fixture.control().join("info-harness")),
+        "the harness was started"
+    );
+    ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    Ok(())
+}
+
 /// `end` while the harness runs, one that does not hold SIGTERM off: the
 /// harness's processes get SIGTERM and, with its processes gone, `pack` runs
 /// as after any harness and the run ends `exited` with pasta's status (143).
@@ -1929,12 +2051,15 @@ fn pack_out_has_a_deadline(tools: &Tools) -> Result<(), String> {
         .hooks
         .push((PACK_HOOK, format!("fifo:{}", fifo.display())));
     options.hooks.push(("MH_MARK", marker.clone()));
+    // One second a step, and only while the hung `pack` is still there, so
+    // that what is advanced is the time `pack_out` took to end it.
     options.sleep = budgeted({
         let (clock, advanced) = (Arc::clone(&fixture.clock), Rc::clone(&advanced));
+        let marker = marker.clone();
         move || {
-            if present(&started) {
-                clock.advance(Duration::from_secs(10));
-                advanced.set(advanced.get() + Duration::from_secs(10));
+            if present(&started) && !marked(&marker).is_empty() {
+                clock.advance(Duration::from_secs(1));
+                advanced.set(advanced.get() + Duration::from_secs(1));
             }
         }
     });
@@ -1947,6 +2072,13 @@ fn pack_out_has_a_deadline(tools: &Tools) -> Result<(), String> {
     ensure!(
         advanced.get() >= deadline,
         "pack was ended after {:?}, before its deadline of {deadline:?}",
+        advanced.get()
+    );
+    // And within a few steps of it: a host that ignored the settings'
+    // deadline would take far longer.
+    ensure!(
+        advanced.get() <= deadline + Duration::from_secs(10),
+        "pack was ended after {:?}, long after its deadline of {deadline:?}",
         advanced.get()
     );
     nothing_marked(&marker)?;
@@ -2261,6 +2393,22 @@ fn end_rows() -> Vec<Row> {
     vec![
         row("K-8 end during prepare", end_during_prepare),
         row("K-8 end during pack", end_during_pack),
+        row(
+            "K-8 end after prepare exited, before the run was asked",
+            end_after_prepare_exited,
+        ),
+        row(
+            "K-8 end after pasta failed to set itself up leaves harness_failed",
+            end_after_pasta_failed,
+        ),
+        row(
+            "K-8 pack_out with a live run in prepare: prepare_failed",
+            |tools| a_host_ends_a_run_in_prepare(tools, "prepout"),
+        ),
+        row(
+            "K-8 the host dropped with a run in prepare: prepare_failed",
+            |tools| a_host_ends_a_run_in_prepare(tools, "prepdrop"),
+        ),
         row(
             "K-8 end while the harness runs: SIGTERM, then pack",
             end_during_the_harness,
@@ -3885,13 +4033,11 @@ fn a_killed_pasta_takes_its_sandbox(tools: &Tools) -> Result<(), String> {
         .map_err(|error| format!("pasta could not be reaped: {}", error.kind()))?;
     let reaped = Instant::now();
     let at_reaping = (still_running(command, start), exported(&marker).len());
-    let mut gone_after = None;
-    while reaped.elapsed() < Duration::from_secs(5) {
-        if !still_running(command, start) && exported(&marker).is_empty() {
-            gone_after = Some(reaped.elapsed());
-            break;
-        }
-    }
+    // Through the sleeper, for at most 5 s.
+    let gone = until(500, || {
+        !still_running(command, start) && exported(&marker).is_empty()
+    });
+    let gone_after = gone.then(|| reaped.elapsed());
     eprintln!(
         "F-15 4 SIGKILL to pasta alone: pasta {status:?}; when it was reaped its command ran: {}, \
          harness processes: {}; all gone {gone_after:?} after the reaping",

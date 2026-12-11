@@ -65,8 +65,8 @@ const LOG_LIMIT: u64 = 64 * 1024 * 1024;
 pub(super) const LOG_CUT_NOTICE: &str = "the run's log reached 64 MiB and stops here\n";
 /// How long the host waits between two askings of a stage it waits for.
 const POLL_STEP: Duration = Duration::from_millis(10);
-/// The most steps a run that the host ends waits for its stage to complete
-/// before it lets the stage's own `Drop` kill and reap what is left (15 s).
+/// The most steps the host waits for a stage it ended to complete (15 s):
+/// `pack_out` then fails without packing, and `Drop` gives up on the run.
 const COMPLETE_STEPS: u32 = 1_500;
 /// The most a scratch sandbox of [`sandbox_starts`] may take: 30 s in steps.
 const SCRATCH_STEPS: u32 = 3_000;
@@ -894,7 +894,11 @@ pub struct SandboxRun {
 impl RunState {
     /// Starts `shape`, or ends the run with `failure` and says why in the log.
     fn begin(&mut self, config: &Config, shape: Shape, failure: HostFailure) {
-        let deadline = (shape == Shape::Pack).then(|| config.clock.now() + config.pack_deadline);
+        let deadline = if shape == Shape::Pack {
+            later(config.clock.now(), config.pack_deadline)
+        } else {
+            None
+        };
         let Some(log) = self.log.clone() else {
             self.end = Some(RunEnd::Failed(failure));
             return;
@@ -986,7 +990,13 @@ impl RunState {
                     // Only the group of bubblewrap's process 1 gets a signal
                     // a process can catch: pasta itself exits 0 on SIGTERM
                     // without the harness having seen it.
-                    stage.kill_at = Some(config.clock.now() + grace);
+                    // A grace too long to add to the time is never.
+                    stage.kill_at = later(config.clock.now(), grace);
+                    // The one signal sent to a group whose leader the host did
+                    // not spawn. Its number was read from `/proc` a moment
+                    // before, and a process 1 that has gone in that time would
+                    // have to be replaced by a process that leads a group of
+                    // the same number within microseconds: reuse is theoretical.
                     let _ = signal_group(one, libc::SIGTERM);
                 }
                 None => {
@@ -999,33 +1009,51 @@ impl RunState {
 
     /// Ends the run for `pack_out` or `Drop` (ruling 6b-1): its live stage is
     /// killed at once, never with a signal a process can catch, and
-    /// completed before this returns. The run then answers
+    /// completed before this returns `true`. The run then answers
     /// `failed:prepare_failed` if it was in `prepare` and `failed:pack_failed`
-    /// otherwise, starts no stage and writes no empty pack.
-    fn host_end(&mut self, shared: &Shared) {
+    /// otherwise, starts no stage and writes no empty pack. The wait for the
+    /// stage is bounded ([`COMPLETE_STEPS`]), so that a process that cannot be
+    /// killed (uninterruptible sleep) cannot hang the dispatcher: when the
+    /// bound runs out this returns `false`, the stage stays with the run, and
+    /// the run has no end yet.
+    fn host_end(&mut self, shared: &Shared) -> bool {
         if self.end.is_some() {
-            return;
+            return true;
         }
         self.ending = true;
         let verdict = match self.stage.as_ref().map(|stage| stage.shape) {
             Some(Shape::Prepare) => HostFailure::PrepareFailed,
             _ => HostFailure::PackFailed,
         };
-        if let Some(mut stage) = self.stage.take() {
+        if let Some(stage) = self.stage.as_mut() {
             if stage.child.is_some() {
                 stage.host_ended = true;
                 let _ = signal_group(stage.pid, libc::SIGKILL);
             }
+            let mut complete = false;
             for _ in 0..COMPLETE_STEPS {
-                if poll_stage(&mut stage, &*shared.config.clock).is_some() {
+                if poll_stage(stage, &*shared.config.clock).is_some() {
+                    complete = true;
                     break;
                 }
                 shared.wait();
             }
-            // Dropped here: whatever is left is killed and reaped.
+            if !complete {
+                return false;
+            }
         }
+        // The stage, complete, is dropped here.
+        self.stage = None;
         self.end = Some(RunEnd::Failed(verdict));
+        true
     }
+}
+
+/// `now` plus `by`, or `None` ("never") when that is past what a time can be.
+fn later(now: OffsetDateTime, by: Duration) -> Option<OffsetDateTime> {
+    time::Duration::try_from(by)
+        .ok()
+        .and_then(|by| now.checked_add(by))
 }
 
 /// Bubblewrap's process 1 under pasta (U-7 as Task 6a's checkpoint has it):
@@ -1103,13 +1131,15 @@ impl SandboxHost {
     }
 
     /// Ends every live run of `worker` (every worker when `None`), each as
-    /// [`RunState::host_end`] says.
-    fn end_live_runs(&self, worker: Option<&str>) {
+    /// [`RunState::host_end`] says. `false` when a run's stage did not
+    /// complete within the bound.
+    fn end_live_runs(&self, worker: Option<&str>) -> bool {
         let live: Vec<Weak<RefCell<RunState>>> = {
             let mut runs = self.shared.runs.borrow_mut();
             runs.retain(|run| run.strong_count() > 0);
             runs.clone()
         };
+        let mut all = true;
         for run in live {
             let Some(state) = run.upgrade() else {
                 continue;
@@ -1118,9 +1148,10 @@ impl SandboxHost {
                 continue;
             };
             if worker.is_none_or(|worker| state.request.worker == worker) {
-                state.host_end(&self.shared);
+                all &= state.host_end(&self.shared);
             }
         }
+        all
     }
 
     /// [`WorkerHost::start`], with the run as the concrete [`SandboxRun`],
@@ -1176,7 +1207,9 @@ impl Drop for SandboxHost {
     /// Every live sandbox is killed and reaped (K-8). The runs that outlive
     /// the host answer as ruling 6b-1 has it.
     fn drop(&mut self) {
-        self.end_live_runs(None);
+        // A run whose stage is not complete after the bound is given up on:
+        // its own `Drop` kills and reaps what is left when the run goes.
+        let _ = self.end_live_runs(None);
     }
 }
 
@@ -1193,12 +1226,19 @@ impl WorkerHost for SandboxHost {
     /// out and the answer is success.
     fn pack_out(&mut self, run: &RunRequest) -> Result<(), HostFailure> {
         let failure = HostFailure::PackFailed;
-        self.end_live_runs(Some(&run.worker));
+        if !self.end_live_runs(Some(&run.worker)) {
+            // Never pack over processes that are still there: nothing is
+            // written to `in/` and no `pack` runs.
+            if let Ok(log) = Log::open(&self.log_path(run)) {
+                log.note("pack", "the run's processes did not end");
+            }
+            return Err(failure);
+        }
         Self::write_request(run).map_err(|_| failure)?;
         let log = Log::open(&self.log_path(run)).map_err(|_| failure)?;
         let config = &self.shared.config;
-        let deadline = config.clock.now() + config.pack_deadline;
-        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, Some(deadline), None) {
+        let deadline = later(config.clock.now(), config.pack_deadline);
+        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, deadline, None) {
             Ok(stage) => stage,
             Err(reason) => {
                 log.note("pack", reason);
