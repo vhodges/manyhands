@@ -167,10 +167,6 @@ impl ErrorEvent {
     /// line parsed as a JSON object of the harness's shape, and the text it
     /// carries. Another harness's event, a line that is not a JSON object and
     /// an event with no text are `None`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Task 5's host matches the output tails")
-    )]
     pub(super) fn message(self, line: &str) -> Option<String> {
         let Value::Object(object) = serde_json::from_str(line).ok()? else {
             return None;
@@ -193,13 +189,11 @@ impl ErrorEvent {
 
 /// A harness's rate-limit rule (K-6): its patterns, matched without regard
 /// to case, and where.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5's host judges each run"))]
 pub(super) struct RateLimit {
     patterns: RegexSet,
     event: Option<ErrorEvent>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 5's host judges each run"))]
 impl RateLimit {
     /// The rule of `harness`; an error when a pattern does not compile (the
     /// reader refuses such a file, so a harness it read always compiles).
@@ -208,6 +202,16 @@ impl RateLimit {
             patterns: compile_patterns(&harness.rate_limit_patterns)?,
             event: harness.error_event,
         })
+    }
+
+    /// Whether a harness that ended with a failure on its own was rate
+    /// limited, by the lines its streams ended with: for a harness with an
+    /// error event, a standard-output line that is that event and whose
+    /// message a pattern matches; for one without, a line of either stream a
+    /// pattern matches.
+    pub(super) fn limited(&self, stdout: &[String], stderr: &[String]) -> bool {
+        stdout.iter().any(|line| self.matches(line))
+            || (self.event.is_none() && stderr.iter().any(|line| self.matches(line)))
     }
 
     /// Whether `line` of the harness's output is a rate limit: for a harness

@@ -31,7 +31,7 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 use super::{
     ExchangeBounds, FactoryIdentity, HarnessSpec, HomeBounds, HomePlan, HomeSource, HostFailure,
     Login, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
+    harness::RateLimit,
     login::{KeptLogin, Redactor},
     process::{self, signal_group, signal_process},
     sandbox::{
@@ -125,6 +126,11 @@ struct Config {
     tools: Tools,
     program: WorkerProgram,
     harnesses: BTreeMap<String, HarnessSpec>,
+    /// Each harness's rate-limit rule (K-6), built when the host is. A
+    /// harness whose patterns do not compile has none (the reader refuses
+    /// such a file, so only a hand-made setting reaches that), and is never
+    /// judged rate-limited.
+    rate_limits: BTreeMap<String, RateLimit>,
     operator_home: PathBuf,
     home_sources: BTreeMap<String, Vec<HomeSource>>,
     read_only: Vec<PathBuf>,
@@ -180,6 +186,10 @@ impl SandboxHost {
             sleep,
             pack_deadline,
         } = settings;
+        let rate_limits = harnesses
+            .iter()
+            .filter_map(|(name, spec)| Some((name.clone(), RateLimit::new(spec).ok()?)))
+            .collect();
         Self {
             shared: Rc::new(Shared {
                 config: Config {
@@ -187,6 +197,7 @@ impl SandboxHost {
                     tools,
                     program,
                     harnesses,
+                    rate_limits,
                     operator_home,
                     home_sources,
                     read_only,
@@ -404,21 +415,109 @@ impl Filter {
     }
 }
 
+/// The most complete lines a [`Tail`] keeps.
+const TAIL_LINES: usize = 40;
+/// The longest line of a harness's standard output a [`Tail`] keeps: Claude's
+/// `result` event can be long.
+const STDOUT_LINE_BOUND: usize = 64 * 1024;
+/// The longest line of a harness's standard error a [`Tail`] keeps.
+const STDERR_LINE_BOUND: usize = 4 * 1024;
+
+/// The last [`TAIL_LINES`] complete lines of one stream of a harness stage,
+/// each cut to a bound, and the line in progress (K-6, R-26). It is fed the
+/// filtered bytes before redaction and before the log's cut, is read after
+/// the stage's pumps are joined, and is never written anywhere.
+struct Tail {
+    lines: VecDeque<Vec<u8>>,
+    current: Vec<u8>,
+    bound: usize,
+}
+
+impl Tail {
+    fn new(bound: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            current: Vec::new(),
+            bound,
+        }
+    }
+
+    fn feed(&mut self, input: &[u8]) {
+        for &byte in input {
+            if byte == b'\n' {
+                if self.lines.len() == TAIL_LINES {
+                    self.lines.pop_front();
+                }
+                self.lines.push_back(std::mem::take(&mut self.current));
+            } else if self.current.len() < self.bound {
+                self.current.push(byte);
+            }
+        }
+    }
+
+    /// The kept lines, oldest first, then the line in progress when there is
+    /// one.
+    fn lines(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .chain((!self.current.is_empty()).then_some(&self.current))
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect()
+    }
+}
+
+/// A harness stage's two tails, which its pumps feed.
+#[derive(Clone)]
+struct Tails {
+    stdout: Arc<Mutex<Tail>>,
+    stderr: Arc<Mutex<Tail>>,
+}
+
+impl Tails {
+    fn new() -> Self {
+        Self {
+            stdout: Arc::new(Mutex::new(Tail::new(STDOUT_LINE_BOUND))),
+            stderr: Arc::new(Mutex::new(Tail::new(STDERR_LINE_BOUND))),
+        }
+    }
+
+    /// Whether the harness's rule `rate_limit` finds a rate limit in them.
+    fn limited(&self, rate_limit: &RateLimit) -> bool {
+        let lines =
+            |tail: &Mutex<Tail>| tail.lock().unwrap_or_else(PoisonError::into_inner).lines();
+        rate_limit.limited(&lines(&self.stdout), &lines(&self.stderr))
+    }
+}
+
 /// Copies `pipe` into `log` until it closes, cleaned and then redacted of
-/// the run's login by a state of this pump's own (R-25).
-fn pump(mut pipe: impl Read + Send + 'static, log: Log, mut redactor: Redactor) -> JoinHandle<()> {
+/// the run's login by a state of this pump's own (R-25). A harness stage's
+/// pump also feeds its `tail` the cleaned bytes first.
+fn pump(
+    mut pipe: impl Read + Send + 'static,
+    log: Log,
+    mut redactor: Redactor,
+    tail: Option<Arc<Mutex<Tail>>>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut filter = Filter::default();
         let mut buffer = [0u8; 8192];
+        let pass = |clean: Vec<u8>, redactor: &mut Redactor| {
+            if let Some(tail) = &tail {
+                tail.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .feed(&clean);
+            }
+            log.write(&redactor.feed(&clean));
+        };
         loop {
             match pipe.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(read) => log.write(&redactor.feed(&filter.feed(&buffer[..read]))),
+                Ok(read) => pass(filter.feed(&buffer[..read]), &mut redactor),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        log.write(&redactor.feed(&filter.finish()));
+        pass(filter.finish(), &mut redactor);
         log.write(&redactor.finish());
     })
 }
@@ -435,6 +534,9 @@ struct Stage {
     child: Option<Child>,
     status: Option<ExitStatus>,
     pumps: Vec<JoinHandle<()>>,
+    /// The tails of a harness stage's two streams, which its pumps fed
+    /// (K-6); other stages have none.
+    tails: Option<Tails>,
     /// When the stage is ended for running too long.
     deadline: Option<OffsetDateTime>,
     deadline_hit: bool,
@@ -1020,14 +1122,27 @@ fn start_captured(
         .envs(built.env.iter().map(|(name, value)| (name, value)));
     let mut child = process::spawn(&mut process)?;
     let mut pumps = Vec::new();
+    // Only a harness stage that goes to the log has tails (K-6): not
+    // `prepare`, `pack` or a scratch stage's captured output.
+    let tails = (shape == Shape::Harness && captured.is_none()).then(Tails::new);
     if let Some(stdout) = child.stdout.take() {
         match captured {
             Some(into) => pumps.push(capture(stdout, into)),
-            None => pumps.push(pump(stdout, log.clone(), Redactor::new(values.clone()))),
+            None => pumps.push(pump(
+                stdout,
+                log.clone(),
+                Redactor::new(values.clone()),
+                tails.as_ref().map(|tails| tails.stdout.clone()),
+            )),
         }
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(pump(stderr, log.clone(), Redactor::new(values.clone())));
+        pumps.push(pump(
+            stderr,
+            log.clone(),
+            Redactor::new(values.clone()),
+            tails.as_ref().map(|tails| tails.stderr.clone()),
+        ));
     }
     Ok(Stage {
         shape,
@@ -1036,6 +1151,7 @@ fn start_captured(
         child: Some(child),
         status: None,
         pumps,
+        tails,
         deadline,
         deadline_hit: false,
         kill_at: None,
@@ -1138,6 +1254,9 @@ struct RunState {
     addresses: Option<Vec<Blocked>>,
     /// The harness's status, once it has ended.
     harness: Option<i32>,
+    /// The harness failed on its own with a rate limit's error (K-6); the run
+    /// then ends `RateLimited` if `pack` packs.
+    rate_limited: bool,
     /// What `prepare` mounts for the home, as read when the run started.
     home: HomeMounts,
     /// The run's login as read when the run started.
@@ -1198,6 +1317,15 @@ impl RunState {
             Shape::Harness => match harness_status(stage, status) {
                 Some(code) => {
                     self.harness = Some(code);
+                    // A harness the host ended is never rate-limited (R-8);
+                    // the tails are complete, for the pumps are joined.
+                    self.rate_limited = code != 0
+                        && !stage.host_ended
+                        && config
+                            .rate_limits
+                            .get(&self.request.harness)
+                            .zip(stage.tails.as_ref())
+                            .is_some_and(|(rule, tails)| tails.limited(rule));
                     self.begin(config, Shape::Pack, HostFailure::PackFailed);
                 }
                 None => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
@@ -1205,6 +1333,7 @@ impl RunState {
             Shape::Pack => {
                 let code = self.harness.unwrap_or(0);
                 self.end = Some(match packed(stage, status) {
+                    Packed::Done if self.rate_limited => RunEnd::RateLimited,
                     Packed::Done => RunEnd::Exited(code),
                     Packed::NotThisRun => RunEnd::Failed(HostFailure::NotThisRun),
                     Packed::Failed => RunEnd::Failed(HostFailure::PackFailed),
@@ -1352,6 +1481,7 @@ impl SandboxRun {
                 stage: None,
                 addresses: None,
                 harness: None,
+                rate_limited: false,
                 home: HomeMounts::default(),
                 login: RunLogin::default(),
                 ending: false,
@@ -1481,6 +1611,7 @@ impl SandboxHost {
             // does: `finished` never waits on `ip`.
             addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
+            rate_limited: false,
             home: mounts,
             login,
             ending: false,

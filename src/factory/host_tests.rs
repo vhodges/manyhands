@@ -76,6 +76,9 @@ const PACK_HOOK: &str = "MANYHANDS_HOST_TEST_PACK";
 /// A variable of a worker child's sandbox that makes its `prepare` stage
 /// `hang:<file>` (write the file, then wait to be killed).
 const PREPARE_HOOK: &str = "MANYHANDS_HOST_TEST_PREPARE";
+/// A variable of a worker child's sandbox whose value its `prepare` stage
+/// prints to its standard output and its standard error before it runs.
+const PREPARE_PRINT_HOOK: &str = "MANYHANDS_HOST_TEST_PREPARE_PRINT";
 /// A variable that names a file each `pack` stage appends a line to when it
 /// starts, before any other hook acts.
 const PACK_COUNT_HOOK: &str = "MANYHANDS_HOST_TEST_PACK_COUNT";
@@ -132,6 +135,13 @@ fn stage_child() {
     {
         let _ = fs::write(file, "");
         hang();
+    }
+    if stage == "prepare"
+        && let Ok(text) = std::env::var(PREPARE_PRINT_HOOK)
+    {
+        println!("{text}");
+        eprintln!("{text}");
+        let _ = std::io::stdout().flush();
     }
     if stage == "pack"
         && let Some(file) = std::env::var_os(PACK_COUNT_HOOK)
@@ -5864,6 +5874,315 @@ fn the_login_reaches_the_harness() {
         (
             "an imported login is imported in prepare",
             an_imported_login_is_imported_in_prepare,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, row) in rows {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| row(&kit.tools))) {
+            Ok(Ok(())) => eprintln!("passed: {name}"),
+            Ok(Err(reason)) => failures.push(format!("{name}: {reason}")),
+            Err(_) => failures.push(format!("{name}: the row panicked")),
+        }
+    }
+    assert!(failures.is_empty(), "rows failed:\n{}", failures.join("\n"));
+}
+
+// Rate limits (K-6) -----------------------------------------------------------
+
+/// A Claude `result` event that is an error and carries a limit's message
+/// (K-2's error event; one of the built-in's patterns matches the message).
+const LIMIT_EVENT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#;
+/// The same event with a message no pattern matches.
+const OTHER_EVENT: &str =
+    r#"{"type":"result","subtype":"success","is_error":true,"result":"The request failed"}"#;
+
+/// The script that prints `line` to the harness's standard output.
+fn prints(line: &str) -> String {
+    format!("printf '%s\\n' '{line}'\n")
+}
+
+/// A script that prints `count` ordinary lines to a stream (`>&2` for the
+/// standard error).
+fn filler(count: usize, stream: &str) -> String {
+    format!("n=0\nwhile [ $n -lt {count} ]; do echo \"line $n\"{stream}; n=$((n+1)); done\n")
+}
+
+/// A host whose one harness has the built-in Claude's rules (its error event
+/// and its patterns) and runs `script`; `hooks` are the worker child's.
+fn claude_host(
+    fixture: &Fixture,
+    script: &str,
+    hooks: Vec<(&'static str, String)>,
+    adjust: impl FnOnce(&mut HarnessSpec),
+) -> SandboxHost {
+    let mut options = scripted(script);
+    options.hooks = hooks;
+    let mut settings = fixture.settings(options);
+    let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
+    let claude = super::harness::built_in("claude").expect("the built-in");
+    spec.rate_limit_patterns = claude.rate_limit_patterns;
+    spec.error_event = claude.error_event;
+    adjust(spec);
+    SandboxHost::new(settings)
+}
+
+/// A run of the Claude-shaped harness `script` ends `wanted`.
+fn claude_run_ends(tools: &Tools, script: &str, wanted: RunEnd) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let mut host = claude_host(&fixture, script, Vec::new(), |_| {});
+    ends_with(run_to_end(&mut host, &fixture.request(HARNESS))?, wanted)?;
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    Ok(())
+}
+
+/// A tool's output carries the limit message, as a line of its own that is
+/// not the harness's error event and as a field of another event.
+fn a_limit_message_in_a_tools_output(tools: &Tools) -> Result<(), String> {
+    let script = format!(
+        "{}{}echo 'usage limit reached'\nexit 1\n",
+        prints(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"Claude AI usage limit reached|1700000000"}]}}"#
+        ),
+        prints(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"usage limit reached"}"#
+        ),
+    );
+    claude_run_ends(tools, &script, RunEnd::Exited(1))
+}
+
+/// The event is on standard output; the same words on standard error are no
+/// event, for a harness that has one.
+fn the_words_on_standard_error(tools: &Tools) -> Result<(), String> {
+    claude_run_ends(
+        tools,
+        "echo 'Claude AI usage limit reached|1700000000' >&2\nexit 1\n",
+        RunEnd::Exited(1),
+    )
+}
+
+/// The event and the host's `end`: the harness waits until it is ended, so
+/// the run ends as `end_during_the_harness` has it, never `RateLimited`.
+fn the_host_ends_the_harness(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("rate-limit");
+    let script = format!("{}{}", prints(LIMIT_EVENT), waiting_harness(&marker, ""));
+    let mut host = claude_host(&fixture, &script, Vec::new(), |_| {});
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(143))?;
+    nothing_marked(&marker)?;
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    Ok(())
+}
+
+/// The event and a `pack` that is the worker's fault: the run ends as the
+/// fault does, an empty pack in `out/`.
+fn the_pack_is_the_workers_fault(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let script = format!("{}exit 1\n", prints(LIMIT_EVENT));
+    let mut host = claude_host(
+        &fixture,
+        &script,
+        vec![(PACK_HOOK, "abort".to_owned())],
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(1),
+    )?;
+    an_empty_pack(&fixture)
+}
+
+/// A `result` event past 4 KiB (a `modelUsage` section makes it long) is
+/// held whole on standard output, whose lines are kept to 64 KiB.
+fn a_long_event(tools: &Tools) -> Result<(), String> {
+    let padding = "m".repeat(20_000);
+    let event = format!(
+        r#"{{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000","modelUsage":{{"model":"{padding}"}}}}"#
+    );
+    ensure!(event.len() > 4096, "the event is {} bytes", event.len());
+    claude_run_ends(
+        tools,
+        &format!("{}exit 1\n", prints(&event)),
+        RunEnd::RateLimited,
+    )
+}
+
+/// The event's message holds a value of the run's login: the log shows
+/// `[login]` there, and the tail, which sees the bytes before redaction, still
+/// matches.
+fn a_redacted_value_in_the_event(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    keep(&fixture, HARNESS, "token", format!("{TOKEN}\n").as_bytes());
+    let script = "echo \"{\\\"type\\\":\\\"result\\\",\\\"is_error\\\":true,\\\"result\\\":\\\"usage limit reached for $CLAUDE_CODE_OAUTH_TOKEN\\\"}\"\nexit 1\n";
+    let mut host = login_host(&fixture, HARNESS, script, token_login(), |spec| {
+        // Only the bytes before redaction hold the pattern's words.
+        spec.rate_limit_patterns = vec!["limit reached for made-up-token".to_owned()];
+        spec.error_event = Some(ErrorEvent::Claude);
+    });
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::RateLimited,
+    )?;
+    let log = fixture.log_text();
+    ensure!(
+        log.contains("usage limit reached for [login]") && !log.contains(TOKEN),
+        "the log is not redacted where the event printed the token: {log:?}"
+    );
+    Ok(())
+}
+
+/// What `prepare` prints is never matched: the event comes from `prepare`'s
+/// own output, and the harness only exits 1.
+fn the_message_comes_from_prepare(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let mut host = claude_host(
+        &fixture,
+        "exit 1\n",
+        vec![(PREPARE_PRINT_HOOK, LIMIT_EVENT.to_owned())],
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(1),
+    )?;
+    ensure!(
+        fixture.log_text().contains("usage limit reached"),
+        "prepare's output is not in the log, so the row proves nothing"
+    );
+    Ok(())
+}
+
+/// A custom harness (no error event) with a raw-line pattern: a line of
+/// either stream that the pattern matches.
+fn a_custom_harness(tools: &Tools) -> Result<(), String> {
+    for stream in [" >&2", ""] {
+        let fixture = Fixture::new(tools);
+        let script = format!("echo 'please Slow   Down now'{stream}\nexit 1\n");
+        let mut settings = fixture.settings(scripted(&script));
+        let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
+        spec.rate_limit_patterns = vec!["slow\\s+down".to_owned()];
+        let mut host = SandboxHost::new(settings);
+        let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+        ends_with(end, RunEnd::RateLimited)
+            .map_err(|reason| format!("on the stream {stream:?}: {reason}"))?;
+    }
+    Ok(())
+}
+
+type RateRow = (&'static str, fn(&Tools) -> Result<(), String>);
+
+/// K-6, in real sandboxes: a run whose harness exits with a status other than
+/// 0 on its own and whose error event (or, for a custom harness, a line) is a
+/// rate limit ends `RateLimited`, after `pack` has packed; every other run
+/// ends as before.
+#[test]
+fn a_rate_limit_ends_the_run() {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::a_rate_limit_ends_the_run") else {
+        return;
+    };
+    let rows: [RateRow; 16] = [
+        ("the event and exit 1 end RateLimited", |tools| {
+            claude_run_ends(
+                tools,
+                &format!("{}exit 1\n", prints(LIMIT_EVENT)),
+                RunEnd::RateLimited,
+            )
+        }),
+        ("the event and exit 0 end Exited(0)", |tools| {
+            claude_run_ends(
+                tools,
+                &format!("{}exit 0\n", prints(LIMIT_EVENT)),
+                RunEnd::Exited(0),
+            )
+        }),
+        ("another error event and exit 1 end Exited(1)", |tools| {
+            claude_run_ends(
+                tools,
+                &format!("{}exit 1\n", prints(OTHER_EVENT)),
+                RunEnd::Exited(1),
+            )
+        }),
+        (
+            "the message only in a tool's output ends Exited(1)",
+            a_limit_message_in_a_tools_output,
+        ),
+        (
+            "the message only on standard error ends Exited(1)",
+            the_words_on_standard_error,
+        ),
+        (
+            "the event and 41 more lines on its stream end Exited(1)",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(41, "")),
+                    RunEnd::Exited(1),
+                )
+            },
+        ),
+        (
+            "the event and 39 more lines, 40 kept, end RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(39, "")),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+        (
+            "the event and 100 lines on standard error end RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(100, " >&2")),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+        (
+            "the event and a signal the harness sends itself end RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}kill -KILL $$\n", prints(LIMIT_EVENT)),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+        (
+            "the event and the host's end end as today",
+            the_host_ends_the_harness,
+        ),
+        (
+            "the event and a pack fault end as the fault does",
+            the_pack_is_the_workers_fault,
+        ),
+        ("an event over 4 KiB ends RateLimited", a_long_event),
+        (
+            "an event whose message holds a redacted value ends RateLimited",
+            a_redacted_value_in_the_event,
+        ),
+        (
+            "the message printed by prepare ends Exited(1)",
+            the_message_comes_from_prepare,
+        ),
+        (
+            "a custom harness's raw-line pattern ends RateLimited",
+            a_custom_harness,
+        ),
+        (
+            "the event in a line in progress when the harness exits ends RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("printf '%s' '{LIMIT_EVENT}'\nexit 1\n"),
+                    RunEnd::RateLimited,
+                )
+            },
         ),
     ];
     let mut failures = Vec::new();
