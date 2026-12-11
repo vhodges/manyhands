@@ -1169,7 +1169,6 @@ fn start_captured(
 /// gives it `terminal` as its three streams, so it has no pumps, no tails and
 /// no deadline, and it is tracked and ended as a harness is (R-34). `control`
 /// is the folder `launch` writes its files in.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(super) fn start_on_terminal(
     built: &SandboxCommand,
     control: PathBuf,

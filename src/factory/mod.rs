@@ -106,6 +106,8 @@ pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
 pub use lock::{FactoryLock, LOCK_PATH, LockError, lock_held};
+#[cfg(target_os = "linux")]
+pub use login::{Interrupt, LoginRefusal, LoginSettings, SignedIn, keep, login_kind, sign_in};
 pub use notice::{NOTICE_ENVIRONMENT, Notice, NoticeOutcome, clean_value, send_notice};
 pub use observe::{FetchRecord, ObserveError, record_fetch};
 pub use pause::{
@@ -131,7 +133,7 @@ pub use sandbox::{StageSelector, WorkerProgram};
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
-    prepare_directory, setup,
+    check_directory_itself, make_directory, prepare_directory, setup,
 };
 pub use stage::{ProbeReport, ProbeResult, ProbeTargets, probe, run_stage};
 pub use status::{

@@ -2259,7 +2259,7 @@ fn factory_verbs_refuse_repo() {
     let env = CliEnv::new(own.path().to_owned());
     let repository = env.home.path().join("repository");
     let repository = repository.to_str().unwrap();
-    for verb in ["setup", "run", "stop", "status", "check"] {
+    for verb in ["setup", "run", "stop", "status", "check", "login"] {
         let refused = factory_verb_cli(
             &env,
             verb,
@@ -2460,6 +2460,126 @@ fn factory_run_without_the_sandbox_tools() {
     assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
     assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
     assert_eq!(listing(&directory), before, "the run created something");
+}
+
+/// `factory login` with a `PATH` that holds no sandbox tool answers
+/// `sandbox_unavailable` in one envelope of `factory_login`'s data (the
+/// harness, the kind of its login and `kept` false), before a terminal is
+/// asked for and with nothing created (K-7, decision 13). The answer is the
+/// golden of the verb.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_login_without_the_sandbox_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let directory = parent.join("factory");
+    manyhands::factory::prepare_directory(&directory).unwrap();
+    let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let before = listing(&directory);
+    let command = |json: bool| {
+        let mut arguments = vec![
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("login"),
+            std::ffi::OsStr::new("--harness"),
+            std::ffi::OsStr::new("claude"),
+        ];
+        if json {
+            arguments.push(std::ffi::OsStr::new("--json"));
+        }
+        let mut command = cli::cli_command(&arguments, &env);
+        command.env("PATH", &empty);
+        cli::collect_cli(command.spawn().unwrap())
+    };
+    let out = command(true);
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 3, "{answered}");
+    assert_eq!(answered["code"], "sandbox_unavailable", "{answered}");
+    assert_eq!(answered["command"], "factory login", "{answered}");
+    assert_eq!(answered["outcome"], "blocked", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_login.schema.json", &answered["data"]).unwrap();
+    assert_eq!(
+        answered["data"],
+        json!({"harness": "claude", "kind": "token", "kept": false}),
+        "{answered}"
+    );
+    assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+    assert_eq!(listing(&directory), before, "the login created something");
+    cli::assert_cli_golden("factory_login", &answered, &[]);
+
+    let text = command(false);
+    assert_eq!(text.status, 3);
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
+    assert_eq!(listing(&directory), before, "the login created something");
+}
+
+/// `factory login --non-interactive` at a terminal, with the three sandbox
+/// tools on `PATH` (as empty executables: nothing is started), answers
+/// `usage_error` and asks for nothing: the terminal is not opened, no sign-in
+/// starts and the factory directory is not made (K-7).
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_login_without_a_terminal_to_ask_at_is_a_usage_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let tools = parent.join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["bwrap", "pasta", "ip"] {
+        let file = tools.join(tool);
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let directory = parent.join("factory");
+    let env = CliEnv::new(own.path().to_owned())
+        .with_factory_dir(directory.clone())
+        .with_path(tools.into_os_string());
+    for json in [false, true] {
+        let mut args = vec![
+            "factory",
+            "login",
+            "--harness",
+            "claude",
+            "--non-interactive",
+        ];
+        if json {
+            args.push("--json");
+        }
+        let terminal = support::pty::PtyCli::spawn(
+            &args.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
+            &env,
+            b"",
+        );
+        let (out, transcript) = terminal.finish();
+        assert_eq!(
+            out.status,
+            2,
+            "json {json}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if json {
+            let answered = cli::json(&out);
+            assert_eq!(answered["code"], "usage_error", "{answered}");
+            assert_eq!(answered["command"], "factory login", "{answered}");
+            assert_eq!(answered["data"], Value::Null, "{answered}");
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("code: usage_error\n"), "{stderr}");
+            assert!(stderr.contains("needs a terminal"), "{stderr}");
+        }
+        assert!(
+            transcript.is_empty(),
+            "the CLI asked for something: {transcript:?}"
+        );
+        assert!(!directory.exists(), "the factory directory was made");
+    }
 }
 
 /// Off Linux both verbs answer `platform_unsupported` before anything else,

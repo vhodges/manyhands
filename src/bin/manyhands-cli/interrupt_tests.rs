@@ -366,3 +366,128 @@ fn a_latched_press_stops_c2_s_retry_and_the_next_run_starts_unlatched() {
     };
     passed(&output);
 }
+
+// The login window (design R-35) -----------------------------------------
+
+#[cfg(target_os = "linux")]
+/// What `signal` is set to now, as [`disposition`] says for `SIGINT`.
+fn disposition_of(signal: libc::c_int) -> libc::sighandler_t {
+    // SAFETY: a null new action only reads the current one into valid storage.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut current), 0);
+        current.sa_sigaction
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_signal(signal: libc::c_int, handler: libc::sighandler_t) {
+    // SAFETY: SIG_DFL and SIG_IGN are valid dispositions for these signals.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler;
+        libc::sigemptyset(&mut action.sa_mask);
+        assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send(signal: libc::c_int) {
+    // SAFETY: raise only sends the signal to this thread.
+    assert_eq!(unsafe { libc::raise(signal) }, 0);
+}
+
+#[cfg(target_os = "linux")]
+const LOGIN_SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGTSTP];
+
+/// `SIGINT` asks the sign-in to end and a second one ends it at once, instead
+/// of ending the CLI; `SIGTSTP` is ignored, so a stop request leaves the
+/// process running; every disposition comes back when the window closes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_login_window_ends_the_sign_in_on_interrupts_and_ignores_a_stop() {
+    let Some(output) = child("the_login_window_ends_the_sign_in_on_interrupts_and_ignores_a_stop")
+    else {
+        for signal in LOGIN_SIGNALS {
+            set_signal(signal, libc::SIG_DFL);
+        }
+        let before = LOGIN_SIGNALS.map(disposition_of);
+        let answer = during_login(|state| {
+            assert_eq!(state(), LoginSignal::None);
+            // Stopped, the process would not get past this line.
+            send(libc::SIGTSTP);
+            assert_eq!(state(), LoginSignal::None, "a stop request is ignored");
+            assert_eq!(disposition_of(libc::SIGTSTP), libc::SIG_IGN);
+            send(libc::SIGINT);
+            assert_eq!(state(), LoginSignal::End, "the first interrupt");
+            send(libc::SIGINT);
+            assert_eq!(state(), LoginSignal::EndNow, "the second interrupt");
+            7
+        });
+        assert_eq!(answer, 7);
+        assert_eq!(LOGIN_SIGNALS.map(disposition_of), before);
+        // A window of its own starts from nothing.
+        during_login(|state| assert_eq!(state(), LoginSignal::None));
+        return;
+    };
+    passed(&output);
+}
+
+/// A termination or a hang-up ends the sign-in at once, and ends the CLI as
+/// it would have, once the window is closed.
+#[cfg(target_os = "linux")]
+fn ends_the_process_after_the_login_window(name: &str, signal: libc::c_int) {
+    let Some(output) = child(name) else {
+        during_login(|state| {
+            send(signal);
+            assert_eq!(state(), LoginSignal::EndNow);
+            eprintln!("{SURVIVED}");
+        });
+        unreachable!("the signal ends the process once the window is closed");
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(SURVIVED), "{stderr}");
+    assert_eq!(output.status.signal(), Some(signal), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_termination_in_the_login_window_ends_the_process_after_the_window() {
+    ends_the_process_after_the_login_window(
+        "a_termination_in_the_login_window_ends_the_process_after_the_window",
+        libc::SIGTERM,
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hang_up_in_the_login_window_ends_the_process_after_the_window() {
+    ends_the_process_after_the_login_window(
+        "a_hang_up_in_the_login_window_ends_the_process_after_the_window",
+        libc::SIGHUP,
+    );
+}
+
+/// An ignore the process inherited stays, and the window's own ignore of a
+/// stop request is put back.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_login_window_keeps_an_inherited_ignore() {
+    let Some(output) = child("the_login_window_keeps_an_inherited_ignore") else {
+        set_signal(libc::SIGHUP, libc::SIG_IGN);
+        set_signal(libc::SIGTSTP, libc::SIG_DFL);
+        during_login(|state| {
+            assert_eq!(disposition_of(libc::SIGHUP), libc::SIG_IGN);
+            send(libc::SIGHUP);
+            assert_eq!(
+                state(),
+                LoginSignal::None,
+                "an ignored hang-up asks nothing"
+            );
+        });
+        assert_eq!(disposition_of(libc::SIGHUP), libc::SIG_IGN);
+        assert_eq!(disposition_of(libc::SIGTSTP), libc::SIG_DFL);
+        return;
+    };
+    passed(&output);
+}

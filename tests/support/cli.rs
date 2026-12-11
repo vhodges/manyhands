@@ -25,6 +25,8 @@ pub struct CliEnv {
     /// The factory directory a test gives the CLI. None: a path that is not
     /// there, so that no run reaches a real factory directory.
     factory: Option<PathBuf>,
+    /// The `PATH` a test gives the CLI. None: the test process's own.
+    path: Option<std::ffi::OsString>,
 }
 
 impl CliEnv {
@@ -36,6 +38,7 @@ impl CliEnv {
             use_data_dir: true,
             columns: None,
             factory: None,
+            path: None,
         }
     }
 
@@ -57,6 +60,13 @@ impl CliEnv {
     /// The directory the CLI keeps the factory's approvals in.
     pub fn with_factory_dir(mut self, directory: PathBuf) -> Self {
         self.factory = Some(directory);
+        self
+    }
+
+    /// The `PATH` the CLI is run with, where a test gives it tools of its own.
+    #[allow(dead_code)]
+    pub fn with_path(mut self, path: std::ffi::OsString) -> Self {
+        self.path = Some(path);
         self
     }
 }
@@ -110,6 +120,9 @@ pub fn cli_environment(command: &mut Command, env: &CliEnv) {
     );
     if let Some(columns) = env.columns {
         command.env("COLUMNS", columns.to_string());
+    }
+    if let Some(path) = &env.path {
+        command.env("PATH", path);
     }
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy().to_ascii_uppercase();
@@ -464,6 +477,7 @@ pub const CLI_CASES: &[&str] = &[
     "factory_approve",
     "factory_check",
     "factory_clear",
+    "factory_login",
     "factory_run",
     "factory_run_sandbox_unavailable",
     "factory_setup",

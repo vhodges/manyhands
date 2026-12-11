@@ -139,6 +139,8 @@ const DESIGN: &[(&str, &[&str])] = &[
             "factory check",
             // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
             "factory clear",
+            // Wave 07 Cycle 07b: the sign-in of a harness.
+            "factory login",
         ],
     ),
 ];
@@ -185,7 +187,14 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("queue", "list" | "show")
                         | (
                             "factory",
-                            "approve" | "setup" | "run" | "stop" | "status" | "check" | "clear"
+                            "approve"
+                                | "setup"
+                                | "run"
+                                | "stop"
+                                | "status"
+                                | "check"
+                                | "clear"
+                                | "login"
                         )
                 );
                 assert_eq!(

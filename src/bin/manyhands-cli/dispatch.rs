@@ -670,6 +670,7 @@ pub fn dispatch(
             );
         }
         "factory check" => return crate::dispatcher::factory_check(service, session),
+        "factory login" => return crate::dispatcher::factory_login(service, session, args),
         "factory status" => {
             return crate::dispatcher::factory_status(
                 service,

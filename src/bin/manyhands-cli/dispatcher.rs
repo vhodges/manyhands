@@ -24,7 +24,11 @@ use std::{
 
 use clap::ArgMatches;
 #[cfg(target_os = "linux")]
-use manyhands::factory::{CheckState, NixSetting, SandboxHost, SandboxSettings, Tools};
+use manyhands::factory::{
+    CheckState, HarnessSpec, Interrupt, LoginRefusal, LoginSettings, NixSetting, SandboxHost,
+    SandboxSettings, SignedIn, Tools, check_directory_itself, keep, login_kind, make_directory,
+    sign_in,
+};
 use manyhands::{
     canonical::ItemId,
     factory::{
@@ -2182,6 +2186,416 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
             run: &mut run,
         },
     )
+}
+
+// factory login ------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+/// The data of `factory login`: the harness, the kind of its login and whether
+/// a login was kept.
+#[derive(Debug, Serialize)]
+pub struct FactoryLoginDto {
+    pub harness: String,
+    pub kind: &'static str,
+    pub kept: bool,
+}
+
+/// What the sign-in and the keeping of its login are made from: the machine's
+/// tools and the factory directory (design Part E).
+#[cfg(target_os = "linux")]
+pub struct LoginInput {
+    /// The factory directory, absolute.
+    pub directory: PathBuf,
+    pub tools: Tools,
+    /// The program that runs the worker's stages.
+    pub program: PathBuf,
+    /// The allowed `sandbox_paths`.
+    pub read_only: Vec<PathBuf>,
+    pub uid: u32,
+    pub gid: u32,
+    pub passed: Vec<(OsString, OsString)>,
+}
+
+/// What a sign-in does inside the login window: it is given what the
+/// window's signals have asked so far.
+#[cfg(target_os = "linux")]
+pub type LoginWork<'a> = dyn FnMut(&dyn Fn() -> Interrupt) -> Result<SignedIn, LoginRefusal> + 'a;
+
+/// The sign-in as the environment gives it: the input, the harness, the
+/// terminal device and what the window's signals have asked so far.
+#[cfg(target_os = "linux")]
+pub type SignInOn<'a> = dyn FnMut(
+        &LoginInput,
+        &HarnessSpec,
+        &std::fs::File,
+        &dyn Fn() -> Interrupt,
+    ) -> Result<SignedIn, LoginRefusal>
+    + 'a;
+
+/// The keeping of a login as the environment gives it: the input, the harness,
+/// what the sign-in left and the token the operator pasted.
+#[cfg(target_os = "linux")]
+pub type KeepOn<'a> =
+    dyn FnMut(&LoginInput, &HarnessSpec, &SignedIn, Option<&[u8]>) -> Result<(), LoginRefusal> + 'a;
+
+/// What `factory login` takes of the machine, so that its unit tests give it
+/// their own: the environment the tools are looked for in, the terminal
+/// device, the window the signals are handled in, the sign-in and the keeping
+/// of its login (design Part E).
+#[cfg(target_os = "linux")]
+pub struct LoginEnvironment<'a> {
+    pub path: OsString,
+    pub passed: Vec<(OsString, OsString)>,
+    /// The operator's home; `None` when it cannot be determined.
+    pub home: Option<PathBuf>,
+    pub program: PathBuf,
+    /// Opens the terminal device, not to become the controlling terminal.
+    pub open_terminal: &'a dyn Fn() -> Option<std::fs::File>,
+    /// Opens the login window around the sign-in, with the terminal's mode
+    /// saved and restored inside it.
+    pub window: &'a dyn Fn(&mut LoginWork<'_>) -> Result<SignedIn, LoginRefusal>,
+    pub sign_in: &'a mut SignInOn<'a>,
+    pub keep: &'a mut KeepOn<'a>,
+}
+
+/// What the terminal is left at after a sign-in whose screen may have turned
+/// on bracketed paste, the alternate screen or mouse reporting, or hidden the
+/// cursor (R-35).
+#[cfg(target_os = "linux")]
+const TERMINAL_RESET: &[u8] = b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h";
+
+/// The paste markers that `LineEditor` leaves of a bracketed paste, once it
+/// has dropped the escape characters.
+#[cfg(target_os = "linux")]
+const PASTE_START: &str = "[200~";
+#[cfg(target_os = "linux")]
+const PASTE_END: &str = "[201~";
+
+#[cfg(target_os = "linux")]
+pub fn login_text(data: &FactoryLoginDto) -> Human {
+    Human {
+        stdout: format!(
+            "Signed in to {} ({} login kept); it takes effect at the next run.\n",
+            data.harness, data.kind
+        ),
+        notes: Vec::new(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// An answer of `factory login` with `factory_login` data: `kept` false for
+/// every refusal that carries it.
+fn login_answer(
+    json: bool,
+    code: ResultCode,
+    data: &FactoryLoginDto,
+    reason: Option<&str>,
+) -> Output {
+    let envelope =
+        Envelope::<serde_json::Value>::failure("factory login", Scope::default(), code, Vec::new())
+            .with_data(serde_json::to_value(data).unwrap_or(serde_json::Value::Null));
+    failure_output(json, &envelope, reason.map(|reason| format!("{reason}\n")))
+}
+
+/// The answer to a refusal of the sign-in or of the keeping of its login.
+#[cfg(target_os = "linux")]
+fn login_refusal(json: bool, refusal: LoginRefusal, data: &FactoryLoginDto) -> Output {
+    match refusal {
+        LoginRefusal::Busy(reason) => self::refusal(
+            json,
+            "factory login",
+            ResultCode::Busy,
+            Some(format!("{reason}\n")),
+        ),
+        LoginRefusal::Cancelled => login_answer(json, ResultCode::Cancelled, data, None),
+        LoginRefusal::Failed(reason) => {
+            login_answer(json, ResultCode::UnlockFailed, data, Some(reason))
+        }
+    }
+}
+
+/// The token the operator pasted, as K-7 has it: what a terminal's bracketed
+/// paste leaves of its markers removed.
+#[cfg(target_os = "linux")]
+fn pasted_token(answer: &str) -> &str {
+    let answer = answer.strip_prefix(PASTE_START).unwrap_or(answer);
+    answer.strip_suffix(PASTE_END).unwrap_or(answer)
+}
+
+/// `factory login`, past the platform check, in the order of design Part E.
+#[cfg(target_os = "linux")]
+fn answer_login(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    environment: &mut LoginEnvironment<'_>,
+) -> Output {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+
+    let command = "factory login";
+    let json = session.json;
+    let Some(directory) = service.factory_directory() else {
+        return refusal_with_data(command, json, ResultCode::InvalidPath, None, None, &[]);
+    };
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => {
+            return refusal_with_data(
+                command,
+                json,
+                ResultCode::InvalidConfiguration,
+                None,
+                None,
+                &problems,
+            );
+        }
+    };
+    if let Err(refused) = check_directory_itself(directory) {
+        return refusal_with_data(
+            command,
+            json,
+            ResultCode::InvalidPath,
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
+            &[],
+        );
+    }
+    let name = args
+        .get_one::<String>("harness")
+        .cloned()
+        .unwrap_or_default();
+    let Some((harness, login)) = config
+        .harnesses
+        .iter()
+        .find(|harness| harness.name == name)
+        .and_then(|harness| Some((harness, harness.login.as_ref()?)))
+    else {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some("The harness is not defined, or it has no login.\n".to_owned()),
+        );
+    };
+    let data = |kept: bool| FactoryLoginDto {
+        harness: harness.name.clone(),
+        kind: login_kind(login),
+        kept,
+    };
+    let tools = match Tools::find(&environment.path) {
+        Ok(tools) => tools,
+        Err(missing) => {
+            return login_answer(
+                json,
+                ResultCode::SandboxUnavailable,
+                &data(false),
+                Some(&format!("{} was not found on PATH", missing.name())),
+            );
+        }
+    };
+    let (Some(terminal), Some(device)) = (session.terminal.as_mut(), (environment.open_terminal)())
+    else {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some(
+                "factory login needs a terminal; run it at one, without --non-interactive.\n"
+                    .to_owned(),
+            ),
+        );
+    };
+    if let Err(refused) = make_directory(directory) {
+        return refusal_with_data(
+            command,
+            json,
+            ResultCode::InvalidPath,
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
+            &[],
+        );
+    }
+    let Ok(own) = std::fs::metadata("/proc/self") else {
+        return refusal_with_data(command, json, ResultCode::InternalError, None, None, &[]);
+    };
+    let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let roots = refused_roots(
+        &absolute,
+        environment.home.as_deref(),
+        service.data_directory(),
+    );
+    let input = LoginInput {
+        directory: absolute.clone(),
+        tools,
+        program: environment.program.clone(),
+        read_only: refuse_sandbox_paths(&config, &roots).unwrap_or_default(),
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: environment.passed.clone(),
+    };
+
+    // The sign-in, on the terminal device, with its mode saved before and put
+    // back on every path, and the screen's modes reset after.
+    let LoginEnvironment {
+        window,
+        sign_in,
+        keep,
+        ..
+    } = environment;
+    let outcome = window(&mut |interrupt| {
+        let mode = crate::terminal::TerminalMode::save(&device).ok();
+        let result = sign_in(&input, harness, &device, interrupt);
+        if let Some(mode) = &mode {
+            let _ = mode.restore();
+        }
+        let _ = (&device).write_all(TERMINAL_RESET);
+        result
+    });
+    let signed_in = match outcome {
+        Ok(signed_in) => signed_in,
+        Err(refusal) => return login_refusal(json, refusal, &data(false)),
+    };
+
+    // A token login: the token is the operator's to paste, with echo off.
+    let token = match (&signed_in, login) {
+        (SignedIn::Token, manyhands::factory::Login::Token { command: words, .. }) => {
+            let prompt = format!("Paste the token `{}` printed: ", words.join(" "));
+            match terminal.ask(&prompt, false) {
+                Ok(Some(answer)) if !pasted_token(&answer).is_empty() => Some(answer),
+                _ => return login_refusal(json, LoginRefusal::Cancelled, &data(false)),
+            }
+        }
+        _ => None,
+    };
+    let token_bytes = token.as_ref().map(|answer| pasted_token(answer).as_bytes());
+    match keep(&input, harness, &signed_in, token_bytes) {
+        Ok(()) => {
+            let envelope = Envelope::read_success(command, Scope::default(), data(true));
+            envelope_output(json, &envelope, login_text)
+        }
+        Err(refusal) => login_refusal(json, refusal, &data(false)),
+    }
+}
+
+/// The library's settings for `input`: the machine's clock and sleeper and
+/// the 10 seconds `keep` waits for a shared login's lock.
+#[cfg(target_os = "linux")]
+fn login_settings<'a>(
+    input: &LoginInput,
+    interrupt: &'a dyn Fn() -> Interrupt,
+) -> LoginSettings<'a> {
+    LoginSettings {
+        directory: input.directory.clone(),
+        tools: input.tools.clone(),
+        program: WorkerProgram::production(input.program.clone()),
+        read_only: input.read_only.clone(),
+        uid: input.uid,
+        gid: input.gid,
+        passed: input.passed.clone(),
+        clock: Arc::new(SystemClock),
+        sleep: Box::new(std::thread::sleep),
+        lock_wait: Duration::from_secs(10),
+        interrupt,
+    }
+}
+
+/// `factory login --harness <name>`: signs the harness in, at the operator's
+/// terminal, in a login sandbox, and keeps what the sign-in leaves (K-7).
+/// Linux only. It prompts, even with `--json`, and with `--non-interactive`
+/// answers `usage_error`.
+pub fn factory_login(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+) -> Output {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (service, args);
+        refusal_with_data(
+            "factory login",
+            session.json,
+            ResultCode::PlatformUnsupported,
+            None,
+            None,
+            &[],
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(program) = std::env::current_exe() else {
+            return refusal_with_data(
+                "factory login",
+                session.json,
+                ResultCode::InternalError,
+                None,
+                None,
+                &[],
+            );
+        };
+        let open_terminal = || {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                // Opening it must not make it the CLI's controlling terminal.
+                .custom_flags(libc::O_NOCTTY)
+                .open("/dev/tty")
+                .ok()
+        };
+        let window = |work: &mut LoginWork<'_>| {
+            interrupt::during_login(|state| {
+                work(&|| match state() {
+                    interrupt::LoginSignal::None => Interrupt::None,
+                    interrupt::LoginSignal::End => Interrupt::End,
+                    interrupt::LoginSignal::EndNow => Interrupt::EndNow,
+                })
+            })
+        };
+        let mut sign_in_on = |input: &LoginInput,
+                              harness: &HarnessSpec,
+                              device: &std::fs::File,
+                              interrupt: &dyn Fn() -> Interrupt| {
+            sign_in(&mut login_settings(input, interrupt), harness, device)
+        };
+        let mut keep_on = |input: &LoginInput,
+                           harness: &HarnessSpec,
+                           signed_in: &SignedIn,
+                           token: Option<&[u8]>| {
+            keep(
+                &mut login_settings(input, &|| Interrupt::None),
+                harness,
+                signed_in,
+                token,
+            )
+        };
+        answer_login(
+            service,
+            session,
+            args,
+            &mut LoginEnvironment {
+                path: std::env::var_os("PATH").unwrap_or_default(),
+                passed: std::env::vars_os().collect(),
+                home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()),
+                program,
+                open_terminal: &open_terminal,
+                window: &window,
+                sign_in: &mut sign_in_on,
+                keep: &mut keep_on,
+            },
+        )
+    }
 }
 
 #[cfg(test)]

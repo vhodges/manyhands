@@ -154,6 +154,12 @@ const CLEAR_TICKET: OptionSpec = option(
     true,
     "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
 );
+const HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1571,6 +1577,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         repo: Some(Refused),
         options: &[],
         kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "login",
+        summary: "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[HARNESS],
+        kind: Kind::UnlockingRead,
     },
     CommandSpec {
         resource: "factory",

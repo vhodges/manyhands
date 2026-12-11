@@ -1,5 +1,7 @@
 //! `SIGINT` through `sigaction`, with `SA_RESTART` so that an interrupted
-//! system call is restarted rather than failed.
+//! system call is restarted rather than failed; and the signals of
+//! `factory login`'s window (design R-35): `SIGINT`, `SIGTERM` and `SIGHUP`
+//! handled, `SIGTSTP` ignored.
 
 use super::Press;
 use std::ptr::null_mut;
@@ -53,4 +55,77 @@ extern "C" fn handler(_: libc::c_int) {
             libc::raise(libc::SIGINT);
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+/// The signals the login window changes, and what each had before.
+pub(super) struct LoginSaved([(libc::c_int, Option<libc::sigaction>); 4]);
+
+#[cfg(target_os = "linux")]
+/// The signals that end a sign-in, and the one that is ignored while it runs.
+const LOGIN_HANDLED: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+#[cfg(target_os = "linux")]
+/// Opens the login window's dispositions: each of `SIGINT`, `SIGTERM` and
+/// `SIGHUP` gets the handler (with `SA_RESTART`), unless the process inherited
+/// an ignore of it, which stays; `SIGTSTP` is ignored, so that a stopped CLI
+/// does not leave the sign-in reading what the operator types into the shell.
+pub(super) fn login_install() -> LoginSaved {
+    let mut saved = [(0, None); 4];
+    // SAFETY: zeroed sigaction storage is valid; the mask is initialized by
+    // sigemptyset, and every pointer is to live, initialized storage.
+    unsafe {
+        for (slot, signal) in saved
+            .iter_mut()
+            .zip(LOGIN_HANDLED.into_iter().chain([libc::SIGTSTP]))
+        {
+            let mut found: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &mut found) != 0 {
+                *slot = (signal, None);
+                continue;
+            }
+            let mut action: libc::sigaction = std::mem::zeroed();
+            libc::sigemptyset(&mut action.sa_mask);
+            if signal == libc::SIGTSTP {
+                action.sa_sigaction = libc::SIG_IGN;
+            } else if found.sa_sigaction == libc::SIG_IGN {
+                // An inherited ignore stays.
+                *slot = (signal, None);
+                continue;
+            } else {
+                action.sa_sigaction =
+                    login_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                action.sa_flags = libc::SA_RESTART;
+            }
+            *slot = (
+                signal,
+                (libc::sigaction(signal, &action, std::ptr::null_mut()) == 0).then_some(found),
+            );
+        }
+    }
+    LoginSaved(saved)
+}
+
+#[cfg(target_os = "linux")]
+/// Puts back what [`login_install`] found.
+pub(super) fn login_restore(saved: LoginSaved) {
+    for (signal, found) in saved.0.into_iter().rev() {
+        if let Some(found) = found {
+            // SAFETY: `found` is the complete action sigaction reported.
+            unsafe { libc::sigaction(signal, &found, null_mut()) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// Sends `signal` to this process, as the signal that ended the CLI would
+/// have (after the window put the dispositions back).
+pub(super) fn raise(signal: libc::c_int) {
+    // SAFETY: raise takes an integer and touches no memory.
+    unsafe { libc::raise(signal) };
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn login_handler(signal: libc::c_int) {
+    super::login_signalled(signal);
 }

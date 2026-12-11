@@ -278,6 +278,29 @@ pub(super) fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
     }
 }
 
+/// What `factory login` needs of the factory directory itself, and nothing
+/// of its folders: it must be a directory and not a link, and neither its
+/// group nor others may access it; a directory that is not there is fine, for
+/// [`make_directory`] makes it.
+pub fn check_directory_itself(directory: &Path) -> Result<(), SetupRefusal> {
+    inspect(directory).map(|_| ())
+}
+
+/// Makes the factory directory itself, private, when it is missing; nothing
+/// else (`factory login` may run before `factory setup`, R-11).
+pub fn make_directory(directory: &Path) -> Result<(), SetupRefusal> {
+    match inspect(directory)? {
+        Inspected::Fine => Ok(()),
+        Inspected::Missing => make_private_directory(directory).map_err(|error| {
+            refusal(
+                directory,
+                RefusalKind::Io,
+                &format!("cannot be made: {}", io_words(&error)),
+            )
+        }),
+    }
+}
+
 /// What [`prepare_directory`] checks, and nothing more: the factory directory
 /// and its `data/`, `clones/` and `logs/` must all be there and pass the same
 /// checks. Nothing is made; the first path that is missing or refused is the

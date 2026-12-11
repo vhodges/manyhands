@@ -960,7 +960,7 @@ fn a_busy_status_is_rendered_as_lines_for_its_new_members() {
 /// unlocking read does, stop and status are plain reads (decision 11).
 #[test]
 fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
-    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check"]
+    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check", "login"]
         .map(|verb| catalog::find("factory", verb).unwrap().kind)
         .to_vec();
     assert_eq!(
@@ -970,9 +970,12 @@ fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
             catalog::Kind::UnlockingRead,
             catalog::Kind::Read,
             catalog::Kind::Read,
-            catalog::Kind::Read
+            catalog::Kind::Read,
+            catalog::Kind::UnlockingRead,
         ]
     );
+    // `factory login` prompts, so it is given the terminal.
+    assert!(catalog::find("factory", "login").unwrap().prompts());
 }
 
 // --- factory check ---
@@ -3011,4 +3014,481 @@ fn the_production_sandbox_check_names_only_the_check_that_failed() {
         let expected_asked = usize::from(nix_daemon && !no_tools);
         assert_eq!(asked_nix.get(), expected_asked, "{label}: asks of nix");
     }
+}
+
+// --- factory login ---
+
+/// What `factory login` was given by its fake environment, and what it did.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LoginSeen {
+    /// The harnesses signed in, with the interrupt state each saw.
+    signed: Vec<(String, Interrupt)>,
+    /// The tokens kept, as the keeping was given them.
+    kept: Vec<Option<Vec<u8>>>,
+    /// The inputs the sign-in was given.
+    inputs: Vec<(PathBuf, Vec<(OsString, OsString)>)>,
+    /// What was asked at the terminal, with echo.
+    asked: Vec<(String, bool)>,
+}
+
+/// A terminal that is typed at: what it is asked is recorded, and the typed
+/// bytes go through a real `LineEditor`, as the device's do.
+#[cfg(target_os = "linux")]
+struct Typed {
+    bytes: Vec<u8>,
+    asked: std::rc::Rc<RefCell<Vec<(String, bool)>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Terminal for Typed {
+    fn write(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn ask(&mut self, prompt: &str, echo: bool) -> io::Result<Option<zeroize::Zeroizing<String>>> {
+        use crate::terminal::{LineEditor, Step};
+        self.asked.borrow_mut().push((prompt.to_owned(), echo));
+        let mut editor = LineEditor::new(echo);
+        for byte in std::mem::take(&mut self.bytes) {
+            match editor.feed(byte) {
+                Step::Pending(_) => {}
+                Step::Done => return Ok(editor.finish()),
+                Step::Cancel => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// What a row of `factory login` varies.
+#[cfg(target_os = "linux")]
+struct LoginRow {
+    json: bool,
+    harness: &'static str,
+    /// `None`: no terminal in the session.
+    typed: Option<Vec<u8>>,
+    /// Whether the device can be opened.
+    device: bool,
+    path: OsString,
+    signs_in: Option<Result<SignedIn, LoginRefusal>>,
+    /// `Some`: the keeping answers this; `None`: the library keeps it.
+    keeps: Option<Result<(), LoginRefusal>>,
+    interrupt: Interrupt,
+}
+
+#[cfg(target_os = "linux")]
+fn login_row(path: OsString) -> LoginRow {
+    LoginRow {
+        json: true,
+        harness: "claude",
+        typed: Some(b"made-up-token-0123456789\r".to_vec()),
+        device: true,
+        path,
+        signs_in: Some(Ok(SignedIn::Token)),
+        keeps: None,
+        interrupt: Interrupt::None,
+    }
+}
+
+/// `factory login` over `service`, answered with fake sign-in and terminal.
+/// The device is a file of the row's own, which receives what the CLI writes
+/// to the terminal after the sign-in.
+#[cfg(target_os = "linux")]
+fn login_of(
+    service: &RepositoryService,
+    row: LoginRow,
+    device_file: &Path,
+) -> (Output, LoginSeen, Vec<u8>) {
+    let seen = RefCell::new(LoginSeen::default());
+    let asked = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let mut session = Session {
+        json: row.json,
+        interactive: row.typed.is_some(),
+        terminal: row.typed.map(|bytes| {
+            Box::new(Typed {
+                bytes,
+                asked: asked.clone(),
+            }) as Box<dyn Terminal>
+        }),
+    };
+    let open_terminal = || {
+        row.device
+            .then(|| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(device_file)
+                    .ok()
+            })
+            .flatten()
+    };
+    let interrupt = row.interrupt;
+    let window = |work: &mut LoginWork<'_>| work(&|| interrupt);
+    let mut signs_in = row.signs_in;
+    let mut sign_in_fake = |input: &LoginInput,
+                            harness: &HarnessSpec,
+                            _: &std::fs::File,
+                            now: &dyn Fn() -> Interrupt| {
+        let mut seen = seen.borrow_mut();
+        seen.signed.push((harness.name.clone(), now()));
+        seen.inputs
+            .push((input.directory.clone(), input.passed.clone()));
+        match now() {
+            Interrupt::None => signs_in.take().expect("one sign-in"),
+            _ => Err(LoginRefusal::Cancelled),
+        }
+    };
+    let keeps = row.keeps;
+    let mut keep_fake =
+        |input: &LoginInput, harness: &HarnessSpec, signed_in: &SignedIn, token: Option<&[u8]>| {
+            seen.borrow_mut().kept.push(token.map(<[u8]>::to_vec));
+            match keeps {
+                Some(answer) => answer,
+                None => keep(
+                    &mut login_settings(input, &|| Interrupt::None),
+                    harness,
+                    signed_in,
+                    token,
+                ),
+            }
+        };
+    let home = tempfile::tempdir().unwrap();
+    let output = answer_login(
+        service,
+        &mut session,
+        &matches(&["login", "--harness", row.harness]),
+        &mut LoginEnvironment {
+            path: row.path,
+            passed: vec![(OsString::from("TERM"), OsString::from("xterm"))],
+            home: Some(home.path().to_owned()),
+            program: PathBuf::from("/the/worker"),
+            open_terminal: &open_terminal,
+            window: &window,
+            sign_in: &mut sign_in_fake,
+            keep: &mut keep_fake,
+        },
+    );
+    let mut seen = seen.into_inner();
+    seen.asked = asked.borrow().clone();
+    let written = std::fs::read(device_file).unwrap_or_default();
+    (output, seen, written)
+}
+
+/// `factory login`'s answers, in the order of design Part E, each with its
+/// data (K-7, decision 13).
+#[cfg(target_os = "linux")]
+#[test]
+fn login_answers_each_case_of_its_design() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let tools = parent.path().join("tools");
+    let empty = parent.path().join("empty");
+    let device = parent.path().join("device");
+    for folder in [&tools, &empty] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let with_tools = path_with_fake_tools(&tools);
+    let directory = parent.path().join("factory");
+    let service = service_for(own.path(), &directory);
+    let data = |harness: &str, kind: &str, kept: bool| json!({"harness": harness, "kind": kind, "kept": kept});
+
+    // No factory directory is possible: `invalid_path`, with `factory run`'s data.
+    let nowhere = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    let (output, seen, _) = login_of(&nowhere, login_row(with_tools.clone()), &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (2, &json!("invalid_path")),
+        "{value}"
+    );
+    assert_eq!(value["command"], "factory login", "{value}");
+    assert_eq!(value["data"]["code"], "invalid_path", "{value}");
+    assert!(seen.signed.is_empty());
+
+    // A `factory.toml` with a problem: `invalid_configuration`.
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(directory.join("factory.toml"), "repository = [\n").unwrap();
+    let (output, seen, _) = login_of(&service, login_row(with_tools.clone()), &device);
+    let value = envelope(&output);
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    assert_eq!(
+        value["data"]["problems"],
+        json!([{"key": "factory.toml", "code": "not_toml"}]),
+        "{value}"
+    );
+    assert!(seen.signed.is_empty());
+    std::fs::remove_file(directory.join("factory.toml")).unwrap();
+
+    // A directory open to others: `invalid_path`, naming it, with the reason.
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (output, seen, _) = login_of(&service, login_row(with_tools.clone()), &device);
+    let value = envelope(&output);
+    assert_eq!(value["code"], "invalid_path", "{value}");
+    assert!(
+        value["data"]["path"].is_string() && value["data"]["reason"].is_string(),
+        "{value}"
+    );
+    assert!(seen.signed.is_empty());
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // An unknown harness, or one with no login: `usage_error`, no data.
+    std::fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n\n[harness.plain]\ncommand = [\"/bin/true\", \"{prompt}\"]\n",
+    )
+    .unwrap();
+    for name in ["nonesuch", "plain"] {
+        let mut row = login_row(with_tools.clone());
+        row.harness = name;
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (2, &json!("usage_error")),
+            "{name}: {value}"
+        );
+        assert_eq!(value["data"], Value::Null, "{name}: {value}");
+        assert!(seen.signed.is_empty());
+    }
+
+    // The tools missing: `sandbox_unavailable` with `factory_login` data.
+    let (output, seen, _) = login_of(&service, login_row(empty.as_os_str().to_owned()), &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (3, &json!("sandbox_unavailable")),
+        "{value}"
+    );
+    assert_eq!(value["data"], data("claude", "token", false), "{value}");
+    schema::check_published("factory_login.schema.json", &value["data"]).unwrap();
+    assert!(seen.signed.is_empty());
+    let (output, _, _) = login_of(
+        &service,
+        LoginRow {
+            json: false,
+            ..login_row(empty.as_os_str().to_owned())
+        },
+        &device,
+    );
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        text.contains("code: sandbox_unavailable\n")
+            && text.contains("bwrap was not found on PATH"),
+        "{text}"
+    );
+
+    // No terminal (none in the session, or no device): `usage_error`, no data.
+    for (typed, device_opens) in [(None, true), (Some(Vec::new()), false)] {
+        let row = LoginRow {
+            typed,
+            device: device_opens,
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (2, &json!("usage_error")),
+            "{value}"
+        );
+        assert_eq!(value["data"], Value::Null, "{value}");
+        assert!(seen.signed.is_empty());
+    }
+
+    // The directory is made when missing, with nothing else in it but what the
+    // sign-in makes; a token sign-in is kept, with the markers a bracketed
+    // paste leaves removed, and the terminal is reset after it.
+    std::fs::remove_dir_all(&directory).unwrap();
+    let mut row = login_row(with_tools.clone());
+    row.typed = Some(b"\x1b[200~made-up-token-0123456789\x1b[201~\r".to_vec());
+    let (output, seen, written) = login_of(&service, row, &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (0, &json!("ok")),
+        "{value}"
+    );
+    assert_eq!(value["data"], data("claude", "token", true), "{value}");
+    schema::check_published("factory_login.schema.json", &value["data"]).unwrap();
+    assert_eq!(seen.kept, [Some(b"made-up-token-0123456789".to_vec())]);
+    assert_eq!(seen.signed, [("claude".to_owned(), Interrupt::None)]);
+    assert_eq!(
+        seen.asked,
+        [(
+            "Paste the token `claude setup-token` printed: ".to_owned(),
+            false
+        )]
+    );
+    assert_eq!(
+        written,
+        b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h"
+    );
+    assert_eq!(seen.inputs[0].0, directory);
+    assert_eq!(
+        std::fs::read(directory.join("logins/claude/token")).unwrap(),
+        b"made-up-token-0123456789"
+    );
+    assert_eq!(
+        std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // A malformed token, or one the paste left nothing of: nothing is kept.
+    // The keeping is the library's own, which refuses a token not of K-7's
+    // form with `unlock_failed`; an empty answer or the end of input is
+    // `cancelled`. Both carry `factory_login` data with `kept` false.
+    std::fs::remove_dir_all(directory.join("logins/claude")).unwrap();
+    for (typed, code, status) in [
+        (&b"short\r"[..], "unlock_failed", 3),
+        (&b"has a space in it 0123456789\r"[..], "unlock_failed", 3),
+        (&b"\x1b[200~\x1b[201~\r"[..], "cancelled", 130),
+        (&b"\r"[..], "cancelled", 130),
+        (&b""[..], "cancelled", 130),
+    ] {
+        let row = LoginRow {
+            typed: Some(typed.to_vec()),
+            ..login_row(with_tools.clone())
+        };
+        let (output, _, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (status, &json!(code)),
+            "{typed:?}: {value}"
+        );
+        assert_eq!(
+            value["data"],
+            data("claude", "token", false),
+            "{typed:?}: {value}"
+        );
+        assert!(!directory.join("logins/claude/token").exists(), "{typed:?}");
+    }
+
+    // The sign-in's refusals: a program that exited non-zero is
+    // `unlock_failed`, an operator who ended it `cancelled`, a login in
+    // progress or held by a Codex run `busy` (no data); each keeps nothing and
+    // asks for no token.
+    for (refusal, code, status, has_data) in [
+        (
+            LoginRefusal::Failed("the sign-in did not complete"),
+            "unlock_failed",
+            3,
+            true,
+        ),
+        (LoginRefusal::Cancelled, "cancelled", 130, true),
+        (
+            LoginRefusal::Busy("another sign-in of this harness is in progress"),
+            "busy",
+            5,
+            false,
+        ),
+    ] {
+        let row = LoginRow {
+            signs_in: Some(Err(refusal)),
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (status, &json!(code)),
+            "{value}"
+        );
+        assert_eq!(
+            value["data"],
+            if has_data {
+                data("claude", "token", false)
+            } else {
+                Value::Null
+            },
+            "{value}"
+        );
+        assert!(seen.kept.is_empty() && seen.asked.is_empty(), "{code}");
+    }
+    let row = LoginRow {
+        signs_in: Some(Err(LoginRefusal::Busy(
+            "a Codex run may hold the login; stop Codex runs first and try again",
+        ))),
+        json: false,
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        text.contains("code: busy\n") && text.contains("a Codex run may hold the login"),
+        "{text}"
+    );
+
+    // A keeping that is `busy` (a lock not had in time, a rename that failed).
+    let row = LoginRow {
+        keeps: Some(Err(LoginRefusal::Busy(
+            "a Codex run may hold the login; stop Codex runs first and try again",
+        ))),
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (5, &json!("busy")),
+        "{value}"
+    );
+
+    // The window's state reaches the sign-in; an interrupt is `cancelled`.
+    for interrupt in [Interrupt::End, Interrupt::EndNow] {
+        let row = LoginRow {
+            interrupt,
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(value["code"], "cancelled", "{interrupt:?}: {value}");
+        assert_eq!(seen.signed[0].1, interrupt);
+        assert!(seen.kept.is_empty());
+    }
+
+    // A shared login is kept as the files the sign-in left, with no question
+    // asked; an imported one as its export.
+    let shared = SignedIn::Shared(vec![(
+        "auth.json".to_owned(),
+        zeroize::Zeroizing::new(b"{\"tokens\":{}}".to_vec()),
+    )]);
+    let row = LoginRow {
+        harness: "codex",
+        signs_in: Some(Ok(shared)),
+        ..login_row(with_tools.clone())
+    };
+    let (output, seen, _) = login_of(&service, row, &device);
+    let value = envelope(&output);
+    assert_eq!(value["data"], data("codex", "shared", true), "{value}");
+    assert!(seen.asked.is_empty());
+    assert_eq!(
+        std::fs::read(directory.join("logins/codex/auth.json")).unwrap(),
+        b"{\"tokens\":{}}"
+    );
+    let imported = SignedIn::Imported(zeroize::Zeroizing::new(b"{\"made\":\"up\"}".to_vec()));
+    let row = LoginRow {
+        harness: "opencode",
+        signs_in: Some(Ok(imported)),
+        json: false,
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    assert_eq!(output.status, 0);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        text,
+        "Signed in to opencode (imported login kept); it takes effect at the next run.\n"
+    );
+    assert_eq!(
+        std::fs::read(directory.join("logins/opencode/auth.json")).unwrap(),
+        b"{\"made\":\"up\"}"
+    );
 }

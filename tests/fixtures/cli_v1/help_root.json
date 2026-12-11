@@ -3125,6 +3125,21 @@
       },
       {
         "available": true,
+        "command": "factory login",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--harness",
+            "required": true,
+            "summary": "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs."
+      },
+      {
+        "available": true,
         "command": "factory clear",
         "delivered_by": "C5",
         "options": [

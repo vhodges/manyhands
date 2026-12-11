@@ -7,12 +7,27 @@
 //! since workers can put a link or a FIFO where Codex's files are and the
 //! host reads on the dispatcher's only thread. Linux's.
 
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path, sync::Arc};
+use std::{
+    ffi::OsString,
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use serde_json::Value;
+use ulid::Ulid;
 use zeroize::Zeroizing;
 
-use super::{ErrorEvent, HarnessSpec, Login};
+use super::{
+    ErrorEvent, HarnessSpec, Login, WorkerProgram,
+    host::{RESOLV_CONF, Stage, end_stage, host_addresses, poll_stage, start_on_terminal},
+    sandbox::{Mount, SandboxSpec, Shape, Tools, WorkerMounts, command, masks, resolv_target},
+    setup::{Inspected, inspect, make_private_directory},
+};
+use crate::repository::Clock;
 
 /// The most a kept token's file may hold.
 pub(super) const TOKEN_BOUND: u64 = 16 * 1024;
@@ -289,6 +304,500 @@ impl Redactor {
                     return output;
                 }
             }
+        }
+    }
+}
+
+// Signing in (K-7, Part E) -------------------------------------------------
+
+/// What the CLI's interrupt state asks of a sign-in that runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interrupt {
+    /// Nothing.
+    None,
+    /// The first interrupt: end the sign-in the host's way, with its grace.
+    End,
+    /// A second interrupt, a termination or a hang-up: end it at once.
+    EndNow,
+}
+
+/// Why a sign-in or the keeping of its login did not complete. Every reason is
+/// plain words that name no path and repeat nothing a program wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginRefusal {
+    /// Another sign-in of the harness is in progress, or a Codex run holds
+    /// its login.
+    Busy(&'static str),
+    /// The operator ended the sign-in.
+    Cancelled,
+    /// The sign-in did not complete, or its login could not be kept.
+    Failed(&'static str),
+}
+
+impl LoginRefusal {
+    /// The sentence the human form adds.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            LoginRefusal::Busy(reason) | LoginRefusal::Failed(reason) => reason,
+            LoginRefusal::Cancelled => "the sign-in was cancelled",
+        }
+    }
+}
+
+/// What a sign-in hands back, by kind of login: what was read from the login's
+/// home, held in zeroizing storage. Nothing of it is on disk any more.
+pub enum SignedIn {
+    /// A token login: the CLI asks the operator for the token.
+    Token,
+    /// A shared login: each kept file's name and bytes.
+    Shared(Vec<(String, Zeroizing<Vec<u8>>)>),
+    /// An imported login: the export's output.
+    Imported(Zeroizing<Vec<u8>>),
+}
+
+/// What a sign-in is made from: what `SandboxSettings` holds for a stage, the
+/// injected wait for a lock, and the CLI's interrupt state.
+pub struct LoginSettings<'a> {
+    /// The factory directory, absolute.
+    pub directory: PathBuf,
+    pub tools: Tools,
+    pub program: WorkerProgram,
+    /// The allowed `sandbox_paths`, which the sign-in program may need.
+    pub read_only: Vec<PathBuf>,
+    pub uid: u32,
+    pub gid: u32,
+    /// The dispatcher's environment; only K-3's names and `TERM` reach the
+    /// sign-in.
+    pub passed: Vec<(OsString, OsString)>,
+    pub clock: Arc<dyn Clock>,
+    pub sleep: Box<dyn FnMut(Duration) + 'a>,
+    /// How long `keep` waits for a shared login's lock (10 seconds).
+    pub lock_wait: Duration,
+    pub interrupt: &'a dyn Fn() -> Interrupt,
+}
+
+/// The grace a first interrupt gives the sign-in before the sandbox is killed.
+const END_GRACE: Duration = Duration::from_secs(10);
+/// How long `sign_in` and `keep` wait between two askings.
+const STEP: Duration = Duration::from_millis(50);
+/// The file in the login's home that an imported login's export is written to.
+const EXPORT_FILE: &str = ".manyhands-export";
+/// The shared login's lock file in its folder (R-2).
+const SHARED_LOCK: &str = "auth.lock";
+/// What a Codex run in progress may cause (R-36).
+const HELD_BY_A_RUN: &str = "a Codex run may hold the login; stop Codex runs first and try again";
+
+/// The kind a harness's login is, as `factory_login` data names it.
+pub fn login_kind(login: &Login) -> &'static str {
+    match login {
+        Login::Token { .. } => "token",
+        Login::Shared { .. } => "shared",
+        Login::Imported { .. } => "imported",
+    }
+}
+
+/// The folder of the login store.
+fn store(directory: &Path) -> PathBuf {
+    directory.join("logins")
+}
+
+/// A name that is one plain file name, as a harness's is.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Makes `path` private when it is missing; refuses (in plain words) one that
+/// is a link, is not a folder or is open to others.
+fn private_folder(path: &Path) -> Result<(), LoginRefusal> {
+    match inspect(path) {
+        Ok(Inspected::Fine) => Ok(()),
+        Ok(Inspected::Missing) => make_private_directory(path)
+            .map_err(|_| LoginRefusal::Failed("a folder of the login store cannot be made")),
+        Err(_) => Err(LoginRefusal::Failed(
+            "a folder of the login store is a link, is not a folder or is open to others",
+        )),
+    }
+}
+
+/// Opens (creating it private when missing) the lock file `path`, without
+/// following a link or blocking, and checks that what was opened is a regular
+/// file. A link or a FIFO there is [`LoginRefusal::Busy`].
+fn open_lock(path: &Path, held: &'static str) -> Result<File, LoginRefusal> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => LoginRefusal::Busy(held),
+            _ => LoginRefusal::Failed("a lock of the login store cannot be opened"),
+        })?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| LoginRefusal::Failed("a lock of the login store cannot be read"))?;
+    if metadata.is_file() {
+        Ok(file)
+    } else {
+        Err(LoginRefusal::Busy(held))
+    }
+}
+
+/// Takes the lock without waiting; `Ok(false)` when another holds it.
+fn try_lock(file: &File) -> Result<bool, LoginRefusal> {
+    match fs4::fs_std::FileExt::try_lock_exclusive(file) {
+        Ok(taken) => Ok(taken),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(_) => Err(LoginRefusal::Failed(
+            "a lock of the login store cannot be taken",
+        )),
+    }
+}
+
+/// Removes what is at `path` as it is, without following a link: a folder
+/// with what is in it, anything else by itself.
+fn remove_as_it_is(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// `relative` read from the login's `home` for [`read_login`], where no
+/// folder on the way may be a link (the sign-in program could have made one).
+fn read_in_home(
+    home: &Path,
+    relative: &Path,
+    bound: u64,
+) -> Result<Zeroizing<Vec<u8>>, ReadProblem> {
+    let mut at = home.to_owned();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(ReadProblem::Unreadable);
+        };
+        at.push(name);
+        if parts.peek().is_some() {
+            let kind = fs::symlink_metadata(&at).map_err(|_| ReadProblem::Unreadable)?;
+            if !kind.file_type().is_dir() {
+                return Err(ReadProblem::Unreadable);
+            }
+        }
+    }
+    read_login(&at, bound)
+}
+
+/// A scrap of the shared store that `sign_in` removes whatever happened: the
+/// harness's folder under `logins/.signing-in/`, and the lock that is held
+/// for as long as the folder is.
+struct Signing {
+    folder: PathBuf,
+    // Held until this is dropped, after the folder is gone.
+    _lock: File,
+}
+
+impl Drop for Signing {
+    fn drop(&mut self) {
+        let _ = remove_as_it_is(&self.folder);
+    }
+}
+
+/// Signs `harness` in on `terminal` (Part E, steps 1 to 5): the login
+/// sandbox runs the harness's login command on the operator's terminal, and
+/// when it exits 0 what it left is read from its temporary home, which is
+/// removed whatever happened.
+pub fn sign_in(
+    settings: &mut LoginSettings<'_>,
+    harness: &HarnessSpec,
+    terminal: &File,
+) -> Result<SignedIn, LoginRefusal> {
+    let Some(login) = harness.login.as_ref() else {
+        return Err(LoginRefusal::Failed("the harness has no login"));
+    };
+    if !plain_name(&harness.name) {
+        return Err(LoginRefusal::Failed(
+            "the harness's name cannot be a folder's",
+        ));
+    }
+    // 1. The folders, and the lock of this harness's sign-in.
+    let logins = store(&settings.directory);
+    let signing = logins.join(".signing-in");
+    private_folder(&logins)?;
+    private_folder(&signing)?;
+    if matches!(login, Login::Shared { .. }) {
+        private_folder(&logins.join(&harness.name))?;
+    }
+    let lock = open_lock(
+        &signing.join(format!("{}.lock", harness.name)),
+        "another sign-in of this harness is in progress",
+    )?;
+    if !try_lock(&lock)? {
+        return Err(LoginRefusal::Busy(
+            "another sign-in of this harness is in progress",
+        ));
+    }
+    // 2. A fresh folder, an earlier one left by a killed sign-in removed as
+    // it is.
+    let folder = signing.join(&harness.name);
+    remove_as_it_is(&folder)
+        .map_err(|_| LoginRefusal::Failed("an earlier sign-in's folder cannot be removed"))?;
+    let signing = Signing {
+        folder,
+        _lock: lock,
+    };
+    let made = |path: &Path| {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .map_err(|_| LoginRefusal::Failed("the sign-in's folder cannot be made"))
+    };
+    let (home, control) = (signing.folder.join("home"), signing.folder.join("control"));
+    made(&signing.folder)?;
+    made(&home)?;
+    made(&control)?;
+
+    // 3. The stage, on the terminal.
+    let (words, export) = match login {
+        Login::Token { command, .. } | Login::Shared { command, .. } => (command, &[][..]),
+        Login::Imported {
+            command, export, ..
+        } => (command, export.as_slice()),
+    };
+    let mut inner: Vec<OsString> = vec![
+        home.join(EXPORT_FILE).into_os_string(),
+        export.len().to_string().into(),
+    ];
+    inner.extend(export.iter().map(OsString::from));
+    inner.push("--".into());
+    inner.extend(words.iter().map(OsString::from));
+    let mut stage = start_login_stage(settings, &home, &control, &inner, terminal)?;
+    let mut asked = Interrupt::None;
+    let status = loop {
+        if let Some(status) = poll_stage(&mut stage, &*settings.clock) {
+            break status;
+        }
+        let now = (settings.interrupt)();
+        if now != asked && (asked == Interrupt::None || now == Interrupt::EndNow) {
+            asked = now;
+            let grace = if now == Interrupt::EndNow {
+                Duration::ZERO
+            } else {
+                END_GRACE
+            };
+            end_stage(&mut stage, &*settings.clock, grace);
+        }
+        (settings.sleep)(STEP);
+    };
+    drop(stage);
+    if asked != Interrupt::None {
+        return Err(LoginRefusal::Cancelled);
+    }
+    if !status.success() {
+        return Err(LoginRefusal::Failed("the sign-in did not complete"));
+    }
+
+    // 4. What the sign-in left.
+    let unreadable = LoginRefusal::Failed("the sign-in left no login that can be kept");
+    match login {
+        Login::Token { .. } => Ok(SignedIn::Token),
+        Login::Shared { files, .. } => {
+            let mut kept = Vec::new();
+            for file in files {
+                let name = file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or(unreadable)?;
+                let bytes = read_in_home(&home, file, FILE_BOUND).map_err(|_| unreadable)?;
+                kept.push((name.to_owned(), bytes));
+            }
+            Ok(SignedIn::Shared(kept))
+        }
+        Login::Imported { .. } => {
+            let bytes =
+                read_in_home(&home, Path::new(EXPORT_FILE), FILE_BOUND).map_err(|_| unreadable)?;
+            let json: Option<Value> = serde_json::from_slice(&bytes).ok();
+            if !json.is_some_and(|json| json.is_object()) {
+                return Err(unreadable);
+            }
+            Ok(SignedIn::Imported(bytes))
+        }
+    }
+    // 5. `signing` goes out of scope: the folder is removed, then the lock let
+    // go.
+}
+
+/// Builds the login sandbox of `inner` over `home` and starts it on
+/// `terminal`.
+fn start_login_stage(
+    settings: &LoginSettings<'_>,
+    home: &Path,
+    control: &Path,
+    inner: &[OsString],
+    terminal: &File,
+) -> Result<Stage, LoginRefusal> {
+    let blocked = host_addresses(&settings.tools.ip).ok_or(LoginRefusal::Failed(
+        "the host's addresses could not be read",
+    ))?;
+    let masked = masks(&settings.read_only)
+        .map_err(|_| LoginRefusal::Failed("a folder of sandbox_paths holds a refused name"))?;
+    fs::write(control.join("resolv.conf"), RESOLV_CONF)
+        .map_err(|_| LoginRefusal::Failed("the sandbox's resolv.conf could not be written"))?;
+    let resolv = resolv_target(Path::new("/etc/resolv.conf"));
+    // The login shape mounts only the signing-in home, as `mounts.work`.
+    let here = Mount {
+        source: home.to_owned(),
+        target: home.to_owned(),
+    };
+    let mounts = WorkerMounts {
+        work: here.clone(),
+        input: here.clone(),
+        output: here,
+    };
+    let spec = SandboxSpec {
+        shape: Shape::Login,
+        tools: &settings.tools,
+        program: &settings.program,
+        mounts: &mounts,
+        control,
+        read_only: &settings.read_only,
+        masks: &masked,
+        nix_daemon: false,
+        resolv_target: Some(&resolv),
+        blocked: &blocked,
+        chdir: home,
+        uid: settings.uid,
+        gid: settings.gid,
+        passed: &settings.passed,
+        sources: &[],
+        login: None,
+        profile: &[],
+    };
+    start_on_terminal(&command(&spec, inner), control.to_owned(), terminal)
+        .map_err(|_| LoginRefusal::Failed("the sign-in's sandbox could not be started"))
+}
+
+/// Keeps `signed_in` as `harness`'s login under `logins/<harness>/` (Part E,
+/// R-22): each file is written as a new file of a random name and renamed over
+/// the kept name, and the folder is synced. A shared login's folder is
+/// repaired first and its lock is held while the files are renamed. `token` is
+/// a token login's token, of K-7's form, kept with no line break.
+pub fn keep(
+    settings: &mut LoginSettings<'_>,
+    harness: &HarnessSpec,
+    signed_in: &SignedIn,
+    token: Option<&[u8]>,
+) -> Result<(), LoginRefusal> {
+    if !plain_name(&harness.name) {
+        return Err(LoginRefusal::Failed(
+            "the harness's name cannot be a folder's",
+        ));
+    }
+    let files: Vec<(&str, &[u8])> = match (signed_in, token) {
+        (SignedIn::Token, Some(token)) if is_token(token) => vec![("token", token)],
+        (SignedIn::Token, _) => {
+            return Err(LoginRefusal::Failed(
+                "the token is not of the form that is allowed",
+            ));
+        }
+        (SignedIn::Shared(files), _) => files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect(),
+        (SignedIn::Imported(bytes), _) => vec![("auth.json", bytes.as_slice())],
+    };
+    if files.iter().any(|(name, _)| !plain_name_with_dots(name)) {
+        return Err(LoginRefusal::Failed(
+            "a kept file's name is not a plain one",
+        ));
+    }
+    let logins = store(&settings.directory);
+    private_folder(&logins)?;
+    let folder_path = logins.join(&harness.name);
+    if fs::symlink_metadata(&folder_path).is_err() {
+        make_private_directory(&folder_path)
+            .map_err(|_| LoginRefusal::Failed("the login's folder cannot be made"))?;
+    }
+    // The folder as it is, not through a link; made private.
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&folder_path)
+        .map_err(|_| LoginRefusal::Failed("the login's folder is a link or is not a folder"))?;
+    folder
+        .set_permissions(fs::Permissions::from_mode(0o700))
+        .map_err(|_| LoginRefusal::Failed("the login's folder cannot be made private"))?;
+
+    // A shared login's folder is repaired, and its lock held (R-2, R-36).
+    let mut _held: Option<File> = None;
+    if matches!(signed_in, SignedIn::Shared(_)) {
+        for name in files.iter().map(|(name, _)| *name).chain([SHARED_LOCK]) {
+            let path = folder_path.join(name);
+            if !fs::symlink_metadata(&path).is_ok_and(|kind| kind.file_type().is_file()) {
+                remove_as_it_is(&path)
+                    .map_err(|_| LoginRefusal::Failed("the login's folder cannot be repaired"))?;
+            }
+        }
+        let lock = open_lock(&folder_path.join(SHARED_LOCK), HELD_BY_A_RUN)?;
+        let began = settings.clock.now();
+        while !try_lock(&lock)? {
+            if settings.clock.now() - began >= settings.lock_wait {
+                return Err(LoginRefusal::Busy(HELD_BY_A_RUN));
+            }
+            (settings.sleep)(STEP);
+        }
+        _held = Some(lock);
+    }
+
+    for (name, bytes) in files {
+        let fresh = folder_path.join(format!(".{name}.{}", Ulid::new()));
+        let written = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&fresh)
+            .and_then(|mut file| {
+                file.write_all(bytes)?;
+                file.sync_all()
+            });
+        if written.is_err() {
+            let _ = fs::remove_file(&fresh);
+            return Err(LoginRefusal::Failed("the login could not be written"));
+        }
+        if fs::rename(&fresh, folder_path.join(name)).is_err() {
+            let _ = remove_as_it_is(&fresh);
+            return Err(LoginRefusal::Busy(HELD_BY_A_RUN));
+        }
+    }
+    folder
+        .sync_all()
+        .map_err(|_| LoginRefusal::Failed("the login's folder could not be synced"))?;
+    Ok(())
+}
+
+/// A kept file's name: one plain file name, which may have a dot inside it.
+fn plain_name_with_dots(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+impl std::fmt::Debug for SignedIn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never what was read: only the kind and the counts.
+        match self {
+            SignedIn::Token => formatter.write_str("Token"),
+            SignedIn::Shared(files) => write!(formatter, "Shared({} files)", files.len()),
+            SignedIn::Imported(bytes) => write!(formatter, "Imported({} bytes)", bytes.len()),
         }
     }
 }
