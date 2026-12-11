@@ -144,6 +144,17 @@ Each task against itself:
 
 ## Checkpoint records
 
+- Ticket comments after Tasks 1 to 3, after Tasks 4 to 6a, after Task 6b, and after Tasks 7 and 8 (2026-12-10); the review-ready comment (2026-12-11).
+
 ## Gate runs
 
+- Static gates (`cargo check --all-features --locked`, `cargo fmt --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings`): clean after every task, after the fix wave (`a29ca8ff`) and after the bound fix (`5484468a`, fmt and clippy).
+- Fast tier, AGENTS.md's command with `--no-fail-fast`, under Devenv, at `a29ca8ff` (2026-12-10 22:02 to 2026-12-11 00:20, 137 min 25 s): 30 targets, 7,135 passed, 5 failed, 1 ignored. The five pass alone by exact name: `desktop::services::scheduler::entity_tests::the_stored_outcome_and_shared_copy_are_kept` (12.9 s), `desktop::services::scheduler::attention_answer_tests::check_now_failure_becomes_attention` (5.4 s), `desktop::services::scheduler::loop_tests::user_job_waits_for_retirement` (8.8 s), `desktop::services::scheduler::attention_tests::unlock_after_cancelled_prompt` (0.7 s), the four desktop scheduler tests known to fail under load; and `factory::end_to_end_tests::sandboxed::a_sandboxed_run_publishes` (4.1 s alone), which was still running at its 60 s wall bound under the tier's load. The library target alone took 69 minutes.
+- Ruling 10-5: the end-to-end row's bound is 300 s (`5484468a`, the constant and its comment only; the row rerun alone, 4.24 s, with fmt and clippy) — the green path returns as soon as the run is published, and a 60 s bound fails the fast tier under load — cost if wrong: a hung run takes five minutes to fail. The library target was not rerun for a change to one test's constant.
+- `mutation_remote` at `5484468a`: 811 SSH cases passed, 52 min 37 s. `cli_remote`: 167 SSH cases passed, 13 min 21 s.
+- `git merge-tree --write-tree HEAD origin/main`: clean at `e57d8bd8` and again after the gates; main had not moved (`c21a5394`).
+
 ## Review and closure
+
+- 2026-12-11: review-ready. The Cycle document (acceptance results, Known Limits, Review Record) and the design (Amendments In Execution) saved and published; the ticket's status `review`. Waiting for the owner's review.
+- For the owner: (1) containers and VMs on the host's own bridges are reachable from the harness's sandbox (a Known Limit; prohibiting those networks would change K-4); (2) `scripts/ticket-loop`'s box now binds `/dev/net/tun` (ruling 10-3, with its corrected cost); (3) the PRD change is a dated note with no version bump; (4) the inherited-descriptor follow-up needs an R-2 call; (5) merge item 8 (`harness_failed` in 06c's `reached_host()`) is being asked in Cycle 06c's session.
