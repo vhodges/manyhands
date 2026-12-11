@@ -32,7 +32,7 @@ mod cleanup;
 mod closure;
 pub use closure::{
     BranchAnswer, BranchClosureOutcome, BranchRecording, CloseTicketRequest, ClosureAction,
-    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureWithdrawalPreflight,
+    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureTips, ClosureWithdrawalPreflight,
     PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };
@@ -86,6 +86,7 @@ mod native_resolution;
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
 mod promotion;
+pub(crate) use promotion::run::transient_code;
 mod publication;
 pub use publication::Publication;
 mod pull_request_links;

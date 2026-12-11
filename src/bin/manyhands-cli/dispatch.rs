@@ -669,12 +669,21 @@ pub fn dispatch(
                 &manyhands::repository::SystemProbe,
             );
         }
+        "factory check" => return crate::dispatcher::factory_check(service, session),
         "factory status" => {
             return crate::dispatcher::factory_status(
                 service,
                 session,
                 args,
                 crate::dispatcher::lock_path(),
+                &manyhands::repository::SystemProbe,
+            );
+        }
+        "factory clear" => {
+            return crate::dispatcher::factory_clear(
+                service,
+                session,
+                args,
                 &manyhands::repository::SystemProbe,
             );
         }

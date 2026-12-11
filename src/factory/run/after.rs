@@ -9,11 +9,13 @@ use std::collections::BTreeSet;
 use git2::{Oid, Repository};
 
 use super::super::dispatcher::EventKind;
+use super::super::rails;
 use super::super::{
-    ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput, GuardPass,
-    GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords, RunEnd, RunEnded,
-    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow, StepChange, TicketChange,
-    TicketFlag, WorkerFolders, index_returned, read_returned,
+    ActionResult, ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput,
+    GuardPass, GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords,
+    RunAction, RunEnd, RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow,
+    StepChange, TicketChange, TicketFlag, TicketStuck, WorkerFolders, index_returned,
+    read_returned,
 };
 use super::{
     Brought, Candidacy, Flow, Published, Recorded, Repo, Report, RunEnv, bring_in, candidacy,
@@ -42,8 +44,16 @@ fn folders_of(env: &RunEnv<'_>, worker: &str) -> WorkerFolders {
 }
 
 /// What a host is asked for a run again after a restart or a failure: the
-/// run's own identity and place; the prompt is not needed to pack out.
+/// run's own identity and place; the prompt is not needed to pack out. The
+/// harness and model are the agent's definition now, when it is still defined
+/// for the repository.
 fn request_of(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo) -> RunRequest {
+    let definition = env
+        .serving
+        .serves
+        .get(&run.agent)
+        .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
+        .map(|(_, definition)| definition);
     RunRequest {
         run: run.run,
         worker: run.worker.clone(),
@@ -52,6 +62,10 @@ fn request_of(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo) -> RunRequest {
         ticket: run.ticket.clone(),
         primary: repo.primary.clone(),
         prompt: String::new(),
+        harness: definition
+            .map(|found| found.harness.clone())
+            .unwrap_or_default(),
+        model: definition.and_then(|found| found.model.clone()),
     }
 }
 
@@ -73,13 +87,16 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
         return;
     };
     let Some(end) = env.live[at].1.finished() else {
+        // Still running: it may have gone on as long as it is let (K-8).
+        rails::time_out(env, run, report);
         return;
     };
     // The handle stays until the step is written: a failed write must not
     // lose the host's end (it answers the same at every asking).
     let now = env.clock.now();
-    let (ended, packed) = match end {
+    let (reported, packed) = match end {
         RunEnd::Exited(status) => (RunEnded::Exited(status), Ok(())),
+        RunEnd::RateLimited => (RunEnded::RateLimited, Ok(())),
         RunEnd::Failed(failure) => {
             let request = request_of(env, run, repo);
             (
@@ -88,10 +105,16 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
             )
         }
     };
+    // The ending the dispatcher gave the run is its end, whatever the host
+    // reports, unless the host reports the rate limit or an end that did not
+    // reach the host, which is kept (R-17, `recorded_end`).
+    let ended = rails::recorded_end(run, reported);
+    let Some(written) = store_failed(report, rails::ends(env, run, ended, false, now)) else {
+        return;
+    };
     let change = StepChange {
-        ended: Some(ended.clone()),
         window_ended: Some(now),
-        ..StepChange::default()
+        ..written.change.clone()
     };
     match packed {
         Ok(()) => {
@@ -99,6 +122,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
             if store_failed(report, advanced).is_none() {
                 return;
             }
+            written.said(report);
             env.live.retain(|(id, _)| *id != run.run);
         }
         // The host never prepared the clone: it holds nothing of the run.
@@ -113,6 +137,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
                 },
             );
             if store_failed(report, advanced).is_some() {
+                written.said(report);
                 env.live.retain(|(id, _)| *id != run.run);
                 letting_go(env, run.run, report);
             }
@@ -129,6 +154,7 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
                 },
             );
             if store_failed(report, advanced).is_some() {
+                written.said(report);
                 env.live.retain(|(id, _)| *id != run.run);
                 waits_on(report, repo, &run.ticket, failure.code());
             }
@@ -156,18 +182,26 @@ pub(super) fn interrupted(
 ) {
     let request = request_of(env, run, repo);
     let now = env.clock.now();
+    // A run the dispatcher was ending ends as it was ended (K-13), and a run
+    // that reached the host forgets the `worker:` subject as any does (K-8).
+    let Some(written) = store_failed(
+        report,
+        rails::ends(env, run, rails::ended_at_restart(run), false, now),
+    ) else {
+        return;
+    };
     let change = StepChange {
-        ended: Some(RunEnded::Interrupted),
         window_ended: Some(now),
-        ..StepChange::default()
+        ..written.change.clone()
     };
     match env.host.pack_out(&request) {
         Ok(()) => {
             let advanced = env.store.advance(run.run, RunStep::Returned, now, &change);
-            if store_failed(report, advanced).is_some()
-                && let Some(progress) = reload(env, run.run, report)
-            {
-                returned(env, &progress, repo, report);
+            if store_failed(report, advanced).is_some() {
+                written.said(report);
+                if let Some(progress) = reload(env, run.run, report) {
+                    returned(env, &progress, repo, report);
+                }
             }
         }
         Err(HostFailure::NotThisRun) => {
@@ -176,9 +210,13 @@ pub(super) fn interrupted(
                 RunStep::LettingGo,
                 now,
                 &StepChange {
-                    ended: Some(RunEnded::Failed(HostFailure::NotThisRun.code().to_owned())),
                     outcome: Some(RunOutcome::NoChange),
-                    ..change
+                    ..StepChange {
+                        window_ended: Some(now),
+                        ..rails::ended_as(RunEnded::Failed(
+                            HostFailure::NotThisRun.code().to_owned(),
+                        ))
+                    }
                 },
             );
             if store_failed(report, advanced).is_some() {
@@ -195,6 +233,7 @@ pub(super) fn interrupted(
                 &StepChange {
                     pack_owed: Some(true),
                     ended: None,
+                    reached_host: None,
                     ..change
                 },
             );
@@ -346,20 +385,38 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
         let request = request_of(env, run, repo);
         match env.host.pack_out(&request) {
             Ok(()) => {
+                // A run packed out after a restart that could not ask at
+                // first was interrupted, or ended as the dispatcher was
+                // ending it (K-13), and reached the host: it forgets the
+                // `worker:` subject (K-8).
+                let written = if unset_end {
+                    let end = rails::ended_at_restart(run);
+                    let now = env.clock.now();
+                    let Some(written) =
+                        store_failed(report, rails::ends(env, run, end, false, now))
+                    else {
+                        return;
+                    };
+                    Some(written)
+                } else {
+                    None
+                };
                 let advanced = env.store.advance(
                     run.run,
                     RunStep::Returned,
                     env.clock.now(),
                     &StepChange {
                         pack_owed: Some(false),
-                        // A run packed out after a restart that could not ask
-                        // at first was interrupted (K-13).
-                        ended: unset_end.then_some(RunEnded::Interrupted),
-                        ..StepChange::default()
+                        ..written
+                            .as_ref()
+                            .map_or_else(StepChange::default, |written| written.change.clone())
                     },
                 );
                 if store_failed(report, advanced).is_none() {
                     return;
+                }
+                if let Some(written) = written {
+                    written.said(report);
                 }
             }
             Err(HostFailure::NotThisRun) => {
@@ -369,10 +426,14 @@ pub(super) fn returned(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, rep
                     env.clock.now(),
                     &StepChange {
                         pack_owed: Some(false),
-                        ended: unset_end
-                            .then(|| RunEnded::Failed(HostFailure::NotThisRun.code().to_owned())),
                         outcome: Some(RunOutcome::NoChange),
-                        ..StepChange::default()
+                        ..if unset_end {
+                            rails::ended_as(RunEnded::Failed(
+                                HostFailure::NotThisRun.code().to_owned(),
+                            ))
+                        } else {
+                            StepChange::default()
+                        }
                     },
                 );
                 if store_failed(report, advanced).is_some() {
@@ -615,7 +676,7 @@ fn is_closed(git: &Repository, repo: &Repo, ticket: &ItemId) -> bool {
 }
 
 /// Whether the ticket's file at the clone's branch tip names the run's worker.
-fn names_the_worker(git: &Repository, ticket: &ItemId, worker: &str) -> bool {
+pub(super) fn names_the_worker(git: &Repository, ticket: &ItemId, worker: &str) -> bool {
     let identity = FactoryIdentity::worker(worker).text();
     file_at(git, &Repo::branch(ticket), &ticket_path(ticket))
         .and_then(|text| parse_ticket(ticket, &text))
@@ -628,20 +689,55 @@ fn names_the_worker(git: &Repository, ticket: &ItemId, worker: &str) -> bool {
 
 /// The run ends, its hold released and `let_go` printed; what a `release` run
 /// ends with is written in the same step.
-fn release_hold(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) {
-    let mut change = StepChange {
-        ticket: vec![TicketChange::Release],
-        ..StepChange::default()
+pub(super) fn release_hold(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) {
+    release_with(env, run, repo, None, report);
+}
+
+/// [`release_hold`], marking the ticket stuck for `stuck` in the same
+/// transaction when there is a reason (K-8): `stuck` is printed, and the
+/// ticket is told to its person and the operator with the tick's other marks.
+fn release_with(
+    env: &mut RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    stuck: Option<&'static str>,
+    report: &mut Report,
+) {
+    let mut change = if run.kind == RunKind::Release {
+        // The end of a release run overwrites whatever it reached the host
+        // with before (the migration gave an unended one 1).
+        StepChange {
+            outcome: Some(RunOutcome::Released),
+            ..rails::ended_as(RunEnded::NotStarted)
+        }
+    } else {
+        StepChange::default()
     };
-    if run.kind == RunKind::Release {
-        change.ended = Some(RunEnded::NotStarted);
-        change.outcome = Some(RunOutcome::Released);
+    change.ticket.push(TicketChange::Release);
+    if let Some(reason) = stuck {
+        change.ticket.push(TicketChange::Stuck(TicketStuck {
+            run: run.run,
+            reason: reason.to_owned(),
+        }));
     }
     let advanced = env
         .store
         .advance(run.run, RunStep::Ended, env.clock.now(), &change);
     if store_failed(report, advanced).is_none() {
         return;
+    }
+    if let Some(reason) = stuck {
+        report.events.push(EventKind::Stuck {
+            repository: repo.name.clone(),
+            ticket: run.ticket.clone(),
+            run: run.run,
+            reason: reason.to_owned(),
+        });
     }
     report.events.push(EventKind::LetGo {
         worker: run.worker.clone(),
@@ -669,10 +765,9 @@ pub(super) fn closed_before_a_run(
         RunStep::Ended,
         env.clock.now(),
         &StepChange {
-            ended: Some(RunEnded::NotStarted),
             outcome: Some(RunOutcome::NoChange),
             ticket: vec![TicketChange::Release],
-            ..StepChange::default()
+            ..rails::ended_as(RunEnded::NotStarted)
         },
     );
     if store_failed(report, advanced).is_some() {
@@ -690,12 +785,15 @@ pub(super) fn closed_before_a_run(
 /// A run's `letting_go` step (K-11): the ticket is let go of when it is
 /// flagged or closed, or its file at the published tip, the index and the
 /// store match no `take` alternative of the run's agent, or always in a
-/// `release` run, in a run that did not start and for a worker `factory.toml`
-/// no longer lists. A closed ticket only has its hold released. Otherwise the
+/// `release` run, in a run that did not start, for a worker `factory.toml` no
+/// longer lists and in a run whose action notified, handed the ticket back or
+/// stopped its close (K-6). A closed ticket only has its hold released. Otherwise the
 /// record is removed from the ticket's file and published when there is one
 /// to remove or the branch holds something its published copy lacks, and the
 /// hold is released (rulings 9-12 and 8-7). A ticket that still matches stays
-/// held.
+/// held. A run of kind `run` that makes its ticket stuck (K-8) lets go of it
+/// whatever the agent's `take` says, and marks it in the transaction that
+/// releases the hold.
 pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) {
     crash!(report.step(RunStep::LettingGo));
     #[cfg(test)]
@@ -714,6 +812,21 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
         release_hold(env, run, repo, report);
         return;
     }
+    // A run of kind `run` that is let go of may be the one that makes the
+    // ticket stuck (K-8): not a ticket that is closed (above), nor one whose
+    // run just closed it.
+    let stuck = if run.kind == RunKind::Run && !closed_by_the_run(run) {
+        let reason = store_failed(
+            report,
+            rails::stuck(env.store, &env.config.rails, &run.source, &run.ticket),
+        );
+        if report.stop.is_some() {
+            return;
+        }
+        reason.flatten()
+    } else {
+        None
+    };
     let state = store_failed(report, env.store.ticket_state(&run.source, &run.ticket));
     if report.stop.is_some() {
         return;
@@ -724,8 +837,21 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
         .agents
         .iter()
         .any(|agent| agent.workers.contains(&run.worker));
+    // A run that notified, handed the ticket back or stopped its close lets go
+    // of it whatever the agent's `take` says (K-6).
+    let acted = matches!(
+        &run.action,
+        Some(RunAction::Act {
+            result: Some(
+                ActionResult::Notified | ActionResult::HandedBack | ActionResult::CloseStopped
+            ),
+            ..
+        })
+    );
     let always = run.kind == RunKind::Release
         || flagged
+        || acted
+        || stuck.is_some()
         || run.ended == Some(RunEnded::NotStarted)
         || !listed;
     if !always {
@@ -761,7 +887,7 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
             Brought::Done => {}
             // The record is left, and the hold released.
             Brought::Conflict(_) => {
-                release_hold(env, run, repo, report);
+                release_with(env, run, repo, stuck, report);
                 return;
             }
             Brought::Waits => return,
@@ -785,11 +911,28 @@ pub(super) fn let_go(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Repor
             Published::Waits => return,
         }
     }
-    release_hold(env, run, repo, report);
+    release_with(env, run, repo, stuck, report);
+}
+
+/// Whether the run's action closed the ticket, by the factory's close or a
+/// person's (K-13): such a run is never the one that makes a ticket stuck.
+fn closed_by_the_run(run: &RunProgress) -> bool {
+    matches!(
+        &run.action,
+        Some(RunAction::Act {
+            result: Some(ActionResult::Closed | ActionResult::ClosedElsewhere),
+            ..
+        })
+    )
 }
 
 /// `write_worker_record(Clear)`, owed first.
-fn clear_record(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Report) -> Recorded {
+pub(super) fn clear_record(
+    env: &RunEnv<'_>,
+    run: &RunProgress,
+    repo: &Repo,
+    report: &mut Report,
+) -> Recorded {
     let operation = OperationId::new();
     let Some(seq) = store_failed(
         report,

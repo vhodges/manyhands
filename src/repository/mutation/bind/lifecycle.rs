@@ -74,9 +74,9 @@ use super::{
     super::{
         super::{
             AuthoringKind, BranchAnswer, BranchClosureOutcome, BranchPromotionOutcome,
-            BranchRecording, ClosureAction, ClosureRecording, ItemDtoKind, OperationFamily,
-            OperationId, PlannedClosure, PlannedIntegration, PlannedPublication, PromotionCleanup,
-            PromotionCleanupPending, PromotionIntegration, PromotionPublication,
+            BranchRecording, ClosureAction, ClosureRecording, ClosureTips, ItemDtoKind,
+            OperationFamily, OperationId, PlannedClosure, PlannedIntegration, PlannedPublication,
+            PromotionCleanup, PromotionCleanupPending, PromotionIntegration, PromotionPublication,
             PromotionPublicationPending, PromotionRemoteDeletionCategory,
             PromotionSynchronizationCategory, RemoteOperationSafePoint, RepositoryErrorKind,
             RepositoryOperation, RepositoryService, SynchronizationError,
@@ -124,6 +124,8 @@ use super::{
     Prepared, Previewed, Ran, Standing, primary_position, refused, resolve_root,
 };
 
+#[path = "lifecycle_factory.rs"]
+mod factory;
 #[path = "lifecycle_verb.rs"]
 mod verb;
 use verb::{BranchReady, CleanupReached, CleanupReady, Ready};
@@ -1344,12 +1346,27 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
     /// The answer to an operation that stopped. What it left is the parent's
     /// to say: it is read after the call, and another call of the request may
     /// have moved it since this one's stop.
+    #[cfg(test)]
     fn stopped(
         &self,
         service: &RepositoryService,
         accepted: &Accepted,
         stop: Stop,
         entered_again: bool,
+    ) -> Ran {
+        self.stopped_as(service, accepted, stop, entered_again, false)
+    }
+
+    /// `stopped`. With `own_stop`, a context child's stop that the library
+    /// ended the parent over answers with the stop's own code and data, not
+    /// with the ended record's refusal (the factory's close, ruling 2-3).
+    fn stopped_as(
+        &self,
+        service: &RepositoryService,
+        accepted: &Accepted,
+        stop: Stop,
+        entered_again: bool,
+        own_stop: bool,
     ) -> Ran {
         let root = accepted.root();
         let primary = accepted.position.base_ref.as_deref();
@@ -1388,7 +1405,9 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 standing,
             };
         };
-        if let Some(answer) = self.ended_answer(service, &root, primary, &view) {
+        if let Some(answer) = self.ended_answer(service, &root, primary, &view)
+            && !(own_stop && matches!(stop, Stop::ContextSynchronization(_)))
+        {
             return Ran {
                 answer,
                 standing: Standing::Final,
@@ -1784,13 +1803,25 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
     /// The one domain call, under the request's operation ID, whose steps
     /// are reported to the call's sink.
     fn call(&self, call: &CallContext<'_>, accepted: &Accepted, entered_again: bool) -> Ran {
+        self.call_with(call, accepted, entered_again, None)
+    }
+
+    /// `call`, or with `tips` the factory's close: the same call path, the
+    /// domain close against the tips.
+    fn call_with(
+        &self,
+        call: &CallContext<'_>,
+        accepted: &Accepted,
+        entered_again: bool,
+        tips: Option<ClosureTips>,
+    ) -> Ran {
         let mut stages = Stages {
             session: call.session,
             subject: Subject::of(self, accepted),
             closure_exists: self.closure_exists,
         };
-        let called = self.expected.and_then(|expected| {
-            V::call(
+        let called = self.expected.and_then(|expected| match tips {
+            None => V::call(
                 call.session,
                 call.service,
                 accepted.root(),
@@ -1799,7 +1830,18 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
                 expected,
                 accepted.request_id,
                 &mut stages,
-            )
+            ),
+            Some(tips) => verb::close_expecting(
+                call.session,
+                call.service,
+                accepted.root(),
+                accepted.operation_id,
+                self.id.clone(),
+                expected,
+                tips,
+                accepted.request_id,
+                &mut stages,
+            ),
         });
         let ran = match called {
             Some(Ok(Called::Reached(reached))) => self.reached(call.service, accepted, &reached),
@@ -1814,7 +1856,7 @@ impl<V: LifecycleVerb> LifecycleBinding<V> {
             Some(Ok(Called::Cleanup(reached))) => self.cleanup_reached(accepted, &reached),
             Some(Err(stop)) => {
                 let stop = self.interrupted_as_asked(call, accepted, stop);
-                self.stopped(call.service, accepted, stop, entered_again)
+                self.stopped_as(call.service, accepted, stop, entered_again, tips.is_some())
             }
             // No consent was observed, or the session has no credentials:
             // nothing was called, and the record is left as it is.

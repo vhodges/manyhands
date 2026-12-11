@@ -1,0 +1,51 @@
+{
+  "code": "ok",
+  "command": "factory clear",
+  "data": {
+    "dispatcher_running": false,
+    "repositories": [
+      {
+        "clears": [
+          {
+            "part": "run",
+            "run": 2
+          }
+        ],
+        "repository": "example.com/org/gone"
+      },
+      {
+        "clears": [
+          {
+            "part": "stuck",
+            "run": 1
+          }
+        ],
+        "repository": "example.com/org/hub"
+      }
+    ],
+    "request": 1,
+    "ticket": "01M91AM8JV71BNVYGNJHXTCAPR"
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The request completed.",
+  "operation_id": null,
+  "outcome": "success",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": "01M91AM8JV71BNVYGNJHXTCAPR",
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}
