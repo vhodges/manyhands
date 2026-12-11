@@ -159,24 +159,24 @@ K-15. **Devenv, CI and AGENTS.md** (decisions 4 and 15). Devenv provides bubblew
 
 ## Acceptance And Exit Evidence
 
-Planned; nothing has been run.
+Run on the ticket branch on 2026-12-10 and 2026-12-11; every task reviewed on the most capable model, then a final review in two halves, one fix wave and its re-review. Test names, counts and rulings are in the execution ledger.
 
 | ID | Requirement | Proof | Result |
 | --- | --- | --- | --- |
-| A1 | K-1, K-15 | `factory::sandbox_tests::tools_are_found_in_order`; `factory::check_tests::the_sandbox_hides_the_host`; the Devenv shell, the workflow's and AGENTS.md's diffs; the local gate under Devenv | |
-| A2 | K-2, K-3, K-4 (the arguments) | `factory::sandbox_tests::{the_arguments, the_environment, the_seccomp_program}` | |
-| A3 | K-2 to K-4, K-13 | `factory::check_tests::{the_sandbox_hides_the_host, a_weakened_sandbox_shows_its_hazards}` (real) and `factory::stage_tests::the_probe_sees_the_host` | |
-| A4 | K-5 | `factory::stage_tests::stages_and_their_statuses`; the `--factory-worker` rows in `tests/cli/factory.rs` | |
-| A5 | K-6 | `factory::stage_tests::the_cache_configuration_is_removed` | |
-| A6 | K-7, K-10 | `factory::host_tests::a_run_and_its_stages` (real), K-7's table, test first, with a design checkpoint | |
-| A7 | K-8 | `factory::host_tests::nothing_outlives_a_run` (real), K-8's table, test first, with a design checkpoint | |
-| A8 | K-9 | `factory::pack_tests::{returned_objects, the_scan}`; `factory::stage_tests::stages_and_their_statuses`; E-10 | |
-| A9 | K-11 | `factory::config_tests::{harnesses_and_sandbox_paths, harness_commands_expand}` | |
-| A10 | K-12 | `factory::pause_tests::skips_and_pauses` (E-8); the request's fields in `factory::worker_tests` (E-11) | |
-| A11 | K-13 | A3; the `factory check` rows in `tests/cli/factory.rs` and `src/bin/manyhands-cli/dispatcher_tests.rs`, with its golden | |
-| A12 | K-14 | the `factory run` rows in `tests/cli/factory.rs` and `dispatcher_tests.rs`, with E-12; `factory::end_to_end_tests::a_sandboxed_run_publishes` (real) | |
-| A13 | Scope 14 | The amendments D-1 to D-7 | |
-| A14 | AGENTS.md gates | Static gates; the fast tier under Devenv; `mutation_remote` (an arm in `src/repository/mutation/outcome.rs`) and `cli_remote` (the CLI's `factory` verbs) once each | |
+| A1 | K-1, K-15 | `factory::sandbox_tests::tools_are_found_in_order`; `factory::check_tests::the_sandbox_hides_the_host`; the Devenv shell, the workflow's and AGENTS.md's diffs; the local gate under Devenv | Met: the tools' table, the real check, the Devenv shell, the workflow and AGENTS.md (with the loop's `/dev/net/tun`), the local gate under Devenv (A14). |
+| A2 | K-2, K-3, K-4 (the arguments) | `factory::sandbox_tests::{the_arguments, the_environment, the_seccomp_program}` | Met: the three tables, every command line pinned whole; the seccomp program run through the test's own BPF interpreter. |
+| A3 | K-2 to K-4, K-13 | `factory::check_tests::{the_sandbox_hides_the_host, a_weakened_sandbox_shows_its_hazards}` (real) and `factory::stage_tests::the_probe_sees_the_host` | Met: the real check shows every hazard hidden, the weakened sandbox shows each one, and each check is shown to fail. |
+| A4 | K-5 | `factory::stage_tests::stages_and_their_statuses`; the `--factory-worker` rows in `tests/cli/factory.rs` | Met, with `pack`'s exit 4 (amendment A-2); `--factory-worker` CLI rows `factory_worker_probe_reports_as_its_last_line` and `factory_worker_nonsense_exits_2`. |
+| A5 | K-6 | `factory::stage_tests::the_cache_configuration_is_removed` | Met. |
+| A6 | K-7, K-10 | `factory::host_tests::a_run_and_its_stages` (real), K-7's table, test first, with a design checkpoint | Met: 33 rows in real sandboxes, red first; design checkpoint `the_design_checkpoint` (F-15 1 to 3 and 6 to 10, U-6, U-7); completion by the outermost process's group (A-3). |
+| A7 | K-8 | `factory::host_tests::nothing_outlives_a_run` (real), K-8's table, test first, with a design checkpoint | Met: 18 rows, red first (four pin Task 6a's behaviour, three shown red by mutation); checkpoint rows for F-15 4 and 5 and U-4. |
+| A8 | K-9 | `factory::pack_tests::{returned_objects, the_scan}`; `factory::stage_tests::stages_and_their_statuses`; E-10 | Met, with the depth bound's stored-height arm pinned in the fix wave. |
+| A9 | K-11 | `factory::config_tests::{harnesses_and_sandbox_paths, harness_commands_expand}` | Met, with an entry holding the Nix daemon's socket refused when `nix_daemon` is false (fix wave). |
+| A10 | K-12 | `factory::pause_tests::skips_and_pauses` (E-8); the request's fields in `factory::worker_tests` (E-11) | Met. |
+| A11 | K-13 | A3; the `factory check` rows in `tests/cli/factory.rs` and `src/bin/manyhands-cli/dispatcher_tests.rs`, with its golden | Met: 18 checks in order with their skips, the Nix trust query (U-5: trusted on the planning machine), the golden. |
+| A12 | K-14 | the `factory run` rows in `tests/cli/factory.rs` and `dispatcher_tests.rs`, with E-12; `factory::end_to_end_tests::a_sandboxed_run_publishes` (real) | Met: the `sandbox_unavailable` rows before the lock, the golden, E-12; the end-to-end row's exact name is `factory::end_to_end_tests::sandboxed::a_sandboxed_run_publishes` (about 4 s; bound 300 s for the fast tier's load). |
+| A13 | Scope 14 | The amendments D-1 to D-7 | Met: D-1 to D-7, reviewed against the code twice. |
+| A14 | AGENTS.md gates | Static gates; the fast tier under Devenv; `mutation_remote` (an arm in `src/repository/mutation/outcome.rs`) and `cli_remote` (the CLI's `factory` verbs) once each | Static gates clean. Fast tier at `a29ca8ff`: 7,135 passed, 5 failed of 7,141 in 137 min; the five pass alone: the four desktop scheduler tests known to fail under load, and the end-to-end row, which ran past its 60 s bound under load (raised to 300 s in `5484468a`). `mutation_remote` at `5484468a`: 811 SSH cases passed (52 min); `cli_remote`: 167 passed (13 min). |
 
 ## Product-Owner Decisions
 
@@ -213,7 +213,7 @@ Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 t
 - **Nested user namespaces** are allowed (decision 11); the operator's supplementary groups stay in force for mounted files.
 - **The Nix daemon, when opted in** (decision 17), runs fixed-output builds on the host's network; a trusted operator cannot opt in (decision 10).
 - **Tailnet and VPN peers**, and an address the host gains during a run, are reachable from a sandbox, as any network host is (design R-16).
-- **A bwrap that cannot set up, or a missing harness program,** ends the run `exited` with a non-zero status (design R-17), which Cycle 06c's rails count as a run without progress.
+- **In the harness's sandbox, a bwrap that cannot set up, or a missing harness program,** ends the run `exited` with a non-zero status (design R-17), which Cycle 06c's rails count as a run without progress; in `prepare` and `pack` it ends `prepare_failed` or `pack_failed`.
 - **A folder tree too deep to remove** makes the worker's runs end `prepare_failed` until the operator removes `workers/<worker>`.
 - **A tool installed only under the home** is absent unless `sandbox_paths` names it; credential files of unknown names inside a `sandbox_paths` entry are not masked.
 - **A worker's caches and build output** can carry what one of its runs planted into its later runs, never another worker's (RFC Risks).
@@ -226,8 +226,12 @@ Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 t
 - **A credential file of a name not on the fixed list**, a credential folder reached through a bind-mount alias (as NixOS's `/persist` can make), and a socket inside a `sandbox_paths` entry are not masked or refused.
 - **The Nix daemon's trust is read when `factory run` starts**: a change to `trusted-users` while it runs, and the daemon's own `sandbox` setting, are not seen; `factory check` reports the trust (design R-25).
 - **A machine suspended for more than ten minutes during a `pack`**, or a `pack` the system's out-of-memory killer ends, is counted as the worker's fault and flagged.
-- **A `/etc/resolv.conf` whose link passes through `/var/run`**, and IPv6 nameservers, depend on Task 6a's checkpoint; DNS is forwarded over IPv4 only.
+- **The sandbox's `resolv.conf`** names only the forwarder 198.18.0.53, which pasta forwards over IPv4 to the host's first nameserver; a `/etc/resolv.conf` that is a link through `/run` or `/var/run` was read correctly in Task 6a's checkpoint with constructed links, but was not tried on a systemd-resolved machine, and a host whose first nameserver is IPv6 was not tried.
 - **A pasta ended within milliseconds of its start**, before `launch` has set its own parent-death signal, can leave `launch` and the sandbox it then starts running without the dispatcher; K-8's "no process of any worker remains" excepts that window.
+- **Containers and virtual machines on the host's own bridges** (docker0, virbr0, podman and the like) are reachable from the harness's sandbox: only the host's own addresses and the fixed ranges are prohibited, and pasta reaches every other address through the host (found by the final review, 2026-12-11; prohibiting those networks would change K-4 and is the owner's decision).
+- **A descriptor the dispatcher inherited without close-on-exec** reaches the `prepare` and `pack` sandboxes, which run only the dispatcher's own code; the harness's are closed by pasta (pinned). Closing them in `launch` needs a new call under R-2 (follow-up).
+- **`factory status` judges the runnable harnesses** from its own `PATH` and home, not the running dispatcher's.
+- **A primary whose tree is deeper than 128, or holds a tree object over 512 MiB,** has every run flagged (rulings 2-2 and the fix wave's size check).
 
 ## Open Questions
 
@@ -265,3 +269,9 @@ None. The owner answered nine on 2026-12-09 and ten on 2026-12-10 (decisions 10 
 | Review 3, both | `factory status` could not show `harness_unavailable`; the Nix trust query blocked `finished()` | ruling | K-12; design R-25 | `src/factory/status.rs:162` |
 | Focused check of revision 4 | No new Blocking; 2 Important (`pack`'s home under the work folder; the probe's targets on standard input), 14 Minor | ruling | Revision 5, not independently reviewed | `review4-focused.md` |
 | Focused check of revision 4 | R-24 narrows decision 16's "a signal" to one the host did not send | owner confirmation | Asked at approval | design R-24 |
+| Task reviews (Tasks 1 to 9), 2026-12-10 | Each task's diff against its brief, the design and the contract | settled | Fix rounds: Task 2 (1 Important), 3 (1 Important), 5 (3 Important and a design defect), 6a (1 Critical, 2 Important), 6b (2 Important), 7 (1 Critical, 1 Important), 9 (1 Important, then one sentence); Tasks 1, 4 and 8 approved without fixes; every fix round re-reviewed | execution ledger, Tasks 1 to 9 |
+| Design checkpoints (Tasks 6a and 6b) | Part D's mechanism on this machine | ruling | No change to K-7, K-8 or K-2 to K-4; A-3 (completion by the outermost's group), U-4, U-6 and U-7 settled; SIGTERM to pasta exits 0, so the host never sends it a catchable signal | `the_design_checkpoint` (22 rows); rulings 6a-1 to 6a-4, 6b-1, 6b-2 |
+| Final review, security and process, 2026-12-11 | The sandbox, the network rules, the keyring, process handling, the log, the pack's scan | settled | No Critical; 2 Important: the depth bound's arm unpinned (fixed), containers and VMs on host bridges reachable (Known Limit; owner decision); 8 Minor | execution ledger, Task 10 |
+| Final review, contract, integration and platforms, 2026-12-11 | Configuration, `factory check`, the CLI, results, documents, test budget, cfg audit, the merge with Cycle 06c | settled | No Critical; 1 Important: `scripts/ticket-loop`'s box lacked `/dev/net/tun`, confirmed by hand (fixed, owner to approve); 7 Minor; cfg audit clean by reading; the merge checklist with Cycle 06c recorded | execution ledger, Task 10 |
+| Fix wave and its re-review, 2026-12-11 | 13 items from both halves | settled | 12 addressed, no new Critical or Important; residuals parked (ruling 10-4) | `886b6c47`, `a29ca8ff` |
+| Local gate, 2026-12-11 | A14 | settled | See A14; the end-to-end row's bound raised for the fast tier's load | `5484468a` |
