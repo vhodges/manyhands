@@ -356,4 +356,16 @@ Tasks 6a and 6b each start with their table red against a stub, then repeat F-15
 
 ## Amendments In Execution
 
-None yet.
+Recorded 2026-12-11; the execution ledger holds each with its evidence and cost if wrong.
+
+- A-1 (Part B): the Nix store is bound with `--ro-bind-try`; every mask comes after all `sandbox_paths` entries, so a wider entry cannot uncover an earlier mask.
+- A-2 (Part E, K-5): `pack` exits 4, not 1, when it cannot read `in/` or write `out/`.
+- A-3 (Part D, U-7): a stage is complete only when its outermost process is a zombie, its group has been killed and no other process has that group, then it is reaped; for `prepare` and `pack`, process 1 (by process ID and start time) is also gone or a zombie. A killed pasta can be reaped while its namespace is still being torn down, so "pasta reaped" alone was not enough.
+- A-4 (Part G): the `sandbox` check runs a `Pack`-shaped sandbox (its stage answers 3) rather than a `Prepare`-shaped one running `probe`, since the builder runs a `Prepare` or `Pack` sandbox's own stage.
+- Part C (ruling 5-1): `launch` opens the seccomp pipe and the info file wherever they land and rewrites the values after `--seccomp` and `--info-fd`, so it needs no `dup2`.
+- Part C (rulings 5-2, 5-3): `config` and `config.worktree` over the scan's size are refused and both are scanned for includes; the `.git` walk's size bound does not apply under `objects/`.
+- Part D (rulings 6a-1 to 6a-3, 6a-6, 6a-7): a refusing mask gives a run that ends `prepare_failed`; the info and marker files are removed with `remove_file` only; `pack`'s 1, 4 or 125 is `pack_failed`; the harness's `harness_failed` conditions; process 1 tracked by start time; a failed `/proc` read is not complete; the host's addresses are read in `start`.
+- Part D (rulings 6b-1 to 6b-3): a run ended by `pack_out` or the host's drop answers `prepare_failed` or `pack_failed` and starts nothing more; a host-ended harness is `exited` with pasta's status (143, 137); the host never sends pasta a catchable signal (SIGTERM makes pasta exit 0); waits for a run's processes are bounded, and `pack_out` fails rather than pack over live processes.
+- Part F (fix wave): with `nix_daemon` false, a `sandbox_paths` entry that is, holds or lies in the Nix daemon's socket folder is refused.
+- Part G (fix wave): the probe's inbound wait is a `CheckInput` field (6000 ms in production).
+- Part A (ruling 10-3): `scripts/ticket-loop`'s box binds `/dev/net/tun`, so loop sessions can run the sandbox tests (for the owner's approval).
