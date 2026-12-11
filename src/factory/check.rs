@@ -143,7 +143,8 @@ pub struct HarnessCheckInput {
 }
 
 /// Whether `<program> --version` of a harness runs in a scratch harness
-/// sandbox (R-23); tests give their own.
+/// sandbox (R-23); tests give their own. Only Linux runs the harness checks.
+#[cfg(target_os = "linux")]
 pub trait HarnessProbe {
     /// `true` when the harness's program exits 0 within the time allowed.
     fn version(&mut self, harness: &HarnessSpec) -> bool;
