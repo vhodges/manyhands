@@ -241,10 +241,15 @@ impl RunEnded {
 
     /// Whether a run that ended so reached the host, its harness having run
     /// (K-8, ruling 5-1, R-35): `exited`, `interrupted`, `timed_out`,
-    /// `stopped`, `rate_limited`, `failed:harness_failed` and
-    /// `failed:pack_failed`. A start that failed, `not_started`,
-    /// `failed:prepare_failed` and `failed:not_this_run` did not, and nor does
-    /// any other failure code.
+    /// `stopped`, `rate_limited` and `failed:pack_failed` (the harness ran and
+    /// the host failed to pack its results out). A start that failed,
+    /// `not_started`, `failed:prepare_failed`, `failed:not_this_run` and
+    /// `failed:harness_failed` did not, and nor does any other failure code:
+    /// since Cycle 07 the host ends a run `failed:harness_failed` when its own
+    /// setup of the harness's sandbox failed, before the harness ran (the
+    /// owner's ruling of 2026-12-11, merging Cycles 06c and 07). Such a run is
+    /// a host failure, which backs the worker off after two in a row, and is
+    /// counted neither toward `max_runs` nor as a run without a commit.
     pub fn reached_host(&self) -> bool {
         match self {
             Self::Exited(_)
@@ -252,7 +257,7 @@ impl RunEnded {
             | Self::TimedOut
             | Self::Stopped
             | Self::RateLimited => true,
-            Self::Failed(reason) => reason == "harness_failed" || reason == "pack_failed",
+            Self::Failed(reason) => reason == "pack_failed",
             Self::NotStarted => false,
         }
     }
@@ -2633,8 +2638,8 @@ impl FactoryStore {
     /// runs of kind `run` that reached the host and ended, after the run its
     /// last clear of a stuck mark named, whose end is not `rate_limited`. A
     /// counted run made no commit when its outcome is `no_change` or its end
-    /// is `interrupted`, `timed_out`, `stopped`, `failed:harness_failed` or
-    /// `failed:pack_failed`; a run that did not reach the host, and a
+    /// is `interrupted`, `timed_out`, `stopped` or `failed:pack_failed`; a run
+    /// that did not reach the host (`failed:harness_failed` included), and a
     /// `release`, `clear` or `rate_limited` run, counts for nothing and
     /// breaks no row.
     pub fn counts(
@@ -2678,8 +2683,7 @@ impl FactoryStore {
                     &end,
                     RunEnded::Interrupted | RunEnded::TimedOut | RunEnded::Stopped
                 )
-                || matches!(&end, RunEnded::Failed(reason)
-                    if reason == "harness_failed" || reason == "pack_failed");
+                || matches!(&end, RunEnded::Failed(reason) if reason == "pack_failed");
             counts.runs += 1;
             counts.no_commit_in_a_row = if no_commit {
                 counts.no_commit_in_a_row + 1

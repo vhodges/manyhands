@@ -268,6 +268,10 @@ fn the_rails() {
             two_prepare_failures,
         ),
         (
+            "two runs that ended failed:harness_failed, the harness never having run: not reached, a host_failed backoff, neither counted toward max_runs or the runs without a commit, so the ticket is not stuck",
+            two_harness_failures,
+        ),
+        (
             "control: one start failure writes no backoff",
             one_start_failure,
         ),
@@ -946,6 +950,57 @@ fn two_start_failures(checks: &mut Checks) {
     );
 }
 
+/// Merge item 8 (the owner's ruling of 2026-12-11, "not reached"): a run that
+/// ends `failed:harness_failed` did not reach the host, since a failure of
+/// the sandbox's own setup ends it before the harness runs, so it is a host
+/// failure like `prepare_failed` is, and not a counted run. With `max_runs`
+/// at 2 the ticket would be stuck at the second run were it counted.
+fn two_harness_failures(checks: &mut Checks) {
+    let (rw, ticket) = world(&["Ada"]);
+    let skew = Arc::new(SkewClock::default());
+    let config = with_rails(&rw, rails(180, 2));
+    let failing: Script = Box::new(|_, _| HarnessEnd::Failed);
+    let ticks = drive(
+        &rw,
+        Opts::new().harness(failing).config(config).skew(&skew),
+        |dispatcher| (0..8).map(|_| dispatcher.tick()).collect::<Vec<_>>(),
+    );
+    let events = events_of(&ticks);
+    checks.equal(
+        "two runs ended failed:harness_failed, neither having reached the host; no third began",
+        rw.runs()
+            .iter()
+            .map(|run| (run.ended.clone(), run.reached_host))
+            .collect::<Vec<_>>(),
+        vec![(Some(RunEnded::Failed("harness_failed".to_owned())), false); 2],
+    );
+    checks.equal(
+        "neither is counted: not toward max_runs, and not as runs without a commit",
+        counts(&rw, &ticket),
+        TicketCounts::default(),
+    );
+    checks.equal("the ticket is not stuck", stuck_of(&rw, &ticket), None);
+    checks.equal(
+        "Ada is in backoff, host_failed, printed once",
+        (
+            backoffs(&rw, skew_now(&skew))
+                .iter()
+                .map(|backoff| (backoff.worker.clone(), backoff.reason.clone()))
+                .collect::<Vec<_>>(),
+            backing_offs(&events),
+        ),
+        (
+            vec![("Ada".to_owned(), "host_failed".to_owned())],
+            vec![("Ada".to_owned(), "host_failed".to_owned())],
+        ),
+    );
+    checks.equal(
+        "the operator is told once under worker:, with the reason",
+        (rw.told("worker:Ada"), rw.notices_of("host_failed")),
+        (Some("host_failed".to_owned()), 1),
+    );
+}
+
 fn two_prepare_failures(checks: &mut Checks) {
     let (rw, ticket) = world(&["Ada"]);
     let skew = Arc::new(SkewClock::default());
@@ -1501,7 +1556,7 @@ fn the_ends_write_reached_host() {
         (RunEnded::TimedOut, true),
         (RunEnded::Stopped, true),
         (RunEnded::RateLimited, true),
-        (RunEnded::Failed("harness_failed".to_owned()), true),
+        (RunEnded::Failed("harness_failed".to_owned()), false),
         (RunEnded::Failed("pack_failed".to_owned()), true),
         (RunEnded::Failed("prepare_failed".to_owned()), false),
         (RunEnded::Failed("not_this_run".to_owned()), false),

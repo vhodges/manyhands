@@ -1879,7 +1879,8 @@ fn owed_notice(subject: &str, audience: Audience, detail: Option<&str>, when: i1
 /// K-3: a store at Cycle 06b's `runs` migration, with a row in each table the
 /// `rails` migration rebuilds, migrates once; every row is kept, the notices
 /// read as the operator's, and `reached_host` follows Cycle 06b's ruling 5-1
-/// for ended runs (R-35) and is 1 for an unended run at `running` or later. A
+/// for ended runs, except that `failed:harness_failed` did not reach the host
+/// (R-35, merge item 8) and is 1 for an unended run at `running` or later. A
 /// store not yet migrated reads as holding none of this Cycle's records.
 #[test]
 fn the_rails_migration_upgrades_cycle_06bs_store() {
@@ -1889,7 +1890,7 @@ fn the_rails_migration_upgrades_cycle_06bs_store() {
         (Some("exited:0"), "returned", true),
         (Some("exited:-9"), "ended", true),
         (Some("interrupted"), "ended", true),
-        (Some("failed:harness_failed"), "ended", true),
+        (Some("failed:harness_failed"), "ended", false),
         (Some("failed:pack_failed"), "ended", true),
         (Some("failed:prepare_failed"), "ended", false),
         (Some("failed:not_this_run"), "ended", false),
@@ -2901,14 +2902,11 @@ fn counts_follow_the_rules() {
             Some("published"),
         ),
         (
-            "failed:harness_failed",
-            vec![reached(
-                Failed("harness_failed".to_owned()),
-                Some(Published),
-            )],
-            1,
-            1,
-            Some("published"),
+            "failed:harness_failed, the harness never having run (merge item 8)",
+            vec![failed("harness_failed")],
+            0,
+            0,
+            None,
         ),
         (
             "failed:pack_failed",

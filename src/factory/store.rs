@@ -629,8 +629,10 @@ pub(super) const RUNS_SQL: &str = "CREATE TABLE run_progress (
 /// (the store has no foreign keys): `run_progress` gains the run kind `clear`,
 /// the steps `acting` and `clearing`, the outcome `cleared` and the columns
 /// `action`, `ending` and `reached_host`, which is 1 for an ended run whose end
-/// reached the host as Cycle 06b's ruling 5-1 counts it and for an unended run
-/// at `running` or a later step (R-35); `run_owed` gains the kind `close`; and
+/// reached the host as `RunEnded::reached_host` counts it (so not for
+/// `failed:harness_failed`, which Cycle 06b's ruling 5-1 counted, since the
+/// owner's ruling of 2026-12-11) and for an unended run at `running` or a later
+/// step (R-35); `run_owed` gains the kind `close`; and
 /// `notices_told` gains the recipient, which every old row has as `operator`.
 /// It adds the notice outbox and attempts, the workers' backoffs, the clear
 /// requests, the ticket's counting mark and the operator's resolutions of parks.
@@ -658,7 +660,7 @@ const RAILS_SQL: &str = "CREATE TABLE run_progress_rails (
                     updated_at, NULL, NULL,
                     CASE
                       WHEN ended LIKE 'exited:%'
-                        OR ended IN ('interrupted', 'failed:harness_failed', 'failed:pack_failed') THEN 1
+                        OR ended IN ('interrupted', 'failed:pack_failed') THEN 1
                       WHEN ended IS NULL
                         AND step IN ('running', 'returned', 'passed', 'refused', 'integrated', 'parked',
                                      'published', 'letting_go', 'ended') THEN 1
