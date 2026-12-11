@@ -400,17 +400,33 @@ struct Stage {
     /// When the stage is ended for running too long.
     deadline: Option<OffsetDateTime>,
     deadline_hit: bool,
+    /// Bubblewrap's process 1 of a `prepare` or `pack` stage, with the time
+    /// it started, as first seen: only that process is ever waited for or
+    /// signalled as the stage's own.
+    process_one: Option<(u32, u64)>,
 }
 
-/// The fields of `/proc/<pid>/stat` after the process's name: its state, its
-/// parent and its process group.
-fn proc_stat(pid: u32) -> Option<(char, u32, u32)> {
+/// The fields of `/proc/<pid>/stat` after the process's name.
+struct Stat {
+    state: char,
+    group: u32,
+    /// Field 22: when the process started, in clock ticks after boot.
+    start: u64,
+}
+
+/// `pid`'s [`Stat`], or `None` when it cannot be read or parsed.
+fn proc_stat(pid: u32) -> Option<Stat> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut fields = text.rsplit_once(')')?.1.split_whitespace();
     let state = fields.next()?.chars().next()?;
-    let parent = fields.next()?.parse().ok()?;
-    let group = fields.next()?.parse().ok()?;
-    Some((state, parent, group))
+    let group = fields.nth(1)?.parse().ok()?;
+    // Fields 4 to 21 lie between the group (field 5) and the start time.
+    let start = fields.nth(16)?.parse().ok()?;
+    Some(Stat {
+        state,
+        group,
+        start,
+    })
 }
 
 /// Whether some process other than `except` is in process group `group`.
@@ -426,14 +442,16 @@ fn group_has_others(group: u32, except: u32) -> bool {
             .and_then(|name| name.parse::<u32>().ok())
             .filter(|pid| *pid != except)
             .and_then(proc_stat)
-            .is_some_and(|(_, _, process_group)| process_group == group)
+            .is_some_and(|stat| stat.group == group)
     })
 }
 
-/// Whether `pid` is process 1 of a namespace of its own that is still alive:
-/// not a zombie, and numbered `pid` here and 1 in its innermost namespace.
-fn is_process_one(pid: u32) -> bool {
-    let alive = proc_stat(pid).is_some_and(|(state, _, _)| state != 'Z');
+/// When `pid` started, if it is process 1 of a namespace of its own that is
+/// still alive: not a zombie, and numbered `pid` here and 1 in its innermost
+/// namespace.
+fn process_one_start(pid: u32) -> Option<u64> {
+    let stat = proc_stat(pid)?;
+    let alive = stat.state != 'Z';
     let numbers: Vec<u32> = fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|status| {
@@ -447,7 +465,27 @@ fn is_process_one(pid: u32) -> bool {
             })
         })
         .unwrap_or_default();
-    alive && numbers.len() >= 2 && numbers.first() == Some(&pid) && numbers.last() == Some(&1)
+    (alive && numbers.len() >= 2 && numbers.first() == Some(&pid) && numbers.last() == Some(&1))
+        .then_some(stat.start)
+}
+
+/// Whether the process 1 recorded as `(pid, start)` is still that process
+/// and still alive. A process that cannot be read is not.
+fn process_one_alive((pid, start): (u32, u64)) -> bool {
+    proc_stat(pid).is_some_and(|stat| stat.start == start && stat.state != 'Z')
+}
+
+/// Records the stage's process 1 when it is first seen (from `info-<stage>`,
+/// a host process ID for `prepare` and `pack`).
+fn track_process_one(stage: &mut Stage) {
+    if stage.shape == Shape::Harness || stage.process_one.is_some() {
+        return;
+    }
+    if let Some(pid) = info_child(&stage.control.join(info_name(stage.shape)))
+        && let Some(start) = process_one_start(pid)
+    {
+        stage.process_one = Some((pid, start));
+    }
 }
 
 /// What `info-<stage>` holds of `child-pid`: `None` for a file that is not
@@ -470,6 +508,7 @@ fn info_child(path: &Path) -> Option<u32> {
 /// Asks `stage` whether it is complete, and its status when it is. Never
 /// blocks.
 fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
+    track_process_one(stage);
     if let Some(child) = stage.child.as_mut() {
         if !stage.deadline_hit
             && stage
@@ -481,7 +520,9 @@ fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
         }
         // Not `try_wait`: that would reap the process, and with it let its
         // process group's number be reused before the group is empty.
-        if proc_stat(stage.pid).is_some_and(|(state, _, _)| state != 'Z') {
+        // A state that cannot be read is not complete, and no signal is sent
+        // on it: only a zombie is killed around.
+        if !proc_stat(stage.pid).is_some_and(|stat| stat.state == 'Z') {
             return None;
         }
         let _ = signal_group(stage.pid, libc::SIGKILL);
@@ -492,12 +533,12 @@ fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
         stage.status = Some(status);
         stage.child = None;
     }
-    if stage.shape != Shape::Harness
-        && let Some(process_one) = info_child(&stage.control.join(info_name(stage.shape)))
-        && is_process_one(process_one)
+    if let Some(process_one) = stage.process_one
+        && process_one_alive(process_one)
     {
-        // It ends with the outermost process; make sure that it does.
-        let _ = signal_process(process_one, libc::SIGKILL);
+        // It ends with the outermost process; make sure that it does. It is
+        // signalled only as the very process seen at the start.
+        let _ = signal_process(process_one.0, libc::SIGKILL);
         return None;
     }
     if stage.pumps.iter().any(|pump| !pump.is_finished()) {
@@ -523,11 +564,11 @@ impl Drop for Stage {
             let _ = signal_group(self.pid, libc::SIGKILL);
             let _ = child.wait();
         }
-        if self.shape != Shape::Harness
-            && let Some(process_one) = info_child(&self.control.join(info_name(self.shape)))
-            && is_process_one(process_one)
+        track_process_one(self);
+        if let Some(process_one) = self.process_one
+            && process_one_alive(process_one)
         {
-            let _ = signal_process(process_one, libc::SIGKILL);
+            let _ = signal_process(process_one.0, libc::SIGKILL);
         }
     }
 }
@@ -540,7 +581,8 @@ fn status_code(status: ExitStatus) -> i32 {
 }
 
 /// The host's non-loopback addresses, each as a range of one address, read on
-/// the host with `ip -j addr show` (F-15 10); `None` when they cannot be read.
+/// the host with `ip -j addr show` (F-15 10); `None` when they cannot be read,
+/// or when any address in the answer does not parse.
 fn host_addresses(ip: &Path) -> Option<Vec<Blocked>> {
     let output = Command::new(ip)
         .args(["-j", "addr", "show"])
@@ -554,12 +596,11 @@ fn host_addresses(ip: &Path) -> Option<Vec<Blocked>> {
     let interfaces: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
     let mut found = Vec::new();
     for interface in interfaces.as_array()? {
-        for info in interface["addr_info"].as_array().into_iter().flatten() {
-            if let Some(address) = info["local"]
-                .as_str()
-                .and_then(|text| text.parse::<IpAddr>().ok())
-                .filter(|address| !address.is_loopback())
-            {
+        for info in interface["addr_info"].as_array()? {
+            // A value that does not parse fails the whole read: the address
+            // would go unprohibited.
+            let address = info["local"].as_str()?.parse::<IpAddr>().ok()?;
+            if !address.is_loopback() {
                 found.push(Blocked {
                     address,
                     prefix: if address.is_ipv4() { 32 } else { 128 },
@@ -608,6 +649,7 @@ impl Config {
         shape: Shape,
         log: &Log,
         deadline: Option<OffsetDateTime>,
+        addresses: Option<&[Blocked]>,
     ) -> Result<Stage, &'static str> {
         let folders = Folders::of(request).ok_or("the worker's folders are not usable")?;
         // The files of an earlier stage, as files only: a folder left there
@@ -623,8 +665,10 @@ impl Config {
                         .harnesses
                         .get(&request.harness)
                         .ok_or("the harness is not defined")?;
-                    let blocked = host_addresses(&self.tools.ip)
-                        .ok_or("the host's addresses could not be read")?;
+                    // Read when the run started.
+                    let blocked = addresses
+                        .ok_or("the host's addresses could not be read")?
+                        .to_vec();
                     let conf = folders.control.join("resolv.conf");
                     fs::write(&conf, RESOLV_CONF)
                         .map_err(|_| "the sandbox's resolv.conf could not be written")?;
@@ -699,6 +743,7 @@ fn start_process(
         pumps,
         deadline,
         deadline_hit: false,
+        process_one: None,
     })
 }
 
@@ -780,6 +825,9 @@ pub struct SandboxRun {
     request: RunRequest,
     log: Option<Log>,
     stage: Option<Stage>,
+    /// The host's addresses as read when the run started; `None` when they
+    /// could not be read (the harness then does not start).
+    addresses: Option<Vec<Blocked>>,
     /// The harness's status, once it has ended.
     harness: Option<i32>,
     end: Option<RunEnd>,
@@ -792,6 +840,7 @@ impl SandboxRun {
             request: request.clone(),
             log: None,
             stage: None,
+            addresses: None,
             harness: None,
             end: Some(end),
         }
@@ -805,7 +854,13 @@ impl SandboxRun {
             self.end = Some(RunEnd::Failed(failure));
             return;
         };
-        match config.spawn_stage(&self.request, shape, &log, deadline) {
+        match config.spawn_stage(
+            &self.request,
+            shape,
+            &log,
+            deadline,
+            self.addresses.as_deref(),
+        ) {
             Ok(stage) => self.stage = Some(stage),
             Err(reason) => {
                 log.note(shape.stage(), reason);
@@ -900,6 +955,9 @@ impl WorkerHost for SandboxHost {
             request: run.clone(),
             log: Some(log),
             stage: None,
+            // Read when the run starts (design Part B), not when the harness
+            // does: `finished` never waits on `ip`.
+            addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
             end: None,
         };
@@ -915,7 +973,7 @@ impl WorkerHost for SandboxHost {
         Self::write_request(run).map_err(|_| failure)?;
         let log = Log::open(&self.log_path(run)).map_err(|_| failure)?;
         let config = &self.shared.config;
-        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, None) {
+        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, None, None) {
             Ok(stage) => stage,
             Err(reason) => {
                 log.note("pack", reason);

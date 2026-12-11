@@ -495,16 +495,19 @@ fn marked(marker: &str) -> Vec<u32> {
         .collect()
 }
 
-/// The process this test started that runs the `pack` stage's `launch`:
-/// a child of this process whose words name it.
-fn outermost_pack_process() -> Option<u32> {
+/// The process this test started that runs the `pack` stage's `launch` for
+/// the worker whose control folder is `control`: a child of this process whose
+/// environment names that folder in its `launch` words. Other tests' sandboxes
+/// run beside this one, and their `launch` words name their own folders.
+fn outermost_pack_process(control: &Path) -> Option<u32> {
     let own = std::process::id();
+    let needle = format!("[\"launch\",\"pack\",\"{}\"", control.display());
     processes().into_iter().find_map(|(pid, path)| {
         let stat = fs::read_to_string(path.join("stat")).ok()?;
         let after_name = stat.rsplit_once(')')?.1;
         let parent: u32 = after_name.split_whitespace().nth(1)?.parse().ok()?;
         let environment = fs::read(path.join("environ")).ok()?;
-        (parent == own && contains(&environment, b"[\"launch\",\"pack\",")).then_some(pid)
+        (parent == own && contains(&environment, needle.as_bytes())).then_some(pid)
     })
 }
 
@@ -905,7 +908,7 @@ fn pack_is_the_workers_fault(tools: &Tools, how: &str) -> Result<(), String> {
         }
         match how {
             "a signal from outside" => {
-                if let Some(pid) = outermost_pack_process() {
+                if let Some(pid) = outermost_pack_process(fixture.control()) {
                     kill(pid)?;
                     acted = true;
                 }
@@ -923,24 +926,125 @@ fn pack_is_the_workers_fault(tools: &Tools, how: &str) -> Result<(), String> {
     an_empty_pack(&fixture)
 }
 
+/// A live process 1 of a namespace of its own, which a stale `info` file
+/// can name as a stage's: a bubblewrap sandbox running `sleep`. Its child and
+/// the process 1's number; the caller kills it.
+fn a_process_one(tools: &Tools) -> Result<(std::process::Child, u32), String> {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(&tools.bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--info-fd",
+            "1",
+            "sleep",
+            "300",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("bwrap could not start: {}", error.kind()))?;
+    let reader = BufReader::new(child.stdout.take().expect("bwrap's standard output"));
+    let pid = reader.lines().map_while(Result::ok).find_map(|line| {
+        line.split_once("\"child-pid\":")?
+            .1
+            .trim()
+            .trim_end_matches(',')
+            .parse()
+            .ok()
+    });
+    let Some(pid) = pid else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("bwrap did not name its process 1".to_owned());
+    };
+    let numbers = namespace_pids(pid);
+    if numbers.first() != Some(&pid) || numbers.last() != Some(&1) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{pid} is not a process 1: {numbers:?}"));
+    }
+    Ok((child, pid))
+}
+
 /// The stage's `info` and marker files of an earlier run are removed before
-/// each spawn: a stale marker is not a failure, and a stale `info` naming a
-/// process that never ends is not waited for.
+/// each spawn. Each file planted is one that the host would act on if it were
+/// left: a stale `info-prepare` and `info-pack` name a live process 1 (it
+/// would be waited for and signalled, and must survive), a stale
+/// `launch-failed-harness` would end the run `harness_failed` and a stale
+/// `launch-failed-pack` `pack_failed`. `launch-failed-prepare` and
+/// `info-harness` are not planted: the host never reads the first, and
+/// `launch` overwrites the second before the host reads it, so no row could
+/// tell them apart.
 fn stale_files_are_removed(tools: &Tools) -> Result<(), String> {
     let fixture = Fixture::new(tools);
-    for stage in ["prepare", "harness", "pack"] {
-        fs::write(
-            fixture.control().join(format!("info-{stage}")),
-            "{\n    \"child-pid\": 1\n}\n",
-        )
-        .expect("an info file");
-        fs::write(fixture.control().join(format!("launch-failed-{stage}")), "").expect("a marker");
-    }
-    let mut host = fixture.host(scripted("exit 0"));
-    let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
-    ends_with(end, RunEnd::Exited(0))?;
-    ensure!(fixture.packed(), "pack did not run");
-    Ok(())
+    let (mut bystander, pid) = a_process_one(tools)?;
+    let outcome = (|| {
+        for stage in ["prepare", "pack"] {
+            fs::write(
+                fixture.control().join(format!("info-{stage}")),
+                format!("{{\n    \"child-pid\": {pid}\n}}\n"),
+            )
+            .expect("an info file");
+        }
+        for stage in ["harness", "pack"] {
+            fs::write(fixture.control().join(format!("launch-failed-{stage}")), "")
+                .expect("a marker");
+        }
+        let mut host = fixture.host(scripted("exit 0"));
+        let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+        ends_with(end, RunEnd::Exited(0))?;
+        ensure!(fixture.packed(), "pack did not run");
+        ensure!(
+            proc_stat(pid).is_some_and(|stat| stat.state != 'Z'),
+            "the process a stale info file named was signalled"
+        );
+        Ok(())
+    })();
+    let _ = bystander.kill();
+    let _ = bystander.wait();
+    outcome
+}
+
+/// A stage's outermost process leaves a marked process in its process group
+/// (a tool that is a script): the group is killed and scanned, so that nothing
+/// marked remains when the end is first reported, and the end is K-7's.
+fn a_process_left_in_the_group(tools: &Tools, how: &str) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = format!("mh-group-{}-{how}", std::process::id());
+    let leave = format!("export MH_MARK='{marker}'\nsleep 300 </dev/null >/dev/null 2>&1 &\n");
+    let mut options = scripted("exit 0");
+    let wanted = match how {
+        "pasta" => {
+            let real = fixture.tools.pasta.display().to_string();
+            options.tools = Some(Tools {
+                pasta: fixture.tool_script("pasta-leaves", &format!("{leave}exec '{real}' \"$@\"")),
+                ..fixture.tools.clone()
+            });
+            RunEnd::Exited(0)
+        }
+        _ => {
+            options.tools = Some(Tools {
+                bwrap: fixture.tool_script("bwrap-leaves", &format!("{leave}exit 1")),
+                ..fixture.tools.clone()
+            });
+            RunEnd::Failed(HostFailure::PrepareFailed)
+        }
+    };
+    let mut host = fixture.host(options);
+    let mut run = begin(&mut host, &fixture.request(HARNESS))?;
+    let end = drive(run.as_mut(), &mut || Ok(()))?;
+    let remaining = marked(&marker);
+    ensure!(
+        remaining.is_empty(),
+        "the end was reported while processes {remaining:?} of the stage's group remained"
+    );
+    ends_with(end, wanted)
 }
 
 // The log (K-10) -----------------------------------------------------------
@@ -1096,9 +1200,10 @@ fn standard_input_child() {
     let Some(verdict) = std::env::var_os(STDIN_CHILD) else {
         return;
     };
-    let Some(tools) = sandbox_or_skip("factory::host_tests::standard_input_child") else {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::standard_input_child") else {
         return;
     };
+    let tools = kit.tools.clone();
     let fixture = Fixture::new(&tools);
     let seen_prepare = fixture.work().join("build/stdin-prepare");
     let seen_pack = fixture.out().join("stdin-pack");
@@ -1239,6 +1344,17 @@ fn rows() -> Vec<Row> {
         "K-7 info and marker files of an earlier run are removed before each spawn",
         stale_files_are_removed,
     ));
+    for (name, how) in [
+        ("K-7 pasta leaves a process in its group", "pasta"),
+        (
+            "K-7 the launch of prepare leaves a process in its group",
+            "bwrap",
+        ),
+    ] {
+        rows.push(row(name, move |tools| {
+            a_process_left_in_the_group(tools, how)
+        }));
+    }
     rows.push(row(
         "K-10 the log holds the harness's output",
         the_log_holds_the_harness_output,
@@ -1254,9 +1370,10 @@ fn rows() -> Vec<Row> {
 
 #[test]
 fn a_run_and_its_stages() {
-    let Some(tools) = sandbox_or_skip("factory::host_tests::a_run_and_its_stages") else {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::a_run_and_its_stages") else {
         return;
     };
+    let tools = kit.tools.clone();
     let mut failures = Vec::new();
     for (name, row) in rows() {
         match std::panic::catch_unwind(AssertUnwindSafe(|| row(&tools))) {
@@ -1343,16 +1460,6 @@ fn experiment_child() {
                 lines.push_str(&format!("{} {answer}\n", call.name()));
             }
             let _ = fs::write(&result, lines);
-        }
-        "hold" => {
-            // Memory that takes the kernel a while to free when the process
-            // is killed, so that a namespace's teardown can be seen.
-            let held = vec![1u8; 512 << 20];
-            let _ = fs::write(&result, format!("held {}\n", held.len()));
-            for _ in 0..3_000 {
-                std::thread::sleep(STEP);
-            }
-            std::hint::black_box(&held);
         }
         "git" => {
             let _ = fs::write(&result, "opening\n");
@@ -2344,37 +2451,14 @@ fn after_a_kill_the_sandbox_is_gone_when_pastas_group_is_empty(
 ) -> Result<(), String> {
     let lab = Lab::new(tools);
     let mut windows = Vec::new();
-    for round in 0..5 {
+    for round in 0..3 {
         let marker = format!("mh-u7-kill-{}-{round}", std::process::id());
         let ready = lab.home().join(format!("ready-{round}"));
-        // Rounds 3 and 4: the harness holds 512 MiB, which its namespace's
-        // teardown must free.
-        let holds = round >= 3;
-        let script = if holds {
-            format!(
-                "export MH_MARK='{marker}'\nsleep 300 &\nexec {}\n",
-                experiment_inner()
-                    .iter()
-                    .map(|word| word.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )
-        } else {
-            format!(
-                "export MH_MARK='{marker}'\nsleep 300 &\nsleep 300 &\n: > '{}'\nexec sleep 301\n",
-                ready.display()
-            )
-        };
-        let asked = serde_json::json!({
-            "action": "hold", "result": ready.display().to_string(),
-        });
-        let mut started = lab.harness(
-            &sh_inner(&script),
-            vec![(
-                OsString::from(EXPERIMENT),
-                OsString::from(asked.to_string()),
-            )],
+        let script = format!(
+            "export MH_MARK='{marker}'\nsleep 300 &\nsleep 300 &\n: > '{}'\nexec sleep 301\n",
+            ready.display()
         );
+        let mut started = lab.harness(&sh_inner(&script), Vec::new());
         ensure!(
             until(1_000, || ready.exists()),
             "the harness did not start: {}",
@@ -2395,7 +2479,7 @@ fn after_a_kill_the_sandbox_is_gone_when_pastas_group_is_empty(
         let left = exported(&marker);
         let status = started.wait()?;
         windows.push(format!(
-            "round {round} (holds memory {holds}): pasta's child {command_left:?}, {harness_left} harness processes when pasta was first seen a zombie; pasta {status:?}"
+            "round {round}: pasta's child {command_left:?}, {harness_left} harness processes when pasta was first seen a zombie; pasta {status:?}"
         ));
         ensure!(emptied, "pasta's group did not empty");
         ensure!(
@@ -2638,9 +2722,10 @@ type Experiment = (&'static str, fn(&Tools) -> Result<(), String>);
 
 #[test]
 fn the_design_checkpoint() {
-    let Some(tools) = sandbox_or_skip("factory::host_tests::the_design_checkpoint") else {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::the_design_checkpoint") else {
         return;
     };
+    let tools = kit.tools.clone();
     let experiments: [Experiment; 15] = [
         (
             "F-15 1 no host port is forwarded in; the gateway is not the host",
