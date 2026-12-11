@@ -1808,7 +1808,8 @@ fn end_before_the_harness_exists(tools: &Tools) -> Result<(), String> {
 
 /// `pack_out` with a run of the worker still live: that run is ended without
 /// its own `pack` stage, its processes (here ones that hold SIGTERM off) are
-/// all gone before `pack_out`'s one `pack` starts, and `pack_out` packs.
+/// all gone before `pack_out`'s one `pack` starts, and `pack_out` packs; the
+/// ended run answers `failed:pack_failed` (the checkpoint's ruling 6b-b).
 fn pack_out_with_a_live_run(tools: &Tools) -> Result<(), String> {
     let fixture = Fixture::new(tools);
     let marker = marker_for("live");
@@ -1847,7 +1848,21 @@ fn pack_out_with_a_live_run(tools: &Tools) -> Result<(), String> {
         lines(&count)
     );
     ensure!(fixture.packed(), "pack_out did not pack");
-    ensure!(run.finished().is_some(), "the live run was not ended");
+    // The checkpoint's ruling 6b-b: a run the host ended without its own pack
+    // answers `failed:pack_failed` (the harness's stage), at once and at every
+    // asking, and starts no stage.
+    for _ in 0..20 {
+        let end = run.finished();
+        ensure!(
+            end == Some(RunEnd::Failed(HostFailure::PackFailed)),
+            "the live run answered {end:?}, not failed:pack_failed"
+        );
+        sleeper(STEP);
+    }
+    ensure!(
+        lines(&count) == 1 && outermost_pack_process(fixture.control()).is_none(),
+        "asking the ended run started its own pack"
+    );
     Ok(())
 }
 
@@ -1939,13 +1954,15 @@ fn pack_out_has_a_deadline(tools: &Tools) -> Result<(), String> {
 }
 
 /// The host is dropped while a run of it lives: every live sandbox is killed
-/// and reaped (pasta's process entry is gone, not a zombie), and nothing of
-/// the sandbox remains.
+/// and reaped (pasta's process entry is gone, not a zombie), nothing of the
+/// sandbox remains, and the run answers `failed:pack_failed` without starting
+/// a stage (the checkpoint's ruling 6b-b).
 fn the_host_is_dropped(tools: &Tools) -> Result<(), String> {
     let fixture = Fixture::new(tools);
     let marker = marker_for("dropped");
     let pid_file = fixture.scratch.path().join("pasta-pid");
     let real = fixture.tools.pasta.display().to_string();
+    let count = fixture.out().join("pack-count");
     let mut options = scripted(&waiting_harness(&marker, ""));
     options.tools = Some(Tools {
         pasta: fixture.tool_script(
@@ -1954,6 +1971,9 @@ fn the_host_is_dropped(tools: &Tools) -> Result<(), String> {
         ),
         ..fixture.tools.clone()
     });
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
     let mut host = fixture.host(options);
     let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
     until_there(&mut run, &fixture.home().join("ready"))?;
@@ -1974,6 +1994,21 @@ fn the_host_is_dropped(tools: &Tools) -> Result<(), String> {
         until(500, || marked(&marker).is_empty()),
         "processes {:?} of the dropped host's sandbox remain",
         marked(&marker)
+    );
+    // The checkpoint's ruling 6b-b: the run whose host was dropped answers
+    // `failed:pack_failed` (it was in its harness's stage) at once and at
+    // every asking, and starts no stage of a host that is gone.
+    for _ in 0..20 {
+        let end = run.finished();
+        ensure!(
+            end == Some(RunEnd::Failed(HostFailure::PackFailed)),
+            "the dropped host's run answered {end:?}, not failed:pack_failed"
+        );
+        sleeper(STEP);
+    }
+    ensure!(
+        !present(&count) && outermost_pack_process(fixture.control()).is_none(),
+        "the dropped host's run started its pack"
     );
     drop(run);
     Ok(())
@@ -3627,6 +3662,633 @@ fn a_pack_stages_process_1_is_a_host_process(tools: &Tools) -> Result<(), String
     Ok(())
 }
 
+// The design checkpoint (Task 6b, Step 2) ------------------------------------
+//
+// Design F-15's experiments 4 and 5 and U-4: where SIGTERM and SIGKILL reach
+// a harness under pasta and what pasta answers, what a killed parent or a
+// killed pasta leaves running, and on which thread the host spawns. Each
+// hazard row has a control variant beside it, so that a row whose fact no
+// longer holds fails.
+
+/// `name` on this process's `PATH`, or in `/usr/bin` or `/bin`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain([PathBuf::from("/usr/bin"), PathBuf::from("/bin")])
+        .map(|folder| folder.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Sends `signal` to process `pid` alone, from a `kill` child.
+fn signal_pid(pid: u32, signal: &str) -> Result<(), String> {
+    let status = Command::new("/bin/sh")
+        .args(["-c", "kill -s \"$0\" \"$1\"", signal, &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("kill could not run: {}", error.kind()))?;
+    ensure!(status.success(), "kill -{signal} {pid} failed");
+    Ok(())
+}
+
+/// A harness script that exports `marker`, keeps two background processes,
+/// writes `ready` and waits, for at most two minutes; `trap` is a line of its
+/// own for what it does with signals.
+fn marked_waiting(marker: &str, ready: &Path, trap: &str) -> String {
+    format!(
+        "export MH_MARK='{marker}'\n{trap}\nsleep 120 &\nsleep 120 &\n: > '{}'\nn=0\n\
+         while [ $n -lt 120 ]; do sleep 1; n=$((n+1)); done\n",
+        ready.display()
+    )
+}
+
+/// Whether `pid` has a handler for `signal`: its bit in `SigCgt` of
+/// `/proc/<pid>/status`.
+fn catches(pid: u32, signal: libc::c_int) -> Option<bool> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))?
+        .trim();
+    let mask = u64::from_str_radix(mask, 16).ok()?;
+    Some(mask & (1 << (signal - 1)) != 0)
+}
+
+/// F-15 4: SIGTERM reaches the harness only through the process group of
+/// bubblewrap's process 1. Sent to pasta's command (process 1 of pasta's
+/// namespace, with no handler) it is dropped; sent to pasta, pasta exits 0 by
+/// itself and the sandbox goes by SIGKILL, the harness never seeing SIGTERM
+/// (so the host never sends SIGTERM to pasta or its group: the harness would
+/// read as `exited:0`); sent to process 1's group, the harness gets it once.
+/// pasta then killed, as the host kills it at the grace, ends by signal 9,
+/// which the host reports as 137.
+fn sigterm_reaches_the_harness_only_through_process_1(tools: &Tools) -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    let lab = Lab::new(tools);
+    let terms = lab.home().join("terms");
+    let trap = format!("trap 'echo term >> \"{}\"' TERM", terms.display());
+
+    let marker = format!("mh-f154-group-{}", std::process::id());
+    let ready = lab.home().join("ready-group");
+    let mut started = lab.harness(
+        &sh_inner(&marked_waiting(&marker, &ready, &trap)),
+        Vec::new(),
+    );
+    ensure!(
+        until(1_000, || ready.exists()),
+        "the harness did not start: {}",
+        started.output_text()
+    );
+    let pasta = started.pid();
+    let command = *children_of(pasta).first().ok_or("pasta has no child")?;
+    let command_start = proc_stat(command).ok_or("pasta's child vanished")?.start;
+    let process_1 = children_of(command)
+        .into_iter()
+        .find(|pid| proc_stat(*pid).is_some_and(|stat| stat.group == *pid))
+        .ok_or("bubblewrap's process 1 was not found")?;
+    let handler = catches(command, libc::SIGTERM);
+    signal_pid(command, "TERM")?;
+    // A namespace's process 1 with no handler drops it as it is sent.
+    let command_runs = still_running(command, command_start);
+    let reached_early = terms.exists();
+    signal_group(process_1, "TERM")?;
+    let noted = until(1_000, || lines(&terms) >= 1);
+    let goes_on = !exported(&marker).is_empty();
+    signal_group(pasta, "KILL")?;
+    let killed = started.wait()?;
+    let emptied = until(500, || exported(&marker).is_empty());
+    let seen = lines(&terms);
+    eprintln!(
+        "F-15 4 pasta's command: SIGTERM handler {handler:?}, runs after SIGTERM {command_runs}; \
+         SIGTERM to process 1's group seen {seen} time(s); then SIGKILL to pasta's group: pasta {killed:?}"
+    );
+    ensure!(
+        handler == Some(false),
+        "pasta's command has a SIGTERM handler: {handler:?}"
+    );
+    ensure!(command_runs, "SIGTERM to pasta's command ended it");
+    ensure!(
+        !reached_early,
+        "SIGTERM to pasta's command reached the harness"
+    );
+    ensure!(
+        noted,
+        "SIGTERM to process 1's group did not reach the harness"
+    );
+    ensure!(goes_on, "the harness that holds SIGTERM off ended");
+    ensure!(seen == 1, "the harness saw SIGTERM {seen} times");
+    ensure!(
+        killed.signal() == Some(libc::SIGKILL),
+        "pasta ended {killed:?}, not by SIGKILL"
+    );
+    ensure!(emptied, "processes {:?} remained", exported(&marker));
+
+    let _ = fs::remove_file(&terms);
+    let marker = format!("mh-f154-pasta-{}", std::process::id());
+    let ready = lab.home().join("ready-pasta");
+    let mut started = lab.harness(
+        &sh_inner(&marked_waiting(&marker, &ready, &trap)),
+        Vec::new(),
+    );
+    ensure!(
+        until(1_000, || ready.exists()),
+        "the harness did not start: {}",
+        started.output_text()
+    );
+    let pasta = started.pid();
+    signal_pid(pasta, "TERM")?;
+    let status = started.wait()?;
+    let emptied = until(500, || {
+        group_members(pasta, pasta).is_empty() && exported(&marker).is_empty()
+    });
+    eprintln!(
+        "F-15 4 SIGTERM to pasta: pasta {status:?}; the harness saw SIGTERM {} time(s)",
+        lines(&terms)
+    );
+    if !emptied {
+        let _ = signal_group(pasta, "KILL");
+    }
+    ensure!(emptied, "the sandbox outlived a pasta ended by SIGTERM");
+    ensure!(!terms.exists(), "SIGTERM to pasta reached the harness");
+    ensure!(
+        status.code() == Some(0),
+        "pasta ended {status:?} after SIGTERM, not 0"
+    );
+    Ok(())
+}
+
+/// F-15 4: pasta exits with its command's status: 137 for a harness killed
+/// by SIGKILL, 125 passed through, 1 for a bubblewrap that cannot start its
+/// command. (143 for SIGTERM is the U-7 row's.)
+fn pasta_exits_with_its_commands_status(tools: &Tools) -> Result<(), String> {
+    let lab = Lab::new(tools);
+    let marker = format!("mh-f154-status-{}", std::process::id());
+    let ready = lab.home().join("ready-status");
+    let mut started = lab.harness(
+        &sh_inner(&format!(
+            "export MH_MARK='{marker}'\n: > '{}'\nexec sleep 120\n",
+            ready.display()
+        )),
+        Vec::new(),
+    );
+    ensure!(
+        until(1_000, || ready.exists()),
+        "the harness did not start: {}",
+        started.output_text()
+    );
+    let harness = exported(&marker);
+    ensure!(harness.len() == 1, "the harness's processes: {harness:?}");
+    signal_pid(harness[0], "KILL")?;
+    let killed = started.wait()?;
+    let passed = lab.harness(&sh_inner("exit 125"), Vec::new()).wait()?;
+    let missing = lab
+        .harness(
+            &[OsString::from("/nonexistent/manyhands-no-program")],
+            Vec::new(),
+        )
+        .wait()?;
+    eprintln!(
+        "F-15 4 pasta's status: harness SIGKILLed {killed:?}; exit 125 {passed:?}; \
+         command missing {missing:?}"
+    );
+    ensure!(killed.code() == Some(137), "a killed harness: {killed:?}");
+    ensure!(passed.code() == Some(125), "a harness's 125: {passed:?}");
+    ensure!(
+        missing.code() == Some(1),
+        "a command bwrap cannot start: {missing:?}"
+    );
+    Ok(())
+}
+
+/// F-15 4: SIGKILL to pasta alone ends the sandbox shortly after pasta is
+/// reaped: pasta's command has a parent-death signal (bubblewrap's
+/// `--die-with-parent`, and `launch`'s before it). How long after the reaping
+/// the namespace goes is printed; the row asserts that it goes within 5 s,
+/// which it would not without that signal.
+fn a_killed_pasta_takes_its_sandbox(tools: &Tools) -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    let lab = Lab::new(tools);
+    let marker = format!("mh-f154-kill-{}", std::process::id());
+    let ready = lab.home().join("ready-kill");
+    let mut started = lab.harness(&sh_inner(&marked_waiting(&marker, &ready, "")), Vec::new());
+    ensure!(
+        until(1_000, || ready.exists()),
+        "the harness did not start: {}",
+        started.output_text()
+    );
+    let pasta = started.pid();
+    let command = *children_of(pasta).first().ok_or("pasta has no child")?;
+    let start = proc_stat(command).ok_or("pasta's child vanished")?.start;
+    signal_pid(pasta, "KILL")?;
+    let status = started
+        .child
+        .wait()
+        .map_err(|error| format!("pasta could not be reaped: {}", error.kind()))?;
+    let reaped = Instant::now();
+    let at_reaping = (still_running(command, start), exported(&marker).len());
+    let mut gone_after = None;
+    while reaped.elapsed() < Duration::from_secs(5) {
+        if !still_running(command, start) && exported(&marker).is_empty() {
+            gone_after = Some(reaped.elapsed());
+            break;
+        }
+    }
+    eprintln!(
+        "F-15 4 SIGKILL to pasta alone: pasta {status:?}; when it was reaped its command ran: {}, \
+         harness processes: {}; all gone {gone_after:?} after the reaping",
+        at_reaping.0, at_reaping.1
+    );
+    if gone_after.is_none() {
+        let _ = signal_group(pasta, "KILL");
+    }
+    ensure!(
+        status.signal() == Some(libc::SIGKILL),
+        "pasta ended {status:?}"
+    );
+    ensure!(
+        gone_after.is_some(),
+        "the sandbox outlived its pasta by 5 s: {:?}",
+        exported(&marker)
+    );
+    Ok(())
+}
+
+/// F-15 5: a killed parent leaves pasta running unless pasta has a
+/// parent-death signal. Two parents (`/bin/sh`, each leading a group of its
+/// own) start a harness sandbox each, one pasta as it is and one through
+/// `setpriv --pdeathsig KILL`; each parent alone is SIGKILLed. The second pasta
+/// and its sandbox go; the first runs on (hence `spawn`'s parent-death signal).
+fn a_killed_parent_leaves_pasta(tools: &Tools) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let setpriv = on_path("setpriv").ok_or("setpriv (util-linux) is not on PATH")?;
+    struct Parent {
+        _lab: Lab,
+        marker: String,
+        ready: PathBuf,
+        shell: std::process::Child,
+    }
+    let mut parents = Vec::new();
+    for (name, signalled) in [("plain", false), ("signalled", true)] {
+        let lab = Lab::new(tools);
+        let marker = format!("mh-f155-parent-{name}-{}", std::process::id());
+        let ready = lab.home().join("ready");
+        let command = lab.command(
+            super::sandbox::Shape::Harness,
+            &sh_inner(&marked_waiting(&marker, &ready, "")),
+            &Sandboxed::default(),
+        );
+        let mut words: Vec<OsString> = Vec::new();
+        if signalled {
+            words.push(setpriv.clone().into_os_string());
+            words.extend(["--pdeathsig", "KILL", "--"].map(OsString::from));
+        }
+        words.push(command.program.clone().into_os_string());
+        words.extend(command.args.iter().cloned());
+        let shell = Command::new("/bin/sh")
+            .args(["-c", "\"$@\" & wait", "sh"])
+            .args(&words)
+            .env_clear()
+            .envs(command.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| format!("the parent could not start: {}", error.kind()))?;
+        parents.push(Parent {
+            _lab: lab,
+            marker,
+            ready,
+            shell,
+        });
+    }
+    let outcome = (|| {
+        for parent in &parents {
+            ensure!(
+                until(1_000, || parent.ready.exists()),
+                "a parent's harness did not start"
+            );
+        }
+        let mut pastas = Vec::new();
+        for parent in &parents {
+            let pasta = *children_of(parent.shell.id())
+                .first()
+                .ok_or("a parent has no pasta")?;
+            let start = proc_stat(pasta).ok_or("a pasta vanished")?.start;
+            pastas.push((pasta, start));
+        }
+        for parent in &mut parents {
+            parent
+                .shell
+                .kill()
+                .map_err(|error| format!("a parent could not be killed: {}", error.kind()))?;
+            let _ = parent.shell.wait();
+        }
+        let ((plain, plain_start), (signalled, signalled_start)) = (pastas[0], pastas[1]);
+        let gone = until(500, || {
+            !still_running(signalled, signalled_start) && exported(&parents[1].marker).is_empty()
+        });
+        let plain_runs = still_running(plain, plain_start);
+        let plain_sandbox = exported(&parents[0].marker).len();
+        eprintln!(
+            "F-15 5 parents killed: pasta with a parent-death signal gone {gone}; pasta without \
+             one runs {plain_runs} (parent {:?}), its sandbox's processes {plain_sandbox}",
+            proc_stat(plain).map(|stat| stat.parent)
+        );
+        ensure!(
+            gone,
+            "pasta with a parent-death signal, or its sandbox, outlived its killed parent"
+        );
+        ensure!(
+            plain_runs && plain_sandbox > 0,
+            "pasta without a parent-death signal ended with its parent"
+        );
+        Ok(())
+    })();
+    for parent in &mut parents {
+        let _ = signal_group(parent.shell.id(), "KILL");
+        let _ = parent.shell.kill();
+        let _ = parent.shell.wait();
+    }
+    let emptied = until(500, || {
+        parents
+            .iter()
+            .all(|parent| exported(&parent.marker).is_empty())
+    });
+    outcome?;
+    ensure!(emptied, "the plain pasta's sandbox outlived the row");
+    Ok(())
+}
+
+/// F-15 5: a pasta killed while its command has not yet executed bubblewrap
+/// leaves that command running, and then the sandbox it starts (pasta's
+/// command waits here for a file before it executes `launch`). With a
+/// parent-death signal set first (`setpriv`, as `launch` sets its own), the
+/// command goes with pasta. A pasta so killed ends by signal 9 (the host's 137).
+fn a_pasta_killed_before_bwrap_leaves_its_command(tools: &Tools) -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    let setpriv = on_path("setpriv").ok_or("setpriv (util-linux) is not on PATH")?;
+    let sleep = on_path("sleep").ok_or("sleep is not on PATH")?;
+    let mut seen = Vec::new();
+    for (name, signalled) in [("plain", false), ("signalled", true)] {
+        let lab = Lab::new(tools);
+        let marker = format!("mh-f155-early-{name}-{}", std::process::id());
+        let ready = lab.home().join("ready");
+        let go = lab.root.path().join("go");
+        let mut command = lab.command(
+            super::sandbox::Shape::Harness,
+            &sh_inner(&marked_waiting(&marker, &ready, "")),
+            &Sandboxed::default(),
+        );
+        let at = command
+            .args
+            .iter()
+            .position(|word| word == "--")
+            .ok_or("pasta's arguments have no --")?
+            + 1;
+        let mut wrapper: Vec<OsString> = Vec::new();
+        if signalled {
+            wrapper.push(setpriv.clone().into_os_string());
+            wrapper.extend(["--pdeathsig", "KILL", "--"].map(OsString::from));
+        }
+        wrapper.extend(
+            [
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                format!(
+                    "n=0; while [ ! -e \"$0\" ] && [ $n -lt 6000 ]; do '{}' 0.01; n=$((n+1)); \
+                     done; exec \"$@\"",
+                    sleep.display()
+                ),
+            ]
+            .map(OsString::from),
+        );
+        wrapper.push(go.clone().into_os_string());
+        command.args.splice(at..at, wrapper);
+        let mut started = lab.start(&command);
+        let pasta = started.pid();
+        let mut waiting = None;
+        ensure!(
+            until(1_000, || {
+                waiting = children_of(pasta)
+                    .first()
+                    .copied()
+                    .filter(|pid| command_name(*pid) == "sh");
+                waiting.is_some()
+            }),
+            "pasta's command did not start: {}",
+            started.output_text()
+        );
+        let waiting = waiting.ok_or("pasta's command vanished")?;
+        let start = proc_stat(waiting).ok_or("pasta's command vanished")?.start;
+        signal_pid(pasta, "KILL")?;
+        let status = started
+            .child
+            .wait()
+            .map_err(|error| format!("pasta could not be reaped: {}", error.kind()))?;
+        let (command_runs, sandbox_ran) = if signalled {
+            let gone = until(500, || !still_running(waiting, start));
+            fs::write(&go, "").map_err(|error| error.kind().to_string())?;
+            (!gone, ready.exists() || !exported(&marker).is_empty())
+        } else {
+            let runs = still_running(waiting, start);
+            fs::write(&go, "").map_err(|error| error.kind().to_string())?;
+            let ran = until(1_000, || ready.exists() && !exported(&marker).is_empty());
+            (runs, ran)
+        };
+        let _ = signal_group(pasta, "KILL");
+        let emptied = until(500, || {
+            exported(&marker).is_empty() && group_members(pasta, pasta).is_empty()
+        });
+        eprintln!(
+            "F-15 5 pasta killed before bwrap ({name}): pasta {status:?}; its command runs \
+             {command_runs}; the sandbox ran {sandbox_ran}"
+        );
+        seen.push((signalled, status, command_runs, sandbox_ran, emptied));
+    }
+    for (signalled, status, command_runs, sandbox_ran, emptied) in seen {
+        let name = if signalled { "with" } else { "without" };
+        ensure!(
+            status.signal() == Some(libc::SIGKILL),
+            "pasta ({name} the signal) ended {status:?}"
+        );
+        ensure!(
+            command_runs != signalled && sandbox_ran != signalled,
+            "a command {name} a parent-death signal: runs {command_runs}, its sandbox ran \
+             {sandbox_ran} after its pasta was killed"
+        );
+        ensure!(
+            emptied,
+            "the row's sandbox remained after its group's SIGKILL"
+        );
+    }
+    Ok(())
+}
+
+/// U-4: the parent-death signal follows the thread that spawned the child,
+/// not the process: a child that `process::spawn` started on a thread that
+/// has since ended is killed, while one it started on this thread runs on.
+fn the_parent_death_signal_follows_the_spawning_thread(_tools: &Tools) -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    fn spawned(sleep: &Path) -> Result<std::process::Child, String> {
+        let mut command = Command::new(sleep);
+        command.arg("60");
+        super::process::spawn(&mut command)
+            .map_err(|error| format!("spawn failed: {}", error.kind()))
+    }
+    let sleep = on_path("sleep").ok_or("sleep is not on PATH")?;
+    let mut here = spawned(&sleep)?;
+    let there = std::thread::scope(|scope| scope.spawn(|| spawned(&sleep)).join())
+        .unwrap_or_else(|_| Err("the spawning thread panicked".to_owned()));
+    // The spawning thread has ended: its child gets the parent-death signal.
+    let outcome = there.map(|mut child| {
+        let mut status = None;
+        until(500, || {
+            status = child.try_wait().ok().flatten();
+            status.is_some()
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        status
+    });
+    let here_runs = matches!(here.try_wait(), Ok(None));
+    let _ = here.kill();
+    let _ = here.wait();
+    let status = outcome?;
+    eprintln!(
+        "U-4 a child spawned on a thread that ended: {status:?}; one spawned on this thread \
+         runs: {here_runs}"
+    );
+    ensure!(
+        status.is_some_and(|status| status.signal() == Some(libc::SIGKILL)),
+        "the child of the ended thread was not killed: {status:?}"
+    );
+    ensure!(here_runs, "the child of this thread was killed");
+    Ok(())
+}
+
+/// The children that the calling thread forked.
+fn thread_children() -> Vec<u32> {
+    fs::read_to_string("/proc/thread-self/children")
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(|word| word.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// This process's children that are a stage's first process for the worker
+/// whose control folder is `control`, with their stage: `launch` (then
+/// bubblewrap), whose environment holds `launch`'s words, or pasta, whose
+/// process ID its script wrote to `pasta_pid` (pasta makes itself not
+/// dumpable, so its environment cannot be read).
+fn stage_processes(control: &Path, pasta_pid: &Path) -> Vec<(String, u32)> {
+    let own = std::process::id();
+    let pasta: Option<u32> = read_text(pasta_pid).trim().parse().ok();
+    let mut found: Vec<(String, u32)> = processes()
+        .into_iter()
+        .filter(|(pid, _)| proc_stat(*pid).is_some_and(|stat| stat.parent == own))
+        .filter_map(|(pid, path)| {
+            if Some(pid) == pasta {
+                return Some(("harness".to_owned(), pid));
+            }
+            let environment = fs::read(path.join("environ")).ok()?;
+            ["prepare", "harness", "pack"]
+                .into_iter()
+                .find(|stage| {
+                    let needle = format!("[\"launch\",\"{stage}\",\"{}\"", control.display());
+                    contains(&environment, needle.as_bytes())
+                })
+                .map(|stage| (stage.to_owned(), pid))
+        })
+        .collect();
+    found.dedup();
+    found
+}
+
+/// U-4: the host spawns every stage's first process on the thread that asks
+/// it (`start_run`, `finished`), so each stage is a child of that thread, which
+/// is the dispatcher's thread and lives as long as its runs. A host that
+/// spawned from another thread (a pump, a helper) fails the row.
+fn the_host_spawns_on_the_calling_thread(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let go = fixture.home().join("go");
+    let pid_file = fixture.scratch.path().join("pasta-pid");
+    let real = fixture.tools.pasta.display().to_string();
+    let mut options = scripted(
+        "n=0\nwhile [ ! -e \"$HOME/go\" ] && [ $n -lt 6000 ]; do sleep 0.01; n=$((n+1)); done\n",
+    );
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script(
+            "pasta-pid",
+            &format!("echo $$ > '{}'\nexec '{real}' \"$@\"", pid_file.display()),
+        ),
+        ..fixture.tools.clone()
+    });
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    let mut seen: BTreeMap<String, Vec<(u32, bool)>> = BTreeMap::new();
+    // Looked at right after each call that may have spawned a stage, so that
+    // a short stage is seen before it can end.
+    let look = |seen: &mut BTreeMap<String, Vec<(u32, bool)>>| {
+        let mine = thread_children();
+        for (stage, pid) in stage_processes(fixture.control(), &pid_file) {
+            seen.entry(stage)
+                .or_default()
+                .push((pid, mine.contains(&pid)));
+        }
+    };
+    look(&mut seen);
+    let mut end = None;
+    for _ in 0..END_STEPS {
+        end = run.finished();
+        look(&mut seen);
+        if end.is_some() {
+            break;
+        }
+        if seen.contains_key("harness") && !go.exists() {
+            fs::write(&go, "").map_err(|error| error.kind().to_string())?;
+        }
+        sleeper(STEP);
+    }
+    let summary: Vec<String> = seen
+        .iter()
+        .map(|(stage, samples)| {
+            let off = samples.iter().filter(|(_, mine)| !mine).count();
+            format!(
+                "{stage}: {} samples, {off} not this thread's",
+                samples.len()
+            )
+        })
+        .collect();
+    eprintln!("U-4 the host's stages: {summary:?}; the run ended {end:?}");
+    let end = end.ok_or("the run had not ended after 20 s")?;
+    ends_with(end, RunEnd::Exited(0))?;
+    for stage in ["prepare", "harness", "pack"] {
+        let samples = seen
+            .get(stage)
+            .ok_or_else(|| format!("{stage}'s first process was never seen"))?;
+        ensure!(
+            samples.iter().all(|(_, mine)| *mine),
+            "{stage}'s first process was not a child of the thread that asked the host: {samples:?}"
+        );
+    }
+    Ok(())
+}
+
+/// U-4 by construction: the host and its runs are not `Send`, so they stay on
+/// the thread that made them, and every stage is spawned there. (If either
+/// were `Send`, the probe below would be ambiguous and this would not build.)
+trait SendProbe<A> {
+    fn probe() {}
+}
+impl<T: ?Sized> SendProbe<()> for T {}
+impl<T: ?Sized + Send> SendProbe<u8> for T {}
+const _: fn() = || {
+    let _ = <SandboxHost as SendProbe<_>>::probe;
+    let _ = <SandboxRun as SendProbe<_>>::probe;
+};
+
 type Experiment = (&'static str, fn(&Tools) -> Result<(), String>);
 
 #[test]
@@ -3635,7 +4297,7 @@ fn the_design_checkpoint() {
         return;
     };
     let tools = kit.tools.clone();
-    let experiments: [Experiment; 15] = [
+    let experiments: [Experiment; 22] = [
         (
             "F-15 1 no host port is forwarded in; the gateway is not the host",
             no_host_port_is_forwarded_in,
@@ -3692,6 +4354,34 @@ fn the_design_checkpoint() {
         (
             "Part D a pack stage's process 1 is a host process",
             a_pack_stages_process_1_is_a_host_process,
+        ),
+        (
+            "F-15 4 SIGTERM reaches the harness only through process 1's group",
+            sigterm_reaches_the_harness_only_through_process_1,
+        ),
+        (
+            "F-15 4 pasta exits with its command's status",
+            pasta_exits_with_its_commands_status,
+        ),
+        (
+            "F-15 4 a killed pasta takes its sandbox",
+            a_killed_pasta_takes_its_sandbox,
+        ),
+        (
+            "F-15 5 a killed parent leaves pasta without a parent-death signal",
+            a_killed_parent_leaves_pasta,
+        ),
+        (
+            "F-15 5 a pasta killed before bwrap leaves its command",
+            a_pasta_killed_before_bwrap_leaves_its_command,
+        ),
+        (
+            "U-4 the parent-death signal follows the spawning thread",
+            the_parent_death_signal_follows_the_spawning_thread,
+        ),
+        (
+            "U-4 the host spawns every stage on the calling thread",
+            the_host_spawns_on_the_calling_thread,
         ),
     ];
     let mut failures = Vec::new();
