@@ -89,6 +89,63 @@ impl RepositoryService {
         self.offering(envelope, outcome::CallKind::Execute)
     }
 
+    /// The factory's close of `ticket` under the caller's request ID (K-2):
+    /// `ticket close`'s command and target through the same boundary, closing
+    /// against `tips` and no other commits, with the operator's standing
+    /// consent in place of a confirmation. A request not yet begun checks the
+    /// preview first (a blocker's code, or `external_change` when the ticket's
+    /// branch is not the tips' `context`), writing nothing; the same request
+    /// ID sent again replays a finished request's stored answer and continues
+    /// an unfinished one with its tips. The envelope is `ticket close`'s.
+    ///
+    /// A close that stops for anything not transient finishes the request
+    /// with the stop's code, and a close that stopped after its checkpoint
+    /// leaves its operation unfinished for the operator (K-1, U-7).
+    ///
+    /// Nothing but the factory's dispatcher calls it: no `Mutation` names it
+    /// and no front end can send it.
+    pub(crate) fn factory_ticket_close<P: SessionCredentialProvider>(
+        &self,
+        request_id: super::RequestId,
+        root: &Path,
+        ticket: &crate::canonical::ItemId,
+        tips: super::super::ClosureTips,
+        credentials: &mut SessionCredentials<P>,
+    ) -> Envelope<MutationDataDto> {
+        // The dispatcher stops a request by `cancel_request`, which the
+        // request's record carries: the call's own token is never raised.
+        let cancel = CancellationToken::new();
+        let mut progress = super::NoProgress;
+        let session = CallSession::new(credentials, &mut progress, &cancel);
+        let binding = bind::lifecycle::LifecycleBinding::<bind::lifecycle::Close>::factory_close(
+            root.to_owned(),
+            ticket.clone(),
+            tips,
+        );
+        let envelope = self.execute_binding(request_id, None, Box::new(binding), &session);
+        self.offering(envelope, outcome::CallKind::Execute)
+    }
+
+    /// Whether the registry holds an unfinished closure operation of `ticket`
+    /// (any step but complete, abandoned or superseded), after a close's
+    /// answer: what `CloseAnswer.unfinished` says. A registry that cannot be
+    /// read answers `true`, since nothing says the close ended.
+    pub(crate) fn factory_close_unfinished(
+        &self,
+        root: &Path,
+        ticket: &crate::canonical::ItemId,
+    ) -> bool {
+        let Ok(repository) = bind::resolve_root(self, root) else {
+            return true;
+        };
+        self.read_session(RepositoryOperation::Read, |db| {
+            super::super::promotion::unfinished_operation::<
+                super::super::closure::record::ClosureRecord,
+            >(db, repository.registration_id(), ticket)
+        })
+        .map_or(true, |unfinished| unfinished.is_some())
+    }
+
     /// One call of `execute`, before the journal is asked what its
     /// envelope can offer.
     fn execute_call(&self, call: MutationCall, session: &dyn Session) -> Envelope<MutationDataDto> {

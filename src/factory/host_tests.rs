@@ -1442,12 +1442,12 @@ fn a_run_and_its_stages() {
 
 // Ending a run and what outlives it (Task 6b) ---------------------------------
 //
-// K-8's table, in real sandboxes, through [`SandboxRun::end`] (an inherent
-// method until Cycle 06c's `WorkerRun::end` has merged). Each helper process
-// a row starts is marked with a marker only that row uses, in its command
-// line or its environment, so that a row can tell that nothing of it is left;
-// every wait is a count of askings through the sleeper, so that a row that
-// never sees what it waits for fails after 20 s instead of hanging.
+// K-8's table, in real sandboxes, through [`SandboxRun::end`], which
+// `WorkerRun::end` delegates to. Each helper process a row starts is marked
+// with a marker only that row uses, in its command line or its environment,
+// so that a row can tell that nothing of it is left; every wait is a count of
+// askings through the sleeper, so that a row that never sees what it waits for
+// fails after 20 s instead of hanging.
 
 /// The most askings a row gives a run, a wait or `pack_out`: 20 s.
 const END_STEPS: u32 = 2_000;

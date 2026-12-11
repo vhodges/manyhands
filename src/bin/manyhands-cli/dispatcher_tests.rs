@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use manyhands::{
     canonical::ItemId,
     factory::{
-        Candidate, ConfigProblem, ConfigProblemCode, FactoryStatus, FactoryStore, IdleReason,
-        NixTrust, PauseReason, RepositoryState, RepositoryStatus, SkipReason, StopKind,
-        WorkerStatus,
+        BackoffStatus, Candidate, ClearStatus, ConfigProblem, ConfigProblemCode, FactoryStatus,
+        FactoryStore, FlagDetail, FlagSubjectStatus, IdleReason, NixTrust, PauseReason,
+        RepositoryState, RepositoryStatus, RepositoryUrl, RunDetail, RunEnded, RunKind, RunOutcome,
+        RunStatus, RunStep, SkipReason, StepChange, StopKind, TicketChange, TicketCounts,
+        TicketPark, TicketStatus, TicketStuck, WorkerStatus,
     },
     repository::ProcessProbe,
 };
@@ -14,6 +16,11 @@ use time::OffsetDateTime;
 
 use super::*;
 use crate::{catalog, parse};
+
+/// The checker the published schemas are tested with.
+#[allow(dead_code)]
+#[path = "../../../tests/support/schema.rs"]
+mod schema;
 
 /// A probe that finds every process, or none.
 struct Probe(bool);
@@ -174,6 +181,7 @@ fn built_by_hand() -> FactoryStatus {
                 state: RepositoryState::Ready,
                 skip: None,
                 last_poll: Some(("ok".to_owned(), "2026-12-08T10:00:05.000000000Z".to_owned())),
+                clone_change: None,
             },
             RepositoryStatus {
                 name: "odd \"one\"".to_owned(),
@@ -181,6 +189,7 @@ fn built_by_hand() -> FactoryStatus {
                 state: RepositoryState::CloneMissing,
                 skip: Some(SkipReason::CloneMissing),
                 last_poll: None,
+                clone_change: None,
             },
         ],
         others: vec!["/srv/other\u{1b}[31m".to_owned()],
@@ -209,6 +218,16 @@ fn built_by_hand() -> FactoryStatus {
             "skip:odd".to_owned(),
             "the clone \\ is \"missing\"\u{202e}".to_owned(),
         )],
+        told_to: vec![(
+            "skip:odd".to_owned(),
+            "operator".to_owned(),
+            "the clone \\ is \"missing\"\u{202e}".to_owned(),
+        )],
+        runs: Vec::new(),
+        tickets: Vec::new(),
+        backoffs: Vec::new(),
+        clears: Vec::new(),
+        ticket: None,
     }
 }
 
@@ -236,14 +255,16 @@ fn a_status_built_by_hand_is_published_member_by_member() {
                     "url": "ssh://git@example.com/org/main.git",
                     "state": "ready",
                     "skip": null,
-                    "last_poll": {"code": "ok", "at": "2026-12-08T10:00:05.000000000Z"}
+                    "last_poll": {"code": "ok", "at": "2026-12-08T10:00:05.000000000Z"},
+                    "clone_change": null
                 },
                 {
                     "name": "odd \"one\"",
                     "url": "ssh://git@example.com/org/odd.git",
                     "state": "clone_missing",
                     "skip": "clone_missing",
-                    "last_poll": null
+                    "last_poll": null,
+                    "clone_change": null
                 }
             ],
             "others": ["/srv/other\u{1b}[31m"],
@@ -273,8 +294,14 @@ fn a_status_built_by_hand_is_published_member_by_member() {
             "paused": [{"agent": "build", "repository": "main", "reason": "workflow_waiting"}],
             "told": [{
                 "subject": "skip:odd",
+                "recipient": "operator",
                 "reason": "the clone \\ is \"missing\"\u{202e}"
-            }]
+            }],
+            "runs": [],
+            "tickets": [],
+            "backoffs": [],
+            "clears": [],
+            "ticket": null
         })
     );
 }
@@ -291,13 +318,13 @@ fn a_status_built_by_hand_is_rendered_as_escaped_lines() {
             "factory directory=\"/srv/factory\" set_up=true modes_ok=false\n",
             "dispatcher running=true stopped_cleanly=null started_at=\"2026-12-08T10:00:00.000000000Z\" lock_held_elsewhere=false lock_invalid=true\n",
             "problem key=\"repository[1].url\" code=invalid_url\n",
-            "repository name=\"main\" url=\"ssh://git@example.com/org/main.git\" state=ready skip=null last_poll_code=\"ok\" last_poll_at=\"2026-12-08T10:00:05.000000000Z\"\n",
-            "repository name=\"odd \\\"one\\\"\" url=\"ssh://git@example.com/org/odd.git\" state=clone_missing skip=clone_missing last_poll=null\n",
+            "repository name=\"main\" url=\"ssh://git@example.com/org/main.git\" state=ready skip=null clone_change=null last_poll_code=\"ok\" last_poll_at=\"2026-12-08T10:00:05.000000000Z\"\n",
+            "repository name=\"odd \\\"one\\\"\" url=\"ssh://git@example.com/org/odd.git\" state=clone_missing skip=clone_missing clone_change=null last_poll=null\n",
             "other root=\"/srv/other\\u{1b}[31m\"\n",
             "worker name=\"builder 1\" agent=\"build\" holds=\"01M4CC0VMTTNKVYS6XWQG4CK2A\" idle=null would_take_repository=\"main\" would_take_ticket=\"01M4CC0VMTTNKVYS6XWQG4CK2A\" would_take_slug=\"mh-vh-k9x2b\" would_take_title=null would_take_priority=1\n",
             "worker name=\"builder 2\" agent=\"build\" holds=null idle=nothing_matches would_take=null\n",
             "paused agent=\"build\" repository=\"main\" reason=workflow_waiting\n",
-            "told subject=\"skip:odd\" reason=\"the clone \\\\ is \\\"missing\\\"\\u{202e}\"\n",
+            "told subject=\"skip:odd\" recipient=\"operator\" reason=\"the clone \\\\ is \\\"missing\\\"\\u{202e}\"\n",
         )
     );
     assert!(human.notes.is_empty(), "{:?}", human.notes);
@@ -322,6 +349,12 @@ fn a_status_of_nothing_set_up_is_one_note_and_two_lines() {
         workers: Vec::new(),
         paused: Vec::new(),
         told: Vec::new(),
+        told_to: Vec::new(),
+        runs: Vec::new(),
+        tickets: Vec::new(),
+        backoffs: Vec::new(),
+        clears: Vec::new(),
+        ticket: None,
     };
     let human = status_text(&status);
     assert_eq!(
@@ -522,39 +555,404 @@ fn entries_of_data(directory: &Path) -> Vec<String> {
     }
 }
 
-/// `--watch` and `--id` of `factory status` are catalogued and answer
-/// `command_unavailable` before the directory is read, whatever it holds.
+// --- `--watch` (K-11, R-27) ---
+
+/// A status with a member of each kind of this Cycle's: a run at `step` and
+/// `elapsed` seconds old, a flagged ticket, a backoff, a clear and the detail
+/// of a ticket.
+fn busy_status(step: RunStep, elapsed: i64) -> FactoryStatus {
+    let mut status = built_by_hand();
+    status.repositories[1].clone_change = Some("invalid_path".to_owned());
+    status.runs = vec![RunStatus {
+        run: 7,
+        repository: "main".to_owned(),
+        ticket: TICKET.to_owned(),
+        worker: "Ada".to_owned(),
+        agent: "build".to_owned(),
+        kind: RunKind::Run,
+        step,
+        began_at: "2026-12-08T10:00:00.000000000Z".to_owned(),
+        elapsed_seconds: elapsed,
+        counted_runs: 2,
+        last_result: Some("published".to_owned()),
+    }];
+    status.tickets = vec![TicketStatus {
+        repository: "main".to_owned(),
+        ticket: TICKET.to_owned(),
+        flagged: Some(MarkStatus {
+            run: 5,
+            reason: "forbidden_path".to_owned(),
+        }),
+        parked: None,
+        stuck: Some(MarkStatus {
+            run: 6,
+            reason: "max_runs".to_owned(),
+        }),
+        counted_runs: 2,
+        last_result: None,
+    }];
+    status.backoffs = vec![BackoffStatus {
+        worker: "Ada".to_owned(),
+        reason: "rate_limited".to_owned(),
+        until: "2026-12-08T11:00:00.000000000Z".to_owned(),
+    }];
+    status.clears = vec![ClearStatus {
+        request: 4,
+        ticket: TICKET.to_owned(),
+        requested_at: "2026-12-08T10:30:00.000000000Z".to_owned(),
+    }];
+    status.ticket = Some(TicketDetail {
+        repositories: vec!["main".to_owned()],
+        holder: Some("Ada".to_owned()),
+        flag: Some(FlagDetail {
+            run: 5,
+            rule: "3".to_owned(),
+            reason: "forbidden_path".to_owned(),
+            subject: Some(FlagSubjectStatus {
+                kind: "path".to_owned(),
+                value: "a/b.txt".to_owned(),
+            }),
+        }),
+        park: Some(TicketPark {
+            run: 5,
+            reason: "conflict".to_owned(),
+            path: Some("docs/x.md".to_owned()),
+        }),
+        stuck: Some(TicketStuck {
+            run: 6,
+            reason: "max_runs".to_owned(),
+        }),
+        counts: TicketCounts {
+            runs: 2,
+            no_commit_in_a_row: 1,
+            counted_after: 0,
+            last_result: Some("no_change".to_owned()),
+        },
+        runs: vec![RunDetail {
+            run: 7,
+            kind: RunKind::Run,
+            agent: "build".to_owned(),
+            worker: "Ada".to_owned(),
+            step,
+            ended: Some("exited:0".to_owned()),
+            outcome: Some("published".to_owned()),
+            action: Some("notify".to_owned()),
+            result: Some("notified".to_owned()),
+            reason: None,
+            began_at: "2026-12-08T10:00:00.000000000Z".to_owned(),
+            ended_at: None,
+        }],
+    });
+    status
+}
+
+/// A reading of `factory status` with `busy_status`, as the handler answers
+/// it in JSON or in words.
+fn reading(json: bool, step: RunStep, elapsed: i64) -> Output {
+    let status = busy_status(step, elapsed);
+    let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
+    envelope_output(json, &envelope, |_| status_text(&status))
+}
+
+/// A failed reading: the answer of a status whose factory directory cannot be
+/// told.
+fn failed_reading(json: bool) -> Output {
+    failure_output(
+        json,
+        &ReadError::new(ResultCode::InvalidPath).to_envelope("factory status"),
+        None,
+    )
+}
+
+/// Four readings, two of which differ only in their elapsed seconds, print
+/// three times; Ctrl-C ends the watch with `ok`; each wait is a second, and
+/// nothing waits in real time. In JSON each print is one envelope on one line.
 #[test]
-fn status_watch_and_id_answer_command_unavailable_before_reading() {
+fn watch_prints_on_change_until_interrupted() {
+    for json in [true, false] {
+        let steps = [
+            (RunStep::Running, 5),
+            (RunStep::Running, 6),
+            (RunStep::Returned, 7),
+            (RunStep::Passed, 8),
+        ];
+        let mut script = steps
+            .iter()
+            .map(|(step, elapsed)| reading(json, *step, *elapsed))
+            .collect::<Vec<_>>()
+            .into_iter();
+        let expected: Vec<u8> = [0, 2, 3]
+            .into_iter()
+            .flat_map(|n| reading(json, steps[n].0, steps[n].1).stdout)
+            .collect();
+        let reads = Cell::new(0);
+        let waits = RefCell::new(Vec::new());
+        let mut out = Vec::new();
+        let output = watch(
+            &mut || {
+                reads.set(reads.get() + 1);
+                script.next().expect("no reading after the interrupt")
+            },
+            &mut |wait| waits.borrow_mut().push(wait),
+            &|| reads.get() == 4,
+            &mut out,
+            json,
+        );
+        assert_eq!(output.status, 0, "json {json}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap(),
+            String::from_utf8(expected).unwrap(),
+            "json {json}"
+        );
+        assert_eq!(*waits.borrow(), vec![Duration::from_secs(1); 3]);
+        if json {
+            let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            for line in lines {
+                let value: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(value["code"], "ok", "{value}");
+                assert_eq!(value["data"]["runs"][0]["run"], 7, "{value}");
+            }
+        }
+    }
+
+    // A press during the wait ends it without another reading.
+    let pressed = Cell::new(false);
+    let reads = Cell::new(0);
+    let mut out = Vec::new();
+    let output = watch(
+        &mut || {
+            reads.set(reads.get() + 1);
+            reading(true, RunStep::Running, 1)
+        },
+        &mut |_| pressed.set(true),
+        &|| pressed.get(),
+        &mut out,
+        true,
+    );
+    assert_eq!((output.status, reads.get()), (0, 1));
+    assert_eq!(out, reading(true, RunStep::Running, 1).stdout);
+}
+
+/// A reading that is not `ok` is printed and ends the watch with its code,
+/// whatever follows it.
+#[test]
+fn watch_ends_on_a_failed_reading() {
+    for json in [true, false] {
+        let mut script = vec![reading(json, RunStep::Running, 5), failed_reading(json)].into_iter();
+        let waits = Cell::new(0);
+        let mut out = Vec::new();
+        let output = watch(
+            &mut || script.next().expect("no reading after a failure"),
+            &mut |_| waits.set(waits.get() + 1),
+            &|| false,
+            &mut out,
+            json,
+        );
+        let failure = failed_reading(json);
+        assert_ne!(failure.status, 0);
+        assert_eq!(output.status, failure.status, "json {json}");
+        assert_eq!(waits.get(), 1, "json {json}");
+        let mut printed = reading(json, RunStep::Running, 5).stdout;
+        printed.extend(&failure.stdout);
+        assert_eq!(out, printed, "json {json}");
+        // What a failure says on standard error is the watch's own answer.
+        assert_eq!(output.stderr, failure.stderr, "json {json}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+/// A service with no factory directory cannot tell where to read: the first
+/// reading is `invalid_path`, printed, and nothing waits.
+#[test]
+fn watch_of_an_undeterminable_directory_ends_with_invalid_path() {
     let own = tempfile::tempdir().unwrap();
-    let parent = tempfile::tempdir().unwrap();
-    let directory = parent.path().join("factory");
-    for flags in [vec!["--watch"], vec!["--id", TICKET]] {
-        let mut args = vec!["status"];
-        args.extend(flags);
-        let output = factory_status(
-            &service_for(own.path(), &directory),
-            &session(true),
-            &matches(&args),
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    for json in [true, false] {
+        let mut out = Vec::new();
+        let output = answer_watch(
+            &service,
+            json,
+            &matches(&["status", "--watch"]),
             None,
             &Probe(false),
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut out,
+                sleep: &mut |_| panic!("a failed reading waits for nothing"),
+                interrupted: &|| false,
+            },
         );
+        assert_eq!(output.status, 2, "json {json}");
+        if json {
+            let value: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(value["code"], "invalid_path", "{value}");
+            assert_eq!(value["command"], "factory status", "{value}");
+        } else {
+            assert!(out.is_empty());
+            assert!(!output.stderr.is_empty());
+        }
+    }
+}
+
+/// `--id` answers the ticket's detail from the store, and `item_not_found`
+/// for a ticket it does not hold, a directory that is not there included
+/// (R-26); the populated answer is valid against the published schema.
+#[test]
+fn status_id_gives_a_tickets_detail_and_item_not_found_otherwise() {
+    let own = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let lock = directory.path().join("absent.lock");
+    let source = RepositoryUrl::parse("ssh://git@example.com/org/main.git").unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let ticket: ItemId = TICKET.parse().unwrap();
+    let at = |seconds: i64| OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).unwrap();
+    let run = store
+        .start_run(&source, &ticket, "build", "Ada", RunKind::Run, at(0))
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            at(60),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::NoChange),
+                reached_host: Some(true),
+                ticket: vec![TicketChange::Stuck(TicketStuck {
+                    run,
+                    reason: "max_runs".to_owned(),
+                })],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let ask = |json: bool, directory: &Path, id: &str| {
+        factory_status(
+            &service_for(own.path(), directory),
+            &session(json),
+            &matches(&["status", "--id", id]),
+            Some(&lock),
+            &Probe(false),
+        )
+    };
+
+    let value = envelope(&ask(true, directory.path(), TICKET));
+    assert_eq!(value["code"], "ok", "{value}");
+    let detail = &value["data"]["ticket"];
+    assert_eq!(detail["repositories"], json!([source.as_str()]), "{value}");
+    assert_eq!(detail["holder"], "Ada", "{value}");
+    assert_eq!(detail["stuck"], json!({"run": run, "reason": "max_runs"}));
+    assert_eq!(detail["counts"]["runs"], 1, "{value}");
+    assert_eq!(detail["runs"][0]["run"], run, "{value}");
+    assert_eq!(detail["runs"][0]["outcome"], "no_change", "{value}");
+    schema::check_published("factory_status.schema.json", &value["data"]).unwrap();
+    let human = ask(false, directory.path(), TICKET);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.contains("detail_stuck run=1 reason=\"max_runs\"\n"),
+        "{text}"
+    );
+    assert!(text.contains("detail_run run=1 kind=run"), "{text}");
+
+    let other = "01M999J875TP4688RBGRS8NT7W";
+    let parent = tempfile::tempdir().unwrap();
+    let missing = parent.path().join("absent");
+    for (directory, id) in [(directory.path(), other), (missing.as_path(), TICKET)] {
+        let output = ask(true, directory, id);
         let value = envelope(&output);
-        assert_eq!(value["code"], "command_unavailable", "{value}");
-        assert_eq!(value["command"], "factory status", "{value}");
+        assert_eq!(value["code"], "item_not_found", "{value}");
+        assert_eq!(value["scope"]["item_id"], id, "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
         assert_eq!(output.status, 2);
     }
-    let human = factory_status(
-        &service_for(own.path(), &directory),
-        &session(false),
-        &matches(&["status", "--watch"]),
-        None,
-        &Probe(false),
+    assert!(!missing.exists(), "the directory was created");
+    let value = envelope(&ask(true, directory.path(), "not-an-id"));
+    assert_eq!(value["code"], "invalid_id", "{value}");
+}
+
+/// A populated status in every member is valid against the schema.
+#[test]
+fn a_populated_status_is_valid_against_the_published_schema() {
+    let data = serde_json::to_value(status_data(&busy_status(RunStep::Running, 3))).unwrap();
+    schema::check_published("factory_status.schema.json", &data).unwrap();
+    assert_eq!(data["runs"][0]["counted_runs"], 2, "{data}");
+    assert_eq!(data["backoffs"][0]["reason"], "rate_limited", "{data}");
+    assert_eq!(
+        data["tickets"][0]["flagged"]["reason"], "forbidden_path",
+        "{data}"
     );
-    assert!(
-        String::from_utf8(human.stderr)
-            .unwrap()
-            .contains("factory status --watch arrives with Cycle 06b"),
+    assert_eq!(data["clears"][0]["request"], 4, "{data}");
+    assert_eq!(data["ticket"]["flag"]["subject"]["kind"], "path", "{data}");
+}
+
+/// The lines of this Cycle's members: a run, a marked ticket, a backoff, a
+/// clear and the detail block of `--id`, each a word and `name=value` pairs.
+#[test]
+fn a_busy_status_is_rendered_as_lines_for_its_new_members() {
+    let text = status_text(&busy_status(RunStep::Running, 5)).stdout;
+    let lines: Vec<&str> = text.lines().collect();
+    let line = |word: &str| -> Vec<&str> {
+        lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with(&format!("{word} ")))
+            .collect()
+    };
+    assert_eq!(
+        line("run"),
+        [format!(
+            "run run=7 repository=\"main\" ticket=\"{TICKET}\" worker=\"Ada\" agent=\"build\" kind=run step=running began_at=\"2026-12-08T10:00:00.000000000Z\" elapsed_seconds=5 counted_runs=2 last_result=\"published\""
+        )]
+    );
+    assert_eq!(
+        line("ticket"),
+        [format!(
+            "ticket repository=\"main\" ticket=\"{TICKET}\" flagged_run=5 flagged_reason=\"forbidden_path\" parked=null stuck_run=6 stuck_reason=\"max_runs\" counted_runs=2 last_result=null"
+        )]
+    );
+    assert_eq!(
+        line("backoff"),
+        ["backoff worker=\"Ada\" reason=\"rate_limited\" until=\"2026-12-08T11:00:00.000000000Z\""]
+    );
+    assert_eq!(
+        line("clear"),
+        [format!(
+            "clear request=4 ticket=\"{TICKET}\" requested_at=\"2026-12-08T10:30:00.000000000Z\""
+        )]
+    );
+    assert_eq!(
+        line("detail"),
+        [
+            "detail holder=\"Ada\" runs=2 no_commit_in_a_row=1 counted_after=0 last_result=\"no_change\""
+        ]
+    );
+    assert_eq!(
+        line("detail_flag"),
+        [
+            "detail_flag run=5 rule=\"3\" reason=\"forbidden_path\" subject_kind=\"path\" subject=\"a/b.txt\""
+        ]
+    );
+    assert_eq!(
+        line("detail_park"),
+        ["detail_park run=5 reason=\"conflict\" path=\"docs/x.md\""]
+    );
+    assert_eq!(
+        line("detail_stuck"),
+        ["detail_stuck run=6 reason=\"max_runs\""]
+    );
+    assert_eq!(
+        line("detail_run"),
+        [
+            "detail_run run=7 kind=run agent=\"build\" worker=\"Ada\" step=running ended=\"exited:0\" outcome=\"published\" action=\"notify\" result=\"notified\" reason=null began_at=\"2026-12-08T10:00:00.000000000Z\" ended_at=null"
+        ]
+    );
+    assert_eq!(
+        line("detail_repository"),
+        ["detail_repository name=\"main\""]
     );
 }
 
@@ -1194,20 +1592,6 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
     let rows: Vec<(&Path, Vec<&str>, &str, i32, &str)> = vec![
         (
             absent.as_path(),
-            vec!["--once"],
-            "command_unavailable",
-            2,
-            "factory run --once arrives with Cycle 06b.",
-        ),
-        (
-            absent.as_path(),
-            vec!["--until-idle"],
-            "command_unavailable",
-            2,
-            "factory run --until-idle arrives with Cycle 06b.",
-        ),
-        (
-            absent.as_path(),
             vec!["--dry-run", "--once"],
             "usage_error",
             2,
@@ -1279,7 +1663,7 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
                     "{value}"
                 );
             }
-            "command_unavailable" | "usage_error" => {
+            "usage_error" => {
                 assert!(
                     data["reason"]
                         .as_str()
@@ -1313,6 +1697,80 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
         );
         assert_eq!(directory.is_dir().then(|| entries(directory)), inside);
     }
+}
+
+/// `--once` and `--until-idle` are not refused (merge item 5): each reaches
+/// the library's `until` with its own value (the `--once` half of the run
+/// below stops at its interrupt whatever `Until` it is given, so it cannot tell
+/// `OneRun` from `Stopped` at this layer: that needs a run that reaches the
+/// host, and `until_of` pins the value), and a run given `--until-idle`
+/// over a factory with nothing to do stops after its first tick for `idle`,
+/// with the code `ok`, without ever waiting (the sleeper panics). The
+/// library's own loop is tested by Cycle 06c's `until_tests`.
+#[cfg(unix)]
+#[test]
+fn once_and_until_idle_reach_the_librarys_until_and_are_not_refused() {
+    for (flags, once, until_idle, until) in [
+        (vec![], false, false, Until::Stopped),
+        (vec!["--once"], true, false, Until::OneRun),
+        (vec!["--until-idle"], false, true, Until::Idle),
+    ] {
+        let given = matches(&[&["run"][..], &flags[..]].concat());
+        assert_eq!(
+            until_of(given.get_flag("once"), given.get_flag("until-idle")),
+            until,
+            "{flags:?}"
+        );
+        assert_eq!(
+            (given.get_flag("once"), given.get_flag("until-idle")),
+            (once, until_idle)
+        );
+    }
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let mut out = Recorder::default();
+    let answered = run_with(
+        &directory,
+        &["--until-idle"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert!(answered.stdout.is_empty() && answered.stderr.is_empty());
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    assert_eq!(events[0]["event"], "started", "{events:?}");
+    let stopped = events.last().unwrap();
+    assert_eq!(stopped["event"], "stopped", "{events:?}");
+    assert_eq!(stopped["reason"], "idle", "{events:?}");
+    assert_eq!(stopped["code"], "ok", "{events:?}");
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+
+    // `--once` is no refusal either: it starts and, with no run to wait for,
+    // goes on until an interrupt.
+    let own = tempfile::tempdir().unwrap();
+    let mut out = Recorder::default();
+    let mut sleep = |_: std::time::Duration| {};
+    let answered = answer_run(
+        &service_for(own.path(), &directory),
+        &mut session(true),
+        &matches(&["run", "--once"]),
+        Some(&lock),
+        &Probe(false),
+        &mut RunEnvironment {
+            out: &mut out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| true),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
+        },
+    );
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    assert_eq!(events[0]["event"], "started", "{events:?}");
+    assert_eq!(events.last().unwrap()["reason"], "interrupt", "{events:?}");
 }
 
 /// The directory and each folder must be a private directory and no link
@@ -1768,6 +2226,32 @@ fn platform_unsupported_is_one_blocked_envelope() {
     }
 }
 
+/// A service with no factory directory cannot be asked to clear anything: the
+/// answer is `invalid_path`, as `factory status` gives, before the store is
+/// looked for. A malformed ID is `invalid_id`, before the directory is looked
+/// at. In process, since `MANYHANDS_FACTORY_DIR` empty fails at startup and
+/// unset falls back to the account's own directory, which no test may read.
+#[test]
+fn clear_of_an_undeterminable_directory_is_invalid_path() {
+    let own = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    for (id, code) in [(TICKET, "invalid_path"), ("not-a-ulid", "invalid_id")] {
+        let output = factory_clear(
+            &service,
+            &session(true),
+            &matches(&["clear", "--id", id]),
+            &Probe(true),
+        );
+        assert_eq!(output.status, 2, "{id}");
+        let value = envelope(&output);
+        assert_eq!(value["code"], code, "{value}");
+        assert_eq!(value["command"], "factory clear", "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
+    }
+}
+
 // --- factory run given its host (Wave 07 Cycle 07, K-14, design Part H) ---
 
 /// `factory run` with `sandbox` as the machine's check, its events in `out`.
@@ -1896,6 +2380,32 @@ fn a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock() {
         assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
         assert!(stderr.contains(reason), "{stderr}");
         assert_eq!((entries(parent.path()), entries(directory)), before);
+    }
+    // `--once` and `--until-idle` run the same path, so they are refused in the
+    // same way and at the same place (merge item 5, review M-8).
+    for flag in ["--once", "--until-idle"] {
+        let before = (entries(parent.path()), entries(&directory));
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            &directory,
+            &[flag],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "bwrap was not found on PATH"),
+        );
+        let value = envelope(&answered);
+        assert_eq!(value["code"], "sandbox_unavailable", "{flag}: {value}");
+        assert_eq!(answered.status, 3, "{flag}");
+        assert_eq!(asked.get(), 1, "{flag}: asked once");
+        assert!(out.bytes.is_empty(), "an event was written for {flag}");
+        assert_eq!(
+            (entries(parent.path()), entries(&directory)),
+            before,
+            "{flag} created something"
+        );
     }
     // The lock is still held: the answer came before it was asked for.
     assert!(manyhands::factory::FactoryLock::acquire(&lock).is_err());
@@ -2176,6 +2686,31 @@ fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not
             ),
             !paused.is_empty(),
             "{label}: {human}"
+        );
+
+        // `--watch` is given the same harness set (merge item 4): its first
+        // reading, before the interrupt it is given, shows the same pauses.
+        let own = tempfile::tempdir().unwrap();
+        let mut watched = Vec::new();
+        let ended = answer_watch(
+            &service_for(own.path(), &directory),
+            true,
+            &matches(&["status", "--watch"]),
+            Some(&lock),
+            &Probe(false),
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut watched,
+                sleep: &mut |_| panic!("an interrupted watch waits for nothing"),
+                interrupted: &|| true,
+            },
+        );
+        assert_eq!(ended.status, 0, "{label}");
+        let reading: Value = serde_json::from_slice(&watched).unwrap();
+        assert_eq!(
+            harness_pauses(&reading["data"]["paused"]),
+            paused,
+            "{label}: {reading}"
         );
 
         let asked = std::cell::Cell::new(0);

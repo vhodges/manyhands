@@ -1702,7 +1702,7 @@ fn every_bound_command_has_a_golden() {
 /// The schemas that describe the `data` of an answer: a read's, a
 /// command's, a preview's. With the envelope and the progress event they are
 /// the roots the contract publishes; every other schema is a part of one.
-const DATA_ROOTS: [&str; 93] = [
+const DATA_ROOTS: [&str; 94] = [
     "agent_check.schema.json",
     "agent_list.schema.json",
     "agent_show.schema.json",
@@ -1710,6 +1710,7 @@ const DATA_ROOTS: [&str; 93] = [
     "queue_show.schema.json",
     "factory_approve.schema.json",
     "factory_check.schema.json",
+    "factory_clear.schema.json",
     "factory_run.schema.json",
     "factory_setup.schema.json",
     "factory_status.schema.json",
@@ -1916,9 +1917,8 @@ fn every_data_root_describes_the_data_of_a_golden_and_every_data_has_one_root() 
 const CODES_NO_FIXTURE_CAN_PRODUCE: [(ResultCode, &str); 6] = [
     (
         ResultCode::CommandUnavailable,
-        "a CLI code for a planned verb or flag: `factory run --once` and `--until-idle` and \
-         `factory status --watch` and `--id` answer it until Cycle 06b; startup_tests.rs pins \
-         its answer on a test-only planned spec",
+        "a CLI code for a planned verb or flag, and no verb or flag of the catalog is planned \
+         now; startup_tests.rs pins its answer on a test-only planned spec",
     ),
     (
         ResultCode::RemoteUnavailable,
