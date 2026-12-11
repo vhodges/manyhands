@@ -4555,6 +4555,10 @@ fn the_known_limit(checks: &mut Checks) {
     );
 }
 
+/// The comment the failing harness writes first is a test artefact: under
+/// Cycle 07's host a `failed:harness_failed` run never ran its harness, so it
+/// has no work to publish (R-17); the row pins what the dispatcher does with
+/// work that is there.
 fn a_host_that_fails(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let (made, packs) = (MadeHandle::default(), Rc::default());
@@ -4683,6 +4687,8 @@ fn a_pack_with_a_missing_object(checks: &mut Checks) {
     );
 }
 
+/// As `a_host_that_fails`: the harness's failing end after a comment is a test
+/// artefact (R-17); the row pins the pack-out's failing and the wait.
 fn a_pack_out_that_fails(checks: &mut Checks) {
     let (rw, ticket, run, _) = seeded_with_a_comment(false);
     let (made, packs) = (MadeHandle::default(), Rc::default());

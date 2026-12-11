@@ -1700,7 +1700,10 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
 }
 
 /// `--once` and `--until-idle` are not refused (merge item 5): each reaches
-/// the library's `until` with its own value, and a run given `--until-idle`
+/// the library's `until` with its own value (the `--once` half of the run
+/// below stops at its interrupt whatever `Until` it is given, so it cannot tell
+/// `OneRun` from `Stopped` at this layer: that needs a run that reaches the
+/// host, and `until_of` pins the value), and a run given `--until-idle`
 /// over a factory with nothing to do stops after its first tick for `idle`,
 /// with the code `ok`, without ever waiting (the sleeper panics). The
 /// library's own loop is tested by Cycle 06c's `until_tests`.
@@ -2377,6 +2380,26 @@ fn a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock() {
         assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
         assert!(stderr.contains(reason), "{stderr}");
         assert_eq!((entries(parent.path()), entries(directory)), before);
+    }
+    // `--once` and `--until-idle` run the same path, so they are refused in the
+    // same way and at the same place (merge item 5, review M-8).
+    for flag in ["--once", "--until-idle"] {
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            &directory,
+            &[flag],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "bwrap was not found on PATH"),
+        );
+        let value = envelope(&answered);
+        assert_eq!(value["code"], "sandbox_unavailable", "{flag}: {value}");
+        assert_eq!(answered.status, 3, "{flag}");
+        assert_eq!(asked.get(), 1, "{flag}: asked once");
+        assert!(out.bytes.is_empty(), "an event was written for {flag}");
     }
     // The lock is still held: the answer came before it was asked for.
     assert!(manyhands::factory::FactoryLock::acquire(&lock).is_err());

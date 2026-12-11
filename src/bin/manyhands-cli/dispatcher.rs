@@ -879,8 +879,10 @@ fn answer_run(
     }
 }
 
-/// `factory run [--dry-run]`: runs the dispatcher in the foreground and
-/// writes one event per line on standard output until it is stopped. Before
+/// `factory run [--dry-run | --once | --until-idle]`: runs the dispatcher in
+/// the foreground and writes one event per line on standard output until it is
+/// stopped, after one run that reached the host for `--once`, or when nothing
+/// is left to do for `--until-idle` ([`until_of`]). Before
 /// the lock, unless `--dry-run`, the sandbox's start check runs, and its
 /// failure is the answer `sandbox_unavailable` ([`answer_run`] has the order
 /// of the answers). A key's

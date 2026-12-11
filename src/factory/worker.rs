@@ -126,7 +126,10 @@ pub struct HarnessInvocation {
 pub enum HarnessEnd {
     /// It exited with this status.
     Exited(i32),
-    /// It could not run, or did not end by exiting.
+    /// It could not run, or did not end by exiting. In the test hosts this is
+    /// also the harness's own failure after it has run; Cycle 07's sandbox host
+    /// never reports it so, since it ends a run `failed:harness_failed` only
+    /// when the harness never ran (R-17).
     Failed,
 }
 
