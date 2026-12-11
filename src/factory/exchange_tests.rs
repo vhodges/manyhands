@@ -17,6 +17,7 @@ use std::path::Path;
 use git2::{Oid, Repository, Signature, Time};
 use tempfile::TempDir;
 
+use super::pack::{objects_to_return, write_pack};
 use super::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, WorkerFolders,
     delete_run_refs, index_returned, prepare_folders, read_returned, write_pack_in,
@@ -42,20 +43,23 @@ fn commit(repository: &Repository, parents: &[Oid], content: &str) -> Oid {
         .unwrap()
 }
 
-/// A pack of everything `include` reaches except what `hide` reaches.
+/// A pack of everything `include` reaches except what `hide` holds, of whole
+/// objects only, as the worker's side writes it.
 fn pack_of(repository: &Repository, include: &[Oid], hide: &[Oid]) -> Vec<u8> {
-    let mut walk = repository.revwalk().unwrap();
-    for oid in include {
-        walk.push(*oid).unwrap();
-    }
-    for oid in hide {
-        walk.hide(*oid).unwrap();
-    }
-    let mut builder = repository.packbuilder().unwrap();
-    builder.insert_walk(&mut walk).unwrap();
-    let mut buffer = git2::Buf::new();
-    builder.write_buf(&mut buffer).unwrap();
-    buffer.to_vec()
+    let tips: Vec<(Vec<u8>, Oid)> = include
+        .iter()
+        .enumerate()
+        .map(|(index, oid)| (format!("refs/heads/t{index}").into_bytes(), *oid))
+        .collect();
+    let objects = objects_to_return(repository, &tips, hide, &ExchangeBounds::default()).unwrap();
+    pack_objects(repository, &objects)
+}
+
+/// A pack of `objects`, whole.
+fn pack_objects(repository: &Repository, objects: &[Oid]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_pack(repository, objects, &mut bytes, u64::MAX).unwrap();
+    bytes
 }
 
 /// Indexes `pack` into `repository`.
@@ -179,6 +183,8 @@ const BOUNDS: ExchangeBounds = ExchangeBounds {
     ref_lines: 3,
     pack_bytes: 4096,
     pack_objects: 100,
+    object_bytes: 4096,
+    inflated_bytes: 16384,
 };
 
 type Arrange = Box<dyn Fn(&Path, &Good)>;
@@ -245,6 +251,21 @@ fn replace_file(name: &'static str, expected: ExchangeRefusal, file: &'static st
             }),
         ),
     ]
+}
+
+/// A pack of one whole blob of each of `sizes`, each different.
+fn blobs_pack(sizes: &[usize]) -> Vec<u8> {
+    let (_directory, worker) = repository();
+    let blobs: Vec<Oid> = sizes
+        .iter()
+        .enumerate()
+        .map(|(index, size)| {
+            let mut content = vec![b'a'; *size];
+            content[0] = b'0' + index as u8;
+            worker.blob(&content).unwrap()
+        })
+        .collect();
+    pack_objects(&worker, &blobs)
 }
 
 fn refusal_rows() -> Vec<(String, Row)> {
@@ -372,7 +393,30 @@ fn refusal_rows() -> Vec<(String, Row)> {
     add("pack", pack_row("empty", R::PackMalformed, Vec::new()));
     let mut garbage = header(2, 1);
     garbage.extend([0xff; 64]);
-    add("pack", pack_row("a corrupt body", R::PackRefused, garbage));
+    add("pack", pack_row("a corrupt body", R::PackDelta, garbage));
+
+    // What the scan refuses before libgit2 sees the pack: 4096 bytes an
+    // object and 16384 in all.
+    let mut delta = header(2, 1);
+    delta.push(0x74);
+    delta.extend([0; 40]);
+    add("pack", pack_row("a delta", R::PackDelta, delta));
+    add(
+        "pack",
+        pack_row(
+            "an object over its bound",
+            R::ObjectTooLarge,
+            blobs_pack(&[4097]),
+        ),
+    );
+    add(
+        "pack",
+        pack_row(
+            "objects over their total",
+            R::InflatedTooLarge,
+            blobs_pack(&[4000; 5]),
+        ),
+    );
     add(
         "pack",
         row(
@@ -389,7 +433,7 @@ fn refusal_rows() -> Vec<(String, Row)> {
         "pack",
         row(
             "a truncated pack",
-            R::PackRefused,
+            R::PackMalformed,
             Box::new(|directory, good| {
                 let bytes = &good.pack[..good.pack.len() - 30];
                 fs::write(directory.join("pack"), bytes).unwrap();
