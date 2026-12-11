@@ -733,73 +733,13 @@ impl Adopter<'_> {
         // Step 3: the clone's local configuration.
         self.configure(root)?;
 
+        // Step 4: the host, for a repository set up as for a new one (R-30).
+        self.check_host(entry, root, steps)?;
+
         if set_up {
             // The baseline stands; the dispatcher works in this clone.
             // Only the refs a person's `git fetch` added are pruned again.
             return prune(root, &facts.remote, &facts.primary);
-        }
-
-        // Step 4: the host.
-        let keys = self
-            .service
-            .list_shared_keys()
-            .map_err(|error| halt_for_error(&error))?;
-        if !keys.iter().any(|key| key.selected) {
-            return Err(Halt::Waiting(
-                ResultCode::NoSelectedKey,
-                "no key is selected; run `factory setup --key <path>`".to_owned(),
-            ));
-        }
-        let observed = steps
-            .observe(self.service, root)
-            .map_err(|code| Halt::Waiting(code, "the host could not be observed".to_owned()))?;
-        let presented = (
-            &observed.presented_algorithm,
-            &observed.presented_fingerprint,
-        );
-        let pinned = observed
-            .pinned_algorithm
-            .as_ref()
-            .zip(observed.pinned_fingerprint.as_ref());
-        match pinned {
-            Some(pin) if pin == presented => {}
-            Some(_) => {
-                return Err(refuse(
-                    ResultCode::HostReplacementRequired,
-                    format!(
-                        "the host {} presents another key than the one it is pinned to; setup never replaces a pin",
-                        observed.host
-                    ),
-                ));
-            }
-            None => {
-                if steps.cancelled() {
-                    return Err(interrupted());
-                }
-                match steps.consent_host(&entry.name, &observed) {
-                    Consent::Yes => {}
-                    Consent::No | Consent::Unavailable => {
-                        return Err(Halt::Waiting(
-                            ResultCode::HostApprovalRequired,
-                            format!(
-                                "the host {} is not approved; run `factory setup` at a terminal to approve it",
-                                observed.host
-                            ),
-                        ));
-                    }
-                }
-                steps
-                    .approve(self.service, root, &observed)
-                    .map_err(|code| {
-                        let reason = "the host could not be approved".to_owned();
-                        if code == ResultCode::HostReplacementRequired {
-                            // It was pinned to another key since it was observed.
-                            Halt::Refused(code, reason)
-                        } else {
-                            Halt::Waiting(code, reason)
-                        }
-                    })?;
-            }
         }
 
         // Step 5: the CI rule.
@@ -840,6 +780,10 @@ impl Adopter<'_> {
             .find(|(pending, _, _)| pending == source)
             .map(|(_, request, _)| request);
         if let Some(request) = left {
+            // The person asked to stop: the row stays for the next run.
+            if steps.cancelled() {
+                return Err(interrupted());
+            }
             steps.poll(self.service, root, &request);
             self.store.end_poll(source).map_err(waiting_on_store)?;
         }
@@ -875,6 +819,82 @@ impl Adopter<'_> {
         self.store
             .set_up(source, baseline, self.now())
             .map_err(waiting_on_store)?;
+        Ok(())
+    }
+
+    /// Step 4: the host. A pin to the key the host presents asks nothing; no
+    /// pin asks for consent and pins the host as `host approve` does; a pin to
+    /// another key refuses, naming the command that replaces it, and setup
+    /// never replaces a pin itself.
+    fn check_host(
+        &self,
+        entry: &RepositoryEntry,
+        root: &Path,
+        steps: &mut dyn SetupSteps,
+    ) -> Result<(), Halt> {
+        let keys = self
+            .service
+            .list_shared_keys()
+            .map_err(|error| halt_for_error(&error))?;
+        if !keys.iter().any(|key| key.selected) {
+            return Err(Halt::Waiting(
+                ResultCode::NoSelectedKey,
+                "no key is selected; run `factory setup --key <path>`".to_owned(),
+            ));
+        }
+        let observed = steps
+            .observe(self.service, root)
+            .map_err(|code| Halt::Waiting(code, "the host could not be observed".to_owned()))?;
+        let presented = (
+            &observed.presented_algorithm,
+            &observed.presented_fingerprint,
+        );
+        let pinned = observed
+            .pinned_algorithm
+            .as_ref()
+            .zip(observed.pinned_fingerprint.as_ref());
+        match pinned {
+            Some(pin) if pin == presented => {}
+            Some(_) => {
+                return Err(refuse(
+                    ResultCode::HostReplacementRequired,
+                    format!(
+                        "the host {} presents another key than the one it is pinned to; setup never replaces a pin. To replace it in the factory's data, run `MANYHANDS_DATA_DIR={} manyhands-cli host replace --repo {} --input <file>` (`host observe` with the same variable and repository shows both keys)",
+                        observed.host,
+                        quote(&self.directory.join("data").to_string_lossy()),
+                        quote(&root.to_string_lossy()),
+                    ),
+                ));
+            }
+            None => {
+                if steps.cancelled() {
+                    return Err(interrupted());
+                }
+                match steps.consent_host(&entry.name, &observed) {
+                    Consent::Yes => {}
+                    Consent::No | Consent::Unavailable => {
+                        return Err(Halt::Waiting(
+                            ResultCode::HostApprovalRequired,
+                            format!(
+                                "the host {} is not approved; run `factory setup` at a terminal to approve it",
+                                observed.host
+                            ),
+                        ));
+                    }
+                }
+                steps
+                    .approve(self.service, root, &observed)
+                    .map_err(|code| {
+                        let reason = "the host could not be approved".to_owned();
+                        if code == ResultCode::HostReplacementRequired {
+                            // It was pinned to another key since it was observed.
+                            Halt::Refused(code, reason)
+                        } else {
+                            Halt::Waiting(code, reason)
+                        }
+                    })?;
+            }
+        }
         Ok(())
     }
 

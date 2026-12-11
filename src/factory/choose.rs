@@ -96,6 +96,9 @@ pub struct ChoiceInput<'a> {
     /// alternative.
     pub candidates: &'a BTreeMap<(String, String), Vec<Candidate>>,
     pub state: &'a dyn ChoiceState,
+    /// The workers in backoff (K-8): each makes no choice, as a worker with a
+    /// run not ended makes none, and keeps the ticket it holds.
+    pub backoff: &'a BTreeSet<String>,
 }
 
 /// Why a worker has nothing to take.
@@ -133,7 +136,8 @@ pub enum WorkerChoice {
 }
 
 /// One choice per worker, in `factory.toml`'s order (K-7), except a worker
-/// with a run not ended, which makes none (K-9).
+/// with a run not ended, which makes none (K-9), and a worker in backoff,
+/// which makes none either (K-8).
 ///
 /// A worker takes the ticket it holds when that is still a candidate whose
 /// alternative's factory conditions hold and that is not excluded (flagged,
@@ -193,7 +197,7 @@ pub fn choose(input: &ChoiceInput<'_>) -> Vec<WorkerChoice> {
                     .is_none_or(|other| input.state.changed_since(repository, ticket, other))
         };
         for worker in &agent.workers {
-            if input.state.has_unended_run(worker) {
+            if input.backoff.contains(worker) || input.state.has_unended_run(worker) {
                 continue;
             }
             let held = input

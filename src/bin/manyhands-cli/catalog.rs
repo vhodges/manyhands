@@ -122,31 +122,37 @@ const ONCE: OptionSpec = option(
     "--once",
     None,
     false,
-    "Run one tick and stop. Arrives with Cycle 06b.",
+    "Run until one run that reached the host has ended, then stop.",
 );
 const UNTIL_IDLE: OptionSpec = option(
     "--until-idle",
     None,
     false,
-    "Run until every worker is idle, then stop. Arrives with Cycle 06b.",
+    "Run until nothing is left to do, then stop.",
 );
 const NOW: OptionSpec = option(
     "--now",
     None,
     false,
-    "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
+    "Stop as stop does, and end the runs in progress, each with a grace of 60 seconds.",
 );
 const WATCH: OptionSpec = option(
     "--watch",
     None,
     false,
-    "Keep showing the status as it changes. Arrives with Cycle 06b.",
+    "Keep showing the status as it changes, until interrupted.",
 );
 const FACTORY_TICKET: OptionSpec = option(
     "--id",
     Some("ticket"),
     false,
-    "Show one ticket's history in the factory. Arrives with Cycle 06b.",
+    "Show one ticket's holder, marks, counted runs and runs in the factory.",
+);
+const CLEAR_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
 );
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
@@ -1542,7 +1548,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         resource: "factory",
         verb: "stop",
-        summary: "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release.",
+        summary: "Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress.",
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[NOW],
@@ -1564,6 +1570,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "clear",
+        summary: "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[CLEAR_TICKET],
         kind: Kind::Read,
     },
 ];

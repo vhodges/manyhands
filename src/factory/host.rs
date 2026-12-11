@@ -1186,6 +1186,11 @@ impl WorkerRun for SandboxRun {
     fn finished(&mut self) -> Option<RunEnd> {
         self.state.borrow_mut().finished(&self.shared.config)
     }
+
+    /// [`SandboxRun::end`], whose doc says what each stage's end is.
+    fn end(&mut self, grace: Duration) {
+        SandboxRun::end(self, grace);
+    }
 }
 
 impl SandboxHost {
@@ -1232,9 +1237,9 @@ impl SandboxHost {
         all
     }
 
-    /// [`WorkerHost::start`], with the run as the concrete [`SandboxRun`],
-    /// whose [`end`](SandboxRun::end) is not yet a method of [`WorkerRun`]
-    /// (Cycle 06c adds it there).
+    /// [`WorkerHost::start`], with the run as the concrete [`SandboxRun`]
+    /// rather than a boxed [`WorkerRun`], which the host's own tests need to
+    /// reach the run's state and to end it through [`SandboxRun::end`].
     pub fn start_run(&mut self, run: &RunRequest) -> Result<SandboxRun, HostFailure> {
         if !self.shared.config.harnesses.contains_key(&run.harness) {
             return Err(HostFailure::HarnessFailed);
