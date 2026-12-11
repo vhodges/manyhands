@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-d0s9y (`01M9EE16APYM6HHEE4M2N6DSK2`). Cycle document: [Cycle 07b](../Cycles/wave-07-cycle-07b-harnesses-and-logins.md). Plan: [Cycle 07b implementation plan](2026-12-11-wave-07-cycle-07b-harnesses-and-logins-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-11. Revision 1 had three independent reviews, revision 2 a scoped and an adversarial re-review, and revision 3 a focused re-review; revision 4 has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-11 (decision 17): revision 4 (Cycle document `10939956`, design `fd4f4bd5`, plan `c49303b7`), with the approval's edits in revision 5. Revisions 1 to 3 had independent reviews; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 4 and 6 and the final review (decision 19). Implementation: authorized, 2026-12-11 (decision 20). Named edits E-1 to E-12 are approved, and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins (decision 18); any other edit to an existing test stops for the owner. Nothing has been run.
 
 ## Intent And Approval Boundary
 
