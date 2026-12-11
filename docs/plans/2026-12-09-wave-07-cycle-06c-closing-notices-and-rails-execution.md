@@ -78,6 +78,7 @@ Each task's own text: Task 1's row "a session whose key cannot be used before th
 - 2026-12-10, Task 17 (final review A, M-1): a closure by a person judged with a transient code while the factory's close left its operation unfinished keeps the close owed and sends it again once; the library's refusal then finishes the request, and the next judgment pays it as `closed_elsewhere` (K-13's "closed by a person" row gains this transient case). Chosen over paying at once with the request left accepted.
 - 2026-12-10, Task 17 (the fix wave's re-review, item 4): `operation abandon` refuses a close's operation (`reservation.rs:928-939`, `bind/abandon.rs:984-993`, pinned by `closure/run_pull_request_tests.rs:1904-1924`), so the `close:` notice's advice could not be followed. The owner chose to correct the text and follow up: the notice and the RFC say the operation is left unfinished and that no command abandons it yet; `operation resume` finishes it as a person's close, merging the primary as it now stands with no approval check, so it is resumed only after checking what moved; a follow-on ticket, vh-2twr9 (`01M9GN6FHPJM8SAGQN6RN7WCYN`, created and published 2026-12-10), gives a factory close a way to be abandoned. One small round before the fast tier also takes the re-review's three new Minors, with one scoped re-review. Chosen over making abandon reach a factory close in this Cycle, recommending resume, or deciding at review.
 - 2026-12-11, after review-ready (Cycle 07's merge checklist, item 8): once Cycle 06c and Cycle 07 are both merged, a run that ends `failed:harness_failed` does not count as reaching the host. In Cycle 07 that end means the harness never ran (its R-17), so it is a failure of the host to start the run: the host backoff applies, and the ticket is charged neither a run toward `max_runs` nor a run without commits. `failed:pack_failed` still counts as reached, and `failed:prepare_failed` still does not. The Cycle that merges second applies the change: `RunEnded::reached_host()` (`records.rs:255`), the table rows that pin it, and amendments to this design's R-35 and F-13 and to Cycle 07's Known Limit. Chosen over keeping Cycle 06b's ruling 5-1, under which repeated machine-side failures would make a ticket stuck and never back the host off.
+- 2026-12-11, after review-ready: Cycle 07 merges to main first, and this branch carries the merge (Cycle 07's checklist, items 1 to 9, with item 8 as decided above). The retest after the merge is the narrower set, not the whole fast tier: the static gates, `--lib factory::`, the CLI binary's tests, the `cli`, `mutation_contract` and `read_contract` targets, and the SSH targets `mutation_remote` and `cli_remote`; the merge review added this Cycle's own SSH case. Chosen over the whole fast tier (about 3 hours). The section "Merge With Cycle 07" records the work.
 
 ## Rulings
 
@@ -486,3 +487,66 @@ Claims cited: 223 (every row above; eight rows are "code only": 19 for the parke
 - Residual round (`fix-round-2.md`, R-1 to R-4), `04fe7bb6`; scoped re-review: 4 of 4 addressed, no new problem.
 - Test-only round after the fast tier (`flake-round.md`, F-1 and F-2, ruling 17-6), `c9037f2a`; scoped review: spec met, quality approved, 0 Critical, 0 Important, 2 Minor, no code change (ruling 17-7).
 - Review-ready 2026-12-10; closure waits for the owner's review.
+- Merged with Cycle 07, 2026-12-11 (the section below): review-ready again; closure waits for the owner's review.
+
+## Merge With Cycle 07
+
+- 2026-12-11. Cycle 07 (vh-pwd36) merged to main first (`add81c63`; main then moved documents-only to `b669db57`). The owner asked this branch to carry the merge: the checklist in Cycle 07's execution ledger (the paragraph that begins "Merge with Cycle 06c"), items 1 to 9, with item 8 decided as "Not reached" (Owner Decisions In Execution, 2026-12-11). The brief and the report were `merge-brief.md` and `merge-report.md` in the plan's workspace.
+- Commits:
+  - `cbb21a59` is the merge. 22 files conflicted, and each was resolved by keeping both sides. The commit also holds items 1, 3, 4 and 6 and the `DATA_ROOTS` count.
+  - `0ccac8cd`: item 5 (`--once` and `--until-idle` run).
+  - `320e9c8e`: item 8.
+  - `6d4bedc9`: items 4, 7 and 9.
+  - `2f8b714d`: main's documents-only move.
+  - `f3d4670d`: ruling M-3.
+  - `e819a740`: ruling M-4 and the review's M-1.
+  - `afb17e7b`: the review's M-2 to M-8.
+  - `0e7583be`: the re-review's N-1 to N-4.
+  - `604693ef`: the text round's N-5 (an RFC sentence).
+- Rulings:
+  - Ruling M-1: `status_with_harnesses` keeps Cycle 07's signature and reads the clock itself; `status_of` takes both `now` and the harness set — nothing in it needs an injected `now`, and Cycle 07's rows call it as written — cost if wrong: a one-line change of signature.
+  - Ruling M-2: this Cycle's `rails` migration, not yet released, writes `reached_host` 0 for an old run that ended `failed:harness_failed` — decision 15 holds for runs from before the migration too, and no store has run the migration yet — cost if wrong: none for stored data.
+  - Ruling M-3: `last_run` no longer counts `failed:harness_failed`, so such a run does not move the factory conditions' baseline — Cycle 07's R-17 says the harness never ran, and a failure to start never moved the baseline — cost if wrong: after the host's backoff, a ticket whose harness failed is chosen again for the same comment or change.
+  - Ruling M-4 (the merge review's I-1): `recorded_end` keeps the host's end when that end did not reach the host, and the `ending` column keeps the dispatcher's ending — otherwise a run that a timeout or `stop --now` ended during Cycle 07's `prepare` would be charged as `timed_out` or `stopped`, against decision 15; the restart path already records such a run as not reached — cost if wrong: such a run shows `failed:prepare_failed` and counts toward the host's backoff (Cycle 07's R-24 cost), where a stop was meant.
+- Named edits, under the owner's go-ahead for the merge (2026-12-11):
+  - E-21: `rails_tests::the_ends_write_reached_host`, row `failed:harness_failed`: reached `true` becomes `false` (item 8).
+  - E-22: `records_tests::the_rails_migration_upgrades_cycle_06bs_store`, the `failed:harness_failed` row and its doc: the migrated `reached_host` 1 becomes 0 (item 8, ruling M-2).
+  - E-23: `records_tests::counts_follow_the_rules`, row `failed:harness_failed`: a counted run becomes an uncounted one (item 8).
+  - E-24: `rails_tests::the_rails`, the new row `two_harness_failures` (item 8).
+  - E-25: the harness argument added to the calls of `status_of` in `status_tests` (5) and of `survey_at` in `notices_tests` (1) (item 4).
+  - E-26: CLI `dispatcher_tests::run_refuses_before_the_lock_in_order_and_creates_nothing`: the `--once` and `--until-idle` refusal rows are removed, and the new test `once_and_until_idle_reach_the_librarys_until_and_are_not_refused` replaces them (item 5).
+  - E-27: `tests/cli/factory.rs`: `factory_run_once_is_not_available_yet`, `factory_run_until_idle_is_not_available_yet` and their helper removed (item 5).
+  - E-28: `tests/mutation_contract.rs`: the reason for `command_unavailable`, and `DATA_ROOTS` 93 becomes 94 (items 5 and 7).
+  - E-29: `tests/cli/inventory.rs::the_catalog_and_the_rfc_taxonomies_name_the_same_verbs`: 100 becomes 101 (item 7).
+  - E-30: `tests/cli/exits.rs` and `tests/cli/collaboration_exits.rs`: the reasons and doc comment of `command_unavailable`, text only (item 9).
+  - E-31: CLI `dispatcher_tests::status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name` also reads the first reading of `status --watch` (item 4).
+  - E-32: `help_root.json`: the "Arrives with Cycle 07" sentence is removed from the summaries of `--once` and `--until-idle` (item 5).
+  - E-33: `choose_tests::a_ticket_with_an_unended_run_is_not_chosen`, the "failed in the harness" row and the comment under it: `(false, false)` becomes `(true, true)` (ruling M-3).
+  - E-34: `rails_tests::stuck_and_the_baseline_follow_the_ends`, ruling 3-2's table: `failed:harness_failed` no longer moves the baseline (ruling M-3).
+  - E-35: `rails_tests::the_rails`, the new row `a_timeout_during_prepare` (ruling M-4).
+  - E-36: `run_tests`, the new test host `HostKind::PatientPrepare` (ruling M-4).
+  - E-37: CLI `dispatcher_tests::a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock`: rows for `--once` and `--until-idle` added (review M-8).
+  - E-38: doc comments only, with no expectation changed: `run_tests::a_host_that_fails`, `a_pack_out_that_fails`, `HarnessEnd::Failed` and the new CLI test (review M-6 and M-8).
+  - E-39: CLI `dispatcher_tests::a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock`: the rows for `--once` and `--until-idle` also assert that nothing is created (re-review N-4).
+- These earlier entries are superseded by the merge and kept as written:
+  - ruling 10-6, where it says production has no host before Cycle 07;
+  - D-1a's claims 4 and 6, and D-1b's claims 64, 67 and 108;
+  - D-2a's claim 194 and D-2b's claim 196;
+  - Task 12's note on the texts that name Cycle 07.
+- Review: one review on the most capable model, of the merge commit as a remerge diff and of the commits after it.
+  - Spec met on items 1 to 9 and on ruling M-3. Quality approved with fixes: 0 Critical, 1 Important (I-1, ruling M-4), 10 Minor.
+  - M-1 to M-8 were fixed in fix round 2. M-9, the managed documents, was done by the controller: the Cycle document and the design. The one sentence of Cycle 07's Cycle document that this branch makes false (the Known Limit "No timeout yet") is corrected after the close, with the other promotions. M-10, this Cycle's SSH case against Cycle 07's `prepare_worker` and `pack_worker`, was run.
+  - Fix round 2's scoped re-review on the most capable model: I-1 and M-1 to M-8 addressed; 0 Critical, 0 Important, 4 new Minor (N-1 to N-4: two comments that stated the old rule, a missing note on the `stop --now` paragraph, an undocumented limit for a `prepare` that always outlasts the timeout, and two rows that did not assert that nothing is created).
+  - The text round `0e7583be` fixed all four. Its scoped re-review: N-1 to N-4 addressed; 0 Critical, 0 Important, 1 new Minor (N-5: the `stop --now` note said such a run counts for nothing, where it counts toward the host's backoff). N-5 was fixed by the controller with the reviewer's wording, in `604693ef`, an RFC sentence only.
+- Gate runs at `afb17e7b`, the owner's narrower set (decision 16), 2026-12-11, 05:32 to 07:03, all through Devenv:
+  - The static gates (fmt, check, clippy `-D warnings`): clean.
+  - `--lib factory::`: 229 passed (17 min).
+  - `--bin manyhands-cli`: 394 passed.
+  - `--test cli`: 551 passed.
+  - `--test mutation_contract`: 53 passed.
+  - `--test read_contract`: 74 passed.
+  - `--test remote_polling factory_publishes_and_closes_over_ssh -- --exact`: 1 SSH case passed (the review's M-10).
+  - `--test mutation_remote`: 811 SSH cases passed (52 min).
+  - `--test cli_remote`: 167 SSH cases passed (13.5 min).
+  - An earlier run at `f3d4670d` passed the static gates and `--lib factory::` (229) before the review's fixes, and was stopped there.
+  - The text round `0e7583be` changed comments, RFC text and one CLI test. That test passed by exact name, and fmt and clippy were clean. The set was not run again.
