@@ -79,10 +79,19 @@ pub(super) fn ended_at_restart(run: &RunProgress) -> RunEnded {
 
 /// What the end the host reports is recorded as (R-17): the ending the
 /// dispatcher gave the run, whatever the host says it ended with, unless the
-/// host reports the rate limit.
+/// host reports the rate limit, or an end that did not reach the host (merge
+/// fix round 2, I-1, the controller's ruling M-4): a run the dispatcher ended
+/// while the host was still preparing it, or before its harness launched,
+/// reports `failed:prepare_failed` (Cycle 07, R-24) and its harness never ran,
+/// so it keeps that end, as the restart path's `failed:not_this_run` does,
+/// instead of being charged to the ticket as a `stopped` or `timed_out` run
+/// that used up its trigger. The `ending` column still holds the dispatcher's.
+/// Such a run is a start failure, so it counts toward the host's backoff as
+/// any failure to start does.
 pub(super) fn recorded_end(run: &RunProgress, reported: RunEnded) -> RunEnded {
     match (run.ending, &reported) {
         (_, RunEnded::RateLimited) | (None, _) => reported,
+        (Some(_), _) if !reported.reached_host() => reported,
         (Some(ending), _) => ended_by(ending),
     }
 }

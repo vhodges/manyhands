@@ -220,6 +220,10 @@ fn the_rails() {
             a_run_past_the_timeout,
         ),
         (
+            "a run the timeout ended while its host was still preparing it, whose host then reports failed:prepare_failed: recorded failed:prepare_failed, not reached, its ending timed_out, not counted",
+            a_timeout_during_prepare,
+        ),
+        (
             "control: a run short of the timeout is not ended",
             a_run_short_of_the_timeout,
         ),
@@ -390,6 +394,56 @@ fn a_run_past_the_timeout(checks: &mut Checks) {
         "it counts, as a run that made no commit",
         (counted.runs, counted.no_commit_in_a_row),
         (1, 1),
+    );
+}
+
+/// Fix round 2, I-1 (the controller's ruling M-4): under Cycle 07's host a run
+/// the dispatcher ends during `prepare` reports `failed:prepare_failed`. Its
+/// harness never ran, so the end the host reports is the one recorded (the
+/// `ending` column keeps the dispatcher's), the run did not reach the host,
+/// and it is not counted: not toward `max_runs` and not as a run without a
+/// commit.
+fn a_timeout_during_prepare(checks: &mut Checks) {
+    let (rw, ticket) = world(&["Ada"]);
+    let skew = Arc::new(SkewClock::default());
+    forget_graces();
+    let config = with_rails(&rw, rails(1, 1));
+    let opts = Opts::new()
+        .host(HostKind::PatientPrepare)
+        .config(config)
+        .skew(&skew);
+    let ticks = drive(&rw, opts, |dispatcher| {
+        let mut ticks = vec![dispatcher.tick()];
+        skew.skip(61);
+        ticks.push(dispatcher.tick());
+        ticks.push(dispatcher.tick());
+        ticks
+    });
+    let progress = rw.run(1);
+    checks.equal(
+        "the host was asked once; the run is recorded as the host reported it, with the dispatcher's ending kept, and did not reach the host",
+        (
+            graces(),
+            progress.ended.clone(),
+            progress.ending,
+            progress.reached_host,
+        ),
+        (
+            vec![END_GRACE],
+            Some(RunEnded::Failed("prepare_failed".to_owned())),
+            Some(Ending::TimedOut),
+            false,
+        ),
+    );
+    checks.equal(
+        "it is not counted toward max_runs (1) or as a run without a commit, and the ticket is not stuck",
+        (counts(&rw, &ticket), stuck_of(&rw, &ticket)),
+        (TicketCounts::default(), None),
+    );
+    checks.equal(
+        "ending_run is printed once, with the cause",
+        ending_runs(&events_of(&ticks)),
+        vec![("Ada".to_owned(), 1, Ending::TimedOut)],
     );
 }
 

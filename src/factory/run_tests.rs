@@ -1014,6 +1014,10 @@ pub(super) enum HostKind {
     /// The run is prepared, run and packed out as `Instant`'s is, and ends
     /// `RateLimited`.
     RateLimited,
+    /// The run is still being prepared, as under Cycle 07's host: it reports
+    /// no end until it is asked to end, and then `Failed(PrepareFailed)`,
+    /// holding nothing of the run (`pack_out` answers `NotThisRun`).
+    PatientPrepare,
     /// The first run reports a failure to prepare, as `PrepareFails`' does,
     /// and every run after is `Instant`'s (Cycle 06c, Task 12).
     FirstFails,
@@ -1129,6 +1133,36 @@ impl WorkerRun for PatientRun {
     fn end(&mut self, grace: Duration) {
         GRACES.with(|graces| graces.borrow_mut().push(grace));
         self.ended = true;
+    }
+}
+
+/// A host whose runs are still being prepared until they are asked to end
+/// (`PatientPrepare`): then they report `Failed(PrepareFailed)`, as Cycle 07's
+/// `SandboxRun` does for an `end` during `prepare` (R-24).
+struct UnpreparedHost;
+
+impl WorkerHost for UnpreparedHost {
+    fn start(&mut self, _: &RunRequest) -> Result<Box<dyn WorkerRun>, super::HostFailure> {
+        Ok(Box::new(UnpreparedRun(false)))
+    }
+
+    fn pack_out(&mut self, _: &RunRequest) -> Result<(), super::HostFailure> {
+        Err(super::HostFailure::NotThisRun)
+    }
+}
+
+/// The run of an [`UnpreparedHost`]: whether it was asked to end.
+struct UnpreparedRun(bool);
+
+impl WorkerRun for UnpreparedRun {
+    fn finished(&mut self) -> Option<RunEnd> {
+        self.0
+            .then_some(RunEnd::Failed(super::HostFailure::PrepareFailed))
+    }
+
+    fn end(&mut self, grace: Duration) {
+        GRACES.with(|graces| graces.borrow_mut().push(grace));
+        self.0 = true;
     }
 }
 
@@ -1417,6 +1451,7 @@ pub(super) fn drive<R>(
             HostKind::RateLimited => {
                 Box::new(TestHost::new(harness_of(opts.script)).rate_limited())
             }
+            HostKind::PatientPrepare => Box::new(UnpreparedHost),
             HostKind::FirstFails => Box::new(FirstFails {
                 first: TestHost::new(harness()).failing_at(FailAt::Prepare),
                 rest: TestHost::new(harness_of(opts.script)),
