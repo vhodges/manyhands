@@ -3066,13 +3066,13 @@
           {
             "name": "--once",
             "required": false,
-            "summary": "Run one tick and stop. Arrives with Cycle 06b.",
+            "summary": "Run until one run that reached the host has ended, then stop.",
             "value": null
           },
           {
             "name": "--until-idle",
             "required": false,
-            "summary": "Run until every worker is idle, then stop. Arrives with Cycle 06b.",
+            "summary": "Run until nothing is left to do, then stop.",
             "value": null
           }
         ],
@@ -3087,12 +3087,12 @@
           {
             "name": "--now",
             "required": false,
-            "summary": "Stop as stop does, after the tick in progress; Cycle 06b gives --now its own meaning.",
+            "summary": "Stop as stop does, and end the runs in progress, each with a grace of 60 seconds.",
             "value": null
           }
         ],
         "repository": "refused",
-        "summary": "Ask the running dispatcher to stop after the tick in progress; --now does the same in this release."
+        "summary": "Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress."
       },
       {
         "available": true,
@@ -3102,18 +3102,41 @@
           {
             "name": "--watch",
             "required": false,
-            "summary": "Keep showing the status as it changes. Arrives with Cycle 06b.",
+            "summary": "Keep showing the status as it changes, until interrupted.",
             "value": null
           },
           {
             "name": "--id",
             "required": false,
-            "summary": "Show one ticket's history in the factory. Arrives with Cycle 06b.",
+            "summary": "Show one ticket's holder, marks, counted runs and runs in the factory.",
             "value": "ticket"
           }
         ],
         "repository": "refused",
         "summary": "Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running."
+      },
+      {
+        "available": true,
+        "command": "factory check",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted."
+      },
+      {
+        "available": true,
+        "command": "factory clear",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--id",
+            "required": true,
+            "summary": "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
+            "value": "ticket"
+          }
+        ],
+        "repository": "refused",
+        "summary": "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it."
       }
     ]
   },

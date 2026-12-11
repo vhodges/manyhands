@@ -3,8 +3,11 @@ use std::path::{Path, PathBuf};
 use manyhands::{
     canonical::ItemId,
     factory::{
-        Candidate, ConfigProblem, ConfigProblemCode, FactoryStatus, FactoryStore, IdleReason,
-        PauseReason, RepositoryState, RepositoryStatus, SkipReason, StopKind, WorkerStatus,
+        BackoffStatus, Candidate, ClearStatus, ConfigProblem, ConfigProblemCode, FactoryStatus,
+        FactoryStore, FlagDetail, FlagSubjectStatus, IdleReason, NixTrust, PauseReason,
+        RepositoryState, RepositoryStatus, RepositoryUrl, RunDetail, RunEnded, RunKind, RunOutcome,
+        RunStatus, RunStep, SkipReason, StepChange, StopKind, TicketChange, TicketCounts,
+        TicketPark, TicketStatus, TicketStuck, WorkerStatus,
     },
     repository::ProcessProbe,
 };
@@ -13,6 +16,11 @@ use time::OffsetDateTime;
 
 use super::*;
 use crate::{catalog, parse};
+
+/// The checker the published schemas are tested with.
+#[allow(dead_code)]
+#[path = "../../../tests/support/schema.rs"]
+mod schema;
 
 /// A probe that finds every process, or none.
 struct Probe(bool);
@@ -173,6 +181,7 @@ fn built_by_hand() -> FactoryStatus {
                 state: RepositoryState::Ready,
                 skip: None,
                 last_poll: Some(("ok".to_owned(), "2026-12-08T10:00:05.000000000Z".to_owned())),
+                clone_change: None,
             },
             RepositoryStatus {
                 name: "odd \"one\"".to_owned(),
@@ -180,6 +189,7 @@ fn built_by_hand() -> FactoryStatus {
                 state: RepositoryState::CloneMissing,
                 skip: Some(SkipReason::CloneMissing),
                 last_poll: None,
+                clone_change: None,
             },
         ],
         others: vec!["/srv/other\u{1b}[31m".to_owned()],
@@ -208,6 +218,16 @@ fn built_by_hand() -> FactoryStatus {
             "skip:odd".to_owned(),
             "the clone \\ is \"missing\"\u{202e}".to_owned(),
         )],
+        told_to: vec![(
+            "skip:odd".to_owned(),
+            "operator".to_owned(),
+            "the clone \\ is \"missing\"\u{202e}".to_owned(),
+        )],
+        runs: Vec::new(),
+        tickets: Vec::new(),
+        backoffs: Vec::new(),
+        clears: Vec::new(),
+        ticket: None,
     }
 }
 
@@ -235,14 +255,16 @@ fn a_status_built_by_hand_is_published_member_by_member() {
                     "url": "ssh://git@example.com/org/main.git",
                     "state": "ready",
                     "skip": null,
-                    "last_poll": {"code": "ok", "at": "2026-12-08T10:00:05.000000000Z"}
+                    "last_poll": {"code": "ok", "at": "2026-12-08T10:00:05.000000000Z"},
+                    "clone_change": null
                 },
                 {
                     "name": "odd \"one\"",
                     "url": "ssh://git@example.com/org/odd.git",
                     "state": "clone_missing",
                     "skip": "clone_missing",
-                    "last_poll": null
+                    "last_poll": null,
+                    "clone_change": null
                 }
             ],
             "others": ["/srv/other\u{1b}[31m"],
@@ -272,8 +294,14 @@ fn a_status_built_by_hand_is_published_member_by_member() {
             "paused": [{"agent": "build", "repository": "main", "reason": "workflow_waiting"}],
             "told": [{
                 "subject": "skip:odd",
+                "recipient": "operator",
                 "reason": "the clone \\ is \"missing\"\u{202e}"
-            }]
+            }],
+            "runs": [],
+            "tickets": [],
+            "backoffs": [],
+            "clears": [],
+            "ticket": null
         })
     );
 }
@@ -290,13 +318,13 @@ fn a_status_built_by_hand_is_rendered_as_escaped_lines() {
             "factory directory=\"/srv/factory\" set_up=true modes_ok=false\n",
             "dispatcher running=true stopped_cleanly=null started_at=\"2026-12-08T10:00:00.000000000Z\" lock_held_elsewhere=false lock_invalid=true\n",
             "problem key=\"repository[1].url\" code=invalid_url\n",
-            "repository name=\"main\" url=\"ssh://git@example.com/org/main.git\" state=ready skip=null last_poll_code=\"ok\" last_poll_at=\"2026-12-08T10:00:05.000000000Z\"\n",
-            "repository name=\"odd \\\"one\\\"\" url=\"ssh://git@example.com/org/odd.git\" state=clone_missing skip=clone_missing last_poll=null\n",
+            "repository name=\"main\" url=\"ssh://git@example.com/org/main.git\" state=ready skip=null clone_change=null last_poll_code=\"ok\" last_poll_at=\"2026-12-08T10:00:05.000000000Z\"\n",
+            "repository name=\"odd \\\"one\\\"\" url=\"ssh://git@example.com/org/odd.git\" state=clone_missing skip=clone_missing clone_change=null last_poll=null\n",
             "other root=\"/srv/other\\u{1b}[31m\"\n",
             "worker name=\"builder 1\" agent=\"build\" holds=\"01M4CC0VMTTNKVYS6XWQG4CK2A\" idle=null would_take_repository=\"main\" would_take_ticket=\"01M4CC0VMTTNKVYS6XWQG4CK2A\" would_take_slug=\"mh-vh-k9x2b\" would_take_title=null would_take_priority=1\n",
             "worker name=\"builder 2\" agent=\"build\" holds=null idle=nothing_matches would_take=null\n",
             "paused agent=\"build\" repository=\"main\" reason=workflow_waiting\n",
-            "told subject=\"skip:odd\" reason=\"the clone \\\\ is \\\"missing\\\"\\u{202e}\"\n",
+            "told subject=\"skip:odd\" recipient=\"operator\" reason=\"the clone \\\\ is \\\"missing\\\"\\u{202e}\"\n",
         )
     );
     assert!(human.notes.is_empty(), "{:?}", human.notes);
@@ -321,6 +349,12 @@ fn a_status_of_nothing_set_up_is_one_note_and_two_lines() {
         workers: Vec::new(),
         paused: Vec::new(),
         told: Vec::new(),
+        told_to: Vec::new(),
+        runs: Vec::new(),
+        tickets: Vec::new(),
+        backoffs: Vec::new(),
+        clears: Vec::new(),
+        ticket: None,
     };
     let human = status_text(&status);
     assert_eq!(
@@ -521,39 +555,404 @@ fn entries_of_data(directory: &Path) -> Vec<String> {
     }
 }
 
-/// `--watch` and `--id` of `factory status` are catalogued and answer
-/// `command_unavailable` before the directory is read, whatever it holds.
+// --- `--watch` (K-11, R-27) ---
+
+/// A status with a member of each kind of this Cycle's: a run at `step` and
+/// `elapsed` seconds old, a flagged ticket, a backoff, a clear and the detail
+/// of a ticket.
+fn busy_status(step: RunStep, elapsed: i64) -> FactoryStatus {
+    let mut status = built_by_hand();
+    status.repositories[1].clone_change = Some("invalid_path".to_owned());
+    status.runs = vec![RunStatus {
+        run: 7,
+        repository: "main".to_owned(),
+        ticket: TICKET.to_owned(),
+        worker: "Ada".to_owned(),
+        agent: "build".to_owned(),
+        kind: RunKind::Run,
+        step,
+        began_at: "2026-12-08T10:00:00.000000000Z".to_owned(),
+        elapsed_seconds: elapsed,
+        counted_runs: 2,
+        last_result: Some("published".to_owned()),
+    }];
+    status.tickets = vec![TicketStatus {
+        repository: "main".to_owned(),
+        ticket: TICKET.to_owned(),
+        flagged: Some(MarkStatus {
+            run: 5,
+            reason: "forbidden_path".to_owned(),
+        }),
+        parked: None,
+        stuck: Some(MarkStatus {
+            run: 6,
+            reason: "max_runs".to_owned(),
+        }),
+        counted_runs: 2,
+        last_result: None,
+    }];
+    status.backoffs = vec![BackoffStatus {
+        worker: "Ada".to_owned(),
+        reason: "rate_limited".to_owned(),
+        until: "2026-12-08T11:00:00.000000000Z".to_owned(),
+    }];
+    status.clears = vec![ClearStatus {
+        request: 4,
+        ticket: TICKET.to_owned(),
+        requested_at: "2026-12-08T10:30:00.000000000Z".to_owned(),
+    }];
+    status.ticket = Some(TicketDetail {
+        repositories: vec!["main".to_owned()],
+        holder: Some("Ada".to_owned()),
+        flag: Some(FlagDetail {
+            run: 5,
+            rule: "3".to_owned(),
+            reason: "forbidden_path".to_owned(),
+            subject: Some(FlagSubjectStatus {
+                kind: "path".to_owned(),
+                value: "a/b.txt".to_owned(),
+            }),
+        }),
+        park: Some(TicketPark {
+            run: 5,
+            reason: "conflict".to_owned(),
+            path: Some("docs/x.md".to_owned()),
+        }),
+        stuck: Some(TicketStuck {
+            run: 6,
+            reason: "max_runs".to_owned(),
+        }),
+        counts: TicketCounts {
+            runs: 2,
+            no_commit_in_a_row: 1,
+            counted_after: 0,
+            last_result: Some("no_change".to_owned()),
+        },
+        runs: vec![RunDetail {
+            run: 7,
+            kind: RunKind::Run,
+            agent: "build".to_owned(),
+            worker: "Ada".to_owned(),
+            step,
+            ended: Some("exited:0".to_owned()),
+            outcome: Some("published".to_owned()),
+            action: Some("notify".to_owned()),
+            result: Some("notified".to_owned()),
+            reason: None,
+            began_at: "2026-12-08T10:00:00.000000000Z".to_owned(),
+            ended_at: None,
+        }],
+    });
+    status
+}
+
+/// A reading of `factory status` with `busy_status`, as the handler answers
+/// it in JSON or in words.
+fn reading(json: bool, step: RunStep, elapsed: i64) -> Output {
+    let status = busy_status(step, elapsed);
+    let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
+    envelope_output(json, &envelope, |_| status_text(&status))
+}
+
+/// A failed reading: the answer of a status whose factory directory cannot be
+/// told.
+fn failed_reading(json: bool) -> Output {
+    failure_output(
+        json,
+        &ReadError::new(ResultCode::InvalidPath).to_envelope("factory status"),
+        None,
+    )
+}
+
+/// Four readings, two of which differ only in their elapsed seconds, print
+/// three times; Ctrl-C ends the watch with `ok`; each wait is a second, and
+/// nothing waits in real time. In JSON each print is one envelope on one line.
 #[test]
-fn status_watch_and_id_answer_command_unavailable_before_reading() {
+fn watch_prints_on_change_until_interrupted() {
+    for json in [true, false] {
+        let steps = [
+            (RunStep::Running, 5),
+            (RunStep::Running, 6),
+            (RunStep::Returned, 7),
+            (RunStep::Passed, 8),
+        ];
+        let mut script = steps
+            .iter()
+            .map(|(step, elapsed)| reading(json, *step, *elapsed))
+            .collect::<Vec<_>>()
+            .into_iter();
+        let expected: Vec<u8> = [0, 2, 3]
+            .into_iter()
+            .flat_map(|n| reading(json, steps[n].0, steps[n].1).stdout)
+            .collect();
+        let reads = Cell::new(0);
+        let waits = RefCell::new(Vec::new());
+        let mut out = Vec::new();
+        let output = watch(
+            &mut || {
+                reads.set(reads.get() + 1);
+                script.next().expect("no reading after the interrupt")
+            },
+            &mut |wait| waits.borrow_mut().push(wait),
+            &|| reads.get() == 4,
+            &mut out,
+            json,
+        );
+        assert_eq!(output.status, 0, "json {json}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap(),
+            String::from_utf8(expected).unwrap(),
+            "json {json}"
+        );
+        assert_eq!(*waits.borrow(), vec![Duration::from_secs(1); 3]);
+        if json {
+            let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            for line in lines {
+                let value: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(value["code"], "ok", "{value}");
+                assert_eq!(value["data"]["runs"][0]["run"], 7, "{value}");
+            }
+        }
+    }
+
+    // A press during the wait ends it without another reading.
+    let pressed = Cell::new(false);
+    let reads = Cell::new(0);
+    let mut out = Vec::new();
+    let output = watch(
+        &mut || {
+            reads.set(reads.get() + 1);
+            reading(true, RunStep::Running, 1)
+        },
+        &mut |_| pressed.set(true),
+        &|| pressed.get(),
+        &mut out,
+        true,
+    );
+    assert_eq!((output.status, reads.get()), (0, 1));
+    assert_eq!(out, reading(true, RunStep::Running, 1).stdout);
+}
+
+/// A reading that is not `ok` is printed and ends the watch with its code,
+/// whatever follows it.
+#[test]
+fn watch_ends_on_a_failed_reading() {
+    for json in [true, false] {
+        let mut script = vec![reading(json, RunStep::Running, 5), failed_reading(json)].into_iter();
+        let waits = Cell::new(0);
+        let mut out = Vec::new();
+        let output = watch(
+            &mut || script.next().expect("no reading after a failure"),
+            &mut |_| waits.set(waits.get() + 1),
+            &|| false,
+            &mut out,
+            json,
+        );
+        let failure = failed_reading(json);
+        assert_ne!(failure.status, 0);
+        assert_eq!(output.status, failure.status, "json {json}");
+        assert_eq!(waits.get(), 1, "json {json}");
+        let mut printed = reading(json, RunStep::Running, 5).stdout;
+        printed.extend(&failure.stdout);
+        assert_eq!(out, printed, "json {json}");
+        // What a failure says on standard error is the watch's own answer.
+        assert_eq!(output.stderr, failure.stderr, "json {json}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+/// A service with no factory directory cannot tell where to read: the first
+/// reading is `invalid_path`, printed, and nothing waits.
+#[test]
+fn watch_of_an_undeterminable_directory_ends_with_invalid_path() {
     let own = tempfile::tempdir().unwrap();
-    let parent = tempfile::tempdir().unwrap();
-    let directory = parent.path().join("factory");
-    for flags in [vec!["--watch"], vec!["--id", TICKET]] {
-        let mut args = vec!["status"];
-        args.extend(flags);
-        let output = factory_status(
-            &service_for(own.path(), &directory),
-            &session(true),
-            &matches(&args),
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    for json in [true, false] {
+        let mut out = Vec::new();
+        let output = answer_watch(
+            &service,
+            json,
+            &matches(&["status", "--watch"]),
             None,
             &Probe(false),
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut out,
+                sleep: &mut |_| panic!("a failed reading waits for nothing"),
+                interrupted: &|| false,
+            },
         );
+        assert_eq!(output.status, 2, "json {json}");
+        if json {
+            let value: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(value["code"], "invalid_path", "{value}");
+            assert_eq!(value["command"], "factory status", "{value}");
+        } else {
+            assert!(out.is_empty());
+            assert!(!output.stderr.is_empty());
+        }
+    }
+}
+
+/// `--id` answers the ticket's detail from the store, and `item_not_found`
+/// for a ticket it does not hold, a directory that is not there included
+/// (R-26); the populated answer is valid against the published schema.
+#[test]
+fn status_id_gives_a_tickets_detail_and_item_not_found_otherwise() {
+    let own = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let lock = directory.path().join("absent.lock");
+    let source = RepositoryUrl::parse("ssh://git@example.com/org/main.git").unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let ticket: ItemId = TICKET.parse().unwrap();
+    let at = |seconds: i64| OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).unwrap();
+    let run = store
+        .start_run(&source, &ticket, "build", "Ada", RunKind::Run, at(0))
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            at(60),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::NoChange),
+                reached_host: Some(true),
+                ticket: vec![TicketChange::Stuck(TicketStuck {
+                    run,
+                    reason: "max_runs".to_owned(),
+                })],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let ask = |json: bool, directory: &Path, id: &str| {
+        factory_status(
+            &service_for(own.path(), directory),
+            &session(json),
+            &matches(&["status", "--id", id]),
+            Some(&lock),
+            &Probe(false),
+        )
+    };
+
+    let value = envelope(&ask(true, directory.path(), TICKET));
+    assert_eq!(value["code"], "ok", "{value}");
+    let detail = &value["data"]["ticket"];
+    assert_eq!(detail["repositories"], json!([source.as_str()]), "{value}");
+    assert_eq!(detail["holder"], "Ada", "{value}");
+    assert_eq!(detail["stuck"], json!({"run": run, "reason": "max_runs"}));
+    assert_eq!(detail["counts"]["runs"], 1, "{value}");
+    assert_eq!(detail["runs"][0]["run"], run, "{value}");
+    assert_eq!(detail["runs"][0]["outcome"], "no_change", "{value}");
+    schema::check_published("factory_status.schema.json", &value["data"]).unwrap();
+    let human = ask(false, directory.path(), TICKET);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.contains("detail_stuck run=1 reason=\"max_runs\"\n"),
+        "{text}"
+    );
+    assert!(text.contains("detail_run run=1 kind=run"), "{text}");
+
+    let other = "01M999J875TP4688RBGRS8NT7W";
+    let parent = tempfile::tempdir().unwrap();
+    let missing = parent.path().join("absent");
+    for (directory, id) in [(directory.path(), other), (missing.as_path(), TICKET)] {
+        let output = ask(true, directory, id);
         let value = envelope(&output);
-        assert_eq!(value["code"], "command_unavailable", "{value}");
-        assert_eq!(value["command"], "factory status", "{value}");
+        assert_eq!(value["code"], "item_not_found", "{value}");
+        assert_eq!(value["scope"]["item_id"], id, "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
         assert_eq!(output.status, 2);
     }
-    let human = factory_status(
-        &service_for(own.path(), &directory),
-        &session(false),
-        &matches(&["status", "--watch"]),
-        None,
-        &Probe(false),
+    assert!(!missing.exists(), "the directory was created");
+    let value = envelope(&ask(true, directory.path(), "not-an-id"));
+    assert_eq!(value["code"], "invalid_id", "{value}");
+}
+
+/// A populated status in every member is valid against the schema.
+#[test]
+fn a_populated_status_is_valid_against_the_published_schema() {
+    let data = serde_json::to_value(status_data(&busy_status(RunStep::Running, 3))).unwrap();
+    schema::check_published("factory_status.schema.json", &data).unwrap();
+    assert_eq!(data["runs"][0]["counted_runs"], 2, "{data}");
+    assert_eq!(data["backoffs"][0]["reason"], "rate_limited", "{data}");
+    assert_eq!(
+        data["tickets"][0]["flagged"]["reason"], "forbidden_path",
+        "{data}"
     );
-    assert!(
-        String::from_utf8(human.stderr)
-            .unwrap()
-            .contains("factory status --watch arrives with Cycle 06b"),
+    assert_eq!(data["clears"][0]["request"], 4, "{data}");
+    assert_eq!(data["ticket"]["flag"]["subject"]["kind"], "path", "{data}");
+}
+
+/// The lines of this Cycle's members: a run, a marked ticket, a backoff, a
+/// clear and the detail block of `--id`, each a word and `name=value` pairs.
+#[test]
+fn a_busy_status_is_rendered_as_lines_for_its_new_members() {
+    let text = status_text(&busy_status(RunStep::Running, 5)).stdout;
+    let lines: Vec<&str> = text.lines().collect();
+    let line = |word: &str| -> Vec<&str> {
+        lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with(&format!("{word} ")))
+            .collect()
+    };
+    assert_eq!(
+        line("run"),
+        [format!(
+            "run run=7 repository=\"main\" ticket=\"{TICKET}\" worker=\"Ada\" agent=\"build\" kind=run step=running began_at=\"2026-12-08T10:00:00.000000000Z\" elapsed_seconds=5 counted_runs=2 last_result=\"published\""
+        )]
+    );
+    assert_eq!(
+        line("ticket"),
+        [format!(
+            "ticket repository=\"main\" ticket=\"{TICKET}\" flagged_run=5 flagged_reason=\"forbidden_path\" parked=null stuck_run=6 stuck_reason=\"max_runs\" counted_runs=2 last_result=null"
+        )]
+    );
+    assert_eq!(
+        line("backoff"),
+        ["backoff worker=\"Ada\" reason=\"rate_limited\" until=\"2026-12-08T11:00:00.000000000Z\""]
+    );
+    assert_eq!(
+        line("clear"),
+        [format!(
+            "clear request=4 ticket=\"{TICKET}\" requested_at=\"2026-12-08T10:30:00.000000000Z\""
+        )]
+    );
+    assert_eq!(
+        line("detail"),
+        [
+            "detail holder=\"Ada\" runs=2 no_commit_in_a_row=1 counted_after=0 last_result=\"no_change\""
+        ]
+    );
+    assert_eq!(
+        line("detail_flag"),
+        [
+            "detail_flag run=5 rule=\"3\" reason=\"forbidden_path\" subject_kind=\"path\" subject=\"a/b.txt\""
+        ]
+    );
+    assert_eq!(
+        line("detail_park"),
+        ["detail_park run=5 reason=\"conflict\" path=\"docs/x.md\""]
+    );
+    assert_eq!(
+        line("detail_stuck"),
+        ["detail_stuck run=6 reason=\"max_runs\""]
+    );
+    assert_eq!(
+        line("detail_run"),
+        [
+            "detail_run run=7 kind=run agent=\"build\" worker=\"Ada\" step=running ended=\"exited:0\" outcome=\"published\" action=\"notify\" result=\"notified\" reason=null began_at=\"2026-12-08T10:00:00.000000000Z\" ended_at=null"
+        ]
+    );
+    assert_eq!(
+        line("detail_repository"),
+        ["detail_repository name=\"main\""]
     );
 }
 
@@ -561,7 +960,7 @@ fn status_watch_and_id_answer_command_unavailable_before_reading() {
 /// unlocking read does, stop and status are plain reads (decision 11).
 #[test]
 fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
-    let kinds: Vec<_> = ["setup", "run", "stop", "status"]
+    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check"]
         .map(|verb| catalog::find("factory", verb).unwrap().kind)
         .to_vec();
     assert_eq!(
@@ -570,9 +969,281 @@ fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
             catalog::Kind::UnlockingRead,
             catalog::Kind::UnlockingRead,
             catalog::Kind::Read,
+            catalog::Kind::Read,
             catalog::Kind::Read
         ]
     );
+}
+
+// --- factory check ---
+
+/// `factory check` as the handler answers it, with a stand-in for the checks
+/// that records what it was given: the answer, and how often and with what the
+/// checks were run.
+fn check_of(
+    service: &RepositoryService,
+    json: bool,
+    home: Option<PathBuf>,
+) -> (Output, Vec<CheckInput>) {
+    let (output, given, _) = check_with(service, json, home, "/tools".into(), NixTrust::Unknown);
+    (output, given)
+}
+
+/// [`check_of`] with the `PATH` the check is given and the answer the Nix
+/// daemon gives, and how often it was asked.
+fn check_with(
+    service: &RepositoryService,
+    json: bool,
+    home: Option<PathBuf>,
+    path: OsString,
+    answer: NixTrust,
+) -> (Output, Vec<CheckInput>, usize) {
+    use manyhands::factory::{Check, CheckState};
+    let given = std::cell::RefCell::new(Vec::new());
+    let asked = std::cell::Cell::new(0);
+    let mut run = |input: &CheckInput| {
+        given.borrow_mut().push(input.clone());
+        CheckReport {
+            ready: false,
+            checks: vec![
+                Check {
+                    name: "bwrap",
+                    state: CheckState::Ok,
+                    reason: "bwrap was found on PATH".to_owned(),
+                },
+                Check {
+                    name: "pasta",
+                    state: CheckState::Missing,
+                    reason: "pasta was not found on PATH".to_owned(),
+                },
+            ],
+        }
+    };
+    let mut nix = |_: bool, _: &OsStr| {
+        asked.set(asked.get() + 1);
+        answer
+    };
+    let output = answer_check(
+        service,
+        &session(json),
+        &mut CheckEnvironment {
+            path,
+            passed: vec![(OsString::from("A"), OsString::from("1"))],
+            home,
+            program: PathBuf::from("/bin/the-program"),
+            nix: &mut nix,
+            run: &mut run,
+        },
+    );
+    (output, given.into_inner(), asked.get())
+}
+
+/// `factory check` refuses before it runs a check when no factory directory
+/// or home can be determined, or `factory.toml` has a problem other than a
+/// missing file, each with `factory run`'s data; otherwise it answers `ok`
+/// with the report as data, one line a check in the human form, and creates
+/// nothing in the directory.
+#[test]
+fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
+    let own = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let home = Some(home.path().to_owned());
+
+    // No factory directory, and no home: `invalid_path`, nothing run.
+    let no_directory = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    let there = tempfile::tempdir().unwrap();
+    let service = service_for(own.path(), there.path());
+    for (service, home, label) in [
+        (&no_directory, home.clone(), "no factory directory"),
+        (&service, None, "no home"),
+    ] {
+        let (output, given) = check_of(service, true, home);
+        let value = envelope(&output);
+        assert_eq!(output.status, 2, "{label}: {value}");
+        assert_eq!(value["code"], "invalid_path", "{label}: {value}");
+        assert_eq!(value["command"], "factory check", "{label}: {value}");
+        assert_eq!(value["data"]["code"], "invalid_path", "{label}: {value}");
+        assert_eq!(value["data"]["path"], Value::Null, "{label}: {value}");
+        assert_eq!(value["data"]["problems"], json!([]), "{label}: {value}");
+        assert!(given.is_empty(), "{label}: the checks ran");
+    }
+
+    // A `factory.toml` with a problem: `invalid_configuration`, nothing run.
+    std::fs::write(there.path().join("factory.toml"), "repository = [\n").unwrap();
+    let (output, given) = check_of(&service, true, home.clone());
+    let value = envelope(&output);
+    assert_eq!(output.status, 3, "{value}");
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    assert_eq!(value["data"]["code"], "invalid_configuration", "{value}");
+    assert_eq!(
+        value["data"]["problems"],
+        json!([{"key": "factory.toml", "code": "not_toml"}]),
+        "{value}"
+    );
+    assert!(given.is_empty());
+    std::fs::remove_file(there.path().join("factory.toml")).unwrap();
+
+    // No `factory.toml` is the defaults, in a directory that is there or not.
+    let absent = there.path().join("absent");
+    for directory in [there.path().to_owned(), absent.clone()] {
+        let service = service_for(own.path(), &directory);
+        let before = entries(there.path());
+        let (output, given) = check_of(&service, true, home.clone());
+        let value = envelope(&output);
+        assert_eq!(output.status, 0, "{value}");
+        assert_eq!(value["code"], "ok", "{value}");
+        assert_eq!(value["command"], "factory check", "{value}");
+        assert_eq!(
+            value["data"],
+            json!({
+                "ready": false,
+                "checks": [
+                    {"name": "bwrap", "state": "ok", "reason": "bwrap was found on PATH"},
+                    {"name": "pasta", "state": "missing", "reason": "pasta was not found on PATH"},
+                ],
+            }),
+            "{value}"
+        );
+        let [input] = given.as_slice() else {
+            panic!("the checks ran once: {}", given.len());
+        };
+        assert!(!input.nix_daemon);
+        assert_eq!(input.nix, manyhands::factory::NixTrust::NoDaemon);
+        assert!(input.sandbox_paths.is_empty());
+        assert_eq!(input.allowed, Some(Vec::new()));
+        assert_eq!(input.directory, directory);
+        assert_eq!(input.path, OsString::from("/tools"));
+        assert_eq!(input.passed, [(OsString::from("A"), OsString::from("1"))]);
+        assert_eq!(input.home, home.clone().unwrap());
+        assert_eq!(input.data_directory.as_deref(), Some(own.path()));
+        assert_eq!(input.limit, Duration::from_secs(60));
+        assert_eq!(entries(there.path()), before, "a check created a file");
+        assert!(!absent.exists(), "the factory directory was made");
+
+        // The human form is one line a check.
+        let (output, _) = check_of(&service, false, home.clone());
+        assert_eq!(output.status, 0);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "bwrap          ok       bwrap was found on PATH",
+                "pasta          missing  pasta was not found on PATH"
+            ]
+        );
+    }
+}
+
+/// The Nix daemon is asked only when `nix_daemon` is true and the three tools
+/// are found, so that no wait comes before a check that is skipped; its answer
+/// reaches the checks.
+#[cfg(unix)]
+#[test]
+fn check_asks_the_nix_daemon_only_when_the_checks_will_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let home = Some(tempfile::tempdir().unwrap().path().to_owned());
+    let tools = tempfile::tempdir().unwrap();
+    for tool in ["bwrap", "pasta", "ip"] {
+        let path = tools.path().join(tool);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let none = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let service = service_for(own.path(), directory.path());
+    let configuration = |nix_daemon: bool| {
+        format!(
+            "operator = \"Ada Lovelace <ada@example.com>\"\nnix_daemon = {nix_daemon}\n\
+             [[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n"
+        )
+    };
+    for (daemon, path, answer, asks, expected) in [
+        // No tool: nothing is asked, the check will be skipped.
+        (true, none.path(), NixTrust::Trusted, 0, NixTrust::NoDaemon),
+        // The tools are there: one question, its answer reaches the checks.
+        (
+            true,
+            tools.path(),
+            NixTrust::Untrusted,
+            1,
+            NixTrust::Untrusted,
+        ),
+        (true, tools.path(), NixTrust::Trusted, 1, NixTrust::Trusted),
+        (true, tools.path(), NixTrust::Unknown, 1, NixTrust::Unknown),
+        // `nix_daemon = false` asks nothing.
+        (
+            false,
+            tools.path(),
+            NixTrust::Trusted,
+            0,
+            NixTrust::NoDaemon,
+        ),
+    ] {
+        std::fs::write(directory.path().join("factory.toml"), configuration(daemon)).unwrap();
+        let (output, given, asked) = check_with(
+            &service,
+            true,
+            home.clone(),
+            path.as_os_str().to_owned(),
+            answer,
+        );
+        assert_eq!(output.status, 0, "{daemon} {path:?}");
+        let [input] = given.as_slice() else {
+            panic!("the checks ran once");
+        };
+        assert_eq!(asked, asks, "{daemon} {path:?} {answer:?}");
+        assert_eq!(input.nix, expected, "{daemon} {path:?} {answer:?}");
+        assert_eq!(input.nix_daemon, daemon);
+    }
+}
+
+/// What the configuration says reaches the checks: `sandbox_paths` as written,
+/// the entries `refuse_sandbox_paths` allows, none when it refuses one.
+#[cfg(unix)]
+#[test]
+fn check_is_given_the_sandbox_paths_the_configuration_names() {
+    let own = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let home = Some(home.path().to_owned());
+    // Not under `/tmp`, which no entry may lie in: a folder of the build's
+    // own, which is ignored by Git.
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    std::fs::create_dir_all(&here).unwrap();
+    let toolchains = tempfile::tempdir_in(&here).unwrap();
+    let toolchains = std::fs::canonicalize(toolchains.path()).unwrap();
+    let directory = tempfile::tempdir_in(&here).unwrap();
+    std::fs::create_dir(directory.path().join("clones")).unwrap();
+    let service = service_for(own.path(), directory.path());
+    let configuration = |entry: &Path| {
+        format!(
+            "operator = \"Ada Lovelace <ada@example.com>\"\nsandbox_paths = [{:?}]\n\
+             [[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n",
+            entry.to_str().unwrap()
+        )
+    };
+    for (entry, allowed) in [
+        (toolchains.clone(), Some(vec![toolchains.clone()])),
+        // Inside the factory directory: refused.
+        (directory.path().join("clones"), None),
+        // Not there: left out, for the check to fail on.
+        (toolchains.join("absent"), Some(Vec::new())),
+    ] {
+        std::fs::write(directory.path().join("factory.toml"), configuration(&entry)).unwrap();
+        let (output, given) = check_of(&service, true, home.clone());
+        assert_eq!(output.status, 0, "{entry:?}");
+        let [input] = given.as_slice() else {
+            panic!("the checks ran once");
+        };
+        assert_eq!(
+            input.sandbox_paths,
+            std::slice::from_ref(&entry),
+            "{entry:?}"
+        );
+        assert_eq!(input.allowed, allowed, "{entry:?}");
+    }
 }
 
 // --- the terminal setup ---
@@ -839,6 +1510,32 @@ fn made_factory(parent: &Path) -> PathBuf {
     directory
 }
 
+/// A sandbox that can start (E-12): settings for a host that these tests
+/// never ask to start a run, so no tool is run.
+#[cfg(target_os = "linux")]
+fn passing_sandbox(query: &SandboxQuery<'_>) -> Result<SandboxSettings, SandboxRefusal> {
+    Ok(SandboxSettings {
+        directory: query.directory.to_owned(),
+        tools: manyhands::factory::Tools {
+            bwrap: PathBuf::from("/nonexistent/bwrap"),
+            pasta: PathBuf::from("/nonexistent/pasta"),
+            ip: PathBuf::from("/nonexistent/ip"),
+        },
+        program: manyhands::factory::WorkerProgram::production(PathBuf::from(
+            "/nonexistent/manyhands-cli",
+        )),
+        harnesses: std::collections::BTreeMap::new(),
+        read_only: Vec::new(),
+        nix: manyhands::factory::NixSetting::Off,
+        uid: 0,
+        gid: 0,
+        passed: Vec::new(),
+        clock: Arc::new(manyhands::repository::SystemClock),
+        sleep: Box::new(|_| {}),
+        pack_deadline: std::time::Duration::from_secs(600),
+    })
+}
+
 /// A run that writes its events to `out` and never waits or is interrupted.
 fn run_with(
     directory: &Path,
@@ -862,6 +1559,8 @@ fn run_with(
             out,
             sleep: &mut sleep,
             window: &|work| work(&|| false),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
         },
     )
 }
@@ -891,20 +1590,6 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
 
     // Every row: (directory, flags, code, exit status, the human sentence).
     let rows: Vec<(&Path, Vec<&str>, &str, i32, &str)> = vec![
-        (
-            absent.as_path(),
-            vec!["--once"],
-            "command_unavailable",
-            2,
-            "factory run --once arrives with Cycle 06b.",
-        ),
-        (
-            absent.as_path(),
-            vec!["--until-idle"],
-            "command_unavailable",
-            2,
-            "factory run --until-idle arrives with Cycle 06b.",
-        ),
         (
             absent.as_path(),
             vec!["--dry-run", "--once"],
@@ -978,7 +1663,7 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
                     "{value}"
                 );
             }
-            "command_unavailable" | "usage_error" => {
+            "usage_error" => {
                 assert!(
                     data["reason"]
                         .as_str()
@@ -1012,6 +1697,80 @@ fn run_refuses_before_the_lock_in_order_and_creates_nothing() {
         );
         assert_eq!(directory.is_dir().then(|| entries(directory)), inside);
     }
+}
+
+/// `--once` and `--until-idle` are not refused (merge item 5): each reaches
+/// the library's `until` with its own value (the `--once` half of the run
+/// below stops at its interrupt whatever `Until` it is given, so it cannot tell
+/// `OneRun` from `Stopped` at this layer: that needs a run that reaches the
+/// host, and `until_of` pins the value), and a run given `--until-idle`
+/// over a factory with nothing to do stops after its first tick for `idle`,
+/// with the code `ok`, without ever waiting (the sleeper panics). The
+/// library's own loop is tested by Cycle 06c's `until_tests`.
+#[cfg(unix)]
+#[test]
+fn once_and_until_idle_reach_the_librarys_until_and_are_not_refused() {
+    for (flags, once, until_idle, until) in [
+        (vec![], false, false, Until::Stopped),
+        (vec!["--once"], true, false, Until::OneRun),
+        (vec!["--until-idle"], false, true, Until::Idle),
+    ] {
+        let given = matches(&[&["run"][..], &flags[..]].concat());
+        assert_eq!(
+            until_of(given.get_flag("once"), given.get_flag("until-idle")),
+            until,
+            "{flags:?}"
+        );
+        assert_eq!(
+            (given.get_flag("once"), given.get_flag("until-idle")),
+            (once, until_idle)
+        );
+    }
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let mut out = Recorder::default();
+    let answered = run_with(
+        &directory,
+        &["--until-idle"],
+        true,
+        Some(&lock),
+        &Probe(false),
+        &mut out,
+    );
+    assert!(answered.stdout.is_empty() && answered.stderr.is_empty());
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    assert_eq!(events[0]["event"], "started", "{events:?}");
+    let stopped = events.last().unwrap();
+    assert_eq!(stopped["event"], "stopped", "{events:?}");
+    assert_eq!(stopped["reason"], "idle", "{events:?}");
+    assert_eq!(stopped["code"], "ok", "{events:?}");
+    drop(manyhands::factory::FactoryLock::acquire(&lock).expect("the lock was released"));
+
+    // `--once` is no refusal either: it starts and, with no run to wait for,
+    // goes on until an interrupt.
+    let own = tempfile::tempdir().unwrap();
+    let mut out = Recorder::default();
+    let mut sleep = |_: std::time::Duration| {};
+    let answered = answer_run(
+        &service_for(own.path(), &directory),
+        &mut session(true),
+        &matches(&["run", "--once"]),
+        Some(&lock),
+        &Probe(false),
+        &mut RunEnvironment {
+            out: &mut out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| true),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
+        },
+    );
+    assert_eq!(answered.status, 0);
+    let events = lines(&out.bytes);
+    assert_eq!(events[0]["event"], "started", "{events:?}");
+    assert_eq!(events.last().unwrap()["reason"], "interrupt", "{events:?}");
 }
 
 /// The directory and each folder must be a private directory and no link
@@ -1233,6 +1992,8 @@ fn an_interrupt_stops_a_run_after_its_first_tick() {
             out: &mut out,
             sleep: &mut sleep,
             window: &|work| work(&|| true),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
         },
     );
     assert_eq!(answered.status, 0);
@@ -1462,5 +2223,773 @@ fn platform_unsupported_is_one_blocked_envelope() {
         assert_eq!(value["command"], verb, "{value}");
         assert_eq!(value["data"], Value::Null, "{value}");
         assert_eq!(output.status, 3);
+    }
+}
+
+/// A service with no factory directory cannot be asked to clear anything: the
+/// answer is `invalid_path`, as `factory status` gives, before the store is
+/// looked for. A malformed ID is `invalid_id`, before the directory is looked
+/// at. In process, since `MANYHANDS_FACTORY_DIR` empty fails at startup and
+/// unset falls back to the account's own directory, which no test may read.
+#[test]
+fn clear_of_an_undeterminable_directory_is_invalid_path() {
+    let own = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    for (id, code) in [(TICKET, "invalid_path"), ("not-a-ulid", "invalid_id")] {
+        let output = factory_clear(
+            &service,
+            &session(true),
+            &matches(&["clear", "--id", id]),
+            &Probe(true),
+        );
+        assert_eq!(output.status, 2, "{id}");
+        let value = envelope(&output);
+        assert_eq!(value["code"], code, "{value}");
+        assert_eq!(value["command"], "factory clear", "{value}");
+        assert_eq!(value["data"], Value::Null, "{value}");
+    }
+}
+
+// --- factory run given its host (Wave 07 Cycle 07, K-14, design Part H) ---
+
+/// `factory run` with `sandbox` as the machine's check, its events in `out`.
+#[cfg(target_os = "linux")]
+fn run_with_sandbox(
+    directory: &Path,
+    flags: &[&str],
+    json: bool,
+    lock: &Path,
+    out: &mut dyn std::io::Write,
+    interrupted: bool,
+    sandbox: &mut SandboxCheck<'_>,
+) -> Output {
+    let own = tempfile::tempdir().unwrap();
+    let mut args = vec!["run"];
+    args.extend_from_slice(flags);
+    let mut sleep = |_: std::time::Duration| {};
+    answer_run(
+        &service_for(own.path(), directory),
+        &mut session(json),
+        &matches(&args),
+        Some(lock),
+        &Probe(false),
+        &mut RunEnvironment {
+            out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| interrupted),
+            sandbox,
+        },
+    )
+}
+
+/// A refusing sandbox check, and how often it was asked.
+#[cfg(target_os = "linux")]
+fn refusing(
+    asked: &std::cell::Cell<usize>,
+    check: &'static str,
+    reason: &'static str,
+) -> impl FnMut(&SandboxQuery<'_>) -> Result<SandboxSettings, SandboxRefusal> {
+    move |_| {
+        asked.set(asked.get() + 1);
+        Err(SandboxRefusal {
+            check,
+            reason: reason.to_owned(),
+        })
+    }
+}
+
+/// A refusing stand-in answers `sandbox_unavailable` before the lock (R-12):
+/// with a lock another holds, in one envelope of `factory_run`'s data, `path`
+/// null, `reason` naming the check and no path, `problems` the
+/// `invalid_sandbox_path` ones when `sandbox_paths` is the cause; no event, no
+/// store, nothing created. It is asked after the directory and its folders and
+/// the file, never before, and once, with what the machine gives it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock() {
+    let parent = tempfile::tempdir().unwrap();
+    let lock = parent.path().join("run.lock");
+    let held = manyhands::factory::FactoryLock::acquire(&lock).unwrap();
+    let holder = parent.path().join("holder");
+    std::fs::create_dir(&holder).unwrap();
+    let directory = made_factory(&holder);
+    let refused_paths = parent.path().join("refused paths");
+    std::fs::create_dir(&refused_paths).unwrap();
+    let with_paths = made_factory(&refused_paths);
+    std::fs::write(
+        with_paths.join("factory.toml"),
+        format!("sandbox_paths = [\"/proc\"]\n{CONFIGURATION}"),
+    )
+    .unwrap();
+
+    // Every row: (directory, the check and its reason, the problems).
+    let proc_problem = json!([{"key": "sandbox_paths[0]", "code": "invalid_sandbox_path"}]);
+    let rows = [
+        (
+            &directory,
+            "bwrap",
+            "bwrap was not found on PATH",
+            json!([]),
+        ),
+        (&directory, "sandbox", "the sandbox check failed", json!([])),
+        (
+            &with_paths,
+            "sandbox_paths",
+            "the sandbox_paths check failed",
+            proc_problem,
+        ),
+    ];
+    for (directory, check, reason, problems) in rows {
+        let before = (entries(parent.path()), entries(directory));
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            directory,
+            &[],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, check, reason),
+        );
+        let value = envelope(&answered);
+        assert_eq!(value["code"], "sandbox_unavailable", "{check}: {value}");
+        assert_eq!(value["command"], "factory run", "{value}");
+        assert_eq!(value["data"]["code"], "sandbox_unavailable", "{value}");
+        assert_eq!(value["data"]["path"], Value::Null, "{value}");
+        assert_eq!(value["data"]["reason"], reason, "{value}");
+        assert_eq!(value["data"]["problems"], problems, "{check}: {value}");
+        assert_eq!(answered.status, 3, "{check}");
+        assert_eq!(asked.get(), 1, "{check}: asked once");
+        assert!(out.bytes.is_empty(), "an event was written for {check}");
+
+        let human = run_with_sandbox(
+            directory,
+            &[],
+            false,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, check, reason),
+        );
+        assert_eq!(human.status, 3, "{check}");
+        assert!(human.stdout.is_empty());
+        let stderr = String::from_utf8(human.stderr).unwrap();
+        assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert_eq!((entries(parent.path()), entries(directory)), before);
+    }
+    // `--once` and `--until-idle` run the same path, so they are refused in the
+    // same way and at the same place (merge item 5, review M-8).
+    for flag in ["--once", "--until-idle"] {
+        let before = (entries(parent.path()), entries(&directory));
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            &directory,
+            &[flag],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "bwrap was not found on PATH"),
+        );
+        let value = envelope(&answered);
+        assert_eq!(value["code"], "sandbox_unavailable", "{flag}: {value}");
+        assert_eq!(answered.status, 3, "{flag}");
+        assert_eq!(asked.get(), 1, "{flag}: asked once");
+        assert!(out.bytes.is_empty(), "an event was written for {flag}");
+        assert_eq!(
+            (entries(parent.path()), entries(&directory)),
+            before,
+            "{flag} created something"
+        );
+    }
+    // The lock is still held: the answer came before it was asked for.
+    assert!(manyhands::factory::FactoryLock::acquire(&lock).is_err());
+    drop(held);
+
+    // What comes before the sandbox is answered without asking it.
+    let empty = parent.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let broken = parent.path().join("broken");
+    std::fs::create_dir(&broken).unwrap();
+    let no_logs = made_factory(&broken);
+    std::fs::remove_dir(no_logs.join("logs")).unwrap();
+    for (directory, code) in [
+        (&empty, "invalid_configuration"),
+        (&no_logs, "invalid_path"),
+    ] {
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            directory,
+            &[],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "never"),
+        );
+        assert_eq!(envelope(&answered)["code"], code);
+        assert_eq!(asked.get(), 0, "{code}: the sandbox was asked");
+    }
+
+    // A sandbox that passes is given the directory, the configuration and
+    // the operator's data directory, and the run goes on to the lock.
+    let seen = std::cell::RefCell::new(None);
+    let mut out = Recorder::default();
+    let mut passing = |query: &SandboxQuery<'_>| {
+        *seen.borrow_mut() = Some((
+            query.directory.to_owned(),
+            query.config.operator.clone(),
+            query.data_directory.to_owned(),
+        ));
+        passing_sandbox(query)
+    };
+    let answered = run_with_sandbox(&directory, &[], true, &lock, &mut out, true, &mut passing);
+    assert_eq!(answered.status, 0);
+    let (given, operator, data) = seen.borrow().clone().expect("the sandbox was asked");
+    assert_eq!(given, std::path::absolute(&directory).unwrap());
+    assert_eq!(operator, "Ada Lovelace <ada@example.com>");
+    assert!(
+        data.is_absolute() && data != directory.join("data"),
+        "{data:?}"
+    );
+    let events = lines(&out.bytes);
+    assert_eq!(events.last().unwrap()["reason"], "interrupt", "{events:?}");
+}
+
+/// `--dry-run` asks nothing of the sandbox: a check that refuses is never
+/// asked, and the dry run's events are written as without one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dry_run_never_asks_the_sandbox() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let asked = std::cell::Cell::new(0);
+    let mut out = Recorder::default();
+    let answered = run_with_sandbox(
+        &directory,
+        &["--dry-run"],
+        true,
+        &lock,
+        &mut out,
+        false,
+        &mut refusing(&asked, "bwrap", "bwrap was not found on PATH"),
+    );
+    assert_eq!(answered.status, 0, "{:?}", answered.stdout);
+    assert_eq!(asked.get(), 0, "a dry run asked the sandbox");
+    let events = lines(&out.bytes);
+    assert_eq!(events.last().unwrap()["reason"], "dry_run", "{events:?}");
+}
+
+/// A set-up factory with one repository, `x`, serving one agent,
+/// `implementer`, whose harness is `claude`, and its worker `Ada`;
+/// `harness_tables` follows the agents in `factory.toml`. The repository is a
+/// clone of a local upstream whose remote is an SSH URL nothing contacts.
+#[cfg(target_os = "linux")]
+fn factory_with_an_agent(parent: &Path, harness_tables: &str) -> PathBuf {
+    use manyhands::{
+        factory::{
+            AGENTS_DIRECTORY, ApprovedBy, DefinitionDigest, PriorState, RepositoryUrl,
+            WORKFLOW_PATH, prepare_directory, record_fetch,
+        },
+        repository::{
+            CommitIdentity, EnableRepositoryOutcome, EnableRepositoryRequest, OperationId,
+            RefreshRepositoryRequest,
+        },
+    };
+    let directory = parent.join("factory");
+    prepare_directory(&directory).unwrap();
+    let url = "ssh://git@example.invalid/x.git";
+    let operator = "Olive Operator <olive@example.com>";
+    std::fs::write(
+        directory.join("factory.toml"),
+        format!(
+            "operator = \"{operator}\"\n\n[[repository]]\nname = \"x\"\nurl = \"{url}\"\n\n[agents.implementer]\nworkers = [\"Ada\"]\n{harness_tables}"
+        ),
+    )
+    .unwrap();
+
+    let workflow = format!(
+        "statuses = [\"open\", \"review_ready\", \"merge_approved\"]\napproval = \"merge_approved\"\nserves = [{url:?}]\n"
+    );
+    let agent = "---\nharness: claude\ntake:\n  - queue: [build]\n---\nWork on {ticket}.\n";
+    let ticket = "01ARZ3NDEKTSV4RRFFQ69G5FD0";
+    let ticket_text = format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: {ticket}\ntitle: Build it\ntype: task\nstatus: open\nqueue: build\n---\nBody.\n"
+    );
+    let agent_path = format!("{AGENTS_DIRECTORY}/implementer.md");
+    let ticket_path = format!(".manyhands/tickets/{ticket}/ticket.md");
+    let files = [
+        (
+            ".manyhands/config.toml".to_owned(),
+            "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n"
+                .to_owned(),
+        ),
+        (WORKFLOW_PATH.to_owned(), workflow.clone()),
+        (agent_path.clone(), agent.to_owned()),
+        (ticket_path, ticket_text),
+    ];
+    let upstream = parent.join("upstream.git");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    let bare = git2::Repository::init_opts(&upstream, &options).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    for (path, text) in &files {
+        index
+            .add(&git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0o100644,
+                uid: 0,
+                gid: 0,
+                file_size: text.len() as u32,
+                id: bare.blob(text.as_bytes()).unwrap(),
+                flags: 0,
+                flags_extended: 0,
+                path: path.as_bytes().to_vec(),
+            })
+            .unwrap();
+    }
+    let tree = bare.find_tree(index.write_tree_to(&bare).unwrap()).unwrap();
+    let signature = git2::Signature::new(
+        "Fixture",
+        "fixture@example.invalid",
+        &git2::Time::new(1_700_000_000, 0),
+    )
+    .unwrap();
+    bare.commit(
+        Some("refs/heads/main"),
+        &signature,
+        &signature,
+        "fixture",
+        &tree,
+        &[],
+    )
+    .unwrap();
+    let clone = directory.join("clones").join("x");
+    let repository = git2::build::RepoBuilder::new()
+        .clone(upstream.to_str().unwrap(), &clone)
+        .unwrap();
+    repository.remote_set_url("origin", url).unwrap();
+
+    let service = RepositoryService::open_at(&directory.join("data")).unwrap();
+    let enabled = service
+        .enable(EnableRepositoryRequest {
+            root: clone.clone(),
+            primary_branch: "main".to_owned(),
+            identity: Some(CommitIdentity {
+                name: "Manyhands Factory".to_owned(),
+                email: "noreply@manyhands.invalid".to_owned(),
+            }),
+            operation_id: OperationId::new(),
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            enabled,
+            EnableRepositoryOutcome::Enabled { .. }
+                | EnableRepositoryOutcome::AlreadyEnabled
+                | EnableRepositoryOutcome::IndexPending(_)
+        ),
+        "the clone registers: {enabled:?}"
+    );
+    service
+        .refresh_repository(RefreshRepositoryRequest {
+            root: clone.clone(),
+            operation_id: OperationId::new(),
+        })
+        .unwrap();
+    let store = FactoryStore::open_or_create(&directory).unwrap();
+    let source = RepositoryUrl::parse(url).unwrap();
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    store
+        .register_repository(&source, "x", &clone.to_string_lossy(), now)
+        .unwrap();
+    store.confirm_ci(&source, operator, now).unwrap();
+    for (path, text) in [(WORKFLOW_PATH, workflow.as_str()), (&agent_path, agent)] {
+        store
+            .approve(
+                &source,
+                path,
+                text.as_bytes(),
+                DefinitionDigest::of(text.as_bytes()),
+                PriorState::Absent,
+                ApprovedBy::Approve,
+                now,
+            )
+            .unwrap();
+    }
+    record_fetch(&store, &repository, &source, "origin", "main").unwrap();
+    let baseline = store.current_sequence().unwrap();
+    store.set_up(&source, baseline, now).unwrap();
+    directory
+}
+
+/// The agents the status and a dry run show as paused for `harness_unavailable`.
+#[cfg(target_os = "linux")]
+fn harness_pauses(value: &Value) -> Vec<(String, String)> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["reason"] == "harness_unavailable")
+        .map(|entry| {
+            (
+                entry["agent"].as_str().unwrap().to_owned(),
+                entry["repository"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// `factory status` and `factory run --dry-run` give the dispatcher the
+/// harnesses this machine can run (K-12): an agent whose harness
+/// `factory.toml` does not name shows as paused with `harness_unavailable`,
+/// one it names, whose program the sandbox finds, does not, and one it names
+/// with a program that is nowhere does.
+#[cfg(target_os = "linux")]
+#[test]
+fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name() {
+    let unavailable = vec![("implementer".to_owned(), "x".to_owned())];
+    let runnable = "\n[harness.claude]\ncommand = [\"/bin/sh\", \"-c\", \"{prompt}\"]\n";
+    let missing = "\n[harness.claude]\ncommand = [\"/nonexistent/claude\", \"{prompt}\"]\n";
+    for (tables, paused, label) in [
+        ("", unavailable.clone(), "no harness table"),
+        (missing, unavailable, "a program that is nowhere"),
+        (runnable, Vec::new(), "a program the sandbox finds"),
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let parent = std::fs::canonicalize(parent.path()).unwrap();
+        let directory = factory_with_an_agent(&parent, tables);
+        let lock = parent.join("run.lock");
+
+        let status = envelope(&status_of(&directory, &lock, true));
+        assert_eq!(status["code"], "ok", "{label}: {status}");
+        assert_eq!(status["data"]["problems"], json!([]), "{label}: {status}");
+        assert_eq!(
+            harness_pauses(&status["data"]["paused"]),
+            paused,
+            "{label}: {status}"
+        );
+        let human = String::from_utf8(status_of(&directory, &lock, false).stdout).unwrap();
+        assert_eq!(
+            human.contains(
+                "paused agent=\"implementer\" repository=\"x\" reason=harness_unavailable\n"
+            ),
+            !paused.is_empty(),
+            "{label}: {human}"
+        );
+
+        // `--watch` is given the same harness set (merge item 4): its first
+        // reading, before the interrupt it is given, shows the same pauses.
+        let own = tempfile::tempdir().unwrap();
+        let mut watched = Vec::new();
+        let ended = answer_watch(
+            &service_for(own.path(), &directory),
+            true,
+            &matches(&["status", "--watch"]),
+            Some(&lock),
+            &Probe(false),
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut watched,
+                sleep: &mut |_| panic!("an interrupted watch waits for nothing"),
+                interrupted: &|| true,
+            },
+        );
+        assert_eq!(ended.status, 0, "{label}");
+        let reading: Value = serde_json::from_slice(&watched).unwrap();
+        assert_eq!(
+            harness_pauses(&reading["data"]["paused"]),
+            paused,
+            "{label}: {reading}"
+        );
+
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            &directory,
+            &["--dry-run"],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "never"),
+        );
+        assert_eq!(answered.status, 0, "{label}");
+        let events = lines(&out.bytes);
+        let events_paused: Vec<(String, String)> = events
+            .iter()
+            .filter(|event| event["event"] == "paused" && event["reason"] == "harness_unavailable")
+            .map(|event| {
+                (
+                    event["agent"].as_str().unwrap().to_owned(),
+                    event["repository"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(events_paused, paused, "{label}: {events:?}");
+    }
+}
+
+/// A `PATH` of one folder holding `bwrap`, `pasta` and `ip`, as empty
+/// executable files (the settings only name them; nothing here runs one).
+#[cfg(target_os = "linux")]
+fn path_with_fake_tools(folder: &Path) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    for tool in ["bwrap", "pasta", "ip"] {
+        let file = folder.join(tool);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    folder.as_os_str().to_owned()
+}
+
+/// A report whose checks are `names` with their `states`, and a reason each
+/// that a probe's finding would make: it holds an address and a path.
+#[cfg(target_os = "linux")]
+fn report_of(states: &[(&'static str, manyhands::factory::CheckState)]) -> CheckReport {
+    let checks: Vec<manyhands::factory::Check> = states
+        .iter()
+        .map(|(name, state)| manyhands::factory::Check {
+            name,
+            state: *state,
+            reason: "reached 192.168.1.7 and /home/ada/.ssh".to_owned(),
+        })
+        .collect();
+    CheckReport {
+        ready: checks
+            .iter()
+            .all(|check| check.state == manyhands::factory::CheckState::Ok),
+        checks,
+    }
+}
+
+/// The production check's part that is not a process (R-20, R-25): it asks
+/// the Nix daemon only when `nix_daemon` is true and the tools are found,
+/// gives the start check what `factory check` gives its own, names only the
+/// failed check in its refusal (a probe's finding can hold a host address),
+/// and builds the host's settings when the check passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_production_sandbox_check_names_only_the_check_that_failed() {
+    use manyhands::factory::{
+        CheckState::{Failed, Ok as Passed},
+        NixSetting,
+    };
+    let parent = tempfile::tempdir().unwrap();
+    let directory = parent.path().join("factory");
+    let home = parent.path().join("home");
+    let data = parent.path().join("data");
+    let tools = parent.path().join("tools");
+    let empty = parent.path().join("empty");
+    for folder in [&home, &data, &tools, &empty] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let with_tools = path_with_fake_tools(&tools);
+    let program = Path::new("/the/worker");
+    let configured = |nix_daemon: bool, harness: Option<&str>| {
+        let mut config = FactoryConfig::without_file();
+        config.nix_daemon = nix_daemon;
+        config.harnesses = harness
+            .map(|name| manyhands::factory::HarnessSpec {
+                name: name.to_owned(),
+                command: vec!["/bin/sh".to_owned(), "{prompt}".to_owned()],
+                model_args: Vec::new(),
+            })
+            .into_iter()
+            .collect();
+        config
+    };
+    let all_ok: Vec<_> = [
+        "bwrap",
+        "pasta",
+        "ip",
+        "nix_daemon",
+        "sandbox_paths",
+        "sandbox",
+    ]
+    .into_iter()
+    .map(|name| (name, Passed))
+    .collect();
+
+    // Every row: (PATH, nix_daemon, what the nix query answers, the report's
+    // states, the refusal's check and reason or None for settings).
+    type Row = (
+        std::ffi::OsString,
+        bool,
+        NixTrust,
+        Vec<(&'static str, manyhands::factory::CheckState)>,
+        Option<(&'static str, &'static str)>,
+    );
+    let rows: Vec<(&str, Row)> = vec![
+        (
+            "no tool: the real check, nothing asked of nix",
+            (
+                empty.as_os_str().to_owned(),
+                true,
+                NixTrust::Trusted,
+                Vec::new(),
+                Some(("bwrap", "bwrap was not found on PATH")),
+            ),
+        ),
+        (
+            "the daemon trusts the operator",
+            (
+                with_tools.clone(),
+                true,
+                NixTrust::Trusted,
+                vec![
+                    ("bwrap", Passed),
+                    ("pasta", Passed),
+                    ("ip", Passed),
+                    ("nix_daemon", Failed),
+                ],
+                Some(("nix_daemon", "the nix_daemon check failed")),
+            ),
+        ),
+        (
+            "a probe's finding is not published",
+            (
+                with_tools.clone(),
+                false,
+                NixTrust::NoDaemon,
+                [all_ok.clone(), vec![("loopback", Failed)]].concat(),
+                Some(("loopback", "the loopback check failed")),
+            ),
+        ),
+        (
+            "the sandbox did not start",
+            (
+                with_tools.clone(),
+                false,
+                NixTrust::NoDaemon,
+                vec![
+                    ("bwrap", Passed),
+                    ("pasta", Passed),
+                    ("ip", Passed),
+                    ("nix_daemon", Passed),
+                    ("sandbox_paths", Passed),
+                    ("sandbox", Failed),
+                ],
+                Some(("sandbox", "the sandbox check failed")),
+            ),
+        ),
+        (
+            "passes with no daemon",
+            (
+                with_tools.clone(),
+                false,
+                NixTrust::NoDaemon,
+                all_ok.clone(),
+                None,
+            ),
+        ),
+        (
+            "passes with an untrusted daemon",
+            (
+                with_tools.clone(),
+                true,
+                NixTrust::Untrusted,
+                all_ok.clone(),
+                None,
+            ),
+        ),
+    ];
+    for (label, (path, nix_daemon, trust, states, refusal)) in rows {
+        let config = configured(nix_daemon, Some("claude"));
+        let asked_nix = std::cell::Cell::new(0);
+        let started = std::cell::RefCell::new(None);
+        let mut nix = |daemon: bool, _: &OsStr| {
+            asked_nix.set(asked_nix.get() + 1);
+            assert!(daemon, "nix is asked only for nix_daemon");
+            trust
+        };
+        let mut start = |input: &CheckInput| {
+            *started.borrow_mut() = Some((input.nix, input.nix_daemon, input.directory.clone()));
+            report_of(&states)
+        };
+        let mut real_start = |input: &CheckInput| {
+            manyhands::factory::check(input, &mut |_| {}, &manyhands::repository::SystemClock)
+        };
+        let query = SandboxQuery {
+            directory: &directory,
+            config: &config,
+            path: &path,
+            home: Some(&home),
+            data_directory: &data,
+        };
+        let no_tools = states.is_empty();
+        let answer = sandbox_settings(
+            &query,
+            program,
+            &[],
+            &mut nix,
+            if no_tools {
+                &mut real_start
+            } else {
+                &mut start
+            },
+        );
+        match (answer, refusal) {
+            (Err(refused), Some((check, reason))) => {
+                assert_eq!(
+                    refused,
+                    SandboxRefusal {
+                        check,
+                        reason: reason.to_owned()
+                    },
+                    "{label}"
+                );
+                for text in [&refused.check.to_owned(), &refused.reason] {
+                    assert!(
+                        !text.contains("192.168") && !text.contains('/'),
+                        "{label}: {text}"
+                    );
+                }
+            }
+            (Ok(settings), None) => {
+                assert_eq!(settings.directory, directory, "{label}");
+                assert_eq!(
+                    settings.nix,
+                    if trust == NixTrust::Untrusted {
+                        NixSetting::Untrusted
+                    } else {
+                        NixSetting::Off
+                    },
+                    "{label}"
+                );
+                assert_eq!(settings.tools.bwrap, tools.join("bwrap"), "{label}");
+                assert_eq!(settings.tools.pasta, tools.join("pasta"), "{label}");
+                assert_eq!(settings.tools.ip, tools.join("ip"), "{label}");
+                assert_eq!(
+                    settings.harnesses.keys().collect::<Vec<_>>(),
+                    ["claude"],
+                    "{label}"
+                );
+                assert!(settings.read_only.is_empty(), "{label}");
+                let seen = started.borrow().clone().expect("the start check ran");
+                assert_eq!(seen.0, trust, "{label}: the trust it was given");
+                assert_eq!(seen.1, nix_daemon, "{label}");
+            }
+            (answer, refusal) => panic!(
+                "{label}: {} against {refusal:?}",
+                if answer.is_ok() {
+                    "settings"
+                } else {
+                    "a refusal"
+                }
+            ),
+        }
+        let expected_asked = usize::from(nix_daemon && !no_tools);
+        assert_eq!(asked_nix.get(), expected_asked, "{label}: asks of nix");
     }
 }

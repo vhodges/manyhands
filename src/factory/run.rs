@@ -52,6 +52,7 @@ use git2::{Oid, Repository};
 use time::OffsetDateTime;
 
 use super::dispatcher::{EventKind, Publisher, StopReason, is_key_code};
+use super::rails;
 use super::records::stamp;
 use super::setup::CloneFacts;
 use super::{
@@ -67,9 +68,10 @@ use crate::canonical::{
     fields::{TicketFields, ticket_fields},
 };
 use crate::repository::{
-    BringIn, BringInApplied, BringInPlan, Clock, ClosureFilter, OperationId, PresenceFilter,
-    ReadinessState, RepositoryErrorKind, RepositoryService, RequestId, TicketFilter, TicketOrder,
-    WorkerRecordOutcome, WorkerRecordRequest, WorkerRecordValue, repository_error_code,
+    BringIn, BringInApplied, BringInPlan, Clock, ClosureFilter, ClosureTips, OperationId,
+    PresenceFilter, ReadinessState, RepositoryErrorKind, RepositoryService, RequestId,
+    TicketFilter, TicketOrder, WorkerRecordOutcome, WorkerRecordRequest, WorkerRecordValue,
+    repository_error_code,
 };
 use crate::results::{FailureClass, ResultCode};
 
@@ -108,11 +110,11 @@ impl Repo {
         format!("refs/heads/manyhands/ticket/{ticket}")
     }
 
-    fn published_branch(&self, ticket: &ItemId) -> String {
+    pub(super) fn published_branch(&self, ticket: &ItemId) -> String {
         format!("refs/remotes/{}/manyhands/ticket/{ticket}", self.remote)
     }
 
-    fn published_primary(&self) -> String {
+    pub(super) fn published_primary(&self) -> String {
         format!("refs/remotes/{}/{}", self.remote, self.primary)
     }
 
@@ -195,6 +197,10 @@ pub(super) struct Report {
     pub events: Vec<EventKind>,
     pub told: Vec<Voiced>,
     pub stop: Option<StopReason>,
+    /// The recordings made, in order: a repository's name and whether Git
+    /// could read its clone (K-14, carried finding 1). A clone that fails
+    /// Cycle 05's checks is neither.
+    pub recordings: Vec<(String, bool)>,
 }
 
 /// Where a step stands after a piece of its work.
@@ -337,6 +343,7 @@ fn recorded(env: &RunEnv<'_>, repo: &Repo, report: &mut Report) {
         .and_then(|git| record_fetch(env.store, &git, &repo.source, &repo.remote, &repo.primary));
     match result {
         Ok(found) => {
+            report.recordings.push((repo.name.clone(), true));
             if found.commits + found.comment_events + found.change_events > 0 {
                 report.events.push(EventKind::Recorded {
                     repository: repo.name.clone(),
@@ -347,7 +354,8 @@ fn recorded(env: &RunEnv<'_>, repo: &Repo, report: &mut Report) {
             }
         }
         Err(ObserveError::Store(_)) => report.stop = Some(StopReason::Store),
-        Err(_) => {}
+        Err(ObserveError::Git(_)) => report.recordings.push((repo.name.clone(), false)),
+        Err(ObserveError::Repository(_)) => {}
     }
 }
 
@@ -362,7 +370,7 @@ enum Candidacy {
 }
 
 /// The text of `path` at `reference`, when both exist.
-fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
+pub(super) fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
     let tip = git.refname_to_id(reference).ok()?;
     let tree = git.find_commit(tip).ok()?.tree().ok()?;
     let entry = tree.get_path(Path::new(path)).ok()?;
@@ -370,11 +378,11 @@ fn file_at(git: &Repository, reference: &str, path: &str) -> Option<String> {
     String::from_utf8(blob.content().to_vec()).ok()
 }
 
-fn ticket_path(ticket: &ItemId) -> String {
+pub(super) fn ticket_path(ticket: &ItemId) -> String {
     format!(".manyhands/tickets/{ticket}/ticket.md")
 }
 
-fn parse_ticket(ticket: &ItemId, text: &str) -> Option<Ticket> {
+pub(super) fn parse_ticket(ticket: &ItemId, text: &str) -> Option<Ticket> {
     match canonical::parse_item(Path::new(&ticket_path(ticket)), text) {
         Ok(CanonicalItem::Ticket(file)) => Some(file),
         _ => None,
@@ -1234,7 +1242,9 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
                         apply_owed_bring_in(env, run, repo, &ticket, owed.seq, from, to, report);
                     }
                 }
-                OwedKind::Sync => {}
+                // The synchronizations are sent after the library's writes, and
+                // the close after them, which polls (K-13).
+                OwedKind::Sync | OwedKind::Close => {}
             }
         }
     }
@@ -1279,6 +1289,52 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
             }
         }
     }
+    // The owed closes last: sending one polls the repository after its
+    // answer, and every other owed write is sent before any poll. A close the
+    // answer pays leaves its run at letting go, for the tick's `advance`.
+    for run in &runs {
+        let Some(repo) = repo_of(env, &run.source) else {
+            continue;
+        };
+        for owed in run
+            .owed
+            .iter()
+            .filter(|owed| owed.paid_at.is_none() && owed.kind == OwedKind::Close)
+        {
+            if report.stop.is_some() {
+                return;
+            }
+            let oid = |name: &str| {
+                owed.arguments[name]
+                    .as_str()
+                    .and_then(|text| Oid::from_str(text).ok())
+            };
+            let (Ok(request), Some(context), Some(published_primary)) = (
+                RequestId::parse(&owed.id),
+                oid("context"),
+                oid("published_primary"),
+            ) else {
+                waits_on(report, repo, &run.ticket, OWED_UNREADABLE);
+                continue;
+            };
+            if owed_ticket(&owed.arguments, repo, run, report).is_none() {
+                continue;
+            }
+            send_close(
+                env,
+                run,
+                repo,
+                owed.seq,
+                request,
+                ClosureTips {
+                    context,
+                    published_primary,
+                },
+                owed.arguments["stopped"].as_str(),
+                report,
+            );
+        }
+    }
 }
 
 /// Tick step 4: carries `run`, which is not ended, forward from its step as
@@ -1287,6 +1343,11 @@ pub(super) fn pay_owed(env: &mut RunEnv<'_>, report: &mut Report) {
 /// `begin`), so `holding` does not poll again (ruling 8-6).
 pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, report: &mut Report) {
     if report.stop.is_some() {
+        return;
+    }
+    // A clear run works in the repository it names, listed or not (K-10).
+    if run.kind == RunKind::Clear {
+        clear::clearing(env, run, report);
         return;
     }
     let Some(repo) = repo_of(env, &run.source) else {
@@ -1330,7 +1391,9 @@ pub(super) fn advance(env: &mut RunEnv<'_>, run: &RunProgress, polled: bool, rep
         RunStep::Integrated => integrated(env, run, repo, report),
         RunStep::Published => finish_published(env, run, repo, report),
         RunStep::LettingGo => let_go(env, run, report),
-        RunStep::Ended => {}
+        RunStep::Acting => act(env, run, report),
+        // A clear run is carried before this match (`clear::clearing`).
+        RunStep::Clearing | RunStep::Ended => {}
     }
 }
 
@@ -1522,6 +1585,8 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
         ticket: run.ticket.clone(),
         primary: repo.primary.clone(),
         prompt: String::new(),
+        harness: definition.harness.clone(),
+        model: definition.model.clone(),
     };
     let slug = file
         .as_ref()
@@ -1557,20 +1622,27 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
                 });
             }
         }
+        // The run did not reach the host, whatever the code: its end is
+        // written so, and a second failure in a row puts the worker in
+        // backoff (K-8).
         Err(failure) => {
+            let end = RunEnded::Failed(failure.code().to_owned());
+            let Some(written) = store_failed(report, rails::ends(env, &run, end, true, now)) else {
+                return;
+            };
             let advanced = env.store.advance(
                 run.run,
                 RunStep::LettingGo,
                 now,
                 &StepChange {
-                    ended: Some(RunEnded::Failed(failure.code().to_owned())),
                     outcome: Some(RunOutcome::NoChange),
-                    ..StepChange::default()
+                    ..written.change.clone()
                 },
             );
             if store_failed(report, advanced).is_none() {
                 return;
             }
+            written.said(report);
             waits_on(report, repo, &run.ticket, failure.code());
             letting_go(env, run.run, report);
         }
@@ -1585,9 +1657,8 @@ fn not_started(env: &mut RunEnv<'_>, run: &RunProgress, report: &mut Report) -> 
         RunStep::LettingGo,
         env.clock.now(),
         &StepChange {
-            ended: Some(RunEnded::NotStarted),
             outcome: Some(RunOutcome::NoChange),
-            ..StepChange::default()
+            ..rails::ended_as(RunEnded::NotStarted)
         },
     );
     if store_failed(report, advanced).is_some() {
@@ -1621,6 +1692,7 @@ fn park(
         env.clock.now(),
         &StepChange {
             ended: run.pass.is_none().then_some(RunEnded::NotStarted),
+            reached_host: run.pass.is_none().then_some(false),
             outcome: Some(RunOutcome::Parked),
             ticket: vec![TicketChange::Park(TicketPark {
                 run: run.run,
@@ -1707,29 +1779,26 @@ fn ended(env: &RunEnv<'_>, run: i64, report: &mut Report) {
 /// Tick step 7, the `(begin)` row: polls the ticket's repository and records
 /// it, reads the ticket, and when it is still `worker`'s candidate starts the
 /// run (`start_run`, kind `run`) at `holding` and carries it as far as
-/// `running` (ruling 8-2).
+/// `running` (ruling 8-2). The run's ID when one was started.
 pub(super) fn begin(
     env: &mut RunEnv<'_>,
     worker: &str,
     agent: &str,
     candidate: &Candidate,
     report: &mut Report,
-) {
+) -> Option<i64> {
     if report.stop.is_some() {
-        return;
+        return None;
     }
-    let Some(repo) = env
+    let repo = env
         .repos
         .iter()
-        .find(|repo| repo.name == candidate.repository)
-    else {
-        return;
-    };
+        .find(|repo| repo.name == candidate.repository)?;
     if !poll_run(env, repo, &candidate.ticket, report) {
-        return;
+        return None;
     }
     if candidacy(env, agent, &candidate.ticket, repo) != Candidacy::Yes {
-        return;
+        return None;
     }
     let started = env.store.start_run(
         &repo.source,
@@ -1739,17 +1808,19 @@ pub(super) fn begin(
         RunKind::Run,
         env.clock.now(),
     );
-    let Some(run) = store_failed(report, started) else {
-        return;
-    };
+    let run = store_failed(report, started)?;
     if let Some(Some(progress)) = store_failed(report, env.store.run_progress(run)) {
         advance(env, &progress, true, report);
     }
+    Some(run)
 }
 
+mod act;
 mod after;
+pub(super) mod clear;
 mod passed;
 
+use act::{act, send_close};
 pub(super) use after::release;
 use after::{closed_before_a_run, interrupted, let_go, refused, returned, running};
 use passed::{finish_published, integrated, passed, publish_new_tickets};
@@ -1780,6 +1851,8 @@ pub(super) mod calls {
         ReleasedClosed { run: i64 },
         /// The returned exchange was read for a run at `returned`.
         ExchangeRead,
+        /// A clear run (`run`) judged whether a park's worktree is ready.
+        ParkReady { run: i64 },
     }
 
     thread_local! {

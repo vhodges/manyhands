@@ -4,8 +4,8 @@
 use super::{
     BranchAnswer, BranchClosureOutcome, BranchFinish, BranchRecording, CloseTicketRequest,
     ClosureAction, ClosureBlocker, ClosureExpectation, ClosureOutcome, ClosureRecording,
-    PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
-    TicketClosureResult, checkpoint, new_branch,
+    ClosureTips, PlannedClosure, PreviewTicketClosureRequest, TicketClosureError,
+    TicketClosureOutcome, TicketClosureResult, checkpoint, new_branch,
     observe::{self, ClosureObservation, ClosureRefusal, PreparedClosureObservation, Verb},
     record::{self, ClosureKind, ClosureRecord},
 };
@@ -62,6 +62,31 @@ pub(in super::super) fn close<P: SessionCredentialProvider>(
     )
 }
 
+/// `close` against the commits `tips` names, for the dispatcher: it never
+/// merges into the ticket's branch or the primary what moved after them.
+pub(in super::super) fn close_expecting<P: SessionCredentialProvider>(
+    service: &RepositoryService,
+    request: CloseTicketRequest,
+    tips: ClosureTips,
+    session: &mut SessionCredentials<P>,
+    probe: CancellationProbe,
+    progress: &mut dyn run::RunObserver,
+    clock: fn() -> OffsetDateTime,
+) -> Result<TicketClosureResult, TicketClosureError> {
+    run::run_lifecycle(
+        &TicketClosureLifecycle,
+        service,
+        LifecycleRequest {
+            probe: Some(probe),
+            clock,
+            tips: Some(tips),
+            ..lifecycle_request(request)
+        },
+        session,
+        progress,
+    )
+}
+
 /// `close`, for a withdraw of the ticket's provisional closure (Part E). A
 /// withdraw's request is a close's: the same ticket, operation and consent.
 pub(in super::super) fn withdraw<P: SessionCredentialProvider>(
@@ -104,6 +129,7 @@ pub(in super::super) fn lifecycle_request(
         approval,
         confirmed_identity,
         probe: None,
+        tips: None,
         clock: OffsetDateTime::now_utc,
     }
 }
@@ -491,6 +517,7 @@ impl Lifecycle for TicketClosureLifecycle {
             },
             primary_oid: preview.primary_oid,
             publication_remote: preview.remote.clone(),
+            tips: None,
         }
     }
     fn prepare_integration(
