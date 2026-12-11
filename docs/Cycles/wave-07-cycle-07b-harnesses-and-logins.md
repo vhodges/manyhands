@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-d0s9y (`01M9EE16APYM6HHEE4M2N6DSK2`), branch `manyhands/ticket/01M9EE16APYM6HHEE4M2N6DSK2`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 07b design](../plans/2026-12-11-wave-07-cycle-07b-harnesses-and-logins-design.md). Plan: [Cycle 07b implementation plan](../plans/2026-12-11-wave-07-cycle-07b-harnesses-and-logins-implementation.md).
 
-Status: **draft**, revision 4, 2026-12-11. Revision 1 had three independent reviews, revision 2 a scoped and an adversarial re-review, and revision 3 a focused re-review; revision 4 has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-11 (decision 17): revision 4 (Cycle document `10939956`, design `fd4f4bd5`, plan `c49303b7`), with the approval's edits in revision 5. Revisions 1 to 3 had independent reviews; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 4 and 6 and the final review (decision 19). Implementation: authorized, 2026-12-11 (decision 20). Named edits E-1 to E-12 are approved, and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins (decision 18); any other edit to an existing test stops for the owner. Nothing has been run.
 
 Revision history:
 
@@ -18,6 +18,8 @@ Revision history:
 - Revision 3: a scoped re-review of revision 2 (4 Important, 14 Minor; of revision 1's Blocking and Important findings, all resolved but six partly and one regressed) and an adversarial re-review (1 Blocking, 6 Important, 6 Minor), each finding checked before it was applied, and the owner's decision 16. Every read of a file under `logins/` opens without blocking and checks what it opened (K-5, K-7); the token is read once and handed to `launch` through a pipe, and `launch` checks its form (K-5); Codex's redaction takes only its token fields, and the rate-limit tails see the output before redaction (K-5, K-6); a harness's credential files may not be copied into a run (K-4); `factory login`'s process handling, signals, terminal modes and pasted token (K-7); `factory follow` filters every printed line by Unicode category (K-10); a refused login is a Known Limit (decision 16).
 - Revision 3 (`98a24190`, `69f81ac0`, `e05a31e3`).
 - Revision 4: a focused re-review of revision 3 (1 Blocking, 3 Important, 7 Minor), each finding checked before it was applied. The token's hand-over to `launch`, which drew a finding in each of three rounds, is now a table of required outcomes (K-5's token table), test-first with a design checkpoint, its starting mechanism a private file in the worker's control folder, since pasta closes every descriptor it inherits; the pasted token's form and bracketed-paste markers; a stop request is ignored while a sign-in runs; the lock files' opening; redaction's caps; the resolved path of a source checked against the credential files. Not independently reviewed.
+- Revision 4 (`10939956`, `fd4f4bd5`, `c49303b7`) was approved by the owner (decision 17), with the named edits (decision 18), the execution method (decision 19) and implementation authorized (decision 20).
+- Revision 5: the approval's edits only: decisions 17 to 20 and the status lines. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -153,7 +155,7 @@ Planned; nothing has been run.
 
 ## Product-Owner Decisions
 
-Decisions 1 to 8 of 2026-12-11, answering the planning questions; decision 9 of 2026-12-11, the design outline; decisions 10 to 15 of 2026-12-11, answering the first reviews; decision 16 of 2026-12-11, answering the second:
+Decisions 1 to 8 of 2026-12-11, answering the planning questions; decision 9 of 2026-12-11, the design outline; decisions 10 to 15 of 2026-12-11, answering the first reviews; decision 16 of 2026-12-11, answering the second; decisions 17 to 20 of 2026-12-11, the approval:
 
 1. **Claude's login is a long-lived token.** `factory login --harness claude` runs `claude setup-token` in the sandbox; the operator signs in on another device, pastes the code, then pastes the printed token, which the factory keeps in `logins/claude/` and gives each run as `CLAUDE_CODE_OAUTH_TOKEN`. It never refreshes, so any number of workers share it; it lasts a year. This amends the RFC's bind-mounted file for Claude.
 2. **OpenCode's login is exported and imported.** OpenCode 2 keeps logins in its session database: the operator signs in with `opencode auth login` in the sandbox, the factory keeps `opencode auth export`'s file and imports it at the start of every run. OAuth refreshes made during a run are lost.
@@ -171,6 +173,10 @@ Decisions 1 to 8 of 2026-12-11, answering the planning questions; decision 9 of 
 14. **`regex` becomes a direct dependency**, at the version `Cargo.lock` holds.
 15. **No safety net for forged rate limits**: a rate-limited run still counts toward neither limit; an agent that forges its harness's error event is a Known Limit, revisited if Cycle 08's runs show it.
 16. **A refused login is a Known Limit.** A login that is kept but refused by its provider (an expired or revoked Claude token, Codex's `refresh_token_reused`, an OpenCode export whose token was used) makes that harness's runs fail after they start, and they count, as any failed run does; the operator signs in again with `factory login` and clears the stuck marks with `factory clear`.
+17. **The documents approved** at revision 4 ("Everything is approved, go ahead").
+18. **The named test edits approved**: E-1 to E-12, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to a list, literal, table or test-written file a test pins; any other edit to an existing test stops for the owner.
+19. **Execution is subagent-driven**: Sonnet 5.5 at high effort as the implementer, the most capable model for the design checkpoints of Tasks 4 and 6 and the final review.
+20. **Implementation authorized.** The owner runs U-1 in Task 6 and the real run's sign-in, host approval and `authorized_keys` line in Task 10.
 
 ## Known Limits
 
