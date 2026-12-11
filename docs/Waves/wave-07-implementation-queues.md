@@ -93,13 +93,13 @@ Split on 2026-12-08 by the owner's decision, made while the Cycle was planned (i
 
 ### Cycle 06c, vh-0z35y: The dispatcher: closing, notices, rails and operating commands
 
-Planned on 2026-12-09 as one Cycle (its decision 1), with the documents the owner approved the same day (its decision 8): [Cycle 06c](../Cycles/wave-07-cycle-06c-closing-notices-and-rails.md), [design](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-design.md) and [plan](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md).
+Planned on 2026-12-09 as one Cycle (its decision 1), with the documents the owner approved the same day (its decision 8): [Cycle 06c](../Cycles/wave-07-cycle-06c-closing-notices-and-rails.md), [design](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-design.md) and [plan](../plans/2026-12-09-wave-07-cycle-06c-closing-notices-and-rails-implementation.md). Cycle 07 merged first, so this Cycle carried the merge with it (its decisions 15 and 16).
 
-- [ ] The `close` action, with a close that stops when the ticket or the primary moved, and the `notify` action
-- [ ] Notices about tickets to their people, and the rails
-- [ ] `factory stop --now`, `factory clear`, `factory status --watch` and `--id`, and the findings carried from Cycle 06
-- [ ] One SSH case: the dispatcher publishes and closes
-- [ ] Reviewed and closed
+- [x] The `close` action, with a close that stops when the ticket or the primary moved, and the `notify` action
+- [x] Notices about tickets to their people, and the rails
+- [x] `factory stop --now`, `factory clear`, `factory status --watch` and `--id`, and the findings carried from Cycle 06
+- [x] One SSH case: the dispatcher publishes and closes
+- [x] Reviewed and closed (merged 2026-12-11 at `1ea4ff19`)
 
 ### Cycle 07, vh-pwd36: Workers: sandbox, network and the host
 
