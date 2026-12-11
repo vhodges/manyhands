@@ -12,6 +12,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -20,15 +21,18 @@ use std::{
 };
 
 use clap::ArgMatches;
+#[cfg(target_os = "linux")]
+use manyhands::factory::{CheckState, NixSetting, SandboxHost, SandboxSettings, Tools};
 use manyhands::{
     factory::{
         Candidate, CheckInput, CheckReport, ConfigProblem, ConfigProblemCode,
         Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions, Event,
         FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, LOCK_PATH, LockError,
         NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls, ServiceSteps,
-        SetupOptions, SetupReport, SetupStop, StopKind, StopReason, WorkerProgram, check,
-        check_directory, nix_trust, quote_text, read_factory_config, refuse_sandbox_paths, running,
-        setup, status, tools_found,
+        SetupOptions, SetupReport, SetupStop, StopKind, StopReason, Unused, WorkerHost,
+        WorkerProgram, check, check_directory, nix_trust, quote_text, read_factory_config,
+        refuse_sandbox_paths, runnable_harnesses, running, setup, status_with_harnesses,
+        tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -466,9 +470,41 @@ pub fn factory_setup(
 /// whether Ctrl-C was pressed, and answers why the run stopped.
 pub type Run<'a> = dyn FnMut(&dyn Fn() -> bool) -> StopReason + 'a;
 
+/// What the sandbox check is asked about this machine and this factory
+/// (design Part H).
+#[cfg(target_os = "linux")]
+pub struct SandboxQuery<'a> {
+    /// The factory directory, as an absolute path.
+    pub directory: &'a Path,
+    pub config: &'a FactoryConfig,
+    /// The dispatcher's `PATH`, where the tools are looked for.
+    pub path: &'a OsStr,
+    /// The operator's home; `None` when it cannot be determined.
+    pub home: Option<&'a Path>,
+    /// The operator's Manyhands data directory.
+    pub data_directory: &'a Path,
+}
+
+/// Why the sandbox cannot start: the check that failed, and why in plain
+/// words. Neither names a path or repeats a probe's finding: both are
+/// published (K-13's published-reasons rule).
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct SandboxRefusal {
+    pub check: &'static str,
+    pub reason: String,
+}
+
+/// The sandbox check of `factory run`: the settings of the host when the
+/// sandbox can start, else why not.
+#[cfg(target_os = "linux")]
+pub type SandboxCheck<'a> =
+    dyn FnMut(&SandboxQuery<'_>) -> Result<SandboxSettings, SandboxRefusal> + 'a;
+
 /// What `factory run` is given by the machine: where its events go, how it
-/// waits, and the window in which Ctrl-C is seen, so that its unit tests give
-/// it a buffer, no sleep and a window that is shut or open (R-15).
+/// waits, the window in which Ctrl-C is seen, and the check that the sandbox
+/// can start, so that its unit tests give it a buffer, no sleep, a window
+/// that is shut or open and a sandbox that passes or refuses (R-15, R-20).
 pub struct RunEnvironment<'a> {
     /// The locked standard output, in production.
     pub out: &'a mut dyn Write,
@@ -477,6 +513,10 @@ pub struct RunEnvironment<'a> {
     /// Opens the interrupt window around the dispatcher's run, and hands the
     /// run the question whether Ctrl-C was pressed.
     pub window: &'a dyn Fn(&mut Run<'_>) -> StopReason,
+    /// Whether the sandbox can start, asked before the lock unless the run is
+    /// a dry run.
+    #[cfg(target_os = "linux")]
+    pub sandbox: &'a mut SandboxCheck<'a>,
 }
 
 /// What `factory run` needs of a directory it will run in: its
@@ -501,6 +541,177 @@ fn run_directory(directory: &Path, json: bool) -> Result<FactoryConfig, Output> 
         ));
     }
     Ok(config)
+}
+
+/// The dispatcher's `PATH`, where the sandbox's tools and the harnesses'
+/// programs are looked for.
+fn machine_path() -> OsString {
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+/// The operator's home folder; `None` when it cannot be determined.
+fn machine_home() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned())
+}
+
+/// What `sandbox_paths` may not be, as `refuse_sandbox_paths` judges it; an
+/// unknown home is an empty path, which no entry is or holds.
+fn refused_roots(directory: &Path, home: Option<&Path>, data_directory: &Path) -> RefusedRoots {
+    RefusedRoots {
+        factory_directory: directory.to_owned(),
+        home: home.map(Path::to_owned).unwrap_or_default(),
+        data_directory: Some(data_directory.to_owned()),
+    }
+}
+
+/// The harnesses this machine can run (K-12), which the dispatcher, a dry run
+/// and `factory status` are given: those of `config` whose program the sandbox
+/// finds, for the `sandbox_paths` that `refuse_sandbox_paths` allowed (none
+/// when it refused the file). Off Linux nothing is run, so nothing is checked.
+fn runnable_set(
+    config: &FactoryConfig,
+    directory: &Path,
+    data_directory: &Path,
+    home: Option<&Path>,
+    path: &OsStr,
+) -> Option<BTreeSet<String>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let roots = refused_roots(directory, home, data_directory);
+    let allowed = refuse_sandbox_paths(config, &roots).unwrap_or_default();
+    Some(runnable_harnesses(config, &allowed, path))
+}
+
+/// Why `check` is the first that did not pass, in plain words that name no
+/// path and repeat no finding: a probe's finding can hold a host's address
+/// (K-13's published-reasons rule), so only its name is said.
+#[cfg(target_os = "linux")]
+fn refusal_of(check: &manyhands::factory::Check) -> SandboxRefusal {
+    let reason = match check.state {
+        CheckState::Missing => format!("{} was not found on PATH", check.name),
+        CheckState::Skipped => format!("the {} check was skipped", check.name),
+        CheckState::Failed | CheckState::Ok => format!("the {} check failed", check.name),
+    };
+    SandboxRefusal {
+        check: check.name,
+        reason,
+    }
+}
+
+/// The production check that the sandbox can start (design Part H, K-1): the
+/// Nix daemon is asked once, only when `nix_daemon` is true and the tools are
+/// found (R-25); `start` runs `factory check`'s checks from `bwrap` through
+/// `nix_store`, and the first that did not pass is the refusal. Then the
+/// host's settings, from the tools found, the allowed `sandbox_paths`, the
+/// harnesses of `factory.toml`, the dispatcher's environment and the user it
+/// runs as.
+#[cfg(target_os = "linux")]
+fn sandbox_settings(
+    query: &SandboxQuery<'_>,
+    program: &Path,
+    passed: &[(OsString, OsString)],
+    nix: &mut dyn FnMut(bool, &OsStr) -> NixTrust,
+    start: &mut dyn FnMut(&CheckInput) -> CheckReport,
+) -> Result<SandboxSettings, SandboxRefusal> {
+    use std::os::unix::fs::MetadataExt;
+    let config = query.config;
+    let Some(home) = query.home else {
+        return Err(SandboxRefusal {
+            check: "sandbox",
+            reason: "the operator's home folder could not be found".to_owned(),
+        });
+    };
+    let roots = refused_roots(query.directory, query.home, query.data_directory);
+    let allowed = refuse_sandbox_paths(config, &roots).ok();
+    let trust = if config.nix_daemon && tools_found(query.path) {
+        nix(config.nix_daemon, query.path)
+    } else {
+        NixTrust::NoDaemon
+    };
+    let input = CheckInput {
+        directory: query.directory.to_owned(),
+        path: query.path.to_owned(),
+        program: WorkerProgram::production(program.to_owned()),
+        nix_daemon: config.nix_daemon,
+        nix: trust,
+        sandbox_paths: config.sandbox_paths.clone(),
+        allowed: allowed.clone(),
+        home: home.to_owned(),
+        data_directory: Some(query.data_directory.to_owned()),
+        passed: passed.to_vec(),
+        limit: Duration::from_secs(60),
+    };
+    let report = start(&input);
+    if let Some(problem) = report.first_problem() {
+        return Err(refusal_of(problem));
+    }
+    let tools = Tools::find(query.path).map_err(|missing| SandboxRefusal {
+        check: missing.name(),
+        reason: format!("{} was not found on PATH", missing.name()),
+    })?;
+    let own = std::fs::metadata("/proc/self").map_err(|_| SandboxRefusal {
+        check: "sandbox",
+        reason: "the operator's user could not be read".to_owned(),
+    })?;
+    Ok(SandboxSettings {
+        directory: query.directory.to_owned(),
+        tools,
+        program: WorkerProgram::production(program.to_owned()),
+        harnesses: config
+            .harnesses
+            .iter()
+            .map(|harness| (harness.name.clone(), harness.clone()))
+            .collect(),
+        read_only: allowed.unwrap_or_default(),
+        nix: if config.nix_daemon && trust == NixTrust::Untrusted {
+            NixSetting::Untrusted
+        } else {
+            NixSetting::Off
+        },
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: passed.to_vec(),
+        clock: Arc::new(SystemClock),
+        sleep: Box::new(std::thread::sleep),
+        pack_deadline: Duration::from_secs(600),
+    })
+}
+
+/// The sandbox host of a run that is not a dry run: the machine's check is
+/// asked, and a refusal is the answer `sandbox_unavailable`, with the
+/// configuration's `invalid_sandbox_path` problems when `sandbox_paths` is the
+/// cause. A dry run needs no host and asks nothing.
+#[cfg(target_os = "linux")]
+fn sandbox_host(
+    environment: &mut RunEnvironment<'_>,
+    query: &SandboxQuery<'_>,
+    dry_run: bool,
+    json: bool,
+) -> Result<Option<Box<dyn WorkerHost>>, Output> {
+    if dry_run {
+        return Ok(None);
+    }
+    match (environment.sandbox)(query) {
+        Ok(settings) => Ok(Some(Box::new(SandboxHost::new(settings)))),
+        Err(refusal) => {
+            let problems = if refusal.check == "sandbox_paths" {
+                let roots = refused_roots(query.directory, query.home, query.data_directory);
+                refuse_sandbox_paths(query.config, &roots)
+                    .err()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Err(run_refusal(
+                json,
+                ResultCode::SandboxUnavailable,
+                None,
+                Some(refusal.reason),
+                &problems,
+            ))
+        }
+    }
 }
 
 /// `factory run`, past the platform check, in the order of K-10 step 1:
@@ -557,6 +768,36 @@ fn answer_run(
         Ok(config) => config,
         Err(output) => return output,
     };
+    // Before the lock (K-14, R-12): a sandbox that cannot start is refused
+    // while no dispatcher state has been touched, and a dry run asks nothing
+    // of it. Both the host and a dry run are given the harnesses this
+    // machine can run.
+    let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let path = machine_path();
+    let home = machine_home();
+    let harnesses = runnable_set(
+        &config,
+        &absolute,
+        service.data_directory(),
+        home.as_deref(),
+        &path,
+    );
+    #[cfg(target_os = "linux")]
+    let mut host = {
+        let query = SandboxQuery {
+            directory: &absolute,
+            config: &config,
+            path: &path,
+            home: home.as_deref(),
+            data_directory: service.data_directory(),
+        };
+        match sandbox_host(environment, &query, dry_run, json) {
+            Ok(host) => host,
+            Err(output) => return output,
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut host: Option<Box<dyn WorkerHost>> = None;
     let Some(lock_file) = lock else {
         return run_plain(json, ResultCode::PlatformUnsupported);
     };
@@ -598,7 +839,7 @@ fn answer_run(
     let prompts = gate.handle();
     let mut credentials = SessionCredentials::new(gate);
     let mut polls = ServicePolls::new(&own, &mut credentials);
-    let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let directory = absolute;
     let options = DispatcherOptions {
         directory: &directory,
         config: &config,
@@ -607,12 +848,30 @@ fn answer_run(
         dry_run,
         prompts: Some(prompts),
     };
-    let RunEnvironment { out, sleep, window } = environment;
-    let Ok(mut dispatcher) =
-        Dispatcher::new(&own, &store, options, Some(&held), &mut polls, &mut **sleep)
-    else {
+    let RunEnvironment {
+        out, sleep, window, ..
+    } = environment;
+    // With a host the publisher polls in place of the dispatcher's own polls,
+    // which nothing then asks (design R-8).
+    let mut unused = Unused;
+    let built = match host.as_deref_mut() {
+        Some(host) => Dispatcher::new(
+            &own,
+            &store,
+            options,
+            Some(&held),
+            &mut unused,
+            &mut **sleep,
+        )
+        .map(|dispatcher| dispatcher.with_host(host, &mut polls)),
+        None => Dispatcher::new(&own, &store, options, Some(&held), &mut polls, &mut **sleep),
+    };
+    let Ok(mut dispatcher) = built else {
         return internal();
     };
+    if let Some(harnesses) = harnesses {
+        dispatcher = dispatcher.with_harnesses(harnesses);
+    }
     let reason = window(&mut |interrupted| {
         dispatcher.run(
             &mut |event| write_event(&mut **out, json, event),
@@ -644,6 +903,29 @@ pub fn factory_run(
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut sleep = std::thread::sleep;
+    // The production check of the sandbox: the tools, `sandbox_paths`, the
+    // Nix daemon's trust and the checks of `factory check` (K-1, R-20).
+    #[cfg(target_os = "linux")]
+    let Ok(program) = std::env::current_exe() else {
+        return run_plain(session.json, ResultCode::InternalError);
+    };
+    #[cfg(target_os = "linux")]
+    let passed: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    #[cfg(target_os = "linux")]
+    let mut nix = |nix_daemon: bool, path: &OsStr| {
+        nix_trust(
+            nix_daemon,
+            Path::new(NIX_DAEMON_SOCKET),
+            path,
+            &mut std::thread::sleep,
+            &SystemClock,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let mut start = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
+    #[cfg(target_os = "linux")]
+    let mut sandbox =
+        |query: &SandboxQuery<'_>| sandbox_settings(query, &program, &passed, &mut nix, &mut start);
     answer_run(
         service,
         session,
@@ -654,6 +936,8 @@ pub fn factory_run(
             out: &mut out,
             sleep: &mut sleep,
             window: &|work: &mut Run<'_>| interrupt::during(|token| work(&|| token.is_cancelled())),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut sandbox,
         },
     )
 }
@@ -1021,7 +1305,20 @@ pub fn factory_status(
             None,
         );
     };
-    let status = status(directory, lock, probe);
+    // The harnesses this machine can run, from `factory.toml` as it reads
+    // (K-12): a file with problems gives none, and its problems are the
+    // status's own.
+    let harnesses = read_factory_config(directory).ok().and_then(|config| {
+        let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+        runnable_set(
+            &config,
+            &absolute,
+            service.data_directory(),
+            machine_home().as_deref(),
+            &machine_path(),
+        )
+    });
+    let status = status_with_harnesses(directory, lock, probe, harnesses.as_ref());
     let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
     envelope_output(session.json, &envelope, |_| status_text(&status))
 }

@@ -2448,6 +2448,68 @@ fn factory_run_without_a_configuration() {
     }
 }
 
+/// `factory run` with a `PATH` that holds no sandbox tool (Wave 07 Cycle 07,
+/// K-14) answers `sandbox_unavailable` in one envelope of `factory_run`'s
+/// data, naming the check and no path, before the lock: no event is written
+/// and nothing is created. The answer is the golden of the code. (A dry run is
+/// not tried here: it would reach the machine's lock.)
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_run_without_the_sandbox_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let directory = parent.join("factory");
+    manyhands::factory::prepare_directory(&directory).unwrap();
+    fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n",
+    )
+    .unwrap();
+    let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let before = listing(&directory);
+    let command = |json: bool| {
+        let mut arguments = vec![std::ffi::OsStr::new("factory"), std::ffi::OsStr::new("run")];
+        if json {
+            arguments.push(std::ffi::OsStr::new("--json"));
+        }
+        let mut command = cli::cli_command(&arguments, &env);
+        command.env("PATH", &empty);
+        cli::collect_cli(command.spawn().unwrap())
+    };
+    let out = command(true);
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 3, "{answered}");
+    assert_eq!(answered["code"], "sandbox_unavailable", "{answered}");
+    assert_eq!(answered["command"], "factory run", "{answered}");
+    assert_eq!(answered["outcome"], "blocked", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_run.schema.json", &answered["data"]).unwrap();
+    assert_eq!(
+        answered["data"],
+        json!({
+            "code": "sandbox_unavailable",
+            "path": null,
+            "reason": "bwrap was not found on PATH",
+            "problems": [],
+        }),
+        "{answered}"
+    );
+    assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+    assert_eq!(listing(&directory), before, "the run created something");
+    cli::assert_cli_golden("factory_run_sandbox_unavailable", &answered, &[]);
+
+    let text = command(false);
+    assert_eq!(text.status, 3);
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
+    assert_eq!(listing(&directory), before, "the run created something");
+}
+
 /// Off Linux both verbs answer `platform_unsupported` before anything else,
 /// and create nothing.
 #[cfg(not(target_os = "linux"))]

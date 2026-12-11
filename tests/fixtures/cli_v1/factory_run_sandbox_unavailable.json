@@ -1,0 +1,32 @@
+{
+  "code": "sandbox_unavailable",
+  "command": "factory run",
+  "data": {
+    "code": "sandbox_unavailable",
+    "path": null,
+    "problems": [],
+    "reason": "bwrap was not found on PATH"
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The sandbox's tools are missing or cannot start.",
+  "operation_id": null,
+  "outcome": "blocked",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}

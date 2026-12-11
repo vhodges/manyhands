@@ -3630,3 +3630,15 @@ fn a_killed_poll_is_resent_at_start() {
     }
     rows.finish();
 }
+
+/// The polls given to `Dispatcher::new` when `with_host` follows are never
+/// asked, because the publisher polls; should anything ask, the answer is
+/// `internal_error` and nothing is polled (design R-8).
+#[test]
+fn unused_polls_answer_internal_error() {
+    let request = RequestId::parse("01M91AM8JV71BNVYGNJHXTCAPR").unwrap();
+    assert_eq!(
+        super::Unused.poll(Path::new("/nowhere"), &request),
+        ResultCode::InternalError
+    );
+}

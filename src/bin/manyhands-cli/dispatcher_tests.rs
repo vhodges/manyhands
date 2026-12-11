@@ -1112,6 +1112,32 @@ fn made_factory(parent: &Path) -> PathBuf {
     directory
 }
 
+/// A sandbox that can start (E-12): settings for a host that these tests
+/// never ask to start a run, so no tool is run.
+#[cfg(target_os = "linux")]
+fn passing_sandbox(query: &SandboxQuery<'_>) -> Result<SandboxSettings, SandboxRefusal> {
+    Ok(SandboxSettings {
+        directory: query.directory.to_owned(),
+        tools: manyhands::factory::Tools {
+            bwrap: PathBuf::from("/nonexistent/bwrap"),
+            pasta: PathBuf::from("/nonexistent/pasta"),
+            ip: PathBuf::from("/nonexistent/ip"),
+        },
+        program: manyhands::factory::WorkerProgram::production(PathBuf::from(
+            "/nonexistent/manyhands-cli",
+        )),
+        harnesses: std::collections::BTreeMap::new(),
+        read_only: Vec::new(),
+        nix: manyhands::factory::NixSetting::Off,
+        uid: 0,
+        gid: 0,
+        passed: Vec::new(),
+        clock: Arc::new(manyhands::repository::SystemClock),
+        sleep: Box::new(|_| {}),
+        pack_deadline: std::time::Duration::from_secs(600),
+    })
+}
+
 /// A run that writes its events to `out` and never waits or is interrupted.
 fn run_with(
     directory: &Path,
@@ -1135,6 +1161,8 @@ fn run_with(
             out,
             sleep: &mut sleep,
             window: &|work| work(&|| false),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
         },
     )
 }
@@ -1506,6 +1534,8 @@ fn an_interrupt_stops_a_run_after_its_first_tick() {
             out: &mut out,
             sleep: &mut sleep,
             window: &|work| work(&|| true),
+            #[cfg(target_os = "linux")]
+            sandbox: &mut passing_sandbox,
         },
     );
     assert_eq!(answered.status, 0);
@@ -1735,5 +1765,696 @@ fn platform_unsupported_is_one_blocked_envelope() {
         assert_eq!(value["command"], verb, "{value}");
         assert_eq!(value["data"], Value::Null, "{value}");
         assert_eq!(output.status, 3);
+    }
+}
+
+// --- factory run given its host (Wave 07 Cycle 07, K-14, design Part H) ---
+
+/// `factory run` with `sandbox` as the machine's check, its events in `out`.
+#[cfg(target_os = "linux")]
+fn run_with_sandbox(
+    directory: &Path,
+    flags: &[&str],
+    json: bool,
+    lock: &Path,
+    out: &mut dyn std::io::Write,
+    interrupted: bool,
+    sandbox: &mut SandboxCheck<'_>,
+) -> Output {
+    let own = tempfile::tempdir().unwrap();
+    let mut args = vec!["run"];
+    args.extend_from_slice(flags);
+    let mut sleep = |_: std::time::Duration| {};
+    answer_run(
+        &service_for(own.path(), directory),
+        &mut session(json),
+        &matches(&args),
+        Some(lock),
+        &Probe(false),
+        &mut RunEnvironment {
+            out,
+            sleep: &mut sleep,
+            window: &|work| work(&|| interrupted),
+            sandbox,
+        },
+    )
+}
+
+/// A refusing sandbox check, and how often it was asked.
+#[cfg(target_os = "linux")]
+fn refusing(
+    asked: &std::cell::Cell<usize>,
+    check: &'static str,
+    reason: &'static str,
+) -> impl FnMut(&SandboxQuery<'_>) -> Result<SandboxSettings, SandboxRefusal> {
+    move |_| {
+        asked.set(asked.get() + 1);
+        Err(SandboxRefusal {
+            check,
+            reason: reason.to_owned(),
+        })
+    }
+}
+
+/// A refusing stand-in answers `sandbox_unavailable` before the lock (R-12):
+/// with a lock another holds, in one envelope of `factory_run`'s data, `path`
+/// null, `reason` naming the check and no path, `problems` the
+/// `invalid_sandbox_path` ones when `sandbox_paths` is the cause; no event, no
+/// store, nothing created. It is asked after the directory and its folders and
+/// the file, never before, and once, with what the machine gives it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock() {
+    let parent = tempfile::tempdir().unwrap();
+    let lock = parent.path().join("run.lock");
+    let held = manyhands::factory::FactoryLock::acquire(&lock).unwrap();
+    let holder = parent.path().join("holder");
+    std::fs::create_dir(&holder).unwrap();
+    let directory = made_factory(&holder);
+    let refused_paths = parent.path().join("refused paths");
+    std::fs::create_dir(&refused_paths).unwrap();
+    let with_paths = made_factory(&refused_paths);
+    std::fs::write(
+        with_paths.join("factory.toml"),
+        format!("sandbox_paths = [\"/proc\"]\n{CONFIGURATION}"),
+    )
+    .unwrap();
+
+    // Every row: (directory, the check and its reason, the problems).
+    let proc_problem = json!([{"key": "sandbox_paths[0]", "code": "invalid_sandbox_path"}]);
+    let rows = [
+        (
+            &directory,
+            "bwrap",
+            "bwrap was not found on PATH",
+            json!([]),
+        ),
+        (&directory, "sandbox", "the sandbox check failed", json!([])),
+        (
+            &with_paths,
+            "sandbox_paths",
+            "the sandbox_paths check failed",
+            proc_problem,
+        ),
+    ];
+    for (directory, check, reason, problems) in rows {
+        let before = (entries(parent.path()), entries(directory));
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            directory,
+            &[],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, check, reason),
+        );
+        let value = envelope(&answered);
+        assert_eq!(value["code"], "sandbox_unavailable", "{check}: {value}");
+        assert_eq!(value["command"], "factory run", "{value}");
+        assert_eq!(value["data"]["code"], "sandbox_unavailable", "{value}");
+        assert_eq!(value["data"]["path"], Value::Null, "{value}");
+        assert_eq!(value["data"]["reason"], reason, "{value}");
+        assert_eq!(value["data"]["problems"], problems, "{check}: {value}");
+        assert_eq!(answered.status, 3, "{check}");
+        assert_eq!(asked.get(), 1, "{check}: asked once");
+        assert!(out.bytes.is_empty(), "an event was written for {check}");
+
+        let human = run_with_sandbox(
+            directory,
+            &[],
+            false,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, check, reason),
+        );
+        assert_eq!(human.status, 3, "{check}");
+        assert!(human.stdout.is_empty());
+        let stderr = String::from_utf8(human.stderr).unwrap();
+        assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert_eq!((entries(parent.path()), entries(directory)), before);
+    }
+    // The lock is still held: the answer came before it was asked for.
+    assert!(manyhands::factory::FactoryLock::acquire(&lock).is_err());
+    drop(held);
+
+    // What comes before the sandbox is answered without asking it.
+    let empty = parent.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let broken = parent.path().join("broken");
+    std::fs::create_dir(&broken).unwrap();
+    let no_logs = made_factory(&broken);
+    std::fs::remove_dir(no_logs.join("logs")).unwrap();
+    for (directory, code) in [
+        (&empty, "invalid_configuration"),
+        (&no_logs, "invalid_path"),
+    ] {
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            directory,
+            &[],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "never"),
+        );
+        assert_eq!(envelope(&answered)["code"], code);
+        assert_eq!(asked.get(), 0, "{code}: the sandbox was asked");
+    }
+
+    // A sandbox that passes is given the directory, the configuration and
+    // the operator's data directory, and the run goes on to the lock.
+    let seen = std::cell::RefCell::new(None);
+    let mut out = Recorder::default();
+    let mut passing = |query: &SandboxQuery<'_>| {
+        *seen.borrow_mut() = Some((
+            query.directory.to_owned(),
+            query.config.operator.clone(),
+            query.data_directory.to_owned(),
+        ));
+        passing_sandbox(query)
+    };
+    let answered = run_with_sandbox(&directory, &[], true, &lock, &mut out, true, &mut passing);
+    assert_eq!(answered.status, 0);
+    let (given, operator, data) = seen.borrow().clone().expect("the sandbox was asked");
+    assert_eq!(given, std::path::absolute(&directory).unwrap());
+    assert_eq!(operator, "Ada Lovelace <ada@example.com>");
+    assert!(
+        data.is_absolute() && data != directory.join("data"),
+        "{data:?}"
+    );
+    let events = lines(&out.bytes);
+    assert_eq!(events.last().unwrap()["reason"], "interrupt", "{events:?}");
+}
+
+/// `--dry-run` asks nothing of the sandbox: a check that refuses is never
+/// asked, and the dry run's events are written as without one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dry_run_never_asks_the_sandbox() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = made_factory(parent.path());
+    let lock = parent.path().join("run.lock");
+    let asked = std::cell::Cell::new(0);
+    let mut out = Recorder::default();
+    let answered = run_with_sandbox(
+        &directory,
+        &["--dry-run"],
+        true,
+        &lock,
+        &mut out,
+        false,
+        &mut refusing(&asked, "bwrap", "bwrap was not found on PATH"),
+    );
+    assert_eq!(answered.status, 0, "{:?}", answered.stdout);
+    assert_eq!(asked.get(), 0, "a dry run asked the sandbox");
+    let events = lines(&out.bytes);
+    assert_eq!(events.last().unwrap()["reason"], "dry_run", "{events:?}");
+}
+
+/// A set-up factory with one repository, `x`, serving one agent,
+/// `implementer`, whose harness is `claude`, and its worker `Ada`;
+/// `harness_tables` follows the agents in `factory.toml`. The repository is a
+/// clone of a local upstream whose remote is an SSH URL nothing contacts.
+#[cfg(target_os = "linux")]
+fn factory_with_an_agent(parent: &Path, harness_tables: &str) -> PathBuf {
+    use manyhands::{
+        factory::{
+            AGENTS_DIRECTORY, ApprovedBy, DefinitionDigest, PriorState, RepositoryUrl,
+            WORKFLOW_PATH, prepare_directory, record_fetch,
+        },
+        repository::{
+            CommitIdentity, EnableRepositoryOutcome, EnableRepositoryRequest, OperationId,
+            RefreshRepositoryRequest,
+        },
+    };
+    let directory = parent.join("factory");
+    prepare_directory(&directory).unwrap();
+    let url = "ssh://git@example.invalid/x.git";
+    let operator = "Olive Operator <olive@example.com>";
+    std::fs::write(
+        directory.join("factory.toml"),
+        format!(
+            "operator = \"{operator}\"\n\n[[repository]]\nname = \"x\"\nurl = \"{url}\"\n\n[agents.implementer]\nworkers = [\"Ada\"]\n{harness_tables}"
+        ),
+    )
+    .unwrap();
+
+    let workflow = format!(
+        "statuses = [\"open\", \"review_ready\", \"merge_approved\"]\napproval = \"merge_approved\"\nserves = [{url:?}]\n"
+    );
+    let agent = "---\nharness: claude\ntake:\n  - queue: [build]\n---\nWork on {ticket}.\n";
+    let ticket = "01ARZ3NDEKTSV4RRFFQ69G5FD0";
+    let ticket_text = format!(
+        "---\nmanyhands_managed: true\nmanyhands_kind: ticket\nid: {ticket}\ntitle: Build it\ntype: task\nstatus: open\nqueue: build\n---\nBody.\n"
+    );
+    let agent_path = format!("{AGENTS_DIRECTORY}/implementer.md");
+    let ticket_path = format!(".manyhands/tickets/{ticket}/ticket.md");
+    let files = [
+        (
+            ".manyhands/config.toml".to_owned(),
+            "format_version = 1\nprimary_branch = \"main\"\npublication_remote = \"origin\"\n"
+                .to_owned(),
+        ),
+        (WORKFLOW_PATH.to_owned(), workflow.clone()),
+        (agent_path.clone(), agent.to_owned()),
+        (ticket_path, ticket_text),
+    ];
+    let upstream = parent.join("upstream.git");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    let bare = git2::Repository::init_opts(&upstream, &options).unwrap();
+    let mut index = git2::Index::new().unwrap();
+    for (path, text) in &files {
+        index
+            .add(&git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0o100644,
+                uid: 0,
+                gid: 0,
+                file_size: text.len() as u32,
+                id: bare.blob(text.as_bytes()).unwrap(),
+                flags: 0,
+                flags_extended: 0,
+                path: path.as_bytes().to_vec(),
+            })
+            .unwrap();
+    }
+    let tree = bare.find_tree(index.write_tree_to(&bare).unwrap()).unwrap();
+    let signature = git2::Signature::new(
+        "Fixture",
+        "fixture@example.invalid",
+        &git2::Time::new(1_700_000_000, 0),
+    )
+    .unwrap();
+    bare.commit(
+        Some("refs/heads/main"),
+        &signature,
+        &signature,
+        "fixture",
+        &tree,
+        &[],
+    )
+    .unwrap();
+    let clone = directory.join("clones").join("x");
+    let repository = git2::build::RepoBuilder::new()
+        .clone(upstream.to_str().unwrap(), &clone)
+        .unwrap();
+    repository.remote_set_url("origin", url).unwrap();
+
+    let service = RepositoryService::open_at(&directory.join("data")).unwrap();
+    let enabled = service
+        .enable(EnableRepositoryRequest {
+            root: clone.clone(),
+            primary_branch: "main".to_owned(),
+            identity: Some(CommitIdentity {
+                name: "Manyhands Factory".to_owned(),
+                email: "noreply@manyhands.invalid".to_owned(),
+            }),
+            operation_id: OperationId::new(),
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            enabled,
+            EnableRepositoryOutcome::Enabled { .. }
+                | EnableRepositoryOutcome::AlreadyEnabled
+                | EnableRepositoryOutcome::IndexPending(_)
+        ),
+        "the clone registers: {enabled:?}"
+    );
+    service
+        .refresh_repository(RefreshRepositoryRequest {
+            root: clone.clone(),
+            operation_id: OperationId::new(),
+        })
+        .unwrap();
+    let store = FactoryStore::open_or_create(&directory).unwrap();
+    let source = RepositoryUrl::parse(url).unwrap();
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    store
+        .register_repository(&source, "x", &clone.to_string_lossy(), now)
+        .unwrap();
+    store.confirm_ci(&source, operator, now).unwrap();
+    for (path, text) in [(WORKFLOW_PATH, workflow.as_str()), (&agent_path, agent)] {
+        store
+            .approve(
+                &source,
+                path,
+                text.as_bytes(),
+                DefinitionDigest::of(text.as_bytes()),
+                PriorState::Absent,
+                ApprovedBy::Approve,
+                now,
+            )
+            .unwrap();
+    }
+    record_fetch(&store, &repository, &source, "origin", "main").unwrap();
+    let baseline = store.current_sequence().unwrap();
+    store.set_up(&source, baseline, now).unwrap();
+    directory
+}
+
+/// The agents the status and a dry run show as paused for `harness_unavailable`.
+#[cfg(target_os = "linux")]
+fn harness_pauses(value: &Value) -> Vec<(String, String)> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["reason"] == "harness_unavailable")
+        .map(|entry| {
+            (
+                entry["agent"].as_str().unwrap().to_owned(),
+                entry["repository"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// `factory status` and `factory run --dry-run` give the dispatcher the
+/// harnesses this machine can run (K-12): an agent whose harness
+/// `factory.toml` does not name shows as paused with `harness_unavailable`,
+/// one it names, whose program the sandbox finds, does not, and one it names
+/// with a program that is nowhere does.
+#[cfg(target_os = "linux")]
+#[test]
+fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name() {
+    let unavailable = vec![("implementer".to_owned(), "x".to_owned())];
+    let runnable = "\n[harness.claude]\ncommand = [\"/bin/sh\", \"-c\", \"{prompt}\"]\n";
+    let missing = "\n[harness.claude]\ncommand = [\"/nonexistent/claude\", \"{prompt}\"]\n";
+    for (tables, paused, label) in [
+        ("", unavailable.clone(), "no harness table"),
+        (missing, unavailable, "a program that is nowhere"),
+        (runnable, Vec::new(), "a program the sandbox finds"),
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let parent = std::fs::canonicalize(parent.path()).unwrap();
+        let directory = factory_with_an_agent(&parent, tables);
+        let lock = parent.join("run.lock");
+
+        let status = envelope(&status_of(&directory, &lock, true));
+        assert_eq!(status["code"], "ok", "{label}: {status}");
+        assert_eq!(status["data"]["problems"], json!([]), "{label}: {status}");
+        assert_eq!(
+            harness_pauses(&status["data"]["paused"]),
+            paused,
+            "{label}: {status}"
+        );
+        let human = String::from_utf8(status_of(&directory, &lock, false).stdout).unwrap();
+        assert_eq!(
+            human.contains(
+                "paused agent=\"implementer\" repository=\"x\" reason=harness_unavailable\n"
+            ),
+            !paused.is_empty(),
+            "{label}: {human}"
+        );
+
+        let asked = std::cell::Cell::new(0);
+        let mut out = Recorder::default();
+        let answered = run_with_sandbox(
+            &directory,
+            &["--dry-run"],
+            true,
+            &lock,
+            &mut out,
+            false,
+            &mut refusing(&asked, "bwrap", "never"),
+        );
+        assert_eq!(answered.status, 0, "{label}");
+        let events = lines(&out.bytes);
+        let events_paused: Vec<(String, String)> = events
+            .iter()
+            .filter(|event| event["event"] == "paused" && event["reason"] == "harness_unavailable")
+            .map(|event| {
+                (
+                    event["agent"].as_str().unwrap().to_owned(),
+                    event["repository"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(events_paused, paused, "{label}: {events:?}");
+    }
+}
+
+/// A `PATH` of one folder holding `bwrap`, `pasta` and `ip`, as empty
+/// executable files (the settings only name them; nothing here runs one).
+#[cfg(target_os = "linux")]
+fn path_with_fake_tools(folder: &Path) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    for tool in ["bwrap", "pasta", "ip"] {
+        let file = folder.join(tool);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    folder.as_os_str().to_owned()
+}
+
+/// A report whose checks are `names` with their `states`, and a reason each
+/// that a probe's finding would make: it holds an address and a path.
+#[cfg(target_os = "linux")]
+fn report_of(states: &[(&'static str, manyhands::factory::CheckState)]) -> CheckReport {
+    let checks: Vec<manyhands::factory::Check> = states
+        .iter()
+        .map(|(name, state)| manyhands::factory::Check {
+            name,
+            state: *state,
+            reason: "reached 192.168.1.7 and /home/ada/.ssh".to_owned(),
+        })
+        .collect();
+    CheckReport {
+        ready: checks
+            .iter()
+            .all(|check| check.state == manyhands::factory::CheckState::Ok),
+        checks,
+    }
+}
+
+/// The production check's part that is not a process (R-20, R-25): it asks
+/// the Nix daemon only when `nix_daemon` is true and the tools are found,
+/// gives the start check what `factory check` gives its own, names only the
+/// failed check in its refusal (a probe's finding can hold a host address),
+/// and builds the host's settings when the check passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_production_sandbox_check_names_only_the_check_that_failed() {
+    use manyhands::factory::{
+        CheckState::{Failed, Ok as Passed},
+        NixSetting,
+    };
+    let parent = tempfile::tempdir().unwrap();
+    let directory = parent.path().join("factory");
+    let home = parent.path().join("home");
+    let data = parent.path().join("data");
+    let tools = parent.path().join("tools");
+    let empty = parent.path().join("empty");
+    for folder in [&home, &data, &tools, &empty] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let with_tools = path_with_fake_tools(&tools);
+    let program = Path::new("/the/worker");
+    let configured = |nix_daemon: bool, harness: Option<&str>| {
+        let mut config = FactoryConfig::without_file();
+        config.nix_daemon = nix_daemon;
+        config.harnesses = harness
+            .map(|name| manyhands::factory::HarnessSpec {
+                name: name.to_owned(),
+                command: vec!["/bin/sh".to_owned(), "{prompt}".to_owned()],
+                model_args: Vec::new(),
+            })
+            .into_iter()
+            .collect();
+        config
+    };
+    let all_ok: Vec<_> = [
+        "bwrap",
+        "pasta",
+        "ip",
+        "nix_daemon",
+        "sandbox_paths",
+        "sandbox",
+    ]
+    .into_iter()
+    .map(|name| (name, Passed))
+    .collect();
+
+    // Every row: (PATH, nix_daemon, what the nix query answers, the report's
+    // states, the refusal's check and reason or None for settings).
+    type Row = (
+        std::ffi::OsString,
+        bool,
+        NixTrust,
+        Vec<(&'static str, manyhands::factory::CheckState)>,
+        Option<(&'static str, &'static str)>,
+    );
+    let rows: Vec<(&str, Row)> = vec![
+        (
+            "no tool: the real check, nothing asked of nix",
+            (
+                empty.as_os_str().to_owned(),
+                true,
+                NixTrust::Trusted,
+                Vec::new(),
+                Some(("bwrap", "bwrap was not found on PATH")),
+            ),
+        ),
+        (
+            "the daemon trusts the operator",
+            (
+                with_tools.clone(),
+                true,
+                NixTrust::Trusted,
+                vec![
+                    ("bwrap", Passed),
+                    ("pasta", Passed),
+                    ("ip", Passed),
+                    ("nix_daemon", Failed),
+                ],
+                Some(("nix_daemon", "the nix_daemon check failed")),
+            ),
+        ),
+        (
+            "a probe's finding is not published",
+            (
+                with_tools.clone(),
+                false,
+                NixTrust::NoDaemon,
+                [all_ok.clone(), vec![("loopback", Failed)]].concat(),
+                Some(("loopback", "the loopback check failed")),
+            ),
+        ),
+        (
+            "the sandbox did not start",
+            (
+                with_tools.clone(),
+                false,
+                NixTrust::NoDaemon,
+                vec![
+                    ("bwrap", Passed),
+                    ("pasta", Passed),
+                    ("ip", Passed),
+                    ("nix_daemon", Passed),
+                    ("sandbox_paths", Passed),
+                    ("sandbox", Failed),
+                ],
+                Some(("sandbox", "the sandbox check failed")),
+            ),
+        ),
+        (
+            "passes with no daemon",
+            (
+                with_tools.clone(),
+                false,
+                NixTrust::NoDaemon,
+                all_ok.clone(),
+                None,
+            ),
+        ),
+        (
+            "passes with an untrusted daemon",
+            (
+                with_tools.clone(),
+                true,
+                NixTrust::Untrusted,
+                all_ok.clone(),
+                None,
+            ),
+        ),
+    ];
+    for (label, (path, nix_daemon, trust, states, refusal)) in rows {
+        let config = configured(nix_daemon, Some("claude"));
+        let asked_nix = std::cell::Cell::new(0);
+        let started = std::cell::RefCell::new(None);
+        let mut nix = |daemon: bool, _: &OsStr| {
+            asked_nix.set(asked_nix.get() + 1);
+            assert!(daemon, "nix is asked only for nix_daemon");
+            trust
+        };
+        let mut start = |input: &CheckInput| {
+            *started.borrow_mut() = Some((input.nix, input.nix_daemon, input.directory.clone()));
+            report_of(&states)
+        };
+        let mut real_start = |input: &CheckInput| {
+            manyhands::factory::check(input, &mut |_| {}, &manyhands::repository::SystemClock)
+        };
+        let query = SandboxQuery {
+            directory: &directory,
+            config: &config,
+            path: &path,
+            home: Some(&home),
+            data_directory: &data,
+        };
+        let no_tools = states.is_empty();
+        let answer = sandbox_settings(
+            &query,
+            program,
+            &[],
+            &mut nix,
+            if no_tools {
+                &mut real_start
+            } else {
+                &mut start
+            },
+        );
+        match (answer, refusal) {
+            (Err(refused), Some((check, reason))) => {
+                assert_eq!(
+                    refused,
+                    SandboxRefusal {
+                        check,
+                        reason: reason.to_owned()
+                    },
+                    "{label}"
+                );
+                for text in [&refused.check.to_owned(), &refused.reason] {
+                    assert!(
+                        !text.contains("192.168") && !text.contains('/'),
+                        "{label}: {text}"
+                    );
+                }
+            }
+            (Ok(settings), None) => {
+                assert_eq!(settings.directory, directory, "{label}");
+                assert_eq!(
+                    settings.nix,
+                    if trust == NixTrust::Untrusted {
+                        NixSetting::Untrusted
+                    } else {
+                        NixSetting::Off
+                    },
+                    "{label}"
+                );
+                assert_eq!(settings.tools.bwrap, tools.join("bwrap"), "{label}");
+                assert_eq!(settings.tools.pasta, tools.join("pasta"), "{label}");
+                assert_eq!(settings.tools.ip, tools.join("ip"), "{label}");
+                assert_eq!(
+                    settings.harnesses.keys().collect::<Vec<_>>(),
+                    ["claude"],
+                    "{label}"
+                );
+                assert!(settings.read_only.is_empty(), "{label}");
+                let seen = started.borrow().clone().expect("the start check ran");
+                assert_eq!(seen.0, trust, "{label}: the trust it was given");
+                assert_eq!(seen.1, nix_daemon, "{label}");
+            }
+            (answer, refusal) => panic!(
+                "{label}: {} against {refusal:?}",
+                if answer.is_ok() {
+                    "settings"
+                } else {
+                    "a refusal"
+                }
+            ),
+        }
+        let expected_asked = usize::from(nix_daemon && !no_tools);
+        assert_eq!(asked_nix.get(), expected_asked, "{label}: asks of nix");
     }
 }

@@ -1983,7 +1983,7 @@ fn code_differences(
 /// can produce. Every other code is the code of a golden under
 /// `tests/fixtures/mutation_v1`, so that a front end can see what the
 /// boundary's own envelope of it looks like, with the actions it offers.
-const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 10] = [
+const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 11] = [
     (
         ResultCode::UsageError,
         "a CLI parse result; no command of execute or prepare returns it",
@@ -2025,6 +2025,10 @@ const CODES_NO_MUTATION_GOLDEN_HAS: [(ResultCode, &str); 10] = [
     (
         ResultCode::FactoryRunning,
         "no fixture can produce it; see CODES_NO_FIXTURE_CAN_PRODUCE",
+    ),
+    (
+        ResultCode::SandboxUnavailable,
+        "a factory command's code: no command of execute or prepare returns it; its golden is the CLI case factory_run_sandbox_unavailable",
     ),
 ];
 

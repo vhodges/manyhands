@@ -1008,10 +1008,12 @@ fn recovery(
         // The repository works by pull requests: nothing a caller does in a
         // request changes that, and the mode is changed with `remote select`.
         | ResultCode::PullRequestMode
-        // The factory's refusals: it runs only on Linux, and one dispatcher
-        // runs per machine. A request does not change either.
+        // The factory's refusals: it runs only on Linux, one dispatcher
+        // runs per machine, and its sandbox must start. A request does not
+        // change any of them.
         | ResultCode::PlatformUnsupported
         | ResultCode::FactoryRunning
+        | ResultCode::SandboxUnavailable
         // The host presented another key than the one a host approval
         // names, and nothing was pinned. No action answers that: the
         // result's data holds the key the host presented, and whether

@@ -55,6 +55,17 @@ pub trait Polls {
     fn poll(&mut self, root: &Path, request: &RequestId) -> ResultCode;
 }
 
+/// The [`Polls`] given to [`Dispatcher::new`] when [`Dispatcher::with_host`]
+/// follows: the publisher serves every poll then, so nothing asks this one,
+/// and it answers `internal_error` if something does (design R-8).
+pub struct Unused;
+
+impl Polls for Unused {
+    fn poll(&mut self, _root: &Path, _request: &RequestId) -> ResultCode {
+        ResultCode::InternalError
+    }
+}
+
 /// The real polls: `poll once` through the service's `execute`, with the
 /// session's credentials and a token that is never cancelled, so that a tick
 /// finishes.

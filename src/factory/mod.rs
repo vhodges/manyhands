@@ -76,7 +76,7 @@ pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
 pub use dispatcher::{
     Dispatcher, DispatcherError, DispatcherOptions, Event, EventKind, NoticeResult, Polls,
-    Publisher, ServicePolls, StopReason, Survey, TickResult, quote_text, survey,
+    Publisher, ServicePolls, StopReason, Survey, TickResult, Unused, quote_text, survey,
 };
 pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
@@ -113,6 +113,8 @@ pub use records::{
     StopKind, TicketChange, TicketEventKind, TicketFlag, TicketPark, TicketStateRecord,
     next_sequence, running,
 };
+#[cfg(target_os = "linux")]
+pub use sandbox::{MissingTool, Tools};
 pub use sandbox::{StageSelector, WorkerProgram};
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
