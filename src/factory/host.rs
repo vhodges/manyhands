@@ -1971,22 +1971,49 @@ impl ScratchWorker {
         program.extra.extend(variables);
         let mut inner: Vec<OsString> = vec![OsString::from(PROGRAM_IN_SANDBOX)];
         inner.extend(arguments);
+        Some(self.harness_sandbox(build, masks, &program, blocked, &inner))
+    }
+
+    /// A `Harness`-shaped sandbox, inside pasta, whose command is `inner`: a
+    /// harness's program and arguments, as `factory check`'s `--version` runs
+    /// it (K-8). `None` when the sandbox's `resolv.conf` could not be written.
+    pub(super) fn command(
+        &self,
+        build: &ScratchBuild,
+        masks: &[Mask],
+        inner: &[OsString],
+        blocked: &[Blocked],
+    ) -> Option<SandboxCommand> {
+        fs::write(self.control.join("resolv.conf"), RESOLV_CONF).ok()?;
+        Some(self.harness_sandbox(build, masks, build.program, blocked, inner))
+    }
+
+    /// The command that starts a `Harness`-shaped sandbox of `program`'s
+    /// worker stages around `inner`.
+    fn harness_sandbox(
+        &self,
+        build: &ScratchBuild,
+        masks: &[Mask],
+        program: &WorkerProgram,
+        blocked: &[Blocked],
+        inner: &[OsString],
+    ) -> SandboxCommand {
         let resolv = resolv_target(Path::new("/etc/resolv.conf"));
         let chdir = self.mounts.work.target.join("repo");
-        Some(command(
+        command(
             &self.spec(
                 build,
                 masks,
                 Shaped {
                     shape: Shape::Harness,
-                    program: &program,
+                    program,
                     chdir: &chdir,
                     blocked,
                     resolv: Some(&resolv),
                 },
             ),
-            &inner,
-        ))
+            inner,
+        )
     }
 }
 

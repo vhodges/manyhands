@@ -1001,7 +1001,7 @@ fn check_with(
     path: OsString,
     answer: NixTrust,
 ) -> (Output, Vec<CheckInput>, usize) {
-    use manyhands::factory::{Check, CheckState};
+    use manyhands::factory::{Check, CheckState, HarnessCheck, HarnessCheckInput};
     let given = std::cell::RefCell::new(Vec::new());
     let asked = std::cell::Cell::new(0);
     let mut run = |input: &CheckInput| {
@@ -1022,6 +1022,19 @@ fn check_with(
             ],
         }
     };
+    // What the harness checks were given is in their reasons.
+    let mut harnesses = |input: &HarnessCheckInput, passed: bool| {
+        let names: Vec<&str> = input
+            .harnesses
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect();
+        vec![HarnessCheck {
+            name: "harness:claude".to_owned(),
+            state: CheckState::Skipped,
+            reason: format!("passed {passed}, harnesses {}", names.join(",")),
+        }]
+    };
     let mut nix = |_: bool, _: &OsStr| {
         asked.set(asked.get() + 1);
         answer
@@ -1036,6 +1049,7 @@ fn check_with(
             program: PathBuf::from("/bin/the-program"),
             nix: &mut nix,
             run: &mut run,
+            harnesses: &mut harnesses,
         },
     );
     (output, given.into_inner(), asked.get())
@@ -1105,6 +1119,11 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
                 "checks": [
                     {"name": "bwrap", "state": "ok", "reason": "bwrap was found on PATH"},
                     {"name": "pasta", "state": "missing", "reason": "pasta was not found on PATH"},
+                    {
+                        "name": "harness:claude",
+                        "state": "skipped",
+                        "reason": "passed false, harnesses claude,codex,opencode",
+                    },
                 ],
             }),
             "{value}"
@@ -1132,10 +1151,55 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "bwrap          ok       bwrap was found on PATH",
-                "pasta          missing  pasta was not found on PATH"
+                "bwrap                ok       bwrap was found on PATH",
+                "pasta                missing  pasta was not found on PATH",
+                "harness:claude       skipped  passed false, harnesses claude,codex,opencode",
             ]
         );
+    }
+}
+
+/// `ready` is the sandbox's checks all passing and at least one harness whose
+/// every check is `ok` (R-13); the harness checks follow the sandbox's.
+#[test]
+fn check_is_ready_when_the_sandbox_and_one_harness_pass() {
+    use manyhands::factory::{Check, CheckState, HarnessCheck};
+    let sandbox = |ready: bool| CheckReport {
+        ready,
+        checks: vec![Check {
+            name: "bwrap",
+            state: if ready {
+                CheckState::Ok
+            } else {
+                CheckState::Failed
+            },
+            reason: String::new(),
+        }],
+    };
+    let check = |name: &str, state| HarnessCheck {
+        name: name.to_owned(),
+        state,
+        reason: String::new(),
+    };
+    let usable = vec![
+        check("harness:claude", CheckState::Ok),
+        check("login:claude", CheckState::Ok),
+        check("harness:codex", CheckState::Failed),
+    ];
+    let unusable = vec![
+        check("harness:claude", CheckState::Ok),
+        check("login:claude", CheckState::Missing),
+    ];
+    for (label, report, harnesses, ready) in [
+        ("both", sandbox(true), &usable, true),
+        ("no harness is complete", sandbox(true), &unusable, false),
+        ("no harness at all", sandbox(true), &Vec::new(), false),
+        ("the sandbox failed", sandbox(false), &usable, false),
+    ] {
+        let data = check_data(&report, harnesses);
+        assert_eq!(data.ready, ready, "{label}");
+        assert_eq!(data.checks.len(), 1 + harnesses.len(), "{label}");
+        assert_eq!(data.checks[0].name, "bwrap", "{label}");
     }
 }
 

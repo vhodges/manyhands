@@ -34,10 +34,11 @@ use manyhands::{
     factory::{
         Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
         ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
-        Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, INBOUND_MILLIS, LOCK_PATH,
-        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls,
-        ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason, TicketDetail,
-        Until, Unused, WorkerHost, WorkerProgram, check, check_directory, nix_trust, quote_text,
+        Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, HarnessCheck,
+        HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH, LockError, MarkStatus, NIX_DAEMON_SOCKET,
+        NixTrust, PromptGate, RefusedRoots, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
+        SetupStop, StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
+        a_harness_is_usable, check, check_directory, machine_harness_checks, nix_trust, quote_text,
         read_factory_config, refuse_home_sources, refuse_sandbox_paths, request_clear,
         runnable_harnesses, running, setup, status_of, tools_found,
     },
@@ -2033,6 +2034,9 @@ pub struct CheckEnvironment<'a> {
     pub nix: &'a mut dyn FnMut(bool, &OsStr) -> NixTrust,
     /// Runs the checks.
     pub run: &'a mut dyn FnMut(&CheckInput) -> CheckReport,
+    /// Runs the harness and login checks that follow them (K-8), given
+    /// whether every sandbox check passed.
+    pub harnesses: &'a mut dyn FnMut(&HarnessCheckInput, bool) -> Vec<HarnessCheck>,
 }
 
 /// The data of `factory check`.
@@ -2044,22 +2048,29 @@ pub struct FactoryCheckDto {
 
 #[derive(Debug, Serialize)]
 pub struct CheckDto {
-    pub name: &'static str,
+    pub name: String,
     pub state: &'static str,
     pub reason: String,
 }
 
-pub fn check_data(report: &CheckReport) -> FactoryCheckDto {
+/// The sandbox's checks and then the harness and login checks. `ready` is
+/// the sandbox's and at least one harness whose every check is `ok` (R-13).
+pub fn check_data(report: &CheckReport, harnesses: &[HarnessCheck]) -> FactoryCheckDto {
     FactoryCheckDto {
-        ready: report.ready,
+        ready: report.ready && a_harness_is_usable(harnesses),
         checks: report
             .checks
             .iter()
             .map(|check| CheckDto {
-                name: check.name,
+                name: check.name.to_owned(),
                 state: check.state.as_str(),
                 reason: check.reason.clone(),
             })
+            .chain(harnesses.iter().map(|check| CheckDto {
+                name: check.name.clone(),
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            }))
             .collect(),
     }
 }
@@ -2070,7 +2081,7 @@ pub fn check_text(data: &FactoryCheckDto) -> Human {
         stdout: data
             .checks
             .iter()
-            .map(|check| format!("{:<14} {:<8} {}\n", check.name, check.state, check.reason))
+            .map(|check| format!("{:<20} {:<8} {}\n", check.name, check.state, check.reason))
             .collect(),
         notes: Vec::new(),
     }
@@ -2135,7 +2146,17 @@ fn answer_check(
         inbound_millis: INBOUND_MILLIS,
     };
     let report = (environment.run)(&input);
-    let envelope = Envelope::read_success(command, Scope::default(), check_data(&report));
+    // The harness checks follow the sandbox's and never gate `factory run`'s
+    // start check (K-8).
+    let harnesses = (environment.harnesses)(
+        &HarnessCheckInput {
+            sandbox: input,
+            harnesses: config.harnesses.clone(),
+        },
+        report.ready,
+    );
+    let envelope =
+        Envelope::read_success(command, Scope::default(), check_data(&report, &harnesses));
     envelope_output(json, &envelope, check_text)
 }
 
@@ -2174,6 +2195,9 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
         )
     };
     let mut run = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
+    let mut harnesses = |input: &HarnessCheckInput, passed: bool| {
+        machine_harness_checks(input, passed, &mut std::thread::sleep, &SystemClock)
+    };
     answer_check(
         service,
         session,
@@ -2184,6 +2208,7 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
             program,
             nix: &mut nix,
             run: &mut run,
+            harnesses: &mut harnesses,
         },
     )
 }

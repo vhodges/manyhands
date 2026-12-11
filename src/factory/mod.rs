@@ -67,8 +67,9 @@ pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
 };
 pub use check::{
-    Check, CheckInput, CheckReport, CheckState, INBOUND_MILLIS, NIX_DAEMON_SOCKET, NixTrust, check,
-    nix_trust, parse_nix_trust, tools_found,
+    Check, CheckInput, CheckReport, CheckState, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS,
+    NIX_DAEMON_SOCKET, NixTrust, a_harness_is_usable, check, machine_harness_checks, nix_trust,
+    parse_nix_trust, tools_found,
 };
 pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,

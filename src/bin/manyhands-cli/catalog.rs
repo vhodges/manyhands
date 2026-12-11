@@ -1572,7 +1572,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         resource: "factory",
         verb: "check",
-        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted.",
+        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound.",
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[],

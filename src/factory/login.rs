@@ -383,7 +383,7 @@ const STEP: Duration = Duration::from_millis(50);
 /// The file in the login's home that an imported login's export is written to.
 const EXPORT_FILE: &str = ".manyhands-export";
 /// The shared login's lock file in its folder (R-2).
-const SHARED_LOCK: &str = "auth.lock";
+pub(super) const SHARED_LOCK: &str = "auth.lock";
 /// What a Codex run in progress may cause (R-36).
 const HELD_BY_A_RUN: &str = "a Codex run may hold the login; stop Codex runs first and try again";
 

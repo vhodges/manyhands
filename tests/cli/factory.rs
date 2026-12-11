@@ -2900,11 +2900,22 @@ fn factory_check_without_the_tools() {
             "loopback",
             "inbound",
             "link_local",
-            "nix_store"
+            "nix_store",
+            "harness:claude",
+            "login:claude",
+            "harness:codex",
+            "login:codex",
+            "harness:opencode",
+            "login:opencode"
         ]
     );
     for (index, check) in checks.iter().enumerate() {
-        let expected = if index < 3 { "missing" } else { "skipped" };
+        // With no tools on `PATH` no program is found either, and no login is
+        // kept in a factory directory that is not there.
+        let expected = match index {
+            0..3 | 18.. => "missing",
+            _ => "skipped",
+        };
         assert_eq!(check["state"], expected, "{}: {answered}", check["name"]);
         // No reason names a path.
         let reason = check["reason"].as_str().unwrap();

@@ -799,12 +799,10 @@ pub fn runnable_harnesses(
 /// at without following links and without reading. A harness with no login
 /// needs none.
 fn login_is_kept(harness: &HarnessSpec, logins: &Path) -> bool {
-    let names: Vec<Option<&OsStr>> = match &harness.login {
-        None => return true,
-        Some(Login::Token { .. }) => vec![Some(OsStr::new("token"))],
-        Some(Login::Imported { .. }) => vec![Some(OsStr::new("auth.json"))],
-        Some(Login::Shared { files, .. }) => files.iter().map(|file| file.file_name()).collect(),
+    let Some(login) = &harness.login else {
+        return true;
     };
+    let names = kept_names(login);
     let folder = logins.join(&harness.name);
     !names.is_empty()
         && names.iter().all(|name| {
@@ -815,6 +813,17 @@ fn login_is_kept(harness: &HarnessSpec, logins: &Path) -> bool {
         })
 }
 
+/// The file names under `logins/<harness>/` that hold `login` once it is kept:
+/// a token as `token`, an imported login as `auth.json`, a shared login as
+/// each of its files' names (`None` for a path with no file name).
+pub(super) fn kept_names(login: &Login) -> Vec<Option<&OsStr>> {
+    match login {
+        Login::Token { .. } => vec![Some(OsStr::new("token"))],
+        Login::Imported { .. } => vec![Some(OsStr::new("auth.json"))],
+        Login::Shared { files, .. } => files.iter().map(|file| file.file_name()).collect(),
+    }
+}
+
 /// Whether the sandbox finds `program` running: the first candidate it can
 /// see is an executable regular file. Inside the sandbox a program is found
 /// through the sandbox's own folders, so a candidate counts only when the path
@@ -822,7 +831,7 @@ fn login_is_kept(harness: &HarnessSpec, logins: &Path) -> bool {
 /// entry, and its fully resolved path lies in one too. A candidate the sandbox
 /// cannot see, such as one in `~/.local/bin`, is passed over for a later one
 /// that it can.
-fn program_is_mounted(program: &str, allowed: &[PathBuf], path: &OsStr) -> bool {
+pub(super) fn program_is_mounted(program: &str, allowed: &[PathBuf], path: &OsStr) -> bool {
     let named = Path::new(program);
     let seen = |candidate: &Path| {
         is_executable_file(candidate)

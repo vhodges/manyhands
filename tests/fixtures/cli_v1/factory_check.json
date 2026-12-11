@@ -92,6 +92,36 @@
         "name": "nix_store",
         "reason": "a check it needs did not pass",
         "state": "skipped"
+      },
+      {
+        "name": "harness:claude",
+        "reason": "the program was not found where the sandbox finds it",
+        "state": "missing"
+      },
+      {
+        "name": "login:claude",
+        "reason": "no login is kept; run factory login --harness claude",
+        "state": "missing"
+      },
+      {
+        "name": "harness:codex",
+        "reason": "the program was not found where the sandbox finds it",
+        "state": "missing"
+      },
+      {
+        "name": "login:codex",
+        "reason": "no login is kept; run factory login --harness codex",
+        "state": "missing"
+      },
+      {
+        "name": "harness:opencode",
+        "reason": "the program was not found where the sandbox finds it",
+        "state": "missing"
+      },
+      {
+        "name": "login:opencode",
+        "reason": "no login is kept; run factory login --harness opencode",
+        "state": "missing"
       }
     ],
     "ready": false
