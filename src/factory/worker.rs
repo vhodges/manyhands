@@ -3,9 +3,10 @@
 //!
 //! A [`WorkerHost`] starts a run without blocking the dispatcher and reports
 //! its end, the same end at every asking once it has one. A [`Harness`] runs a
-//! filled prompt in a worktree. Nothing outside tests implements either in
-//! this release: Cycle 07's host does, with [`prepare_worker`] and
-//! [`pack_worker`] as its two calls on the worker's side.
+//! filled prompt in a worktree. Outside tests the one host is Cycle 07's
+//! `SandboxHost` (Linux), which runs the harness as a program in a sandbox, so
+//! nothing outside tests implements [`Harness`]; the host has [`prepare_worker`]
+//! and [`pack_worker`] as its two calls on the worker's side.
 //!
 //! [`prepare_worker`] makes `workers/<worker>/repo`, a local-only clone of
 //! the pack the dispatcher wrote in, with the ticket's worktree open and the
@@ -23,6 +24,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use git2::{BranchType, Oid, Repository};
@@ -124,7 +126,10 @@ pub struct HarnessInvocation {
 pub enum HarnessEnd {
     /// It exited with this status.
     Exited(i32),
-    /// It could not run, or did not end by exiting.
+    /// It could not run, or did not end by exiting. In the test hosts this is
+    /// also the harness's own failure after it has run; Cycle 07's sandbox host
+    /// never reports it so, since it ends a run `failed:harness_failed` only
+    /// when the harness never ran (R-17).
     Failed,
 }
 
@@ -177,6 +182,8 @@ pub enum RunEnd {
     /// The host failed, with this reason. The dispatcher then calls
     /// [`WorkerHost::pack_out`].
     Failed(HostFailure),
+    /// The harness's rate limit ended the run; the host packed out.
+    RateLimited,
 }
 
 /// A run in progress.
@@ -184,6 +191,17 @@ pub trait WorkerRun {
     /// The run's end, or `None` while it goes on. Once there is an end, every
     /// asking answers the same one.
     fn finished(&mut self) -> Option<RunEnd>;
+
+    /// Ask the host to end the run's harness now: `SIGTERM`, then `SIGKILL`
+    /// once `grace` has passed. Never blocks; the host then packs out as after
+    /// any run, and `finished` reports the end. Ending a run that has ended
+    /// does nothing.
+    ///
+    /// Two stages are exceptions (Cycle 07, R-24): a signal the host sends is
+    /// never the worker's fault, so an `end` during `prepare` gives
+    /// `failed:prepare_failed`, with no pack, and an `end` during `pack` gives
+    /// `failed:pack_failed`.
+    fn end(&mut self, grace: Duration);
 }
 
 /// Starts runs.
@@ -594,13 +612,27 @@ struct ScriptedRun {
     end: RunEnd,
     after: u32,
     asked: u32,
+    /// Whether the end has been reported: a run that has ended is not ended
+    /// again.
+    reported: bool,
 }
 
 #[cfg(test)]
 impl WorkerRun for ScriptedRun {
     fn finished(&mut self) -> Option<RunEnd> {
         self.asked = self.asked.saturating_add(1);
-        (self.asked >= self.after).then_some(self.end)
+        let end = (self.asked >= self.after).then_some(self.end);
+        self.reported |= end.is_some();
+        end
+    }
+
+    /// The run ends as a harness does that was sent `SIGTERM`: `Exited(143)`
+    /// at the next asking.
+    fn end(&mut self, _: Duration) {
+        if !self.reported {
+            self.end = RunEnd::Exited(143);
+            self.after = 1;
+        }
     }
 }
 
@@ -620,6 +652,7 @@ pub struct TestHost {
     harness: Box<dyn Harness>,
     fail_at: Option<FailAt>,
     after: u32,
+    rate_limited: bool,
 }
 
 #[cfg(test)]
@@ -629,12 +662,19 @@ impl TestHost {
             harness: Box::new(harness),
             fail_at: None,
             after: 1,
+            rate_limited: false,
         }
     }
 
     /// Fails at `point`.
     pub fn failing_at(mut self, point: FailAt) -> Self {
         self.fail_at = Some(point);
+        self
+    }
+
+    /// Ends its runs `RateLimited`, after the harness and the pack out.
+    pub fn rate_limited(mut self) -> Self {
+        self.rate_limited = true;
         self
     }
 
@@ -655,6 +695,7 @@ impl TestHost {
             HarnessEnd::Failed => return failed(HostFailure::HarnessFailed),
         };
         match self.pack_out(request) {
+            Ok(()) if self.rate_limited => RunEnd::RateLimited,
             Ok(()) => RunEnd::Exited(status),
             Err(failure) => failed(failure),
         }
@@ -669,6 +710,7 @@ impl WorkerHost for TestHost {
             end,
             after: self.after,
             asked: 0,
+            reported: false,
         }))
     }
 

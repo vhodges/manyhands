@@ -2215,24 +2215,20 @@ fn factory_status_without_a_directory() {
     );
 }
 
-/// The two flags the watching status takes are catalogued and answer
-/// `command_unavailable` until Cycle 06b, before anything is read.
+/// `factory status --id` of a ticket the store does not hold, here with no
+/// factory directory at all, answers `item_not_found` for that ticket and
+/// creates nothing (K-11, R-26).
 #[test]
-fn factory_status_watch_is_not_available_yet() {
+fn factory_status_id_answers_item_not_found() {
     let own = tempfile::tempdir().unwrap();
     let env = CliEnv::new(own.path().to_owned());
-    for extra in [&["--watch"][..], &["--id", "01M4CC0VMTTNKVYS6XWQG4CK2A"]] {
-        let refused = factory_status_cli(&env, extra, 2, "command_unavailable");
-        assert_eq!(refused["data"], Value::Null, "{refused}");
-    }
-    let text = run(&["factory", "status", "--watch"], &env, &[]);
-    assert_eq!(text.status, 2);
-    assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
-        "{}",
-        String::from_utf8_lossy(&text.stderr)
-    );
-    assert!(!env.home.path().join("no-factory-directory").exists());
+    let absent = env.home.path().join("no-factory-directory");
+    let ticket = "01M4CC0VMTTNKVYS6XWQG4CK2A";
+    let refused = factory_status_cli(&env, &["--id", ticket], 2, "item_not_found");
+    assert_eq!(refused["command"], "factory status", "{refused}");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], ticket, "{refused}");
+    assert!(!absent.exists(), "the directory was created");
 }
 
 /// With no factory directory there is no dispatcher to stop: `factory stop`
@@ -2359,50 +2355,6 @@ fn factory_setup_writes_the_template() {
     let stderr = String::from_utf8_lossy(&text.stderr);
     assert!(stderr.contains("code: invalid_configuration\n"), "{stderr}");
     assert!(stderr.contains("problem key="), "{stderr}");
-}
-
-/// `--once` and `--until-idle` are catalogued and answer `command_unavailable`
-/// until Cycle 06b, before the directory is read: nothing is created.
-#[cfg(target_os = "linux")]
-fn factory_run_flag_is_not_available_yet(flag: &str) {
-    let own = tempfile::tempdir().unwrap();
-    let env = CliEnv::new(own.path().to_owned());
-    let absent = env.home.path().join("no-factory-directory");
-    let refused = checked(
-        &["factory", "run", flag, "--json"],
-        &env,
-        &[],
-        2,
-        "command_unavailable",
-        Some("factory_run.schema.json"),
-    );
-    assert_eq!(refused["command"], "factory run", "{refused}");
-    assert_eq!(refused["data"]["code"], "command_unavailable", "{refused}");
-    assert!(
-        refused["data"]["reason"].as_str().unwrap().contains(flag),
-        "{refused}"
-    );
-    let text = run(&["factory", "run", flag], &env, &[]);
-    assert_eq!(text.status, 2);
-    assert!(text.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&text.stderr).contains("arrives with Cycle 06b"),
-        "{}",
-        String::from_utf8_lossy(&text.stderr)
-    );
-    assert!(!absent.exists(), "the factory directory was made");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn factory_run_once_is_not_available_yet() {
-    factory_run_flag_is_not_available_yet("--once");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn factory_run_until_idle_is_not_available_yet() {
-    factory_run_flag_is_not_available_yet("--until-idle");
 }
 
 /// With no `factory.toml`, `factory run` answers `invalid_configuration` in
@@ -2534,6 +2486,244 @@ fn factory_setup_and_run_off_linux() {
         }
     }
     assert!(!absent.exists(), "the factory directory was made");
+}
+
+// -- factory clear ------------------------------------------------------------
+
+use manyhands::{
+    canonical::ItemId,
+    factory::{
+        ClearPart, RunEnded, RunKind, RunOutcome, RunStep, StepChange, TicketChange, TicketStuck,
+    },
+};
+
+const CLEAR_TICKET: &str = "01M91AM8JV71BNVYGNJHXTCAPR";
+const CLEAR_CONFIGURATION: &str = "\
+operator = \"Ada Lovelace <ada@example.com>\"
+
+[[repository]]
+name = \"hub\"
+url = \"git@example.com:org/hub.git\"
+";
+
+/// `factory clear` in JSON mode.
+fn factory_clear_cli(env: &CliEnv, extra: &[&str], status: i32, code: &str) -> Value {
+    factory_verb_cli(
+        env,
+        "clear",
+        extra,
+        status,
+        code,
+        "factory_clear.schema.json",
+    )
+}
+
+/// A factory directory of its own and a CLI environment over it.
+fn clear_world() -> (tempfile::TempDir, tempfile::TempDir, CliEnv) {
+    let factory = tempfile::tempdir().unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned())
+        .with_factory_dir(fs::canonicalize(factory.path()).unwrap());
+    (factory, own, env)
+}
+
+/// A run of `url` for `ticket` that ended after making the ticket stuck, so
+/// that the store holds the ticket and a mark to clear.
+fn stuck_run(store: &FactoryStore, url: &str, ticket: &str) -> i64 {
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse(url).unwrap(),
+            &ticket.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::NoChange),
+                ticket: vec![
+                    TicketChange::Stuck(TicketStuck {
+                        run,
+                        reason: "max_runs".to_owned(),
+                    }),
+                    TicketChange::Release,
+                ],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    run
+}
+
+/// `factory clear` reads the factory directory and no repository: `--repo` is
+/// a usage error, with nothing run. (A control: the catalog refuses it before
+/// the verb is reached.)
+#[test]
+fn factory_clear_refuses_repo() {
+    let (_factory, _own, env) = clear_world();
+    let repository = env.home.path().join("repository");
+    let refused = factory_clear_cli(
+        &env,
+        &["--id", CLEAR_TICKET, "--repo", repository.to_str().unwrap()],
+        2,
+        "usage_error",
+    );
+    assert_eq!(refused["command"], "factory clear", "{refused}");
+}
+
+/// With no factory directory, an empty one or a store that holds no such
+/// ticket, the ticket is not found, and nothing is created.
+#[test]
+fn factory_clear_without_a_store_is_item_not_found() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let refused = factory_clear_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert_eq!(refused["data"], Value::Null, "{refused}");
+    assert_eq!(refused["scope"]["item_id"], CLEAR_TICKET, "{refused}");
+    assert!(!absent.exists(), "the directory was created");
+
+    let (factory, _own, env) = clear_world();
+    factory_clear_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert!(fs::read_dir(factory.path()).unwrap().next().is_none());
+}
+
+/// A store that holds other tickets, and none of this one, does not find it.
+#[test]
+fn factory_clear_of_an_unknown_ticket_is_item_not_found() {
+    let (factory, _own, env) = clear_world();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    stuck_run(
+        &store,
+        "git@example.com:org/hub.git",
+        "01M999J875TP4688RBGRS8NT7W",
+    );
+    factory_clear_cli(&env, &["--id", CLEAR_TICKET], 2, "item_not_found");
+    assert!(store.pending_clears().unwrap().is_empty());
+}
+
+/// A ticket the store holds with nothing to clear answers `already_applied`
+/// with the repositories it found and no request (R-21).
+#[test]
+fn factory_clear_of_a_clear_ticket_is_already_applied() {
+    let (factory, _own, env) = clear_world();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/hub.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                outcome: Some(RunOutcome::NoChange),
+                ticket: vec![TicketChange::Release],
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+    let answered = factory_clear_cli(&env, &["--id", CLEAR_TICKET], 0, "already_applied");
+    assert_eq!(
+        answered["data"],
+        json!({
+            "ticket": CLEAR_TICKET,
+            "repositories": [{"repository": "example.com/org/hub", "clears": []}],
+            "request": null,
+            "dispatcher_running": false,
+        }),
+        "{answered}"
+    );
+    assert!(store.pending_clears().unwrap().is_empty());
+}
+
+/// A ticket with a stuck mark in a listed repository and a waiting run in one
+/// `factory.toml` no longer lists answers `ok` and records one request with
+/// what it listed, each repository's parts with their runs, the way the
+/// dispatcher will read it; a second asking records a second request. The
+/// human form says the same in words. The answer is the golden.
+#[test]
+fn factory_clear_records_a_request() {
+    let (factory, _own, env) = clear_world();
+    fs::write(factory.path().join("factory.toml"), CLEAR_CONFIGURATION).unwrap();
+    let store = FactoryStore::open_or_create(factory.path()).unwrap();
+    let stuck = stuck_run(&store, "git@example.com:org/hub.git", CLEAR_TICKET);
+    let gone = store
+        .start_run(
+            &RepositoryUrl::parse("git@example.com:org/gone.git").unwrap(),
+            &CLEAR_TICKET.parse::<ItemId>().unwrap(),
+            "agent",
+            "Ada",
+            RunKind::Run,
+            time::OffsetDateTime::from_unix_timestamp(1_800_000_100).unwrap(),
+        )
+        .unwrap();
+
+    let answered = factory_clear_cli(&env, &["--id", CLEAR_TICKET], 0, "ok");
+    assert_eq!(
+        answered["data"],
+        json!({
+            "ticket": CLEAR_TICKET,
+            "repositories": [
+                {"repository": "example.com/org/gone", "clears": [{"part": "run", "run": gone}]},
+                {"repository": "example.com/org/hub", "clears": [{"part": "stuck", "run": stuck}]},
+            ],
+            "request": 1,
+            "dispatcher_running": false,
+        }),
+        "{answered}"
+    );
+    cli::assert_cli_golden("factory_clear", &answered, &[]);
+
+    let pending = store.pending_clears().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, 1);
+    assert_eq!(pending[0].ticket.to_string(), CLEAR_TICKET);
+    assert_eq!(pending[0].taken_at, None);
+    assert_eq!(
+        pending[0]
+            .listed
+            .repositories
+            .iter()
+            .map(|listed| (listed.repository.as_str(), listed.clears.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("example.com/org/gone", vec![(ClearPart::Run, gone)]),
+            ("example.com/org/hub", vec![(ClearPart::Stuck, stuck)]),
+        ]
+    );
+
+    let text = run(&["factory", "clear", "--id", CLEAR_TICKET], &env, &[]);
+    assert_eq!(text.status, 0, "{}", String::from_utf8_lossy(&text.stderr));
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        stdout.starts_with(&format!(
+            "clear ticket=\"{CLEAR_TICKET}\" request=2 dispatcher_running=false\n"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "part repository=\"example.com/org/hub\" part=stuck run={stuck}\n"
+        )),
+        "{stdout}"
+    );
+    assert_eq!(store.pending_clears().unwrap().len(), 2);
 }
 
 /// `factory check` with a `PATH` that holds no tool (Wave 07 Cycle 07, K-13):

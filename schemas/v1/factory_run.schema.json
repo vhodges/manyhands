@@ -12,7 +12,7 @@
   ],
   "properties": {
     "code": {
-      "description": "The result code of the answer: usage_error, command_unavailable, platform_unsupported, invalid_configuration, invalid_path, factory_running, sandbox_unavailable, internal_error, or the code of a failing open of the factory's data directory (such as busy or recovery_required).",
+      "description": "The result code of the answer: usage_error, platform_unsupported, invalid_configuration, invalid_path, factory_running, sandbox_unavailable, internal_error, or the code of a failing open of the factory's data directory (such as busy or recovery_required).",
       "type": "string"
     },
     "path": {

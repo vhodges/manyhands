@@ -12,16 +12,18 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    time::Duration,
 };
 
 use git2::{BranchType, Oid, Repository, Signature, Time, TreeWalkMode};
 use tempfile::TempDir;
 
+use super::run_tests::PatientHost;
 use super::{
     ExchangeBounds, FactoryIdentity, WorkerFolders, prepare_folders, read_returned,
     worker::{
         FailAt, FakeHarness, HarnessEnd, HostFailure, RunEnd, RunRequest, SlowHost, TestHost,
-        WorkerHost, pack_worker, prepare_worker,
+        WorkerHost, WorkerRun, pack_worker, prepare_worker,
     },
     write_pack_in,
 };
@@ -527,5 +529,91 @@ fn the_test_hosts_end_as_told() {
             "pack_failed",
             "not_this_run"
         ]
+    );
+}
+
+/// Asking a run to end makes `finished` answer `Exited(143)`, whatever the
+/// host would have said; asking again, or after the end, changes nothing.
+#[test]
+fn an_ended_run_reports_its_end() {
+    let dispatch = Dispatch::new();
+    let grace = Duration::from_secs(60);
+    type Start = fn(&RunRequest) -> Box<dyn WorkerRun>;
+    let table: [(&str, Start); 3] = [
+        ("a scripted run", |request| {
+            TestHost::new(exits(0)).start(request).unwrap()
+        }),
+        ("a slow run", |request| {
+            SlowHost::new(exits(0)).start(request).unwrap()
+        }),
+        ("a patient run", |request| {
+            PatientHost(TestHost::new(exits(0))).start(request).unwrap()
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (index, (row, start)) in table.into_iter().enumerate() {
+        let folders = dispatch.folders();
+        let request = dispatch.request(20 + index as i64, &folders);
+        let mut run = start(&request);
+        run.end(grace);
+        let first = run.finished();
+        run.end(grace);
+        let then = [run.finished(), run.finished()];
+        let expected = Some(RunEnd::Exited(143));
+        if first != expected || then != [expected; 2] {
+            wrong.push(format!("{row}: {first:?} {then:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // A run that reported its end before it was asked keeps that end.
+    let folders = dispatch.folders();
+    let request = dispatch.request(30, &folders);
+    let mut run = TestHost::new(exits(0)).start(&request).unwrap();
+    assert_eq!(run.finished(), Some(RunEnd::Exited(0)));
+    run.end(grace);
+    assert_eq!(run.finished(), Some(RunEnd::Exited(0)));
+
+    // A patient run packed out before it was ended, and says nothing until
+    // it is.
+    let folders = dispatch.folders();
+    let request = dispatch.request(31, &folders);
+    let mut run = PatientHost(TestHost::new(exits(0)))
+        .start(&request)
+        .unwrap();
+    assert!(folders.output.join("pack").is_file());
+    assert!(folders.output.join("refs").is_file());
+    assert_eq!([run.finished(), run.finished()], [None, None]);
+    run.end(grace);
+    assert_eq!(run.finished(), Some(RunEnd::Exited(143)));
+}
+
+/// A rate-limited host packs out, then reports the rate limit; a failure of
+/// its own still wins.
+#[test]
+fn a_rate_limited_host_reports_it() {
+    let dispatch = Dispatch::new();
+    let folders = dispatch.folders();
+    let request = dispatch.request(40, &folders);
+    let mut run = TestHost::new(exits(0))
+        .rate_limited()
+        .start(&request)
+        .unwrap();
+    assert!(folders.output.join("pack").is_file());
+    assert_eq!(
+        [run.finished(), run.finished()],
+        [Some(RunEnd::RateLimited); 2]
+    );
+
+    let folders = dispatch.folders();
+    let request = dispatch.request(41, &folders);
+    let mut run = TestHost::new(exits(0))
+        .rate_limited()
+        .failing_at(FailAt::Pack)
+        .start(&request)
+        .unwrap();
+    assert_eq!(
+        run.finished(),
+        Some(RunEnd::Failed(HostFailure::PackFailed))
     );
 }
