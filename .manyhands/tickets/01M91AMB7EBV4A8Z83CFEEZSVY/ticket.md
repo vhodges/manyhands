@@ -8,7 +8,7 @@ wave: '07'
 id: 01M91AMB7EBV4A8Z83CFEEZSVY
 title: 'Wave 07 Cycle 07: Workers: sandbox, network and the host'
 type: cycle
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
