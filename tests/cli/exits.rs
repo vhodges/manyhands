@@ -26,7 +26,7 @@ const CLI_ONLY: &[&str] = &["usage_error", "command_unavailable", "invalid_id"];
 const REASONS: &[(&str, &str)] = &[
     (
         "command_unavailable",
-        "Only the factory's planned flags reach it: `factory run --once` and `--until-idle` answer it until Cycle 07 (Wave 07 Cycle 06). A test-only planned spec pins the answer in startup_tests.rs.",
+        "Only a planned verb or flag reaches it, and none of the catalog is planned now (`factory run --once` and `--until-idle` were, until Cycle 07). A test-only planned spec pins the answer in startup_tests.rs.",
     ),
     (
         "confirmation_expired",

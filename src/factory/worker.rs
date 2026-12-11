@@ -3,9 +3,10 @@
 //!
 //! A [`WorkerHost`] starts a run without blocking the dispatcher and reports
 //! its end, the same end at every asking once it has one. A [`Harness`] runs a
-//! filled prompt in a worktree. Nothing outside tests implements either in
-//! this release: Cycle 07's host does, with [`prepare_worker`] and
-//! [`pack_worker`] as its two calls on the worker's side.
+//! filled prompt in a worktree. Outside tests the one host is Cycle 07's
+//! `SandboxHost` (Linux), which runs the harness as a program in a sandbox, so
+//! nothing outside tests implements [`Harness`]; the host has [`prepare_worker`]
+//! and [`pack_worker`] as its two calls on the worker's side.
 //!
 //! [`prepare_worker`] makes `workers/<worker>/repo`, a local-only clone of
 //! the pack the dispatcher wrote in, with the ticket's worktree open and the

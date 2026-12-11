@@ -2659,6 +2659,31 @@ fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not
             "{label}: {human}"
         );
 
+        // `--watch` is given the same harness set (merge item 4): its first
+        // reading, before the interrupt it is given, shows the same pauses.
+        let own = tempfile::tempdir().unwrap();
+        let mut watched = Vec::new();
+        let ended = answer_watch(
+            &service_for(own.path(), &directory),
+            true,
+            &matches(&["status", "--watch"]),
+            Some(&lock),
+            &Probe(false),
+            &OffsetDateTime::now_utc,
+            &mut WatchEnvironment {
+                out: &mut watched,
+                sleep: &mut |_| panic!("an interrupted watch waits for nothing"),
+                interrupted: &|| true,
+            },
+        );
+        assert_eq!(ended.status, 0, "{label}");
+        let reading: Value = serde_json::from_slice(&watched).unwrap();
+        assert_eq!(
+            harness_pauses(&reading["data"]["paused"]),
+            paused,
+            "{label}: {reading}"
+        );
+
         let asked = std::cell::Cell::new(0);
         let mut out = Recorder::default();
         let answered = run_with_sandbox(
