@@ -669,6 +669,7 @@ pub fn dispatch(
                 &manyhands::repository::SystemProbe,
             );
         }
+        "factory check" => return crate::dispatcher::factory_check(service, session),
         "factory status" => {
             return crate::dispatcher::factory_status(
                 service,

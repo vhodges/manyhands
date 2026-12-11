@@ -28,7 +28,10 @@ use std::{
 
 use git2::{BranchType, Oid, Repository};
 
-use super::{FactoryIdentity, WorkerFolders};
+use super::{
+    ExchangeBounds, FactoryIdentity, WorkerFolders,
+    pack::{PackError, check_clone, objects_to_return, write_pack},
+};
 use crate::{
     canonical::ItemId,
     repository::{
@@ -61,6 +64,11 @@ pub struct RunRequest {
     pub primary: String,
     /// The filled prompt.
     pub prompt: String,
+    /// The harness the agent's definition names; empty for a request that
+    /// only packs out and whose agent is no longer defined.
+    pub harness: String,
+    /// The model the agent's definition names, when it names one.
+    pub model: Option<String>,
 }
 
 impl RunRequest {
@@ -184,6 +192,11 @@ pub trait WorkerRun {
     /// once `grace` has passed. Never blocks; the host then packs out as after
     /// any run, and `finished` reports the end. Ending a run that has ended
     /// does nothing.
+    ///
+    /// Two stages are exceptions (Cycle 07, R-24): a signal the host sends is
+    /// never the worker's fault, so an `end` during `prepare` gives
+    /// `failed:prepare_failed`, with no pack, and an `end` during `pack` gives
+    /// `failed:pack_failed`.
     fn end(&mut self, grace: Duration);
 }
 
@@ -214,7 +227,7 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return Err(failure),
     }
-    empty_work(&request.folders.work).map_err(failed(failure))?;
+    prepare_work(&request.folders.work).map_err(failed(failure))?;
 
     let root = request.clone_root();
     let clone = Repository::init(&root).map_err(failed(failure))?;
@@ -279,12 +292,25 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
     fs::write(request.run_file(), request.run.to_string()).map_err(failed(failure))
 }
 
-/// Writes `out/pack` and `out/refs` from the worker's clone (K-8): one ref
-/// line `<id> <ref>` per branch of `repo`, in name order, and the pack of
-/// every object those branches reach that the refs in do not. Refuses with
+/// Writes `out/pack` and `out/refs` from the worker's clone (K-8, K-9): one
+/// ref line `<id> <ref>` per branch of `repo`, in name order, each with its
+/// direct target, and a pack of whole objects (no deltas) holding the objects
+/// those branches reach that the refs in do not. A worker's fault in packing
+/// gives an empty `out/pack` and an empty `out/refs` and is `Ok`. Refuses with
 /// [`HostFailure::NotThisRun`], writing nothing, unless `out/run` names the
 /// run.
 pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
+    pack_worker_within(request, &ExchangeBounds::default())
+}
+
+/// [`pack_worker`] within `bounds`, which the `pack` stage reads from the
+/// run's request instead of assuming the defaults. Before anything of the
+/// clone is read by Git, the clone's `.git` is walked without following
+/// links ([`check_clone`]): what it finds is the worker's fault.
+pub(super) fn pack_worker_within(
+    request: &RunRequest,
+    bounds: &ExchangeBounds,
+) -> Result<(), HostFailure> {
     let failure = HostFailure::PackFailed;
     let named = match File::open(request.run_file()) {
         Ok(file) => {
@@ -302,54 +328,101 @@ pub fn pack_worker(request: &RunRequest) -> Result<(), HostFailure> {
         return Err(HostFailure::NotThisRun);
     }
 
-    let clone = Repository::open(request.clone_root()).map_err(failed(failure))?;
-    let mut branches = BTreeMap::new();
-    for branch in clone
-        .branches(Some(BranchType::Local))
-        .map_err(failed(failure))?
-    {
-        let (branch, _) = branch.map_err(failed(failure))?;
-        let name = branch.get().name().ok_or(failure)?.to_owned();
-        let tip = branch
-            .get()
-            .resolve()
-            .and_then(|resolved| resolved.peel_to_commit())
-            .map_err(failed(failure))?;
-        branches.insert(name, tip.id());
-    }
     let given = read_refs_in(&request.folders.input.join("refs")).map_err(failed(failure))?;
+    let given: Vec<Oid> = given.into_iter().map(|(_, oid)| oid).collect();
 
-    let mut walk = clone.revwalk().map_err(failed(failure))?;
-    for oid in branches.values() {
-        walk.push(*oid).map_err(failed(failure))?;
+    // A worker's fault is an empty pack and no refs, which the dispatcher
+    // refuses and flags (R-18); `out/run` stays to name the run.
+    let packed = match check_clone(&request.clone_root(), bounds) {
+        Ok(()) => pack_returns(request, &given, bounds)?,
+        Err(_) => Packed::Fault,
+    };
+    if let Packed::Fault = packed {
+        let output = &request.folders.output;
+        empty_output(output).map_err(failed(failure))?;
+        create_fresh(&output.join("pack")).map_err(failed(failure))?;
+        create_fresh(&output.join("refs")).map_err(failed(failure))?;
     }
-    for (_, oid) in &given {
-        walk.hide(*oid).map_err(failed(failure))?;
-    }
-    let mut builder = clone.packbuilder().map_err(failed(failure))?;
-    builder.insert_walk(&mut walk).map_err(failed(failure))?;
+    Ok(())
+}
 
-    let pack_path = request.folders.output.join("pack");
-    let mut pack = create_fresh(&pack_path).map_err(failed(failure))?;
-    let mut written = Ok(());
-    let built = builder.foreach(|chunk| match pack.write_all(chunk) {
-        Ok(()) => true,
-        Err(error) => {
-            written = Err(error);
-            false
-        }
-    });
-    written.map_err(failed(failure))?;
-    built.map_err(failed(failure))?;
+/// What packing the clone's branches came to.
+enum Packed {
+    /// `out/pack` and `out/refs` are written.
+    Written,
+    /// The worker's clone, or its objects, are what the bounds and Git refuse.
+    Fault,
+}
+
+/// Lists the clone's local branches, each with its direct target and its name
+/// as bytes, in name order, and writes `out/pack` and then `out/refs`. A
+/// clone that does not open, a branch that cannot be read, a pack over the
+/// limit and everything [`objects_to_return`] refuses are the worker's fault;
+/// failing to write `out/` is [`HostFailure::PackFailed`].
+fn pack_returns(
+    request: &RunRequest,
+    given: &[Oid],
+    bounds: &ExchangeBounds,
+) -> Result<Packed, HostFailure> {
+    let failure = HostFailure::PackFailed;
+    let Ok(clone) = Repository::open(request.clone_root()) else {
+        return Ok(Packed::Fault);
+    };
+    let Ok(tips) = branch_tips(&clone) else {
+        return Ok(Packed::Fault);
+    };
+    let Ok(objects) = objects_to_return(&clone, &tips, given, bounds) else {
+        return Ok(Packed::Fault);
+    };
+
+    let mut pack = create_fresh(&request.folders.output.join("pack")).map_err(failed(failure))?;
+    match write_pack(&clone, &objects, &mut pack, bounds.pack_bytes) {
+        Ok(()) => {}
+        Err(PackError::Fault(_)) => return Ok(Packed::Fault),
+        Err(PackError::Io(_)) => return Err(failure),
+    }
     pack.flush().map_err(failed(failure))?;
 
-    let list: String = branches
-        .iter()
-        .map(|(name, oid)| format!("{oid} {name}\n"))
-        .collect();
+    let mut list = String::new();
+    for (name, oid) in &tips {
+        // `objects_to_return` checked each name as UTF-8.
+        let name = std::str::from_utf8(name).map_err(failed(failure))?;
+        list.push_str(&format!("{oid} {name}\n"));
+    }
     create_fresh(&request.folders.output.join("refs"))
         .and_then(|mut refs| refs.write_all(list.as_bytes()))
-        .map_err(failed(failure))
+        .map_err(failed(failure))?;
+    Ok(Packed::Written)
+}
+
+/// Every local branch of `clone` with its full name as bytes and its direct
+/// target, in name order.
+fn branch_tips(clone: &Repository) -> Result<Vec<(Vec<u8>, Oid)>, git2::Error> {
+    let mut tips = BTreeMap::new();
+    for branch in clone.branches(Some(BranchType::Local))? {
+        let (branch, _) = branch?;
+        let Some(target) = branch.get().resolve()?.target() else {
+            return Err(git2::Error::from_str("a branch has no target"));
+        };
+        tips.insert(branch.get().name_bytes().to_vec(), target);
+    }
+    Ok(tips.into_iter().collect())
+}
+
+/// Removes everything in `out` but the run file.
+fn empty_output(out: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(out)? {
+        let entry = entry?;
+        if entry.file_name() == "run" {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The conversion of any error into `failure`.
@@ -357,23 +430,142 @@ fn failed<E>(failure: HostFailure) -> impl FnOnce(E) -> HostFailure {
     move |_| failure
 }
 
-/// Removes everything in `work` but the real folders `build` and `cache`,
-/// links as links; makes `work` when it is not there.
-fn empty_work(work: &Path) -> io::Result<()> {
+/// The folders under `work` that survive a worker's runs and the folders the
+/// sandbox mounts inside them (K-6): `build/cargo` is `CARGO_TARGET_DIR`,
+/// `cache/cargo`, `cache/xdg` and `cache/npm` its caches.
+const CACHE_FOLDERS: [&str; 6] = [
+    "build",
+    "cache",
+    "build/cargo",
+    "cache/cargo",
+    "cache/xdg",
+    "cache/npm",
+];
+
+/// The configuration files a worker may have left in a cache that would steer
+/// the next run's tools (decision 5): in `cache/cargo`, and in `cache/npm`.
+const CACHE_CONFIGURATION: [(&str, &[&str]); 2] = [
+    (
+        "cache/cargo",
+        &["config", "config.toml", "credentials", "credentials.toml"],
+    ),
+    ("cache/npm", &[".npmrc"]),
+];
+
+/// Makes `work` ready for a run (K-6): every folder under it is given
+/// `u+rwx`; each of the cache folders that is not a real folder is removed
+/// and made one; the cache configuration is removed, each as what it is;
+/// everything else but `build` and `cache` is removed; and `home` is made
+/// empty. Nothing follows a link, and no descriptor is held per level of a
+/// tree, so a deep one cannot exhaust them (a tree too deep for a path fails
+/// the step instead).
+pub(super) fn prepare_work(work: &Path) -> io::Result<()> {
     fs::create_dir_all(work)?;
+    open_folders(work)?;
+    for folder in CACHE_FOLDERS {
+        let path = work.join(folder);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_dir() => continue,
+            Ok(_) => remove_as_it_is(&path)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        make_folder(&path)?;
+    }
+    for (folder, names) in CACHE_CONFIGURATION {
+        for name in names {
+            remove_if_present(&work.join(folder).join(name))?;
+        }
+    }
     for entry in fs::read_dir(work)? {
         let entry = entry?;
-        let is_folder = entry.file_type()?.is_dir();
-        if is_folder && KEPT.iter().any(|kept| entry.file_name() == *kept) {
+        if KEPT.iter().any(|kept| entry.file_name() == *kept) {
             continue;
         }
-        if is_folder {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
+        remove_as_it_is(&entry.path())?;
+    }
+    make_folder(&work.join("home"))
+}
+
+/// Gives every folder of the tree at `root`, `root` included and links not
+/// followed, `u+rwx`. Only a folder that lacks a bit is changed.
+fn open_folders(root: &Path) -> io::Result<()> {
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&folder)?.permissions().mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o700))?;
+            }
+        }
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            }
         }
     }
     Ok(())
+}
+
+/// Removes `path` as what it is: a folder with all of its content, a link as
+/// a link, anything else as a file. No descriptor is held beyond the folder
+/// being listed.
+fn remove_as_it_is(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.file_type().is_dir() {
+        return fs::remove_file(path);
+    }
+    // Folders are listed breadth-first with their files removed on the way;
+    // the folders themselves go last, the deepest first.
+    let mut folders = vec![path.to_owned()];
+    let mut next = 0;
+    while let Some(folder) = folders.get(next).cloned() {
+        next += 1;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&folder)?.permissions().mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o700))?;
+            }
+        }
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    for folder in folders.iter().rev() {
+        fs::remove_dir(folder)?;
+    }
+    Ok(())
+}
+
+/// [`remove_as_it_is`] for something that may not be there.
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => remove_as_it_is(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes the folder `path`, private to its owner where the platform has such.
+fn make_folder(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
 }
 
 /// Streams the pack file `pack` into the clone's object database.

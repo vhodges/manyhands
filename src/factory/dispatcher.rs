@@ -76,6 +76,17 @@ pub trait Polls {
     fn poll(&mut self, root: &Path, request: &RequestId) -> ResultCode;
 }
 
+/// The [`Polls`] given to [`Dispatcher::new`] when [`Dispatcher::with_host`]
+/// follows: the publisher serves every poll then, so nothing asks this one,
+/// and it answers `internal_error` if something does (design R-8).
+pub struct Unused;
+
+impl Polls for Unused {
+    fn poll(&mut self, _root: &Path, _request: &RequestId) -> ResultCode {
+        ResultCode::InternalError
+    }
+}
+
 /// The real polls: `poll once` through the service's `execute`, with the
 /// session's credentials and a token that is never cancelled, so that a tick
 /// finishes.
@@ -350,6 +361,7 @@ fn build_facts(
 
 /// The skips, pauses and choices from what was gathered and what the tick's
 /// polls added (K-7, K-9).
+#[allow(clippy::too_many_arguments)]
 fn assemble(
     service: &RepositoryService,
     store: &FactoryStore,
@@ -358,6 +370,7 @@ fn assemble(
     gathered: &Gathered,
     overrides: &Overrides,
     now: OffsetDateTime,
+    harnesses: Option<&BTreeSet<String>>,
 ) -> Result<Survey, DispatcherError> {
     let facts = build_facts(config, directory, gathered, overrides, true);
     let sets: Vec<RegisteredSet> = gathered
@@ -386,6 +399,7 @@ fn assemble(
         sets: &sets,
         governance: &governed,
         waiting: &waits,
+        harnesses,
     });
     let mut found: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
     for agent in &config.agents {
@@ -454,14 +468,24 @@ fn assemble(
     })
 }
 
-/// Gathers the survey without polling (design Part G).
+/// Gathers the survey without polling (design Part G). With `harnesses`, the
+/// ones this machine can run, an agent whose harness is not among them is
+/// paused; without, none is.
 pub fn survey(
     service: &RepositoryService,
     store: &FactoryStore,
     config: &FactoryConfig,
     directory: &Path,
+    harnesses: Option<&BTreeSet<String>>,
 ) -> Result<Survey, DispatcherError> {
-    survey_at(service, store, config, directory, OffsetDateTime::now_utc())
+    survey_at(
+        service,
+        store,
+        config,
+        directory,
+        OffsetDateTime::now_utc(),
+        harnesses,
+    )
 }
 
 /// [`survey`] with the backoffs read at `now`: a worker is in backoff when
@@ -472,6 +496,7 @@ pub fn survey_at(
     config: &FactoryConfig,
     directory: &Path,
     now: OffsetDateTime,
+    harnesses: Option<&BTreeSet<String>>,
 ) -> Result<Survey, DispatcherError> {
     let gathered = gather(service, store, config, directory)?;
     assemble(
@@ -482,6 +507,7 @@ pub fn survey_at(
         &gathered,
         &Overrides::default(),
         now,
+        harnesses,
     )
 }
 
@@ -1348,6 +1374,9 @@ pub struct Dispatcher<'a> {
     publisher: Option<&'a mut dyn Publisher>,
     /// The host runs start on. Runs are on when there is one.
     host: Option<&'a mut dyn WorkerHost>,
+    /// The harnesses this machine can run, when the dispatcher was given them:
+    /// an agent whose harness is not among them is paused (K-12).
+    harnesses: Option<BTreeSet<String>>,
     /// The runs started on the host that have not been handled, by run ID.
     live: Vec<(i64, Box<dyn WorkerRun>)>,
     /// The runs whose end the wait has already ended a wait for (R-10).
@@ -1404,6 +1433,7 @@ impl<'a> Dispatcher<'a> {
             polls,
             publisher: None,
             host: None,
+            harnesses: None,
             live: Vec::new(),
             reported: HashSet::new(),
             draining: false,
@@ -1454,6 +1484,14 @@ impl<'a> Dispatcher<'a> {
     ) -> Self {
         self.host = Some(host);
         self.publisher = Some(publisher);
+        self
+    }
+
+    /// Gives the dispatcher the harnesses this machine can run: an agent
+    /// whose harness is not among them is paused with `harness_unavailable`
+    /// (K-12). Without it no agent is paused for its harness.
+    pub fn with_harnesses(mut self, harnesses: BTreeSet<String>) -> Self {
+        self.harnesses = Some(harnesses);
         self
     }
 
@@ -1671,6 +1709,7 @@ impl<'a> Dispatcher<'a> {
                 found,
                 &overrides,
                 now,
+                self.harnesses.as_ref(),
             ) {
                 Ok(read) => {
                     let repos = run_repositories(config, directory, found, &overrides);
@@ -1743,6 +1782,7 @@ impl<'a> Dispatcher<'a> {
                 found,
                 &overrides,
                 now,
+                self.harnesses.as_ref(),
             ) {
                 Ok(assembled) => {
                     for kind in survey_events(self.survey.as_ref(), &assembled) {

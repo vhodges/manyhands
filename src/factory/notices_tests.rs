@@ -1280,6 +1280,7 @@ fn a_tick_without_a_survey_tells_the_operator_of_a_mark() {
             &world.config,
             &world.directory,
             at(1),
+            None,
         )
         .unwrap_or_else(|error| panic!("the survey: {}", error.code().as_str()));
         dispatcher

@@ -1565,6 +1565,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         resource: "factory",
+        verb: "check",
+        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
         verb: "clear",
         summary: "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it.",
         availability: Availability::Available("C5"),

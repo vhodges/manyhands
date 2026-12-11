@@ -7,6 +7,7 @@
 
 #![cfg(unix)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -21,7 +22,7 @@ use super::{
     ListedRepository, MarkStatus, PauseReason, RepositoryState, RepositoryUrl, RunAction, RunEnded,
     RunKind, RunOutcome, RunStatus, RunStep, SkipReason, StepChange, TicketChange, TicketCounts,
     TicketFlag, TicketPark, TicketStatus, TicketStuck, prepare_directory, read_factory_config,
-    running, status, status_of,
+    running, status, status_of, status_with_harnesses,
 };
 use crate::canonical::ItemId;
 use crate::repository::ProcessProbe;
@@ -302,6 +303,49 @@ fn status_of_a_factory() {
         rows.checked("a set-up factory", checks);
     }
     rows.finish();
+}
+
+/// With the harnesses this machine can run, `status_with_harnesses` shows an
+/// agent whose harness is not among them paused, and its worker idle for it;
+/// with the harness, or with none given, nothing is paused (K-12).
+#[test]
+fn status_with_the_harnesses_the_machine_runs() {
+    let world = World::build(
+        &[("x", Kind::Ready)],
+        &[("implementer", &["Ada"]), ("reviewer", &["Grace"])],
+        None,
+    );
+    let probe = Pids(vec![]);
+    let lock = world.lock_path();
+    let paused = |harnesses: Option<&[&str]>| {
+        let set: Option<BTreeSet<String>> =
+            harnesses.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+        let seen = status_with_harnesses(&world.directory, Some(&lock), &probe, set.as_ref());
+        (
+            seen.paused,
+            seen.workers
+                .iter()
+                .map(|worker| worker.idle)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let unavailable = |agent: &str| {
+        (
+            agent.to_owned(),
+            "x".to_owned(),
+            PauseReason::HarnessUnavailable,
+        )
+    };
+    assert_eq!(
+        paused(Some(&["codex"])),
+        (
+            vec![unavailable("implementer"), unavailable("reviewer")],
+            vec![Some(IdleReason::Paused), Some(IdleReason::Paused)]
+        ),
+        "a set that lacks claude"
+    );
+    assert!(paused(Some(&["claude"])).0.is_empty(), "a set with claude");
+    assert!(paused(None).0.is_empty(), "no set");
 }
 
 /// Whether a dispatcher runs is this directory's store (a start, no stop, a
@@ -673,6 +717,7 @@ fn status_shows_runs_marks_backoffs_and_clears() {
         &Pids(vec![]),
         None,
         TestClock::at(300),
+        None,
     );
     let mut rows = Rows::new();
 
@@ -746,6 +791,7 @@ fn status_shows_runs_marks_backoffs_and_clears() {
         &Pids(vec![]),
         None,
         TestClock::at(500),
+        None,
     );
     checks.equal(
         "at a later time a backoff that is over is not shown",
@@ -951,7 +997,14 @@ fn status_details_a_ticket() {
         .unwrap();
 
     let now = TestClock::at(800);
-    let seen = status_of(&world.directory, None, &Pids(vec![]), Some(&ticket), now);
+    let seen = status_of(
+        &world.directory,
+        None,
+        &Pids(vec![]),
+        Some(&ticket),
+        now,
+        None,
+    );
     let detail = seen.ticket.expect("the store holds the ticket");
     let mut rows = Rows::new();
 
@@ -1070,6 +1123,7 @@ fn status_details_a_ticket() {
             &Pids(vec![]),
             Some(&ticket_of(7)),
             now,
+            None,
         )
         .ticket,
         None,
@@ -1145,6 +1199,7 @@ fn status_of_a_cycle_06b_store_holds_none_of_this_cycles_records() {
         &Pids(vec![]),
         Some(&ticket),
         TestClock::at(60),
+        None,
     );
     let mut rows = Rows::new();
     let mut checks = Checks::new();

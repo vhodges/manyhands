@@ -7,6 +7,7 @@
 //! this directory's store with the process's liveness (R-22); the machine's
 //! lock is a second witness that only says when another holds it.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -243,19 +244,41 @@ fn private(_: &fs::Metadata) -> bool {
 /// Reads what the factory at `directory` is. `lock` is the machine's lock
 /// file (none where it cannot be tested).
 pub fn status(directory: &Path, lock: Option<&Path>, probe: &dyn ProcessProbe) -> FactoryStatus {
-    status_of(directory, lock, probe, None, OffsetDateTime::now_utc())
+    status_with_harnesses(directory, lock, probe, None)
+}
+
+/// [`status`], with the harnesses this machine can run: an agent whose
+/// harness is not among them shows as paused with `harness_unavailable`.
+/// With `None`, no agent is paused for its harness.
+pub fn status_with_harnesses(
+    directory: &Path,
+    lock: Option<&Path>,
+    probe: &dyn ProcessProbe,
+    harnesses: Option<&BTreeSet<String>>,
+) -> FactoryStatus {
+    status_of(
+        directory,
+        lock,
+        probe,
+        None,
+        OffsetDateTime::now_utc(),
+        harnesses,
+    )
 }
 
 /// Reads what the factory at `directory` is at `now`, with the detail of
 /// `ticket` when one is asked for (K-11): the elapsed seconds of its runs and
 /// the backoffs in force are read against `now`. A store not yet migrated for
-/// this Cycle holds none of its records (R-36).
+/// this Cycle holds none of its records (R-36). With `harnesses`, the ones
+/// this machine can run, an agent whose harness is not among them shows as
+/// paused with `harness_unavailable`; with `None`, none does.
 pub fn status_of(
     directory: &Path,
     lock: Option<&Path>,
     probe: &dyn ProcessProbe,
     ticket: Option<&ItemId>,
     now: OffsetDateTime,
+    harnesses: Option<&BTreeSet<String>>,
 ) -> FactoryStatus {
     let mut status = FactoryStatus {
         directory: directory.to_owned(),
@@ -338,7 +361,9 @@ pub fn status_of(
         .then(|| RepositoryService::open_at(&data).ok())
         .flatten();
     let surveyed = match (&service, &store) {
-        (Some(service), Some(store)) => survey_at(service, store, &config, directory, now).ok(),
+        (Some(service), Some(store)) => {
+            survey_at(service, store, &config, directory, now, harnesses).ok()
+        }
         _ => None,
     };
     let polls = store

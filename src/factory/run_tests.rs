@@ -1254,6 +1254,9 @@ pub(super) struct Opts {
     skew: Option<Arc<SkewClock>>,
     /// When `run` stops besides a cause (Cycle 06c, K-12).
     until: Until,
+    /// A host of the test's own making, in place of `host`'s test host (the
+    /// end-to-end test's sandbox host).
+    own_host: Option<Box<dyn WorkerHost>>,
 }
 
 /// What a harness does in the worker's clone.
@@ -1277,12 +1280,20 @@ impl Opts {
             skewed: false,
             skew: None,
             until: Until::Stopped,
+            own_host: None,
         }
     }
 
     /// `run` stops also as `until` says.
     pub(super) fn until(mut self, until: Until) -> Self {
         self.until = until;
+        self
+    }
+
+    /// The dispatcher's host is `host`, not a test host.
+    #[cfg(target_os = "linux")]
+    pub(super) fn own_host(mut self, host: impl WorkerHost + 'static) -> Self {
+        self.own_host = Some(Box::new(host));
         self
     }
 
@@ -1389,22 +1400,29 @@ pub(super) fn drive<R>(
         real: ServicePolls::new(&world.service, &mut credentials),
         state: opts.wire.clone(),
     };
-    let inner: Box<dyn WorkerHost> = match opts.host {
-        HostKind::Instant => Box::new(TestHost::new(harness_of(opts.script))),
-        HostKind::Refusing => Box::new(RefusingHost),
-        HostKind::SlowFailing => Box::new(SlowHost::new(harness()).failing_at(FailAt::Prepare)),
-        HostKind::Endless => Box::new(EndlessHost),
-        HostKind::PrepareFails => Box::new(TestHost::new(harness()).failing_at(FailAt::Prepare)),
-        HostKind::PatientRun => Box::new(PatientHost(TestHost::new(harness_of(opts.script)))),
-        HostKind::PatientRateLimited => Box::new(PatientLimitedHost(PatientHost(TestHost::new(
-            harness_of(opts.script),
-        )))),
-        HostKind::RateLimited => Box::new(TestHost::new(harness_of(opts.script)).rate_limited()),
-        HostKind::FirstFails => Box::new(FirstFails {
-            first: TestHost::new(harness()).failing_at(FailAt::Prepare),
-            rest: TestHost::new(harness_of(opts.script)),
-            started: 0,
-        }),
+    let inner: Box<dyn WorkerHost> = match opts.own_host {
+        Some(own) => own,
+        None => match opts.host {
+            HostKind::Instant => Box::new(TestHost::new(harness_of(opts.script))),
+            HostKind::Refusing => Box::new(RefusingHost),
+            HostKind::SlowFailing => Box::new(SlowHost::new(harness()).failing_at(FailAt::Prepare)),
+            HostKind::Endless => Box::new(EndlessHost),
+            HostKind::PrepareFails => {
+                Box::new(TestHost::new(harness()).failing_at(FailAt::Prepare))
+            }
+            HostKind::PatientRun => Box::new(PatientHost(TestHost::new(harness_of(opts.script)))),
+            HostKind::PatientRateLimited => Box::new(PatientLimitedHost(PatientHost(
+                TestHost::new(harness_of(opts.script)),
+            ))),
+            HostKind::RateLimited => {
+                Box::new(TestHost::new(harness_of(opts.script)).rate_limited())
+            }
+            HostKind::FirstFails => Box::new(FirstFails {
+                first: TestHost::new(harness()).failing_at(FailAt::Prepare),
+                rest: TestHost::new(harness_of(opts.script)),
+                started: 0,
+            }),
+        },
     };
     let mut host = SpyHost {
         inner,
@@ -2315,6 +2333,16 @@ fn a_ticket_taken(checks: &mut Checks) {
         checks.that(
             "and the prompt filled with the ticket",
             request.prompt.contains(&ticket.to_string()) && !request.prompt.contains("{ticket}"),
+        );
+        checks.equal(
+            "and the agent's harness",
+            request.harness.clone(),
+            "claude".to_owned(),
+        );
+        checks.equal(
+            "and no model, as the agent names none",
+            request.model.clone(),
+            None,
         );
     }
     checks.that(
@@ -3921,11 +3949,9 @@ fn corrupts_the_refs(request: &RunRequest) {
 fn loses_the_tree(request: &RunRequest) {
     let clone = Repository::open(request.clone_root()).unwrap();
     let tip = clone.refname_to_id(&branch_ref(&request.ticket)).unwrap();
-    let mut builder = clone.packbuilder().unwrap();
-    builder.insert_object(tip, None).unwrap();
-    let mut pack = git2::Buf::new();
-    builder.write_buf(&mut pack).unwrap();
-    fs::write(request.folders.output.join("pack"), &*pack).unwrap();
+    let mut pack = Vec::new();
+    super::pack::write_pack(&clone, &[tip], &mut pack, u64::MAX).unwrap();
+    fs::write(request.folders.output.join("pack"), &pack).unwrap();
 }
 
 // -- after a run: reading, the guard, flags ---------------------------------

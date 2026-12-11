@@ -1585,6 +1585,8 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
         ticket: run.ticket.clone(),
         primary: repo.primary.clone(),
         prompt: String::new(),
+        harness: definition.harness.clone(),
+        model: definition.model.clone(),
     };
     let slug = file
         .as_ref()

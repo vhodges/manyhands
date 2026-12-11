@@ -3117,6 +3117,14 @@
       },
       {
         "available": true,
+        "command": "factory check",
+        "delivered_by": "C5",
+        "options": [],
+        "repository": "refused",
+        "summary": "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted."
+      },
+      {
+        "available": true,
         "command": "factory clear",
         "delivered_by": "C5",
         "options": [

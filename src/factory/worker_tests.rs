@@ -100,13 +100,13 @@ fn save(service: &RepositoryService, root: &Path, title: &str) -> Envelope<Mutat
 
 /// The dispatcher's side of a run: a world holding one ticket, the factory
 /// folder and the worker's folders with the pack in written.
-struct Dispatch {
+pub(super) struct Dispatch {
     world: RemoteWorld,
     factory: TempDir,
 }
 
 impl Dispatch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let world = RemoteWorld::new();
         let created = execute(
             &world.service,
@@ -140,14 +140,14 @@ impl Dispatch {
     }
 
     /// The worker's folders, emptied `in` and `out`, and the pack in.
-    fn folders(&self) -> WorkerFolders {
+    pub(super) fn folders(&self) -> WorkerFolders {
         let folders = prepare_folders(self.factory.path(), WORKER).unwrap();
         let clone = Repository::open(&self.world.root).unwrap();
         write_pack_in(&clone, &self.given(), &folders).unwrap();
         folders
     }
 
-    fn request(&self, run: i64, folders: &WorkerFolders) -> RunRequest {
+    pub(super) fn request(&self, run: i64, folders: &WorkerFolders) -> RunRequest {
         RunRequest {
             run,
             worker: WORKER.to_owned(),
@@ -156,6 +156,8 @@ impl Dispatch {
             ticket: ticket(),
             primary: "main".to_owned(),
             prompt: "Do the ticket.".to_owned(),
+            harness: "claude".to_owned(),
+            model: None,
         }
     }
 }
@@ -353,6 +355,62 @@ fn the_pack_out_holds_only_new_objects() {
         })
         .unwrap();
     assert_eq!(held, expected);
+}
+
+#[test]
+fn a_workers_fault_packs_nothing() {
+    let dispatch = Dispatch::new();
+    let folders = dispatch.folders();
+    let request = dispatch.request(12, &folders);
+    prepare_worker(&request).unwrap();
+    pack_worker(&request).unwrap();
+    assert!(fs::metadata(folders.output.join("pack")).unwrap().len() > 12);
+
+    // A branch whose tree is nested past the bound is the worker's fault: the
+    // call still ends, with an empty pack and an empty list in place of what
+    // an earlier call wrote, and the run file stays.
+    let clone = Repository::open(request.clone_root()).unwrap();
+    let blob = clone.blob(b"x").unwrap();
+    let mut builder = clone.treebuilder(None).unwrap();
+    builder.insert("f", blob, 0o100_644).unwrap();
+    let mut tree = builder.write().unwrap();
+    for _ in 0..128 {
+        let mut builder = clone.treebuilder(None).unwrap();
+        builder.insert("d", tree, 0o040_000).unwrap();
+        tree = builder.write().unwrap();
+    }
+    let signature =
+        Signature::new("Ada", "noreply@manyhands.invalid", &Time::new(1_000, 0)).unwrap();
+    let deep = clone
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "deep",
+            &clone.find_tree(tree).unwrap(),
+            &[],
+        )
+        .unwrap();
+    clone
+        .branch("deep", &clone.find_commit(deep).unwrap(), false)
+        .unwrap();
+    fs::write(folders.output.join("stray"), b"left over").unwrap();
+
+    pack_worker(&request).unwrap();
+    let mut left: Vec<String> = fs::read_dir(&folders.output)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["pack", "refs", "run"]);
+    assert_eq!(fs::metadata(folders.output.join("pack")).unwrap().len(), 0);
+    assert_eq!(fs::metadata(folders.output.join("refs")).unwrap().len(), 0);
+    assert!(matches!(
+        read_returned(&folders, ExchangeBounds::default()),
+        Err(super::ExchangeFailure::Refused(
+            super::ExchangeRefusal::PackMalformed
+        ))
+    ));
 }
 
 #[test]

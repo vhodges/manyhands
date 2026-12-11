@@ -44,8 +44,16 @@ fn folders_of(env: &RunEnv<'_>, worker: &str) -> WorkerFolders {
 }
 
 /// What a host is asked for a run again after a restart or a failure: the
-/// run's own identity and place; the prompt is not needed to pack out.
+/// run's own identity and place; the prompt is not needed to pack out. The
+/// harness and model are the agent's definition now, when it is still defined
+/// for the repository.
 fn request_of(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo) -> RunRequest {
+    let definition = env
+        .serving
+        .serves
+        .get(&run.agent)
+        .and_then(|served| served.iter().find(|(name, _)| *name == repo.name))
+        .map(|(_, definition)| definition);
     RunRequest {
         run: run.run,
         worker: run.worker.clone(),
@@ -54,6 +62,10 @@ fn request_of(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo) -> RunRequest {
         ticket: run.ticket.clone(),
         primary: repo.primary.clone(),
         prompt: String::new(),
+        harness: definition
+            .map(|found| found.harness.clone())
+            .unwrap_or_default(),
+        model: definition.and_then(|found| found.model.clone()),
     }
 }
 

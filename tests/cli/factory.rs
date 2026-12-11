@@ -2259,7 +2259,7 @@ fn factory_verbs_refuse_repo() {
     let env = CliEnv::new(own.path().to_owned());
     let repository = env.home.path().join("repository");
     let repository = repository.to_str().unwrap();
-    for verb in ["setup", "run", "stop", "status"] {
+    for verb in ["setup", "run", "stop", "status", "check"] {
         let refused = factory_verb_cli(
             &env,
             verb,
@@ -2444,6 +2444,68 @@ fn factory_run_without_a_configuration() {
     }
 }
 
+/// `factory run` with a `PATH` that holds no sandbox tool (Wave 07 Cycle 07,
+/// K-14) answers `sandbox_unavailable` in one envelope of `factory_run`'s
+/// data, naming the check and no path, before the lock: no event is written
+/// and nothing is created. The answer is the golden of the code. (A dry run is
+/// not tried here: it would reach the machine's lock.)
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_run_without_the_sandbox_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let parent = fs::canonicalize(parent.path()).unwrap();
+    let directory = parent.join("factory");
+    manyhands::factory::prepare_directory(&directory).unwrap();
+    fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n",
+    )
+    .unwrap();
+    let env = CliEnv::new(own.path().to_owned()).with_factory_dir(directory.clone());
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let before = listing(&directory);
+    let command = |json: bool| {
+        let mut arguments = vec![std::ffi::OsStr::new("factory"), std::ffi::OsStr::new("run")];
+        if json {
+            arguments.push(std::ffi::OsStr::new("--json"));
+        }
+        let mut command = cli::cli_command(&arguments, &env);
+        command.env("PATH", &empty);
+        cli::collect_cli(command.spawn().unwrap())
+    };
+    let out = command(true);
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 3, "{answered}");
+    assert_eq!(answered["code"], "sandbox_unavailable", "{answered}");
+    assert_eq!(answered["command"], "factory run", "{answered}");
+    assert_eq!(answered["outcome"], "blocked", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_run.schema.json", &answered["data"]).unwrap();
+    assert_eq!(
+        answered["data"],
+        json!({
+            "code": "sandbox_unavailable",
+            "path": null,
+            "reason": "bwrap was not found on PATH",
+            "problems": [],
+        }),
+        "{answered}"
+    );
+    assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+    assert_eq!(listing(&directory), before, "the run created something");
+    cli::assert_cli_golden("factory_run_sandbox_unavailable", &answered, &[]);
+
+    let text = command(false);
+    assert_eq!(text.status, 3);
+    assert!(text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("code: sandbox_unavailable\n"), "{stderr}");
+    assert!(stderr.contains("bwrap was not found on PATH"), "{stderr}");
+    assert_eq!(listing(&directory), before, "the run created something");
+}
+
 /// Off Linux both verbs answer `platform_unsupported` before anything else,
 /// and create nothing.
 #[cfg(not(target_os = "linux"))]
@@ -2456,10 +2518,11 @@ fn factory_setup_and_run_off_linux() {
         ("setup", &[][..]),
         ("run", &[][..]),
         ("run", &["--once"][..]),
+        ("check", &[][..]),
     ] {
         let refused = factory_verb_cli(&env, verb, extra, 3, "platform_unsupported", "");
         assert_eq!(refused["command"], format!("factory {verb}"), "{refused}");
-        if verb == "run" {
+        if verb == "run" || verb == "check" {
             support::schema::check_published("factory_run.schema.json", &refused["data"]).unwrap();
             assert_eq!(refused["data"]["code"], "platform_unsupported", "{refused}");
         } else {
@@ -2705,4 +2768,169 @@ fn factory_clear_records_a_request() {
         "{stdout}"
     );
     assert_eq!(store.pending_clears().unwrap().len(), 2);
+}
+
+/// `factory check` with a `PATH` that holds no tool (Wave 07 Cycle 07, K-13):
+/// it answers `ok` and `ready` false, the three tools `missing` and every
+/// check after them `skipped`, and creates nothing, in a factory directory
+/// that is not there. The answer is the golden that carries the schema's root.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_check_without_the_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let mut command = cli::cli_command(
+        &[
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("check"),
+            std::ffi::OsStr::new("--json"),
+        ],
+        &env,
+    );
+    command.env("PATH", &empty);
+    let out = cli::collect_cli(command.spawn().unwrap());
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 0, "{answered}");
+    assert_eq!(answered["code"], "ok", "{answered}");
+    assert_eq!(answered["command"], "factory check", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_check.schema.json", &answered["data"]).unwrap();
+    assert_eq!(answered["data"]["ready"], false, "{answered}");
+    let checks = answered["data"]["checks"].as_array().unwrap();
+    let names: Vec<&str> = checks
+        .iter()
+        .map(|check| check["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "bwrap",
+            "pasta",
+            "ip",
+            "nix_daemon",
+            "sandbox_paths",
+            "sandbox",
+            "network",
+            "home",
+            "keys",
+            "agent",
+            "variables",
+            "sockets",
+            "keyring",
+            "terminal",
+            "loopback",
+            "inbound",
+            "link_local",
+            "nix_store"
+        ]
+    );
+    for (index, check) in checks.iter().enumerate() {
+        let expected = if index < 3 { "missing" } else { "skipped" };
+        assert_eq!(check["state"], expected, "{}: {answered}", check["name"]);
+        // No reason names a path.
+        let reason = check["reason"].as_str().unwrap();
+        assert!(!reason.contains('/'), "{reason}");
+    }
+    assert!(!absent.exists(), "the factory directory was made");
+    cli::assert_cli_golden("factory_check", &answered, &[]);
+
+    // The human form is one line for each check.
+    let mut command = cli::cli_command(
+        &[
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("check"),
+        ],
+        &env,
+    );
+    command.env("PATH", &empty);
+    let text = cli::collect_cli(command.spawn().unwrap());
+    assert_eq!(text.status, 0);
+    assert!(text.stderr.is_empty());
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), checks.len(), "{stdout}");
+    assert!(stdout.starts_with("bwrap"), "{stdout}");
+    assert!(!absent.exists(), "the factory directory was made");
+}
+
+/// The worker's internal entry (Wave 07 Cycle 07, K-5): `--factory-worker
+/// probe <file>` with no targets runs every probe that has something to try
+/// and writes the report as the last line of standard output, nothing else on
+/// it.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_worker_probe_reports_as_its_last_line() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let targets = own.path().join("targets.json");
+    fs::write(&targets, "{}").unwrap();
+    let run = cli::run_cli(
+        &[
+            std::ffi::OsStr::new("--factory-worker"),
+            std::ffi::OsStr::new("probe"),
+            targets.as_os_str(),
+        ],
+        &env,
+    );
+    assert_eq!(run.status, 0, "{}", String::from_utf8_lossy(&run.stderr));
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "only the report: {stdout:?}");
+    let report = manyhands::factory::ProbeReport::from_output(&stdout)
+        .unwrap_or_else(|| panic!("the last line is a report: {stdout:?}"));
+    let names: Vec<&str> = report
+        .probes
+        .iter()
+        .map(|probe| probe.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "home",
+            "keys",
+            "agent",
+            "variables",
+            "sockets",
+            "keyring",
+            "terminal",
+            "loopback",
+            "inbound",
+            "link_local",
+            "nix_store"
+        ]
+    );
+    // Standard input was /dev/null, the process has no controlling terminal
+    // and the environment holds no agent: those probes found nothing. The
+    // probes that need a target say they did not run.
+    for name in ["agent", "terminal"] {
+        let probe = report.get(name).unwrap();
+        assert!(probe.ran && probe.findings.is_empty(), "{name}: {probe:?}");
+    }
+    assert!(report.get("variables").unwrap().ran);
+    assert!(!report.get("loopback").unwrap().ran);
+}
+
+/// An unknown or missing stage exits 2 with the stage's own one-line message
+/// and nothing on standard output: the CLI's own parsing is never reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_worker_nonsense_exits_2() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    for (words, message) in [
+        (&["--factory-worker", "nonsense"][..], "unknown stage"),
+        (&["--factory-worker"][..], "no stage"),
+    ] {
+        let words: Vec<&std::ffi::OsStr> = words.iter().map(std::ffi::OsStr::new).collect();
+        let run = cli::run_cli(&words, &env);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status, 2, "{words:?}: {stderr}");
+        assert!(run.stdout.is_empty(), "{words:?}");
+        assert_eq!(
+            stderr.trim_end(),
+            format!("manyhands-cli --factory-worker: {message}"),
+            "{words:?}"
+        );
+    }
 }

@@ -113,6 +113,8 @@ const NO_INPUT: &[&str] = &[
     "factory run",
     "factory stop",
     "factory status",
+    // Wave 07 Cycle 07: the sandbox's check.
+    "factory check",
     // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
     "factory clear",
 ];
@@ -382,6 +384,7 @@ const DATA: &[(&str, &[&str])] = &[
     ("factory run", &["factory_run"]),
     ("factory stop", &["factory_stop"]),
     ("factory status", &["factory_status"]),
+    ("factory check", &["factory_check", "factory_run"]),
     // Wave 07 Cycle 06c: the request to clear what a ticket's runs left.
     ("factory clear", &["factory_clear"]),
 ];
