@@ -382,7 +382,7 @@ const DATA: &[(&str, &[&str])] = &[
     ("factory run", &["factory_run"]),
     ("factory stop", &["factory_stop"]),
     ("factory status", &["factory_status"]),
-    ("factory check", &["factory_check"]),
+    ("factory check", &["factory_check", "factory_run"]),
 ];
 
 fn manifest() -> &'static Path {

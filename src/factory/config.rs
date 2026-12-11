@@ -52,7 +52,7 @@ pub const CONFIG_TEMPLATE: &str = "\
 ## Seconds between polls, from 60 to 86400. The default is 300.
 # poll_interval_seconds = 300
 ##
-## Folders besides the system's that a worker's sandbox may read, as absolute paths: a toolchain, say. Not the factory directory, the Manyhands data directory, your home folder or a folder with credentials in it; a folder under your home is fine. A file in one named like a credential file (`.npmrc`, `credentials`, ...) is hidden from the worker.
+## Folders besides the system's that a worker's sandbox may read, as absolute paths: a toolchain, say. Not the factory directory, the Manyhands data directory, your home folder or a folder with credentials in it; a folder under your home is fine. A folder that holds the Nix daemon's socket (`/nix`, `/nix/var`) is refused unless `nix_daemon` is true: it holds the Nix daemon's socket, so set `nix_daemon = true` to share it. A file in one named like a credential file (`.npmrc`, `credentials`, ...) is hidden from the worker.
 # sandbox_paths = [\"/opt/toolchains\"]
 ##
 ## Whether a worker's sandbox may reach the Nix daemon, so that a harness can run `nix build`. A user the daemon trusts is as powerful as root over Nix builds, so leave it off unless you need it. The default is false.
@@ -224,6 +224,10 @@ pub struct RefusedRoots {
     pub data_directory: Option<PathBuf>,
 }
 
+/// The folder the sandbox mounts, when `nix_daemon` is true, to reach the Nix
+/// daemon's socket.
+pub(super) const NIX_DAEMON_DIRECTORY: &str = "/nix/var/nix/daemon-socket";
+
 /// The folders no entry may be, hold or lie in, whatever else is said.
 const SYSTEM_REFUSED: [&str; 5] = ["/proc", "/sys", "/dev", "/run", "/tmp"];
 
@@ -269,7 +273,9 @@ pub(super) fn credential_paths(home: &Path) -> Vec<PathBuf> {
 /// does not exist is left out, not a problem here: the start check fails on
 /// it (R-6). One that is, holds or lies in the factory directory, the data
 /// directory, a credential path under the home or `/proc`, `/sys`, `/dev`,
-/// `/run` or `/tmp`, or that is or holds the home, is refused with
+/// `/run` or `/tmp`, or that is or holds the home, or, when `nix_daemon` is
+/// false, that is, holds or lies in the Nix daemon's socket folder (`/nix` or
+/// `/nix/var` would mount it whatever `nix_daemon` says), is refused with
 /// `invalid_sandbox_path` at `sandbox_paths[<index>]`; an entry under the home
 /// is allowed. Every folder of `roots` is resolved here, so a caller may give
 /// it as a link; one that cannot be resolved is compared as it is given.
@@ -277,15 +283,21 @@ pub fn refuse_sandbox_paths(
     config: &FactoryConfig,
     roots: &RefusedRoots,
 ) -> Result<Vec<PathBuf>, Vec<ConfigProblem>> {
-    refuse_with(config, roots, &SYSTEM_REFUSED)
+    refuse_with(
+        config,
+        roots,
+        &SYSTEM_REFUSED,
+        Path::new(NIX_DAEMON_DIRECTORY),
+    )
 }
 
-/// [`refuse_sandbox_paths`] with the system folders given, so that a test may
-/// keep its folders in `/tmp`.
+/// [`refuse_sandbox_paths`] with the system folders and the Nix daemon's
+/// socket folder given, so that a test may keep its folders in `/tmp`.
 pub(super) fn refuse_with(
     config: &FactoryConfig,
     roots: &RefusedRoots,
     system: &[&str],
+    nix_daemon_directory: &Path,
 ) -> Result<Vec<PathBuf>, Vec<ConfigProblem>> {
     let home = fs::canonicalize(&roots.home).unwrap_or_else(|_| roots.home.clone());
     let mut refused = given_and_resolved(&roots.factory_directory);
@@ -301,6 +313,13 @@ pub(super) fn refuse_with(
     for folder in system {
         refused.extend(given_and_resolved(Path::new(folder)));
     }
+    // Without `nix_daemon` the socket stays out of the sandbox, which an
+    // entry that holds it (judged by components) would mount.
+    let nix_daemon = if config.nix_daemon {
+        Vec::new()
+    } else {
+        given_and_resolved(nix_daemon_directory)
+    };
     let mut allowed = Vec::new();
     let mut problems = Vec::new();
     for (index, entry) in config.sandbox_paths.iter().enumerate() {
@@ -320,7 +339,11 @@ pub(super) fn refuse_with(
             }
         };
         let related = |other: &PathBuf| resolved.starts_with(other) || other.starts_with(&resolved);
-        if refused.iter().any(related) || resolved == home || home.starts_with(&resolved) {
+        if refused.iter().any(related)
+            || nix_daemon.iter().any(related)
+            || resolved == home
+            || home.starts_with(&resolved)
+        {
             problems.push(sandbox_path_problem(index));
         } else {
             allowed.push(resolved);

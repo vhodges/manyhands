@@ -564,6 +564,11 @@ mod linux {
         if set_parent_death_signal().is_err() {
             return launch_failed(&control, stage, "the parent-death signal could not be set");
         }
+        // A harness's `launch` fails closed: without the `ip` path and at
+        // least one prefix it would add no rule and go on.
+        if stage == "harness" && prohibited.len() < 2 {
+            return launch_failed(&control, stage, "no address is prohibited");
+        }
         if let Some((ip, prefixes)) = prohibited.split_first()
             && !add_rules(Path::new(ip), prefixes)
         {

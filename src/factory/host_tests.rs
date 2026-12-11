@@ -1988,6 +1988,35 @@ fn pack_out_with_a_live_run(tools: &Tools) -> Result<(), String> {
     Ok(())
 }
 
+/// `pack_out` while a live run of the worker cannot be borrowed (a call into
+/// it is in progress): the run cannot be shown to have ended, so `pack_out`
+/// answers `pack_failed` and runs no `pack`, and the run goes on.
+fn pack_out_over_a_run_it_cannot_end(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("borrowed");
+    let count = fixture.out().join("pack-count");
+    let mut options = scripted(&waiting_harness(&marker, ""));
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    options.sleep = budgeted(|| ());
+    let mut host = fixture.host(options);
+    let request = fixture.request(HARNESS);
+    let mut run = start_run(&mut host, &request)?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    let answer = run.while_borrowed(|| bounded_pack_out(&mut host, &request))?;
+    ensure!(
+        answer == Err(HostFailure::PackFailed),
+        "pack_out answered {answer:?}, not pack_failed"
+    );
+    ensure!(!present(&count), "pack ran over a run that was not ended");
+    ensure!(
+        !marked(&marker).is_empty(),
+        "the run's processes were ended by a pack_out that gave up"
+    );
+    Ok(())
+}
+
 /// `pack_out` answers as K-7 has them: success, `pack_failed` when `out/`
 /// cannot be written, `not_this_run` when `out/run` names no run.
 fn pack_out_answers(tools: &Tools) -> Result<(), String> {
@@ -2432,6 +2461,10 @@ fn end_rows() -> Vec<Row> {
         row(
             "K-8 pack_out with a live run ends it and packs once",
             pack_out_with_a_live_run,
+        ),
+        row(
+            "K-8 pack_out over a run it cannot borrow answers pack_failed",
+            pack_out_over_a_run_it_cannot_end,
         ),
         row(
             "K-8 pack_out answers success, pack_failed and not_this_run",

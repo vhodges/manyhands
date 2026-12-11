@@ -80,7 +80,9 @@ impl Default for ExchangeBounds {
 /// pack's file open and the 12 header bytes that were checked: indexing feeds
 /// libgit2 those bytes and then the rest of the file, so the object count
 /// libgit2 sizes its tables from is the one that was bounded, even if the file
-/// changes after the check (a changed body fails libgit2's own checks).
+/// changes after the check. That a body changed after the scan is not caught
+/// (a delta body would pass libgit2's own checks) is safe because no worker
+/// process remains when the dispatcher reads (R-4): nothing can change it.
 #[derive(Debug)]
 pub struct Returned {
     /// The listed branches in the order the worker gave them: the full name

@@ -879,8 +879,9 @@ fn launch_hands_bubblewrap_its_descriptors() {
 
     // A program that takes neither option, or one without its value, cannot
     // be given its descriptors: the marker, status 125, nothing executed.
+    let touch = format!("touch '{control_text}/ran-anyway'");
     for (name, program) in [
-        ("neither", vec!["/bin/sh", "-c", "touch ran-anyway"]),
+        ("neither", vec!["/bin/sh", "-c", &touch]),
         ("no value", vec!["/bin/sh", "--seccomp", "3", "--info-fd"]),
     ] {
         let output = run(&words("pack", &program));
@@ -984,6 +985,26 @@ fn launch_hands_bubblewrap_its_descriptors() {
     assert!(!control.join("launch-failed-harness").exists());
     assert_eq!(harness(Path::new("/bin/sh")).status.code(), Some(125));
     assert!(control.join("launch-failed-harness").exists());
+
+    // A harness's `launch` fails closed when it is given no `ip` or no prefix:
+    // the marker, status 125, and the program is never executed.
+    for (name, prohibited) in [
+        ("no ip", vec![]),
+        ("an ip and no prefix", vec![success.as_os_str()]),
+    ] {
+        let _ = fs::remove_file(control.join("launch-failed-harness"));
+        let mut words = vec![
+            OsStr::new("launch"),
+            OsStr::new("harness"),
+            control.as_os_str(),
+        ];
+        words.extend(prohibited);
+        words.extend(["--", "/bin/sh", "-c", &touch, "sh"].map(OsStr::new));
+        words.extend(options.map(OsStr::new));
+        assert_eq!(run_child(&words).status.code(), Some(125), "{name}");
+        assert!(control.join("launch-failed-harness").exists(), "{name}");
+    }
+    assert!(!control.join("ran-anyway").exists());
 }
 
 // K-13 -----------------------------------------------------------------
@@ -1060,7 +1081,7 @@ fn the_probe_sees_the_host() {
         loopback_port: Some(loopback_port),
         host_addresses: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))],
         inbound_port: Some(inbound_port),
-        inbound_millis: 4000,
+        inbound_millis: 500,
         link_local: link_local.into_iter().collect(),
         nix_store: Some(Path::new("/nix/store").exists()),
         nix_daemon: Some(!daemon_socket),

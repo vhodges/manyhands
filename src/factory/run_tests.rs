@@ -1033,6 +1033,7 @@ impl Opts {
     }
 
     /// The dispatcher's host is `host`, not a test host.
+    #[cfg(target_os = "linux")]
     pub(super) fn own_host(mut self, host: impl WorkerHost + 'static) -> Self {
         self.own_host = Some(Box::new(host));
         self

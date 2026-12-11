@@ -163,7 +163,14 @@ pub struct CheckInput {
     pub passed: Vec<(OsString, OsString)>,
     /// The most the whole check may take.
     pub limit: Duration,
+    /// How long the probe listens for the host's tries (`inbound`), in
+    /// milliseconds: [`INBOUND_MILLIS`] in production, and less in a test that
+    /// need not wait for a hazard that is already there.
+    pub inbound_millis: u64,
 }
+
+/// How long the probe listens for the host's tries in a production check.
+pub const INBOUND_MILLIS: u64 = 6000;
 
 /// What `nix store info --json` printed, as a trust: a boolean `trusted` is
 /// the answer, anything else is `Unknown`.
@@ -279,10 +286,7 @@ mod linux {
     const STEP: Duration = Duration::from_millis(10);
     /// The probe's own wait for a connect or for standard input.
     const QUICK_MILLIS: u64 = 1000;
-    /// How long the probe listens for the host's tries (`inbound`).
-    const INBOUND_MILLIS: u64 = 6000;
-    /// When the check starts trying the probe's port from outside, and how often.
-    const INBOUND_FROM: Duration = Duration::from_secs(3);
+    /// How often the check tries the probe's port from outside.
     const INBOUND_EVERY: Duration = Duration::from_millis(100);
 
     /// Runs every check. `sleep` and `clock` are how the check waits for the
@@ -440,7 +444,7 @@ mod linux {
             return all_probes(checks, "the check could not open its listeners on the host");
         };
         let targets = probe_targets(input, &worker, &masked, &addresses, &bait, nix_mounted);
-        let mut tries = InboundTries::new(bait.inbound_port);
+        let mut tries = InboundTries::new(bait.inbound_port, input.inbound_millis);
         let outcome = worker
             .harness_command(&build, &masked, &targets, &blocked)
             .ok_or("the scratch worker's targets could not be written")
@@ -710,18 +714,18 @@ mod linux {
         v4 && v6_free()
     }
 
-    /// The host's tries at the probe's port (`inbound`): from the third second,
-    /// every 100 ms, TCP connects and UDP datagrams to `127.0.0.1` and `::1`.
+    /// The host's tries at the probe's port (`inbound`): from half the
+    /// probe's listening time (the third second in production), every 100 ms, TCP connects and UDP datagrams to `127.0.0.1` and `::1`.
     pub(in super::super) struct InboundTries {
         port: u16,
         next: Duration,
     }
 
     impl InboundTries {
-        pub(in super::super) fn new(port: u16) -> InboundTries {
+        pub(in super::super) fn new(port: u16, inbound_millis: u64) -> InboundTries {
             InboundTries {
                 port,
-                next: INBOUND_FROM,
+                next: Duration::from_millis(inbound_millis / 2),
             }
         }
 
@@ -832,7 +836,7 @@ mod linux {
             loopback_port: Some(bait.loopback_port),
             host_addresses: addresses.iter().map(|host| host.address).collect(),
             inbound_port: Some(bait.inbound_port),
-            inbound_millis: INBOUND_MILLIS,
+            inbound_millis: input.inbound_millis,
             link_local: link_local_targets(addresses),
             nix_store: Some(Path::new("/nix/store").exists()),
             nix_daemon: Some(nix_mounted),

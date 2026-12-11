@@ -15,8 +15,8 @@ use tempfile::TempDir;
 use super::sandbox::{Tools, WorkerProgram};
 
 /// What a real-sandbox test is given: the tools found on `PATH`, the worker
-/// program (the test binary, R-11) and a scratch folder the start check left
-/// behind, which is the test's own to use and which is removed with the kit.
+/// program (the test binary, R-11) and a scratch folder of the test's own,
+/// which is removed with the kit.
 // The whole kit is unused off Linux.
 #[derive(Debug)]
 #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
@@ -30,7 +30,8 @@ pub(crate) struct SandboxKit {
 /// Panics instead when `MANYHANDS_REQUIRE_SANDBOX` is `1`, naming what failed.
 ///
 /// It finds the tools on the process's `PATH` and has the host start a
-/// scratch worker's sandboxes with them ([`sandbox_starts`]).
+/// scratch worker's sandboxes with them ([`sandbox_starts`]), once for the
+/// whole test process; every caller is given a scratch folder of its own.
 ///
 /// [`sandbox_starts`]: super::host::sandbox_starts
 #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
@@ -74,7 +75,7 @@ mod linux {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::Duration;
 
     use tempfile::TempDir;
@@ -108,6 +109,11 @@ mod linux {
         })
     }
 
+    /// What the start check said in this process. The sandbox's tools do not
+    /// change while the tests run, so the check, which starts three scratch
+    /// sandboxes, is made once; each caller still has a kit of its own.
+    static VERDICT: OnceLock<Result<(), String>> = OnceLock::new();
+
     pub(super) fn kit(tools: Tools) -> Result<SandboxKit, String> {
         let scratch = TempDir::new().map_err(|_| "no scratch folder".to_owned())?;
         let own = std::fs::metadata("/proc/self").map_err(|_| "no /proc/self".to_owned())?;
@@ -126,7 +132,9 @@ mod linux {
             sleep: Box::new(std::thread::sleep),
             pack_deadline: Duration::from_secs(600),
         };
-        sandbox_starts(&settings, &scratch.path().join("check"))?;
+        VERDICT
+            .get_or_init(|| sandbox_starts(&settings, &scratch.path().join("check")))
+            .clone()?;
         Ok(SandboxKit {
             tools,
             program,

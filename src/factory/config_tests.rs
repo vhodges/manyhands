@@ -890,9 +890,12 @@ fn refusals(wrong: &mut Vec<String>) {
         data.join("sub"),
         tools.clone(),
         root.join("run/user/1000"),
+        root.join("nix/store"),
+        root.join("nix/var/nix/daemon-socket"),
     ] {
         create_dir_all(folder).unwrap();
     }
+    let socket_folder = root.join("nix/var/nix/daemon-socket");
     write(home.join(".claude.json"), "{}").unwrap();
     symlink(home.join(".ssh"), root.join("to-ssh")).unwrap();
     symlink(&factory, root.join("to-factory")).unwrap();
@@ -928,6 +931,12 @@ fn refusals(wrong: &mut Vec<String>) {
         ("a credential file", home.join(".claude.json")),
         ("a system folder given", root.join("run")),
         ("a folder in one", root.join("run/user/1000")),
+        (
+            "a folder that holds the Nix daemon's socket",
+            root.join("nix"),
+        ),
+        ("a second that holds it", root.join("nix/var")),
+        ("the Nix daemon's socket folder", socket_folder.clone()),
     ];
     let allowed: Vec<(&str, PathBuf, PathBuf)> = vec![
         ("a folder beside the home", tools.clone(), tools.clone()),
@@ -947,6 +956,11 @@ fn refusals(wrong: &mut Vec<String>) {
             home.join("short"),
             home.join("work"),
         ),
+        (
+            "a folder beside the Nix daemon's socket",
+            root.join("nix/store"),
+            root.join("nix/store"),
+        ),
     ];
     let skipped = [root.join("missing"), root.join("dangling")];
 
@@ -957,7 +971,12 @@ fn refusals(wrong: &mut Vec<String>) {
     let want: Vec<(String, &str)> = (0..first_allowed)
         .map(|index| (format!("sandbox_paths[{index}]"), "invalid_sandbox_path"))
         .collect();
-    let got = refused_keys(refuse_with(&config_with_paths(&all), &roots, &system));
+    let got = refused_keys(refuse_with(
+        &config_with_paths(&all),
+        &roots,
+        &system,
+        &socket_folder,
+    ));
     if got != format!("{want:?}") {
         wrong.push(format!(
             "the refused entries:\n  got  {got}\n  want {want:?}"
@@ -968,9 +987,42 @@ fn refusals(wrong: &mut Vec<String>) {
     let mut fine: Vec<PathBuf> = allowed.iter().map(|(_, path, _)| path.clone()).collect();
     fine.extend(skipped.iter().cloned());
     let canonical: Vec<PathBuf> = allowed.iter().map(|(_, _, found)| found.clone()).collect();
-    let got = refused_keys(refuse_with(&config_with_paths(&fine), &roots, &system));
+    let got = refused_keys(refuse_with(
+        &config_with_paths(&fine),
+        &roots,
+        &system,
+        &socket_folder,
+    ));
     if got != format!("allowed {canonical:?}") {
         wrong.push(format!("the allowed entries: {got}, want {canonical:?}"));
+    }
+    // With `nix_daemon = true` the entries that hold the socket are allowed
+    // (they reach it by design), and the credential folders still are not.
+    let mut sharing = config_with_paths(&[
+        root.join("nix"),
+        root.join("nix/var"),
+        socket_folder.clone(),
+        home.join(".ssh"),
+    ]);
+    sharing.nix_daemon = true;
+    let got = refused_keys(refuse_with(&sharing, &roots, &system, &socket_folder));
+    let want = vec![("sandbox_paths[3]".to_owned(), "invalid_sandbox_path")];
+    if got != format!("{want:?}") {
+        wrong.push(format!(
+            "with nix_daemon = true:\n  got  {got}\n  want {want:?}"
+        ));
+    }
+    sharing.sandbox_paths.truncate(3);
+    let got = refused_keys(refuse_with(&sharing, &roots, &system, &socket_folder));
+    let want_allowed = vec![
+        root.join("nix"),
+        root.join("nix/var"),
+        socket_folder.clone(),
+    ];
+    if got != format!("allowed {want_allowed:?}") {
+        wrong.push(format!(
+            "with nix_daemon = true, the Nix entries: {got}, want {want_allowed:?}"
+        ));
     }
     // The roots may be given as links, and the data directory may be absent.
     let by_link = RefusedRoots {
@@ -984,7 +1036,12 @@ fn refusals(wrong: &mut Vec<String>) {
         data.clone(),
         tools.clone(),
     ];
-    let got = refused_keys(refuse_with(&config_with_paths(&entries), &by_link, &system));
+    let got = refused_keys(refuse_with(
+        &config_with_paths(&entries),
+        &by_link,
+        &system,
+        &socket_folder,
+    ));
     let want = vec![
         ("sandbox_paths[0]".to_owned(), "invalid_sandbox_path"),
         ("sandbox_paths[1]".to_owned(), "invalid_sandbox_path"),

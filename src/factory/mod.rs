@@ -60,8 +60,8 @@ pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
 };
 pub use check::{
-    Check, CheckInput, CheckReport, CheckState, NIX_DAEMON_SOCKET, NixTrust, check, nix_trust,
-    parse_nix_trust, tools_found,
+    Check, CheckInput, CheckReport, CheckState, INBOUND_MILLIS, NIX_DAEMON_SOCKET, NixTrust, check,
+    nix_trust, parse_nix_trust, tools_found,
 };
 pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,

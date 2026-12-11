@@ -27,12 +27,12 @@ use manyhands::{
     factory::{
         Candidate, CheckInput, CheckReport, ConfigProblem, ConfigProblemCode,
         Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions, Event,
-        FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, LOCK_PATH, LockError,
-        NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls, ServiceSteps,
-        SetupOptions, SetupReport, SetupStop, StopKind, StopReason, Unused, WorkerHost,
-        WorkerProgram, check, check_directory, nix_trust, quote_text, read_factory_config,
-        refuse_sandbox_paths, runnable_harnesses, running, setup, status_with_harnesses,
-        tools_found,
+        FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, INBOUND_MILLIS, LOCK_PATH,
+        LockError, NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls,
+        ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason, Unused,
+        WorkerHost, WorkerProgram, check, check_directory, nix_trust, quote_text,
+        read_factory_config, refuse_sandbox_paths, runnable_harnesses, running, setup,
+        status_with_harnesses, tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -641,6 +641,7 @@ fn sandbox_settings(
         data_directory: Some(query.data_directory.to_owned()),
         passed: passed.to_vec(),
         limit: Duration::from_secs(60),
+        inbound_millis: INBOUND_MILLIS,
     };
     let report = start(&input);
     if let Some(problem) = report.first_problem() {
@@ -715,8 +716,9 @@ fn sandbox_host(
 }
 
 /// `factory run`, past the platform check, in the order of K-10 step 1:
-/// the flags, `factory.toml` and the directory, the time, the lock, the store
-/// and the data directory; each answer is the ordinary envelope, before any
+/// the flags, `factory.toml` and the directory, the sandbox's start check
+/// (unless `--dry-run`), the time, the lock, the store and the data
+/// directory; each answer is the ordinary envelope, before any
 /// event, and creates nothing. Then the dispatcher runs in one interrupt
 /// window and its events go to the environment's output, each one a line,
 /// flushed. The answer has no standard output, and the exit status of the
@@ -886,7 +888,10 @@ fn answer_run(
 }
 
 /// `factory run [--dry-run]`: runs the dispatcher in the foreground and
-/// writes one event per line on standard output until it is stopped. A key's
+/// writes one event per line on standard output until it is stopped. Before
+/// the lock, unless `--dry-run`, the sandbox's start check runs, and its
+/// failure is the answer `sandbox_unavailable` ([`answer_run`] has the order
+/// of the answers). A key's
 /// passphrase is asked for at most once, in the first tick, on the terminal
 /// device, even with `--json` (decision 11).
 pub fn factory_run(
@@ -1437,6 +1442,7 @@ fn answer_check(
         data_directory: Some(service.data_directory().to_owned()),
         passed: environment.passed.clone(),
         limit: Duration::from_secs(60),
+        inbound_millis: INBOUND_MILLIS,
     };
     let report = (environment.run)(&input);
     let envelope = Envelope::read_success(command, Scope::default(), check_data(&report));

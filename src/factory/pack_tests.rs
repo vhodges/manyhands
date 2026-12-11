@@ -318,7 +318,9 @@ fn returned_objects() {
     // A subtree shared at two depths: T127 is 127 trees tall and the root
     // holds it directly (depth 2, within the bound) and under a chain of 254
     // (depth 129 and more). Whichever the walk meets first, the tree is 255
-    // deep.
+    // deep. The walk goes in name order, so the two rows put the chain first
+    // (the depth cap meets the deep copy) and last (only the stored height of
+    // T127, met at depth 129, can refuse it).
     let mut chain = {
         let blob = repo.blob(b"x").unwrap();
         let mut builder = repo.treebuilder(None).unwrap();
@@ -334,32 +336,37 @@ fn returned_objects() {
             shared = chain;
         }
     }
-    let mut builder = repo.treebuilder(None).unwrap();
-    builder.insert("a", chain, 0o040_000).unwrap();
-    builder.insert("z", shared, 0o040_000).unwrap();
-    let root = builder.write().unwrap();
     let signature = Signature::new("Tess", "tess@example.com", &Time::new(1_000, 0)).unwrap();
-    let shared_deep = repo
-        .commit(
-            None,
-            &signature,
-            &signature,
-            "shared",
-            &repo.find_tree(root).unwrap(),
-            &[],
-        )
-        .unwrap();
-    check(
-        &mut failures,
-        "a subtree shared at two depths",
-        distinct(objects_to_return(
-            &repo,
-            &[(name("w"), shared_deep)],
-            &[],
-            &bounds(),
-        )),
-        Err(WorkerFault::TreeTooDeep),
-    );
+    for (label, chain_name, shared_name) in [
+        ("a subtree shared at two depths, the chain first", "a", "z"),
+        ("a subtree shared at two depths, the chain last", "z", "a"),
+    ] {
+        let mut builder = repo.treebuilder(None).unwrap();
+        builder.insert(chain_name, chain, 0o040_000).unwrap();
+        builder.insert(shared_name, shared, 0o040_000).unwrap();
+        let root = builder.write().unwrap();
+        let shared_deep = repo
+            .commit(
+                None,
+                &signature,
+                &signature,
+                label,
+                &repo.find_tree(root).unwrap(),
+                &[],
+            )
+            .unwrap();
+        check(
+            &mut failures,
+            label,
+            distinct(objects_to_return(
+                &repo,
+                &[(name("w"), shared_deep)],
+                &[],
+                &bounds(),
+            )),
+            Err(WorkerFault::TreeTooDeep),
+        );
+    }
 
     // The bounds, on the new-file commit: three objects.
     let sizes: Vec<u64> = [added, tree_of(&repo, added), blob_of(&repo, added, "new")]
@@ -396,6 +403,18 @@ fn returned_objects() {
         &mut failures,
         "an object over its bound",
         tight(&|b| b.object_bytes = largest - 1),
+        Err(WorkerFault::ObjectTooLarge),
+    );
+    // The height walk reads a tree after its header: a given tree over the
+    // bound is refused, though nothing of it is returned.
+    check(
+        &mut failures,
+        "a given tree over its bound",
+        distinct(objects_to_return(&repo, &[], &[given], &{
+            let mut bounds = bounds();
+            bounds.object_bytes = 1;
+            bounds
+        })),
         Err(WorkerFault::ObjectTooLarge),
     );
     check(

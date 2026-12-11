@@ -28,8 +28,8 @@ use time::OffsetDateTime;
 
 use super::{
     check::{
-        Bait, Check, CheckInput, CheckReport, CheckState, InboundTries, NixTrust, check, nix_trust,
-        parse_nix_trust, probe_check, probe_targets,
+        Bait, Check, CheckInput, CheckReport, CheckState, INBOUND_MILLIS, InboundTries, NixTrust,
+        check, nix_trust, parse_nix_trust, probe_check, probe_targets,
     },
     host::{ScratchBuild, ScratchWorker, read_host_addresses},
     process::signal_group,
@@ -60,6 +60,12 @@ const NAMES: [&str; 18] = [
     "link_local",
     "nix_store",
 ];
+
+/// How long the probe listens for the host's tries in the tests that do not
+/// need the production wait of [`INBOUND_MILLIS`]. Pasta forwards a port bound
+/// inside about a second after it is bound (500 and 1000 never showed the
+/// hazard of a weakened sandbox), so this is two seconds.
+const QUICK_INBOUND_MILLIS: u64 = 2000;
 
 fn real_sleep(step: Duration) {
     std::thread::sleep(step);
@@ -103,6 +109,7 @@ fn input(root: &Path, program: WorkerProgram) -> CheckInput {
         data_directory: Some(data),
         passed: std::env::vars_os().collect(),
         limit: Duration::from_secs(60),
+        inbound_millis: INBOUND_MILLIS,
     }
 }
 
@@ -122,6 +129,9 @@ fn the_sandbox_hides_the_host() {
         return;
     };
     let mut input = input(kit.scratch.path(), kit.program.clone());
+    // The probe's `inbound` wait is shortened: a sandbox that showed the host
+    // would show it within it; the production wait is for the real check.
+    input.inbound_millis = QUICK_INBOUND_MILLIS;
     // An allowed entry under the home, holding a credential file that is
     // covered.
     let toolchains = input.home.join("toolchains");
@@ -261,7 +271,8 @@ fn a_weakened_sandbox_shows_its_hazards() {
         return;
     };
     let root = TempDir::new_in(kit.scratch.path()).expect("a scratch folder");
-    let input = input(root.path(), kit.program.clone());
+    let mut input = input(root.path(), kit.program.clone());
+    input.inbound_millis = QUICK_INBOUND_MILLIS;
     let worker =
         ScratchWorker::make(&root.path().join("scratch"), &input.directory).expect("a worker");
     let addresses = read_host_addresses(&kit.tools.ip).expect("the host's addresses");
@@ -301,7 +312,7 @@ fn a_weakened_sandbox_shows_its_hazards() {
         let _ = stdout.read_to_string(&mut text);
         text
     });
-    let mut tries = InboundTries::new(bait.inbound_port);
+    let mut tries = InboundTries::new(bait.inbound_port, input.inbound_millis);
     let mut elapsed = Duration::ZERO;
     let status = loop {
         if let Some(status) = child.try_wait().expect("a status") {

@@ -622,7 +622,7 @@ fn bwrap_arguments(
         args.bind("--ro-bind-try", folder, folder);
     }
     if spec.nix_daemon {
-        let socket = "/nix/var/nix/daemon-socket";
+        let socket = super::config::NIX_DAEMON_DIRECTORY;
         args.bind("--ro-bind", socket, socket);
     }
     args.push("--proc").push("/proc");

@@ -153,7 +153,16 @@ struct Frame {
 }
 
 impl Frame {
-    fn open(clone: &Repository, oid: Oid) -> Result<Self, WorkerFault> {
+    /// Opens the tree `oid`, after reading its header: a tree over `limit`
+    /// bytes is refused before it is inflated.
+    fn open(clone: &Repository, oid: Oid, limit: u64) -> Result<Self, WorkerFault> {
+        let (size, _) = clone
+            .odb()
+            .and_then(|odb| odb.read_header(oid))
+            .map_err(unreadable)?;
+        if size as u64 > limit {
+            return Err(WorkerFault::ObjectTooLarge);
+        }
         let tree = clone.find_tree(oid).map_err(unreadable)?;
         let mut children = Vec::new();
         for entry in tree.iter() {
@@ -176,16 +185,18 @@ impl Frame {
 /// Checks that the tree `root` is no more than 128 levels deep, wherever a
 /// subtree it holds is shared with another route, iteratively. Each tree's
 /// height is kept in `heights`, so a tree met again, at any depth, is judged
-/// by its height and is not walked twice.
+/// by its height and is not walked twice. A tree over `limit` bytes is refused
+/// from its header, before it is read.
 fn check_height(
     clone: &Repository,
     root: Oid,
     heights: &mut HashMap<Oid, usize>,
+    limit: u64,
 ) -> Result<(), WorkerFault> {
     if heights.contains_key(&root) {
         return Ok(());
     }
-    let mut stack = vec![Frame::open(clone, root)?];
+    let mut stack = vec![Frame::open(clone, root, limit)?];
     while let Some(frame) = stack.last_mut() {
         if let Some(child) = frame.children.get(frame.next).copied() {
             frame.next += 1;
@@ -200,7 +211,7 @@ fn check_height(
                     frame.height = frame.height.max(height + 1);
                 }
                 None if depth > MAX_DEPTH => return Err(WorkerFault::TreeTooDeep),
-                None => stack.push(Frame::open(clone, child)?),
+                None => stack.push(Frame::open(clone, child, limit)?),
             }
         } else {
             let done = stack.pop().expect("a frame was last");
@@ -282,7 +293,7 @@ pub fn objects_to_return(
             continue;
         }
         let commit = clone.find_commit(*oid).map_err(unreadable)?;
-        check_height(clone, commit.tree_id(), &mut heights)?;
+        check_height(clone, commit.tree_id(), &mut heights, bounds.object_bytes)?;
         walk_tree(
             clone,
             commit.tree_id(),
@@ -312,7 +323,7 @@ pub fn objects_to_return(
             if seen.insert(commit.id()) {
                 chosen.add(commit.id())?;
             }
-            check_height(clone, commit.tree_id(), &mut heights)?;
+            check_height(clone, commit.tree_id(), &mut heights, bounds.object_bytes)?;
             walk_tree(clone, commit.tree_id(), &known, &mut seen, &mut |oid| {
                 chosen.add(oid)
             })?;

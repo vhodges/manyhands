@@ -1172,6 +1172,16 @@ impl SandboxRun {
     }
 }
 
+#[cfg(test)]
+impl SandboxRun {
+    /// Runs `during` with the run's state borrowed, as it is while a call
+    /// into the run is in progress.
+    pub(super) fn while_borrowed<T>(&self, during: impl FnOnce() -> T) -> T {
+        let _held = self.state.borrow_mut();
+        during()
+    }
+}
+
 impl WorkerRun for SandboxRun {
     fn finished(&mut self) -> Option<RunEnd> {
         self.state.borrow_mut().finished(&self.shared.config)
@@ -1210,7 +1220,9 @@ impl SandboxHost {
             let Some(state) = run.upgrade() else {
                 continue;
             };
+            // A run that cannot be borrowed cannot be shown to have ended.
             let Ok(mut state) = state.try_borrow_mut() else {
+                all = false;
                 continue;
             };
             if worker.is_none_or(|worker| state.request.worker == worker) {
@@ -1311,9 +1323,21 @@ impl WorkerHost for SandboxHost {
                 return Err(failure);
             }
         };
+        // The wait after the deadline's SIGKILL is bounded, as `host_end`'s
+        // is: a `pack` that cannot be killed (uninterruptible sleep) cannot
+        // hang the dispatcher. The stage is dropped, which kills and reaps
+        // what it can.
+        let mut killed_steps = 0;
         let status = loop {
             if let Some(status) = poll_stage(&mut stage, &*config.clock) {
                 break status;
+            }
+            if stage.deadline_hit {
+                killed_steps += 1;
+                if killed_steps > COMPLETE_STEPS {
+                    log.note("pack", "pack did not end after it was killed");
+                    return Err(failure);
+                }
             }
             self.shared.wait();
         };
