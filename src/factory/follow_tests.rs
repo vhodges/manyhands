@@ -326,6 +326,27 @@ fn following() {
         (result.sleeps, result.lines),
         (15, vec!["a".to_owned(), "b".to_owned()])
     );
+    // The boundary, for a log that never grew (none yet) and for one that
+    // grew at the first read: the dispatcher is not asked, and the follow does
+    // not end, at nine waits; it is asked, and the follow ends, at ten.
+    let never = start(&store, "Ada", RunKind::Run, 55);
+    for run in [never, run] {
+        let asked = RefCell::new(Vec::new());
+        let result = run_follow(
+            directory.path(),
+            &store,
+            &by_run(&store, run),
+            &|slept| {
+                asked.borrow_mut().push(slept);
+                false
+            },
+            &|_| false,
+            &mut |_| {},
+        );
+        assert!(matches!(result.end, Ok(FollowEnd::Idle)));
+        assert_eq!(result.sleeps, 10, "run {run}");
+        assert_eq!(*asked.borrow(), [10], "run {run}");
+    }
     // The dispatcher is checked once the ten seconds are over: it runs, and
     // the run's end is what the follow waits for.
     let result = run_follow(
@@ -399,7 +420,7 @@ fn following() {
 #[cfg(unix)]
 #[test]
 fn a_log_that_is_not_a_regular_file_is_refused() {
-    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    use std::os::unix::fs::symlink;
     let (directory, store) = world();
     let secret = directory.path().join("secret");
     fs::write(&secret, "secret\n").unwrap();
@@ -411,9 +432,11 @@ fn a_log_that_is_not_a_regular_file_is_refused() {
             "dangling" => symlink(directory.path().join("nothing"), &log).unwrap(),
             "folder" => fs::create_dir(&log).unwrap(),
             _ => {
-                let path = std::ffi::CString::new(log.as_os_str().as_bytes()).unwrap();
-                // SAFETY: `path` is a NUL-terminated string that outlives the call.
-                assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                let status = std::process::Command::new("mkfifo")
+                    .arg(&log)
+                    .status()
+                    .expect("mkfifo runs");
+                assert!(status.success());
             }
         }
         let result = run_follow(

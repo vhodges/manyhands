@@ -442,14 +442,14 @@ pub fn follow(
             }
             return Ok(FollowEnd::Ended);
         }
+        // The log has stood still for the waits since it last grew: ten of
+        // them, not the nine and a read that come before the tenth.
         if grew {
             still = Duration::ZERO;
-        } else {
-            still += FOLLOW_INTERVAL;
-            if still >= FOLLOW_IDLE && !(session.running)() {
-                return Ok(FollowEnd::Idle);
-            }
+        } else if still >= FOLLOW_IDLE && !(session.running)() {
+            return Ok(FollowEnd::Idle);
         }
         (session.sleep)(FOLLOW_INTERVAL);
+        still += FOLLOW_INTERVAL;
     }
 }
