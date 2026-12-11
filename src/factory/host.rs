@@ -26,9 +26,11 @@
 //! error are pipes that two pumps per stage copy into `logs/run-<run>.log`
 //! with the escapes taken out (K-10, R-15).
 //!
-//! `end` and `pack_out`'s handling of a live run are Task 6b's.
+//! [`SandboxRun::end`] and `pack_out`'s handling of a live run are K-8's:
+//! see their documentation.
 
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -37,7 +39,7 @@ use std::{
     os::unix::{fs::OpenOptionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, Mutex, PoisonError},
     thread::JoinHandle,
     time::Duration,
@@ -63,6 +65,9 @@ const LOG_LIMIT: u64 = 64 * 1024 * 1024;
 pub(super) const LOG_CUT_NOTICE: &str = "the run's log reached 64 MiB and stops here\n";
 /// How long the host waits between two askings of a stage it waits for.
 const POLL_STEP: Duration = Duration::from_millis(10);
+/// The most steps a run that the host ends waits for its stage to complete
+/// before it lets the stage's own `Drop` kill and reap what is left (15 s).
+const COMPLETE_STEPS: u32 = 1_500;
 /// The most a scratch sandbox of [`sandbox_starts`] may take: 30 s in steps.
 const SCRATCH_STEPS: u32 = 3_000;
 /// What the sandbox's `resolv.conf` says (R-10).
@@ -123,7 +128,22 @@ struct Config {
 /// What a host's runs share.
 struct Shared {
     config: Config,
-    sleep: std::cell::RefCell<Box<dyn FnMut(Duration)>>,
+    sleep: RefCell<Box<dyn FnMut(Duration)>>,
+    /// The runs the host started and that still exist, so that `pack_out` and
+    /// `Drop` can end the live ones. Only the host and its runs, all on the
+    /// dispatcher's thread, touch it (U-4).
+    runs: RefCell<Vec<Weak<RefCell<RunState>>>>,
+}
+
+impl Shared {
+    /// Waits one step through the settings' sleeper (a plain sleep when that
+    /// is in use further up the stack).
+    fn wait(&self) {
+        match self.sleep.try_borrow_mut() {
+            Ok(mut sleep) => sleep(POLL_STEP),
+            Err(_) => std::thread::sleep(POLL_STEP),
+        }
+    }
 }
 
 /// Runs workers' stages in sandboxes.
@@ -162,7 +182,8 @@ impl SandboxHost {
                     clock,
                     pack_deadline,
                 },
-                sleep: std::cell::RefCell::new(sleep),
+                sleep: RefCell::new(sleep),
+                runs: RefCell::new(Vec::new()),
             }),
         }
     }
@@ -400,6 +421,15 @@ struct Stage {
     /// When the stage is ended for running too long.
     deadline: Option<OffsetDateTime>,
     deadline_hit: bool,
+    /// When the sandbox of a harness that `end` sent SIGTERM is killed.
+    kill_at: Option<OffsetDateTime>,
+    /// The host has sent SIGKILL to the stage's group for `kill_at`, or at
+    /// once.
+    killed: bool,
+    /// The host sent the stage a signal while its outermost process ran
+    /// (`end`, or ending the run for `pack_out` or `Drop`), so its end is not
+    /// the worker's fault (R-24).
+    host_ended: bool,
     /// Bubblewrap's process 1 of a `prepare` or `pack` stage, with the time
     /// it started, as first seen: only that process is ever waited for or
     /// signalled as the stage's own.
@@ -511,11 +541,19 @@ fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
     track_process_one(stage);
     if let Some(child) = stage.child.as_mut() {
         if !stage.deadline_hit
+            && !stage.host_ended
             && stage
                 .deadline
                 .is_some_and(|deadline| clock.now() >= deadline)
         {
             stage.deadline_hit = true;
+            let _ = signal_group(stage.pid, libc::SIGKILL);
+        }
+        // The first asking at or after the grace of an `end` kills the whole
+        // sandbox. Pasta's group gets SIGKILL only, never a signal it can
+        // catch.
+        if !stage.killed && stage.kill_at.is_some_and(|at| clock.now() >= at) {
+            stage.killed = true;
             let _ = signal_group(stage.pid, libc::SIGKILL);
         }
         // Not `try_wait`: that would reap the process, and with it let its
@@ -743,6 +781,9 @@ fn start_process(
         pumps,
         deadline,
         deadline_hit: false,
+        kill_at: None,
+        killed: false,
+        host_ended: false,
         process_one: None,
     })
 }
@@ -767,6 +808,10 @@ fn packed(stage: &Stage, status: ExitStatus) -> Packed {
     if fs::symlink_metadata(stage.control.join(marker_name(Shape::Pack))).is_ok() {
         return Packed::Failed;
     }
+    // A signal the host sent is never the worker's fault (R-24).
+    if stage.host_ended {
+        return Packed::Failed;
+    }
     if stage.deadline_hit {
         return Packed::Fault;
     }
@@ -783,6 +828,11 @@ fn packed(stage: &Stage, status: ExitStatus) -> Packed {
 fn harness_status(stage: &Stage, status: ExitStatus) -> Option<i32> {
     if fs::symlink_metadata(stage.control.join(marker_name(Shape::Harness))).is_ok() {
         return None;
+    }
+    // A harness the host ended is `exited` with pasta's status, whether or
+    // not it got as far as writing its info file (K-8).
+    if stage.host_ended {
+        return Some(status_code(status));
     }
     let info = stage.control.join(info_name(Shape::Harness));
     if fs::symlink_metadata(&info).is_err() {
@@ -819,9 +869,9 @@ fn empty_pack(output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A run in progress.
-pub struct SandboxRun {
-    shared: Rc<Shared>,
+/// A run's state, which the run and its host share: the host reaches it to
+/// end a live run for `pack_out` and in `Drop`.
+struct RunState {
     request: RunRequest,
     log: Option<Log>,
     stage: Option<Stage>,
@@ -830,25 +880,20 @@ pub struct SandboxRun {
     addresses: Option<Vec<Blocked>>,
     /// The harness's status, once it has ended.
     harness: Option<i32>,
+    /// `end` was asked: the harness no longer follows `prepare`.
+    ending: bool,
     end: Option<RunEnd>,
 }
 
-impl SandboxRun {
-    fn ended(shared: Rc<Shared>, request: &RunRequest, end: RunEnd) -> SandboxRun {
-        SandboxRun {
-            shared,
-            request: request.clone(),
-            log: None,
-            stage: None,
-            addresses: None,
-            harness: None,
-            end: Some(end),
-        }
-    }
+/// A run in progress.
+pub struct SandboxRun {
+    shared: Rc<Shared>,
+    state: Rc<RefCell<RunState>>,
+}
 
+impl RunState {
     /// Starts `shape`, or ends the run with `failure` and says why in the log.
-    fn begin(&mut self, shape: Shape, failure: HostFailure) {
-        let config = &self.shared.config;
+    fn begin(&mut self, config: &Config, shape: Shape, failure: HostFailure) {
         let deadline = (shape == Shape::Pack).then(|| config.clock.now() + config.pack_deadline);
         let Some(log) = self.log.clone() else {
             self.end = Some(RunEnd::Failed(failure));
@@ -870,16 +915,20 @@ impl SandboxRun {
     }
 
     /// What follows the stage that has just ended with `status`.
-    fn advance(&mut self, stage: &Stage, status: ExitStatus) {
+    fn advance(&mut self, config: &Config, stage: &Stage, status: ExitStatus) {
         match stage.shape {
+            Shape::Prepare if self.ending => {
+                // `end` stopped the step from `prepare` to the harness.
+                self.end = Some(RunEnd::Failed(HostFailure::PrepareFailed));
+            }
             Shape::Prepare if status.success() => {
-                self.begin(Shape::Harness, HostFailure::HarnessFailed);
+                self.begin(config, Shape::Harness, HostFailure::HarnessFailed);
             }
             Shape::Prepare => self.end = Some(RunEnd::Failed(HostFailure::PrepareFailed)),
             Shape::Harness => match harness_status(stage, status) {
                 Some(code) => {
                     self.harness = Some(code);
-                    self.begin(Shape::Pack, HostFailure::PackFailed);
+                    self.begin(config, Shape::Pack, HostFailure::PackFailed);
                 }
                 None => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
             },
@@ -897,26 +946,141 @@ impl SandboxRun {
             }
         }
     }
-}
 
-impl SandboxRun {
-    /// Ends the run (K-8): never blocks; SIGTERM now and SIGKILL once `grace`
-    /// has passed on the settings' clock; the host then packs out as after any
-    /// run. Task 6b's stub: it does nothing, so that the table's rows are red.
-    pub fn end(&mut self, _grace: Duration) {}
-}
-
-impl WorkerRun for SandboxRun {
-    fn finished(&mut self) -> Option<RunEnd> {
+    fn finished(&mut self, config: &Config) -> Option<RunEnd> {
         loop {
             if let Some(end) = self.end {
                 return Some(end);
             }
             let stage = self.stage.as_mut()?;
-            let status = poll_stage(stage, &*self.shared.config.clock)?;
+            let status = poll_stage(stage, &*config.clock)?;
             let stage = self.stage.take()?;
-            self.advance(&stage, status);
+            self.advance(config, &stage, status);
         }
+    }
+
+    /// [`SandboxRun::end`]. Nothing here waits.
+    fn end(&mut self, config: &Config, grace: Duration) {
+        if self.end.is_some() || self.ending {
+            return;
+        }
+        self.ending = true;
+        let Some(stage) = self.stage.as_mut() else {
+            return;
+        };
+        // A stage whose outermost process has already exited is left to end
+        // as it would have: nothing is sent and nothing is marked.
+        let running =
+            stage.child.is_some() && proc_stat(stage.pid).is_some_and(|stat| stat.state != 'Z');
+        if !running {
+            return;
+        }
+        stage.host_ended = true;
+        match stage.shape {
+            // R-24: the stage ends as one that failed, not the worker's fault.
+            Shape::Prepare | Shape::Pack => {
+                let _ = signal_group(stage.pid, libc::SIGKILL);
+            }
+            Shape::Harness => match bwrap_process_one(stage.pid) {
+                Some(one) => {
+                    // Only the group of bubblewrap's process 1 gets a signal
+                    // a process can catch: pasta itself exits 0 on SIGTERM
+                    // without the harness having seen it.
+                    stage.kill_at = Some(config.clock.now() + grace);
+                    let _ = signal_group(one, libc::SIGTERM);
+                }
+                None => {
+                    stage.killed = true;
+                    let _ = signal_group(stage.pid, libc::SIGKILL);
+                }
+            },
+        }
+    }
+
+    /// Ends the run for `pack_out` or `Drop` (ruling 6b-1): its live stage is
+    /// killed at once, never with a signal a process can catch, and
+    /// completed before this returns. The run then answers
+    /// `failed:prepare_failed` if it was in `prepare` and `failed:pack_failed`
+    /// otherwise, starts no stage and writes no empty pack.
+    fn host_end(&mut self, shared: &Shared) {
+        if self.end.is_some() {
+            return;
+        }
+        self.ending = true;
+        let verdict = match self.stage.as_ref().map(|stage| stage.shape) {
+            Some(Shape::Prepare) => HostFailure::PrepareFailed,
+            _ => HostFailure::PackFailed,
+        };
+        if let Some(mut stage) = self.stage.take() {
+            if stage.child.is_some() {
+                stage.host_ended = true;
+                let _ = signal_group(stage.pid, libc::SIGKILL);
+            }
+            for _ in 0..COMPLETE_STEPS {
+                if poll_stage(&mut stage, &*shared.config.clock).is_some() {
+                    break;
+                }
+                shared.wait();
+            }
+            // Dropped here: whatever is left is killed and reaped.
+        }
+        self.end = Some(RunEnd::Failed(verdict));
+    }
+}
+
+/// Bubblewrap's process 1 under pasta (U-7 as Task 6a's checkpoint has it):
+/// the child of pasta's child that leads a process group of its own. Until
+/// `launch` executes bubblewrap, pasta's child's children lead none, and for a
+/// moment after bubblewrap clones, process 1 is still in pasta's group.
+fn bwrap_process_one(pasta: u32) -> Option<u32> {
+    let children = |pid: u32| -> Vec<u32> {
+        fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            .map(|text| {
+                text.split_whitespace()
+                    .filter_map(|word| word.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    children(pasta)
+        .into_iter()
+        .flat_map(children)
+        .find(|candidate| proc_stat(*candidate).is_some_and(|stat| stat.group == *candidate))
+}
+
+impl SandboxRun {
+    fn ended(shared: Rc<Shared>, request: &RunRequest, end: RunEnd) -> SandboxRun {
+        SandboxRun {
+            shared,
+            state: Rc::new(RefCell::new(RunState {
+                request: request.clone(),
+                log: None,
+                stage: None,
+                addresses: None,
+                harness: None,
+                ending: false,
+                end: Some(end),
+            })),
+        }
+    }
+
+    /// Ends the run (K-8). It never blocks: `prepare` and `pack` are killed;
+    /// the harness's processes get SIGTERM and, once `grace` has passed on the
+    /// settings' clock, the whole sandbox is killed at the first asking; when
+    /// bubblewrap's process 1 is not there yet the sandbox is killed at once.
+    /// A signal the host sends is never the worker's fault (R-24): `prepare`
+    /// then ends the run `failed:prepare_failed` and `pack`
+    /// `failed:pack_failed`; after a harness that `end` stopped, `pack` runs
+    /// and the run ends `exited` with pasta's status. Ending a run that has
+    /// ended, or a second time, does nothing.
+    pub fn end(&mut self, grace: Duration) {
+        self.state.borrow_mut().end(&self.shared.config, grace);
+    }
+}
+
+impl WorkerRun for SandboxRun {
+    fn finished(&mut self) -> Option<RunEnd> {
+        self.state.borrow_mut().finished(&self.shared.config)
     }
 }
 
@@ -937,9 +1101,28 @@ impl SandboxHost {
             &request.folders.input.join("request"),
         )
     }
-}
 
-impl SandboxHost {
+    /// Ends every live run of `worker` (every worker when `None`), each as
+    /// [`RunState::host_end`] says.
+    fn end_live_runs(&self, worker: Option<&str>) {
+        let live: Vec<Weak<RefCell<RunState>>> = {
+            let mut runs = self.shared.runs.borrow_mut();
+            runs.retain(|run| run.strong_count() > 0);
+            runs.clone()
+        };
+        for run in live {
+            let Some(state) = run.upgrade() else {
+                continue;
+            };
+            let Ok(mut state) = state.try_borrow_mut() else {
+                continue;
+            };
+            if worker.is_none_or(|worker| state.request.worker == worker) {
+                state.host_end(&self.shared);
+            }
+        }
+    }
+
     /// [`WorkerHost::start`], with the run as the concrete [`SandboxRun`],
     /// whose [`end`](SandboxRun::end) is not yet a method of [`WorkerRun`]
     /// (Cycle 06c adds it there).
@@ -960,8 +1143,7 @@ impl SandboxHost {
         let Ok(log) = Log::open(&self.log_path(run)) else {
             return ended(&self.shared);
         };
-        let mut started = SandboxRun {
-            shared: Rc::clone(&self.shared),
+        let mut state = RunState {
             request: run.clone(),
             log: Some(log),
             stage: None,
@@ -969,10 +1151,32 @@ impl SandboxHost {
             // does: `finished` never waits on `ip`.
             addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
+            ending: false,
             end: None,
         };
-        started.begin(Shape::Prepare, HostFailure::PrepareFailed);
-        Ok(started)
+        state.begin(
+            &self.shared.config,
+            Shape::Prepare,
+            HostFailure::PrepareFailed,
+        );
+        let state = Rc::new(RefCell::new(state));
+        {
+            let mut runs = self.shared.runs.borrow_mut();
+            runs.retain(|run| run.strong_count() > 0);
+            runs.push(Rc::downgrade(&state));
+        }
+        Ok(SandboxRun {
+            shared: Rc::clone(&self.shared),
+            state,
+        })
+    }
+}
+
+impl Drop for SandboxHost {
+    /// Every live sandbox is killed and reaped (K-8). The runs that outlive
+    /// the host answer as ruling 6b-1 has it.
+    fn drop(&mut self) {
+        self.end_live_runs(None);
     }
 }
 
@@ -982,14 +1186,19 @@ impl WorkerHost for SandboxHost {
     }
 
     /// Runs `pack` for a run that failed, and waits for it through the
-    /// settings' sleeper. Task 6b adds its deadline and its handling of a
-    /// live run of the worker.
+    /// settings' sleeper. A live run of the worker is ended first, without
+    /// its own `pack`, and its processes are all gone before `pack` starts.
+    /// `pack` that has not finished by its deadline (on the settings' clock)
+    /// is killed and is the worker's fault (decision 16): an empty pack goes
+    /// out and the answer is success.
     fn pack_out(&mut self, run: &RunRequest) -> Result<(), HostFailure> {
         let failure = HostFailure::PackFailed;
+        self.end_live_runs(Some(&run.worker));
         Self::write_request(run).map_err(|_| failure)?;
         let log = Log::open(&self.log_path(run)).map_err(|_| failure)?;
         let config = &self.shared.config;
-        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, None, None) {
+        let deadline = config.clock.now() + config.pack_deadline;
+        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, Some(deadline), None) {
             Ok(stage) => stage,
             Err(reason) => {
                 log.note("pack", reason);
@@ -1000,7 +1209,7 @@ impl WorkerHost for SandboxHost {
             if let Some(status) = poll_stage(&mut stage, &*config.clock) {
                 break status;
             }
-            (self.shared.sleep.borrow_mut())(POLL_STEP);
+            self.shared.wait();
         };
         match packed(&stage, status) {
             Packed::Done => Ok(()),
