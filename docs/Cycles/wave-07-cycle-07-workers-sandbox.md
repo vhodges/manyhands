@@ -210,7 +210,7 @@ Decisions 1 to 9 of 2026-12-09, answering the planning questions; decisions 10 t
 ## Known Limits
 
 - **No built-in harness yet**: until Cycle 07b, an agent runs only on a custom harness; every other agent is paused `harness_unavailable`.
-- **No timeout yet**: until Cycle 06c's rails, nothing calls `end` but `pack_out`, so a harness that never exits holds its worker until the dispatcher ends.
+- **No timeout yet**: until Cycle 06c's rails, nothing calls `end` but `pack_out`, so a harness that never exits holds its worker until the dispatcher ends. Lifted on 2026-12-11 by the merge with Cycle 06c (`1ea4ff19`): its rails end a run after `run_timeout_minutes` and at `factory stop --now`, through this Cycle's `end`.
 - **No resource limits** (decision 14): a sandbox shares the dispatcher's cgroup; a harness that exhausts memory can have the dispatcher's scope killed (on the planning machine, the terminal's session).
 - **Nested user namespaces** are allowed (decision 11); the operator's supplementary groups stay in force for mounted files.
 - **The Nix daemon, when opted in** (decision 17), runs fixed-output builds on the host's network; a trusted operator cannot opt in (decision 10).
