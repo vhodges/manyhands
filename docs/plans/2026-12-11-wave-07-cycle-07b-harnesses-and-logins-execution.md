@@ -54,14 +54,20 @@ Path forms: `--lib factory::…`; the binary `--bin manyhands-cli dispatcher::te
 
 - Task 0: complete. The ledger, the references, the corrections C-1 to C-4 and E-13, the baseline.
 - Task 1: complete (commits 41c6615e..65dcb339, review clean: spec ✅, quality approved; one Important finding answered by ruling T1-1, five Minor findings carried to the final review). Implementer Sonnet 5.5 (`a18262af`), reviewer the most capable model. Tests by exact name, all green but the one T1-1 names: `factory::harness_tests::the_built_in_profiles`, `factory::config_tests::{harness_commands_expand, harnesses_and_sandbox_paths}` and Task 1's list; two real-sandbox rows ran, not skipped; static gates clean. `Cargo.lock` changed by one line (`regex` in the root package). E-13 needed no edit: the test sets its own harness list.
+- Task 2: fix round 1/5 (1 addressed, 0 open — a login path or credential file that does not exist yet was checked only unresolved, so a linked `~/.claude` let Claude's credentials be copied; commits 83eb068d..47b729c5).
+- Task 2: complete (commits d54249b1..47b729c5, review clean after fix round 1; five Minor findings carried to the final review, one ruling T2-1). Implementer Sonnet 5.5 (`a5b14406`). Red first: `home_sources_are_refused` 42 of 44 rows against a stub, then 2 of 47 for the round's linked-home rows; `runnable_harnesses_need_a_mounted_program` red against ignored parameters. All Task 2 tests by exact name green (7 lib, 4 real-sandbox, 6 binary); E-4 green again (T1-1 closed); E-13 needed no edit. Static gates clean.
 
 ## Rulings
 
+- Ruling T2-1: the home sources' refusal is stricter than K-4's words in two places, as built in 83eb068d: written, an entry that lies in the factory or data directory is refused (K-4 says "is or holds"), so a missing entry there is refused rather than left out; resolved, an entry that holds a system folder, the Nix daemon's folder, the factory or data directory or a credential path is refused (K-4 says "is or lies in"), which `prepare`'s bind of each source needs (a source holding the factory directory would put `logins/` in `prepare`'s sandbox) — D-1 and D-2 state the rule as built — cost if wrong: an operator's odd source refused.
+
 - Ruling T1-1: the binary's `dispatcher::tests::status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name` is red from 65dcb339 until Task 2 on a machine where `claude` is on a mounted `PATH` (the built-in `claude` is now runnable without a login until Task 2 adds the login rule); Task 2's E-4 makes it green and runs it by exact name — E-4's new expectation needs Task 2's rule, so it cannot be fixed in Task 1 — cost if wrong: one intermediate commit with a red binary test on such a machine.
+- Final-review carry (Task 2 Minors, `task-2-review.md` and the round 1 re-review): overlap compares the written paths, not the targets, when the home is given as a link (`config.rs:671-676`); a built-in is told by a non-empty `own_folders` (`config.rs:599`); `runnable_set`'s and `sandbox_settings`' comments do not name the login and the sources (the binary's `dispatcher.rs:556-559`, `597-603`); no row for an entry written with a linked home's resolved form; `login_is_kept` does not look at whether `logins/` or `logins/<harness>` is a link.
 - Final-review carry (Task 1 Minors, `task-1-review.md`): `login.files` and `rewrite` accept a path ending `/` such as `a/`, which parses but cannot become a link, so the typo shows as a failed `prepare` rather than a configuration problem; the template's `environment` note names fewer refused names than the reader refuses; `{home}` is pinned in another test than the design names; nits.
 
 ## Dead code
 
+- `host.rs`'s `Config.operator_home` and `Config.home_sources` carry `#[expect(dead_code)]` (Task 3 removes it).
 - `HarnessSpec::environment_for` (Task 4 removes the attribute); `ErrorEvent::message`, `RateLimit` and its `new` and `matches` (Task 5).
 
 ## `unsafe`
