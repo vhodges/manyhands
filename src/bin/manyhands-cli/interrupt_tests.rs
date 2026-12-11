@@ -369,32 +369,21 @@ fn a_latched_press_stops_c2_s_retry_and_the_next_run_starts_unlatched() {
 
 // The login window (design R-35) -----------------------------------------
 
+/// What `signal` is set to now, as [`disposition`] says for `SIGINT`: the
+/// calls are in `interrupt/unix.rs`, where the module's raw calls are.
 #[cfg(target_os = "linux")]
-/// What `signal` is set to now, as [`disposition`] says for `SIGINT`.
 fn disposition_of(signal: libc::c_int) -> libc::sighandler_t {
-    // SAFETY: a null new action only reads the current one into valid storage.
-    unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut current), 0);
-        current.sa_sigaction
-    }
+    platform::disposition_of(signal)
 }
 
 #[cfg(target_os = "linux")]
 fn set_signal(signal: libc::c_int, handler: libc::sighandler_t) {
-    // SAFETY: SIG_DFL and SIG_IGN are valid dispositions for these signals.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = handler;
-        libc::sigemptyset(&mut action.sa_mask);
-        assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
-    }
+    platform::set_signal(signal, handler);
 }
 
 #[cfg(target_os = "linux")]
 fn send(signal: libc::c_int) {
-    // SAFETY: raise only sends the signal to this thread.
-    assert_eq!(unsafe { libc::raise(signal) }, 0);
+    platform::raise(signal);
 }
 
 #[cfg(target_os = "linux")]

@@ -532,7 +532,14 @@ pub fn sign_in(
     private_folder(&logins)?;
     private_folder(&signing)?;
     if matches!(login, Login::Shared { .. }) {
-        private_folder(&logins.join(&harness.name))?;
+        // Made when missing; one that is there is left to `keep`, which
+        // repairs it (a worker can open it to others, and a link there is
+        // `keep`'s refusal).
+        let shared = logins.join(&harness.name);
+        if fs::symlink_metadata(&shared).is_err() {
+            make_private_directory(&shared)
+                .map_err(|_| LoginRefusal::Failed("a folder of the login store cannot be made"))?;
+        }
     }
     let lock = open_lock(
         &signing.join(format!("{}.lock", harness.name)),

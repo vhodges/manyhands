@@ -213,6 +213,31 @@ fn guard(command: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+/// A pseudo-terminal for a test: the master and the slave, each an owned
+/// file. The calls are here, with the module's other raw calls, so that the
+/// tests that need a terminal have none of their own.
+#[cfg(test)]
+pub(super) fn open_pty() -> io::Result<(File, File)> {
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty fills the two descriptors and takes null for the name,
+    // the mode and the size.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if opened != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openpty returned two fresh descriptors; each File owns one.
+    Ok(unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) })
+}
+
 /// Sends `signal` to every process of process group `group`. A group that no
 /// longer exists is no error. The numbers 0 and 1 (and anything that does not
 /// fit a group) are refused, so that this never reaches the caller's own group

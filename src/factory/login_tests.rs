@@ -24,6 +24,7 @@ use super::{
         FILE_BOUND, Interrupt, KeptLogin, LoginRefusal, LoginSettings, ReadProblem, Redactor,
         SignedIn, TOKEN_BOUND, is_token, keep as keep_login, read_login, sign_in,
     },
+    process::open_pty,
     sandbox::{MOUNTED, Mount, SandboxSpec, Shape, WorkerMounts, command, masks, resolv_target},
     sandbox_support::sandbox_or_skip,
 };
@@ -376,23 +377,7 @@ struct Terminal {
 
 impl Terminal {
     fn open() -> Terminal {
-        use std::os::fd::FromRawFd;
-        let (mut master, mut slave) = (0, 0);
-        // SAFETY: openpty fills the two descriptors and takes null for the
-        // name, the mode and the size.
-        let opened = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        assert_eq!(opened, 0, "a pseudo-terminal can be made");
-        // SAFETY: openpty returned two fresh descriptors; each File owns one.
-        let (master, slave) =
-            unsafe { (fs::File::from_raw_fd(master), fs::File::from_raw_fd(slave)) };
+        let (master, slave) = open_pty().expect("a pseudo-terminal can be made");
         Terminal {
             _master: master,
             slave,
@@ -516,6 +501,18 @@ fn the_login_is_kept() {
     }
     {
         let one = row(&|| Interrupt::None);
+        // A Codex worker runs as the operator and can open the shared folder to
+        // others; `sign_in` leaves that to `keep` to repair (K-7).
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(one.folder("codex"))
+            .unwrap();
+        fs::set_permissions(
+            one.folder("codex"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         let signed = sign_in(&mut plain(&one), &codex, &terminal.slave).unwrap();
         let SignedIn::Shared(files) = &signed else {
             panic!("a shared login signs in as files: {signed:?}");
@@ -536,6 +533,11 @@ fn the_login_is_kept() {
         // And kept, the login is what the host reads.
         let mut settings = plain(&one);
         keep_login(&mut settings, &codex, &signed, None).unwrap();
+        assert_eq!(
+            fs::metadata(one.folder("codex")).unwrap().mode() & 0o777,
+            0o700,
+            "keep repaired the folder"
+        );
         let kept = KeptLogin::read(&one.directory, &codex).expect("the host accepts it");
         assert_eq!(kept.values.len(), 1);
     }
