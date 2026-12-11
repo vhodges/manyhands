@@ -16,6 +16,7 @@
 
 mod agent;
 mod approval;
+mod check;
 mod choose;
 mod config;
 mod diff;
@@ -57,6 +58,10 @@ mod write;
 pub use agent::{AgentDefinition, AgentEntry, agent_body, parse_agent};
 pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
+};
+pub use check::{
+    Check, CheckInput, CheckReport, CheckState, NIX_DAEMON_SOCKET, NixTrust, check, nix_trust,
+    parse_nix_trust,
 };
 pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,
@@ -108,6 +113,7 @@ pub use records::{
     StopKind, TicketChange, TicketEventKind, TicketFlag, TicketPark, TicketStateRecord,
     next_sequence, running,
 };
+pub use sandbox::{StageSelector, WorkerProgram};
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
@@ -148,6 +154,8 @@ pub fn default_factory_directory() -> Option<std::path::PathBuf> {
 mod agent_tests;
 #[cfg(test)]
 mod approval_tests;
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod choose_tests;
 #[cfg(test)]

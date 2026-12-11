@@ -52,10 +52,11 @@ use super::{
     WorkerHost, WorkerRun,
     process::{self, signal_group, signal_process},
     sandbox::{
-        Blocked, Mount, PROGRAM_IN_SANDBOX, SandboxCommand, SandboxSpec, Shape, Tools,
-        WorkerMounts, WorkerProgram, command, masks, resolv_target,
+        Blocked, HARNESS_FOLDERS, Mask, Mount, PASSED_VARIABLES, PROGRAM_IN_SANDBOX, SET_VARIABLES,
+        SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts, WorkerProgram, command, masks,
+        resolv_target,
     },
-    stage::{ProbeReport, write_worker_request},
+    stage::{ProbeReport, ProbeTargets, write_worker_request},
 };
 use crate::{canonical::ItemId, repository::Clock};
 
@@ -68,8 +69,8 @@ const POLL_STEP: Duration = Duration::from_millis(10);
 /// The most steps the host waits for a stage it ended to complete (15 s):
 /// `pack_out` then fails without packing, and `Drop` gives up on the run.
 const COMPLETE_STEPS: u32 = 1_500;
-/// The most a scratch sandbox of [`sandbox_starts`] may take: 30 s in steps.
-const SCRATCH_STEPS: u32 = 3_000;
+/// The most a scratch sandbox of [`sandbox_starts`] may take.
+const SCRATCH_LIMIT: Duration = Duration::from_secs(30);
 /// What the sandbox's `resolv.conf` says (R-10).
 const RESOLV_CONF: &str = "nameserver 198.18.0.53\n";
 
@@ -618,10 +619,18 @@ fn status_code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-/// The host's non-loopback addresses, each as a range of one address, read on
-/// the host with `ip -j addr show` (F-15 10); `None` when they cannot be read,
-/// or when any address in the answer does not parse.
-fn host_addresses(ip: &Path) -> Option<Vec<Blocked>> {
+/// One of the host's non-loopback addresses, with the index of the
+/// interface that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HostAddress {
+    pub address: IpAddr,
+    pub interface: u32,
+}
+
+/// The host's non-loopback addresses, read on the host with `ip -j addr show`
+/// (F-15 10); `None` when they cannot be read, or when any address in the
+/// answer does not parse.
+pub(super) fn read_host_addresses(ip: &Path) -> Option<Vec<HostAddress>> {
     let output = Command::new(ip)
         .args(["-j", "addr", "show"])
         .stdin(Stdio::null())
@@ -634,19 +643,36 @@ fn host_addresses(ip: &Path) -> Option<Vec<Blocked>> {
     let interfaces: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
     let mut found = Vec::new();
     for interface in interfaces.as_array()? {
+        let index = interface["ifindex"]
+            .as_u64()
+            .and_then(|index| u32::try_from(index).ok())
+            .unwrap_or(0);
         for info in interface["addr_info"].as_array()? {
             // A value that does not parse fails the whole read: the address
             // would go unprohibited.
             let address = info["local"].as_str()?.parse::<IpAddr>().ok()?;
             if !address.is_loopback() {
-                found.push(Blocked {
+                found.push(HostAddress {
                     address,
-                    prefix: if address.is_ipv4() { 32 } else { 128 },
+                    interface: index,
                 });
             }
         }
     }
     Some(found)
+}
+
+/// The addresses of [`read_host_addresses`], each as a range of one address.
+pub(super) fn host_addresses(ip: &Path) -> Option<Vec<Blocked>> {
+    Some(
+        read_host_addresses(ip)?
+            .into_iter()
+            .map(|host| Blocked {
+                address: host.address,
+                prefix: if host.address.is_ipv4() { 32 } else { 128 },
+            })
+            .collect(),
+    )
 }
 
 /// The folders of one worker as a sandbox mounts them, and where its control
@@ -759,6 +785,43 @@ fn start_process(
     log: &Log,
     deadline: Option<OffsetDateTime>,
 ) -> io::Result<Stage> {
+    start_captured(built, shape, control, log, deadline, None)
+}
+
+/// The most bytes of a captured standard output: a probe's report is a line.
+const CAPTURE_LIMIT: usize = 1024 * 1024;
+
+/// Copies `pipe` into `into` until it closes, keeping at most
+/// [`CAPTURE_LIMIT`] bytes.
+fn capture(mut pipe: impl Read + Send + 'static, into: Arc<Mutex<Vec<u8>>>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    let mut kept = into.lock().unwrap_or_else(PoisonError::into_inner);
+                    let room = CAPTURE_LIMIT.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buffer[..read.min(room)]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+/// [`start_process`], with the standard output kept in `captured` instead of
+/// going to the log, when that is given (the probe's report: the host reads
+/// it itself, part D).
+fn start_captured(
+    built: &SandboxCommand,
+    shape: Shape,
+    control: PathBuf,
+    log: &Log,
+    deadline: Option<OffsetDateTime>,
+    captured: Option<Arc<Mutex<Vec<u8>>>>,
+) -> io::Result<Stage> {
     let mut process = Command::new(&built.program);
     process
         .args(&built.args)
@@ -767,7 +830,10 @@ fn start_process(
     let mut child = process::spawn(&mut process)?;
     let mut pumps = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        pumps.push(pump(stdout, log.clone()));
+        match captured {
+            Some(into) => pumps.push(capture(stdout, into)),
+            None => pumps.push(pump(stdout, log.clone())),
+        }
     }
     if let Some(stderr) = child.stderr.take() {
         pumps.push(pump(stderr, log.clone()));
@@ -1260,39 +1326,292 @@ impl WorkerHost for SandboxHost {
     }
 }
 
-/// What every sandbox of [`sandbox_starts`] shares.
-struct ScratchSpec<'a> {
-    settings: &'a SandboxSettings,
-    mounts: &'a WorkerMounts,
-    control: &'a Path,
-    masks: &'a [super::sandbox::Mask],
+// The scratch worker --------------------------------------------------------------
+
+/// What a scratch sandbox is built from, borrowed: a host's settings, or what
+/// `factory check` is given.
+pub(super) struct ScratchBuild<'a> {
+    pub tools: &'a Tools,
+    pub program: &'a WorkerProgram,
+    pub read_only: &'a [PathBuf],
+    pub nix_daemon: bool,
+    pub uid: u32,
+    pub gid: u32,
+    pub passed: &'a [(OsString, OsString)],
 }
 
-impl<'a> ScratchSpec<'a> {
-    fn spec(
-        &self,
-        shape: Shape,
-        program: &'a WorkerProgram,
-        chdir: &'a Path,
-        blocked: &'a [Blocked],
-        resolv: Option<&'a Path>,
+/// The names of the variables a sandbox of `program` passes or sets itself
+/// (K-3): the probe does not count them as the dispatcher's.
+pub(super) fn own_variable_names(program: &WorkerProgram) -> Vec<String> {
+    let mut names: Vec<String> = PASSED_VARIABLES
+        .iter()
+        .chain(SET_VARIABLES.iter())
+        .map(|name| (*name).to_owned())
+        .collect();
+    let (_, carried) = program.invocation(Vec::new());
+    names.extend(
+        program
+            .extra
+            .iter()
+            .chain(carried.iter())
+            .filter_map(|(name, _)| name.to_str().map(str::to_owned)),
+    );
+    names
+}
+
+/// What one scratch sandbox differs in.
+struct Shaped<'a> {
+    shape: Shape,
+    program: &'a WorkerProgram,
+    chdir: &'a Path,
+    blocked: &'a [Blocked],
+    resolv: Option<&'a Path>,
+}
+
+/// A scratch worker (design Part G): folders in a temporary folder, mounted
+/// at the targets a worker named `.check` has under the factory directory;
+/// nothing is created under the factory directory.
+pub(super) struct ScratchWorker {
+    pub(super) mounts: WorkerMounts,
+    control: PathBuf,
+    log: PathBuf,
+    request: RunRequest,
+}
+
+impl ScratchWorker {
+    /// Makes the worker's folders under `scratch`, whose targets are under
+    /// `directory`. `None` when a folder or the request could not be made.
+    pub(super) fn make(scratch: &Path, directory: &Path) -> Option<ScratchWorker> {
+        let source = |name: &str| scratch.join(name);
+        for folder in [
+            "work/repo",
+            "work/data",
+            "work/home",
+            "work/build",
+            "work/cache",
+            "in",
+            "out",
+            "control",
+        ] {
+            fs::create_dir_all(source(folder)).ok()?;
+        }
+        let work = directory.join("workers/.check");
+        let exchange = directory.join("exchange/.check");
+        let mounts = WorkerMounts {
+            work: Mount {
+                source: source("work"),
+                target: work.clone(),
+            },
+            input: Mount {
+                source: source("in"),
+                target: exchange.join("in"),
+            },
+            output: Mount {
+                source: source("out"),
+                target: exchange.join("out"),
+            },
+        };
+        let request = RunRequest {
+            run: 0,
+            worker: ".check".to_owned(),
+            identity: FactoryIdentity::worker("check"),
+            folders: WorkerFolders {
+                input: mounts.input.target.clone(),
+                output: mounts.output.target.clone(),
+                work,
+            },
+            ticket: "01ARZ3NDEKTSV4RRFFQ69G5FD0".parse::<ItemId>().ok()?,
+            primary: "main".to_owned(),
+            prompt: String::new(),
+            harness: String::new(),
+            model: None,
+        };
+        Some(ScratchWorker {
+            mounts,
+            control: source("control"),
+            log: source("log"),
+            request,
+        })
+    }
+
+    /// The folders the harness's sandbox mounts, as the sandbox sees them.
+    pub(super) fn harness_folders(&self) -> Vec<PathBuf> {
+        HARNESS_FOLDERS
+            .iter()
+            .map(|folder| self.mounts.work.target.join(folder))
+            .collect()
+    }
+
+    fn spec<'a>(
+        &'a self,
+        build: &'a ScratchBuild<'a>,
+        masks: &'a [Mask],
+        shaped: Shaped<'a>,
     ) -> SandboxSpec<'a> {
         SandboxSpec {
-            shape,
-            tools: &self.settings.tools,
-            program,
-            mounts: self.mounts,
-            control: self.control,
-            read_only: &self.settings.read_only,
-            masks: self.masks,
-            nix_daemon: self.settings.nix == NixSetting::Untrusted,
-            resolv_target: resolv,
-            blocked,
-            chdir,
-            uid: self.settings.uid,
-            gid: self.settings.gid,
-            passed: &self.settings.passed,
+            shape: shaped.shape,
+            tools: build.tools,
+            program: shaped.program,
+            mounts: &self.mounts,
+            control: &self.control,
+            read_only: build.read_only,
+            masks,
+            nix_daemon: build.nix_daemon,
+            resolv_target: shaped.resolv,
+            blocked: shaped.blocked,
+            chdir: shaped.chdir,
+            uid: build.uid,
+            gid: build.gid,
+            passed: build.passed,
         }
+    }
+
+    /// A `Pack`-shaped sandbox whose stage reads the request, finds `out/run`
+    /// absent and answers 3. `None` when the request could not be written.
+    pub(super) fn pack_command(
+        &self,
+        build: &ScratchBuild,
+        masks: &[Mask],
+    ) -> Option<SandboxCommand> {
+        write_worker_request(
+            &self.request,
+            &ExchangeBounds::default(),
+            &self.mounts.input.source.join("request"),
+        )
+        .ok()?;
+        let inner = vec![self.mounts.input.target.join("request").into_os_string()];
+        Some(command(
+            &self.spec(
+                build,
+                masks,
+                Shaped {
+                    shape: Shape::Pack,
+                    program: build.program,
+                    chdir: &self.mounts.work.target,
+                    blocked: &[],
+                    resolv: None,
+                },
+            ),
+            &inner,
+        ))
+    }
+
+    /// A `Harness`-shaped sandbox, inside pasta, whose program is the worker
+    /// program's `probe` stage reading `targets`, with `blocked` prohibited.
+    /// `None` when a file of the scratch worker could not be written.
+    pub(super) fn harness_command(
+        &self,
+        build: &ScratchBuild,
+        masks: &[Mask],
+        targets: &ProbeTargets,
+        blocked: &[Blocked],
+    ) -> Option<SandboxCommand> {
+        // In `data`, not `home`: the probe finds `HOME` empty.
+        fs::write(
+            self.mounts.work.source.join("data/targets.json"),
+            serde_json::to_vec(targets).ok()?,
+        )
+        .ok()?;
+        fs::write(self.control.join("resolv.conf"), RESOLV_CONF).ok()?;
+        let file = self.mounts.work.target.join("data/targets.json");
+        let (arguments, variables) = build
+            .program
+            .invocation(vec![OsString::from("probe"), file.into_os_string()]);
+        let mut program = build.program.clone();
+        program.extra.extend(variables);
+        let mut inner: Vec<OsString> = vec![OsString::from(PROGRAM_IN_SANDBOX)];
+        inner.extend(arguments);
+        let resolv = resolv_target(Path::new("/etc/resolv.conf"));
+        let chdir = self.mounts.work.target.join("repo");
+        Some(command(
+            &self.spec(
+                build,
+                masks,
+                Shaped {
+                    shape: Shape::Harness,
+                    program: &program,
+                    chdir: &chdir,
+                    blocked,
+                    resolv: Some(&resolv),
+                },
+            ),
+            &inner,
+        ))
+    }
+}
+
+/// Why a scratch sandbox's stage did not run to an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScratchError {
+    /// Its first process could not be started.
+    NotStarted,
+    /// `launch` could not set the sandbox up (its marker).
+    Launch,
+    /// It did not end before the deadline.
+    TimedOut,
+}
+
+/// A scratch sandbox's stage that ended.
+pub(super) struct ScratchEnd {
+    pub status: ExitStatus,
+    /// What the stage wrote to its standard output, read by the host itself.
+    pub stdout: Vec<u8>,
+    /// What went to the log: the stage's standard error.
+    pub text: String,
+}
+
+/// Runs `built` as `shape`'s stage of `worker` until it is complete or
+/// `deadline` passes on `clock`, asking it every 10 ms through `sleep`. Each
+/// step also calls `tick` with the time since the start, so that the caller
+/// may act on the host's side meanwhile. The standard output is kept for the
+/// caller, the standard error goes to the scratch worker's log, which is read
+/// back and removed.
+pub(super) fn run_scratch(
+    worker: &ScratchWorker,
+    built: &SandboxCommand,
+    shape: Shape,
+    deadline: OffsetDateTime,
+    clock: &dyn Clock,
+    sleep: &mut dyn FnMut(Duration),
+    tick: &mut dyn FnMut(Duration),
+) -> Result<ScratchEnd, ScratchError> {
+    let log = Log::open(&worker.log).map_err(|_| ScratchError::NotStarted)?;
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let mut stage = start_captured(
+        built,
+        shape,
+        worker.control.clone(),
+        &log,
+        None,
+        Some(captured.clone()),
+    )
+    .map_err(|_| ScratchError::NotStarted)?;
+    let started = clock.now();
+    loop {
+        if let Some(status) = poll_stage(&mut stage, clock) {
+            let text = fs::read_to_string(&worker.log).unwrap_or_default();
+            let _ = fs::remove_file(&worker.log);
+            if fs::symlink_metadata(worker.control.join(marker_name(shape))).is_ok() {
+                return Err(ScratchError::Launch);
+            }
+            let stdout = captured
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            return Ok(ScratchEnd {
+                status,
+                stdout,
+                text,
+            });
+        }
+        let now = clock.now();
+        if now >= deadline {
+            // Dropping the stage kills its group.
+            let _ = fs::remove_file(&worker.log);
+            return Err(ScratchError::TimedOut);
+        }
+        tick(Duration::try_from(now - started).unwrap_or_default());
+        sleep(POLL_STEP);
     }
 }
 
@@ -1301,83 +1620,60 @@ impl<'a> ScratchSpec<'a> {
 /// Starts a scratch worker's sandboxes and shows that they run (K-1's
 /// `sandbox` and `network` checks, reduced to what the host needs to start a
 /// run): a `Pack`-shaped sandbox whose stage answers 3 (`out/run` names no
-/// run), and a `Harness`-shaped one, inside pasta with the prohibited
-/// addresses, whose program is the `probe` stage with no targets. `scratch`
-/// is a folder of the caller's, which this fills and leaves; nothing is
-/// created under the factory directory. `Err` says in plain words which
-/// sandbox did not start.
+/// run), and a `Harness`-shaped one, inside pasta with the host's addresses
+/// prohibited as a real harness start has them, whose program is the `probe`
+/// stage with no targets and whose report the host reads from the probe's own
+/// standard output. `scratch` is a folder of the caller's, which this fills
+/// and leaves; nothing is created under the factory directory. `Err` says in
+/// plain words which sandbox did not start.
 ///
 /// Each sandbox is waited for for at most 30 seconds in real 10 ms steps: the
 /// settings' sleeper cannot be used through a shared reference.
 pub fn sandbox_starts(settings: &SandboxSettings, scratch: &Path) -> Result<(), String> {
     let io_error = |what: &str| format!("the scratch worker's {what} could not be made");
-    // Sources in `scratch`, targets where a worker named `.check` is.
-    let source = |name: &str| scratch.join(name);
-    for folder in [
-        "work/repo",
-        "work/data",
-        "work/home",
-        "work/build",
-        "work/cache",
-        "in",
-        "out",
-        "control",
-    ] {
-        fs::create_dir_all(source(folder)).map_err(|_| io_error("folders"))?;
-    }
-    let target_work = settings.directory.join("workers/.check");
-    let target_exchange = settings.directory.join("exchange/.check");
-    let mounts = WorkerMounts {
-        work: Mount {
-            source: source("work"),
-            target: target_work.clone(),
-        },
-        input: Mount {
-            source: source("in"),
-            target: target_exchange.join("in"),
-        },
-        output: Mount {
-            source: source("out"),
-            target: target_exchange.join("out"),
-        },
-    };
-    let control = source("control");
-    let log_path = source("log");
+    let worker =
+        ScratchWorker::make(scratch, &settings.directory).ok_or_else(|| io_error("folders"))?;
     let masked = masks(&settings.read_only).map_err(|refusal| refusal.reason.to_owned())?;
-    let scratch_spec = ScratchSpec {
-        settings,
-        mounts: &mounts,
-        control: &control,
-        masks: &masked,
+    let build = ScratchBuild {
+        tools: &settings.tools,
+        program: &settings.program,
+        read_only: &settings.read_only,
+        nix_daemon: settings.nix == NixSetting::Untrusted,
+        uid: settings.uid,
+        gid: settings.gid,
+        passed: &settings.passed,
     };
-    let wait = |shape: Shape, built: &SandboxCommand| -> Result<(ExitStatus, String), String> {
-        let log = Log::open(&log_path).map_err(|_| io_error("log"))?;
-        let mut stage = start_process(built, shape, control.clone(), &log, None).map_err(|_| {
-            format!(
+    let clock = &*settings.clock;
+    let mut sleep = |step: Duration| std::thread::sleep(step);
+    let mut wait = |shape: Shape, built: &SandboxCommand| -> Result<ScratchEnd, String> {
+        run_scratch(
+            &worker,
+            built,
+            shape,
+            clock.now() + SCRATCH_LIMIT,
+            clock,
+            &mut sleep,
+            &mut |_| {},
+        )
+        .map_err(|error| match error {
+            ScratchError::NotStarted => format!(
                 "the {}-shaped sandbox's first process did not start",
                 shape.stage()
-            )
-        })?;
-        for _ in 0..SCRATCH_STEPS {
-            if let Some(status) = poll_stage(&mut stage, &*settings.clock) {
-                let text = fs::read_to_string(&log_path).unwrap_or_default();
-                let _ = fs::remove_file(&log_path);
-                let marked = fs::symlink_metadata(control.join(marker_name(shape))).is_ok();
-                if marked {
-                    return Err(format!(
-                        "launch could not start the {}-shaped sandbox",
-                        shape.stage()
-                    ));
-                }
-                return Ok((status, text));
+            ),
+            ScratchError::Launch => {
+                format!(
+                    "launch could not start the {}-shaped sandbox",
+                    shape.stage()
+                )
             }
-            std::thread::sleep(POLL_STEP);
-        }
-        Err(format!(
-            "the {}-shaped sandbox did not end within 30 seconds",
-            shape.stage()
-        ))
+            ScratchError::TimedOut => format!(
+                "the {}-shaped sandbox did not end within 30 seconds",
+                shape.stage()
+            ),
+        })
     };
+    // The test gate's own message keeps the stage's last line of standard
+    // error, which may hold a path: it is not a published reason.
     let reason = |shape: Shape, status: ExitStatus, text: &str| -> String {
         let line = text
             .lines()
@@ -1392,63 +1688,24 @@ pub fn sandbox_starts(settings: &SandboxSettings, scratch: &Path) -> Result<(), 
         )
     };
 
-    // A pack sandbox: the stage reads the request, finds `out/run` absent and
-    // answers 3.
-    let request = RunRequest {
-        run: 0,
-        worker: ".check".to_owned(),
-        identity: FactoryIdentity::worker("check"),
-        folders: WorkerFolders {
-            input: mounts.input.target.clone(),
-            output: mounts.output.target.clone(),
-            work: target_work.clone(),
-        },
-        ticket: "01ARZ3NDEKTSV4RRFFQ69G5FD0"
-            .parse::<ItemId>()
-            .map_err(|_| io_error("request"))?,
-        primary: "main".to_owned(),
-        prompt: String::new(),
-        harness: String::new(),
-        model: None,
-    };
-    write_worker_request(
-        &request,
-        &ExchangeBounds::default(),
-        &mounts.input.source.join("request"),
-    )
-    .map_err(|_| io_error("request"))?;
-    let request_inside = mounts.input.target.join("request");
-    let pack_inner = vec![request_inside.into_os_string()];
-    let pack = command(
-        &scratch_spec.spec(Shape::Pack, &settings.program, &target_work, &[], None),
-        &pack_inner,
-    );
-    let (status, text) = wait(Shape::Pack, &pack)?;
-    if status.code() != Some(3) {
-        return Err(reason(Shape::Pack, status, &text));
+    let pack = worker
+        .pack_command(&build, &masked)
+        .ok_or_else(|| io_error("request"))?;
+    let end = wait(Shape::Pack, &pack)?;
+    if end.status.code() != Some(3) {
+        return Err(reason(Shape::Pack, end.status, &end.text));
     }
 
-    // A harness sandbox, inside pasta: the worker program's `probe` stage.
-    let targets = mounts.work.target.join("home/targets.json");
-    fs::write(mounts.work.source.join("home/targets.json"), "{}")
-        .map_err(|_| io_error("targets"))?;
-    let words = vec![OsString::from("probe"), targets.into_os_string()];
-    let (arguments, variables) = settings.program.invocation(words);
-    let mut program = settings.program.clone();
-    program.extra.extend(variables);
-    let mut probe_inner: Vec<OsString> = vec![OsString::from(PROGRAM_IN_SANDBOX)];
-    probe_inner.extend(arguments);
-    fs::write(control.join("resolv.conf"), RESOLV_CONF).map_err(|_| io_error("resolv.conf"))?;
-    let resolv = resolv_target(Path::new("/etc/resolv.conf"));
-    let blocked: Vec<Blocked> = super::sandbox::always_blocked().to_vec();
-    let chdir = mounts.work.target.join("home");
-    let harness = command(
-        &scratch_spec.spec(Shape::Harness, &program, &chdir, &blocked, Some(&resolv)),
-        &probe_inner,
-    );
-    let (status, text) = wait(Shape::Harness, &harness)?;
-    if status.code() != Some(0) || ProbeReport::from_output(&text).is_none() {
-        return Err(reason(Shape::Harness, status, &text));
+    let addresses = host_addresses(&settings.tools.ip)
+        .ok_or_else(|| "the host's addresses could not be read".to_owned())?;
+    let harness = worker
+        .harness_command(&build, &masked, &ProbeTargets::default(), &addresses)
+        .ok_or_else(|| io_error("targets"))?;
+    let end = wait(Shape::Harness, &harness)?;
+    if end.status.code() != Some(0)
+        || ProbeReport::from_output(&String::from_utf8_lossy(&end.stdout)).is_none()
+    {
+        return Err(reason(Shape::Harness, end.status, &end.text));
     }
     Ok(())
 }

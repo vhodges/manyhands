@@ -17,10 +17,9 @@ use super::sandbox::{Tools, WorkerProgram};
 /// What a real-sandbox test is given: the tools found on `PATH`, the worker
 /// program (the test binary, R-11) and a scratch folder the start check left
 /// behind, which is the test's own to use and which is removed with the kit.
-// The program and the scratch folder are first read by Task 7's check tests
-// (and the whole kit is unused off Linux).
+// The whole kit is unused off Linux.
 #[derive(Debug)]
-#[expect(dead_code)]
+#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
 pub(crate) struct SandboxKit {
     pub tools: Tools,
     pub program: WorkerProgram,

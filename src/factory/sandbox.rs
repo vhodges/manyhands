@@ -48,6 +48,11 @@ impl MissingTool {
             MissingTool::Ip => "ip",
         }
     }
+
+    /// Where this tool is on `path`, as [`Tools::find`] finds it.
+    pub fn find_on(self, path: &OsStr) -> Option<PathBuf> {
+        first_executable(path, self.name())
+    }
 }
 
 impl Tools {
@@ -67,7 +72,7 @@ impl Tools {
 
 /// The first absolute entry of `path` holding an executable regular file
 /// called `name`. Relative and empty entries never count.
-fn first_executable(path: &OsStr, name: &str) -> Option<PathBuf> {
+pub(super) fn first_executable(path: &OsStr, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(name))
@@ -144,6 +149,21 @@ pub const ABSENT_VARIABLES: [&str; 10] = [
     "SSH_ASKPASS",
 ];
 
+/// The variables the sandbox sets itself (K-3), besides the ones it passes
+/// and `NIX_REMOTE`, which it sets when the daemon is mounted.
+pub(super) const SET_VARIABLES: [&str; 10] = [
+    "NIX_REMOTE",
+    "HOME",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "MANYHANDS_DATA_DIR",
+    "CARGO_HOME",
+    "CARGO_TARGET_DIR",
+    "XDG_CACHE_HOME",
+    "npm_config_cache",
+    "NO_COLOR",
+];
+
 /// The variable that carries a test worker program's stage and arguments, as
 /// one JSON array (R-11).
 #[cfg(test)]
@@ -158,7 +178,7 @@ const PACK_HOME: &str = "/run/manyhands/home";
 /// The nameserver address pasta forwards to the host's resolver (R-10).
 const DNS_FORWARD: &str = "198.18.0.53";
 /// The harness folders of the work folder that are mounted, one by one.
-const HARNESS_FOLDERS: [&str; 5] = ["repo", "data", "home", "build", "cache"];
+pub(super) const HARNESS_FOLDERS: [&str; 5] = ["repo", "data", "home", "build", "cache"];
 /// The names of credential files `sandbox_paths` entries are searched for
 /// (R-26), each directly inside an entry and inside its `.cargo`.
 const MASKED_NAMES: [&str; 7] = [

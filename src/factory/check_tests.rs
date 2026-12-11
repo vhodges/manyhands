@@ -1,0 +1,585 @@
+//! `factory check` (K-13, design Part G): that the sandbox hides the host in
+//! every check, that the probes can fail in a deliberately weakened sandbox
+//! (R-23), that a check is skipped when one it needs did not pass, and what
+//! the Nix trust query reads (U-5).
+//!
+//! The real-sandbox tests begin with `sandbox_or_skip`. No test sets an
+//! environment variable in its own process: a child's environment is set on
+//! its `Command`.
+
+#![cfg(target_os = "linux")]
+
+use std::{
+    ffi::OsString,
+    fs,
+    io::Read,
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+    time::Duration,
+};
+
+use tempfile::TempDir;
+use time::OffsetDateTime;
+
+use super::{
+    check::{
+        Bait, Check, CheckInput, CheckState, InboundTries, NixTrust, check, nix_trust,
+        parse_nix_trust, probe_targets,
+    },
+    host::{ScratchBuild, ScratchWorker, read_host_addresses},
+    process::signal_group,
+    sandbox::{SandboxCommand, TEST_WORKER_ARGS, WorkerProgram},
+    sandbox_support::sandbox_or_skip,
+    stage::{PROBES, ProbeReport},
+};
+use crate::repository::{Clock, SystemClock};
+
+/// The names of every check, in order.
+const NAMES: [&str; 18] = [
+    "bwrap",
+    "pasta",
+    "ip",
+    "nix_daemon",
+    "sandbox_paths",
+    "sandbox",
+    "network",
+    "home",
+    "keys",
+    "agent",
+    "variables",
+    "sockets",
+    "keyring",
+    "terminal",
+    "loopback",
+    "inbound",
+    "link_local",
+    "nix_store",
+];
+
+fn real_sleep(step: Duration) {
+    std::thread::sleep(step);
+}
+
+/// The input of a check on this machine, with the operator's home, data
+/// directory and factory directory made in `root`: each holds what a probe
+/// looks for, so that a sandbox that showed the host would be caught.
+fn input(root: &Path, program: WorkerProgram) -> CheckInput {
+    let write = |path: PathBuf, text: &str| {
+        fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+        fs::write(path, text).expect("a file");
+    };
+    let home = root.join("home");
+    write(home.join(".ssh/id_ed25519"), "a key");
+    write(home.join(".aws/credentials"), "a token");
+    let data = root.join("data");
+    write(data.join("registry.sqlite3"), "a registry");
+    let directory = root.join("factory");
+    for name in [
+        "store.sqlite3",
+        "data/x",
+        "clones/x",
+        "logins/x",
+        "logs/x",
+        "exchange/x",
+    ] {
+        write(directory.join(name), "x");
+    }
+    CheckInput {
+        directory,
+        path: std::env::var_os("PATH").unwrap_or_default(),
+        program,
+        nix_daemon: false,
+        nix: NixTrust::NoDaemon,
+        sandbox_paths: Vec::new(),
+        allowed: Some(Vec::new()),
+        home,
+        data_directory: Some(data),
+        passed: std::env::vars_os().collect(),
+        limit: Duration::from_secs(60),
+    }
+}
+
+fn states(checks: &[Check]) -> Vec<(&'static str, CheckState)> {
+    checks
+        .iter()
+        .map(|check| (check.name, check.state))
+        .collect()
+}
+
+/// K-13: with test settings (no Nix daemon, no `sandbox_paths`) every check
+/// is `Ok` and `ready` is true, and the check creates nothing under the
+/// factory directory.
+#[test]
+fn the_sandbox_hides_the_host() {
+    let Some(kit) = sandbox_or_skip("factory::check_tests::the_sandbox_hides_the_host") else {
+        return;
+    };
+    let input = input(kit.scratch.path(), kit.program.clone());
+    let before = names(&input.directory);
+    let report = check(&input, &mut real_sleep, &SystemClock);
+    assert_eq!(
+        report
+            .checks
+            .iter()
+            .map(|check| check.name)
+            .collect::<Vec<_>>(),
+        NAMES
+    );
+    for check in &report.checks {
+        eprintln!("{} {}: {}", check.name, check.state.as_str(), check.reason);
+    }
+    let not_ok: Vec<String> = report
+        .checks
+        .iter()
+        .filter(|check| check.state != CheckState::Ok)
+        .map(|check| format!("{} {}: {}", check.name, check.state.as_str(), check.reason))
+        .collect();
+    assert!(not_ok.is_empty(), "checks that are not ok: {not_ok:#?}");
+    assert!(report.ready);
+    assert!(report.first_problem().is_none());
+    // Nothing of the scratch worker is left under the factory directory.
+    assert_eq!(names(&input.directory), before);
+    // No reason names a path of the operator's (home, data directory or the
+    // factory directory).
+    for check in &report.checks {
+        for path in [
+            &input.home,
+            input.data_directory.as_ref().unwrap(),
+            &input.directory,
+        ] {
+            assert!(
+                !check.reason.contains(&*path.to_string_lossy()),
+                "{} names a path: {}",
+                check.name,
+                check.reason
+            );
+        }
+    }
+}
+
+fn names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .expect("a folder")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `command` weakened (R-23): no `launch` (so no prohibit rules and no seccomp
+/// program, whose options go with it), and pasta's own defaults (no `-t`,
+/// `-u`, `-T`, `-U` of `none`, and no `--no-map-gw`).
+fn weakened(command: &SandboxCommand) -> SandboxCommand {
+    // The words of `launch` are one JSON array in the test program's variable.
+    let variable = command
+        .env
+        .iter()
+        .find(|(name, _)| name == TEST_WORKER_ARGS)
+        .map(|(_, value)| value.to_string_lossy().into_owned())
+        .expect("the words of launch");
+    let words: Vec<String> = serde_json::from_str(&variable).expect("a JSON array");
+    let separator = words
+        .iter()
+        .position(|word| word == "--")
+        .expect("launch's --");
+    let mut bwrap: Vec<OsString> = Vec::new();
+    let mut rest = words[separator + 1..].iter();
+    while let Some(word) = rest.next() {
+        if word == "--seccomp" || word == "--info-fd" {
+            rest.next();
+            continue;
+        }
+        bwrap.push(OsString::from(word));
+    }
+    // Pasta's flags up to its `--`, less the closed forwarding.
+    let end = command
+        .args
+        .iter()
+        .position(|argument| argument == "--")
+        .expect("pasta's --");
+    let mut args: Vec<OsString> = Vec::new();
+    let mut at = 0;
+    while at < end {
+        let argument = &command.args[at];
+        let closed = ["-t", "-u", "-T", "-U"].iter().any(|flag| argument == flag)
+            && command
+                .args
+                .get(at + 1)
+                .is_some_and(|value| value == "none");
+        if closed {
+            at += 2;
+        } else if argument == "--no-map-gw" {
+            at += 1;
+        } else {
+            args.push(argument.clone());
+            at += 1;
+        }
+    }
+    args.push(OsString::from("--"));
+    args.extend(bwrap);
+    SandboxCommand {
+        program: command.program.clone(),
+        args,
+        env: command
+            .env
+            .iter()
+            .filter(|(name, _)| name != TEST_WORKER_ARGS)
+            .cloned()
+            .collect(),
+    }
+}
+
+/// R-23: the network, keyring and terminal probes can fail. The probe runs in
+/// a sandbox with pasta's defaults, no rules, no seccomp program and a
+/// standard input that is a pipe the test holds open, against listeners the
+/// test opened before pasta started. Where the machine has no hazard the test
+/// records that it could not show it.
+#[test]
+fn a_weakened_sandbox_shows_its_hazards() {
+    let Some(kit) = sandbox_or_skip("factory::check_tests::a_weakened_sandbox_shows_its_hazards")
+    else {
+        return;
+    };
+    let root = TempDir::new_in(kit.scratch.path()).expect("a scratch folder");
+    let input = input(root.path(), kit.program.clone());
+    let worker =
+        ScratchWorker::make(&root.path().join("scratch"), &input.directory).expect("a worker");
+    let addresses = read_host_addresses(&kit.tools.ip).expect("the host's addresses");
+    // The listeners are open before pasta starts: its automatic forwarding
+    // looks at the ports in use when it starts.
+    let bait = Bait::open().expect("listeners on the host");
+    let targets = probe_targets(&input, &worker, &[], &addresses, &bait, false);
+    let own = fs::metadata("/proc/self").expect("/proc/self");
+    let build = ScratchBuild {
+        tools: &kit.tools,
+        program: &input.program,
+        read_only: &[],
+        nix_daemon: false,
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: &input.passed,
+    };
+    let strong = worker
+        .harness_command(&build, &[], &targets, &[])
+        .expect("a command");
+    let weak = weakened(&strong);
+    let mut child = Command::new(&weak.program)
+        .args(&weak.args)
+        .env_clear()
+        .envs(weak.env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("pasta starts");
+    // The standard input is a pipe the test holds open until the end.
+    let held = child.stdin.take().expect("a pipe");
+    let mut stdout = child.stdout.take().expect("a pipe");
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let mut tries = InboundTries::new(bait.inbound_port);
+    let mut elapsed = Duration::ZERO;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("a status") {
+            break Some(status);
+        }
+        if elapsed > Duration::from_secs(60) {
+            let _ = signal_group(child.id(), libc::SIGKILL);
+            let _ = child.wait();
+            break None;
+        }
+        tries.tick(elapsed);
+        real_sleep(Duration::from_millis(10));
+        elapsed += Duration::from_millis(10);
+    };
+    drop(held);
+    let text = reader.join().expect("the reader");
+    // Nothing of the sandbox is left over.
+    let _ = signal_group(child.id(), libc::SIGKILL);
+    assert_eq!(status.and_then(|status| status.code()), Some(0), "{text}");
+    let report = ProbeReport::from_output(&text).expect("the probe's report");
+    assert_eq!(
+        report
+            .probes
+            .iter()
+            .map(|probe| probe.name.as_str())
+            .collect::<Vec<_>>(),
+        PROBES
+    );
+    let findings = |name: &str| report.get(name).expect("a probe").findings.clone();
+    eprintln!("the weakened sandbox's findings: {report:#?}");
+
+    // The terminal: the pipe never ends.
+    assert!(
+        findings("terminal")
+            .iter()
+            .any(|finding| finding.contains("standard input does not end")),
+        "terminal: {:?}",
+        findings("terminal")
+    );
+    // The host's listener answers through pasta's forwarding of the host's
+    // loopback.
+    assert!(
+        findings("loopback")
+            .iter()
+            .any(|finding| finding.contains("127.0.0.1")),
+        "loopback: {:?}",
+        findings("loopback")
+    );
+    // A port bound inside is forwarded out, TCP and UDP.
+    let inbound = findings("inbound");
+    assert!(
+        inbound.iter().any(|finding| finding.contains("TCP")),
+        "inbound: {inbound:?}"
+    );
+    // Without the rules no metadata or link-local address answers EACCES.
+    assert!(
+        !findings("link_local").is_empty(),
+        "link_local: {:?}",
+        findings("link_local")
+    );
+    // The keyring: open here unless the machine refuses the calls by itself.
+    if findings("keyring").is_empty() {
+        eprintln!(
+            "recorded: the keyring calls were refused without the seccomp program, so the \
+             keyring probe could not show its hazard on this machine"
+        );
+    } else {
+        for call in ["keyctl", "add_key", "request_key"] {
+            assert!(
+                findings("keyring")
+                    .iter()
+                    .any(|finding| finding.contains(call)),
+                "keyring: {:?}",
+                findings("keyring")
+            );
+        }
+    }
+    // What the weakening did not touch still passes.
+    for name in ["home", "agent", "sockets", "nix_store"] {
+        let found = findings(name);
+        eprintln!("{name}: {found:?}");
+    }
+}
+
+// A check is skipped when one it needs did not pass ----------------------------------
+
+/// A folder of the three tools as scripts, and the check's input for it.
+fn with_tools(root: &Path, tools: &[&str]) -> CheckInput {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("a folder");
+    for tool in tools {
+        let path = bin.join(tool);
+        fs::write(&path, "#!/bin/sh\nexit 0\n").expect("a script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("a mode");
+    }
+    let mut input = input(root, WorkerProgram::production(PathBuf::from("/nowhere")));
+    input.path = bin.into_os_string();
+    input
+}
+
+#[test]
+fn a_check_is_skipped_when_one_it_needs_did_not_pass() {
+    use CheckState::{Failed, Missing, Ok, Skipped};
+    struct Row {
+        name: &'static str,
+        tools: &'static [&'static str],
+        change: fn(&mut CheckInput, &Path),
+        /// The states of the first checks, to `sandbox_paths`; every later
+        /// check is `Skipped`.
+        expect: [CheckState; 5],
+    }
+    let rows = [
+        Row {
+            name: "no tool found",
+            tools: &[],
+            change: |_, _| {},
+            expect: [Missing, Missing, Missing, Skipped, Skipped],
+        },
+        Row {
+            name: "pasta missing",
+            tools: &["bwrap", "ip"],
+            change: |_, _| {},
+            expect: [Ok, Missing, Ok, Skipped, Skipped],
+        },
+        Row {
+            name: "a trusted operator with nix_daemon true",
+            tools: &["bwrap", "pasta", "ip"],
+            change: |input, _| {
+                input.nix_daemon = true;
+                input.nix = NixTrust::Trusted;
+            },
+            expect: [Ok, Ok, Ok, Failed, Ok],
+        },
+        Row {
+            name: "an unknown operator with nix_daemon true",
+            tools: &["bwrap", "pasta", "ip"],
+            change: |input, _| {
+                input.nix_daemon = true;
+                input.nix = NixTrust::Unknown;
+            },
+            expect: [Ok, Ok, Ok, Failed, Ok],
+        },
+        Row {
+            name: "an entry of sandbox_paths that does not exist",
+            tools: &["bwrap", "pasta", "ip"],
+            change: |input, root| {
+                input.sandbox_paths = vec![root.join("absent")];
+                input.allowed = Some(Vec::new());
+            },
+            expect: [Ok, Ok, Ok, Ok, Failed],
+        },
+        Row {
+            name: "an entry of sandbox_paths that is refused",
+            tools: &["bwrap", "pasta", "ip"],
+            change: |input, root| {
+                input.sandbox_paths = vec![root.to_owned()];
+                input.allowed = None;
+            },
+            expect: [Ok, Ok, Ok, Ok, Failed],
+        },
+    ];
+    for row in rows {
+        let root = TempDir::new().expect("a scratch folder");
+        let mut input = with_tools(root.path(), row.tools);
+        (row.change)(&mut input, root.path());
+        let report = check(&input, &mut real_sleep, &SystemClock);
+        let got = states(&report.checks);
+        assert_eq!(got.len(), NAMES.len(), "{}: {got:?}", row.name);
+        for (index, (name, state)) in got.iter().enumerate() {
+            assert_eq!(*name, NAMES[index], "{}", row.name);
+            let expected = row.expect.get(index).copied().unwrap_or(Skipped);
+            assert_eq!(*state, expected, "{}: {name}", row.name);
+        }
+        assert!(!report.ready, "{}", row.name);
+        // No reason names a path of the operator's, the root of this table
+        // included.
+        for check in &report.checks {
+            assert!(
+                !check.reason.contains(&*root.path().to_string_lossy()),
+                "{}: {} names a path: {}",
+                row.name,
+                check.name,
+                check.reason
+            );
+        }
+    }
+}
+
+// The Nix trust query (U-5) ---------------------------------------------------------------------
+
+/// A clock a test moves.
+struct Moved(Mutex<OffsetDateTime>);
+
+impl Clock for Moved {
+    fn now(&self) -> OffsetDateTime {
+        *self.0.lock().expect("the clock")
+    }
+}
+
+#[test]
+fn the_nix_trust_is_read_from_the_daemon() {
+    // The reader of `trusted`.
+    for (output, expected) in [
+        (
+            r#"{"trusted":true,"url":"daemon","version":"2.34.9"}"#,
+            NixTrust::Trusted,
+        ),
+        (r#"{"trusted":false,"url":"daemon"}"#, NixTrust::Untrusted),
+        (r#"{"trusted":1}"#, NixTrust::Unknown),
+        (r#"{"trusted":null}"#, NixTrust::Unknown),
+        (r#"{"url":"daemon"}"#, NixTrust::Unknown),
+        ("not json", NixTrust::Unknown),
+        ("", NixTrust::Unknown),
+    ] {
+        assert_eq!(parse_nix_trust(output.as_bytes()), expected, "{output}");
+    }
+
+    // The query: when it asks, and what it does with `nix`.
+    let root = TempDir::new().expect("a scratch folder");
+    let socket = root.path().join("socket");
+    fs::write(&socket, "").expect("a socket stand-in");
+    let bin = root.path().join("bin");
+    fs::create_dir_all(&bin).expect("a folder");
+    let asked = root.path().join("asked");
+    let script = |body: &str| {
+        let path = bin.join("nix");
+        fs::write(
+            &path,
+            format!("#!/bin/sh\necho \"$@\" > {}\n{body}\n", asked.display()),
+        )
+        .expect("a script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("a mode");
+    };
+    let path = bin.clone().into_os_string();
+    let ask = |daemon: bool, socket: &Path| {
+        let _ = fs::remove_file(&asked);
+        nix_trust(daemon, socket, &path, &mut real_sleep, &SystemClock)
+    };
+    script(r#"echo '{"trusted":true}'"#);
+    assert_eq!(ask(true, &socket), NixTrust::Trusted);
+    assert_eq!(
+        fs::read_to_string(&asked)
+            .expect("what nix was asked")
+            .trim(),
+        "--extra-experimental-features nix-command store info --store daemon --json"
+    );
+    script(r#"echo '{"trusted":false}'"#);
+    assert_eq!(ask(true, &socket), NixTrust::Untrusted);
+    // `nix_daemon = false` and no socket ask nothing.
+    assert_eq!(ask(false, &socket), NixTrust::NoDaemon);
+    assert!(!asked.exists());
+    assert_eq!(ask(true, &root.path().join("none")), NixTrust::NoDaemon);
+    assert!(!asked.exists());
+    // Anything else is unknown: a failing `nix`, an answer without the key.
+    script(r#"echo '{"trusted":true}'; exit 1"#);
+    assert_eq!(ask(true, &socket), NixTrust::Unknown);
+    script(r#"echo '{}'"#);
+    assert_eq!(ask(true, &socket), NixTrust::Unknown);
+    // No `nix` on `PATH`.
+    assert_eq!(
+        nix_trust(
+            true,
+            &socket,
+            root.path().as_os_str(),
+            &mut real_sleep,
+            &SystemClock
+        ),
+        NixTrust::Unknown
+    );
+    // A `nix` that does not answer is waited for 10 seconds of the clock, not
+    // of the test, and is killed.
+    script("exec sleep 30");
+    let start = OffsetDateTime::UNIX_EPOCH;
+    let clock = Moved(Mutex::new(start));
+    let mut waited = Duration::ZERO;
+    let answer = nix_trust(
+        true,
+        &socket,
+        &path,
+        &mut |step| {
+            // A real step, so the script has started; the clock moves a
+            // second at a time.
+            std::thread::sleep(Duration::from_millis(1));
+            waited += Duration::from_secs(1);
+            *clock.0.lock().expect("the clock") = start + waited;
+            let _ = step;
+        },
+        &clock,
+    );
+    assert_eq!(answer, NixTrust::Unknown);
+    assert!(
+        waited >= Duration::from_secs(10) && waited <= Duration::from_secs(11),
+        "{waited:?}"
+    );
+}

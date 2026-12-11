@@ -96,6 +96,24 @@ pub struct FactoryConfig {
     pub nix_daemon: bool,
 }
 
+impl FactoryConfig {
+    /// What a factory with no `factory.toml` runs on, for `factory check`,
+    /// which needs no `factory setup`: no repository, agent, harness or
+    /// `sandbox_paths`, and no Nix daemon.
+    pub fn without_file() -> FactoryConfig {
+        FactoryConfig {
+            operator: String::new(),
+            notify: None,
+            poll_interval: Duration::from_secs(DEFAULT_INTERVAL),
+            repositories: Vec::new(),
+            agents: Vec::new(),
+            harnesses: Vec::new(),
+            sandbox_paths: Vec::new(),
+            nix_daemon: false,
+        }
+    }
+}
+
 /// One `[harness.<name>]` table: how the factory runs an agent's harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HarnessSpec {
@@ -235,6 +253,16 @@ const CREDENTIAL_PATHS: [&str; 22] = [
     ".cache/opencode",
     ".local/state/opencode",
 ];
+
+/// The credential and login paths under `home` that `sandbox_paths` may not
+/// reach, as `factory check` shows that the sandbox hides each that exists.
+#[cfg(target_os = "linux")]
+pub(super) fn credential_paths(home: &Path) -> Vec<PathBuf> {
+    CREDENTIAL_PATHS
+        .iter()
+        .map(|name| home.join(name))
+        .collect()
+}
 
 /// The `sandbox_paths` entries of `config` the sandbox may mount (K-11): each
 /// existing entry with its links resolved, in the file's order. An entry that

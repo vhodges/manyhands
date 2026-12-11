@@ -2263,7 +2263,7 @@ fn factory_verbs_refuse_repo() {
     let env = CliEnv::new(own.path().to_owned());
     let repository = env.home.path().join("repository");
     let repository = repository.to_str().unwrap();
-    for verb in ["setup", "run", "stop", "status"] {
+    for verb in ["setup", "run", "stop", "status", "check"] {
         let refused = factory_verb_cli(
             &env,
             verb,
@@ -2460,16 +2460,102 @@ fn factory_setup_and_run_off_linux() {
         ("setup", &[][..]),
         ("run", &[][..]),
         ("run", &["--once"][..]),
+        ("check", &[][..]),
     ] {
         let refused = factory_verb_cli(&env, verb, extra, 3, "platform_unsupported", "");
         assert_eq!(refused["command"], format!("factory {verb}"), "{refused}");
-        if verb == "run" {
+        if verb == "run" || verb == "check" {
             support::schema::check_published("factory_run.schema.json", &refused["data"]).unwrap();
             assert_eq!(refused["data"]["code"], "platform_unsupported", "{refused}");
         } else {
             assert_eq!(refused["data"], Value::Null, "{refused}");
         }
     }
+    assert!(!absent.exists(), "the factory directory was made");
+}
+
+/// `factory check` with a `PATH` that holds no tool (Wave 07 Cycle 07, K-13):
+/// it answers `ok` and `ready` false, the three tools `missing` and every
+/// check after them `skipped`, and creates nothing, in a factory directory
+/// that is not there. The answer is the golden that carries the schema's root.
+#[cfg(target_os = "linux")]
+#[test]
+fn factory_check_without_the_tools() {
+    let own = tempfile::tempdir().unwrap();
+    let env = CliEnv::new(own.path().to_owned());
+    let absent = env.home.path().join("no-factory-directory");
+    let empty = env.home.path().join("no-tools");
+    fs::create_dir(&empty).unwrap();
+    let mut command = cli::cli_command(
+        &[
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("check"),
+            std::ffi::OsStr::new("--json"),
+        ],
+        &env,
+    );
+    command.env("PATH", &empty);
+    let out = cli::collect_cli(command.spawn().unwrap());
+    let answered = cli::json(&out);
+    assert_eq!(out.status, 0, "{answered}");
+    assert_eq!(answered["code"], "ok", "{answered}");
+    assert_eq!(answered["command"], "factory check", "{answered}");
+    support::schema::check_published("envelope.schema.json", &answered).unwrap();
+    support::schema::check_published("factory_check.schema.json", &answered["data"]).unwrap();
+    assert_eq!(answered["data"]["ready"], false, "{answered}");
+    let checks = answered["data"]["checks"].as_array().unwrap();
+    let names: Vec<&str> = checks
+        .iter()
+        .map(|check| check["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "bwrap",
+            "pasta",
+            "ip",
+            "nix_daemon",
+            "sandbox_paths",
+            "sandbox",
+            "network",
+            "home",
+            "keys",
+            "agent",
+            "variables",
+            "sockets",
+            "keyring",
+            "terminal",
+            "loopback",
+            "inbound",
+            "link_local",
+            "nix_store"
+        ]
+    );
+    for (index, check) in checks.iter().enumerate() {
+        let expected = if index < 3 { "missing" } else { "skipped" };
+        assert_eq!(check["state"], expected, "{}: {answered}", check["name"]);
+        // No reason names a path.
+        let reason = check["reason"].as_str().unwrap();
+        assert!(!reason.contains('/'), "{reason}");
+    }
+    assert!(!absent.exists(), "the factory directory was made");
+    cli::assert_cli_golden("factory_check", &answered, &[]);
+
+    // The human form is one line for each check.
+    let mut command = cli::cli_command(
+        &[
+            std::ffi::OsStr::new("factory"),
+            std::ffi::OsStr::new("check"),
+        ],
+        &env,
+    );
+    command.env("PATH", &empty);
+    let text = cli::collect_cli(command.spawn().unwrap());
+    assert_eq!(text.status, 0);
+    assert!(text.stderr.is_empty());
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), checks.len(), "{stdout}");
+    assert!(stdout.starts_with("bwrap"), "{stdout}");
     assert!(!absent.exists(), "the factory directory was made");
 }
 

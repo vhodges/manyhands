@@ -12,6 +12,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ffi::OsString,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -21,11 +22,12 @@ use std::{
 use clap::ArgMatches;
 use manyhands::{
     factory::{
-        Candidate, ConfigProblem, Consent as SetupConsent, ConsentRequest, Dispatcher,
-        DispatcherOptions, Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore,
-        LOCK_PATH, LockError, PromptGate, ServicePolls, ServiceSteps, SetupOptions, SetupReport,
-        SetupStop, StopKind, StopReason, check_directory, quote_text, read_factory_config, running,
-        setup, status,
+        Candidate, CheckInput, CheckReport, ConfigProblem, ConfigProblemCode,
+        Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions, Event,
+        FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, LOCK_PATH, LockError,
+        NIX_DAEMON_SOCKET, PromptGate, RefusedRoots, ServicePolls, ServiceSteps, SetupOptions,
+        SetupReport, SetupStop, StopKind, StopReason, WorkerProgram, check, check_directory,
+        nix_trust, quote_text, read_factory_config, refuse_sandbox_paths, running, setup, status,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -88,6 +90,19 @@ fn run_refusal(
     reason: Option<String>,
     problems: &[ConfigProblem],
 ) -> Output {
+    refusal_with_data("factory run", json, code, path, reason, problems)
+}
+
+/// [`run_refusal`] for `command`: `factory check` answers its refusals with
+/// `factory run`'s data too.
+fn refusal_with_data(
+    command: &str,
+    json: bool,
+    code: ResultCode,
+    path: Option<String>,
+    reason: Option<String>,
+    problems: &[ConfigProblem],
+) -> Output {
     let data = StopDto {
         code: code.as_str(),
         path,
@@ -101,7 +116,7 @@ fn run_refusal(
     };
     extra.push_str(&problem_lines(problems));
     let envelope =
-        Envelope::<serde_json::Value>::failure("factory run", Scope::default(), code, Vec::new())
+        Envelope::<serde_json::Value>::failure(command, Scope::default(), code, Vec::new())
             .with_data(serde_json::to_value(&data).unwrap_or(serde_json::Value::Null));
     failure_output(json, &envelope, (!extra.is_empty()).then_some(extra))
 }
@@ -1008,6 +1023,163 @@ pub fn factory_status(
     let status = status(directory, lock, probe);
     let envelope = Envelope::read_success("factory status", Scope::default(), status_data(&status));
     envelope_output(session.json, &envelope, |_| status_text(&status))
+}
+
+/// What `factory check` takes of the machine, so that its unit tests give it
+/// their own: the dispatcher's `PATH` and environment, the operator's home,
+/// the program that is run as the worker's stages, and the check itself.
+pub struct CheckEnvironment<'a> {
+    pub path: OsString,
+    pub passed: Vec<(OsString, OsString)>,
+    /// `None` when the home cannot be determined.
+    pub home: Option<PathBuf>,
+    pub program: PathBuf,
+    /// Runs the checks; the nix trust has been asked by then.
+    pub run: &'a mut dyn FnMut(&CheckInput) -> CheckReport,
+}
+
+/// The data of `factory check`.
+#[derive(Debug, Serialize)]
+pub struct FactoryCheckDto {
+    pub ready: bool,
+    pub checks: Vec<CheckDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckDto {
+    pub name: &'static str,
+    pub state: &'static str,
+    pub reason: String,
+}
+
+pub fn check_data(report: &CheckReport) -> FactoryCheckDto {
+    FactoryCheckDto {
+        ready: report.ready,
+        checks: report
+            .checks
+            .iter()
+            .map(|check| CheckDto {
+                name: check.name,
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// One line per check: its name, its state and why.
+pub fn check_text(data: &FactoryCheckDto) -> Human {
+    Human {
+        stdout: data
+            .checks
+            .iter()
+            .map(|check| format!("{:<14} {:<8} {}\n", check.name, check.state, check.reason))
+            .collect(),
+        notes: Vec::new(),
+    }
+}
+
+/// `factory check`, past the platform check: the factory directory and
+/// `factory.toml` (a missing file is the defaults), the Nix trust, the
+/// `sandbox_paths`, and the checks. Each refusal is the ordinary envelope with
+/// `factory run`'s data. Nothing is created under the factory directory.
+fn answer_check(
+    service: &RepositoryService,
+    session: &Session,
+    environment: &mut CheckEnvironment<'_>,
+) -> Output {
+    let command = "factory check";
+    let json = session.json;
+    let refuse = |code: ResultCode, problems: &[ConfigProblem]| {
+        refusal_with_data(command, json, code, None, None, problems)
+    };
+    let (Some(directory), Some(home)) = (service.factory_directory(), environment.home.clone())
+    else {
+        return refuse(ResultCode::InvalidPath, &[]);
+    };
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => return refuse(ResultCode::InvalidConfiguration, &problems),
+    };
+    let directory = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let nix = nix_trust(
+        config.nix_daemon,
+        Path::new(NIX_DAEMON_SOCKET),
+        &environment.path,
+        &mut std::thread::sleep,
+        &SystemClock,
+    );
+    let roots = RefusedRoots {
+        factory_directory: directory.clone(),
+        home: home.clone(),
+        data_directory: Some(service.data_directory().to_owned()),
+    };
+    let input = CheckInput {
+        directory,
+        path: environment.path.clone(),
+        program: WorkerProgram::production(environment.program.clone()),
+        nix_daemon: config.nix_daemon,
+        nix,
+        sandbox_paths: config.sandbox_paths.clone(),
+        allowed: refuse_sandbox_paths(&config, &roots).ok(),
+        home,
+        data_directory: Some(service.data_directory().to_owned()),
+        passed: environment.passed.clone(),
+        limit: Duration::from_secs(60),
+    };
+    let report = (environment.run)(&input);
+    let envelope = Envelope::read_success(command, Scope::default(), check_data(&report));
+    envelope_output(json, &envelope, check_text)
+}
+
+/// `factory check`: starts a scratch worker's sandboxes on this machine and
+/// reports, check by check, whether the sandbox hides the host and whether the
+/// Nix daemon is trusted. A read: it answers `ok` with its findings as data,
+/// and creates nothing. Linux only.
+pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
+    if !cfg!(target_os = "linux") {
+        return refusal_with_data(
+            "factory check",
+            session.json,
+            ResultCode::PlatformUnsupported,
+            None,
+            None,
+            &[],
+        );
+    }
+    let Ok(program) = std::env::current_exe() else {
+        return refusal_with_data(
+            "factory check",
+            session.json,
+            ResultCode::InternalError,
+            None,
+            None,
+            &[],
+        );
+    };
+    let mut run = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
+    answer_check(
+        service,
+        session,
+        &mut CheckEnvironment {
+            path: std::env::var_os("PATH").unwrap_or_default(),
+            passed: std::env::vars_os().collect(),
+            home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()),
+            program,
+            run: &mut run,
+        },
+    )
 }
 
 #[cfg(test)]

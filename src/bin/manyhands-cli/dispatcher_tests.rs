@@ -561,7 +561,7 @@ fn status_watch_and_id_answer_command_unavailable_before_reading() {
 /// unlocking read does, stop and status are plain reads (decision 11).
 #[test]
 fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
-    let kinds: Vec<_> = ["setup", "run", "stop", "status"]
+    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check"]
         .map(|verb| catalog::find("factory", verb).unwrap().kind)
         .to_vec();
     assert_eq!(
@@ -570,9 +570,195 @@ fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
             catalog::Kind::UnlockingRead,
             catalog::Kind::UnlockingRead,
             catalog::Kind::Read,
+            catalog::Kind::Read,
             catalog::Kind::Read
         ]
     );
+}
+
+// --- factory check ---
+
+/// `factory check` as the handler answers it, with a stand-in for the checks
+/// that records what it was given: the answer, and how often and with what the
+/// checks were run.
+fn check_of(
+    service: &RepositoryService,
+    json: bool,
+    home: Option<PathBuf>,
+) -> (Output, Vec<CheckInput>) {
+    use manyhands::factory::{Check, CheckState};
+    let given = std::cell::RefCell::new(Vec::new());
+    let mut run = |input: &CheckInput| {
+        given.borrow_mut().push(input.clone());
+        CheckReport {
+            ready: false,
+            checks: vec![
+                Check {
+                    name: "bwrap",
+                    state: CheckState::Ok,
+                    reason: "bwrap was found on PATH".to_owned(),
+                },
+                Check {
+                    name: "pasta",
+                    state: CheckState::Missing,
+                    reason: "pasta was not found on PATH".to_owned(),
+                },
+            ],
+        }
+    };
+    let output = answer_check(
+        service,
+        &session(json),
+        &mut CheckEnvironment {
+            path: OsString::from("/tools"),
+            passed: vec![(OsString::from("A"), OsString::from("1"))],
+            home,
+            program: PathBuf::from("/bin/the-program"),
+            run: &mut run,
+        },
+    );
+    (output, given.into_inner())
+}
+
+/// `factory check` refuses before it runs a check when no factory directory
+/// or home can be determined, or `factory.toml` has a problem other than a
+/// missing file, each with `factory run`'s data; otherwise it answers `ok`
+/// with the report as data, one line a check in the human form, and creates
+/// nothing in the directory.
+#[test]
+fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
+    let own = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let home = Some(home.path().to_owned());
+
+    // No factory directory, and no home: `invalid_path`, nothing run.
+    let no_directory = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    let there = tempfile::tempdir().unwrap();
+    let service = service_for(own.path(), there.path());
+    for (service, home, label) in [
+        (&no_directory, home.clone(), "no factory directory"),
+        (&service, None, "no home"),
+    ] {
+        let (output, given) = check_of(service, true, home);
+        let value = envelope(&output);
+        assert_eq!(output.status, 2, "{label}: {value}");
+        assert_eq!(value["code"], "invalid_path", "{label}: {value}");
+        assert_eq!(value["command"], "factory check", "{label}: {value}");
+        assert_eq!(value["data"]["code"], "invalid_path", "{label}: {value}");
+        assert_eq!(value["data"]["path"], Value::Null, "{label}: {value}");
+        assert_eq!(value["data"]["problems"], json!([]), "{label}: {value}");
+        assert!(given.is_empty(), "{label}: the checks ran");
+    }
+
+    // A `factory.toml` with a problem: `invalid_configuration`, nothing run.
+    std::fs::write(there.path().join("factory.toml"), "repository = [\n").unwrap();
+    let (output, given) = check_of(&service, true, home.clone());
+    let value = envelope(&output);
+    assert_eq!(output.status, 3, "{value}");
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    assert_eq!(value["data"]["code"], "invalid_configuration", "{value}");
+    assert_eq!(
+        value["data"]["problems"],
+        json!([{"key": "factory.toml", "code": "not_toml"}]),
+        "{value}"
+    );
+    assert!(given.is_empty());
+    std::fs::remove_file(there.path().join("factory.toml")).unwrap();
+
+    // No `factory.toml` is the defaults, in a directory that is there or not.
+    let absent = there.path().join("absent");
+    for directory in [there.path().to_owned(), absent.clone()] {
+        let service = service_for(own.path(), &directory);
+        let before = entries(there.path());
+        let (output, given) = check_of(&service, true, home.clone());
+        let value = envelope(&output);
+        assert_eq!(output.status, 0, "{value}");
+        assert_eq!(value["code"], "ok", "{value}");
+        assert_eq!(value["command"], "factory check", "{value}");
+        assert_eq!(
+            value["data"],
+            json!({
+                "ready": false,
+                "checks": [
+                    {"name": "bwrap", "state": "ok", "reason": "bwrap was found on PATH"},
+                    {"name": "pasta", "state": "missing", "reason": "pasta was not found on PATH"},
+                ],
+            }),
+            "{value}"
+        );
+        let [input] = given.as_slice() else {
+            panic!("the checks ran once: {}", given.len());
+        };
+        assert!(!input.nix_daemon);
+        assert_eq!(input.nix, manyhands::factory::NixTrust::NoDaemon);
+        assert!(input.sandbox_paths.is_empty());
+        assert_eq!(input.allowed, Some(Vec::new()));
+        assert_eq!(input.directory, directory);
+        assert_eq!(input.path, OsString::from("/tools"));
+        assert_eq!(input.passed, [(OsString::from("A"), OsString::from("1"))]);
+        assert_eq!(input.home, home.clone().unwrap());
+        assert_eq!(input.data_directory.as_deref(), Some(own.path()));
+        assert_eq!(input.limit, Duration::from_secs(60));
+        assert_eq!(entries(there.path()), before, "a check created a file");
+        assert!(!absent.exists(), "the factory directory was made");
+
+        // The human form is one line a check.
+        let (output, _) = check_of(&service, false, home.clone());
+        assert_eq!(output.status, 0);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "bwrap          ok       bwrap was found on PATH",
+                "pasta          missing  pasta was not found on PATH"
+            ]
+        );
+    }
+}
+
+/// What the configuration says reaches the checks: `sandbox_paths` as written,
+/// the entries `refuse_sandbox_paths` allows, none when it refuses one.
+#[test]
+fn check_is_given_the_sandbox_paths_the_configuration_names() {
+    let own = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let home = Some(home.path().to_owned());
+    // Not under `/tmp`, which no entry may lie in.
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let toolchains = tempfile::tempdir_in(here).unwrap();
+    let toolchains = std::fs::canonicalize(toolchains.path()).unwrap();
+    let directory = tempfile::tempdir_in(here).unwrap();
+    std::fs::create_dir(directory.path().join("clones")).unwrap();
+    let service = service_for(own.path(), directory.path());
+    let configuration = |entry: &Path| {
+        format!(
+            "operator = \"Ada Lovelace <ada@example.com>\"\nsandbox_paths = [{:?}]\n\
+             [[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n",
+            entry.to_str().unwrap()
+        )
+    };
+    for (entry, allowed) in [
+        (toolchains.clone(), Some(vec![toolchains.clone()])),
+        // Inside the factory directory: refused.
+        (directory.path().join("clones"), None),
+        // Not there: left out, for the check to fail on.
+        (toolchains.join("absent"), Some(Vec::new())),
+    ] {
+        std::fs::write(directory.path().join("factory.toml"), configuration(&entry)).unwrap();
+        let (output, given) = check_of(&service, true, home.clone());
+        assert_eq!(output.status, 0, "{entry:?}");
+        let [input] = given.as_slice() else {
+            panic!("the checks ran once");
+        };
+        assert_eq!(
+            input.sandbox_paths,
+            std::slice::from_ref(&entry),
+            "{entry:?}"
+        );
+        assert_eq!(input.allowed, allowed, "{entry:?}");
+    }
 }
 
 // --- the terminal setup ---
