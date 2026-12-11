@@ -6,8 +6,9 @@
 //! A run is ended in two parts. [`end_run`] records why, then asks the host to
 //! end the harness and returns at once; the host reports the end when it has
 //! packed the results out, and the run's own step records it, as the end the
-//! dispatcher gave it unless the host reports `RateLimited`, which wins
-//! (R-17). A run the dispatcher was ending when it stopped ends with the same
+//! dispatcher gave it unless the host reports `RateLimited`, which wins, or an
+//! end that did not reach the host, which is kept (R-17, and see
+//! [`recorded_end`]). A run the dispatcher was ending when it stopped ends with the same
 //! reason at the restart, not `interrupted`.
 //!
 //! Nothing here depends on GPUI.

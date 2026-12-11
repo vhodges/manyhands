@@ -106,7 +106,8 @@ pub(super) fn running(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, repo
         }
     };
     // The ending the dispatcher gave the run is its end, whatever the host
-    // reports, unless the host reports the rate limit (R-17).
+    // reports, unless the host reports the rate limit or an end that did not
+    // reach the host, which is kept (R-17, `recorded_end`).
     let ended = rails::recorded_end(run, reported);
     let Some(written) = store_failed(report, rails::ends(env, run, ended, false, now)) else {
         return;

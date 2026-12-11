@@ -2384,6 +2384,7 @@ fn a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock() {
     // `--once` and `--until-idle` run the same path, so they are refused in the
     // same way and at the same place (merge item 5, review M-8).
     for flag in ["--once", "--until-idle"] {
+        let before = (entries(parent.path()), entries(&directory));
         let asked = std::cell::Cell::new(0);
         let mut out = Recorder::default();
         let answered = run_with_sandbox(
@@ -2400,6 +2401,11 @@ fn a_refusing_sandbox_answers_sandbox_unavailable_before_the_lock() {
         assert_eq!(answered.status, 3, "{flag}");
         assert_eq!(asked.get(), 1, "{flag}: asked once");
         assert!(out.bytes.is_empty(), "an event was written for {flag}");
+        assert_eq!(
+            (entries(parent.path()), entries(&directory)),
+            before,
+            "{flag} created something"
+        );
     }
     // The lock is still held: the answer came before it was asked for.
     assert!(manyhands::factory::FactoryLock::acquire(&lock).is_err());
