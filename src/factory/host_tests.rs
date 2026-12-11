@@ -15,6 +15,10 @@
 //! standard input held. A child's environment is set on its `Command`; no
 //! test sets a variable in its own process.
 //!
+//! [`nothing_outlives_a_run`] (Task 6b) is the second table, K-8's: ending a
+//! run, `pack_out` and what outlives a run, with the same fixture, scripted
+//! harnesses and hooks.
+//!
 //! What a row left to the checkpoint needs the internet or a machine without
 //! a route (K-4's DNS and outbound connections, U-6); see the report of
 //! Task 6a. A row of this table needs neither.
@@ -22,6 +26,7 @@
 #![cfg(target_os = "linux")]
 
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -30,8 +35,9 @@ use std::{
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    rc::Rc,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tempfile::TempDir;
@@ -39,7 +45,7 @@ use time::OffsetDateTime;
 
 use super::{
     HarnessSpec, HostFailure, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
-    host::{LOG_CUT_NOTICE, NixSetting, SandboxHost, SandboxSettings},
+    host::{LOG_CUT_NOTICE, NixSetting, SandboxHost, SandboxRun, SandboxSettings},
     sandbox::{StageSelector, TEST_WORKER_ARGS, Tools, WorkerProgram, masks},
     sandbox_support::sandbox_or_skip,
     stage::run_stage,
@@ -61,8 +67,17 @@ const PACK_DEADLINE: Duration = Duration::from_secs(600);
 const LOG_BOUND: u64 = 64 * 1024 * 1024;
 
 /// A variable of a worker child's sandbox that makes its `pack` stage `abort`,
-/// `panic`, or `hang:<file>` (write the file, then wait to be killed).
+/// `panic`, `hang:<file>` (write the file, then wait to be killed),
+/// `hang-once:<file>` (the same, but only when the file is not there yet, so
+/// that a second `pack` goes on) or `fifo:<fifo>` (write `<fifo>.started`,
+/// then open the FIFO for reading, which no one ever writes).
 const PACK_HOOK: &str = "MANYHANDS_HOST_TEST_PACK";
+/// A variable of a worker child's sandbox that makes its `prepare` stage
+/// `hang:<file>` (write the file, then wait to be killed).
+const PREPARE_HOOK: &str = "MANYHANDS_HOST_TEST_PREPARE";
+/// A variable that names a file each `pack` stage appends a line to when it
+/// starts, before any other hook acts.
+const PACK_COUNT_HOOK: &str = "MANYHANDS_HOST_TEST_PACK_COUNT";
 /// A variable that names a link `prepare` makes after it succeeded.
 const PLANT_HOOK: &str = "MANYHANDS_HOST_TEST_PLANT";
 /// The variables that name the file a stage writes the line it read from its
@@ -111,16 +126,37 @@ fn stage_child() {
         let _ = std::io::stdin().read_line(&mut line);
         let _ = fs::write(file, format!("[{}]", line.trim_end()));
     }
+    if stage == "prepare"
+        && let Ok(hook) = std::env::var(PREPARE_HOOK)
+        && let Some(("hang", file)) = hook.split_once(':')
+    {
+        let _ = fs::write(file, "");
+        hang();
+    }
+    if stage == "pack"
+        && let Some(file) = std::env::var_os(PACK_COUNT_HOOK)
+        && let Ok(mut counted) = OpenOptions::new().create(true).append(true).open(file)
+    {
+        let _ = counted.write_all(b"pack\n");
+    }
     if stage == "pack"
         && let Ok(hook) = std::env::var(PACK_HOOK)
     {
         match hook.split_once(':') {
             Some(("hang", file)) => {
                 let _ = fs::write(file, "");
-                // Bounded: the host kills this stage long before.
-                for _ in 0..600 {
-                    std::thread::sleep(Duration::from_secs(1));
+                hang();
+            }
+            Some(("hang-once", file)) => {
+                if !Path::new(file).exists() {
+                    let _ = fs::write(file, "");
+                    hang();
                 }
+            }
+            Some(("fifo", fifo)) => {
+                let _ = fs::write(format!("{fifo}.started"), "");
+                // Blocks in the kernel until a signal ends it: no one writes.
+                let _ = File::open(fifo);
             }
             _ if hook == "abort" => std::process::abort(),
             _ if hook == "panic" => panic!("a pack stage that panics"),
@@ -137,6 +173,13 @@ fn stage_child() {
         let _ = symlink("/nonexistent", link);
     }
     std::process::exit(status);
+}
+
+/// Waits to be killed. Bounded: the host kills the stage long before.
+fn hang() {
+    for _ in 0..600 {
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 // The fixture -------------------------------------------------------------
@@ -165,6 +208,8 @@ struct Options {
     /// Variables of the worker child's sandbox.
     hooks: Vec<(&'static str, String)>,
     pack_deadline: Duration,
+    /// How the host waits, when a row watches or moves time while it does.
+    sleep: Option<Box<dyn FnMut(Duration)>>,
 }
 
 /// A harness that is `/bin/sh -c <script>`; its `$0` is the prompt.
@@ -185,6 +230,7 @@ fn with_command(command: Vec<String>) -> Options {
         read_only: Vec::new(),
         hooks: Vec::new(),
         pack_deadline: PACK_DEADLINE,
+        sleep: None,
     }
 }
 
@@ -296,7 +342,7 @@ impl Fixture {
             gid: own.gid(),
             passed: std::env::vars_os().collect(),
             clock: self.clock.clone(),
-            sleep: Box::new(sleeper),
+            sleep: options.sleep.unwrap_or_else(|| Box::new(sleeper)),
             pack_deadline: options.pack_deadline,
         }
     }
@@ -331,14 +377,23 @@ fn drive(
     run: &mut dyn WorkerRun,
     tick: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<RunEnd, String> {
-    for _ in 0..WAIT_STEPS {
+    drive_within(WAIT_STEPS, run, tick)
+}
+
+/// [`drive`] with its own number of askings.
+fn drive_within(
+    steps: u32,
+    run: &mut dyn WorkerRun,
+    tick: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<RunEnd, String> {
+    for _ in 0..steps {
         if let Some(end) = run.finished() {
             return Ok(end);
         }
         tick()?;
         sleeper(STEP);
     }
-    Err("the run had not ended after 60 s".to_owned())
+    Err(format!("the run had not ended after {} steps", steps))
 }
 
 /// Starts the run and asks it until it ends.
@@ -1376,6 +1431,860 @@ fn a_run_and_its_stages() {
     let tools = kit.tools.clone();
     let mut failures = Vec::new();
     for (name, row) in rows() {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| row(&tools))) {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => failures.push(format!("{name}: {reason}")),
+            Err(_) => failures.push(format!("{name}: the row panicked")),
+        }
+    }
+    assert!(failures.is_empty(), "rows failed:\n{}", failures.join("\n"));
+}
+
+// Ending a run and what outlives it (Task 6b) ---------------------------------
+//
+// K-8's table, in real sandboxes, through [`SandboxRun::end`] (an inherent
+// method until Cycle 06c's `WorkerRun::end` has merged). Each helper process
+// a row starts is marked with a marker only that row uses, in its command
+// line or its environment, so that a row can tell that nothing of it is left;
+// every wait is a count of askings through the sleeper, so that a row that
+// never sees what it waits for fails after 20 s instead of hanging.
+
+/// The most askings a row gives a run, a wait or `pack_out`: 20 s.
+const END_STEPS: u32 = 2_000;
+/// The grace a row gives `end` when the clock is moved by hand.
+const GRACE: Duration = Duration::from_secs(30);
+/// The longest `end` may take to return: it never waits for anything.
+const AT_ONCE: Duration = Duration::from_secs(1);
+/// The variable that makes [`parent_killed_child`] run, and names the folder
+/// it and its parent share.
+const PARENT_CHILD: &str = "MANYHANDS_HOST_TEST_PARENT_CHILD";
+
+/// A marker that only the row `row` uses: no row's name is the start of
+/// another's.
+fn marker_for(row: &str) -> String {
+    format!("mh6b-{}-{row}", std::process::id())
+}
+
+fn start_run(host: &mut SandboxHost, request: &RunRequest) -> Result<SandboxRun, String> {
+    host.start_run(request)
+        .map_err(|failure| format!("start answered {failure}, not a run"))
+}
+
+/// Asks `run` until `file` is there. The run must not end first.
+fn until_there(run: &mut SandboxRun, file: &Path) -> Result<(), String> {
+    let name = file
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    for _ in 0..END_STEPS {
+        if present(file) {
+            return Ok(());
+        }
+        if let Some(end) = run.finished() {
+            return Err(format!("the run ended {end:?} before {name} appeared"));
+        }
+        sleeper(STEP);
+    }
+    Err(format!("{name} had not appeared after 20 s"))
+}
+
+/// Ends `run` and checks that the call returned at once.
+fn end_at_once(run: &mut SandboxRun, grace: Duration) -> Result<(), String> {
+    let began = Instant::now();
+    run.end(grace);
+    let took = began.elapsed();
+    ensure!(took < AT_ONCE, "end took {took:?}");
+    Ok(())
+}
+
+/// Asks `run` until it ends, for at most 20 s.
+fn settle(run: &mut SandboxRun) -> Result<RunEnd, String> {
+    drive_within(END_STEPS, run, &mut || Ok(()))
+}
+
+/// Nothing marked `marker` is left.
+fn nothing_marked(marker: &str) -> Result<(), String> {
+    let left = marked(marker);
+    ensure!(left.is_empty(), "processes {left:?} of the run remain");
+    Ok(())
+}
+
+fn lines(path: &Path) -> usize {
+    read_text(path).lines().count()
+}
+
+/// A harness that marks its processes, says that it runs and waits, for at
+/// most two minutes; `trap` is a line of its own for what it does with
+/// signals.
+fn waiting_harness(marker: &str, trap: &str) -> String {
+    format!(
+        "export MH_MARK='{marker}'\n{trap}\n: > \"$HOME/ready\"\nn=0\n\
+         while [ $n -lt 120 ]; do sleep 1; n=$((n+1)); done\n"
+    )
+}
+
+/// A harness that notes each SIGTERM and goes on.
+const NOTES_TERM: &str = "trap 'echo term >> \"$HOME/terms\"' TERM";
+
+/// A sleeper that gives the host 20 s of askings, and then ends the row's
+/// `pack_out` by panicking (see [`bounded_pack_out`]); `each` is called at
+/// every step.
+fn budgeted(mut each: impl FnMut() + 'static) -> Option<Box<dyn FnMut(Duration)>> {
+    let mut steps = 0;
+    Some(Box::new(move |duration| {
+        sleeper(duration);
+        steps += 1;
+        assert!(steps <= END_STEPS, "the host's wait had no end");
+        each();
+    }))
+}
+
+/// `pack_out`, which a row's own sleeper cuts off after 20 s.
+fn bounded_pack_out(
+    host: &mut SandboxHost,
+    request: &RunRequest,
+) -> Result<Result<(), HostFailure>, String> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| host.pack_out(request)))
+        .map_err(|_| "pack_out had not returned after 20 s".to_owned())
+}
+
+/// `end` during `prepare`: it is killed, no later stage starts, the run ends
+/// `failed:prepare_failed`, and the dispatcher's `pack_out` finds no `out/run`
+/// and answers `not_this_run`.
+fn end_during_prepare(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("prepare");
+    let started = fixture.out().join("prepare-started");
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options
+        .hooks
+        .push((PREPARE_HOOK, format!("hang:{}", started.display())));
+    options.hooks.push(("MH_MARK", marker.clone()));
+    let mut host = fixture.host(options);
+    let request = fixture.request(HARNESS);
+    let mut run = start_run(&mut host, &request)?;
+    until_there(&mut run, &started)?;
+    ensure!(
+        !marked(&marker).is_empty(),
+        "prepare's processes are not there to be ended"
+    );
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Failed(HostFailure::PrepareFailed))?;
+    nothing_marked(&marker)?;
+    ensure!(
+        !present(&fixture.control().join("info-harness")),
+        "the harness was started"
+    );
+    ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    ensure!(!present(&fixture.out().join("run")), "out/run was written");
+    match bounded_pack_out(&mut host, &request)? {
+        Err(HostFailure::NotThisRun) => Ok(()),
+        other => Err(format!("pack_out answered {other:?}, not not_this_run")),
+    }
+}
+
+/// `end` during `pack`: it is killed, the run ends `failed:pack_failed`, no
+/// empty pack is written (a signal the host sent is not the worker's fault,
+/// R-24), and the dispatcher's `pack_out` packs again.
+fn end_during_pack(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("pack");
+    let started = fixture.out().join("pack-started");
+    let count = fixture.out().join("pack-count");
+    let mut options = scripted("exit 0");
+    options
+        .hooks
+        .push((PACK_HOOK, format!("hang-once:{}", started.display())));
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    options.hooks.push(("MH_MARK", marker.clone()));
+    let mut host = fixture.host(options);
+    let request = fixture.request(HARNESS);
+    let mut run = start_run(&mut host, &request)?;
+    until_there(&mut run, &started)?;
+    ensure!(
+        !marked(&marker).is_empty(),
+        "pack's processes are not there to be ended"
+    );
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Failed(HostFailure::PackFailed))?;
+    nothing_marked(&marker)?;
+    let left = names(fixture.out());
+    ensure!(
+        !left.iter().any(|name| name == "pack" || name == "refs"),
+        "the ended pack left {left:?}: an empty pack is the worker's fault"
+    );
+    match bounded_pack_out(&mut host, &request)? {
+        Ok(()) => {}
+        other => return Err(format!("pack_out answered {other:?}, not success")),
+    }
+    ensure!(fixture.packed(), "pack_out did not pack");
+    ensure!(
+        lines(&count) == 2,
+        "pack ran {} times, not twice",
+        lines(&count)
+    );
+    Ok(())
+}
+
+/// `end` while the harness runs, one that does not hold SIGTERM off: the
+/// harness's processes get SIGTERM and, with its processes gone, `pack` runs
+/// as after any harness and the run ends `exited` with pasta's status (143).
+fn end_during_the_harness(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("term");
+    let count = fixture.out().join("pack-count");
+    let mut options = scripted(&waiting_harness(&marker, ""));
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    ensure!(
+        !marked(&marker).is_empty(),
+        "the harness's processes are not there to be ended"
+    );
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(143))?;
+    nothing_marked(&marker)?;
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
+    Ok(())
+}
+
+/// `end` while the harness runs and holds SIGTERM off (it notes it and goes
+/// on): the processes get SIGTERM once; while the clock has not reached the
+/// grace the run goes on; at the first asking after it the whole sandbox is
+/// killed, `pack` runs, and the run ends `exited` with pasta's status (137).
+fn end_after_the_grace(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("grace");
+    let terms = fixture.home().join("terms");
+    let count = fixture.out().join("pack-count");
+    let mut options = scripted(&waiting_harness(&marker, NOTES_TERM));
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    end_at_once(&mut run, GRACE)?;
+    until_there(&mut run, &terms)?;
+    for _ in 0..20 {
+        ensure!(
+            run.finished().is_none(),
+            "the run ended before the grace had passed"
+        );
+    }
+    ensure!(
+        !marked(&marker).is_empty(),
+        "the harness was killed before the grace had passed"
+    );
+    fixture.clock.advance(GRACE + Duration::from_secs(1));
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(137))?;
+    nothing_marked(&marker)?;
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
+    ensure!(
+        lines(&terms) == 1,
+        "the harness got SIGTERM {} times",
+        lines(&terms)
+    );
+    Ok(())
+}
+
+/// A second `end` changes nothing: no second SIGTERM, and a grace that is
+/// shorter does not bring the kill forward.
+fn a_second_end_changes_nothing(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("second");
+    let terms = fixture.home().join("terms");
+    let mut host = fixture.host(scripted(&waiting_harness(&marker, NOTES_TERM)));
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    end_at_once(&mut run, GRACE)?;
+    until_there(&mut run, &terms)?;
+    end_at_once(&mut run, Duration::ZERO)?;
+    for _ in 0..100 {
+        ensure!(
+            run.finished().is_none(),
+            "a second end ended the run before the first one's grace"
+        );
+        sleeper(STEP);
+    }
+    ensure!(
+        lines(&terms) == 1,
+        "the harness got SIGTERM {} times",
+        lines(&terms)
+    );
+    ensure!(
+        !marked(&marker).is_empty(),
+        "the harness was killed before the first end's grace had passed"
+    );
+    fixture.clock.advance(GRACE + Duration::from_secs(1));
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(137))?;
+    nothing_marked(&marker)
+}
+
+/// An `end` after the run has ended changes nothing: the same end, no new
+/// stage, `pack` run once.
+fn an_end_after_the_end(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("after");
+    let count = fixture.out().join("pack-count");
+    let mut options = scripted(&waiting_harness(&marker, ""));
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(143))?;
+    for grace in [Duration::ZERO, GRACE] {
+        end_at_once(&mut run, grace)?;
+        for _ in 0..20 {
+            ensure!(
+                run.finished() == Some(end),
+                "an end after the end changed the run's end"
+            );
+            sleeper(STEP);
+        }
+    }
+    ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
+    ensure!(
+        outermost_pack_process(fixture.control()).is_none(),
+        "a stage was started after the end"
+    );
+    nothing_marked(&marker)
+}
+
+/// `end` before the harness's processes exist (pasta is a script that has not
+/// started its command): the sandbox is killed at once, without the grace,
+/// then `pack` runs and the run ends `exited` with pasta's status (137).
+fn end_before_the_harness_exists(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("early");
+    let started = fixture.scratch.path().join("pasta-started");
+    let count = fixture.out().join("pack-count");
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script(
+            "pasta-early",
+            &format!(
+                "export MH_MARK='{marker}'\n: > '{}'\nsleep 120\n",
+                started.display()
+            ),
+        ),
+        ..fixture.tools.clone()
+    });
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &started)?;
+    ensure!(
+        !marked(&marker).is_empty(),
+        "pasta's processes are not there to be ended"
+    );
+    end_at_once(&mut run, GRACE)?;
+    // The clock stays where it is: the grace does not apply.
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(137))?;
+    nothing_marked(&marker)?;
+    ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    ensure!(lines(&count) == 1, "pack ran {} times", lines(&count));
+    Ok(())
+}
+
+/// `pack_out` with a run of the worker still live: that run is ended without
+/// its own `pack` stage, its processes (here ones that hold SIGTERM off) are
+/// all gone before `pack_out`'s one `pack` starts, and `pack_out` packs.
+fn pack_out_with_a_live_run(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("live");
+    let count = fixture.out().join("pack-count");
+    let beside = Rc::new(RefCell::new(Vec::new()));
+    let mut options = scripted(&waiting_harness(&marker, "trap '' TERM"));
+    options
+        .hooks
+        .push((PACK_COUNT_HOOK, count.display().to_string()));
+    options.sleep = budgeted({
+        let (beside, marker, count) = (Rc::clone(&beside), marker.clone(), count.clone());
+        move || {
+            if present(&count) {
+                let left = marked(&marker);
+                if !left.is_empty() {
+                    beside.borrow_mut().push(left);
+                }
+            }
+        }
+    });
+    let mut host = fixture.host(options);
+    let request = fixture.request(HARNESS);
+    let mut run = start_run(&mut host, &request)?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    let answer = bounded_pack_out(&mut host, &request)?;
+    ensure!(answer == Ok(()), "pack_out answered {answer:?}");
+    ensure!(
+        beside.borrow().is_empty(),
+        "the live run's processes {:?} were there while pack ran",
+        beside.borrow()
+    );
+    nothing_marked(&marker)?;
+    ensure!(
+        lines(&count) == 1,
+        "pack ran {} times, not once: the live run packed too",
+        lines(&count)
+    );
+    ensure!(fixture.packed(), "pack_out did not pack");
+    ensure!(run.finished().is_some(), "the live run was not ended");
+    Ok(())
+}
+
+/// `pack_out` answers as K-7 has them: success, `pack_failed` when `out/`
+/// cannot be written, `not_this_run` when `out/run` names no run.
+fn pack_out_answers(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let mut options = scripted("exit 0");
+    options.sleep = budgeted(|| ());
+    let mut host = fixture.host(options);
+    let request = fixture.request(HARNESS);
+    ends_with(run_to_end(&mut host, &request)?, RunEnd::Exited(0))?;
+    fs::remove_file(fixture.out().join("pack")).map_err(|error| error.kind().to_string())?;
+    let answer = bounded_pack_out(&mut host, &request)?;
+    ensure!(
+        answer == Ok(()),
+        "pack_out answered {answer:?}, not success"
+    );
+    ensure!(fixture.packed(), "pack_out did not pack");
+
+    fs::set_permissions(fixture.out(), fs::Permissions::from_mode(0o500))
+        .map_err(|error| error.kind().to_string())?;
+    let answer = bounded_pack_out(&mut host, &request);
+    let _ = fs::set_permissions(fixture.out(), fs::Permissions::from_mode(0o700));
+    ensure!(
+        answer? == Err(HostFailure::PackFailed),
+        "pack_out did not answer pack_failed for an out/ it cannot write"
+    );
+
+    fs::remove_file(fixture.out().join("run")).map_err(|error| error.kind().to_string())?;
+    let answer = bounded_pack_out(&mut host, &request)?;
+    ensure!(
+        answer == Err(HostFailure::NotThisRun),
+        "pack_out answered {answer:?}, not not_this_run"
+    );
+    Ok(())
+}
+
+/// A `pack` that hangs on a FIFO (nothing ever writes to it) is ended by
+/// `pack_out`'s deadline, shortened here to 30 s of the injected clock, which
+/// the row moves only once `pack` hangs: the worker's fault, so an empty pack
+/// goes out and the answer is success.
+fn pack_out_has_a_deadline(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("fifo");
+    let request = fixture.request(HARNESS);
+    // A run first, so that `out/run` names it.
+    let mut first = fixture.host(scripted("exit 0"));
+    ends_with(run_to_end(&mut first, &request)?, RunEnd::Exited(0))?;
+    drop(first);
+
+    let fifo = fixture.out().join("hang-fifo");
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|error| format!("mkfifo could not run: {}", error.kind()))?;
+    ensure!(made.success(), "mkfifo failed");
+    let started = fixture.out().join("hang-fifo.started");
+    let deadline = Duration::from_secs(30);
+    let advanced = Rc::new(Cell::new(Duration::ZERO));
+    let mut options = scripted("exit 0");
+    options.pack_deadline = deadline;
+    options
+        .hooks
+        .push((PACK_HOOK, format!("fifo:{}", fifo.display())));
+    options.hooks.push(("MH_MARK", marker.clone()));
+    options.sleep = budgeted({
+        let (clock, advanced) = (Arc::clone(&fixture.clock), Rc::clone(&advanced));
+        move || {
+            if present(&started) {
+                clock.advance(Duration::from_secs(10));
+                advanced.set(advanced.get() + Duration::from_secs(10));
+            }
+        }
+    });
+    let mut host = fixture.host(options);
+    let answer = bounded_pack_out(&mut host, &request)?;
+    ensure!(
+        answer == Ok(()),
+        "pack_out answered {answer:?}, not success"
+    );
+    ensure!(
+        advanced.get() >= deadline,
+        "pack was ended after {:?}, before its deadline of {deadline:?}",
+        advanced.get()
+    );
+    nothing_marked(&marker)?;
+    an_empty_pack(&fixture)
+}
+
+/// The host is dropped while a run of it lives: every live sandbox is killed
+/// and reaped (pasta's process entry is gone, not a zombie), and nothing of
+/// the sandbox remains.
+fn the_host_is_dropped(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("dropped");
+    let pid_file = fixture.scratch.path().join("pasta-pid");
+    let real = fixture.tools.pasta.display().to_string();
+    let mut options = scripted(&waiting_harness(&marker, ""));
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script(
+            "pasta-pid",
+            &format!("echo $$ > '{}'\nexec '{real}' \"$@\"", pid_file.display()),
+        ),
+        ..fixture.tools.clone()
+    });
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    let pasta: u32 = read_text(&pid_file)
+        .trim()
+        .parse()
+        .map_err(|_| "pasta's process ID was not written".to_owned())?;
+    ensure!(
+        !marked(&marker).is_empty(),
+        "the sandbox's processes are not there to be killed"
+    );
+    drop(host);
+    ensure!(
+        proc_stat(pasta).is_none(),
+        "pasta ({pasta}) was not killed and reaped by the dropped host"
+    );
+    ensure!(
+        until(500, || marked(&marker).is_empty()),
+        "processes {:?} of the dropped host's sandbox remain",
+        marked(&marker)
+    );
+    drop(run);
+    Ok(())
+}
+
+/// A pasta that is killed from outside while `launch` still runs (here blocked
+/// in an `ip` that waits): `launch` ends by itself, without the host asked,
+/// and when the host is asked the run ends with nothing of it left and the
+/// harness never having run.
+fn pasta_is_killed_while_launch_runs(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("launch");
+    let blocked = fixture.scratch.path().join("ip-blocked");
+    let pid_file = fixture.scratch.path().join("pasta-pid");
+    let real_ip = fixture.tools.ip.display().to_string();
+    let real_pasta = fixture.tools.pasta.display().to_string();
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options.tools = Some(Tools {
+        ip: fixture.tool_script(
+            "ip-blocks",
+            &format!(
+                "for argument in \"$@\"; do\n  if [ \"$argument\" = rule ]; then\n    \
+                 export MH_MARK='{marker}'\n    : > '{}'\n    sleep 120\n    exit 1\n  fi\n\
+                 done\nexec '{real_ip}' \"$@\"",
+                blocked.display()
+            ),
+        ),
+        pasta: fixture.tool_script(
+            "pasta-pid",
+            &format!(
+                "echo $$ > '{}'\nexec '{real_pasta}' \"$@\"",
+                pid_file.display()
+            ),
+        ),
+        ..fixture.tools.clone()
+    });
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &blocked)?;
+    let pasta: u32 = read_text(&pid_file)
+        .trim()
+        .parse()
+        .map_err(|_| "pasta's process ID was not written".to_owned())?;
+    let launch = launch_of(fixture.control(), "harness", pasta)
+        .ok_or_else(|| "no launch runs under pasta".to_owned())?;
+    kill(pasta)?;
+    // The host is not asked: `launch` must end because its parent did.
+    ensure!(
+        until(500, || !alive(launch)),
+        "launch ({launch}) outlived its pasta"
+    );
+    settle(&mut run)?;
+    nothing_marked(&marker)?;
+    ensure!(!present(&fixture.home().join("ran")), "the harness ran");
+    Ok(())
+}
+
+/// Whether `pid` runs (a zombie does not).
+fn alive(pid: u32) -> bool {
+    proc_stat(pid).is_some_and(|stat| stat.state != 'Z')
+}
+
+/// The `launch` of `stage` that is a child of `parent`: the process whose
+/// environment holds `launch`'s words for the worker whose control folder is
+/// `control`.
+fn launch_of(control: &Path, stage: &str, parent: u32) -> Option<u32> {
+    let needle = format!("[\"launch\",\"{stage}\",\"{}\"", control.display());
+    processes().into_iter().find_map(|(pid, path)| {
+        let environment = fs::read(path.join("environ")).ok()?;
+        (proc_stat(pid)?.parent == parent && contains(&environment, needle.as_bytes()))
+            .then_some(pid)
+    })
+}
+
+/// The process group, session and terminal of `pid`.
+fn terminal_ties(pid: u32) -> Option<(u32, u32, i64)> {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = text.rsplit_once(')')?.1.split_whitespace().collect();
+    Some((
+        fields.get(2)?.parse().ok()?,
+        fields.get(3)?.parse().ok()?,
+        fields.get(4)?.parse().ok()?,
+    ))
+}
+
+/// The terminal's Ctrl-C reaches no sandbox. It is sent to the foreground
+/// process group of the dispatcher's terminal, so a stage must be outside the
+/// dispatcher's group, and the harness, which bubblewrap puts in a session of
+/// its own, must have no terminal either.
+fn ctrl_c_reaches_no_sandbox(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("tty");
+    let pid_file = fixture.scratch.path().join("pasta-pid");
+    let real = fixture.tools.pasta.display().to_string();
+    let mut options = scripted(&waiting_harness(&marker, ""));
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script(
+            "pasta-pid",
+            &format!("echo $$ > '{}'\nexec '{real}' \"$@\"", pid_file.display()),
+        ),
+        ..fixture.tools.clone()
+    });
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    let (own_group, own_session, _) =
+        terminal_ties(std::process::id()).ok_or_else(|| "no stat for this process".to_owned())?;
+    let pasta: u32 = read_text(&pid_file)
+        .trim()
+        .parse()
+        .map_err(|_| "pasta's process ID was not written".to_owned())?;
+    let (group, _, _) = terminal_ties(pasta).ok_or_else(|| "pasta is gone".to_owned())?;
+    ensure!(
+        group != own_group,
+        "pasta is in the dispatcher's process group"
+    );
+    // The harness's own processes (they exported the marker), not pasta's or
+    // bubblewrap's, whose words only quote the script.
+    let harness = exported(&marker);
+    ensure!(!harness.is_empty(), "the harness's processes are not there");
+    for pid in harness {
+        // A process of the loop may end between the two looks.
+        let Some((group, session, terminal)) = terminal_ties(pid) else {
+            continue;
+        };
+        ensure!(
+            group != own_group && session != own_session && terminal == 0,
+            "harness process {pid} is in group {group}, session {session}, terminal {terminal}: \
+             the dispatcher's are {own_group} and {own_session}"
+        );
+    }
+    Ok(())
+}
+
+/// The dispatcher is killed (SIGKILL, as a crash is) while its sandbox runs:
+/// no process of the worker remains. The dispatcher is a re-executed test
+/// child, [`parent_killed_child`], which starts a run, writes pasta's process
+/// ID and says that the harness runs; this row kills it and waits, through the
+/// sleeper, up to 5 s for pasta and everything marked to go.
+fn the_dispatcher_is_killed(_tools: &Tools) -> Result<(), String> {
+    let scratch = TempDir::new().expect("a scratch folder");
+    let dir = scratch.path().join("shared");
+    fs::create_dir(&dir).expect("the shared folder");
+    let marker = marker_for("parent");
+    fs::write(dir.join("marker"), &marker).expect("the marker");
+    let out_path = dir.join("stdout");
+    let err_path = dir.join("stderr");
+    let mut child = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            "factory::host_tests::parent_killed_child",
+            "--nocapture",
+        ])
+        .env(PARENT_CHILD, &dir)
+        // The child's folders are under the scratch folder, and go with it.
+        .env("TMPDIR", scratch.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(File::create(&out_path).expect("a file")))
+        .stderr(Stdio::from(File::create(&err_path).expect("a file")))
+        .spawn()
+        .map_err(|error| format!("the child could not start: {}", error.kind()))?;
+    let outcome = (|| {
+        let ready = dir.join("ready");
+        let mut running = false;
+        for _ in 0..WAIT_STEPS {
+            if present(&ready) {
+                running = true;
+                break;
+            }
+            if let Some(status) = child.try_wait().map_err(|error| error.kind().to_string())? {
+                return Err(format!(
+                    "the child ended ({status}) before its harness ran:\n{}\n{}",
+                    read_text(&out_path),
+                    read_text(&err_path)
+                ));
+            }
+            sleeper(STEP);
+        }
+        ensure!(running, "the child's harness did not run within 60 s");
+        let pasta: u32 = read_text(&dir.join("pasta-pid"))
+            .trim()
+            .parse()
+            .map_err(|_| "the child wrote no pasta process ID".to_owned())?;
+        ensure!(
+            !marked(&marker).is_empty(),
+            "the child's sandbox is not there to outlive it"
+        );
+        child
+            .kill()
+            .map_err(|error| format!("the child could not be killed: {}", error.kind()))?;
+        child
+            .wait()
+            .map_err(|error| format!("the child could not be reaped: {}", error.kind()))?;
+        ensure!(
+            until(500, || !alive(pasta) && marked(&marker).is_empty()),
+            "after the dispatcher was killed, pasta ({pasta}) runs: {}; processes {:?} remain",
+            alive(pasta),
+            marked(&marker)
+        );
+        Ok(())
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    outcome
+}
+
+/// The dispatcher of [`the_dispatcher_is_killed`]: starts a run whose harness
+/// waits, and keeps asking it until it is killed (or 60 s have passed).
+#[test]
+fn parent_killed_child() {
+    let Some(dir) = std::env::var_os(PARENT_CHILD) else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let Some(kit) = sandbox_or_skip("factory::host_tests::parent_killed_child") else {
+        return;
+    };
+    let marker = fs::read_to_string(dir.join("marker")).expect("the marker");
+    let fixture = Fixture::new(&kit.tools);
+    let real = kit.tools.pasta.display().to_string();
+    let mut options = scripted(&waiting_harness(&marker, ""));
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script(
+            "pasta-pid",
+            &format!(
+                "echo $$ > '{}'\nexec '{real}' \"$@\"",
+                dir.join("pasta-pid").display()
+            ),
+        ),
+        ..kit.tools.clone()
+    });
+    let mut host = fixture.host(options);
+    let mut run = start_run(&mut host, &fixture.request(HARNESS)).expect("a run");
+    let ready = fixture.home().join("ready");
+    let mut told = false;
+    for _ in 0..WAIT_STEPS {
+        let _ = run.finished();
+        if !told && present(&ready) {
+            fs::write(dir.join("ready"), "").expect("the readiness file");
+            told = true;
+        }
+        sleeper(STEP);
+    }
+}
+
+fn end_rows() -> Vec<Row> {
+    fn row(name: &'static str, run: impl Fn(&Tools) -> Result<(), String> + 'static) -> Row {
+        (name, Box::new(run))
+    }
+    vec![
+        row("K-8 end during prepare", end_during_prepare),
+        row("K-8 end during pack", end_during_pack),
+        row(
+            "K-8 end while the harness runs: SIGTERM, then pack",
+            end_during_the_harness,
+        ),
+        row(
+            "K-8 end while the harness holds SIGTERM off: killed after the grace",
+            end_after_the_grace,
+        ),
+        row(
+            "K-8 end before the harness's processes exist",
+            end_before_the_harness_exists,
+        ),
+        row(
+            "K-8 a second end changes nothing",
+            a_second_end_changes_nothing,
+        ),
+        row(
+            "K-8 an end after the end changes nothing",
+            an_end_after_the_end,
+        ),
+        row(
+            "K-8 pack_out with a live run ends it and packs once",
+            pack_out_with_a_live_run,
+        ),
+        row(
+            "K-8 pack_out answers success, pack_failed and not_this_run",
+            pack_out_answers,
+        ),
+        row(
+            "K-8 pack_out's deadline ends a pack stuck on a FIFO",
+            pack_out_has_a_deadline,
+        ),
+        row(
+            "K-8 the dispatcher is killed: no process of the worker remains",
+            the_dispatcher_is_killed,
+        ),
+        row(
+            "K-8 pasta is killed while launch runs",
+            pasta_is_killed_while_launch_runs,
+        ),
+        row(
+            "K-8 the terminal's Ctrl-C reaches no sandbox",
+            ctrl_c_reaches_no_sandbox,
+        ),
+        row(
+            "K-8 the host is dropped: every live sandbox is killed and reaped",
+            the_host_is_dropped,
+        ),
+    ]
+}
+
+#[test]
+fn nothing_outlives_a_run() {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::nothing_outlives_a_run") else {
+        return;
+    };
+    let tools = kit.tools.clone();
+    let mut failures = Vec::new();
+    for (name, row) in end_rows() {
         match std::panic::catch_unwind(AssertUnwindSafe(|| row(&tools))) {
             Ok(Ok(())) => {}
             Ok(Err(reason)) => failures.push(format!("{name}: {reason}")),

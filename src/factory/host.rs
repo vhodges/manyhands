@@ -899,6 +899,13 @@ impl SandboxRun {
     }
 }
 
+impl SandboxRun {
+    /// Ends the run (K-8): never blocks; SIGTERM now and SIGKILL once `grace`
+    /// has passed on the settings' clock; the host then packs out as after any
+    /// run. Task 6b's stub: it does nothing, so that the table's rows are red.
+    pub fn end(&mut self, _grace: Duration) {}
+}
+
 impl WorkerRun for SandboxRun {
     fn finished(&mut self) -> Option<RunEnd> {
         loop {
@@ -932,17 +939,20 @@ impl SandboxHost {
     }
 }
 
-impl WorkerHost for SandboxHost {
-    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, HostFailure> {
+impl SandboxHost {
+    /// [`WorkerHost::start`], with the run as the concrete [`SandboxRun`],
+    /// whose [`end`](SandboxRun::end) is not yet a method of [`WorkerRun`]
+    /// (Cycle 06c adds it there).
+    pub fn start_run(&mut self, run: &RunRequest) -> Result<SandboxRun, HostFailure> {
         if !self.shared.config.harnesses.contains_key(&run.harness) {
             return Err(HostFailure::HarnessFailed);
         }
-        let ended = |shared: &Rc<Shared>| -> Result<Box<dyn WorkerRun>, HostFailure> {
-            Ok(Box::new(SandboxRun::ended(
+        let ended = |shared: &Rc<Shared>| -> Result<SandboxRun, HostFailure> {
+            Ok(SandboxRun::ended(
                 Rc::clone(shared),
                 run,
                 RunEnd::Failed(HostFailure::PrepareFailed),
-            )))
+            ))
         };
         if Self::write_request(run).is_err() {
             return ended(&self.shared);
@@ -962,7 +972,13 @@ impl WorkerHost for SandboxHost {
             end: None,
         };
         started.begin(Shape::Prepare, HostFailure::PrepareFailed);
-        Ok(Box::new(started))
+        Ok(started)
+    }
+}
+
+impl WorkerHost for SandboxHost {
+    fn start(&mut self, run: &RunRequest) -> Result<Box<dyn WorkerRun>, HostFailure> {
+        Ok(Box::new(self.start_run(run)?))
     }
 
     /// Runs `pack` for a run that failed, and waits for it through the
