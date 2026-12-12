@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-pv168 (`01M91AMDW6D69V6X1Z3MVZVDBR`), branch `manyhands/ticket/01M91AMDW6D69V6X1Z3MVZVDBR`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 08 design](../plans/2026-12-12-wave-07-cycle-08-project-factory-design.md). Plan: [Cycle 08 implementation plan](../plans/2026-12-12-wave-07-cycle-08-project-factory-implementation.md). Follow-on: Cycle 08b, vh-w8n63 (`01M9N86QJSJ10BE2TRAESHVF84`).
 
-Status: **draft**, revision 3, 2026-12-12. Not approved. Nothing has been built or run for this Cycle.
+Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5ef73`, design `efd73779`, plan `b156b588`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 1's design checkpoint and the final review (decision 14). Implementation: authorized, 2026-12-12 (decision 16). Named edits E-1 to E-13 are approved, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins (decision 13); any other edit to an existing test stops for the owner. Nothing has been run yet.
 
 Revision history:
 
@@ -16,6 +16,8 @@ Revision history:
 - Revision 2: two independent reviews of revision 1 (source and feasibility: 0 Blocking, 6 Important, 13 Minor; contract, consistency and completeness: 1 Blocking, 11 Important, 17 Minor, 8 owner questions), each finding checked against the source before it was applied, and the owner's decisions 8 to 11. A passphrase key that ssh-agent does not hold reads `ok`, saying that `factory run` will ask (decision 8); the key's state is read fresh, and a host that cannot be read fails (K-3); the check opens the factory's registry as `factory status` does (decision 9); worker clones keep Git from writing a commit-graph (K-12, decision 10); the operating verbs' autonomy (decision 11); the design checkpoint starts nested bubblewrap inside nested pasta, from a harness the sandbox can see (A2); factory mode replaces the rest of the skill for a worker (K-8); the after-setup path and the `tun` wiring are tested (A3, A5); more obligations on Cycle 08b.
 - Revision 2 (`1e727ed8`, `f45a6cf8`, `1313fdf7`).
 - Revision 3: a scoped re-review of revision 2 (0 Blocking, 2 Important, 11 Minor; every Blocking and Important finding of round 1 resolved in substance), each finding checked against the source before it was applied. The host approvals' reset is named for what it is (K-3); the binary's own setup closure is tested without asking any agent; `factory check`'s `tun` path and K-2's fourth row are tested; K-12 extends an existing worker test; the nested command's mount order; wording. Not independently reviewed.
+- Revision 3 (`6ab5ef73`, `efd73779`, `b156b588`) was approved by the owner (decision 12), with the named edits (decision 13), the execution method (decision 14), the gate's SSH tier (decision 15) and implementation authorized (decision 16).
+- Revision 4: the approval's edits only: decisions 12 to 16 and the status lines. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -184,6 +186,11 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 9. **The check opens the factory's registry as `factory status` does** (2026-12-12, at review): the open migrates and audits a registry an older build wrote; a Known Limit says to run the check with the build that runs the factory. Rejected: a read-only open that refuses a registry needing migration (a new open path in the registry code).
 10. **Worker clones keep Git from writing a commit-graph, in this Cycle** (2026-12-12, at review): K-12. Cycle 08b's runs rest on it; a run whose clone Git maintained on its own would be refused for a reason the agent did not cause. Rejected: a follow-up ticket.
 11. **Who runs each operating command** (2026-12-12, at review): an agent runs alone `factory check`, `factory status`, `factory follow`, `factory run --dry-run`, `factory approve` without a digest and the `agent` and `queue` reads; shows and waits before `factory stop` (with or without `--now`) and `factory clear`; and hands to the person `factory setup`, `factory login` and `factory run` (starting it is the operator's standing consent to publish, PRD decision 2), as `factory approve --digest` already is. Rejected: letting an agent start the factory after the owner's OK in a conversation.
+12. **The documents are approved** (2026-12-12): revision 3 of the Cycle document, the design and the plan.
+13. **The named test edits are approved** (2026-12-12): E-1 to E-13, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to a list, literal, table or test-written file a test pins; any other edit to an existing test stops for the owner.
+14. **Execution is subagent-driven** (2026-12-12): implementers on Sonnet 5.5 at high effort, and the most capable model for Task 1's design checkpoint and the final review.
+15. **The gate runs every SSH-harness target once** (2026-12-12), as AGENTS.md's table requires for a change that reaches `src/repository/keys/` and `src/repository/transport/` (R-7), on top of the fast tier.
+16. **Implementation is authorized** (2026-12-12).
 
 ## Known Limits
 
@@ -199,7 +206,7 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 
 ## Open Questions
 
-None. The approval asks for: the three documents; the named edits E-1 to E-13, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins; the execution method; and the gate's SSH tier (every SSH-harness target, about 1 h 36 min, R-7).
+None. The approval's asks were answered by decisions 12 to 16.
 
 ## Notes For Other Records At Approval
 
