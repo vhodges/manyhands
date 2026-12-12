@@ -10,7 +10,7 @@ manyhands_kind: document
 
 `scripts/ticket-loop` runs one harness over a hand-written list of tickets, in one clone, and has the agent hand-edit Manyhands files. This Wave replaces it with an optional, configurable factory in Manyhands. People put tickets in queues and give them a priority and an assignee. Agents defined in the repository take work from those queues and run in sandboxed workers that hold no key. A dispatcher checks every run's work, publishes it, and closes a ticket only after a person has approved it. A repository without factory definitions is unchanged, apart from the new optional fields and the ready order.
 
-Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, eleven since Cycle 06 was split in two on 2026-12-07, Cycle 06b on 2026-12-08 and Cycle 07 on 2026-12-09. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
+Design came first. The [Implementation Queues design](../research/implementation_queues.md), agreed on 2026-12-04, became the [Implementation Queues PRD](../PRD/implementation-queues.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md), both approved by the owner on 2026-12-04 (PRD 0.2 with the owner's answers to the RFC's open questions). The implementation is eight Cycles filed from the RFC's suggested Cycles, twelve since Cycle 06 was split in two on 2026-12-07, Cycle 06b on 2026-12-08, Cycle 07 on 2026-12-09 and Cycle 08 on 2026-12-12. vh-4wqvr, whose `metadata` field Cycle 01 builds on, landed first.
 
 Each ticket is one Cycle with its own branch and worktree, and carries `wave: "07"` and its `cycle` number as front-matter fields. Tick a ticket's last box when `ticket close` has merged it.
 
@@ -26,7 +26,7 @@ Each ticket is one Cycle with its own branch and worktree, and carries `wave: "0
 
 ## Implementation Cycles
 
-Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycles 06c and 07 on Cycle 06b, Cycle 07b on Cycles 06c and 07, and Cycle 08 on Cycles 02, 06b, 06c, 07 and 07b.
+Filed 2026-12-04 from the approved RFC, one ticket per Cycle. Cycles 01 and 03 have no dependencies and can run side by side. Cycle 02 depends on Cycle 01, Cycle 04 on Cycle 01, Cycle 05 on Cycles 01 and 04, Cycle 06 on Cycles 03, 04 and 05, Cycle 06b on Cycle 06, Cycles 06c and 07 on Cycle 06b, Cycle 07b on Cycles 06c and 07, Cycle 08 on Cycles 02, 06b, 06c, 07 and 07b, and Cycle 08b on Cycle 08.
 
 ### Cycle 01, vh-9h0d1: Ticket fields: queue, priority, assignee and the worker record
 
@@ -124,11 +124,24 @@ Planned on 2026-12-11, with the documents the owner approved the same day (its d
 - [x] One real harness run on a test ticket
 - [x] Reviewed and closed (merged 2026-12-12 at `7528507c`)
 
-### Cycle 08, vh-pv168: This project's factory, and retiring the ticket loop
+### Cycle 08, vh-pv168: This project's factory: definitions, skills and checks
 
-- [ ] This project's definitions, approved on the owner's machine
-- [ ] Factory mode in the working-on-a-ticket skill, and the `manyhands-factory` skill
+Split on 2026-12-12 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle builds and lands what this project's factory needs, since the dispatcher runs only the definitions on the published primary and workers follow the skills of the ticket branches cut from it; Cycle 08b sets the factory up, runs this project's tickets and the journeys through it, and retires the loop. Planned the same day, with the documents the owner approved (its decision 12): [Cycle 08](../Cycles/wave-07-cycle-08-project-factory.md), [design](../plans/2026-12-12-wave-07-cycle-08-project-factory-design.md) and [plan](../plans/2026-12-12-wave-07-cycle-08-project-factory-implementation.md).
+
+- [ ] `tun = true` and its `factory check` probe
+- [ ] `factory check`'s key and definition checks
+- [ ] Worker clones without Git's own maintenance
+- [ ] This project's definitions
+- [ ] Factory mode in the working-on-a-ticket skill, the `manyhands-factory` skill, and AGENTS.md's rules for factory workers
+- [ ] Reviewed and closed
+
+### Cycle 08b, vh-w8n63: Running this project's factory, the journeys, and retiring the ticket loop
+
+Split from Cycle 08 on 2026-12-12 (Cycle 08's decision 1). Depends on Cycle 08.
+
+- [ ] This project's factory set up on the owner's machine under its own account, and this project's definitions approved there
 - [ ] The PRD's journeys with real harnesses, and a hub serving two repositories
+- [ ] Cycle 07b's measurements of the real harnesses
 - [ ] `scripts/ticket-loop` and loop mode removed
 - [ ] vh-0ry0a proposed for closure as superseded (RFC decision 18)
 - [ ] Reviewed and closed
@@ -138,4 +151,4 @@ Planned on 2026-12-11, with the documents the owner approved the same day (its d
 - **vh-j39te** (edit other front-matter fields in the details sheet): shares the draft-file version change with Cycle 02; whichever lands second merges with the other.
 - **vh-wahys** (declared fields in `config.toml`): a declared field cannot redeclare one of the five owned keys; whichever of it and Cycle 01 lands second makes sure of that.
 - **vh-0tcrp** (registration without a remote or key): Cycle 03 delivers the part the factory needs.
-- **vh-0ry0a** (agents under their own identities): superseded for factory agents (RFC decision 18); Cycle 08 proposes closing it.
+- **vh-0ry0a** (agents under their own identities): superseded for factory agents (RFC decision 18); Cycle 08b proposes closing it.
