@@ -119,6 +119,7 @@ Path forms: `--lib factory::…`; the binary `--bin manyhands-cli dispatcher::te
 ## Gate runs
 
 - Static gates at 36800427 (2026-12-11 16:52): `cargo check --all-features --locked`, `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings` clean. The fast tier with `--no-fail-fast` started 16:53 at 36800427 (Task 9's fix 32cbbbc5 changes documents only and not the taxonomy table the inventory test reads).
+- Fast tier at 36800427 (`--no-fail-fast`, under Devenv): 7,239 passed, 5 failed, 2 ignored, in 150 min 21 s (16:53 to 19:23). The five pass alone by exact name: the four desktop scheduler tests known to fail under load (`attention_answer_tests::check_now_failure_becomes_attention`, `attention_tests::unlock_after_cancelled_prompt`, `entity_tests::the_stored_outcome_and_shared_copy_are_kept`, `loop_tests::user_job_waits_for_retirement`) and `desktop::view::keyboard_tests::editing::edit_the_mode_key_save_and_done_by_keyboard_alone`, a desktop test this Cycle does not touch, seen failing under load for the first time. Every real-sandbox test of the factory passed in the tier.
 
 ## The real run
 
@@ -133,3 +134,5 @@ Task 10 Step 2, 2026-12-11 (UTC 2026-12-12 00:50), the CLI built at 36800427, a 
 - Observations for the final review and Cycle 08: Claude's stream-json carries a `rate_limit_event` line (`status` `allowed_warning`, a `rateLimitType` and the account's utilization), which `factory follow` prints raw since its type is not one it renders, and which a structured rate-limit rule could read (Cycle 08, with U-2); the harness's working directory is the ticket's worktree, as the RFC says (the runbook's prompt said the repository's root, and the agent recovered by itself); the token prompt "Paste the token `claude setup-token` printed:" is easy to read as the sign-in code (to fix in the final wave: name the token as the one printed after signing in, and trim surrounding white space); the human message of `unlock_failed` reads "The key could not be unlocked." for a login.
 
 ## Review and closure
+
+- Final review in two halves at 45d78a7b on the most capable model: half A (profiles, home, the login in a run, rate limits) ready with fixes, no Critical or Important finding, five small must-fix; half B (`factory login`, `factory check`, `factory follow`, the CLI, the amendments) ready with fixes, no Critical, three Important (a macOS test build: `openpty`'s pointer types; the token prompt and its trimming; `factory login`'s human messages). Both swept their halves for items dead off Linux and for `unsafe` outside the allowed files. The fix wave's list, 18 items: `final-fix-wave.md` in the plan's workspace.
