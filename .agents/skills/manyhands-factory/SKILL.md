@@ -54,7 +54,7 @@ A condition that takes a list means "any of". The conditions:
 - `readiness: ready`, the only value, and what every alternative means anyway.
 - `metadata`: a non-empty mapping of a ticket's own front-matter key to a text, number or boolean, compared as text. A key Manyhands owns is refused.
 - `person_commented_since: true`: the dispatcher has seen a person's comment on the ticket since this agent's last run on it.
-- `changed_since: <agent>`: the dispatcher has seen a commit on the ticket's branch, other than one that changes only fields and comments, since that agent's last run on it.
+- `changed_since: <agent>`: the dispatcher has seen a change to the ticket's own work on its branch since that agent's last run on it: a path other than the ticket's `ticket.md` and its comments. A commit that only merges the primary into the branch does not count.
 
 Whatever `take` says, the dispatcher never takes a ticket that is in no queue, blocked, closed or closing. An unknown key anywhere is a problem, so a misspelled restriction cannot be dropped silently. An invalid agent stops only itself.
 
@@ -244,7 +244,7 @@ Read AGENTS.md there, then follow .agents/skills/working-on-a-ticket/SKILL.md, s
 
 `nix_daemon = true` has a cost: a user the Nix daemon trusts is as powerful as root over Nix builds. `factory run` refuses to start (`sandbox_unavailable`) and `factory check` fails when the dispatcher's user is trusted, or the daemon does not say. The factory is meant to run as an account the daemon does not trust. Leave the key off unless a harness needs Nix.
 
-A worker cannot start a sandbox of its own, and no setting gives it one: a sandbox cannot start inside another. So a test that starts a Manyhands sandbox skips in a worker, which runs tests with `MANYHANDS_REQUIRE_SANDBOX=0`.
+A worker cannot start a sandbox of its own that uses the network, and no setting gives it one: no Manyhands sandbox that uses the network can start inside a worker's (sandboxes without network do nest). The real-sandbox tests' shared start check needs one, so they all skip in a worker, which runs tests with `MANYHANDS_REQUIRE_SANDBOX=0`.
 
 ## Operating the factory
 
@@ -298,7 +298,7 @@ The factory works only on what a person puts in front of it, and only a person a
 
 - Never run Git, or anything else, in a worker's folder or in the factory's clones. The dispatcher checks each clone at every tick and skips a repository whose clone changed (`clone_changed`), and a worker's folder is rebuilt for each run.
 - Never register the factory's clones in your own data directory. The factory has its own, `data/` in the factory directory, and its clones are the dispatcher's.
-- Never approve a definition, start the dispatcher, sign a harness in, or set the approval status for the person. Never ask for or type a passphrase or a harness token.
+- Never approve a definition, start the dispatcher or sign a harness in for the person, and never set the approval status unless the person has said, about this ticket, that they approve the branch as it stands. Never ask for or type a passphrase or a harness token.
 - Never work around `pull_request_mode` by editing a definition file by hand on the primary.
 - The factory runs on Linux only.
 

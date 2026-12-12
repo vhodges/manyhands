@@ -286,10 +286,13 @@ This section names those checks and does not repeat them.
   `waiting` and `review_ready`. The reviewer sets `review_passed` and
   `changes_requested`. The closer sets `merge_ready` and
   `changes_requested`. `merge_approved` is a person's.
-- **Before you stop, commit everything.** Work that is not committed is lost:
-  the next run starts from a new clone, the ticket's status and its comments.
+- **Before you stop, commit everything you changed.** Work that is not
+  committed is lost: the next run starts from a new clone, the ticket's status
+  and its comments. The reviewer and the closer change no file themselves (the
+  CLI commits their status and comments).
 - **Your result** is the ticket's status and its comments. Add at least one
-  comment per run. Its last comment says what you did, the evidence and what
+  comment per run: this is this project's rule, which the dispatcher does not
+  enforce. Its last comment says what you did, the evidence and what
   is next. The dispatcher reads those, not the last line of your output.
 - **Sign** every comment with the last line your prompt gives:
   `— <role>, <agent>, <worker>`.
@@ -315,7 +318,7 @@ This section names those checks and does not repeat them.
    about 1 h 36 min here), commit, say so in a comment and stay
    `implementing`. The next run continues.
 
-**Reviewer.** Change no file.
+**Reviewer.** Change no file of the work.
 
 1. Read the ticket, its comments, `git diff main...HEAD` and the
    implementer's evidence.
@@ -328,9 +331,10 @@ This section names those checks and does not repeat them.
 **Closer.** The ticket is `merge_approved`: a person approved the branch as
 it stood.
 
-1. If `git merge-base --is-ancestor main HEAD` fails, run `git merge main`,
-   with nothing else in the commit. On a conflict, run `git merge --abort`,
-   add a comment and set `changes_requested`.
+1. If `git merge-base --is-ancestor main HEAD` fails, run
+   `git merge --no-edit main`, with nothing else in the commit. On a
+   conflict, run `git merge --abort`, add a comment and set
+   `changes_requested`.
 2. `git merge-tree --write-tree HEAD main` must be clean, and your checks
    must pass.
 3. Change nothing else. Any other change voids the approval.

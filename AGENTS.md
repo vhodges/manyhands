@@ -229,12 +229,13 @@ says "Factory mode":
 - Cargo still runs through Devenv: the factory gives workers the Nix daemon
   (`nix_daemon = true`). Run tests as
   `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test …`: no Manyhands
-  sandbox can start inside a worker's, so the real-sandbox tests (those that
-  begin with `sandbox_or_skip`) skip there instead of failing. Name the
-  skipped tests in your evidence. A ticket that changes the factory's sandbox
-  code (`src/factory/{sandbox,host,stage,check,login}*`) has those tests run
-  outside the factory before its approval: say so in the review-ready
-  comment.
+  sandbox that uses the network can start inside a worker's (sandboxes
+  without network do nest), and the real-sandbox tests' shared start check
+  needs one, so all of those tests (those that begin with `sandbox_or_skip`)
+  skip there instead of failing. Name the skipped tests in your evidence. A
+  ticket that changes `src/factory/` or the CLI's factory, agent and queue
+  verbs (`src/bin/manyhands-cli/`) has those tests run outside the factory
+  before its approval: say so in the review-ready comment.
 - The checks of each role (owner decision, 2026-12-12): the implementer, at
   review_ready, runs the static gates across the whole tree, the tests
   relevant to its change and the SSH targets the Development table selects by
