@@ -3121,7 +3121,22 @@
         "delivered_by": "C5",
         "options": [],
         "repository": "refused",
-        "summary": "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted."
+        "summary": "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound."
+      },
+      {
+        "available": true,
+        "command": "factory login",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--harness",
+            "required": true,
+            "summary": "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs."
       },
       {
         "available": true,
@@ -3137,6 +3152,21 @@
         ],
         "repository": "refused",
         "summary": "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it."
+      },
+      {
+        "available": true,
+        "command": "factory follow",
+        "delivered_by": "C5",
+        "options": [
+          {
+            "name": "--worker",
+            "required": false,
+            "summary": "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
+            "value": "name"
+          }
+        ],
+        "repository": "refused",
+        "summary": "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed."
       }
     ]
   },

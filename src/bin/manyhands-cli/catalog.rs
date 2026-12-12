@@ -154,6 +154,18 @@ const CLEAR_TICKET: OptionSpec = option(
     true,
     "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
 );
+const HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+);
+const WORKER: OptionSpec = option(
+    "--worker",
+    Some("name"),
+    false,
+    "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1566,11 +1578,20 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         resource: "factory",
         verb: "check",
-        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host and whether the Nix daemon is trusted.",
+        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound.",
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[],
         kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "login",
+        summary: "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[HARNESS],
+        kind: Kind::UnlockingRead,
     },
     CommandSpec {
         resource: "factory",
@@ -1579,6 +1600,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "follow",
+        summary: "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[WORKER],
         kind: Kind::Read,
     },
 ];

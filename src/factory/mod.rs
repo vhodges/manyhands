@@ -24,13 +24,18 @@ mod diff;
 mod digest;
 mod dispatcher;
 mod exchange;
+mod follow;
 mod governance;
 mod guard;
+mod harness;
 mod history;
+mod home;
 #[cfg(target_os = "linux")]
 mod host;
 mod identity;
 mod lock;
+#[cfg(target_os = "linux")]
+mod login;
 mod merge;
 mod notice;
 mod observe;
@@ -63,8 +68,9 @@ pub use approval::{
     ApprovalHolds, ApprovalInput, ApprovalReason, ApprovalVoid, FactoryRecords, approval_check,
 };
 pub use check::{
-    Check, CheckInput, CheckReport, CheckState, INBOUND_MILLIS, NIX_DAEMON_SOCKET, NixTrust, check,
-    nix_trust, parse_nix_trust, tools_found,
+    Check, CheckInput, CheckReport, CheckState, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS,
+    NIX_DAEMON_SOCKET, NixTrust, a_harness_is_usable, check, machine_harness_checks, nix_trust,
+    parse_nix_trust, tools_found,
 };
 pub use choose::{
     Candidate, ChoiceInput, ChoiceState, IdleReason, StoreChoiceState, WorkerChoice, candidates,
@@ -72,9 +78,10 @@ pub use choose::{
 };
 pub use clear::{ClearRefusal, ClearRequested, request_clear};
 pub use config::{
-    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, FactoryConfig,
-    HarnessSpec, Rails, RefusedRoots, RepositoryEntry, parse_factory_config, read_factory_config,
-    refuse_sandbox_paths, runnable_harnesses, valid_worker_name,
+    AgentWorkers, CONFIG_FILE, CONFIG_TEMPLATE, ConfigProblem, ConfigProblemCode, ErrorEvent,
+    FactoryConfig, HarnessSpec, HomeSource, Login, Rails, RefusedRoots, RepositoryEntry,
+    parse_factory_config, read_factory_config, refuse_home_sources, refuse_sandbox_paths,
+    runnable_harnesses, valid_worker_name,
 };
 pub use diff::unified_diff;
 pub use digest::DefinitionDigest;
@@ -87,6 +94,10 @@ pub use exchange::{
     ExchangeBounds, ExchangeError, ExchangeFailure, ExchangeRefusal, Returned, WorkerFolders,
     delete_run_refs, index_returned, prepare_folders, read_returned, write_pack_in,
 };
+pub use follow::{
+    FOLLOW_IDLE, FOLLOW_INTERVAL, FollowEnd, FollowFault, FollowSession, Followed, LogRead,
+    LogTail, Part, choose_run, follow, printable, render,
+};
 pub use governance::{
     ApprovedCoverage, Governance, GovernanceSource, GovernanceState, RegisteredSet,
     RepositoryGovernance, governance,
@@ -94,12 +105,15 @@ pub use governance::{
 pub use guard::{
     GuardInput, GuardPass, GuardReason, GuardRefusal, GuardRule, GuardSubject, RunWindow, guard,
 };
+pub use home::{HomeBounds, HomePlan};
 #[cfg(target_os = "linux")]
 pub use host::{NixSetting, SandboxHost, SandboxRun, SandboxSettings, sandbox_starts};
 pub use identity::{
     DISPATCHER_NAME, FACTORY_DOMAIN, FACTORY_EMAIL, FactoryIdentity, is_factory_address,
 };
 pub use lock::{FactoryLock, LOCK_PATH, LockError, lock_held};
+#[cfg(target_os = "linux")]
+pub use login::{Interrupt, LoginRefusal, LoginSettings, SignedIn, keep, login_kind, sign_in};
 pub use notice::{NOTICE_ENVIRONMENT, Notice, NoticeOutcome, clean_value, send_notice};
 pub use observe::{FetchRecord, ObserveError, record_fetch};
 pub use pause::{
@@ -125,7 +139,7 @@ pub use sandbox::{StageSelector, WorkerProgram};
 pub use setup::{
     Consent, ConsentRequest, DirectoryState, RefusalKind, RepositorySetup, RepositoryState,
     ServiceSteps, SetupOptions, SetupRefusal, SetupReport, SetupSteps, SetupStop, check_directory,
-    prepare_directory, setup,
+    check_directory_itself, make_directory, prepare_directory, setup,
 };
 pub use stage::{ProbeReport, ProbeResult, ProbeTargets, probe, run_stage};
 pub use status::{
@@ -185,9 +199,13 @@ mod end_to_end_tests;
 #[cfg(test)]
 mod exchange_tests;
 #[cfg(test)]
+mod follow_tests;
+#[cfg(test)]
 mod governance_tests;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod harness_tests;
 #[cfg(test)]
 mod history_fixture;
 #[cfg(test)]
@@ -198,6 +216,8 @@ mod host_tests;
 mod identity_tests;
 #[cfg(test)]
 mod lock_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod login_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]

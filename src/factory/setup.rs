@@ -244,7 +244,7 @@ fn directory_paths(directory: &Path) -> Vec<PathBuf> {
 }
 
 /// What looking at one path of the factory directory found.
-enum Inspected {
+pub(super) enum Inspected {
     /// A private directory, not a link.
     Fine,
     /// Nothing is there.
@@ -253,7 +253,7 @@ enum Inspected {
 
 /// Looks at `path` without making anything: a path that is there must be a
 /// directory and not a link, and neither its group nor others may access it.
-fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
+pub(super) fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             Err(refusal(path, RefusalKind::Link, "is a symbolic link"))
@@ -275,6 +275,29 @@ fn inspect(path: &Path) -> Result<Inspected, SetupRefusal> {
             RefusalKind::Io,
             &format!("cannot be read: {}", io_words(&error)),
         )),
+    }
+}
+
+/// What `factory login` needs of the factory directory itself, and nothing
+/// of its folders: it must be a directory and not a link, and neither its
+/// group nor others may access it; a directory that is not there is fine, for
+/// [`make_directory`] makes it.
+pub fn check_directory_itself(directory: &Path) -> Result<(), SetupRefusal> {
+    inspect(directory).map(|_| ())
+}
+
+/// Makes the factory directory itself, private, when it is missing; nothing
+/// else (`factory login` may run before `factory setup`, R-11).
+pub fn make_directory(directory: &Path) -> Result<(), SetupRefusal> {
+    match inspect(directory)? {
+        Inspected::Fine => Ok(()),
+        Inspected::Missing => make_private_directory(directory).map_err(|error| {
+            refusal(
+                directory,
+                RefusalKind::Io,
+                &format!("cannot be made: {}", io_words(&error)),
+            )
+        }),
     }
 }
 
@@ -340,7 +363,7 @@ fn others_can_access(_: &fs::Metadata) -> bool {
 }
 
 /// Makes `path` and the folders above it that are missing, each 0700.
-fn make_private_directory(path: &Path) -> io::Result<()> {
+pub(super) fn make_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

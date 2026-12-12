@@ -115,12 +115,14 @@ Split on 2026-12-09 by the owner's decision, made while the Cycle was planned (i
 
 ### Cycle 07b, vh-d0s9y: Workers: harnesses, harness homes and logins
 
-- [ ] Harness profiles for Claude Code, Codex and OpenCode, and the rate-limit patterns
-- [ ] The harness home rebuilt per run, keeping only the credential file
-- [ ] `factory login`, by sign-in flows that need no browser on the factory's machine
-- [ ] `factory check`'s harness and login checks, and `factory follow`
-- [ ] One real harness run on a test ticket
-- [ ] Reviewed and closed
+Planned on 2026-12-11, with the documents the owner approved the same day (its decision 17): [Cycle 07b](../Cycles/wave-07-cycle-07b-harnesses-and-logins.md), [design](../plans/2026-12-11-wave-07-cycle-07b-harnesses-and-logins-design.md) and [plan](../plans/2026-12-11-wave-07-cycle-07b-harnesses-and-logins-implementation.md). The definition and key checks of `factory check` moved to Cycle 08 (its decision 6).
+
+- [x] Harness profiles for Claude Code, Codex and OpenCode, and the rate-limit patterns
+- [x] The harness home rebuilt per run, keeping only the credential file
+- [x] `factory login`, by sign-in flows that need no browser on the factory's machine
+- [x] `factory check`'s harness and login checks, and `factory follow`
+- [x] One real harness run on a test ticket
+- [x] Reviewed and closed (merged 2026-12-12 at `7528507c`)
 
 ### Cycle 08, vh-pv168: This project's factory, and retiring the ticket loop
 
