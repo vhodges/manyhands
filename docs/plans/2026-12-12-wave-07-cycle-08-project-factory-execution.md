@@ -78,6 +78,14 @@ Pre-existing tests each task runs by exact name (beyond the tests it writes):
 
 ## Design checkpoint
 
+- 2026-12-12, Task 1 Step 3b (U-1): **failed; stopped for the owner.** With the bind in place (`--dev-bind-try /dev/net/tun /dev/net/tun`, first in the `Harness` arm after `--dev /dev`), `factory::host_tests::a_nested_sandbox_needs_tun`'s `tun` row still fails under Devenv: the nested command exits 1 with `bwrap: setting up uid map: Operation not permitted`. Before the bind (the red run) it failed with pasta's `Failed to open() /dev/net/tun: No such file or directory`; the `tun`-off row passes (it names the device). Task 1's work (Steps 1 to 3) is in the tree, uncommitted: the implementer would not commit a red real test. Its other tests pass by name (E-1, E-2, E-11, E-12); fmt and clippy clean.
+- Root cause, by hand experiments under Devenv (scratch scripts, nothing in the repository):
+  - pasta then a bubblewrap that makes a user namespace works at top level (E3); bubblewrap inside bubblewrap works (E8); a bubblewrap with no user namespace works inside bubblewrap then pasta (E7).
+  - bubblewrap, then pasta, then a bubblewrap that makes a user namespace fails with the same message, whatever the outer bubblewrap's options: with or without `--cap-drop ALL` (E0, E1), with `--cap-add ALL` (E10), with or without `--unshare-user`, `--uid` and `--gid` (E4 to E6), with or without an outer pasta (E2).
+  - Inside any bubblewrap, `no_new_privs` is 1 and the securebits are clear. A pasta started there gives its command only `CAP_NET_BIND_SERVICE`, `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` (permitted `0x201400`, E13), where at top level its command has every capability (E11): under `no_new_privs` an `exec` gains no capability its caller did not hold, so pasta's command lacks `CAP_SETUID` and `CAP_SETGID`, and a bubblewrap it starts cannot map its new user namespace. (The kernel's exact check is inferred from this pattern, not traced.)
+  - The real test `factory::check_tests::the_sandbox_hides_the_host` passes at top level (R0) and fails with the same reason inside a box like `scripts/ticket-loop`'s with `/dev/net/tun` (R1) and inside a box like the factory's harness sandbox (R2): "the harness-shaped sandbox ended with status 1 (bwrap: setting up uid map: Operation not permitted)".
+- So `/dev/net/tun` gets nested pasta started, but no harness-shaped Manyhands sandbox (pasta, then bubblewrap with a user namespace) can start inside any bubblewrap sandbox on this machine. The network-less shapes (`prepare`, `pack`) nest. This also contradicts Cycle 07's record that the loop's box runs the sandbox tests with `/dev/net/tun` (its ruling 10-3, AGENTS.md:27): the harness-shaped tests fail there too (R1).
+
 ## Gate runs
 
 ## Review and closure
