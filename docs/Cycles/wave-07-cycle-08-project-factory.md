@@ -8,12 +8,14 @@ manyhands_kind: document
 
 Ticket: vh-pv168 (`01M91AMDW6D69V6X1Z3MVZVDBR`), branch `manyhands/ticket/01M91AMDW6D69V6X1Z3MVZVDBR`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 08 design](../plans/2026-12-12-wave-07-cycle-08-project-factory-design.md). Plan: [Cycle 08 implementation plan](../plans/2026-12-12-wave-07-cycle-08-project-factory-implementation.md). Follow-on: Cycle 08b, vh-w8n63 (`01M9N86QJSJ10BE2TRAESHVF84`).
 
-Status: **draft**, revision 2, 2026-12-12. Not approved. Nothing has been built or run for this Cycle.
+Status: **draft**, revision 3, 2026-12-12. Not approved. Nothing has been built or run for this Cycle.
 
 Revision history:
 
 - Revision 1 (Cycle document `eca932ad`, design `689cf222`, plan `ad15dbc1`): first draft, after the owner's decisions 1 to 7.
-- Revision 2: two independent reviews of revision 1 (source and feasibility: 0 Blocking, 6 Important, 13 Minor; contract, consistency and completeness: 1 Blocking, 11 Important, 17 Minor, 8 owner questions), each finding checked against the source before it was applied, and the owner's decisions 8 to 11. A passphrase key that ssh-agent does not hold reads `ok`, saying that `factory run` will ask (decision 8); the key's state is read fresh, and a host that cannot be read fails (K-3); the check opens the factory's registry as `factory status` does (decision 9); worker clones keep Git from writing a commit-graph (K-12, decision 10); the operating verbs' autonomy (decision 11); the design checkpoint starts nested bubblewrap inside nested pasta, from a harness the sandbox can see (A2); factory mode replaces the rest of the skill for a worker (K-8); the after-setup path and the `tun` wiring are tested (A3, A5); more obligations on Cycle 08b. Not yet re-reviewed.
+- Revision 2: two independent reviews of revision 1 (source and feasibility: 0 Blocking, 6 Important, 13 Minor; contract, consistency and completeness: 1 Blocking, 11 Important, 17 Minor, 8 owner questions), each finding checked against the source before it was applied, and the owner's decisions 8 to 11. A passphrase key that ssh-agent does not hold reads `ok`, saying that `factory run` will ask (decision 8); the key's state is read fresh, and a host that cannot be read fails (K-3); the check opens the factory's registry as `factory status` does (decision 9); worker clones keep Git from writing a commit-graph (K-12, decision 10); the operating verbs' autonomy (decision 11); the design checkpoint starts nested bubblewrap inside nested pasta, from a harness the sandbox can see (A2); factory mode replaces the rest of the skill for a worker (K-8); the after-setup path and the `tun` wiring are tested (A3, A5); more obligations on Cycle 08b.
+- Revision 2 (`1e727ed8`, `f45a6cf8`, `1313fdf7`).
+- Revision 3: a scoped re-review of revision 2 (0 Blocking, 2 Important, 11 Minor; every Blocking and Important finding of round 1 resolved in substance), each finding checked against the source before it was applied. The host approvals' reset is named for what it is (K-3); the binary's own setup closure is tested without asking any agent; `factory check`'s `tun` path and K-2's fourth row are tested; K-12 extends an existing worker test; the nested command's mount order; wording. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -96,15 +98,15 @@ K-3. **The key check.** After the harness and login checks, `factory check` adds
 | the factory is not set up (K-5) | `skipped` | the factory is not set up: run factory setup |
 | the factory's records cannot be read | `failed` | the factory's records could not be read |
 | no key is selected | `missing` | no key is selected: run factory setup --key |
-| the selected key's file cannot be read now | `failed` | the selected key cannot be read |
-| for a repository of `factory.toml` that K-4 does not report skipped: its publication host cannot be told (no publication remote, an endpoint that is not SSH, a pin that cannot be read) | `failed` | the publication host of <repository> could not be read |
+| the selected key's file is not a file now (removed, or a folder) | `failed` | the selected key cannot be read |
+| for a repository of `factory.toml` that the survey does not skip: its publication host cannot be told (no publication remote, an endpoint that is not SSH, a pin that cannot be read) | `failed` | the publication host of <repository> could not be read |
 | such a repository's host has no pin | `failed` | the host of <repository> is not approved: run factory setup |
-| such a repository's host must be approved again | `failed` | the host of <repository> must be approved again: its key changed |
+| the host approvals were reset (the registry's reapproval marker, which a replaced registry sets for every pin) | `failed` | the factory's host approvals were reset: approve each host again |
 | otherwise, the key has no passphrase | `ok` | the key needs no passphrase, and every repository's host is approved |
 | otherwise, ssh-agent holds the key | `ok` | ssh-agent holds the key, and every repository's host is approved |
 | otherwise (the key may have a passphrase and ssh-agent does not hold it) | `ok` | factory run will ask for the key's passphrase once, at its terminal; every repository's host is approved (decision 8) |
 
-"Cannot be read now" is judged at check time, not from the registration; "may have a passphrase" is the transport's own judgement; "ssh-agent holds it" asks the agent of the shell that runs the check, as `factory run` started from that shell would.
+"Not a file now" is judged at check time, not from the registration; a survey that cannot be read makes `key` read "the factory's records could not be read" too; "may have a passphrase" is the transport's own judgement; "ssh-agent holds it" asks the agent of the shell that runs the check, as `factory run` started from that shell would.
 
 K-4. **The definitions checks.** After `key`, one check per `[[repository]]` of `factory.toml`, in its order, named `definitions:<name>`, read as `factory status` reads them (the survey at the published primary last fetched, with the runnable harnesses), without the machine's lock and without the network:
 
@@ -156,7 +158,7 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 | --- | --- | --- | --- |
 | A1 | K-1 | `factory::config_tests::{the_settings_parse, harnesses_and_sandbox_paths}` (E-1); `factory::sandbox_tests::the_arguments` rows with `tun` on for each shape (E-2) | planned |
 | A2 | K-1's purpose (U-1) | `factory::host_tests::a_nested_sandbox_needs_tun` (real, test first, design checkpoint): a harness the sandbox can see starts pasta, and bubblewrap inside it, refused without `tun` for want of the device and started with it | planned |
-| A3 | K-2, and the setting's path | `factory::check_tests::the_tun_probe` (real: the probe's finding when the device is missing, and the full check with `tun` on); the pinned probe lists (E-3, E-4, E-8); the binary's `the_production_sandbox_check_names_only_the_check_that_failed` with `tun` rows (E-11): the configuration reaches the start check's input and the host's settings | planned |
+| A3 | K-2, and the setting's path | `factory::check_tests::the_tun_probe` (real: the probe's finding when the device is missing with `tun` on and when it is there with `tun` off, and the full check with `tun` on); the pinned probe lists (E-3, E-4, E-8); the binary's `the_production_sandbox_check_names_only_the_check_that_failed` (E-11) and `check_is_given_the_sandbox_paths_the_configuration_names` (E-12): the configuration reaches the start check's input, the host's settings and `factory check`'s input | planned |
 | A4 | K-3 | `repository::keys::registry::tests::the_selected_key_readiness` (fresh state, a `FakeAgent` on Unix); `repository::read::credentials::tests::the_publication_authorities`; `factory::check_tests::the_setup_checks` (unit table) | planned |
 | A5 | K-4 to K-6 | `factory::check_tests::the_setup_checks`; `factory::check_tests::the_setup_facts_are_gathered` (a factory's data, store and clone in temporary directories); the binary's `check_reports_the_setup_checks_once_set_up` and `the_setup_rows_read_the_factory_s_own_data` | planned |
 | A6 | K-5 before setup | `tests/cli/factory.rs::factory_check_without_the_tools` and its golden (E-8); the binary's `check_answers_before_it_runs_and_reports_what_the_checks_found` (E-5): nothing created | planned |
@@ -164,7 +166,7 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 | A8 | K-8, K-10 | the final review reads the skill's factory mode and AGENTS.md against design Part G, the guard (`src/factory/guard.rs`) and the sandbox | planned |
 | A9 | K-9 | every test of `tests/cli/skills.rs`, by name (E-9) | planned |
 | A10 | K-11 | the amendments' diffs, each count and name grepped from the source | planned |
-| A11 | K-12 | `factory::worker_tests::the_clone_turns_off_git_maintenance` | planned |
+| A11 | K-12 | `factory::worker_tests::the_clone_is_local_only_and_commits_as_the_worker`, extended with the four settings (E-13) | planned |
 | A12 | AGENTS.md's gates | the static gates; the fast tier under Devenv; every SSH-harness target (the change reaches `src/repository/keys/` and `src/repository/transport/`); `git merge-tree --write-tree HEAD origin/main` clean | planned |
 | A13 | Review | the final whole-branch review on the most capable model, with a security lens on K-1, K-2, K-3 and K-12; one fix wave; its scoped re-review | planned |
 | A14 | Closure | the owner's approval; status `done`; `ticket close` | planned |
@@ -187,7 +189,8 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 
 - **The key check sees the checking shell's ssh-agent.** A dispatcher started from another shell may have another agent, or none.
 - **The key check cannot tell a key the host refuses, or a host whose key changed since its pin**: both need the network (decision 6).
-- **The key check reads "may have a passphrase" broadly**: an unencrypted key that is not in OpenSSH's format, and an RSA key that ssh-agent holds (the agent query knows Ed25519 and ECDSA keys), read as keys `factory run` will ask about; the row is `ok` either way (decision 8).
+- **The key check reads "may have a passphrase" broadly**: an unencrypted key that is not in OpenSSH's format, an RSA key that ssh-agent holds (the agent query knows Ed25519 and ECDSA keys) and a key file that is there but cannot be opened read as keys `factory run` will ask about; the row is `ok` (decision 8), and `factory run` then stops on a file it cannot open.
+- **The key check cannot tell a host whose approval the registry's reset voided from one never approved** beyond the reset's own reason: the reapproval marker covers every pin at once.
 - **After setup, `factory check` migrates the factory's registry as `factory status` does** (decision 9): run it with the build that runs the factory.
 - **`tun`'s cost** (decision 3): a worker can make tun devices in namespaces it owns and attach to a persistent tun or tap device of the factory's account.
 - **Factory mode files no tickets** (R-13): a worker names follow-up work in its comment, and a person files it.
@@ -196,7 +199,7 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 
 ## Open Questions
 
-None. The approval asks for: the three documents; the named edits E-1 to E-11, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins; the execution method; and the gate's SSH tier (every SSH-harness target, about 1 h 36 min, R-7).
+None. The approval asks for: the three documents; the named edits E-1 to E-13, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins; the execution method; and the gate's SSH tier (every SSH-harness target, about 1 h 36 min, R-7).
 
 ## Notes For Other Records At Approval
 
@@ -225,3 +228,6 @@ None. The approval asks for: the three documents; the named edits E-1 to E-11, a
 | Review round 1 | Factory mode left the rest of the skill (pushing, a PR, self-review, the last line) in force for a worker | ruling | K-8: only the section applies | `.agents/skills/working-on-a-ticket/SKILL.md` |
 | Review round 1 | Worker clones lack the settings that keep Git from writing a commit-graph, which the pack refuses | decision | K-12 (decision 10) | `src/factory/worker.rs:266-300`; `src/factory/setup.rs:940-948`; `src/factory/pack.rs:612-620` |
 | Review round 1 | A close might refuse a branch that adds `.manyhands/factory/` | settled | It does not: only canonical paths and declared-managed files are validated | `src/repository/integration/validate.rs:486-573` |
+| Review round 2, scoped re-review (revision 2) | 0 Blocking, 2 Important, 11 Minor; round 1's Blocking and Important findings resolved in substance | settled | All applied in revision 3, which has not been independently reviewed | revision 3 |
+| Review round 2 | `reapproval_required` is the registry's one reset marker, set when a corrupt registry is replaced, not a host whose key changed | ruling | K-3's reason names the reset | `src/repository.rs:5654-5672`; `src/repository/read/credentials.rs:298-312` |
+| Review round 2 | The binary's setup closure opens the service from `SSH_AUTH_SOCK`, so its test could ask the developer's agent | ruling | The test's factory selects no key or an unencrypted one, so no agent is asked (design Testing) | `src/repository.rs:5870` |
