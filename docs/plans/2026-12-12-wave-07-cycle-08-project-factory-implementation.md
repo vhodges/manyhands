@@ -8,7 +8,7 @@ manyhands_kind: document
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Land what this project's factory needs before it can run a ticket: `tun = true` and its probe, `factory check`'s key and definition checks, worker clones that keep Git from writing a commit-graph, this project's workflow and three agents, factory mode in the working-on-a-ticket skill, the `manyhands-factory` skill and AGENTS.md's rules for factory workers.
+**Goal:** Land what this project's factory needs before it can run a ticket: `factory check`'s key and definition checks, worker clones that keep Git from writing a commit-graph, this project's workflow and three agents, factory mode in the working-on-a-ticket skill, the `manyhands-factory` skill and AGENTS.md's rules for factory workers.
 
 **Architecture:** Changes to Cycle 07's and 07b's `config` (the key), `sandbox` (the bind), `host` (the setting's path), `stage` (the probe), `check` (the probe's target, the setup rows) and `worker` (the clone's settings); two public reads in `src/repository/keys/registry.rs` and `src/repository/read/credentials.rs`, with a crate-visible agent query in `src/repository/transport/agent.rs`; the CLI's `answer_check` and `check_data`; new files `.manyhands/factory/{workflow.toml,agents/*.md}`, `src/factory/project_tests.rs`, `src/repository/read/credentials_tests.rs`, `skills/manyhands-factory/SKILL.md` and its copy; edits to the working-on-a-ticket skill, the overview, autonomy and README, AGENTS.md, the RFC and the CLI contract.
 
@@ -16,11 +16,11 @@ manyhands_kind: document
 
 **Spec:** [Cycle 08 design](2026-12-12-wave-07-cycle-08-project-factory-design.md), under the [Cycle document](../Cycles/wave-07-cycle-08-project-factory.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5ef73`, design `efd73779`, plan `b156b588`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 1's design checkpoint and the final review (decision 14). Implementation: authorized, 2026-12-12 (decision 16). Named edits E-1 to E-13 are approved, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins (decision 13); any other edit to an existing test stops for the owner. Nothing has been run yet. The Cycle document's revision history says what each revision changed.
+Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5ef73`, design `efd73779`, plan `b156b588`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 1's design checkpoint and the final review (decision 14). Implementation: authorized, 2026-12-12 (decision 16). Named edits E-1 to E-13 are approved, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins (decision 13); any other edit to an existing test stops for the owner. Nothing has been run yet. The Cycle document's revision history says what each revision changed. Amended in execution on 2026-12-12 by decision 17 (revision 5: `tun` withdrawn after Task 1's design checkpoint failed; Tasks 1 and 2 withdrawn; workers skip the real-sandbox tests), not independently reviewed.
 
 ## Global Constraints
 
-**Precondition.** The owner has approved the three documents, the named test edits (design E-1 to E-13) and the execution method, and authorized implementation. Task 0 does not start before that.
+**Precondition.** The owner has approved the three documents, the named test edits (design E-1 to E-13; E-1 to E-4 and E-10 to E-12 withdrawn by decision 17) and the execution method, and authorized implementation. Task 0 does not start before that.
 
 **Roles.** The orchestrator runs the tasks, or dispatches one implementer per task and then a fresh reviewer, one at a time. It alone writes the ledger and ticket comments and publishes the ticket branch. Implementers never dispatch subagents and never edit ticket, comment or ledger files.
 
@@ -39,7 +39,7 @@ Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5
 - Task 11 runs, once each and in this order: the static gates; the fast tier with `--no-fail-fast` under Devenv; every SSH-harness target (the change reaches `src/repository/keys/` and `src/repository/transport/`: AGENTS.md's table, design R-7), each as `devenv shell -- cargo test --all-features --locked --test <target>`; the final review, its one fix wave and the fix wave's re-review; then only the tests whose code or tests changed after the gate run. The desktop tests known to fail under load are rerun alone by exact name and reported as such.
 - No real waits: every wait goes through an injected sleeper and every time through an injected clock.
 
-**Red first.** Task 1's nested-sandbox test runs red with the setting carried but not yet bound, before the bind; every other new test is written before its code and run red, as its task says (a test that names a field not yet there is red by not compiling, and the ledger says so). The ledger records each red run.
+**Red first.** Every new test is written before its code and run red, as its task says (a test that names a field not yet there is red by not compiling, and the ledger says so). The ledger records each red run.
 
 **Fixtures.** Factory directories, data directories, keys and repositories in temporary directories; scripted harnesses through `host_tests.rs`'s `scripted` (`/bin/sh -c`, with absolute paths to anything they run), never `tool_script`, whose folder the sandbox does not mount; keys made in the test; no test sets an environment variable in its own process; real-sandbox tests begin with `sandbox_or_skip`.
 
@@ -47,9 +47,9 @@ Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5
 
 **Intermediate commits.** Every commit compiles and passes the static gates and the tests it changed. New public items are re-exported where the design says (R-23), so they are reachable and need no dead-code attribute; an item that is private and only a later task calls carries `#[cfg_attr(not(test), expect(dead_code))]`, with a ledger line naming the task that removes the attribute.
 
-**Platforms.** New code compiles on every platform: CI runs `cargo test --lib` on Linux, macOS and Windows. The `tun` field and the bind live in `sandbox.rs` (module-wide `expect(dead_code)` off Linux) and `config.rs`; the probe lives in `stage.rs`'s Linux code; `selected_key_readiness`, `agent_holds`, `publication_authorities`, the setup rows and `prepare_worker`'s settings build everywhere. In `registry_tests.rs`, which builds everywhere, the `FakeAgent` rows are `#[cfg(unix)]` and an off-Unix row expects `NeedsPassphrase`.
+**Platforms.** New code compiles on every platform: CI runs `cargo test --lib` on Linux, macOS and Windows. `selected_key_readiness`, `agent_holds`, `publication_authorities`, the setup rows and `prepare_worker`'s settings build everywhere. In `registry_tests.rs`, which builds everywhere, the `FakeAgent` rows are `#[cfg(unix)]` and an off-Unix row expects `NeedsPassphrase`.
 
-**`unsafe`.** None new (Cycle 07's R-2): the probe opens the device with `OpenOptions`.
+**`unsafe`.** None new (Cycle 07's R-2).
 
 **Published reasons.** Every reason `factory check` shows is plain words: no `Debug` text, no OS message, no path, no key fingerprint.
 
@@ -69,11 +69,10 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 **Content.** Documents, comments and skills: one line per paragraph, no hard wrap; numbered lists without blank lines between items.
 
-**Ticket checkpoints.** The orchestrator adds a comment after Tasks 0, 2, 6 and 9, and at review-ready. Each covers every task since the last: its commits, the tests that ran, the red runs and any ruling. Comments are added from the main checkout with `manyhands-cli comment add --repo /home/vhodges/work/src/manyhands --id 01M91AMDW6D69V6X1Z3MVZVDBR --input <file> --non-interactive --json --request-id <ULID>`.
+**Ticket checkpoints.** The orchestrator adds a comment after Tasks 0, 1 (its design checkpoint and decision 17), 6 and 9, and at review-ready. Each covers every task since the last: its commits, the tests that ran, the red runs and any ruling. Comments are added from the main checkout with `manyhands-cli comment add --repo /home/vhodges/work/src/manyhands --id 01M91AMDW6D69V6X1Z3MVZVDBR --input <file> --non-interactive --json --request-id <ULID>`.
 
 ## Review Focus
 
-- **`tun` reaches the harness's sandbox only, and is checked both ways**: the bind follows `--dev /dev` in the `Harness` arm and nowhere else; the setting's path from `factory.toml` to the start check and the host; the probe fails when the device cannot be opened with `tun` on and when it is there with `tun` off; nested sandboxes start with it and not without. Tasks 1 and 2.
 - **The key check never prompts and never connects**: `selected_key_readiness` reads the registry, the key file's state now and its header, and asks only the local agent socket; a host that cannot be told fails; no reason names a path. Task 3.
 - **The setup rows never stop `factory run`, read the factory's own data, and say what the dispatcher would**: they are outside `CheckReport`; the closure opens `<factory>/data` only once both files exist and never the operator's; the definitions rows come from `survey_at`; `ready`'s rule. Tasks 4 and 5.
 - **A worker's clone cannot be refused for Git's own maintenance.** Task 6.
@@ -86,11 +85,11 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 | File | Task | Responsibility |
 | --- | --- | --- |
-| `src/factory/config.rs` (`tun`, the reader, the template), `config_tests.rs` (E-1); `src/factory/host.rs` (`SandboxSettings`, `Config`, `ScratchBuild`, `spawn_stage`, `ScratchWorker::spec`); `src/factory/sandbox.rs` (`SandboxSpec.tun`, `TUN_DEVICE`, the `Harness` arm); `src/factory/login.rs`; `src/factory/check.rs` (`CheckInput.tun`, the `ScratchBuild` literals); the binary's `dispatcher.rs` (`sandbox_settings`, both `CheckInput` literals), `dispatcher_tests.rs` (E-11, E-12); `sandbox_tests.rs` (E-2); `host_tests.rs` (the new real test, E-10); every literal of design F-6 and F-7 (E-4, E-10) | 1 | The `tun` setting (Part A) |
-| `src/factory/stage.rs` (`PROBES`, `ProbeTargets.tun`, the runner, the probe), `stage_tests.rs` (E-3); `src/factory/check.rs` (`probe_targets`, `ok_reason`, the module doc), `check_tests.rs` (E-4, `the_tun_probe`); `tests/cli/factory.rs` and the `factory_check` golden (E-8, the probe) | 2 | The `tun` probe (Part B) |
+| *withdrawn by decision 17* | 1 | The `tun` setting (Part A) |
+| *withdrawn by decision 17* | 2 | The `tun` probe (Part B) |
 | `src/repository/transport/agent.rs` (`agent_holds`), `transport/mod.rs` (the re-export); `src/repository/keys/registry.rs` (`KeyReadiness`, `selected_key_readiness`), `keys/mod.rs` (the re-export), `registry_tests.rs`; `src/repository/read/credentials.rs` (`publication_authorities`), `credentials_tests.rs` | 3 | The key's readiness and the hosts (Part C) |
 | `src/factory/check.rs` (`SetupFacts`, `HostState`, `gather_setup_facts`, `SetupCheck`, `setup_checks`, `setup_ready`), `src/factory/mod.rs` (the re-exports), `check_tests.rs` (`the_setup_checks`, `the_setup_facts_are_gathered`) | 4 | The setup rows (Parts C and D) |
-| the binary's `dispatcher.rs` (`CheckEnvironment.setup`, `answer_check`, `check_data`), `dispatcher_tests.rs` (E-5, E-6, E-7, `check_reports_the_setup_checks_once_set_up`, `the_setup_rows_read_the_factory_s_own_data`); `schemas/v1/factory_check.schema.json`; `tests/cli/factory.rs` and the golden (E-8, `key`) | 5 | The CLI (Part E) |
+| the binary's `dispatcher.rs` (`CheckEnvironment.setup` and its production literal, `answer_check`, `check_data`), `dispatcher_tests.rs` (E-5, E-6, E-7, `check_reports_the_setup_checks_once_set_up`, `the_setup_rows_read_the_factory_s_own_data`); `schemas/v1/factory_check.schema.json`; `tests/cli/factory.rs` and the golden (E-8) | 5 | The CLI (Part E) |
 | `src/factory/worker.rs` (`prepare_worker`), `worker_tests.rs` (E-13) | 6 | Worker clones (Part J) |
 | `.agents/skills/working-on-a-ticket/SKILL.md`; `AGENTS.md` | 7 | Factory mode and the worker rules (Parts G and I) |
 | `.manyhands/factory/workflow.toml`, `.manyhands/factory/agents/{implementer,reviewer,closer}.md`; `src/factory/project_tests.rs`, `src/factory/mod.rs` | 8 | This project's definitions (Part F) |
@@ -99,7 +98,7 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 | the ticket, the managed documents, the Wave 07 document | 11 | Gates, the final review, review-ready, closure, D-6's boxes |
 | `docs/plans/2026-12-12-wave-07-cycle-08-project-factory-execution.md` | 0 onward | The execution ledger |
 
-Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task 4 uses Task 3's reads; Task 5 uses Task 4's rows and Task 2's golden; Task 8's test reads Task 7's skill section; Task 9's example names Task 8's files; Task 10 uses all; Task 6 is independent. Nothing a task consumes is produced by a later task. The golden and the CLI test's names move twice, in Tasks 2 (`tun`, 25 rows) and 5 (`key`, 26), as Cycle 07b's moved for its two verbs.
+Dependencies (Tasks 1 and 2 withdrawn): Task 4 uses Task 3's reads; Task 5 uses Task 4's rows; Task 8's test reads Task 7's skill section; Task 9's example names Task 8's files; Task 10 uses all; Task 6 is independent. Nothing a task consumes is produced by a later task. The golden and the CLI test's names move once, in Task 5 (`key`, 25 rows).
 
 ### Task 0: Baseline, References, Ledger
 
@@ -112,17 +111,11 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 
 ### Task 1: The `tun` Setting (test first, design checkpoint)
 
-- [ ] **Step 1:** Write E-1's, E-11's and E-12's `tun` rows first (red: they name a field that is not there). Carry the setting without binding anything: `FactoryConfig.tun`, the reader, the template's two lines (design Part A); `SandboxSettings.tun`, `Config.tun`, `ScratchBuild.tun`, `CheckInput.tun` and `SandboxSpec.tun`, set from the configuration in `sandbox_settings` and both of the binary's `CheckInput` literals; every literal updated (E-4's literals, E-10). Run E-1, E-11 and E-12 by exact name: green.
-- [ ] **Step 2:** Write `factory::host_tests::a_nested_sandbox_needs_tun` (real; design Testing): two harness sandboxes, `tun` off and on, each running a `scripted` harness that starts the host's `pasta` with nested `bwrap` and `true` by absolute paths and writes the exit status and the start of the error output to its worktree. Run it: the `tun` off row passes (it fails, naming `/dev/net/tun`), the `tun` on row is red. Record the red run.
-- [ ] **Step 3:** Write `the_arguments`' `tun` rows (E-2): red. Add the bind to the `Harness` arm (design Part A, R-1). Run E-2 and Step 2's test: green.
-- [ ] **Step 3b (design checkpoint):** if the `tun` on row stays red with the bind in place, nested sandboxes cannot start in the factory's harness sandbox; record what the harness wrote in the ledger and stop for the owner (design U-1; decision 3 rests on it).
-- [ ] **Step 4:** Static gates; commit.
+*Withdrawn by decision 17*: its design checkpoint failed (the execution ledger's Design checkpoint; design A-1). Its uncommitted work was reverted.
 
 ### Task 2: The `tun` Probe
 
-- [ ] **Step 1:** Write `factory::check_tests::the_tun_probe` (real; design Testing): the probe stage in a scratch sandbox built with `tun` off and targets `tun: Some(true)`, and in one built with `tun` and targets `tun: Some(false)`, and the full check with `tun` on. Red.
-- [ ] **Step 2:** The probe (design Part B): `PROBES`, `ProbeTargets.tun` and its `Default`, the runner's twelfth `ran` and `findings` entries, `tun(targets)`, `probe_targets`, `ok_reason`, the module doc. Update E-3, E-4 (`NAMES`) and E-8's probe half (the CLI's names, its states by index, `factory_worker_probe_reports_as_its_last_line`, the golden regenerated from the row). Run Step 1's test and E-3, E-4 and E-8 by exact name: green.
-- [ ] **Step 3:** Static gates; commit; Task 2 ticket comment (Tasks 1 and 2, with the design checkpoint's record).
+*Withdrawn by decision 17.*
 
 ### Task 3: The Key's Readiness And The Hosts
 
@@ -139,7 +132,7 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 ### Task 5: The CLI
 
 - [ ] **Step 1:** Write the binary's `check_reports_the_setup_checks_once_set_up` (injected facts: the rows after the harness rows, in order; `ready` true with `key` `ok` and a served repository, false with either missing; before setup `ready` as before) and `the_setup_rows_read_the_factory_s_own_data` (the binary's own closure over temporary directories: neither file, one of the two, both). Red.
-- [ ] **Step 2:** `CheckEnvironment.setup` and the binary's own closure (design Part E); `answer_check` and `check_data`; the schema's descriptions. Update E-5, E-6, E-7 and E-8's `key` half (26 rows; the golden regenerated from the row). Run Step 1's tests and E-5 to E-8 by exact name: green.
+- [ ] **Step 2:** `CheckEnvironment.setup` and the binary's own closure (design Part E); `answer_check` and `check_data`; the schema's descriptions. Update E-5, E-6, E-7 and E-8 (25 rows, `key` last; the golden regenerated from the row). Run Step 1's tests and E-5 to E-8 by exact name: green.
 - [ ] **Step 3:** Static gates; commit.
 
 ### Task 6: Worker Clones
@@ -175,7 +168,7 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 ### Task 11: Gates, The Final Review, Review-Ready, Closure
 
 - [ ] **Step 1:** The static gates; the fast tier with `--no-fail-fast` under Devenv; every SSH-harness target, one by one. Record counts and times in the ledger.
-- [ ] **Step 2:** The final whole-branch review on the most capable model, with a security lens on the `tun` bind and probe, the key check and the worker clone's settings (A13); its one fix wave and a scoped re-review of the fix wave; the static gates and the tests whose code or tests changed, by name.
+- [ ] **Step 2:** The final whole-branch review on the most capable model, with a security lens on the key check and the worker clone's settings (A13); its one fix wave and a scoped re-review of the fix wave; the static gates and the tests whose code or tests changed, by name.
 - [ ] **Step 3:** `git merge-tree --write-tree HEAD origin/main` shows no conflict; the Cycle document's acceptance table filled by `document save` from the main checkout and published with `item sync`; the ticket status `review`; the review-ready comment; publish.
 - [ ] **Step 4:** After the owner's review approval: status `done`; `ticket close --prepare` from the main checkout, its preview shown to the owner, and `--confirm` on their go-ahead (it merges and publishes); D-6's boxes in the Wave 07 document, and the three documents promoted, with the owner, each after `poll once`.
 
@@ -183,8 +176,8 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 
 | Item | Task |
 | --- | --- |
-| K-1; A1, A2, A3's path; decision 3; R-1, R-20; U-1 | 1 |
-| K-2; A3; R-2, R-3 | 2 |
+| K-1, A1, A2, decision 3, R-1, R-20 (withdrawn); U-1 (settled: failed); decision 17 | 1 |
+| K-2, A3, R-2, R-3 (withdrawn) | 2 |
 | K-3's reads; A4; R-7, R-8, R-21 | 3 |
 | K-3, K-4, K-6's rule; A4, A5; decisions 6, 8, 9; R-4, R-5, R-6, R-22, R-23 | 4 |
 | K-5, K-6; A5, A6 | 5 |
