@@ -17,12 +17,13 @@ The skills are about using Manyhands. They contain no how-to for the desktop app
 | `manyhands-sharing-and-sync` | Shares an item with `item sync` and main with `repo sync`, receives others' work, shows both sides of a conflict and applies the one the person picks, and republishes a deleted branch. | Making work visible to collaborators or receiving theirs, or when a sync answers `recovery_required`, `remote_branch_deleted` or `busy`. |
 | `manyhands-polling-and-index` | Fetches what collaborators published with `poll once`, explains what a poll changes and leaves alone, retires completed local contexts after showing the person, sets the polling interval, and refreshes or rebuilds the index. | A list or status looks out of date, you need others' work, or a poll or index answer reports a problem. |
 | `manyhands-recovery` | Finds why a command answered `recovery_required` or `busy`, names the unfinished operation holding the work, and says which steps are the agent's and which go to the person. | A command says recovery is required, an operation is listed as unfinished, writes are refused for no visible reason, or `history_unknown` appears. |
+| `manyhands-factory` | Reads, writes and approves the factory's definitions (the workflow, queues and agents under `.manyhands/factory`), explains its local settings and this project's workflow as an example, and says which operating commands (`factory setup`, `check`, `run`, `stop`, `status`, `clear` and the rest) the agent runs alone, shows first or hands to the person. | Running agents on tickets: writing or approving definitions, setting up, checking or operating the factory, or when a command answers `platform_unsupported`, `factory_running`, `sandbox_unavailable` or `pull_request_mode`. |
 
 Minimum CLI version: 0.2.2
 
 Install `manyhands-cli` itself first: take it from the GitHub Releases page, https://github.com/vhodges/manyhands/releases, and follow "Installation and startup" in the `README.md` inside the release archive. This README covers installing the skills only.
 
-The table is ordered by use: the foundation, setup, working with items, sharing and upkeep, and what to do when something goes wrong. The version is a minimum, not an exact match: a newer `manyhands-cli` is fine. Check yours with `manyhands-cli --version`.
+The table is ordered by use: the foundation, setup, working with items, sharing and upkeep, what to do when something goes wrong, and running agents on tickets. The version is a minimum, not an exact match: a newer `manyhands-cli` is fine. Check yours with `manyhands-cli --version`.
 
 ### Which skill when
 
@@ -36,7 +37,7 @@ The agent works alone on reads and on routine work: creating and saving tickets,
 
 ## Install
 
-A skill is a directory. Install the whole set, never single skills: the task skills link to shared material in `manyhands-overview` with relative paths such as `../manyhands-overview/references/autonomy.md`, and those links work only when all eleven `manyhands-*` directories sit side by side in the same parent directory. A plain copy keeps them that way. Claude Code does not document symlinked skill directories; one may work, but verify it before relying on it.
+A skill is a directory. Install the whole set, never single skills: the task skills link to shared material in `manyhands-overview` with relative paths such as `../manyhands-overview/references/autonomy.md`, and those links work only when all twelve `manyhands-*` directories sit side by side in the same parent directory. A plain copy keeps them that way. Claude Code does not document symlinked skill directories; one may work, but verify it before relying on it.
 
 Pick the target for your agent runtime. Each runtime reads skills from the places in this table (names current as of this release; check the runtime's own documentation if they have changed):
 
@@ -63,7 +64,7 @@ For a project, use `<project>/.claude/skills/` (or `.agents/skills/`) as the tar
 
 ### Check that it worked
 
-List the installed directories and expect eleven, each holding a `SKILL.md` (use `~/.agents/skills/` or the project paths for the other targets; other skills may also live there, so list only ours):
+List the installed directories and expect twelve, each holding a `SKILL.md` (use `~/.agents/skills/` or the project paths for the other targets; other skills may also live there, so list only ours):
 
 ```sh
 ls -d ~/.claude/skills/manyhands-*
