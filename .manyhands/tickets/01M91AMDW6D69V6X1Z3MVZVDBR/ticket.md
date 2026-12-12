@@ -10,7 +10,7 @@ deps:
 cycle: '08'
 wave: '07'
 id: 01M91AMDW6D69V6X1Z3MVZVDBR
-title: 'Wave 07 Cycle 08: This project''s factory, and retiring the ticket loop'
+title: 'Wave 07 Cycle 08: This project''s factory: definitions, skills and checks'
 type: cycle
 status: open
 project: manyhands
