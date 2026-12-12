@@ -8,11 +8,11 @@ manyhands_kind: document
 
 Ticket: vh-pv168 (`01M91AMDW6D69V6X1Z3MVZVDBR`). Cycle document: [Cycle 08](../Cycles/wave-07-cycle-08-project-factory.md). Plan: [Cycle 08 implementation plan](2026-12-12-wave-07-cycle-08-project-factory-implementation.md).
 
-Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5ef73`, design `efd73779`, plan `b156b588`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 1's design checkpoint and the final review (decision 14). Implementation: authorized, 2026-12-12 (decision 16). Named edits E-1 to E-13 are approved, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins (decision 13); any other edit to an existing test stops for the owner. Nothing has been run yet. The Cycle document's revision history says what each revision changed.
+Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5ef73`, design `efd73779`, plan `b156b588`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 1's design checkpoint and the final review (decision 14). Implementation: authorized, 2026-12-12 (decision 16). Named edits E-1 to E-13 are approved, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins (decision 13); any other edit to an existing test stops for the owner. Nothing has been run yet. The Cycle document's revision history says what each revision changed. Amended in execution on 2026-12-12 by decision 17 (revision 5: `tun` withdrawn after Task 1's design checkpoint failed; workers skip the real-sandbox tests), not independently reviewed: "Amendments In Execution" below.
 
 ## Intent And Approval Boundary
 
-This design says how the Cycle document's contract K-1 to K-12 is built on Cycles 07 and 07b. It adds no verb, no result code, no data root and no `factory.toml` problem code; it adds one `factory.toml` key, one probe, two kinds of `factory check` row, two public library reads, four settings in a worker's clone, the definition files, a skill section, a skill and an AGENTS.md section. A finding that would change the contract, a decision or acceptance goes to the owner.
+This design says how the Cycle document's contract K-1 to K-12 is built on Cycles 07 and 07b. It adds no verb, no result code, no data root and no `factory.toml` problem code; it adds (after decision 17 withdrew the `tun` key and probe) two kinds of `factory check` row, two public library reads, four settings in a worker's clone, the definition files, a skill section, a skill and an AGENTS.md section. A finding that would change the contract, a decision or acceptance goes to the owner.
 
 ## Conventions
 
@@ -66,24 +66,11 @@ F-20. A close or a sync validates only `docs/**.md`, `.manyhands/tickets/**.md`,
 
 ## Part A: The `tun` Setting (K-1)
 
-- `FactoryConfig` gains `pub tun: bool`, false in `without_file`. The reader takes `"tun"` as it takes `nix_daemon` (a boolean, `WrongType` otherwise): `Reader::nix_daemon` becomes a boolean reader that names its key, or a twin `Reader::tun`. No new problem code.
-- The template gains, after `# nix_daemon = false`:
-
-```text
-## Whether a harness's sandbox gets the device /dev/net/tun, so that the agent's own work can start sandboxes with user-mode networking (pasta), as Manyhands' sandbox tests do. An agent can then make network devices in namespaces it owns, and attach to a persistent tun or tap device of this account. The default is false.
-# tun = false
-```
-
-- `SandboxSettings` and `Config` (`host.rs`) gain `tun: bool`, from `config.tun` in `sandbox_settings`; `ScratchBuild` and `CheckInput` gain `tun: bool`, from `config.tun` at both `CheckInput` literals of the binary (the start check and `factory check`). `SandboxSpec` gains `tun: bool`: `spawn_stage` and `ScratchWorker::spec` set it from their settings for every shape; `login.rs` sets false.
-- `bwrap_arguments`' `Harness` arm begins with `if spec.tun { args.bind("--dev-bind-try", TUN_DEVICE, TUN_DEVICE); }`, `TUN_DEVICE = "/dev/net/tun"` (R-1). It follows `--dev /dev` (`sandbox.rs:717`), so the private `/dev` does not hide it. The `Prepare`, `Pack` and `Login` arms ignore `tun`.
-- Every literal of F-6 and F-7 gains the field (E-10).
-- The setting's path is pinned in the binary's `the_production_sandbox_check_names_only_the_check_that_failed` (E-11): rows with `tun` true and false whose start closure records `input.tun`, and whose returned `SandboxSettings` has the same `tun`; and in `check_is_given_the_sandbox_paths_the_configuration_names` (E-12): `factory check`'s `CheckInput.tun` follows the configuration.
+*Withdrawn by decision 17* (Amendments In Execution, A-1).
 
 ## Part B: The `tun` Probe (K-2)
 
-- `PROBES` gains `"tun"` last (twelve). `ProbeTargets` gains `tun: Option<bool>` (`None` in `Default`); the runner's `ran` and `findings` arrays gain a twelfth entry: `targets.tun.is_some()` and `tun(targets)`.
-- `tun(targets)`, inside the sandbox, in safe code (the `terminal` probe's pattern, `stage.rs:1044-1050`): with `Some(true)`, `OpenOptions::new().read(true).write(true).open("/dev/net/tun")` failing is the finding "the tun device cannot be opened"; with `Some(false)`, `fs::symlink_metadata("/dev/net/tun")` succeeding is "the tun device is there". No `ioctl`, so no `unsafe` (Cycle 07's R-2 stands).
-- `probe_targets` sets `tun: Some(input.tun)`; `ok_reason("tun")` is "the tun device is there exactly when the settings say". The probe always runs, so it never reports "the probe had nothing to try" (R-2). It is in `factory run`'s start check, as every probe is (F-3, R-3). The module doc's "eleven probes" becomes twelve.
+*Withdrawn by decision 17* (A-1).
 
 ## Part C: The Key Check (K-3)
 
@@ -127,7 +114,7 @@ pub fn gather_setup_facts(service: &RepositoryService, store: &FactoryStore, con
 
 - `CheckEnvironment` gains `setup: &dyn Fn(&FactoryConfig, &Path) -> Option<SetupFacts>`. The binary's own: when K-5's two files exist, `RepositoryService::open_at(<factory>/data)`, `FactoryStore::open_existing`, `runnable_set` as `factory status` computes it, then `gather_setup_facts` at the clock's now; otherwise `None`, having created nothing. A failure to open either gives facts whose `key` and `serving` are `Err(())`. It never opens `service.data_directory()`.
 - `answer_check` appends `setup_checks(config, facts)` after the harness rows; `check_data(report, harnesses, setup)` sets `ready: report.ready && a_harness_is_usable(harnesses) && setup_ready(setup)`. Human output is unchanged in form.
-- `schemas/v1/factory_check.schema.json`: its descriptions name the `tun` probe, `key`, `definitions:<name>`, the widened `skipped` and `missing`, and the new `ready`; no shape change. `factory run`'s start check is untouched (F-3): it never sees `SetupCheck`s.
+- `schemas/v1/factory_check.schema.json`: its descriptions name `key`, `definitions:<name>`, the widened `skipped` and `missing`, and the new `ready`; no shape change. `factory run`'s start check is untouched (F-3): it never sees `SetupCheck`s.
 
 ## Part F: This Project's Definitions (K-7)
 
@@ -219,7 +206,7 @@ The skill's front matter and its normal and loop modes are unchanged, except tha
 2. **Definitions**: `workflow.toml`'s keys and `agents/<name>.md`'s front matter, conditions and placeholders; read with `agent list`, `agent show`, `agent check`, `queue list`, `queue show`; write with `agent add`, `agent save`, `queue add`, `queue save` (one JSON example each, against its schema, with its `--input` command); a write commits to the primary and publishes nothing (`repo sync` does); `queue add` answers `path_not_found` until `workflow.toml` exists; and a write on the machine that holds a factory directory approves what it wrote when the file it replaced was absent or the approved version, which is why the writes show and wait.
 3. **Approval**: `factory approve` lists what waits, with diffs; `factory approve --digest` is the person's.
 4. **This project's workflow, as an example to copy**: K-7's tables and the four files' paths, written as code, not links (a link outside the skills fails `skill_links_stay_inside_the_set_and_resolve`).
-5. **Local settings**: `factory.toml`'s keys, by name and purpose, `tun` and `nix_daemon` with their costs.
+5. **Local settings**: `factory.toml`'s keys, by name and purpose, `nix_daemon` with its cost, and that a worker cannot start a sandbox of its own (decision 17).
 6. **Operating the factory**: `setup`, `login`, `check`, `run` and its modes, `stop`, `status`, `follow`, `clear`, each with who runs it (decision 11).
 7. **A person's part**: putting a ticket in a queue, answering a `waiting` ticket, approving with `merge_approved`, each saved and published from the person's own clone (`ticket save`, `comment add`, `item sync`).
 8. **Rules**: never run Git, or anything, in a worker's folder or the factory's clones; never register the factory's clones in one's own data directory; the factory runs on Linux only.
@@ -237,12 +224,12 @@ A section after "Working on a ticket":
 This project's factory runs agents on tickets in its queue (`.manyhands/factory/`, the `manyhands-factory` skill). Each runs in a sandbox with its own clone and data directory and no remote or key. When your prompt says "Factory mode":
 
 - Follow the working-on-a-ticket skill's factory mode. "Dogfooding Workflow" and "Working on a ticket" above do not apply: there is no registered main checkout, nothing is fetched or published, and the dispatcher closes the ticket. Pass your clone as `--repo`.
-- Cargo still runs through Devenv: the factory gives workers the Nix daemon (`nix_daemon = true`) and `/dev/net/tun` (`tun = true`), which the fast tier's sandbox tests need.
+- Cargo still runs through Devenv: the factory gives workers the Nix daemon (`nix_daemon = true`). Run tests as `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test …`: no Manyhands sandbox can start inside a worker's, so the real-sandbox tests (those that begin with `sandbox_or_skip`) skip there instead of failing. Name the skipped tests in your evidence. A ticket that changes the factory's sandbox code (`src/factory/{sandbox,host,stage,check,login}*`) has those tests run outside the factory before its approval: say so in the review-ready comment.
 - The checks of each role (owner decision, 2026-12-12): the implementer, at review_ready, runs the static gates across the whole tree, the tests relevant to its change and the SSH targets the Development table selects by path; the reviewer reads the diff and the implementer's evidence and reruns by exact name only what it doubts; the closer runs the static gates and `git merge-tree`, and the relevant tests again only if main brought code since the review. The full suite and native CI run after merge.
 - Never dispatch native CI or push.
 ```
 
-`AGENTS.md:27` becomes: "Sessions inside the box of `scripts/ticket-loop` get `/dev/net/tun` from it, and factory workers from `tun = true`, so the sandbox tests can run there too."
+`AGENTS.md:26-27` becomes: "The fast tier's sandbox tests (Wave 07 Cycle 07) need Devenv's bubblewrap, passt and iproute2 and unprivileged user namespaces; under Devenv they fail rather than skip when the sandbox cannot start. They cannot start inside another bubblewrap sandbox, `scripts/ticket-loop`'s box or a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip."
 
 ## Part J: Worker Clones (K-12)
 
@@ -254,14 +241,6 @@ Library tests first; real-sandbox rows where the behaviour is the sandbox's; no 
 
 | Test | Layer | Pins |
 | --- | --- | --- |
-| `factory::config_tests::the_settings_parse` (E-1) | unit | `tun` false by default and in the template's parse |
-| `factory::config_tests::harnesses_and_sandbox_paths` (E-1) | unit table | `tun = true`, `tun = false`, `tun = "yes"` (`wrong_type`) |
-| `factory::sandbox_tests::the_arguments` (E-2) | unit | with `tun`: `Harness` binds `--dev-bind-try /dev/net/tun /dev/net/tun` first in its arm, after `--dev /dev`; `Prepare`, `Pack` and `Login` do not; without `tun`, every row as before |
-| `factory::host_tests::a_nested_sandbox_needs_tun` | real, test first, design checkpoint | a harness run through `host_tests.rs`'s `scripted` (`/bin/sh -c`, `:226-235`), given the absolute paths of the host's `pasta` and `bwrap` (as the kit finds them) and of `true` (found on `PATH`), runs `pasta --config-net -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev <true>` and writes its exit status and the start of its error output to its worktree: without `tun` it fails and its error output names `/dev/net/tun`; with `tun` it is 0 (U-1). Off Devenv (native CI), a `tun` row that fails without naming the device skips with its reason (R-20) |
-| `factory::stage_tests::the_probe_sees_the_host` (E-3) | unit | the twelfth probe and its target |
-| `factory::check_tests::{the_sandbox_hides_the_host, a_check_is_skipped_when_one_it_needs_did_not_pass}` (E-4) | real and unit | `NAMES` with `tun`; the probe `ok` with `tun` off |
-| `factory::check_tests::the_tun_probe` | real | the probe stage in a scratch sandbox built with `tun` off and targets `tun: Some(true)` finds "the tun device cannot be opened", and in one built with `tun` and targets `tun: Some(false)` finds "the tun device is there" (as `a_weakened_sandbox_shows_its_hazards` builds them); the full check with `tun` on: `tun` `ok` |
-| binary `the_production_sandbox_check_names_only_the_check_that_failed` (E-11) and `check_is_given_the_sandbox_paths_the_configuration_names` (E-12) | unit table | `tun` true and false reach the start closure's `CheckInput`, the returned `SandboxSettings` and `factory check`'s `CheckInput` |
 | `repository::keys::registry::tests::the_selected_key_readiness` (a new test in `registry_tests.rs`) | unit table | none selected; a key file removed after its registration (`Unreadable`); a key registered while missing whose file now exists (read as it is now); an unencrypted key; an encrypted key with no agent (`with_agent_socket_for_testing(None)`); on Unix, a `FakeAgent` that lacks it and one that holds it; off Unix, an encrypted key is `NeedsPassphrase` |
 | `repository::read::credentials::tests::the_publication_authorities` (a new `credentials_tests.rs`, attached as `mod tests` the way `status.rs` attaches `status_tests.rs`) | unit table | an scp-form URL (port 22), an `ssh://` URL with a port, a `pushurl` on another host (two), no publication remote and a URL that is not SSH (errors) |
 | `factory::check_tests::the_setup_checks` | unit table | every row of K-3 and K-4's tables, each `SkipReason`, `PauseReason`, `HostState` and `KeyReadiness` sentence, an agent `factory.toml` names that the set does not define, the facts unreadable, no reason holding a path, and `setup_ready` |
@@ -272,39 +251,39 @@ Library tests first; real-sandbox rows where the behaviour is the sandbox's; no 
 | binary `check_is_ready_when_the_sandbox_and_one_harness_pass` (E-6) | unit | the count with `key`; `ready` before setup as before |
 | binary `check_reports_the_setup_checks_once_set_up` | unit | injected facts: the rows after the harness rows, `ready` with and without `key` `ok` and a served repository |
 | binary `the_setup_rows_read_the_factory_s_own_data` | unit | the binary's own `setup` closure over temporary directories: neither file, one of the two (`None`, nothing created), both (facts read from `<factory>/data`, the operator's data directory untouched); its factory selects no key or an unencrypted one, so the closure, which opens its service from the environment, never asks an agent (Part C asks only about a key that may have a passphrase) |
-| `tests/cli/factory.rs::{factory_check_without_the_tools, factory_worker_probe_reports_as_its_last_line}` (E-8) | CLI | 26 rows: `tun` among the probes and `key` last, `skipped`; the twelve probe names; the golden |
+| `tests/cli/factory.rs::factory_check_without_the_tools` (E-8) | CLI | 25 rows: `key` last, `skipped`; the golden |
 | `tests/cli/skills.rs` (E-9) | CLI | the twelve skills, the README, every command catalogued, every JSON example, the links, and the autonomy columns of every verb in `AUTONOMY` |
 
 ## Named Edits To Pre-Existing Tests
 
-- E-1. `factory::config_tests::{the_settings_parse, harnesses_and_sandbox_paths}`: the `FactoryConfig` literals (`config_tests.rs:81`, `:109`) gain `tun: false`; `harnesses_and_sandbox_paths` gains `tun` rows, and its `outcome()` formats `tun` beside `nix_daemon` (`:815-857`).
-- E-2. `factory::sandbox_tests::{the_arguments, the_environment}`: their `SandboxSpec` literals gain `tun: false`; `the_arguments` gains the `tun` rows.
-- E-3. `factory::stage_tests::the_probe_sees_the_host`: the `ProbeTargets` literal (`:1425`) gains `tun`, the order list gains `tun`, and the list of probes that do not run with no target gains it.
-- E-4. `factory::check_tests::{the_sandbox_hides_the_host, a_check_is_skipped_when_one_it_needs_did_not_pass}`: `NAMES` gains `tun` (19); the `CheckInput` and `ScratchBuild` literals (`:102`, `:286`) gain `tun: false`.
+- E-1. *Withdrawn by decision 17.* `factory::config_tests::{the_settings_parse, harnesses_and_sandbox_paths}`: the `FactoryConfig` literals (`config_tests.rs:81`, `:109`) gain `tun: false`; `harnesses_and_sandbox_paths` gains `tun` rows, and its `outcome()` formats `tun` beside `nix_daemon` (`:815-857`).
+- E-2. *Withdrawn by decision 17.* `factory::sandbox_tests::{the_arguments, the_environment}`: their `SandboxSpec` literals gain `tun: false`; `the_arguments` gains the `tun` rows.
+- E-3. *Withdrawn by decision 17.* `factory::stage_tests::the_probe_sees_the_host`: the `ProbeTargets` literal (`:1425`) gains `tun`, the order list gains `tun`, and the list of probes that do not run with no target gains it.
+- E-4. *Withdrawn by decision 17.* `factory::check_tests::{the_sandbox_hides_the_host, a_check_is_skipped_when_one_it_needs_did_not_pass}`: `NAMES` gains `tun` (19); the `CheckInput` and `ScratchBuild` literals (`:102`, `:286`) gain `tun: false`.
 - E-5. The binary's `check_answers_before_it_runs_and_reports_what_the_checks_found`: the exact data and lines gain the `key` row, `skipped`.
 - E-6. The binary's `check_is_ready_when_the_sandbox_and_one_harness_pass`: `checks.len() == 2 + harnesses.len()`.
 - E-7. The binary's `check_with` helper (`dispatcher_tests.rs:1048`): its `CheckEnvironment` literal gains a `setup` closure that answers `None`; the tests that use it compare fields, not the whole input.
-- E-8. `tests/cli/factory.rs::{factory_check_without_the_tools, factory_worker_probe_reports_as_its_last_line}` and the golden `factory_check.json`: 26 names, `tun` at 18 after `nix_store` and `key` at 25 after the harness rows; states by index (with the test's empty `PATH`: `0..3` and `19..25` `missing`, every other row `skipped`, `key` included); the twelve probe names.
+- E-8. `tests/cli/factory.rs::factory_check_without_the_tools` and the golden `factory_check.json`: 25 names, `key` at 24 after the harness rows; states by index (with the test's empty `PATH`: `0..3` and `18..24` `missing`, every other row `skipped`, `key` included). (Revision 4's `tun` half and `factory_worker_probe_reports_as_its_last_line` are withdrawn by decision 17.)
 - E-9. `tests/cli/skills.rs`: `DESIGNED_SKILLS` gains `manyhands-factory`, `the_set_is_the_eleven_designed_skills` is renamed `the_set_is_the_designed_skills`, and `AUTONOMY` gains the five operating verbs of Part H.
-- E-10. The literals of F-6 and F-7 outside the tests above (`host_tests.rs:331`, `:2774`, `end_to_end_tests.rs:1194`, `sandbox_support.rs:121`, `login_tests.rs:944`, the binary's `dispatcher_tests.rs:1587`): the new fields, each in the task that adds them.
-- E-11. The binary's `the_production_sandbox_check_names_only_the_check_that_failed`: rows with `tun` true and false, its start closure recording `input.tun`, and the returned settings' `tun` checked.
-- E-12. The binary's `check_is_given_the_sandbox_paths_the_configuration_names` (`dispatcher_tests.rs:1277`): a configuration with `tun = true`, and `input.tun` checked.
+- E-10. *Withdrawn by decision 17.* The literals of F-6 and F-7 outside the tests above (`host_tests.rs:331`, `:2774`, `end_to_end_tests.rs:1194`, `sandbox_support.rs:121`, `login_tests.rs:944`, the binary's `dispatcher_tests.rs:1587`): the new fields, each in the task that adds them.
+- E-11. *Withdrawn by decision 17.* The binary's `the_production_sandbox_check_names_only_the_check_that_failed`: rows with `tun` true and false, its start closure recording `input.tun`, and the returned settings' `tun` checked.
+- E-12. *Withdrawn by decision 17.* The binary's `check_is_given_the_sandbox_paths_the_configuration_names` (`dispatcher_tests.rs:1277`): a configuration with `tun = true`, and `input.tun` checked.
 - E-13. `factory::worker_tests::the_clone_is_local_only_and_commits_as_the_worker` (`worker_tests.rs:196`): the clone's local configuration checked for the four settings of Part J.
 
 ## Document Amendments
 
-- D-1. RFC "Workers" (the sandbox, and Cycle 07's amendment): with `tun = true` the harness's sandbox, and only it, binds the host's `/dev/net/tun` after its private `/dev` (decision 3, K-1), with the cost; the start-check sentence of Cycle 07's amendment ("from `sandbox` through `nix_store`", RFC line 334) now runs through `tun`; worker clones' four Git settings (K-12). Dated, by Cycle 08.
-- D-2. RFC "The factory directory" (`factory.toml`'s keys, where `nix_daemon` is described): `tun`, a boolean, false when absent, `wrong_type` otherwise.
-- D-3. RFC "Safety rails, notices and operating commands" (`factory check`, and Cycles 07's and 07b's amendments, RFC lines 393 and 395): the `tun` probe and the start check; `key` and `definitions:<name>`, before and after setup, local only; the widened `skipped` and `missing`; `ready`; that after setup the check opens the factory's data and store as `factory status` does (decision 9). The sentence that the definition and key checks wait for Cycle 08 is superseded.
-- D-4. CLI contract: the `factory check` row and Cycle 07b's amendment of it (the twelve probes, the two new kinds of row, the widened states, `ready`, before and after setup, the golden's 26 rows), and `factory run`'s start-check sentence with `sandbox_unavailable` (`cli-contract.md:1126`).
+- D-1. RFC "Workers" (the sandbox, and Cycle 07's amendment): worker clones' four Git settings (K-12); and that no Manyhands sandbox that uses the network can start inside a worker's (or any bubblewrap sandbox), so a worker's real-sandbox tests skip (decision 17). Dated, by Cycle 08. (Revision 4's `tun` text is withdrawn.)
+- D-2. *Withdrawn by decision 17.* RFC "The factory directory" (`factory.toml`'s keys, where `nix_daemon` is described): `tun`, a boolean, false when absent, `wrong_type` otherwise.
+- D-3. RFC "Safety rails, notices and operating commands" (`factory check`, and Cycles 07's and 07b's amendments, RFC lines 393 and 395): `key` and `definitions:<name>`, before and after setup, local only; the widened `skipped` and `missing`; `ready`; that after setup the check opens the factory's data and store as `factory status` does (decision 9). The sentence that the definition and key checks wait for Cycle 08 is superseded.
+- D-4. CLI contract: the `factory check` row and Cycle 07b's amendment of it (the two new kinds of row, the widened states, `ready`, before and after setup, the golden's 25 rows).
 - D-5. RFC "Skills and documents": factory mode added beside loop mode until Cycle 08b removes loop mode and the script; the `manyhands-factory` skill delivered; "Suggested Cycles" and "Required evidence": Cycle 8 split, the evidence Cycle 08b's.
 - D-6. The Wave 07 document (a managed document, `01M91C19HE0264MV1QH1CP7ZJ7`): at approval, Cycle 08's section to this Cycle's scope, a Cycle 08b section, and the Theme's and the dependency sentence's counts; at the close, Cycle 08's boxes. Each saved and promoted with the owner.
 
 ## Rulings
 
-- R-1. **`--dev-bind-try`, in the `Harness` arm only.** Every harness sandbox runs under pasta, which needs the host's device itself (F-6), so a harness sandbox never starts without it; `-try` only keeps a missing device from becoming bubblewrap's own error. Cost if wrong: none.
-- R-2. **The `tun` probe always runs** and checks absence when `tun` is off, as `nix_store` checks the daemon's socket. Cost: one more probe line for every machine.
-- R-3. **The `tun` probe is in `factory run`'s start check**, as every probe is. Cost: a factory with `tun = true` whose sandbox cannot open the device does not start, which is the point.
+- R-1. *Withdrawn by decision 17.* **`--dev-bind-try`, in the `Harness` arm only.** Every harness sandbox runs under pasta, which needs the host's device itself (F-6), so a harness sandbox never starts without it; `-try` only keeps a missing device from becoming bubblewrap's own error. Cost if wrong: none.
+- R-2. *Withdrawn by decision 17.* **The `tun` probe always runs** and checks absence when `tun` is off, as `nix_store` checks the daemon's socket. Cost: one more probe line for every machine.
+- R-3. *Withdrawn by decision 17.* **The `tun` probe is in `factory run`'s start check**, as every probe is. Cost: a factory with `tun = true` whose sandbox cannot open the device does not start, which is the point.
 - R-4. **The key and definition checks are `SetupCheck` rows outside `CheckReport`**, so the start check never sees them (F-3), as Cycle 07b kept its harness rows outside. Cost: a third list in `check_data`.
 - R-5. **"Set up" is the registry and the store both existing**, and the check opens them as `factory status` does (decision 9). Cost: Known Limit.
 - R-6. **The definitions rows reuse `survey_at`**, so `factory check` says what the dispatcher and `factory status` would. Cost: the survey also lists tickets, which the rows do not use.
@@ -321,14 +300,14 @@ Library tests first; real-sandbox rows where the behaviour is the sandbox's; no 
 - R-17. **AGENTS.md's worker section is the one place** that says what changes for a worker and what each role checks; factory mode names it and does not restate it (G-0, G-11), and the `manyhands-factory` skill names AGENTS.md as code, not as a link. Cost: none.
 - R-18. **No new integration target and no SSH case.** Cost: none.
 - R-19. **No `changed_since` condition and no agent named in another's filter**, so an OpenCode implementer is one more file with the implementer's `take` (decision 4). Cost: none.
-- R-20. **The nested-sandbox test skips off Devenv** when the outer sandbox starts and the nested ones cannot for another reason than the device (a host's own policy, such as Ubuntu's restriction of unprivileged user namespaces): it reads `MANYHANDS_REQUIRE_SANDBOX` itself, as `sandbox_support` does, and skips with its reason only when that is not `1` and the `tun` row's error output does not name `/dev/net/tun`; under Devenv it fails. Cost: native CI may not show it.
+- R-20. *Withdrawn by decision 17.* **The nested-sandbox test skips off Devenv** when the outer sandbox starts and the nested ones cannot for another reason than the device (a host's own policy, such as Ubuntu's restriction of unprivileged user namespaces): it reads `MANYHANDS_REQUIRE_SANDBOX` itself, as `sandbox_support` does, and skips with its reason only when that is not `1` and the `tun` row's error output does not name `/dev/net/tun`; under Devenv it fails. Cost: native CI may not show it.
 - R-21. **The key's file is judged now**, by `private_key_source_state`, not by the state stored at its registration (F-10). Cost: one `metadata` call; a file that is there and cannot be opened reads as a passphrase key (a Known Limit).
 - R-22. **A host that cannot be told is `failed`** (`HostState::Unknown`), so a repository with no publication remote or a URL that is not SSH never passes `key` silently. Cost: none.
 - R-23. **Visibility**: `KeyReadiness` is re-exported from `keys/mod.rs`, and `SetupFacts`, `HostState`, `SetupCheck`, `setup_checks`, `setup_ready` and `gather_setup_facts` from `src/factory/mod.rs`, so the binary uses them and no `expect(dead_code)` is needed on a reachable item. Cost: none.
 
 ## Unverified
 
-- U-1. **Nested pasta, and bubblewrap inside it, start in a harness sandbox that has `/dev/net/tun`.** By reading: bubblewrap blocks nested user namespaces only with `--disable-userns`, which is not used; the seccomp program refuses only the keyring calls, x32 and other architectures; a new user namespace has a full capability set inside it. Not settled by reading: a nested `/proc` mount and pasta's namespace set-up under locked mounts, and a host's own policy. Task 1's test settles it first; if the `tun` row fails, the Cycle stops for the owner, since decision 3 rests on it.
+- U-1. *Settled at Task 1's design checkpoint: they do not* (decision 17, A-1). **Nested pasta, and bubblewrap inside it, start in a harness sandbox that has `/dev/net/tun`.** By reading: bubblewrap blocks nested user namespaces only with `--disable-userns`, which is not used; the seccomp program refuses only the keyring calls, x32 and other architectures; a new user namespace has a full capability set inside it. Not settled by reading: a nested `/proc` mount and pasta's namespace set-up under locked mounts, and a host's own policy. Task 1's test settles it first; if the `tun` row fails, the Cycle stops for the owner, since decision 3 rests on it.
 - U-2. **Devenv in a worker with the Nix daemon.** It cannot run here (the planning account is trusted, so `nix_daemon = true` refuses); Cycle 08b's first run settles it.
 - U-3. **`claude --model sonnet` and `opencode run -m openai/gpt-6.2-sol` under the factory's logins.** The names are Claude Code's alias and the entry `opencode models` listed for the owner's login on 2026-12-12; Cycle 08b's first runs settle them.
 - U-4. **Each harness reads the files the prompt names.** Both read files in the working directory; whether either also loads `.claude/skills` or AGENTS.md on its own does not matter (R-12). Cycle 08b's first runs settle it.
@@ -346,10 +325,10 @@ Library tests first; real-sandbox rows where the behaviour is the sandbox's; no 
 
 ## Risks
 
-- **The fast tier inside a worker** may still fail for a reason the planning machine cannot show (Devenv in the sandbox, U-2; tests that probe the host from inside the harness's namespace). Cycle 08b's first run shows it, with this Cycle's documents to amend.
+- **The fast tier inside a worker** skips its real-sandbox tests (decision 17) and may still fail for a reason the planning machine cannot show (Devenv in the sandbox, U-2; tests that probe the host from inside the harness's namespace). Cycle 08b's first run shows it, with this Cycle's documents to amend.
 - **A worker's memory**: a build in a worker shares the dispatcher's cgroup (vh-bd835); Cycle 08b runs one implementer at first.
 - **Skill drift** between `skills/` and `.agents/skills/` (R-15).
 
 ## Amendments In Execution
 
-None yet.
+- A-1 (2026-12-12, decision 17). Task 1's design checkpoint (U-1) failed: with the bind, a nested pasta starts, but the bubblewrap it starts cannot map its user namespace (`bwrap: setting up uid map: Operation not permitted`). Hand experiments (the execution ledger's Design checkpoint) showed the same for every outer bubblewrap tried, with or without `--cap-drop ALL`, `--cap-add ALL`, `--unshare-user` or an outer pasta, and the real test `factory::check_tests::the_sandbox_hides_the_host` failing with that reason inside a box like the loop's and one like the factory's harness sandbox, while passing at top level: inside bubblewrap `no_new_privs` holds and pasta's command keeps only `CAP_NET_BIND_SERVICE`, `CAP_NET_ADMIN` and `CAP_SYS_ADMIN`. The real-sandbox tests' shared start check (`sandbox_starts`, `src/factory/host.rs:2112`) starts both a `Pack`-shaped and a `Harness`-shaped sandbox, so in a worker every real-sandbox test skips, not only the network-using ones. Withdrawn: Parts A and B, R-1 to R-3, R-20, E-1 to E-4, E-10 to E-12, D-2, the `tun` parts of D-1, D-3, D-4 and E-8, and plan Tasks 1 and 2. Part I's AGENTS.md text now has workers run tests with `MANYHANDS_REQUIRE_SANDBOX=0` and corrects the loop sentence. Task 1's uncommitted work was reverted (kept as a diff in the controller's scratchpad, not in the repository).
