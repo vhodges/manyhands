@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-d0s9y (`01M9EE16APYM6HHEE4M2N6DSK2`). Cycle document: [Cycle 07b](../Cycles/wave-07-cycle-07b-harnesses-and-logins.md). Plan: [Cycle 07b implementation plan](2026-12-11-wave-07-cycle-07b-harnesses-and-logins-implementation.md).
 
-Status: **approved**, 2026-12-11 (decision 17): revision 4 (Cycle document `10939956`, design `fd4f4bd5`, plan `c49303b7`), with the approval's edits in revision 5. Revisions 1 to 3 had independent reviews; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 4 and 6 and the final review (decision 19). Implementation: authorized, 2026-12-11 (decision 20). Named edits E-1 to E-12 are approved, and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins (decision 18); any other edit to an existing test stops for the owner. Nothing has been run.
+Status: **approved**, 2026-12-11 (decision 17): revision 4 (Cycle document `10939956`, design `fd4f4bd5`, plan `c49303b7`), with the approval's edits in revision 5. Revisions 1 to 3 had independent reviews; revisions 4 and 5 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for the design checkpoints of Tasks 4 and 6 and the final review (decision 19). Implementation: authorized, 2026-12-11 (decision 20). Named edits E-1 to E-12 are approved, and in advance any edit that only adds this Cycle's names, fields or rows to what a test pins (decision 18); any other edit to an existing test stops for the owner. Implemented 2026-12-11 and review-ready at `cda6e8d5`; what execution changed is in "Amendments In Execution" below.
 
 ## Intent And Approval Boundary
 
@@ -331,3 +331,16 @@ Library tests first; real-sandbox rows where the behaviour is the sandbox's; no 
 - The harnesses change their flags, files, events and messages without notice; decision 7 lets `factory.toml` follow them.
 - U-1: a sign-in program that needs a controlling terminal would need `--new-session` dropped from the login shape (an owner question).
 - Codex's renewal race (decision 5) shows only under concurrent Codex workers.
+
+## Amendments In Execution
+
+Recorded at review-ready, 2026-12-11; the execution ledger (`docs/plans/2026-12-11-wave-07-cycle-07b-harnesses-and-logins-execution.md` on the ticket branch) holds each in full. Not independently reviewed as a document.
+
+- **The design checkpoints.** Task 4: a real-sandbox experiment through pasta and bubblewrap confirmed Part C's hand-over (the private file in the control folder, read and removed by `launch`, the pipe to `--args` right after `--clearenv`); the checkpoint review added rows for `launch` failing to get the token, the file removed on every path a stage ends (the `Stage` owns it), and an environment check that names the harness by its process name. Task 6 (U-1): the owner ran `claude setup-token` and `opencode --standalone auth login` to completion in the login shape on their own terminal; `--new-session` stays (R-19); Codex was skipped (decision 21).
+- **Rulings.** P-1: the verb and data-root counts move in two steps (102 and 95 after Task 6, 103 and 96 after Task 8). T1-1: one binary test red from Task 1 until Task 2's login rule. T2-1: the home sources' refusal is stricter than K-4's words in two places, as `prepare`'s binds need. T4-1: the host removes the hand-over file when the stage completes or is dropped, never at the spawn. T8-1: one assertion added to a pre-existing test for this Cycle's verb. T8-2: `factory follow` splits lines at `\n` only. F-1: no second fix wave; one RFC sentence (a custom login file named `auth.lock`) left to the owner.
+- **Part B.** A not-yet-existing credential file is judged on its resolved path too, through the longest existing ancestor (a linked `~/.claude`).
+- **Part E, from the real run and the final review.** The token prompt names the long-lived token the login command printed after the sign-in, not the sign-in page's code; the answer is trimmed of white space; `SIGQUIT` ends the sign-in as `SIGTERM` does; a guard restores the terminal's mode on a panic; human output heads `unlock_failed` and `busy` with the sign-in's own words; a custom `login.files` entry named `auth.lock` is refused.
+- **Part G.** The idle end comes at exactly 10 waits; `open_log` refuses anything but a regular file before opening it; Claude's `rate_limit_event` line renders as `rate limit: <status>`.
+- **Platforms.** Items dead off Linux in Tasks 5 and 7 and the final review gated or expected; new `unsafe` only in the three allowed files.
+- **Unverified items.** U-1 shown for Claude Code and OpenCode; U-5 and U-7 shown by the real run; U-2, U-3, U-4, U-6 and U-8 stay for Cycle 08; U-9 shown for Claude Code only.
+
