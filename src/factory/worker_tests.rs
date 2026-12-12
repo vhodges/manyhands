@@ -228,6 +228,21 @@ fn the_clone_is_local_only_and_commits_as_the_worker() {
         clone.refname_to_id("refs/heads/main").unwrap(),
         dispatch.world.clone_tip("refs/heads/main").unwrap()
     );
+    // The four settings of `factory setup`, in the clone's own configuration
+    // (K-12): Git then never writes the commit-graph the pack refuses.
+    let local = clone
+        .config()
+        .unwrap()
+        .open_level(git2::ConfigLevel::Local)
+        .unwrap();
+    assert_eq!(local.get_i64("gc.auto").unwrap(), 0);
+    for key in [
+        "maintenance.auto",
+        "gc.writeCommitGraph",
+        "fetch.writeCommitGraph",
+    ] {
+        assert!(!local.get_bool(key).unwrap(), "{key} is false");
+    }
 
     let service = RepositoryService::open_at(&request.data_directory())
         .unwrap()

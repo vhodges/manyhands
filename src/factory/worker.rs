@@ -27,13 +27,14 @@ use std::{
     time::Duration,
 };
 
-use git2::{BranchType, Oid, Repository};
+use git2::{BranchType, ConfigLevel, Oid, Repository};
 
 use super::{
     ExchangeBounds, FactoryIdentity, WorkerFolders,
     home::{HomePlan, fill_home},
     pack::{PackError, check_clone, objects_to_return, write_pack},
     sandbox::MOUNTS_IN_SANDBOX,
+    setup::keep_git_from_the_commit_graph,
 };
 use crate::{
     canonical::ItemId,
@@ -228,7 +229,8 @@ pub trait WorkerHost {
 /// made and an imported login's import run); `repo` is initialised with its `HEAD` set to the
 /// primary explicitly (a global `init.defaultBranch` would otherwise name
 /// it); `in/pack` is indexed into it and each ref of `in/refs` set; the
-/// primary is checked out; the worker's identity is written to the clone's own
+/// primary is checked out; the worker's identity and the four settings that
+/// keep Git from writing a commit-graph (K-12) are written to the clone's own
 /// configuration; the clone is registered in `data` with publication off; the
 /// ticket's worktree is opened; and `out/run` is written with the run's ID.
 /// A call that stops before its end leaves no `out/run`.
@@ -276,6 +278,13 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
             initials: InitialsChange::Unchanged,
             expected: None,
         })
+        .map_err(failed(failure))?;
+    // Git writes no commit-graph in the clone on its own (K-12): the pack
+    // refuses one. The settings are plain keys, not configuration includes.
+    Repository::open(&root)
+        .and_then(|repository| repository.config())
+        .and_then(|config| config.open_level(ConfigLevel::Local))
+        .and_then(|mut local| keep_git_from_the_commit_graph(&mut local))
         .map_err(failed(failure))?;
     let enabled = service
         .enable_direct_with(
