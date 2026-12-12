@@ -54,6 +54,8 @@ No test the plan mandates asserts nothing, and no task duplicates another's logi
 - Ruling P-2: an edit that only adds a field to a struct literal (E-4's and E-10's literals, `sandbox_support.rs`, the `settings` helpers) is checked by `cargo clippy --all-targets` compiling it, not by running every test that uses the literal; the tests a step wrote or changed run by name — AGENTS.md's Testing Strategy — cost if wrong: a literal that compiles with a wrong value, which the tests that read the field catch.
 - Ruling P-3: Task 2 also runs `factory::check_tests::a_weakened_sandbox_shows_its_hazards` and `factory::check_tests::a_probe_that_found_a_hazard_fails_its_check` by name: they are generic over `PROBES`, whose code Task 2 changes — cost if wrong: two real-sandbox runs.
 
+- Ruling P-4 (2026-12-12, after decision 17): the plan's task numbers are kept; Tasks 1 and 2 stay in the plan marked withdrawn, and execution continues at Task 3 from `eb10a157` — renumbering would break every cross-reference in the three documents — cost if wrong: none.
+
 ## Tests By Task
 
 Pre-existing tests each task runs by exact name (beyond the tests it writes):
@@ -71,12 +73,16 @@ Pre-existing tests each task runs by exact name (beyond the tests it writes):
 ## Tasks
 
 - Task 0: complete (ledger commit below; status `in_progress`; Task 0 comment).
+- Task 1: withdrawn by decision 17 after its design checkpoint failed (below). Its implementer's work (Steps 1 to 3, uncommitted, 14 files) was reverted with `git checkout -- src/`; the diff is kept in the controller's scratchpad as `task1-tun-withdrawn.diff`, not in the repository.
+- Task 2: withdrawn by decision 17.
 
 ## Dead code
 
 ## Red runs
 
 ## Design checkpoint
+
+- Decision 17 (the owner, 2026-12-12): `tun` is withdrawn, and workers run tests with `MANYHANDS_REQUIRE_SANDBOX=0` so the real-sandbox tests skip there, named in the run's evidence; a ticket that changes the factory's sandbox code has them run outside the factory before approval; AGENTS.md's loop sentence is corrected. The three documents were amended in execution to revision 5 (Cycle document `d1289850`, design `450b8ea2`, plan `23b980b8`), not independently reviewed. Correction to what the owner was told when deciding: the real-sandbox tests' shared start check (`sandbox_starts`, `src/factory/host.rs:2112`) starts both a `Pack`-shaped and a `Harness`-shaped sandbox, so in a worker every real-sandbox test skips, not only the network-using ones; the decision's direction is unchanged, since no option made them run.
 
 - 2026-12-12, Task 1 Step 3b (U-1): **failed; stopped for the owner.** With the bind in place (`--dev-bind-try /dev/net/tun /dev/net/tun`, first in the `Harness` arm after `--dev /dev`), `factory::host_tests::a_nested_sandbox_needs_tun`'s `tun` row still fails under Devenv: the nested command exits 1 with `bwrap: setting up uid map: Operation not permitted`. Before the bind (the red run) it failed with pasta's `Failed to open() /dev/net/tun: No such file or directory`; the `tun`-off row passes (it names the device). Task 1's work (Steps 1 to 3) is in the tree, uncommitted: the implementer would not commit a red real test. Its other tests pass by name (E-1, E-2, E-11, E-12); fmt and clippy clean.
 - Root cause, by hand experiments under Devenv (scratch scripts, nothing in the repository):
