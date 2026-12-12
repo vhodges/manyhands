@@ -56,6 +56,8 @@ No test the plan mandates asserts nothing, and no task duplicates another's logi
 
 - Ruling P-4 (2026-12-12, after decision 17): the plan's task numbers are kept; Tasks 1 and 2 stay in the plan marked withdrawn, and execution continues at Task 3 from `eb10a157` — renumbering would break every cross-reference in the three documents — cost if wrong: none.
 
+- Ruling P-5 (2026-12-12): new text matches the file it goes into: the working-on-a-ticket skill and AGENTS.md keep their hard wrap at about 78 columns, and the new `manyhands-factory` skill follows the `manyhands-*` skills' one line per paragraph, though the plan's Content line says skills take one line per paragraph — a file with two wrapping styles is harder to keep — cost if wrong: a re-wrap.
+
 ## Tests By Task
 
 Pre-existing tests each task runs by exact name (beyond the tests it writes):
