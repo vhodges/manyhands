@@ -248,8 +248,9 @@ This section names those checks and does not repeat them.
     branch already holds the primary the dispatcher gave you.
 - **Read** with `ticket show` and `comment list` (`manyhands-finding-work`,
   `manyhands-comments`), and `git log` and `git diff main...HEAD` in the
-  worktree. A comment whose `created_by` has a `noreply@` address is an
-  agent's. Any other is a person's.
+  worktree. A comment whose `created_by` is at `manyhands.invalid`
+  (`<name> <noreply@manyhands.invalid>`) is the factory's or a worker's. Any
+  other, or none, is a person's.
 - **Write the ticket only with the CLI.** Never edit a file under
   `.manyhands/` by hand.
   - `ticket save` for the status, and for nothing else of the ticket. Its
