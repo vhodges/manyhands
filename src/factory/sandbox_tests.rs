@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::sandbox::{
-    ABSENT_VARIABLES, Arch, Blocked, MOUNTED, Mask, MissingTool, Mount, SandboxCommand,
+    ABSENT_VARIABLES, Arch, Blocked, LoginMount, MOUNTED, Mask, MissingTool, Mount, SandboxCommand,
     SandboxSpec, Shape, StageSelector, Tools, WorkerMounts, WorkerProgram, command, masks,
     resolv_target, resolve_through, seccomp_program,
 };
@@ -388,6 +388,9 @@ fn the_arguments() {
         uid: 1000,
         gid: 100,
         passed: &passed,
+        sources: &[],
+        login: None,
+        profile: &[],
     };
     let mut failures = Vec::new();
     let mut check =
@@ -532,6 +535,65 @@ fn the_arguments() {
         },
     );
 
+    // Row: prepare with two home sources and an imported login's file: each
+    // source `--ro-bind-try` at its number, in order, after the worker's
+    // folders, then the file read-only at its own name; `pack` and the harness
+    // are not given them.
+    let sources = [
+        PathBuf::from("/nix/store/aaa-skills"),
+        PathBuf::from("/home/o/.claude/CLAUDE.md"),
+    ];
+    let login = Some(LoginMount::File(PathBuf::from(
+        "/f/logins/opencode/auth.json",
+    )));
+    let plain = command(&base, &[]);
+    let at = plain
+        .args
+        .iter()
+        .position(|argument| argument == "--chdir")
+        .expect("the working directory");
+    let mut with_sources = plain.clone();
+    with_sources.args.splice(
+        at..at,
+        os(&[
+            "--ro-bind-try",
+            "/nix/store/aaa-skills",
+            "/run/manyhands/sources/0",
+            "--ro-bind-try",
+            "/home/o/.claude/CLAUDE.md",
+            "/run/manyhands/sources/1",
+            "--ro-bind",
+            "/f/logins/opencode/auth.json",
+            "/run/manyhands/login/auth.json",
+        ]),
+    );
+    check(
+        "prepare with sources and an imported login",
+        &SandboxSpec {
+            sources: &sources,
+            login: login.clone(),
+            ..base.clone()
+        },
+        &[],
+        with_sources,
+    );
+    for shape in [Shape::Pack, Shape::Harness] {
+        let bare = SandboxSpec {
+            shape,
+            ..base.clone()
+        };
+        check(
+            "only prepare is given sources and a login",
+            &SandboxSpec {
+                sources: &sources,
+                login: login.clone(),
+                ..bare.clone()
+            },
+            &[],
+            command(&bare, &[]),
+        );
+    }
+
     // Row: harness with the daemon, a resolv target under /run, prohibited
     // addresses (one repeating a fixed one), two sandbox_paths with a mask,
     // a host PATH with relative entries, a NIX_REMOTE of the host's own.
@@ -625,52 +687,177 @@ fn the_arguments() {
             "do the thing",
         ]),
     ]);
+    let harness_expected = SandboxCommand {
+        program: PathBuf::from("/t/pasta"),
+        args: cat(vec![
+            os(&[
+                "--config-net",
+                "--quiet",
+                "-t",
+                "none",
+                "-u",
+                "none",
+                "-T",
+                "none",
+                "-U",
+                "none",
+                "--no-map-gw",
+                "--dns-forward",
+                "198.18.0.53",
+                "--",
+                "/opt/mh/manyhands-cli",
+                "--factory-worker",
+                "launch",
+                "harness",
+                "/f/exchange/w1",
+                "/t/ip",
+                "169.254.0.0/16",
+                "fe80::/10",
+                "fd00:ec2::254/128",
+                "100.100.100.200/32",
+                "192.0.2.7/32",
+                "fd00:db8::5/128",
+                "--",
+                "/t/bwrap",
+            ]),
+            harness_bwrap,
+        ]),
+        env: pairs(&[
+            ("PATH", "/usr/bin:/nix/x/bin"),
+            ("LANG", "C"),
+            ("TZ", "UTC"),
+        ]),
+    };
+    check("harness", &harness, &inner, harness_expected.clone());
+
+    // Rows: the harness's login (K-5, R-5, R-6, R-33), as the harness row
+    // with what the login adds. A token: `launch` is told its variable and
+    // the hand-over file, and `--args` stands right after `--clearenv`, before
+    // any `--setenv`, as a placeholder `launch` replaces; the token is in no
+    // word. A shared login: its folder bound read-write after the worker's
+    // folders. A profile's variables: `--setenv` pairs after the sandbox's
+    // own. A login given to another shape is not used.
+    let at = |args: &[OsString], word: &str| args.iter().position(|arg| arg == word).unwrap();
+    let after_setenvs =
+        |args: &[OsString]| args.iter().rposition(|arg| arg == "--setenv").unwrap() + 3;
+    let with = |edit: &dyn Fn(&mut Vec<OsString>)| {
+        let mut expected = harness_expected.clone();
+        edit(&mut expected.args);
+        expected
+    };
+    let token_variable = LoginMount::Variable("CLAUDE_CODE_OAUTH_TOKEN".to_owned());
     check(
-        "harness",
-        &harness,
-        &inner,
-        SandboxCommand {
-            program: PathBuf::from("/t/pasta"),
-            args: cat(vec![
-                os(&[
-                    "--config-net",
-                    "--quiet",
-                    "-t",
-                    "none",
-                    "-u",
-                    "none",
-                    "-T",
-                    "none",
-                    "-U",
-                    "none",
-                    "--no-map-gw",
-                    "--dns-forward",
-                    "198.18.0.53",
-                    "--",
-                    "/opt/mh/manyhands-cli",
-                    "--factory-worker",
-                    "launch",
-                    "harness",
-                    "/f/exchange/w1",
-                    "/t/ip",
-                    "169.254.0.0/16",
-                    "fe80::/10",
-                    "fd00:ec2::254/128",
-                    "100.100.100.200/32",
-                    "192.0.2.7/32",
-                    "fd00:db8::5/128",
-                    "--",
-                    "/t/bwrap",
-                ]),
-                harness_bwrap,
-            ]),
-            env: pairs(&[
-                ("PATH", "/usr/bin:/nix/x/bin"),
-                ("LANG", "C"),
-                ("TZ", "UTC"),
-            ]),
+        "harness with a token login",
+        &SandboxSpec {
+            login: Some(token_variable.clone()),
+            ..harness.clone()
         },
+        &inner,
+        with(&|args| {
+            let launch = at(args, "harness") + 2;
+            args.splice(
+                launch..launch,
+                os(&[
+                    "--secret",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "/f/exchange/w1/secret-harness",
+                ]),
+            );
+            let clear = at(args, "--clearenv") + 1;
+            args.splice(clear..clear, os(&["--args", "ARGS"]));
+        }),
     );
+    let shared = PathBuf::from("/f/logins/codex");
+    check(
+        "harness with a shared login",
+        &SandboxSpec {
+            login: Some(LoginMount::Folder(shared.clone())),
+            ..harness.clone()
+        },
+        &inner,
+        with(&|args| {
+            let resolv = args
+                .windows(2)
+                .position(|pair| pair[0] == "--ro-bind" && pair[1] == "/f/exchange/w1/resolv.conf")
+                .unwrap();
+            args.splice(
+                resolv..resolv,
+                os(&["--bind", "/f/logins/codex", "/run/manyhands/login"]),
+            );
+        }),
+    );
+    let profile = pairs(&[("X", "--args"), ("CODEX_HOME", "/f/workers/w1/home/.codex")]);
+    check(
+        "harness with the profile's variables",
+        &SandboxSpec {
+            profile: &profile,
+            ..harness.clone()
+        },
+        &inner,
+        with(&|args| {
+            let end = after_setenvs(args);
+            args.splice(
+                end..end,
+                os(&[
+                    "--setenv",
+                    "X",
+                    "--args",
+                    "--setenv",
+                    "CODEX_HOME",
+                    "/f/workers/w1/home/.codex",
+                ]),
+            );
+        }),
+    );
+    check(
+        "harness with a token login and a profile variable whose value is --args",
+        &SandboxSpec {
+            login: Some(token_variable.clone()),
+            profile: &profile[..1],
+            ..harness.clone()
+        },
+        &inner,
+        with(&|args| {
+            let launch = at(args, "harness") + 2;
+            args.splice(
+                launch..launch,
+                os(&[
+                    "--secret",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "/f/exchange/w1/secret-harness",
+                ]),
+            );
+            let clear = at(args, "--clearenv") + 1;
+            args.splice(clear..clear, os(&["--args", "ARGS"]));
+            let end = after_setenvs(args);
+            args.splice(end..end, os(&["--setenv", "X", "--args"]));
+        }),
+    );
+    for shape in [Shape::Prepare, Shape::Pack] {
+        let plain = SandboxSpec {
+            shape,
+            ..base.clone()
+        };
+        check(
+            "a token, a shared folder and a profile are the harness's alone",
+            &SandboxSpec {
+                login: Some(token_variable.clone()),
+                profile: &profile,
+                ..plain.clone()
+            },
+            &[],
+            command(&plain, &[]),
+        );
+        check(
+            "a shared folder is the harness's alone",
+            &SandboxSpec {
+                login: Some(LoginMount::Folder(shared.clone())),
+                ..plain.clone()
+            },
+            &[],
+            command(&plain, &[]),
+        );
+    }
 
     // Row: harness with nothing optional: no resolv bind, no host address,
     // only the four fixed prohibitions, a prefix past its family's width
@@ -759,6 +946,116 @@ fn the_arguments() {
                 ]),
             ]),
             env: Vec::new(),
+        },
+    );
+
+    // Row: the login (Part E): the harness's isolation, pasta and prohibited
+    // addresses, `launch login`, the worker program's `login` stage as the
+    // command, the signing-in home (`mounts.work`) as the only folder bound
+    // and as `HOME`, `TERM` when the operator's terminal has one, a resolv
+    // bind, and none of the work folder's variables or the worker's folders.
+    let signing_in = WorkerMounts {
+        work: mount(
+            "/f/logins/.signing-in/codex/home",
+            "/f/logins/.signing-in/codex/home",
+        ),
+        ..real_mounts()
+    };
+    let login_control = PathBuf::from("/f/logins/.signing-in/codex/control");
+    let login_home = PathBuf::from("/f/logins/.signing-in/codex/home");
+    let login_passed = pairs(&[
+        ("PATH", "/usr/bin"),
+        ("TERM", "xterm-256color"),
+        ("GITHUB_TOKEN", "secret"),
+    ]);
+    let login = SandboxSpec {
+        shape: Shape::Login,
+        mounts: &signing_in,
+        control: &login_control,
+        resolv_target: Some(&resolv),
+        blocked: &wide,
+        chdir: &login_home,
+        passed: &login_passed,
+        ..base.clone()
+    };
+    let login_inner = os(&[
+        "/f/logins/.signing-in/codex/home/export",
+        "2",
+        "codex",
+        "export",
+        "--",
+        "codex",
+        "login",
+    ]);
+    check(
+        "login",
+        &login,
+        &login_inner,
+        SandboxCommand {
+            program: PathBuf::from("/t/pasta"),
+            args: cat(vec![
+                os(&[
+                    "--config-net",
+                    "--quiet",
+                    "-t",
+                    "none",
+                    "-u",
+                    "none",
+                    "-T",
+                    "none",
+                    "-U",
+                    "none",
+                    "--no-map-gw",
+                    "--dns-forward",
+                    "198.18.0.53",
+                    "--",
+                    "/opt/mh/manyhands-cli",
+                    "--factory-worker",
+                    "launch",
+                    "login",
+                    "/f/logins/.signing-in/codex/control",
+                    "/t/ip",
+                    "169.254.0.0/16",
+                    "fe80::/10",
+                    "fd00:ec2::254/128",
+                    "100.100.100.200/32",
+                    "10.1.2.3/32",
+                    "2001:db8::1/128",
+                    "--",
+                    "/t/bwrap",
+                ]),
+                head("1000", "100", false),
+                environment(&[
+                    ("PATH", "/run/manyhands/bin:/usr/bin"),
+                    ("TERM", "xterm-256color"),
+                    ("HOME", "/f/logins/.signing-in/codex/home"),
+                    ("TMPDIR", "/tmp"),
+                    ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ]),
+                system(false, "1000"),
+                os(&[
+                    "--bind",
+                    "/f/logins/.signing-in/codex/home",
+                    "/f/logins/.signing-in/codex/home",
+                    "--ro-bind",
+                    "/f/logins/.signing-in/codex/control/resolv.conf",
+                    "/run/systemd/resolve/stub-resolv.conf",
+                    "--chdir",
+                    "/f/logins/.signing-in/codex/home",
+                    "--",
+                    "/run/manyhands/bin/manyhands-cli",
+                    "--factory-worker",
+                    "login",
+                    "/f/logins/.signing-in/codex/home/export",
+                    "2",
+                    "codex",
+                    "export",
+                    "--",
+                    "codex",
+                    "login",
+                ]),
+            ]),
+            env: pairs(&[("PATH", "/usr/bin")]),
         },
     );
 
@@ -1110,6 +1407,9 @@ fn the_environment() {
             uid: 1000,
             gid: 100,
             passed,
+            sources: &[],
+            login: None,
+            profile: &[],
         };
         setenv_and_env(&spec)
     };
@@ -1204,6 +1504,42 @@ fn the_environment() {
         failures.push(format!("harness outer: got {outer:#?}"));
     }
 
+    // Row: the login has its own set: the home it is given, `TMPDIR` and
+    // `XDG_RUNTIME_DIR`, and none of the work folder's variables (`NO_COLOR`
+    // included); `TERM` follows the passed ones when the host has it, and
+    // never otherwise.
+    let mut login_inner = strings(&expected_passed);
+    login_inner.extend(strings(&[
+        ("HOME", "/f/workers/w1"),
+        ("TMPDIR", "/tmp"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+    ]));
+    login_inner.push(("EXTRA_TEST_VARIABLE".into(), "kept".into()));
+    let (inner, outer) = spec_with(Shape::Login, false, &everything);
+    if inner != login_inner {
+        failures.push(format!("login: expected {login_inner:#?}, got {inner:#?}"));
+    }
+    if outer != expected_outer {
+        failures.push(format!("login outer: got {outer:#?}"));
+    }
+    let mut with_term = everything.clone();
+    with_term.extend(pairs(&[("TERM", "dumb")]));
+    let (inner, outer) = spec_with(Shape::Login, false, &with_term);
+    let mut login_term = strings(&expected_passed);
+    login_term.push(("TERM".into(), "dumb".into()));
+    login_term.extend(strings(&[
+        ("HOME", "/f/workers/w1"),
+        ("TMPDIR", "/tmp"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+    ]));
+    login_term.push(("EXTRA_TEST_VARIABLE".into(), "kept".into()));
+    if inner != login_term {
+        failures.push(format!("login with TERM: got {inner:#?}"));
+    }
+    if outer != expected_outer {
+        failures.push(format!("login with TERM, outer: got {outer:#?}"));
+    }
+
     // Row: pack's home is the sandbox's own temporary folder.
     let mut pack_inner = strings(&expected_passed);
     pack_inner.extend(set_variables(
@@ -1266,7 +1602,7 @@ fn the_environment() {
 
     // Rows: whatever the dispatcher holds, the sandbox's names are K-3's
     // and no name a probe checks absent is among them, in every shape.
-    for shape in [Shape::Prepare, Shape::Harness, Shape::Pack] {
+    for shape in [Shape::Prepare, Shape::Harness, Shape::Login, Shape::Pack] {
         for nix in [false, true] {
             let (inner, outer) = spec_with(shape, nix, &everything);
             for (name, _) in &inner {

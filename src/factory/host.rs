@@ -31,7 +31,7 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -46,15 +46,18 @@ use std::{
 };
 
 use time::OffsetDateTime;
+use zeroize::Zeroizing;
 
 use super::{
-    ExchangeBounds, FactoryIdentity, HarnessSpec, HostFailure, RunEnd, RunRequest, WorkerFolders,
-    WorkerHost, WorkerRun,
+    ExchangeBounds, FactoryIdentity, HarnessSpec, HomeBounds, HomePlan, HomeSource, HostFailure,
+    Login, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
+    harness::RateLimit,
+    login::{KeptLogin, Redactor},
     process::{self, signal_group, signal_process},
     sandbox::{
-        Blocked, HARNESS_FOLDERS, Mask, Mount, PASSED_VARIABLES, PROGRAM_IN_SANDBOX, SET_VARIABLES,
-        SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts, WorkerProgram, command, masks,
-        resolv_target,
+        Blocked, HAND_OVER, HARNESS_FOLDERS, LoginMount, Mask, Mount, PASSED_VARIABLES,
+        PROGRAM_IN_SANDBOX, SET_VARIABLES, SandboxCommand, SandboxSpec, Shape, Tools, WorkerMounts,
+        WorkerProgram, command, masks, resolv_target,
     },
     stage::{ProbeReport, ProbeTargets, write_worker_request},
 };
@@ -72,7 +75,7 @@ const COMPLETE_STEPS: u32 = 1_500;
 /// The most a scratch sandbox of [`sandbox_starts`] may take.
 const SCRATCH_LIMIT: Duration = Duration::from_secs(30);
 /// What the sandbox's `resolv.conf` says (R-10).
-const RESOLV_CONF: &str = "nameserver 198.18.0.53\n";
+pub(super) const RESOLV_CONF: &str = "nameserver 198.18.0.53\n";
 
 /// Whether the sandbox may reach the Nix daemon (decisions 10 and 17): decided
 /// when `factory run` starts and kept for the host's life.
@@ -94,6 +97,12 @@ pub struct SandboxSettings {
     pub program: WorkerProgram,
     /// The `[harness.<name>]` tables, by name.
     pub harnesses: BTreeMap<String, HarnessSpec>,
+    /// The operator's home folder: where a harness's `home_sources` are, and
+    /// the path a run's files are rewritten away from.
+    pub operator_home: PathBuf,
+    /// The allowed `home_sources` of each harness, by name; a harness whose
+    /// sources were refused has none here, and is not runnable.
+    pub home_sources: BTreeMap<String, Vec<HomeSource>>,
     /// The allowed `sandbox_paths`; the masks are computed from them before
     /// each spawn.
     pub read_only: Vec<PathBuf>,
@@ -117,6 +126,13 @@ struct Config {
     tools: Tools,
     program: WorkerProgram,
     harnesses: BTreeMap<String, HarnessSpec>,
+    /// Each harness's rate-limit rule (K-6), built when the host is. A
+    /// harness whose patterns do not compile has none (the reader refuses
+    /// such a file, so only a hand-made setting reaches that), and is never
+    /// judged rate-limited.
+    rate_limits: BTreeMap<String, RateLimit>,
+    operator_home: PathBuf,
+    home_sources: BTreeMap<String, Vec<HomeSource>>,
     read_only: Vec<PathBuf>,
     nix: NixSetting,
     uid: u32,
@@ -159,6 +175,8 @@ impl SandboxHost {
             tools,
             program,
             harnesses,
+            operator_home,
+            home_sources,
             read_only,
             nix,
             uid,
@@ -168,6 +186,10 @@ impl SandboxHost {
             sleep,
             pack_deadline,
         } = settings;
+        let rate_limits = harnesses
+            .iter()
+            .filter_map(|(name, spec)| Some((name.clone(), RateLimit::new(spec).ok()?)))
+            .collect();
         Self {
             shared: Rc::new(Shared {
                 config: Config {
@@ -175,6 +197,9 @@ impl SandboxHost {
                     tools,
                     program,
                     harnesses,
+                    rate_limits,
+                    operator_home,
+                    home_sources,
                     read_only,
                     nix,
                     uid,
@@ -390,27 +415,117 @@ impl Filter {
     }
 }
 
-/// Copies `pipe` into `log` until it closes, cleaned.
-fn pump(mut pipe: impl Read + Send + 'static, log: Log) -> JoinHandle<()> {
+/// The most complete lines a [`Tail`] keeps.
+const TAIL_LINES: usize = 40;
+/// The longest line of a harness's standard output a [`Tail`] keeps: Claude's
+/// `result` event can be long.
+const STDOUT_LINE_BOUND: usize = 64 * 1024;
+/// The longest line of a harness's standard error a [`Tail`] keeps.
+const STDERR_LINE_BOUND: usize = 4 * 1024;
+
+/// The last [`TAIL_LINES`] complete lines of one stream of a harness stage,
+/// each cut to a bound, and the line in progress (K-6, R-26). It is fed the
+/// filtered bytes before redaction and before the log's cut, is read after
+/// the stage's pumps are joined, and is never written anywhere.
+struct Tail {
+    lines: VecDeque<Vec<u8>>,
+    current: Vec<u8>,
+    bound: usize,
+}
+
+impl Tail {
+    fn new(bound: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            current: Vec::new(),
+            bound,
+        }
+    }
+
+    fn feed(&mut self, input: &[u8]) {
+        for &byte in input {
+            if byte == b'\n' {
+                if self.lines.len() == TAIL_LINES {
+                    self.lines.pop_front();
+                }
+                self.lines.push_back(std::mem::take(&mut self.current));
+            } else if self.current.len() < self.bound {
+                self.current.push(byte);
+            }
+        }
+    }
+
+    /// The kept lines, oldest first, then the line in progress when there is
+    /// one.
+    fn lines(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .chain((!self.current.is_empty()).then_some(&self.current))
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect()
+    }
+}
+
+/// A harness stage's two tails, which its pumps feed.
+#[derive(Clone)]
+struct Tails {
+    stdout: Arc<Mutex<Tail>>,
+    stderr: Arc<Mutex<Tail>>,
+}
+
+impl Tails {
+    fn new() -> Self {
+        Self {
+            stdout: Arc::new(Mutex::new(Tail::new(STDOUT_LINE_BOUND))),
+            stderr: Arc::new(Mutex::new(Tail::new(STDERR_LINE_BOUND))),
+        }
+    }
+
+    /// Whether the harness's rule `rate_limit` finds a rate limit in them.
+    fn limited(&self, rate_limit: &RateLimit) -> bool {
+        let lines =
+            |tail: &Mutex<Tail>| tail.lock().unwrap_or_else(PoisonError::into_inner).lines();
+        rate_limit.limited(&lines(&self.stdout), &lines(&self.stderr))
+    }
+}
+
+/// Copies `pipe` into `log` until it closes, cleaned and then redacted of
+/// the run's login by a state of this pump's own (R-25). A harness stage's
+/// pump also feeds its `tail` the cleaned bytes first.
+fn pump(
+    mut pipe: impl Read + Send + 'static,
+    log: Log,
+    mut redactor: Redactor,
+    tail: Option<Arc<Mutex<Tail>>>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut filter = Filter::default();
         let mut buffer = [0u8; 8192];
+        let pass = |clean: Vec<u8>, redactor: &mut Redactor| {
+            if let Some(tail) = &tail {
+                tail.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .feed(&clean);
+            }
+            log.write(&redactor.feed(&clean));
+        };
         loop {
             match pipe.read(&mut buffer) {
                 Ok(0) => break,
-                Ok(read) => log.write(&filter.feed(&buffer[..read])),
+                Ok(read) => pass(filter.feed(&buffer[..read]), &mut redactor),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        log.write(&filter.finish());
+        pass(filter.finish(), &mut redactor);
+        log.write(&redactor.finish());
     })
 }
 
 // A stage ---------------------------------------------------------------------
 
 /// One stage's processes while it runs.
-struct Stage {
+pub(super) struct Stage {
     shape: Shape,
     /// The `exchange/<worker>` folder holding `launch`'s files.
     control: PathBuf,
@@ -419,6 +534,9 @@ struct Stage {
     child: Option<Child>,
     status: Option<ExitStatus>,
     pumps: Vec<JoinHandle<()>>,
+    /// The tails of a harness stage's two streams, which its pumps fed
+    /// (K-6); other stages have none.
+    tails: Option<Tails>,
     /// When the stage is ended for running too long.
     deadline: Option<OffsetDateTime>,
     deadline_hit: bool,
@@ -435,6 +553,11 @@ struct Stage {
     /// it started, as first seen: only that process is ever waited for or
     /// signalled as the stage's own.
     process_one: Option<(u32, u64)>,
+    /// The file that carried a token to `launch` (R-32), which the stage
+    /// owns: it is removed when the stage is complete, when it is dropped and
+    /// when it could not be started, so it outlives no stage however the
+    /// stage ends.
+    hand_over: Option<PathBuf>,
 }
 
 /// The fields of `/proc/<pid>/stat` after the process's name.
@@ -507,9 +630,10 @@ fn process_one_alive((pid, start): (u32, u64)) -> bool {
 }
 
 /// Records the stage's process 1 when it is first seen (from `info-<stage>`,
-/// a host process ID for `prepare` and `pack`).
+/// a host process ID for `prepare` and `pack`). A harness's and a login's is
+/// a number of pasta's namespace, so neither is tracked (R-34).
 fn track_process_one(stage: &mut Stage) {
-    if stage.shape == Shape::Harness || stage.process_one.is_some() {
+    if stage.shape.networked() || stage.process_one.is_some() {
         return;
     }
     if let Some(pid) = info_child(&stage.control.join(info_name(stage.shape)))
@@ -538,7 +662,7 @@ fn info_child(path: &Path) -> Option<u32> {
 
 /// Asks `stage` whether it is complete, and its status when it is. Never
 /// blocks.
-fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
+pub(super) fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
     track_process_one(stage);
     if let Some(child) = stage.child.as_mut() {
         if !stage.deadline_hit
@@ -586,7 +710,43 @@ fn poll_stage(stage: &mut Stage, clock: &dyn Clock) -> Option<ExitStatus> {
     for pump in stage.pumps.drain(..) {
         let _ = pump.join();
     }
+    if stage.status.is_some() {
+        remove_hand_over(stage);
+    }
     stage.status
+}
+
+/// Removes the stage's hand-over file, whatever it has become.
+fn remove_hand_over(stage: &mut Stage) {
+    if let Some(path) = stage.hand_over.take() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Writes `token` as a new private file `HAND_OVER` in `control`, which no
+/// sandbox mounts, and returns its path. A file an earlier run left, a link
+/// included, is removed first and never followed.
+fn write_hand_over(control: &Path, token: &[u8]) -> io::Result<PathBuf> {
+    let path = control.join(HAND_OVER);
+    remove_leftover(control);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)?;
+    if let Err(error) = file.write_all(token).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// Removes a hand-over file that an earlier run left (the dispatcher was
+/// killed between the write and `launch`'s read), as what it is.
+fn remove_leftover(control: &Path) {
+    let _ = fs::remove_file(control.join(HAND_OVER));
 }
 
 fn info_name(shape: Shape) -> String {
@@ -609,6 +769,7 @@ impl Drop for Stage {
         {
             let _ = signal_process(process_one.0, libc::SIGKILL);
         }
+        remove_hand_over(self);
     }
 }
 
@@ -704,7 +865,101 @@ impl Folders {
     }
 }
 
+/// What `prepare`'s sandbox mounts for the run's home: the sources that exist
+/// when the run starts, in the order of its home plan's targets, and the
+/// imported login's file.
+#[derive(Default)]
+struct HomeMounts {
+    sources: Vec<PathBuf>,
+    login: Option<LoginMount>,
+}
+
+/// What a run's stages are started with, as read when the run started.
+#[derive(Clone, Copy)]
+struct Kept<'a> {
+    home: &'a HomeMounts,
+    login: &'a RunLogin,
+}
+
+/// What the host keeps of a run's login, read when the run starts (K-5): how
+/// the harness's sandbox is given it, the token, and the values every stage's
+/// output is redacted of.
+#[derive(Default)]
+struct RunLogin {
+    /// The harness's: a shared login's folder, or a token's variable.
+    mount: Option<LoginMount>,
+    token: Option<Zeroizing<Vec<u8>>>,
+    values: Arc<Vec<Zeroizing<Vec<u8>>>>,
+}
+
 impl Config {
+    /// The login of `spec` as the host keeps it for a run, read once, or
+    /// `None` when it cannot be used (R-12, R-31).
+    fn run_login(&self, spec: &HarnessSpec) -> Option<RunLogin> {
+        let kept = KeptLogin::read(&self.directory, spec)?;
+        let mount = match &spec.login {
+            Some(Login::Token { variable, .. }) => Some(LoginMount::Variable(variable.clone())),
+            Some(Login::Shared { .. }) => Some(LoginMount::Folder(
+                self.directory.join("logins").join(&spec.name),
+            )),
+            Some(Login::Imported { .. }) | None => None,
+        };
+        Some(RunLogin {
+            mount,
+            token: kept.token,
+            values: Arc::new(kept.values),
+        })
+    }
+
+    /// The home plan of a run of `spec` (K-4), and what its `prepare`
+    /// mounts to carry it out: the harness's allowed `home_sources` that
+    /// exist now (a source gone since the host started is left out, so its
+    /// target and mount are too), its `rewrite`, a shared login's links, its
+    /// cleared caches and an imported login's import command.
+    fn home_of(&self, spec: &HarnessSpec) -> (HomePlan, HomeMounts) {
+        let existing: Vec<&HomeSource> = self
+            .home_sources
+            .get(&spec.name)
+            .into_iter()
+            .flatten()
+            .filter(|source| source.source.exists())
+            .collect();
+        let (links, import, login) = match &spec.login {
+            Some(Login::Shared { links, .. }) => (links.clone(), None, None),
+            Some(Login::Imported { import, .. }) => (
+                Vec::new(),
+                Some(import.clone()),
+                Some(LoginMount::File(
+                    self.directory
+                        .join("logins")
+                        .join(&spec.name)
+                        .join("auth.json"),
+                )),
+            ),
+            Some(Login::Token { .. }) | None => (Vec::new(), None, None),
+        };
+        let plan = HomePlan {
+            operator_home: self.operator_home.clone(),
+            targets: existing
+                .iter()
+                .map(|source| source.target.clone())
+                .collect(),
+            rewrite: spec.rewrite.clone(),
+            links,
+            cleared_caches: spec.cleared_caches.clone(),
+            import,
+            bounds: HomeBounds::default(),
+        };
+        let mounts = HomeMounts {
+            sources: existing
+                .iter()
+                .map(|source| source.source.clone())
+                .collect(),
+            login,
+        };
+        (plan, mounts)
+    }
+
     /// Spawns one stage of `request`'s worker. `Err` is the reason it was
     /// not started, in plain words that name no path; the stage never ran.
     fn spawn_stage(
@@ -714,7 +969,9 @@ impl Config {
         log: &Log,
         deadline: Option<OffsetDateTime>,
         addresses: Option<&[Blocked]>,
+        kept: Kept,
     ) -> Result<Stage, &'static str> {
+        let Kept { home, login } = kept;
         let folders = Folders::of(request).ok_or("the worker's folders are not usable")?;
         // The files of an earlier stage, as files only: a folder left there
         // is `launch`'s to fail on.
@@ -722,6 +979,7 @@ impl Config {
         let _ = fs::remove_file(folders.control.join(marker_name(shape)));
         let masked = masks(&self.read_only).map_err(|refusal| refusal.reason)?;
         let worktree = request.worktree();
+        let mut profile: Vec<(OsString, OsString)> = Vec::new();
         let (inner, chdir, blocked, resolv): (Vec<OsString>, &Path, Vec<Blocked>, Option<PathBuf>) =
             match shape {
                 Shape::Harness => {
@@ -736,6 +994,7 @@ impl Config {
                     let conf = folders.control.join("resolv.conf");
                     fs::write(&conf, RESOLV_CONF)
                         .map_err(|_| "the sandbox's resolv.conf could not be written")?;
+                    profile = spec.environment_for(&folders.mounts.work.target.join("home"));
                     (
                         spec.expand(&request.prompt, &worktree, request.model.as_deref()),
                         &worktree,
@@ -749,6 +1008,8 @@ impl Config {
                     Vec::new(),
                     None,
                 ),
+                // A sign-in is started by `start_login`, never as a run's stage.
+                Shape::Login => return Err("a run does not sign in"),
             };
         let spec = SandboxSpec {
             shape,
@@ -765,15 +1026,48 @@ impl Config {
             uid: self.uid,
             gid: self.gid,
             passed: &self.passed,
+            // What the home needs is `prepare`'s alone.
+            sources: if shape == Shape::Prepare {
+                &home.sources
+            } else {
+                &[]
+            },
+            login: match shape {
+                Shape::Prepare => home.login.clone(),
+                Shape::Harness => login.mount.clone(),
+                Shape::Pack | Shape::Login => None,
+            },
+            profile: &profile,
         };
-        start_process(
-            &command(&spec, &inner),
+        let built = command(&spec, &inner);
+        // The token's file is written last, just before the spawn, from what
+        // the host read when the run started; the stage owns it from here.
+        let hand_over = match (shape, &login.mount, &login.token) {
+            (Shape::Harness, Some(LoginMount::Variable(_)), Some(token)) => Some(
+                write_hand_over(&folders.control, token)
+                    .map_err(|_| "the token could not be handed over")?,
+            ),
+            _ => None,
+        };
+        match start_process(
+            &built,
             shape,
             folders.control.clone(),
             log,
             deadline,
-        )
-        .map_err(|_| "the stage's first process could not be started")
+            &login.values,
+        ) {
+            Ok(mut stage) => {
+                stage.hand_over = hand_over;
+                Ok(stage)
+            }
+            Err(_) => {
+                if let Some(path) = hand_over {
+                    let _ = fs::remove_file(path);
+                }
+                Err("the stage's first process could not be started")
+            }
+        }
     }
 }
 
@@ -784,8 +1078,9 @@ fn start_process(
     control: PathBuf,
     log: &Log,
     deadline: Option<OffsetDateTime>,
+    values: &Arc<Vec<Zeroizing<Vec<u8>>>>,
 ) -> io::Result<Stage> {
-    start_captured(built, shape, control, log, deadline, None)
+    start_captured(built, shape, control, log, deadline, None, values)
 }
 
 /// The most bytes of a captured standard output: a probe's report is a line.
@@ -821,6 +1116,7 @@ fn start_captured(
     log: &Log,
     deadline: Option<OffsetDateTime>,
     captured: Option<Arc<Mutex<Vec<u8>>>>,
+    values: &Arc<Vec<Zeroizing<Vec<u8>>>>,
 ) -> io::Result<Stage> {
     let mut process = Command::new(&built.program);
     process
@@ -829,14 +1125,27 @@ fn start_captured(
         .envs(built.env.iter().map(|(name, value)| (name, value)));
     let mut child = process::spawn(&mut process)?;
     let mut pumps = Vec::new();
+    // Only a harness stage that goes to the log has tails (K-6): not
+    // `prepare`, `pack` or a scratch stage's captured output.
+    let tails = (shape == Shape::Harness && captured.is_none()).then(Tails::new);
     if let Some(stdout) = child.stdout.take() {
         match captured {
             Some(into) => pumps.push(capture(stdout, into)),
-            None => pumps.push(pump(stdout, log.clone())),
+            None => pumps.push(pump(
+                stdout,
+                log.clone(),
+                Redactor::new(values.clone()),
+                tails.as_ref().map(|tails| tails.stdout.clone()),
+            )),
         }
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(pump(stderr, log.clone()));
+        pumps.push(pump(
+            stderr,
+            log.clone(),
+            Redactor::new(values.clone()),
+            tails.as_ref().map(|tails| tails.stderr.clone()),
+        ));
     }
     Ok(Stage {
         shape,
@@ -845,12 +1154,47 @@ fn start_captured(
         child: Some(child),
         status: None,
         pumps,
+        tails,
         deadline,
         deadline_hit: false,
         kill_at: None,
         killed: false,
         host_ended: false,
         process_one: None,
+        hand_over: None,
+    })
+}
+
+/// Starts `built` as a sign-in (`factory login`, Part E): `process::spawn_on`
+/// gives it `terminal` as its three streams, so it has no pumps, no tails and
+/// no deadline, and it is tracked and ended as a harness is (R-34). `control`
+/// is the folder `launch` writes its files in.
+pub(super) fn start_on_terminal(
+    built: &SandboxCommand,
+    control: PathBuf,
+    terminal: &File,
+) -> io::Result<Stage> {
+    let mut process = Command::new(&built.program);
+    process
+        .args(&built.args)
+        .env_clear()
+        .envs(built.env.iter().map(|(name, value)| (name, value)));
+    let child = process::spawn_on(&mut process, terminal)?;
+    Ok(Stage {
+        shape: Shape::Login,
+        control,
+        pid: child.id(),
+        child: Some(child),
+        status: None,
+        pumps: Vec::new(),
+        tails: None,
+        deadline: None,
+        deadline_hit: false,
+        kill_at: None,
+        killed: false,
+        host_ended: false,
+        process_one: None,
+        hand_over: None,
     })
 }
 
@@ -946,6 +1290,13 @@ struct RunState {
     addresses: Option<Vec<Blocked>>,
     /// The harness's status, once it has ended.
     harness: Option<i32>,
+    /// The harness failed on its own with a rate limit's error (K-6); the run
+    /// then ends `RateLimited` if `pack` packs.
+    rate_limited: bool,
+    /// What `prepare` mounts for the home, as read when the run started.
+    home: HomeMounts,
+    /// The run's login as read when the run started.
+    login: RunLogin,
     /// `end` was asked: the harness no longer follows `prepare`.
     ending: bool,
     end: Option<RunEnd>,
@@ -975,6 +1326,10 @@ impl RunState {
             &log,
             deadline,
             self.addresses.as_deref(),
+            Kept {
+                home: &self.home,
+                login: &self.login,
+            },
         ) {
             Ok(stage) => self.stage = Some(stage),
             Err(reason) => {
@@ -998,13 +1353,25 @@ impl RunState {
             Shape::Harness => match harness_status(stage, status) {
                 Some(code) => {
                     self.harness = Some(code);
+                    // A harness the host ended is never rate-limited (R-8);
+                    // the tails are complete, for the pumps are joined.
+                    self.rate_limited = code != 0
+                        && !stage.host_ended
+                        && config
+                            .rate_limits
+                            .get(&self.request.harness)
+                            .zip(stage.tails.as_ref())
+                            .is_some_and(|(rule, tails)| tails.limited(rule));
                     self.begin(config, Shape::Pack, HostFailure::PackFailed);
                 }
                 None => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
             },
+            // A run starts no sign-in; its end is a failure if one ever came.
+            Shape::Login => self.end = Some(RunEnd::Failed(HostFailure::HarnessFailed)),
             Shape::Pack => {
                 let code = self.harness.unwrap_or(0);
                 self.end = Some(match packed(stage, status) {
+                    Packed::Done if self.rate_limited => RunEnd::RateLimited,
                     Packed::Done => RunEnd::Exited(code),
                     Packed::NotThisRun => RunEnd::Failed(HostFailure::NotThisRun),
                     Packed::Failed => RunEnd::Failed(HostFailure::PackFailed),
@@ -1038,39 +1405,7 @@ impl RunState {
         let Some(stage) = self.stage.as_mut() else {
             return;
         };
-        // A stage whose outermost process has already exited is left to end
-        // as it would have: nothing is sent and nothing is marked.
-        let running =
-            stage.child.is_some() && proc_stat(stage.pid).is_some_and(|stat| stat.state != 'Z');
-        if !running {
-            return;
-        }
-        stage.host_ended = true;
-        match stage.shape {
-            // R-24: the stage ends as one that failed, not the worker's fault.
-            Shape::Prepare | Shape::Pack => {
-                let _ = signal_group(stage.pid, libc::SIGKILL);
-            }
-            Shape::Harness => match bwrap_process_one(stage.pid) {
-                Some(one) => {
-                    // Only the group of bubblewrap's process 1 gets a signal
-                    // a process can catch: pasta itself exits 0 on SIGTERM
-                    // without the harness having seen it.
-                    // A grace too long to add to the time is never.
-                    stage.kill_at = later(config.clock.now(), grace);
-                    // The one signal sent to a group whose leader the host did
-                    // not spawn. Its number was read from `/proc` a moment
-                    // before, and a process 1 that has gone in that time would
-                    // have to be replaced by a process that leads a group of
-                    // the same number within microseconds: reuse is theoretical.
-                    let _ = signal_group(one, libc::SIGTERM);
-                }
-                None => {
-                    stage.killed = true;
-                    let _ = signal_group(stage.pid, libc::SIGKILL);
-                }
-            },
-        }
+        end_stage(stage, &*config.clock, grace);
     }
 
     /// Ends the run for `pack_out` or `Drop` (ruling 6b-1): its live stage is
@@ -1115,6 +1450,46 @@ impl RunState {
     }
 }
 
+/// Ends `stage` the host's way (K-8), never waiting: a `prepare` or `pack`
+/// is killed (R-24: the stage ends as one that failed, not the worker's
+/// fault); a harness's or a login's processes get SIGTERM and, once `grace`
+/// has passed on `clock`, the whole sandbox is killed at the first asking of
+/// [`poll_stage`]; when bubblewrap's process 1 is not there yet the sandbox is
+/// killed at once. A stage whose outermost process has already exited is left
+/// to end as it would have: nothing is sent and nothing is marked.
+pub(super) fn end_stage(stage: &mut Stage, clock: &dyn Clock, grace: Duration) {
+    let running =
+        stage.child.is_some() && proc_stat(stage.pid).is_some_and(|stat| stat.state != 'Z');
+    if !running {
+        return;
+    }
+    stage.host_ended = true;
+    match stage.shape {
+        Shape::Prepare | Shape::Pack => {
+            let _ = signal_group(stage.pid, libc::SIGKILL);
+        }
+        Shape::Harness | Shape::Login => match bwrap_process_one(stage.pid) {
+            Some(one) => {
+                // Only the group of bubblewrap's process 1 gets a signal
+                // a process can catch: pasta itself exits 0 on SIGTERM
+                // without the harness having seen it.
+                // A grace too long to add to the time is never.
+                stage.kill_at = later(clock.now(), grace);
+                // The one signal sent to a group whose leader the host did
+                // not spawn. Its number was read from `/proc` a moment
+                // before, and a process 1 that has gone in that time would
+                // have to be replaced by a process that leads a group of
+                // the same number within microseconds: reuse is theoretical.
+                let _ = signal_group(one, libc::SIGTERM);
+            }
+            None => {
+                stage.killed = true;
+                let _ = signal_group(stage.pid, libc::SIGKILL);
+            }
+        },
+    }
+}
+
 /// `now` plus `by`, or `None` ("never") when that is past what a time can be.
 fn later(now: OffsetDateTime, by: Duration) -> Option<OffsetDateTime> {
     time::Duration::try_from(by)
@@ -1152,6 +1527,9 @@ impl SandboxRun {
                 stage: None,
                 addresses: None,
                 harness: None,
+                rate_limited: false,
+                home: HomeMounts::default(),
+                login: RunLogin::default(),
                 ending: false,
                 end: Some(end),
             })),
@@ -1241,9 +1619,25 @@ impl SandboxHost {
     /// rather than a boxed [`WorkerRun`], which the host's own tests need to
     /// reach the run's state and to end it through [`SandboxRun::end`].
     pub fn start_run(&mut self, run: &RunRequest) -> Result<SandboxRun, HostFailure> {
-        if !self.shared.config.harnesses.contains_key(&run.harness) {
-            return Err(HostFailure::HarnessFailed);
+        if let Some(folders) = Folders::of(run) {
+            // An earlier run's leftover, if the dispatcher was killed: removed
+            // before the harness or its login is looked at, so that a start
+            // refused for either leaves no token behind.
+            remove_leftover(&folders.control);
         }
+        let Some(spec) = self.shared.config.harnesses.get(&run.harness) else {
+            return Err(HostFailure::HarnessFailed);
+        };
+        // The login is looked at before anything starts, and read once: what
+        // the run hands over and redacts is what it read here (R-12, R-32).
+        let Some(login) = self.shared.config.run_login(spec) else {
+            return Err(HostFailure::HarnessFailed);
+        };
+        // The plan is the host's, whatever the request carried.
+        let (home, mounts) = self.shared.config.home_of(spec);
+        let mut filled = run.clone();
+        filled.home = home;
+        let run = &filled;
         let ended = |shared: &Rc<Shared>| -> Result<SandboxRun, HostFailure> {
             Ok(SandboxRun::ended(
                 Rc::clone(shared),
@@ -1265,6 +1659,9 @@ impl SandboxHost {
             // does: `finished` never waits on `ip`.
             addresses: host_addresses(&self.shared.config.tools.ip),
             harness: None,
+            rate_limited: false,
+            home: mounts,
+            login,
             ending: false,
             end: None,
         };
@@ -1317,11 +1714,33 @@ impl WorkerHost for SandboxHost {
             }
             return Err(failure);
         }
+        // A hand-over file the dispatcher's death left is removed here, the
+        // recovery path of such a run.
+        if let Some(folders) = Folders::of(run) {
+            remove_leftover(&folders.control);
+        }
         Self::write_request(run).map_err(|_| failure)?;
         let log = Log::open(&self.log_path(run)).map_err(|_| failure)?;
         let config = &self.shared.config;
         let deadline = later(config.clock.now(), config.pack_deadline);
-        let mut stage = match config.spawn_stage(run, Shape::Pack, &log, deadline, None) {
+        // What the run's login is, if it can still be read, is redacted from
+        // `pack`'s output too.
+        let login = config
+            .harnesses
+            .get(&run.harness)
+            .and_then(|spec| config.run_login(spec))
+            .unwrap_or_default();
+        let mut stage = match config.spawn_stage(
+            run,
+            Shape::Pack,
+            &log,
+            deadline,
+            None,
+            Kept {
+                home: &HomeMounts::default(),
+                login: &login,
+            },
+        ) {
             Ok(stage) => stage,
             Err(reason) => {
                 log.note("pack", reason);
@@ -1454,6 +1873,7 @@ impl ScratchWorker {
             prompt: String::new(),
             harness: String::new(),
             model: None,
+            home: HomePlan::default(),
         };
         Some(ScratchWorker {
             mounts,
@@ -1492,6 +1912,9 @@ impl ScratchWorker {
             uid: build.uid,
             gid: build.gid,
             passed: build.passed,
+            sources: &[],
+            login: None,
+            profile: &[],
         }
     }
 
@@ -1550,22 +1973,49 @@ impl ScratchWorker {
         program.extra.extend(variables);
         let mut inner: Vec<OsString> = vec![OsString::from(PROGRAM_IN_SANDBOX)];
         inner.extend(arguments);
+        Some(self.harness_sandbox(build, masks, &program, blocked, &inner))
+    }
+
+    /// A `Harness`-shaped sandbox, inside pasta, whose command is `inner`: a
+    /// harness's program and arguments, as `factory check`'s `--version` runs
+    /// it (K-8). `None` when the sandbox's `resolv.conf` could not be written.
+    pub(super) fn command(
+        &self,
+        build: &ScratchBuild,
+        masks: &[Mask],
+        inner: &[OsString],
+        blocked: &[Blocked],
+    ) -> Option<SandboxCommand> {
+        fs::write(self.control.join("resolv.conf"), RESOLV_CONF).ok()?;
+        Some(self.harness_sandbox(build, masks, build.program, blocked, inner))
+    }
+
+    /// The command that starts a `Harness`-shaped sandbox of `program`'s
+    /// worker stages around `inner`.
+    fn harness_sandbox(
+        &self,
+        build: &ScratchBuild,
+        masks: &[Mask],
+        program: &WorkerProgram,
+        blocked: &[Blocked],
+        inner: &[OsString],
+    ) -> SandboxCommand {
         let resolv = resolv_target(Path::new("/etc/resolv.conf"));
         let chdir = self.mounts.work.target.join("repo");
-        Some(command(
+        command(
             &self.spec(
                 build,
                 masks,
                 Shaped {
                     shape: Shape::Harness,
-                    program: &program,
+                    program,
                     chdir: &chdir,
                     blocked,
                     resolv: Some(&resolv),
                 },
             ),
-            &inner,
-        ))
+            inner,
+        )
     }
 }
 
@@ -1613,6 +2063,7 @@ pub(super) fn run_scratch(
         &log,
         None,
         Some(captured.clone()),
+        &Arc::new(Vec::new()),
     )
     .map_err(|_| ScratchError::NotStarted)?;
     let started = clock.now();

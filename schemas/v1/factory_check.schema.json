@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Manyhands JSON v1 factory check",
-  "description": "The answer of factory check: whether the factory's sandbox can run workers on this machine, check by check. A read: the answer is ok whatever the findings, and a script reads `ready`. The checks are, in order, the tools bwrap, pasta and ip, nix_daemon, sandbox_paths, sandbox and network, and then the probes run inside a scratch worker's sandbox: home, keys, agent, variables, sockets, keyring, terminal, loopback, inbound, link_local and nix_store. Nothing is created under the factory directory.",
+  "description": "The answer of factory check: whether the factory's sandbox can run workers on this machine, check by check. A read: the answer is ok whatever the findings, and a script reads `ready`. The checks are, in order, the tools bwrap, pasta and ip, nix_daemon, sandbox_paths, sandbox and network, then the probes run inside a scratch worker's sandbox: home, keys, agent, variables, sockets, keyring, terminal, loopback, inbound, link_local and nix_store, and then, for each harness in the order of factory.toml (the built-in claude, codex and opencode first), harness:<name> (its program is found and answers --version in a scratch harness sandbox) and, for a harness with a login, login:<name> (its login is kept and sound). Nothing is created under the factory directory.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,7 +10,7 @@
   ],
   "properties": {
     "ready": {
-      "description": "Every check is ok.",
+      "description": "Every sandbox check is ok and at least one harness has every one of its checks ok.",
       "type": "boolean"
     },
     "checks": {
@@ -30,7 +30,7 @@
             "type": "string"
           },
           "state": {
-            "description": "ok: it passed. failed: it ran and did not pass. missing: a tool was not found. skipped: a check it needs did not pass.",
+            "description": "ok: it passed. failed: it ran and did not pass. missing: something it needs was not found: a tool, a harness's program, or a login that was not kept. skipped: a check it needs did not pass.",
             "type": "string",
             "enum": [
               "ok",

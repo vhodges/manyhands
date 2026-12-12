@@ -96,7 +96,7 @@ pub fn run(invocation: Invocation, startup: &mut dyn Startup) -> Output {
             // for the factory's two verbs; only `--non-interactive` turns
             // them off (decision 11).
             let asks_under_json =
-                command.resource == "factory" && matches!(command.verb, "setup" | "run");
+                command.resource == "factory" && matches!(command.verb, "setup" | "run" | "login");
             let terminal = if command.prompts()
                 && (!json || asks_under_json)
                 && !args.get_flag("non-interactive")

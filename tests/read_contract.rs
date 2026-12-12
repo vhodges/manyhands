@@ -860,6 +860,11 @@ fn contract_enumerations() -> Vec<(&'static str, &'static str, Vec<&'static str>
             StopKind::ALL.map(StopKind::as_str).to_vec(),
         ),
         (
+            "factory_login.schema.json",
+            "kind",
+            vec!["token", "shared", "imported"],
+        ),
+        (
             "factory_check.schema.json",
             "checks.items.state",
             CheckState::ALL.map(CheckState::as_str).to_vec(),
