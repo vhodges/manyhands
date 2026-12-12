@@ -12,7 +12,7 @@ wave: '07'
 id: 01M91AMDW6D69V6X1Z3MVZVDBR
 title: 'Wave 07 Cycle 08: This project''s factory: definitions, skills and checks'
 type: cycle
-status: open
+status: in_progress
 project: manyhands
 team: core
 manyhands_managed: true
