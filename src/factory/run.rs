@@ -57,10 +57,10 @@ use super::records::stamp;
 use super::setup::CloneFacts;
 use super::{
     Candidate, ChoiceState, DISPATCHER_NAME, FACTORY_EMAIL, FactoryConfig, FactoryIdentity,
-    FactoryLock, FactoryStore, ObserveError, OwedKind, PromptValues, RepositoryUrl, RunEnded,
-    RunKind, RunOutcome, RunProgress, RunRequest, RunStep, Serving, StepChange, StoreChoiceState,
-    TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun, prepare_folders,
-    record_fetch, write_pack_in,
+    FactoryLock, FactoryStore, HomePlan, ObserveError, OwedKind, PromptValues, RepositoryUrl,
+    RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, Serving, StepChange,
+    StoreChoiceState, TakeAlternative, TicketChange, TicketPark, WorkerHost, WorkerRun,
+    prepare_folders, record_fetch, write_pack_in,
 };
 use super::{WorkerFolders, Workflow, setup::clone_state};
 use crate::canonical::{
@@ -1587,6 +1587,7 @@ fn started(env: &mut RunEnv<'_>, run: &RunProgress, repo: &Repo, report: &mut Re
         prompt: String::new(),
         harness: definition.harness.clone(),
         model: definition.model.clone(),
+        home: HomePlan::default(),
     };
     let slug = file
         .as_ref()

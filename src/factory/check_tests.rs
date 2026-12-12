@@ -27,9 +27,11 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::{
+    FactoryConfig, HarnessSpec,
     check::{
-        Bait, Check, CheckInput, CheckReport, CheckState, INBOUND_MILLIS, InboundTries, NixTrust,
-        check, nix_trust, parse_nix_trust, probe_check, probe_targets,
+        Bait, Check, CheckInput, CheckReport, CheckState, HarnessCheck, HarnessCheckInput,
+        HarnessProbe, INBOUND_MILLIS, InboundTries, NixTrust, SandboxProbe, a_harness_is_usable,
+        check, harness_checks, nix_trust, parse_nix_trust, probe_check, probe_targets,
     },
     host::{ScratchBuild, ScratchWorker, read_host_addresses},
     process::signal_group,
@@ -761,4 +763,429 @@ fn a_probe_that_found_a_hazard_fails_its_check() {
         );
         assert_eq!(found.first_problem().map(|check| check.name), Some(name));
     }
+}
+
+// The harness checks (K-8) ----------------------------------------------------------------------
+
+/// A made-up token of K-7's form.
+const TOKEN: &str = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz";
+
+/// The harness checks' input: the three built-in harnesses, with `programs`
+/// as scripts in a `bin` folder of `root` that is the `PATH` and the one
+/// allowed entry, and a factory directory of its own under `root`.
+fn harness_world(root: &Path, programs: &[(&str, &str)]) -> HarnessCheckInput {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).expect("a folder");
+    for (name, body) in programs {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("a script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("its mode");
+    }
+    let mut sandbox = input(
+        root,
+        WorkerProgram::production(PathBuf::from("/nonexistent")),
+    );
+    sandbox.directory = root.join("factory");
+    sandbox.path = bin.clone().into_os_string();
+    sandbox.allowed = Some(vec![bin]);
+    HarnessCheckInput {
+        sandbox,
+        harnesses: FactoryConfig::without_file().harnesses.clone(),
+    }
+}
+
+/// Keeps `text` as a file of `harness`'s login, last written `days` before
+/// `now`.
+fn keep_login(
+    input: &HarnessCheckInput,
+    harness: &str,
+    file: &str,
+    text: &str,
+    days: i64,
+    now: OffsetDateTime,
+) -> PathBuf {
+    let folder = input.sandbox.directory.join("logins").join(harness);
+    fs::create_dir_all(&folder).expect("a folder");
+    let path = folder.join(file);
+    fs::write(&path, text).expect("a login");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("the login")
+        .set_modified((now - time::Duration::days(days)).into())
+        .expect("its age");
+    path
+}
+
+/// A probe that answers by harness and records what it was asked.
+struct Answers {
+    yes: Vec<&'static str>,
+    asked: Vec<String>,
+}
+
+impl HarnessProbe for Answers {
+    fn version(&mut self, harness: &HarnessSpec) -> bool {
+        self.asked.push(harness.name.clone());
+        self.yes.contains(&harness.name.as_str())
+    }
+}
+
+fn answers(yes: &[&'static str]) -> Answers {
+    Answers {
+        yes: yes.to_vec(),
+        asked: Vec::new(),
+    }
+}
+
+fn harness_states(checks: &[HarnessCheck]) -> Vec<(&str, CheckState)> {
+    checks
+        .iter()
+        .map(|check| (check.name.as_str(), check.state))
+        .collect()
+}
+
+/// K-8: `harness:<name>` and `login:<name>` of each harness after the
+/// sandbox's checks, their states and order, a login's age, a login that is
+/// not of its shape, `ready`'s harness, and one real `--version` in a scratch
+/// harness sandbox.
+#[test]
+fn the_harness_checks() {
+    use CheckState::{Failed, Missing, Ok, Skipped};
+    let now = OffsetDateTime::now_utc();
+    let clock = Moved(Mutex::new(now));
+    let tools = [("claude", ""), ("codex", ""), ("opencode", "")];
+    let order = [
+        "harness:claude",
+        "login:claude",
+        "harness:codex",
+        "login:codex",
+        "harness:opencode",
+        "login:opencode",
+    ];
+    let codex_login = r#"{"tokens":{"id_token":"an id token of enough characters"}}"#;
+
+    // The states and their order, from a probe that answers by harness, and
+    // no reason names a path of the operator's.
+    let root = TempDir::new().expect("a folder");
+    let world = harness_world(root.path(), &tools);
+    keep_login(&world, "claude", "token", TOKEN, 10, now);
+    keep_login(&world, "codex", "auth.json", codex_login, 10, now);
+    keep_login(
+        &world,
+        "opencode",
+        "auth.json",
+        r#"{"key":"a value"}"#,
+        10,
+        now,
+    );
+    let mut probe = answers(&["claude", "opencode"]);
+    let checks = harness_checks(&world, true, &mut probe, &clock);
+    assert_eq!(
+        harness_states(&checks),
+        [
+            (order[0], Ok),
+            (order[1], Ok),
+            (order[2], Failed),
+            (order[3], Ok),
+            (order[4], Ok),
+            (order[5], Ok),
+        ]
+    );
+    assert_eq!(probe.asked, ["claude", "codex", "opencode"]);
+    assert_eq!(checks[1].reason, "kept 10 days ago");
+    assert!(a_harness_is_usable(&checks));
+    for check in &checks {
+        assert!(
+            !check.reason.contains(&*root.path().to_string_lossy()),
+            "{} names a path: {}",
+            check.name,
+            check.reason
+        );
+    }
+
+    // `missing` wins over `skipped`: the sandbox did not pass, `codex` is not
+    // found; nothing is asked of the probe, and a login does not wait for it.
+    let root = TempDir::new().expect("a folder");
+    let world = harness_world(root.path(), &[("claude", ""), ("opencode", "")]);
+    keep_login(&world, "claude", "token", TOKEN, 1, now);
+    let mut probe = answers(&["claude", "codex", "opencode"]);
+    let checks = harness_checks(&world, false, &mut probe, &clock);
+    assert_eq!(
+        harness_states(&checks),
+        [
+            (order[0], Skipped),
+            (order[1], Ok),
+            (order[2], Missing),
+            (order[3], Missing),
+            (order[4], Skipped),
+            (order[5], Missing),
+        ]
+    );
+    assert!(probe.asked.is_empty());
+    assert!(!a_harness_is_usable(&checks));
+
+    // A token's age comes from its file's modification time and the clock:
+    // failed past 365 days.
+    for (days, state) in [(10, Ok), (340, Ok), (366, Failed)] {
+        let root = TempDir::new().expect("a folder");
+        let world = harness_world(root.path(), &tools);
+        keep_login(&world, "claude", "token", TOKEN, days, now);
+        let checks = harness_checks(&world, true, &mut answers(&[]), &clock);
+        assert_eq!(checks[1].state, state, "{days} days");
+        assert!(
+            checks[1].reason.contains(&format!("kept {days} days ago")),
+            "{days} days: {}",
+            checks[1].reason
+        );
+    }
+
+    // A login that is not usable: each row's `login:<harness>`.
+    let link_to = |file: &str| {
+        let file = file.to_owned();
+        move |input: &HarnessCheckInput| {
+            let folder = input.sandbox.directory.join("logins/codex");
+            fs::create_dir_all(&folder).expect("a folder");
+            let target = folder.join("elsewhere");
+            fs::write(&target, "{}").expect("a file");
+            std::os::unix::fs::symlink(&target, folder.join(&file)).expect("a link");
+        }
+    };
+    type Setup = Box<dyn Fn(&HarnessCheckInput)>;
+    let rows: Vec<(&str, &str, Setup, CheckState)> = vec![
+        ("nothing kept", "claude", Box::new(|_| {}), Missing),
+        (
+            "a valid token",
+            "claude",
+            Box::new(move |input| {
+                keep_login(input, "claude", "token", TOKEN, 0, now);
+            }),
+            Ok,
+        ),
+        (
+            "an empty token",
+            "claude",
+            Box::new(move |input| {
+                keep_login(input, "claude", "token", "", 0, now);
+            }),
+            Failed,
+        ),
+        (
+            "a token of the wrong form",
+            "claude",
+            Box::new(move |input| {
+                keep_login(input, "claude", "token", "short token", 0, now);
+            }),
+            Failed,
+        ),
+        (
+            "a token that is a folder",
+            "claude",
+            Box::new(|input| {
+                fs::create_dir_all(input.sandbox.directory.join("logins/claude/token"))
+                    .expect("a folder");
+            }),
+            Failed,
+        ),
+        (
+            "Codex's file with tokens",
+            "codex",
+            Box::new(move |input| {
+                keep_login(input, "codex", "auth.json", codex_login, 0, now);
+            }),
+            Ok,
+        ),
+        (
+            "Codex's file with a key",
+            "codex",
+            Box::new(move |input| {
+                keep_login(
+                    input,
+                    "codex",
+                    "auth.json",
+                    r#"{"OPENAI_API_KEY":"a key of enough characters"}"#,
+                    0,
+                    now,
+                );
+            }),
+            Ok,
+        ),
+        (
+            "Codex's file of the wrong shape",
+            "codex",
+            Box::new(move |input| {
+                keep_login(input, "codex", "auth.json", r#"{"other":1}"#, 0, now);
+            }),
+            Failed,
+        ),
+        (
+            "Codex's file that is not JSON",
+            "codex",
+            Box::new(move |input| {
+                keep_login(input, "codex", "auth.json", "not json", 0, now);
+            }),
+            Failed,
+        ),
+        (
+            "a link at Codex's kept name",
+            "codex",
+            Box::new(link_to("auth.json")),
+            Failed,
+        ),
+        (
+            "a folder at Codex's lock name",
+            "codex",
+            Box::new(move |input| {
+                keep_login(input, "codex", "auth.json", codex_login, 0, now);
+                fs::create_dir_all(input.sandbox.directory.join("logins/codex/auth.lock"))
+                    .expect("a folder");
+            }),
+            Failed,
+        ),
+        (
+            "a link at Codex's lock name",
+            "codex",
+            Box::new(move |input| {
+                keep_login(input, "codex", "auth.json", codex_login, 0, now);
+                std::os::unix::fs::symlink(
+                    input.sandbox.directory.join("logins/codex/auth.json"),
+                    input.sandbox.directory.join("logins/codex/auth.lock"),
+                )
+                .expect("a link");
+            }),
+            Failed,
+        ),
+        (
+            "a regular lock",
+            "codex",
+            Box::new(move |input| {
+                keep_login(input, "codex", "auth.json", codex_login, 0, now);
+                keep_login(input, "codex", "auth.lock", "", 0, now);
+            }),
+            Ok,
+        ),
+        (
+            "OpenCode's export",
+            "opencode",
+            Box::new(move |input| {
+                keep_login(input, "opencode", "auth.json", r#"{"k":"a value"}"#, 0, now);
+            }),
+            Ok,
+        ),
+        (
+            "an export that is not an object",
+            "opencode",
+            Box::new(move |input| {
+                keep_login(input, "opencode", "auth.json", "[1, 2]", 0, now);
+            }),
+            Failed,
+        ),
+    ];
+    for (label, harness, setup, expected) in rows {
+        let root = TempDir::new().expect("a folder");
+        let world = harness_world(root.path(), &tools);
+        setup(&world);
+        let checks = harness_checks(&world, true, &mut answers(&[]), &clock);
+        let name = format!("login:{harness}");
+        let found = checks
+            .iter()
+            .find(|check| check.name == name)
+            .expect("a login check");
+        assert_eq!(found.state, expected, "{label}: {}", found.reason);
+        assert!(
+            !found.reason.contains(&*root.path().to_string_lossy()),
+            "{label} names a path: {}",
+            found.reason
+        );
+        assert!(!found.reason.contains(TOKEN), "{label} shows the token");
+    }
+
+    // `ready` needs one harness whose every check is `ok`.
+    let check = |name: &str, state| HarnessCheck {
+        name: name.to_owned(),
+        state,
+        reason: String::new(),
+    };
+    for (label, checks, usable) in [
+        ("no harness", vec![], false),
+        (
+            "one complete harness",
+            vec![
+                check("harness:claude", Ok),
+                check("login:claude", Ok),
+                check("harness:codex", Failed),
+                check("login:codex", Missing),
+            ],
+            true,
+        ),
+        (
+            "none complete",
+            vec![
+                check("harness:claude", Ok),
+                check("login:claude", Missing),
+                check("harness:codex", Skipped),
+                check("login:codex", Ok),
+            ],
+            false,
+        ),
+        (
+            "a harness with no login",
+            vec![check("harness:x", Ok)],
+            true,
+        ),
+    ] {
+        assert_eq!(a_harness_is_usable(&checks), usable, "{label}");
+    }
+
+    // One real row: a scripted program answering `--version` in the scratch
+    // harness sandbox, and one that exits 1.
+    let Some(kit) = sandbox_or_skip("factory::check_tests::the_harness_checks") else {
+        return;
+    };
+    let mut world = harness_world(
+        kit.scratch.path(),
+        &[
+            ("claude", "[ \"$1\" = --version ] && exit 0\nexit 3"),
+            ("codex", "exit 1"),
+        ],
+    );
+    let bin = kit.scratch.path().join("bin");
+    // The scripts first, then only the folders of the sandbox's tools, so
+    // that no real harness of this machine is found.
+    let mut path = vec![bin.clone()];
+    for tool in [&kit.tools.bwrap, &kit.tools.pasta, &kit.tools.ip] {
+        let folder = tool.parent().expect("a folder").to_owned();
+        if !path.contains(&folder) {
+            path.push(folder);
+        }
+    }
+    let path = std::env::join_paths(path).expect("a path");
+    world.sandbox.passed = world
+        .sandbox
+        .passed
+        .iter()
+        .filter(|(name, _)| name != "PATH")
+        .cloned()
+        .chain([(OsString::from("PATH"), path.clone())])
+        .collect();
+    world.sandbox.path = path;
+    world.sandbox.program = kit.program.clone();
+    world.sandbox.allowed = Some(vec![bin]);
+    keep_login(&world, "claude", "token", TOKEN, 1, now);
+    let mut sleep = real_sleep;
+    let mut probe = SandboxProbe::new(&world.sandbox, &mut sleep, &SystemClock);
+    // Production's 10 seconds, with room for the fast tier's load.
+    probe.limit = Duration::from_secs(120);
+    let checks = harness_checks(&world, true, &mut probe, &SystemClock);
+    assert_eq!(
+        harness_states(&checks),
+        [
+            (order[0], Ok),
+            (order[1], Ok),
+            (order[2], Failed),
+            (order[3], Missing),
+            (order[4], Missing),
+            (order[5], Missing),
+        ],
+        "{checks:#?}"
+    );
 }

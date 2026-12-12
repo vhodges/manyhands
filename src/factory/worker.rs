@@ -31,7 +31,9 @@ use git2::{BranchType, Oid, Repository};
 
 use super::{
     ExchangeBounds, FactoryIdentity, WorkerFolders,
+    home::{HomePlan, fill_home},
     pack::{PackError, check_clone, objects_to_return, write_pack},
+    sandbox::MOUNTS_IN_SANDBOX,
 };
 use crate::{
     canonical::ItemId,
@@ -70,6 +72,9 @@ pub struct RunRequest {
     pub harness: String,
     /// The model the agent's definition names, when it names one.
     pub model: Option<String>,
+    /// What `prepare` fills the harness's home with (K-4); the default plan
+    /// fills nothing.
+    pub home: HomePlan,
 }
 
 impl RunRequest {
@@ -217,7 +222,10 @@ pub trait WorkerHost {
 /// and last writes `out/run` (K-8, R-22).
 ///
 /// In order: `out/run` is removed; `workers/<worker>/` is emptied apart from
-/// `build/` and `cache/`; `repo` is initialised with its `HEAD` set to the
+/// `build/` and `cache/`; the home is filled as the request's
+/// [`HomePlan`] says ([`fill_home`], K-4: the profile's cleared caches
+/// removed, the sources copied, their paths rewritten, a shared login's links
+/// made and an imported login's import run); `repo` is initialised with its `HEAD` set to the
 /// primary explicitly (a global `init.defaultBranch` would otherwise name
 /// it); `in/pack` is indexed into it and each ref of `in/refs` set; the
 /// primary is checked out; the worker's identity is written to the clone's own
@@ -232,6 +240,12 @@ pub fn prepare_worker(request: &RunRequest) -> Result<(), HostFailure> {
         Err(_) => return Err(failure),
     }
     prepare_work(&request.folders.work).map_err(failed(failure))?;
+    fill_home(
+        &request.home,
+        &request.folders.work,
+        Path::new(MOUNTS_IN_SANDBOX),
+    )
+    .map_err(failed(failure))?;
 
     let root = request.clone_root();
     let clone = Repository::init(&root).map_err(failed(failure))?;
@@ -551,7 +565,7 @@ fn remove_as_it_is(path: &Path) -> io::Result<()> {
 }
 
 /// [`remove_as_it_is`] for something that may not be there.
-fn remove_if_present(path: &Path) -> io::Result<()> {
+pub(super) fn remove_if_present(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => remove_as_it_is(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

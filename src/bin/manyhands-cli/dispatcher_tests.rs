@@ -960,7 +960,7 @@ fn a_busy_status_is_rendered_as_lines_for_its_new_members() {
 /// unlocking read does, stop and status are plain reads (decision 11).
 #[test]
 fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
-    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check"]
+    let kinds: Vec<_> = ["setup", "run", "stop", "status", "check", "login", "follow"]
         .map(|verb| catalog::find("factory", verb).unwrap().kind)
         .to_vec();
     assert_eq!(
@@ -970,9 +970,15 @@ fn the_dispatcher_verbs_are_catalogued_by_what_they_ask() {
             catalog::Kind::UnlockingRead,
             catalog::Kind::Read,
             catalog::Kind::Read,
-            catalog::Kind::Read
+            catalog::Kind::Read,
+            catalog::Kind::UnlockingRead,
+            catalog::Kind::Read,
         ]
     );
+    // `factory login` prompts, so it is given the terminal; `factory follow`
+    // only reads.
+    assert!(catalog::find("factory", "login").unwrap().prompts());
+    assert!(!catalog::find("factory", "follow").unwrap().prompts());
 }
 
 // --- factory check ---
@@ -998,7 +1004,7 @@ fn check_with(
     path: OsString,
     answer: NixTrust,
 ) -> (Output, Vec<CheckInput>, usize) {
-    use manyhands::factory::{Check, CheckState};
+    use manyhands::factory::{Check, CheckState, HarnessCheck, HarnessCheckInput};
     let given = std::cell::RefCell::new(Vec::new());
     let asked = std::cell::Cell::new(0);
     let mut run = |input: &CheckInput| {
@@ -1019,6 +1025,19 @@ fn check_with(
             ],
         }
     };
+    // What the harness checks were given is in their reasons.
+    let mut harnesses = |input: &HarnessCheckInput, passed: bool| {
+        let names: Vec<&str> = input
+            .harnesses
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect();
+        vec![HarnessCheck {
+            name: "harness:claude".to_owned(),
+            state: CheckState::Skipped,
+            reason: format!("passed {passed}, harnesses {}", names.join(",")),
+        }]
+    };
     let mut nix = |_: bool, _: &OsStr| {
         asked.set(asked.get() + 1);
         answer
@@ -1033,6 +1052,7 @@ fn check_with(
             program: PathBuf::from("/bin/the-program"),
             nix: &mut nix,
             run: &mut run,
+            harnesses: &mut harnesses,
         },
     );
     (output, given.into_inner(), asked.get())
@@ -1102,6 +1122,11 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
                 "checks": [
                     {"name": "bwrap", "state": "ok", "reason": "bwrap was found on PATH"},
                     {"name": "pasta", "state": "missing", "reason": "pasta was not found on PATH"},
+                    {
+                        "name": "harness:claude",
+                        "state": "skipped",
+                        "reason": "passed false, harnesses claude,codex,opencode",
+                    },
                 ],
             }),
             "{value}"
@@ -1129,10 +1154,55 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
         assert_eq!(
             text.lines().collect::<Vec<_>>(),
             [
-                "bwrap          ok       bwrap was found on PATH",
-                "pasta          missing  pasta was not found on PATH"
+                "bwrap                ok       bwrap was found on PATH",
+                "pasta                missing  pasta was not found on PATH",
+                "harness:claude       skipped  passed false, harnesses claude,codex,opencode",
             ]
         );
+    }
+}
+
+/// `ready` is the sandbox's checks all passing and at least one harness whose
+/// every check is `ok` (R-13); the harness checks follow the sandbox's.
+#[test]
+fn check_is_ready_when_the_sandbox_and_one_harness_pass() {
+    use manyhands::factory::{Check, CheckState, HarnessCheck};
+    let sandbox = |ready: bool| CheckReport {
+        ready,
+        checks: vec![Check {
+            name: "bwrap",
+            state: if ready {
+                CheckState::Ok
+            } else {
+                CheckState::Failed
+            },
+            reason: String::new(),
+        }],
+    };
+    let check = |name: &str, state| HarnessCheck {
+        name: name.to_owned(),
+        state,
+        reason: String::new(),
+    };
+    let usable = vec![
+        check("harness:claude", CheckState::Ok),
+        check("login:claude", CheckState::Ok),
+        check("harness:codex", CheckState::Failed),
+    ];
+    let unusable = vec![
+        check("harness:claude", CheckState::Ok),
+        check("login:claude", CheckState::Missing),
+    ];
+    for (label, report, harnesses, ready) in [
+        ("both", sandbox(true), &usable, true),
+        ("no harness is complete", sandbox(true), &unusable, false),
+        ("no harness at all", sandbox(true), &Vec::new(), false),
+        ("the sandbox failed", sandbox(false), &usable, false),
+    ] {
+        let data = check_data(&report, harnesses);
+        assert_eq!(data.ready, ready, "{label}");
+        assert_eq!(data.checks.len(), 1 + harnesses.len(), "{label}");
+        assert_eq!(data.checks[0].name, "bwrap", "{label}");
     }
 }
 
@@ -1525,6 +1595,8 @@ fn passing_sandbox(query: &SandboxQuery<'_>) -> Result<SandboxSettings, SandboxR
             "/nonexistent/manyhands-cli",
         )),
         harnesses: std::collections::BTreeMap::new(),
+        operator_home: PathBuf::new(),
+        home_sources: std::collections::BTreeMap::new(),
         read_only: Vec::new(),
         nix: manyhands::factory::NixSetting::Off,
         uid: 0,
@@ -2252,6 +2324,415 @@ fn clear_of_an_undeterminable_directory_is_invalid_path() {
     }
 }
 
+// --- factory follow (Wave 07 Cycle 07b, K-10, design Part G) ---
+
+const FOLLOW_CONFIGURATION: &str = "operator = \"Olive Operator <olive@example.com>\"\n\n[[repository]]\nname = \"x\"\nurl = \"ssh://git@example.invalid/x.git\"\n\n[agents.implementer]\nworkers = [\"Ada\"]\n";
+
+/// A factory directory with a store that holds one run of `Ada`, begun but
+/// not ended, and its `logs` folder.
+fn follow_world() -> (tempfile::TempDir, FactoryStore, i64) {
+    follow_world_of(RunKind::Run)
+}
+
+/// [`follow_world`] with a run of `kind`.
+fn follow_world_of(kind: RunKind) -> (tempfile::TempDir, FactoryStore, i64) {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("factory.toml"), FOLLOW_CONFIGURATION).unwrap();
+    std::fs::create_dir(directory.path().join("logs")).unwrap();
+    let store = FactoryStore::open_or_create(directory.path()).unwrap();
+    let run = store
+        .start_run(
+            &RepositoryUrl::parse("ssh://git@example.invalid/x.git").unwrap(),
+            &TICKET.parse::<ItemId>().unwrap(),
+            "implementer",
+            "Ada",
+            kind,
+            OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        )
+        .unwrap();
+    (directory, store, run)
+}
+
+fn end_run(store: &FactoryStore, run: i64) {
+    store
+        .advance(
+            run,
+            RunStep::Ended,
+            OffsetDateTime::from_unix_timestamp(1_800_000_060).unwrap(),
+            &StepChange {
+                ended: Some(RunEnded::Exited(0)),
+                ..StepChange::default()
+            },
+        )
+        .unwrap();
+}
+
+/// What `factory follow` printed, the answer it ended with and how often it
+/// waited.
+struct Followed {
+    printed: Vec<u8>,
+    output: Output,
+    sleeps: usize,
+}
+
+/// `factory follow` over `directory`, with `on_sleep(n)` called at the n-th
+/// wait, a dispatcher that runs or not, and Ctrl-C pressed once `interrupt`
+/// waits have passed.
+fn follow_with(
+    directory: &Path,
+    json: bool,
+    extra: &[&str],
+    dispatcher_runs: bool,
+    interrupt: usize,
+    on_sleep: &mut dyn FnMut(usize),
+) -> Followed {
+    let own = tempfile::tempdir().unwrap();
+    let service = service_for(own.path(), directory);
+    let mut printed = Vec::new();
+    let sleeps = Cell::new(0);
+    let output = answer_follow(
+        &service,
+        json,
+        &matches(&[&["follow"], extra].concat()),
+        &mut FollowEnvironment {
+            out: &mut printed,
+            sleep: &mut |duration| {
+                assert_eq!(duration, Duration::from_secs(1));
+                sleeps.set(sleeps.get() + 1);
+                on_sleep(sleeps.get());
+            },
+            interrupted: &|| sleeps.get() >= interrupt,
+            running: &|_| dispatcher_runs,
+        },
+    );
+    Followed {
+        printed,
+        output,
+        sleeps: sleeps.get(),
+    }
+}
+
+fn envelopes_of(printed: &[u8]) -> Vec<Value> {
+    String::from_utf8(printed.to_vec())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// With no store or no run `factory follow` answers `ok` with no run, in one
+/// envelope in JSON mode and a note in human mode, and creates nothing; a
+/// store of runs of other kinds has none to follow either.
+#[test]
+fn follow_without_a_run_answers_ok_with_none() {
+    let absent = tempfile::tempdir().unwrap();
+    let absent = absent.path().join("absent");
+    let empty = tempfile::tempdir().unwrap();
+    // A store whose only run is a clear run: none to follow.
+    let (cleared, _store, _run) = follow_world_of(RunKind::Clear);
+    for directory in [absent.as_path(), empty.path(), cleared.path()] {
+        for json in [true, false] {
+            let followed = follow_with(directory, json, &[], false, usize::MAX, &mut |_| {
+                panic!("waited")
+            });
+            assert_eq!(followed.output.status, 0);
+            assert!(followed.printed.is_empty());
+            if json {
+                let value = envelope(&followed.output);
+                assert_eq!(value["code"], "ok", "{value}");
+                assert_eq!(value["command"], "factory follow", "{value}");
+                assert_eq!(
+                    value["data"],
+                    json!({"run": null, "worker": null, "text": "", "ended": true}),
+                    "{value}"
+                );
+                schema::check_published("factory_follow.schema.json", &value["data"]).unwrap();
+            } else {
+                assert!(followed.output.stdout.is_empty());
+                assert_eq!(
+                    String::from_utf8_lossy(&followed.output.stderr),
+                    "note: There is no run to follow.\n"
+                );
+            }
+        }
+    }
+    assert!(!absent.exists());
+    assert!(entries(empty.path()).is_empty());
+}
+
+/// `--worker` must be named by `factory.toml` (any spelling of its case, the
+/// file's used); a file that does not read answers with its problems.
+#[test]
+fn follow_takes_only_a_worker_the_file_names() {
+    let (directory, store, run) = follow_world();
+    end_run(&store, run);
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        "x\n",
+    )
+    .unwrap();
+    for (name, code) in [("ada", "ok"), ("Ada", "ok"), ("Grace", "usage_error")] {
+        let followed = follow_with(
+            directory.path(),
+            true,
+            &["--worker", name],
+            false,
+            usize::MAX,
+            &mut |_| panic!("waited"),
+        );
+        if code == "ok" {
+            let value = envelopes_of(&followed.printed);
+            assert_eq!(value[0]["data"]["worker"], "Ada", "{name}");
+        } else {
+            let value = envelope(&followed.output);
+            assert_eq!(value["code"], code, "{name}: {value}");
+            assert_eq!(followed.output.status, 2);
+            assert!(followed.printed.is_empty());
+        }
+    }
+    // No file: the worker is not named. A file that is wrong: its problems.
+    let bare = tempfile::tempdir().unwrap();
+    let followed = follow_with(
+        bare.path(),
+        true,
+        &["--worker", "Ada"],
+        false,
+        0,
+        &mut |_| {},
+    );
+    assert_eq!(envelope(&followed.output)["code"], "usage_error");
+    std::fs::write(bare.path().join("factory.toml"), "unknown = 1\n").unwrap();
+    let followed = follow_with(
+        bare.path(),
+        true,
+        &["--worker", "Ada"],
+        false,
+        0,
+        &mut |_| {},
+    );
+    let value = envelope(&followed.output);
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    assert_eq!(
+        value["data"]["problems"][0]["code"], "unknown_key",
+        "{value}"
+    );
+    // The file is not read without `--worker`.
+    let followed = follow_with(bare.path(), true, &[], false, 0, &mut |_| {});
+    assert_eq!(envelope(&followed.output)["code"], "ok");
+}
+
+/// A run that has ended: human output is the lines, rendered and cleared of
+/// what a terminal acts on; JSON is the log's text and then the end. Nothing
+/// is waited for.
+#[test]
+fn follow_prints_the_log_of_an_ended_run() {
+    let (directory, store, run) = follow_world();
+    let log = "plain\n\u{202e}rev\u{1b}[2Jersed\u{200b}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"a\\u001b]52;c;AA\\nb\"},{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}\n{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\"}";
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        log,
+    )
+    .unwrap();
+    end_run(&store, run);
+
+    let followed = follow_with(directory.path(), false, &[], false, usize::MAX, &mut |_| {
+        panic!("waited")
+    });
+    assert_eq!(followed.output.status, 0);
+    assert!(followed.output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(followed.printed).unwrap(),
+        "plain\nrev[2Jersed\na]52;c;AA\n  b\ntool: Bash\nresult: success\ndone\n"
+    );
+
+    let followed = follow_with(
+        directory.path(),
+        true,
+        &["--worker", "Ada"],
+        false,
+        usize::MAX,
+        &mut |_| panic!("waited"),
+    );
+    assert_eq!(followed.output.status, 0);
+    let value = envelopes_of(&followed.printed);
+    assert_eq!(value.len(), 3, "{value:?}");
+    // The text as the log has it, the unfinished last line as it is; one
+    // envelope for the whole lines and one for the line the end cut off.
+    assert_eq!(
+        value[0]["data"]["text"],
+        log.rsplit_once('\n').unwrap().0.to_owned() + "\n"
+    );
+    assert_eq!(value[1]["data"]["text"], log.rsplit_once('\n').unwrap().1);
+    assert_eq!(
+        value[2]["data"],
+        json!({"run": run, "worker": "Ada", "text": "", "ended": true})
+    );
+    for each in &value {
+        assert_eq!(each["command"], "factory follow");
+        schema::check_published("envelope.schema.json", each).unwrap();
+        schema::check_published("factory_follow.schema.json", &each["data"]).unwrap();
+    }
+    assert_eq!(value[0]["data"]["ended"], false);
+}
+
+/// A run in progress is followed as its log grows and ends with it; with no
+/// dispatcher and a log that stands still it is given up on after ten waits,
+/// with `ended` false; Ctrl-C ends it with `ok` (R-30).
+#[test]
+fn follow_ends_with_the_run_gives_up_or_is_interrupted() {
+    let (directory, store, run) = follow_world();
+    let log = directory.path().join("logs").join(format!("run-{run}.log"));
+    std::fs::write(&log, "one\n").unwrap();
+    let append = |text: &str| {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    };
+
+    // It grows, and the run ends at the third wait.
+    let followed = follow_with(
+        directory.path(),
+        false,
+        &[],
+        true,
+        usize::MAX,
+        &mut |n| match n {
+            1 => append("two\n"),
+            2 => append("three\n"),
+            _ => end_run(&store, run),
+        },
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&followed.printed),
+        "one\ntwo\nthree\n"
+    );
+    assert_eq!((followed.sleeps, followed.output.status), (3, 0));
+    assert!(followed.output.stderr.is_empty());
+
+    // Not ended, no dispatcher, and the log stands still.
+    let (directory, _store, run) = follow_world();
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        "one\n",
+    )
+    .unwrap();
+    let followed = follow_with(directory.path(), false, &[], false, usize::MAX, &mut |_| {});
+    assert_eq!(String::from_utf8_lossy(&followed.printed), "one\n");
+    assert_eq!((followed.sleeps, followed.output.status), (10, 0));
+    assert_eq!(
+        String::from_utf8_lossy(&followed.output.stderr),
+        "note: No dispatcher is running and the log has not grown for 10 seconds: the run had not ended.\n"
+    );
+    let followed = follow_with(directory.path(), true, &[], false, usize::MAX, &mut |_| {});
+    let value = envelopes_of(&followed.printed);
+    assert_eq!(value.len(), 2, "{value:?}");
+    assert_eq!(value[0]["data"]["text"], "one\n");
+    assert_eq!(
+        value[1]["data"],
+        json!({"run": run, "worker": "Ada", "text": "", "ended": false})
+    );
+    assert_eq!(followed.output.status, 0);
+    assert!(followed.output.stderr.is_empty());
+
+    // Ctrl-C: `ok`, and nothing more printed.
+    for json in [false, true] {
+        let followed = follow_with(directory.path(), json, &[], true, 2, &mut |_| {});
+        assert_eq!((followed.sleeps, followed.output.status), (2, 0));
+        assert!(followed.output.stdout.is_empty() && followed.output.stderr.is_empty());
+        assert!(!followed.printed.is_empty());
+    }
+}
+
+/// A log that is a link planted in its place is not read: `invalid_path`,
+/// with what it pointed at never printed; output that cannot be written ends
+/// as an internal error.
+#[cfg(unix)]
+#[test]
+fn follow_refuses_a_planted_log_and_a_failing_output() {
+    let (directory, _store, run) = follow_world();
+    let secret = directory.path().join("secret");
+    std::fs::write(&secret, "secret\n").unwrap();
+    std::os::unix::fs::symlink(
+        &secret,
+        directory.path().join("logs").join(format!("run-{run}.log")),
+    )
+    .unwrap();
+    for json in [true, false] {
+        let followed = follow_with(directory.path(), json, &[], true, usize::MAX, &mut |_| {
+            panic!("waited")
+        });
+        assert_eq!(followed.output.status, 2, "json {json}");
+        assert!(followed.printed.is_empty());
+        let shown = if json {
+            let value = envelope(&followed.output);
+            assert_eq!(value["code"], "invalid_path", "{value}");
+            value.to_string()
+        } else {
+            let text = String::from_utf8_lossy(&followed.output.stderr).into_owned();
+            assert!(text.contains("code: invalid_path"), "{text}");
+            text
+        };
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    // A writer that fails.
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (directory, _store, run) = follow_world();
+    std::fs::write(
+        directory.path().join("logs").join(format!("run-{run}.log")),
+        "x\n",
+    )
+    .unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let output = answer_follow(
+        &service_for(own.path(), directory.path()),
+        false,
+        &matches(&["follow"]),
+        &mut FollowEnvironment {
+            out: &mut Broken,
+            sleep: &mut |_| panic!("waited"),
+            interrupted: &|| false,
+            running: &|_| true,
+        },
+    );
+    assert_eq!(output.status, 1);
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+}
+
+/// A service with no factory directory cannot be followed: `invalid_path`.
+#[test]
+fn follow_of_an_undeterminable_directory_is_invalid_path() {
+    let own = tempfile::tempdir().unwrap();
+    let service = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    let output = answer_follow(
+        &service,
+        true,
+        &matches(&["follow"]),
+        &mut FollowEnvironment {
+            out: &mut Vec::new(),
+            sleep: &mut |_| panic!("waited"),
+            interrupted: &|| false,
+            running: &|_| false,
+        },
+    );
+    assert_eq!(output.status, 2);
+    assert_eq!(envelope(&output)["code"], "invalid_path");
+}
+
 // --- factory run given its host (Wave 07 Cycle 07, K-14, design Part H) ---
 
 /// `factory run` with `sandbox` as the machine's check, its events in `out`.
@@ -2651,10 +3132,11 @@ fn harness_pauses(value: &Value) -> Vec<(String, String)> {
 }
 
 /// `factory status` and `factory run --dry-run` give the dispatcher the
-/// harnesses this machine can run (K-12): an agent whose harness
-/// `factory.toml` does not name shows as paused with `harness_unavailable`,
-/// one it names, whose program the sandbox finds, does not, and one it names
-/// with a program that is nowhere does.
+/// harnesses this machine can run (K-12, K-9): `claude` is a built-in, so an
+/// agent of it with no harness table is paused with `harness_unavailable` for
+/// its missing login (and, where `claude` is not on `PATH`, its missing
+/// program); one whose table names a program the sandbox finds, with a login
+/// kept, is not; and one with a program that is nowhere is.
 #[cfg(target_os = "linux")]
 #[test]
 fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not_name() {
@@ -2670,6 +3152,12 @@ fn status_and_a_dry_run_show_harness_unavailable_for_a_harness_the_file_does_not
         let parent = std::fs::canonicalize(parent.path()).unwrap();
         let directory = factory_with_an_agent(&parent, tables);
         let lock = parent.join("run.lock");
+        if tables == runnable {
+            // A made-up token, kept as `factory login` keeps it, makes the
+            // built-in's login present.
+            std::fs::create_dir_all(directory.join("logins/claude")).unwrap();
+            std::fs::write(directory.join("logins/claude/token"), "made-up-token").unwrap();
+        }
 
         let status = envelope(&status_of(&directory, &lock, true));
         assert_eq!(status["code"], "ok", "{label}: {status}");
@@ -2804,6 +3292,16 @@ fn the_production_sandbox_check_names_only_the_check_that_failed() {
                 name: name.to_owned(),
                 command: vec!["/bin/sh".to_owned(), "{prompt}".to_owned()],
                 model_args: Vec::new(),
+                model_after: 1,
+                environment: Vec::new(),
+                login: None,
+                rate_limit_patterns: Vec::new(),
+                error_event: None,
+                home_sources: Vec::new(),
+                rewrite: Vec::new(),
+                own_folders: Vec::new(),
+                credential_files: Vec::new(),
+                cleared_caches: Vec::new(),
             })
             .into_iter()
             .collect();
@@ -2992,4 +3490,633 @@ fn the_production_sandbox_check_names_only_the_check_that_failed() {
         let expected_asked = usize::from(nix_daemon && !no_tools);
         assert_eq!(asked_nix.get(), expected_asked, "{label}: asks of nix");
     }
+}
+
+// --- factory login ---
+
+/// What `factory login` was given by its fake environment, and what it did.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LoginSeen {
+    /// The harnesses signed in, with the interrupt state each saw.
+    signed: Vec<(String, Interrupt)>,
+    /// The tokens kept, as the keeping was given them.
+    kept: Vec<Option<Vec<u8>>>,
+    /// The inputs the sign-in was given.
+    inputs: Vec<(PathBuf, Vec<(OsString, OsString)>)>,
+    /// What was asked at the terminal, with echo.
+    asked: Vec<(String, bool)>,
+}
+
+/// A terminal that is typed at: what it is asked is recorded, and the typed
+/// bytes go through a real `LineEditor`, as the device's do.
+#[cfg(target_os = "linux")]
+struct Typed {
+    bytes: Vec<u8>,
+    asked: std::rc::Rc<RefCell<Vec<(String, bool)>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Terminal for Typed {
+    fn write(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn ask(&mut self, prompt: &str, echo: bool) -> io::Result<Option<zeroize::Zeroizing<String>>> {
+        use crate::terminal::{LineEditor, Step};
+        self.asked.borrow_mut().push((prompt.to_owned(), echo));
+        let mut editor = LineEditor::new(echo);
+        for byte in std::mem::take(&mut self.bytes) {
+            match editor.feed(byte) {
+                Step::Pending(_) => {}
+                Step::Done => return Ok(editor.finish()),
+                Step::Cancel => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// What a row of `factory login` varies.
+#[cfg(target_os = "linux")]
+struct LoginRow {
+    json: bool,
+    harness: &'static str,
+    /// `None`: no terminal in the session.
+    typed: Option<Vec<u8>>,
+    /// Whether the device can be opened.
+    device: bool,
+    path: OsString,
+    signs_in: Option<Result<SignedIn, LoginRefusal>>,
+    /// `Some`: the keeping answers this; `None`: the library keeps it.
+    keeps: Option<Result<(), LoginRefusal>>,
+    interrupt: Interrupt,
+}
+
+#[cfg(target_os = "linux")]
+fn login_row(path: OsString) -> LoginRow {
+    LoginRow {
+        json: true,
+        harness: "claude",
+        typed: Some(b"made-up-token-0123456789\r".to_vec()),
+        device: true,
+        path,
+        signs_in: Some(Ok(SignedIn::Token)),
+        keeps: None,
+        interrupt: Interrupt::None,
+    }
+}
+
+/// `factory login` over `service`, answered with fake sign-in and terminal.
+/// The device is a file of the row's own, which receives what the CLI writes
+/// to the terminal after the sign-in.
+#[cfg(target_os = "linux")]
+fn login_of(
+    service: &RepositoryService,
+    row: LoginRow,
+    device_file: &Path,
+) -> (Output, LoginSeen, Vec<u8>) {
+    let seen = RefCell::new(LoginSeen::default());
+    let asked = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let mut session = Session {
+        json: row.json,
+        interactive: row.typed.is_some(),
+        terminal: row.typed.map(|bytes| {
+            Box::new(Typed {
+                bytes,
+                asked: asked.clone(),
+            }) as Box<dyn Terminal>
+        }),
+    };
+    let open_terminal = || {
+        row.device
+            .then(|| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(device_file)
+                    .ok()
+            })
+            .flatten()
+    };
+    let interrupt = row.interrupt;
+    let window = |work: &mut LoginWork<'_>| work(&|| interrupt);
+    let mut signs_in = row.signs_in;
+    let mut sign_in_fake = |input: &LoginInput,
+                            harness: &HarnessSpec,
+                            _: &std::fs::File,
+                            now: &dyn Fn() -> Interrupt| {
+        let mut seen = seen.borrow_mut();
+        seen.signed.push((harness.name.clone(), now()));
+        seen.inputs
+            .push((input.directory.clone(), input.passed.clone()));
+        match now() {
+            Interrupt::None => signs_in.take().expect("one sign-in"),
+            _ => Err(LoginRefusal::Cancelled),
+        }
+    };
+    let keeps = row.keeps;
+    let mut keep_fake =
+        |input: &LoginInput, harness: &HarnessSpec, signed_in: &SignedIn, token: Option<&[u8]>| {
+            seen.borrow_mut().kept.push(token.map(<[u8]>::to_vec));
+            match keeps {
+                Some(answer) => answer,
+                None => keep(
+                    &mut login_settings(input, &|| Interrupt::None),
+                    harness,
+                    signed_in,
+                    token,
+                ),
+            }
+        };
+    let home = tempfile::tempdir().unwrap();
+    let output = answer_login(
+        service,
+        &mut session,
+        &matches(&["login", "--harness", row.harness]),
+        &mut LoginEnvironment {
+            path: row.path,
+            passed: vec![(OsString::from("TERM"), OsString::from("xterm"))],
+            home: Some(home.path().to_owned()),
+            program: PathBuf::from("/the/worker"),
+            open_terminal: &open_terminal,
+            window: &window,
+            sign_in: &mut sign_in_fake,
+            keep: &mut keep_fake,
+        },
+    );
+    let mut seen = seen.into_inner();
+    seen.asked = asked.borrow().clone();
+    let written = std::fs::read(device_file).unwrap_or_default();
+    (output, seen, written)
+}
+
+/// The screen's reset is written after a sign-in that returns and after one
+/// that panics, which leaves the terminal as it would otherwise have been.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_is_reset_when_the_sign_in_returns_or_panics() {
+    let folder = tempfile::tempdir().unwrap();
+    let reset = b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h";
+    for panics in [false, true] {
+        let path = folder.path().join(format!("device-{panics}"));
+        let device = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_terminal_restored(&device, || {
+                assert_eq!(std::fs::read(&path).unwrap(), b"", "nothing before");
+                if panics {
+                    panic!("the sign-in panicked");
+                }
+                7
+            })
+        }));
+        assert_eq!(outcome.is_err(), panics);
+        assert_eq!(std::fs::read(&path).unwrap(), reset, "panics: {panics}");
+    }
+}
+
+/// `factory login`'s answers, in the order of design Part E, each with its
+/// data (K-7, decision 13).
+#[cfg(target_os = "linux")]
+#[test]
+fn login_answers_each_case_of_its_design() {
+    use std::os::unix::fs::PermissionsExt;
+    let own = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let tools = parent.path().join("tools");
+    let empty = parent.path().join("empty");
+    let device = parent.path().join("device");
+    for folder in [&tools, &empty] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let with_tools = path_with_fake_tools(&tools);
+    let directory = parent.path().join("factory");
+    let service = service_for(own.path(), &directory);
+    let data = |harness: &str, kind: &str, kept: bool| json!({"harness": harness, "kind": kind, "kept": kept});
+
+    // No factory directory is possible: `invalid_path`, with `factory run`'s data.
+    let nowhere = RepositoryService::open_at(own.path())
+        .unwrap()
+        .with_factory_directory(None);
+    let (output, seen, _) = login_of(&nowhere, login_row(with_tools.clone()), &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (2, &json!("invalid_path")),
+        "{value}"
+    );
+    assert_eq!(value["command"], "factory login", "{value}");
+    assert_eq!(value["data"]["code"], "invalid_path", "{value}");
+    assert!(seen.signed.is_empty());
+
+    // A `factory.toml` with a problem: `invalid_configuration`.
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(directory.join("factory.toml"), "repository = [\n").unwrap();
+    let (output, seen, _) = login_of(&service, login_row(with_tools.clone()), &device);
+    let value = envelope(&output);
+    assert_eq!(value["code"], "invalid_configuration", "{value}");
+    assert_eq!(
+        value["data"]["problems"],
+        json!([{"key": "factory.toml", "code": "not_toml"}]),
+        "{value}"
+    );
+    assert!(seen.signed.is_empty());
+    std::fs::remove_file(directory.join("factory.toml")).unwrap();
+
+    // A directory open to others: `invalid_path`, naming it, with the reason.
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (output, seen, _) = login_of(&service, login_row(with_tools.clone()), &device);
+    let value = envelope(&output);
+    assert_eq!(value["code"], "invalid_path", "{value}");
+    assert!(
+        value["data"]["path"].is_string() && value["data"]["reason"].is_string(),
+        "{value}"
+    );
+    assert!(seen.signed.is_empty());
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // An unknown harness, or one with no login: `usage_error`, no data.
+    std::fs::write(
+        directory.join("factory.toml"),
+        "operator = \"Ada Lovelace <ada@example.com>\"\n\n[[repository]]\nname = \"hub\"\nurl = \"git@example.com:org/hub.git\"\n\n[harness.plain]\ncommand = [\"/bin/true\", \"{prompt}\"]\n",
+    )
+    .unwrap();
+    for name in ["nonesuch", "plain"] {
+        let mut row = login_row(with_tools.clone());
+        row.harness = name;
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (2, &json!("usage_error")),
+            "{name}: {value}"
+        );
+        assert_eq!(value["data"], Value::Null, "{name}: {value}");
+        assert!(seen.signed.is_empty());
+    }
+
+    // The tools missing: `sandbox_unavailable` with `factory_login` data.
+    let (output, seen, _) = login_of(&service, login_row(empty.as_os_str().to_owned()), &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (3, &json!("sandbox_unavailable")),
+        "{value}"
+    );
+    assert_eq!(value["data"], data("claude", "token", false), "{value}");
+    schema::check_published("factory_login.schema.json", &value["data"]).unwrap();
+    assert!(seen.signed.is_empty());
+    let (output, _, _) = login_of(
+        &service,
+        LoginRow {
+            json: false,
+            ..login_row(empty.as_os_str().to_owned())
+        },
+        &device,
+    );
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        text.contains("code: sandbox_unavailable\n")
+            && text.contains("bwrap was not found on PATH"),
+        "{text}"
+    );
+
+    // No terminal (none in the session, or no device): `usage_error`, no data.
+    for (typed, device_opens) in [(None, true), (Some(Vec::new()), false)] {
+        let row = LoginRow {
+            typed,
+            device: device_opens,
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (2, &json!("usage_error")),
+            "{value}"
+        );
+        assert_eq!(value["data"], Value::Null, "{value}");
+        assert!(seen.signed.is_empty());
+    }
+
+    // The directory is made when missing, with nothing else in it but what the
+    // sign-in makes; a token sign-in is kept, with the markers a bracketed
+    // paste leaves removed, and the terminal is reset after it.
+    std::fs::remove_dir_all(&directory).unwrap();
+    let mut row = login_row(with_tools.clone());
+    row.typed = Some(b"\x1b[200~made-up-token-0123456789\x1b[201~\r".to_vec());
+    let (output, seen, written) = login_of(&service, row, &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (0, &json!("ok")),
+        "{value}"
+    );
+    assert_eq!(value["data"], data("claude", "token", true), "{value}");
+    schema::check_published("factory_login.schema.json", &value["data"]).unwrap();
+    assert_eq!(seen.kept, [Some(b"made-up-token-0123456789".to_vec())]);
+    assert_eq!(seen.signed, [("claude".to_owned(), Interrupt::None)]);
+    assert_eq!(
+        seen.asked,
+        [(
+            "Paste the long-lived token `claude setup-token` printed after you signed in (not the code from the sign-in page): ".to_owned(),
+            false
+        )]
+    );
+    assert_eq!(
+        written,
+        b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h"
+    );
+    assert_eq!(seen.inputs[0].0, directory);
+    assert_eq!(
+        std::fs::read(directory.join("logins/claude/token")).unwrap(),
+        b"made-up-token-0123456789"
+    );
+    assert_eq!(
+        std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // A malformed token, or one the paste left nothing of: nothing is kept.
+    // The keeping is the library's own, which refuses a token not of K-7's
+    // form with `unlock_failed`; an empty answer or the end of input is
+    // `cancelled`. Both carry `factory_login` data with `kept` false.
+    std::fs::remove_dir_all(directory.join("logins/claude")).unwrap();
+    for (typed, code, status) in [
+        (&b"short\r"[..], "unlock_failed", 3),
+        (&b"has a space in it 0123456789\r"[..], "unlock_failed", 3),
+        (&b"\x1b[200~\x1b[201~\r"[..], "cancelled", 130),
+        (&b"\r"[..], "cancelled", 130),
+        (&b""[..], "cancelled", 130),
+    ] {
+        let row = LoginRow {
+            typed: Some(typed.to_vec()),
+            ..login_row(with_tools.clone())
+        };
+        let (output, _, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (status, &json!(code)),
+            "{typed:?}: {value}"
+        );
+        assert_eq!(
+            value["data"],
+            data("claude", "token", false),
+            "{typed:?}: {value}"
+        );
+        assert!(!directory.join("logins/claude/token").exists(), "{typed:?}");
+    }
+
+    // White space around a pasted token, with or without the paste markers
+    // and on either side of them, is not part of it: the kept token is what
+    // is between.
+    for (typed, kept) in [
+        (
+            &b"  made-up-token-0123456789  \r"[..],
+            "made-up-token-0123456789",
+        ),
+        (
+            &b"\x1b[200~ made-up-token-0123456789 \x1b[201~\r"[..],
+            "made-up-token-0123456789",
+        ),
+        (
+            &b" \x1b[200~made-up-token-0123456789\x1b[201~ \r"[..],
+            "made-up-token-0123456789",
+        ),
+    ] {
+        std::fs::remove_dir_all(directory.join("logins/claude")).ok();
+        let row = LoginRow {
+            typed: Some(typed.to_vec()),
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(value["code"], "ok", "{typed:?}: {value}");
+        assert_eq!(seen.kept, [Some(kept.as_bytes().to_vec())], "{typed:?}");
+        assert_eq!(
+            std::fs::read(directory.join("logins/claude/token")).unwrap(),
+            kept.as_bytes(),
+            "{typed:?}"
+        );
+    }
+    for (answer, trimmed) in [
+        ("  tok  ", "tok"),
+        ("[200~tok[201~", "tok"),
+        (" [200~ tok [201~ ", "tok"),
+        ("[200~[201~", ""),
+        ("   ", ""),
+        ("a b", "a b"),
+    ] {
+        assert_eq!(pasted_token(answer), trimmed, "{answer:?}");
+    }
+
+    // A malformed answer says what it is, in the human form, in words that
+    // do not repeat it; the sign-in page's code is one.
+    std::fs::remove_dir_all(directory.join("logins/claude")).ok();
+    let row = LoginRow {
+        typed: Some(b"4bC9x-Lq#Zm81QWE0aBcDeFgH\r".to_vec()),
+        json: false,
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status, 3, "{text}");
+    assert!(
+        text.contains("code: unlock_failed\n")
+            && text.contains("that is not a token")
+            && text.contains("the code on the sign-in page is not one"),
+        "{text}"
+    );
+    assert!(!text.contains("4bC9x-Lq#Zm81QWE0aBcDeFgH"), "{text}");
+    assert!(!directory.join("logins/claude/token").exists());
+
+    // In the human form `factory login` heads `unlock_failed` and `busy` with
+    // words about the sign-in, not the key's or the repository's; the JSON
+    // keeps the registry's message per code.
+    // The `busy` headline names a run holding the login only for a shared
+    // login (Codex's); a token or imported login says that a sign-in is in
+    // progress or the login could not be kept.
+    let in_progress =
+        "error: A sign-in of this harness is in progress, or its login could not be kept.\n";
+    let held = "error: A sign-in of this harness is in progress, or a run of this harness holds its login.\n";
+    for (refusal, code, headlines, registry) in [
+        (
+            LoginRefusal::Failed("the sign-in did not complete"),
+            "unlock_failed",
+            [
+                ("claude", "error: The sign-in did not finish.\n"),
+                ("codex", "error: The sign-in did not finish.\n"),
+                ("opencode", "error: The sign-in did not finish.\n"),
+            ],
+            "The key could not be unlocked.",
+        ),
+        (
+            LoginRefusal::Busy("another sign-in of this harness is in progress"),
+            "busy",
+            [
+                ("claude", in_progress),
+                ("codex", held),
+                ("opencode", in_progress),
+            ],
+            "The repository is busy; try again.",
+        ),
+    ] {
+        for (harness, headline) in headlines {
+            for (via_sign_in, json) in [(true, false), (false, false), (true, true), (false, true)]
+            {
+                let mut row = login_row(with_tools.clone());
+                row.harness = harness;
+                row.json = json;
+                if via_sign_in {
+                    row.signs_in = Some(Err(refusal));
+                } else {
+                    row.keeps = Some(Err(refusal));
+                }
+                let (output, _, _) = login_of(&service, row, &device);
+                if json {
+                    let value = envelope(&output);
+                    assert_eq!(value["code"], code, "{value}");
+                    assert_eq!(value["message"], registry, "{value}");
+                } else {
+                    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                    assert!(
+                        text.starts_with(headline) && text.contains(&format!("code: {code}\n")),
+                        "{harness}: {text}"
+                    );
+                    assert!(!text.contains(registry), "{text}");
+                }
+            }
+        }
+    }
+
+    // The sign-in's refusals: a program that exited non-zero is
+    // `unlock_failed`, an operator who ended it `cancelled`, a login in
+    // progress or held by a Codex run `busy` (no data); each keeps nothing and
+    // asks for no token.
+    for (refusal, code, status, has_data) in [
+        (
+            LoginRefusal::Failed("the sign-in did not complete"),
+            "unlock_failed",
+            3,
+            true,
+        ),
+        (LoginRefusal::Cancelled, "cancelled", 130, true),
+        (
+            LoginRefusal::Busy("another sign-in of this harness is in progress"),
+            "busy",
+            5,
+            false,
+        ),
+    ] {
+        let row = LoginRow {
+            signs_in: Some(Err(refusal)),
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(
+            (output.status, &value["code"]),
+            (status, &json!(code)),
+            "{value}"
+        );
+        assert_eq!(
+            value["data"],
+            if has_data {
+                data("claude", "token", false)
+            } else {
+                Value::Null
+            },
+            "{value}"
+        );
+        assert!(seen.kept.is_empty() && seen.asked.is_empty(), "{code}");
+    }
+    let row = LoginRow {
+        signs_in: Some(Err(LoginRefusal::Busy(
+            "a Codex run may hold the login; stop Codex runs first and try again",
+        ))),
+        json: false,
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        text.contains("code: busy\n") && text.contains("a Codex run may hold the login"),
+        "{text}"
+    );
+
+    // A keeping that is `busy` (a lock not had in time, a rename that failed).
+    let row = LoginRow {
+        keeps: Some(Err(LoginRefusal::Busy(
+            "a Codex run may hold the login; stop Codex runs first and try again",
+        ))),
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    let value = envelope(&output);
+    assert_eq!(
+        (output.status, &value["code"]),
+        (5, &json!("busy")),
+        "{value}"
+    );
+
+    // The window's state reaches the sign-in; an interrupt is `cancelled`.
+    for interrupt in [Interrupt::End, Interrupt::EndNow] {
+        let row = LoginRow {
+            interrupt,
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(value["code"], "cancelled", "{interrupt:?}: {value}");
+        assert_eq!(seen.signed[0].1, interrupt);
+        assert!(seen.kept.is_empty());
+    }
+
+    // A shared login is kept as the files the sign-in left, with no question
+    // asked; an imported one as its export.
+    let shared = SignedIn::Shared(vec![(
+        "auth.json".to_owned(),
+        zeroize::Zeroizing::new(b"{\"tokens\":{}}".to_vec()),
+    )]);
+    let row = LoginRow {
+        harness: "codex",
+        signs_in: Some(Ok(shared)),
+        ..login_row(with_tools.clone())
+    };
+    let (output, seen, _) = login_of(&service, row, &device);
+    let value = envelope(&output);
+    assert_eq!(value["data"], data("codex", "shared", true), "{value}");
+    assert!(seen.asked.is_empty());
+    assert_eq!(
+        std::fs::read(directory.join("logins/codex/auth.json")).unwrap(),
+        b"{\"tokens\":{}}"
+    );
+    let imported = SignedIn::Imported(zeroize::Zeroizing::new(b"{\"made\":\"up\"}".to_vec()));
+    let row = LoginRow {
+        harness: "opencode",
+        signs_in: Some(Ok(imported)),
+        json: false,
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    assert_eq!(output.status, 0);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        text,
+        "Signed in to opencode (imported login kept); it takes effect at the next run.\n"
+    );
+    assert_eq!(
+        std::fs::read(directory.join("logins/opencode/auth.json")).unwrap(),
+        b"{\"made\":\"up\"}"
+    );
 }

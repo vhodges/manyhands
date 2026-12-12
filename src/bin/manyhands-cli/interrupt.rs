@@ -17,6 +17,8 @@
 //! teardown also waits for a handler already running on another thread.
 
 use manyhands::repository::CancellationToken;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicI32, AtomicU8};
 use std::{
     ptr::null_mut,
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering::SeqCst},
@@ -122,6 +124,94 @@ impl Drop for Window {
         // else frees it, and no handler can reach it any more.
         drop(unsafe { Box::from_raw(self.token) });
     }
+}
+
+// The login window (design R-35) ------------------------------------------
+//
+// While `factory login`'s sign-in runs, `SIGINT` asks it to end (a second one
+// ends it at once instead of ending the CLI), `SIGTERM`, `SIGHUP` and `SIGQUIT`
+// (Ctrl-\) end it at once, and `SIGTSTP` is ignored. The handler only does
+// atomic stores. When the window closes the dispositions are put back, and a
+// termination, hang-up or quit that came meanwhile is raised again, so that it
+// ends the CLI as it would have.
+
+/// What the signals of the login window ask of the sign-in.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginSignal {
+    /// Nothing was sent.
+    None,
+    /// The first `SIGINT`.
+    End,
+    /// A second `SIGINT`, a `SIGTERM`, a `SIGHUP` or a `SIGQUIT`.
+    EndNow,
+}
+
+#[cfg(target_os = "linux")]
+const LOGIN_NONE: u8 = 0;
+#[cfg(target_os = "linux")]
+const LOGIN_END: u8 = 1;
+#[cfg(target_os = "linux")]
+const LOGIN_END_NOW: u8 = 2;
+/// What the signals of the open login window have asked.
+#[cfg(target_os = "linux")]
+static LOGIN_STATE: AtomicU8 = AtomicU8::new(LOGIN_NONE);
+/// The `SIGTERM`, `SIGHUP` or `SIGQUIT` that came in the open window; 0 when
+/// none did.
+#[cfg(target_os = "linux")]
+static LOGIN_ENDED_BY: AtomicI32 = AtomicI32::new(0);
+
+/// What the platform's handler does with `signal`. Atomics only.
+#[cfg(target_os = "linux")]
+fn login_signalled(signal: libc::c_int) {
+    if signal == libc::SIGINT {
+        if LOGIN_STATE
+            .compare_exchange(LOGIN_NONE, LOGIN_END, SeqCst, SeqCst)
+            .is_err()
+        {
+            LOGIN_STATE.store(LOGIN_END_NOW, SeqCst);
+        }
+    } else {
+        LOGIN_ENDED_BY.store(signal, SeqCst);
+        LOGIN_STATE.store(LOGIN_END_NOW, SeqCst);
+    }
+}
+
+/// What the open login window has been asked, as the sign-in is told.
+#[cfg(target_os = "linux")]
+fn login_signal() -> LoginSignal {
+    match LOGIN_STATE.load(SeqCst) {
+        LOGIN_NONE => LoginSignal::None,
+        LOGIN_END => LoginSignal::End,
+        _ => LoginSignal::EndNow,
+    }
+}
+
+/// An open login window: closing it, on return or unwind, puts the
+/// dispositions back and raises a termination, hang-up or quit again.
+#[cfg(target_os = "linux")]
+struct LoginWindow(Option<platform::LoginSaved>);
+
+#[cfg(target_os = "linux")]
+impl Drop for LoginWindow {
+    fn drop(&mut self) {
+        if let Some(saved) = self.0.take() {
+            platform::login_restore(saved);
+        }
+        let ended_by = LOGIN_ENDED_BY.swap(0, SeqCst);
+        if ended_by != 0 {
+            platform::raise(ended_by);
+        }
+    }
+}
+
+/// Runs `work` in the login window, given what the signals have asked of it.
+#[cfg(target_os = "linux")]
+pub(crate) fn during_login<T>(work: impl FnOnce(&dyn Fn() -> LoginSignal) -> T) -> T {
+    LOGIN_STATE.store(LOGIN_NONE, SeqCst);
+    LOGIN_ENDED_BY.store(0, SeqCst);
+    let _window = LoginWindow(Some(platform::login_install()));
+    work(&login_signal)
 }
 
 #[cfg(test)]
