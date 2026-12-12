@@ -169,6 +169,21 @@ pub(super) const SET_VARIABLES: [&str; 10] = [
 #[cfg(test)]
 pub const TEST_WORKER_ARGS: &str = "MANYHANDS_TEST_WORKER_ARGS";
 
+/// The folder the sandbox's own mounts are under: the worker program, the
+/// harness home's sources and the login.
+pub(super) const MOUNTS_IN_SANDBOX: &str = "/run/manyhands";
+/// Where `prepare` finds the n-th `home_sources` entry, at `<this>/<n>`.
+pub(super) const SOURCES_IN_SANDBOX: &str = "/run/manyhands/sources";
+/// Where a login is mounted, as `<this>/<file name>`.
+pub(super) const LOGIN_IN_SANDBOX: &str = "/run/manyhands/login";
+
+/// The file in the control folder that carries a token to `launch` (R-32).
+pub(super) const HAND_OVER: &str = "secret-harness";
+/// What `--args` is given until `launch` replaces it with the descriptor of
+/// the pipe: not a number, so that bubblewrap refuses it, never reads a
+/// stream that is not the token's, and the harness does not start without it.
+pub(super) const ARGS_PLACEHOLDER: &str = "ARGS";
+
 /// The worker program inside every sandbox.
 pub(super) const PROGRAM_IN_SANDBOX: &str = "/run/manyhands/bin/manyhands-cli";
 /// The folder of it, which `PATH` names first.
@@ -201,9 +216,21 @@ pub enum Shape {
     Harness,
     /// Packs what the worker made: no network, the work folder read-only.
     Pack,
+    /// Signs a harness in (`factory login`, Part E): the harness's isolation,
+    /// seccomp program and network, no worker folders, an empty temporary home
+    /// as `mounts.work` (bound read-write at its own path, and `HOME`), and
+    /// the operator's terminal as its streams. Its inner command is the worker
+    /// program's `login` stage.
+    Login,
 }
 
 impl Shape {
+    /// Whether the stage runs under pasta with the harness's network and the
+    /// addresses `launch` prohibits: the harness and the login.
+    pub fn networked(self) -> bool {
+        matches!(self, Shape::Harness | Shape::Login)
+    }
+
     /// The stage's name, which `launch` names its files after
     /// (`info-<stage>`, `launch-failed-<stage>`).
     pub fn stage(self) -> &'static str {
@@ -211,6 +238,7 @@ impl Shape {
             Shape::Prepare => "prepare",
             Shape::Harness => "harness",
             Shape::Pack => "pack",
+            Shape::Login => "login",
         }
     }
 }
@@ -363,15 +391,40 @@ pub struct SandboxSpec<'a> {
     /// The credential files inside them, computed before this spawn.
     pub masks: &'a [Mask],
     pub nix_daemon: bool,
-    /// `Harness`: where `/etc/resolv.conf` resolves to.
+    /// `Harness` and `Login`: where `/etc/resolv.conf` resolves to.
     pub resolv_target: Option<&'a Path>,
-    /// `Harness`: the host's addresses `launch` prohibits.
+    /// `Harness` and `Login`: the host's addresses `launch` prohibits.
     pub blocked: &'a [Blocked],
     pub chdir: &'a Path,
     pub uid: u32,
     pub gid: u32,
     /// The dispatcher's environment; only K-3's names are used.
     pub passed: &'a [(OsString, OsString)],
+    /// `Prepare`: the harness home's sources, the n-th bound read-only at
+    /// `/run/manyhands/sources/<n>` when it exists (R-27), in the order of the
+    /// run's home plan.
+    pub sources: &'a [PathBuf],
+    /// The login a stage is given beside the worker's folders.
+    pub login: Option<LoginMount>,
+    /// `Harness`: the profile's own variables, set after the sandbox's as
+    /// `--setenv` pairs (R-6).
+    pub profile: &'a [(OsString, OsString)],
+}
+
+/// A login as a sandbox mounts it, at `/run/manyhands/login`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginMount {
+    /// `Prepare`: an imported login's kept file, read-only, at
+    /// `/run/manyhands/login/<its file name>` (K-5).
+    File(PathBuf),
+    /// `Harness`: a shared login's kept folder, read-write, at
+    /// `/run/manyhands/login` (R-2).
+    Folder(PathBuf),
+    /// `Harness`: a token login. Nothing is mounted: the token reaches the
+    /// harness as this variable, through `launch` and bubblewrap's
+    /// `--args` pipe (R-5), from the file [`HAND_OVER`] in the control
+    /// folder.
+    Variable(String),
 }
 
 /// A process to start: the program, its arguments and its whole environment.
@@ -413,7 +466,11 @@ pub fn command(spec: &SandboxSpec, inner: &[OsString]) -> SandboxCommand {
     let bwrap = bwrap_arguments(spec, inner_command);
 
     let mut words: Vec<OsString> = vec!["launch".into(), stage.into(), spec.control.into()];
-    if spec.shape == Shape::Harness {
+    if let (Shape::Harness, Some(LoginMount::Variable(name))) = (spec.shape, &spec.login) {
+        words.extend(["--secret".into(), name.into()]);
+        words.push(spec.control.join(HAND_OVER).into_os_string());
+    }
+    if spec.shape.networked() {
         // `launch` runs `ip` itself, so it is given the program as found.
         words.push(spec.tools.ip.clone().into());
         words.extend(blocked_texts(spec.blocked).into_iter().map(OsString::from));
@@ -426,7 +483,7 @@ pub fn command(spec: &SandboxSpec, inner: &[OsString]) -> SandboxCommand {
     let mut env = passed_environment(spec.passed, false);
     env.extend(variables);
     let (program, args) = match spec.shape {
-        Shape::Harness => {
+        Shape::Harness | Shape::Login => {
             let mut args: Vec<OsString> = [
                 "--config-net",
                 "--quiet",
@@ -463,7 +520,7 @@ fn inner_command(
 ) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
     match spec.shape {
         Shape::Harness => (inner.to_vec(), Vec::new()),
-        Shape::Prepare | Shape::Pack => {
+        Shape::Prepare | Shape::Pack | Shape::Login => {
             let mut words: Vec<OsString> = vec![spec.shape.stage().into()];
             words.extend_from_slice(inner);
             let (arguments, variables) = spec.program.invocation(words);
@@ -538,6 +595,25 @@ fn sandbox_environment(
     if spec.nix_daemon {
         variables.push(("NIX_REMOTE".into(), "daemon".into()));
     }
+    if spec.shape == Shape::Login {
+        // The sign-in's own environment: its temporary home (`mounts.work`),
+        // the terminal's kind when the operator's has one, and none of the
+        // work folder's variables.
+        if let Some((_, term)) = spec.passed.iter().find(|(name, _)| name == "TERM") {
+            variables.push(("TERM".into(), term.clone()));
+        }
+        variables.extend([
+            ("HOME".into(), work.clone().into_os_string()),
+            ("TMPDIR".into(), "/tmp".into()),
+            (
+                "XDG_RUNTIME_DIR".into(),
+                format!("/run/user/{}", spec.uid).into(),
+            ),
+        ]);
+        variables.extend(spec.program.extra.iter().cloned());
+        variables.extend(inner_variables);
+        return variables;
+    }
     let home = if spec.shape == Shape::Pack {
         OsString::from(PACK_HOME)
     } else {
@@ -605,7 +681,7 @@ fn bwrap_arguments(
     ] {
         args.push(flag);
     }
-    if spec.shape != Shape::Harness {
+    if !spec.shape.networked() {
         args.push("--unshare-net");
     }
     for flag in ["--seccomp", "3", "--info-fd", "4"] {
@@ -613,8 +689,20 @@ fn bwrap_arguments(
     }
     // 2. The environment.
     args.push("--clearenv");
+    // A token's variable comes from `launch`, through a pipe, so that it is
+    // on no command line: placed right after `--clearenv`, before any
+    // `--setenv`, so that `launch` finds it first whatever a variable's value
+    // holds (R-33).
+    if spec.shape == Shape::Harness && matches!(spec.login, Some(LoginMount::Variable(_))) {
+        args.push("--args").push(ARGS_PLACEHOLDER);
+    }
     for (name, value) in sandbox_environment(spec, inner_variables) {
         args.bind("--setenv", name, value);
+    }
+    if spec.shape == Shape::Harness {
+        for (name, value) in spec.profile {
+            args.bind("--setenv", name, value);
+        }
     }
     // 3. The system, the runtime folders, the program, the allowed folders
     // and their masks. A folder under /run is bound after the tmpfs on it.
@@ -648,6 +736,18 @@ fn bwrap_arguments(
             args.bind("--bind", &mounts.work.source, &mounts.work.target);
             args.bind("--ro-bind", &mounts.input.source, &mounts.input.target);
             args.bind("--bind", &mounts.output.source, &mounts.output.target);
+            for (number, source) in spec.sources.iter().enumerate() {
+                args.bind(
+                    "--ro-bind-try",
+                    source,
+                    format!("{SOURCES_IN_SANDBOX}/{number}"),
+                );
+            }
+            if let Some(LoginMount::File(file)) = &spec.login
+                && let Some(name) = file.file_name()
+            {
+                args.bind("--ro-bind", file, Path::new(LOGIN_IN_SANDBOX).join(name));
+            }
         }
         Shape::Harness => {
             for folder in HARNESS_FOLDERS {
@@ -657,6 +757,17 @@ fn bwrap_arguments(
                     mounts.work.target.join(folder),
                 );
             }
+            if let Some(LoginMount::Folder(folder)) = &spec.login {
+                args.bind("--bind", folder, LOGIN_IN_SANDBOX);
+            }
+            if let Some(target) = spec.resolv_target {
+                args.bind("--ro-bind", spec.control.join("resolv.conf"), target);
+            }
+        }
+        Shape::Login => {
+            // The temporary home is the only folder bound writable, at its
+            // own path; the worker's three folders are not mounted at all.
+            args.bind("--bind", &mounts.work.source, &mounts.work.target);
             if let Some(target) = spec.resolv_target {
                 args.bind("--ro-bind", spec.control.join("resolv.conf"), target);
             }

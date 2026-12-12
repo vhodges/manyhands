@@ -44,7 +44,8 @@ use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::{
-    HarnessSpec, HostFailure, RunEnd, RunRequest, WorkerFolders, WorkerHost, WorkerRun,
+    ErrorEvent, HarnessSpec, HomeSource, HostFailure, Login, RunEnd, RunRequest, WorkerFolders,
+    WorkerHost, WorkerRun,
     host::{LOG_CUT_NOTICE, NixSetting, SandboxHost, SandboxRun, SandboxSettings},
     sandbox::{StageSelector, TEST_WORKER_ARGS, Tools, WorkerProgram, masks},
     sandbox_support::sandbox_or_skip,
@@ -75,6 +76,9 @@ const PACK_HOOK: &str = "MANYHANDS_HOST_TEST_PACK";
 /// A variable of a worker child's sandbox that makes its `prepare` stage
 /// `hang:<file>` (write the file, then wait to be killed).
 const PREPARE_HOOK: &str = "MANYHANDS_HOST_TEST_PREPARE";
+/// A variable of a worker child's sandbox whose value its `prepare` stage
+/// prints to its standard output and its standard error before it runs.
+const PREPARE_PRINT_HOOK: &str = "MANYHANDS_HOST_TEST_PREPARE_PRINT";
 /// A variable that names a file each `pack` stage appends a line to when it
 /// starts, before any other hook acts.
 const PACK_COUNT_HOOK: &str = "MANYHANDS_HOST_TEST_PACK_COUNT";
@@ -132,6 +136,13 @@ fn stage_child() {
     {
         let _ = fs::write(file, "");
         hang();
+    }
+    if stage == "prepare"
+        && let Ok(text) = std::env::var(PREPARE_PRINT_HOOK)
+    {
+        println!("{text}");
+        eprintln!("{text}");
+        let _ = std::io::stdout().flush();
     }
     if stage == "pack"
         && let Some(file) = std::env::var_os(PACK_COUNT_HOOK)
@@ -334,8 +345,20 @@ impl Fixture {
                     name: HARNESS.to_owned(),
                     command: options.command,
                     model_args: Vec::new(),
+                    model_after: 1,
+                    environment: Vec::new(),
+                    login: None,
+                    rate_limit_patterns: Vec::new(),
+                    error_event: None,
+                    home_sources: Vec::new(),
+                    rewrite: Vec::new(),
+                    own_folders: Vec::new(),
+                    credential_files: Vec::new(),
+                    cleared_caches: Vec::new(),
                 },
             )]),
+            operator_home: PathBuf::new(),
+            home_sources: BTreeMap::new(),
             read_only: options.read_only,
             nix: NixSetting::Off,
             uid: own.uid(),
@@ -583,11 +606,18 @@ fn kill(pid: u32) -> Result<(), String> {
 fn an_unknown_harness(tools: &Tools) -> Result<(), String> {
     let fixture = Fixture::new(tools);
     let mut host = fixture.host(scripted("exit 0"));
+    // An earlier run's hand-over file, left by a dispatcher that was killed:
+    // a start refused for its harness removes it too.
+    fs::write(hand_over_file(&fixture), b"an earlier run's token").expect("a leftover file");
     match host.start(&fixture.request("nonesuch")) {
         Err(HostFailure::HarnessFailed) => {}
         Err(other) => return Err(format!("start answered {other}, not harness_failed")),
         Ok(_) => return Err("start returned a run".to_owned()),
     }
+    ensure!(
+        !present(&hand_over_file(&fixture)),
+        "an earlier run's hand-over file is left"
+    );
     ensure!(
         !present(&fixture.folders.input.join("request")),
         "a request was written"
@@ -2739,7 +2769,7 @@ impl Lab {
         let masks = masks(&how.read_only).expect("no refused name");
         let chdir = match shape {
             Shape::Harness => self.work.join("repo"),
-            Shape::Prepare | Shape::Pack => self.work.clone(),
+            Shape::Prepare | Shape::Pack | Shape::Login => self.work.clone(),
         };
         let spec = SandboxSpec {
             shape,
@@ -2756,6 +2786,9 @@ impl Lab {
             uid: own.uid(),
             gid: own.gid(),
             passed: &passed,
+            sources: &[],
+            login: None,
+            profile: &[],
         };
         command(&spec, inner)
     }
@@ -4576,4 +4609,1604 @@ fn the_design_checkpoint() {
         "experiments failed:\n{}",
         failures.join("\n")
     );
+}
+
+// The harness home (K-4) -----------------------------------------------------
+
+/// Every entry under `root`, links not followed, as `d <path>`, `f <path>` or
+/// `l <path> -> <target>`, in order.
+fn tree(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(root).unwrap().display().to_string();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                found.push(format!("l {name} -> {}", target.display()));
+            } else if kind.is_dir() {
+                found.push(format!("d {name}"));
+                pending.push(path);
+            } else {
+                found.push(format!("f {name}"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A first run's scripted harness leaves files in the home; a second run, with
+/// two sources (a folder with a link inside, and a file whose text holds the
+/// operator's home), a third that is gone by the time the run starts, and a
+/// `rewrite` file, finds the home holding exactly the copies and the rewritten
+/// text, and nothing of the first run.
+#[test]
+fn the_home_is_rebuilt() {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::the_home_is_rebuilt") else {
+        return;
+    };
+    if let Err(reason) = the_home_is_rebuilt_in(&kit.tools) {
+        panic!("{reason}");
+    }
+}
+
+fn the_home_is_rebuilt_in(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let leave = "echo first > \"$HOME/first-run.txt\"\nmkdir -p \"$HOME/.claude/skills\"\n\
+                 echo stale > \"$HOME/.claude/skills/stale\"\nexit 0\n";
+    let mut host = fixture.host(scripted(leave));
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    drop(host);
+    ensure!(
+        present(&fixture.home().join("first-run.txt")),
+        "the first run left nothing in the home"
+    );
+
+    let sources = fixture.scratch.path().join("sources");
+    let folder = sources.join("skills");
+    fs::create_dir_all(folder.join("inner")).expect("a source folder");
+    fs::write(folder.join("a.txt"), "a").expect("a file");
+    fs::write(folder.join("inner/b.txt"), "b").expect("a file");
+    symlink("a.txt", folder.join("ln")).expect("a link");
+    symlink("/nonexistent", folder.join("dangling")).expect("a link");
+    let operator = fixture.scratch.path().join("operator");
+    let file = sources.join("cfg.json");
+    fs::write(
+        &file,
+        format!("{{\"dir\":\"{}/.claude\"}}", operator.display()),
+    )
+    .expect("a file");
+    let gone = sources.join("gone.txt");
+    fs::write(&gone, "gone").expect("a file");
+
+    let mut settings = fixture.settings(scripted("exit 0"));
+    settings.operator_home = operator;
+    settings
+        .harnesses
+        .get_mut(HARNESS)
+        .expect("the harness")
+        .rewrite = vec![PathBuf::from(".claude/cfg.json")];
+    settings.home_sources.insert(
+        HARNESS.to_owned(),
+        [
+            (&folder, ".claude/skills"),
+            (&file, ".claude/cfg.json"),
+            (&gone, ".gone.txt"),
+        ]
+        .map(|(source, target)| HomeSource {
+            source: source.clone(),
+            target: PathBuf::from(target),
+        })
+        .to_vec(),
+    );
+    let mut host = SandboxHost::new(settings);
+    // Gone after the host started, before the run did.
+    fs::remove_file(&gone).expect("the source goes");
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    let wanted = [
+        "d .claude",
+        "d .claude/skills",
+        "d .claude/skills/inner",
+        "f .claude/cfg.json",
+        "f .claude/skills/a.txt",
+        "f .claude/skills/inner/b.txt",
+        "l .claude/skills/dangling -> /nonexistent",
+        "l .claude/skills/ln -> a.txt",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let found = tree(&fixture.home());
+    ensure!(
+        found == wanted,
+        "the home holds {found:#?}, not {wanted:#?}"
+    );
+    let text = read_text(&fixture.home().join(".claude/cfg.json"));
+    ensure!(
+        text == format!("{{\"dir\":\"{}/.claude\"}}", fixture.home().display()),
+        "the rewritten file reads {text:?}"
+    );
+    ensure!(fixture.packed(), "pack did not run after the harness");
+
+    // An imported login's file is in `prepare`'s sandbox alone, at its own
+    // name, and the import runs there with its caches in the sandbox's /tmp
+    // after the home is filled; a failing import fails `prepare`.
+    let logins = fixture.factory.join("logins").join(HARNESS);
+    fs::create_dir_all(&logins).expect("the login's folder");
+    fs::write(logins.join("auth.json"), "{\"kept\":true}").expect("the login");
+    let import = |script: &str| {
+        let mut settings = fixture.settings(scripted("exit 0"));
+        let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
+        spec.login = Some(Login::Imported {
+            command: vec!["signin".to_owned()],
+            export: vec!["export".to_owned()],
+            import: ["/bin/sh", "-c", script, "import"]
+                .map(str::to_owned)
+                .to_vec(),
+        });
+        SandboxHost::new(settings)
+    };
+    let mut host =
+        import("cat \"$1\" > \"$HOME/imported\"\necho \"$XDG_CACHE_HOME\" > \"$HOME/xdg\"");
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    ensure!(
+        tree(&fixture.home()) == ["f imported", "f xdg"],
+        "the home holds {:?}",
+        tree(&fixture.home())
+    );
+    ensure!(
+        read_text(&fixture.home().join("imported")) == "{\"kept\":true}",
+        "the import did not read the login's file"
+    );
+    ensure!(
+        read_text(&fixture.home().join("xdg")).starts_with("/tmp/"),
+        "the import's cache is not in /tmp"
+    );
+    let mut host = import("exit 5");
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Failed(HostFailure::PrepareFailed),
+    )?;
+    Ok(())
+}
+
+// The login in a run (K-5) ---------------------------------------------------
+
+/// A made-up token of K-7's form.
+const TOKEN: &str = "made-up-token.0123456789_ABCDEFGHIJ-klmnopq";
+/// Another, which `factory login` leaves in its place.
+const NEW_TOKEN: &str = "replaced-token.9876543210_ZYXWVUTSRQ-ponmlkj";
+/// The variable a token login sets.
+const TOKEN_VARIABLE: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+fn token_login() -> Login {
+    Login::Token {
+        command: vec!["signin".to_owned()],
+        variable: TOKEN_VARIABLE.to_owned(),
+    }
+}
+
+fn shared_login(files: &[&str], links: &[&str]) -> Login {
+    Login::Shared {
+        command: vec!["signin".to_owned()],
+        files: files.iter().map(PathBuf::from).collect(),
+        links: links.iter().map(PathBuf::from).collect(),
+    }
+}
+
+fn imported_login(import: &str) -> Login {
+    Login::Imported {
+        command: vec!["signin".to_owned()],
+        export: vec!["export".to_owned()],
+        import: ["/bin/sh", "-c", import, "import"]
+            .map(str::to_owned)
+            .to_vec(),
+    }
+}
+
+/// `logins/<name>` under the factory directory, made private.
+fn logins_folder(fixture: &Fixture, name: &str) -> PathBuf {
+    let logins = fixture.factory.join("logins");
+    let folder = logins.join(name);
+    fs::create_dir_all(&folder).expect("the login's folder");
+    for path in [&logins, &folder] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("its mode");
+    }
+    folder
+}
+
+/// Keeps `bytes` as `logins/<name>/<file>`, private, in place of what was.
+fn keep(fixture: &Fixture, name: &str, file: &str, bytes: &[u8]) -> PathBuf {
+    let path = logins_folder(fixture, name).join(file);
+    let _ = fs::remove_file(&path);
+    let mut kept = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .expect("the kept login");
+    kept.write_all(bytes).expect("the login's bytes");
+    path
+}
+
+/// A host whose one harness is called `name`, runs `script` and has `login`
+/// (and whatever `adjust` changes of its profile).
+fn login_host(
+    fixture: &Fixture,
+    name: &str,
+    script: &str,
+    login: Login,
+    adjust: impl FnOnce(&mut HarnessSpec),
+) -> SandboxHost {
+    let mut settings = fixture.settings(scripted(script));
+    let mut spec = settings.harnesses.remove(HARNESS).expect("the harness");
+    spec.name = name.to_owned();
+    spec.login = Some(login);
+    if name == "codex" {
+        // As the built-in has it: Codex's rules judge the login.
+        spec.error_event = Some(ErrorEvent::Codex);
+    }
+    adjust(&mut spec);
+    settings.harnesses.insert(name.to_owned(), spec);
+    SandboxHost::new(settings)
+}
+
+/// Where a scripted harness writes what it saw: its working directory, the
+/// ticket's worktree.
+fn worktree_file(fixture: &Fixture, name: &str) -> PathBuf {
+    fixture.request(HARNESS).worktree().join(name)
+}
+
+/// The processes whose command line holds `needle`.
+fn on_a_command_line(needle: &[u8]) -> Vec<u32> {
+    processes()
+        .into_iter()
+        .filter(|(_, path)| {
+            fs::read(path.join("cmdline")).is_ok_and(|bytes| contains(&bytes, needle))
+        })
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// The files of the factory directory, `logins/` apart, that hold `needle`.
+fn files_holding(fixture: &Fixture, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![fixture.factory.clone()];
+    while let Some(folder) = pending.pop() {
+        if folder == fixture.factory.join("logins") {
+            continue;
+        }
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file()
+                && fs::read(&path).is_ok_and(|bytes| contains(&bytes, needle.as_bytes()))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// What a start the host refused leaves: `failed:harness_failed`, before
+/// anything started.
+fn refused_before_anything(
+    fixture: &Fixture,
+    host: &mut SandboxHost,
+    harness: &str,
+) -> Result<(), String> {
+    // An earlier run's hand-over file, left by a dispatcher that was killed:
+    // a start that is refused for its login removes it too.
+    fs::write(hand_over_file(fixture), b"an earlier run's token").expect("a leftover file");
+    match host.start(&fixture.request(harness)) {
+        Err(HostFailure::HarnessFailed) => {}
+        Err(other) => return Err(format!("start answered {other}, not harness_failed")),
+        Ok(_) => return Err("start returned a run".to_owned()),
+    }
+    ensure!(
+        !present(&hand_over_file(fixture)),
+        "an earlier run's hand-over file is left"
+    );
+    ensure!(
+        !present(&fixture.folders.input.join("request")),
+        "a request was written"
+    );
+    ensure!(!present(&fixture.log()), "a log was opened");
+    ensure!(
+        !present(&fixture.control().join("info-prepare")),
+        "prepare was started"
+    );
+    Ok(())
+}
+
+/// The hand-over file of the token (design Part C).
+fn hand_over_file(fixture: &Fixture) -> PathBuf {
+    fixture.control().join("secret-harness")
+}
+
+/// The parent of `pid`, from its `stat`.
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The harness stage's processes: its first process (pasta, which this
+/// test's host started), and everything under it. Pasta's own environment is
+/// not readable (it makes itself non-dumpable), so it is found from a
+/// process under it whose environment names the worker's control folder in
+/// `launch`'s words: the first of its ancestors that this test started.
+fn harness_stage_tree(control: &Path) -> Result<Vec<u32>, String> {
+    let own = std::process::id();
+    let needle = format!("[\"launch\",\"harness\",\"{}\"", control.display());
+    let under = processes()
+        .into_iter()
+        .find_map(|(pid, path)| {
+            let environment = fs::read(path.join("environ")).ok()?;
+            contains(&environment, needle.as_bytes()).then_some(pid)
+        })
+        .ok_or("no process of the harness stage names its worker")?;
+    let mut first = under;
+    while let Some(parent) = parent_of(first) {
+        if parent == own {
+            break;
+        }
+        if parent <= 1 {
+            return Err("the harness stage's first process is not this test's child".to_owned());
+        }
+        first = parent;
+    }
+    let mut tree = vec![first];
+    let mut at = 0;
+    while at < tree.len() {
+        for child in children_of_every_thread(tree[at]) {
+            if !tree.contains(&child) {
+                tree.push(child);
+            }
+        }
+        at += 1;
+    }
+    Ok(tree)
+}
+
+/// The names (`comm`) of the processes of `tree` whose environment holds
+/// `needle`. A process that has gone is passed over, and so is pasta, whose
+/// environment nobody can read; any other whose environment cannot be read
+/// is a failure, never a pass.
+fn environment_holders(tree: &[u32], needle: &str) -> Result<Vec<String>, String> {
+    let mut holders = Vec::new();
+    for pid in tree {
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        match fs::read(format!("/proc/{pid}/environ")) {
+            Ok(bytes) if contains(&bytes, needle.as_bytes()) => holders.push(comm),
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(_) if comm.starts_with("pasta") || comm.starts_with("passt") => {}
+            Err(error) => {
+                return Err(format!(
+                    "the environment of process {pid} ({comm}) cannot be read: {:?}",
+                    error.kind()
+                ));
+            }
+        }
+    }
+    Ok(holders)
+}
+
+/// A token login's harness that prints its token and writes what it saw,
+/// then waits at the gate; the token is in no command line meanwhile, the
+/// hand-over file is gone and only the harness's own process holds the token
+/// in its environment (K-5's token table, rows 1, 3 and 4).
+fn the_token_reaches_the_harness(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    keep(&fixture, HARNESS, "token", format!("{TOKEN}\n").as_bytes());
+    let gate = Gate::new(&fixture);
+    let script = format!(
+        "echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > seen-token\n\
+         echo \"the token is $CLAUDE_CODE_OAUTH_TOKEN\"\n\
+         echo \"and again $CLAUDE_CODE_OAUTH_TOKEN\" >&2\n{}",
+        gate.script(0)
+    );
+    let mut host = login_host(&fixture, HARNESS, &script, token_login(), |_| {});
+    let end = run_gated(&mut host, &fixture.request(HARNESS), &gate, || {
+        let on_lines: Vec<u32> = on_a_command_line(TOKEN.as_bytes());
+        ensure!(
+            on_lines.is_empty(),
+            "the token is on the command line of processes {on_lines:?}"
+        );
+        ensure!(
+            !present(&hand_over_file(&fixture)),
+            "the hand-over file is there while the harness runs"
+        );
+        let tree = harness_stage_tree(fixture.control())?;
+        let holders = environment_holders(&tree, TOKEN)?;
+        ensure!(
+            !holders.is_empty(),
+            "no process of the run holds the token in its environment"
+        );
+        ensure!(
+            holders.iter().all(|comm| comm == "sh"),
+            "a process other than the harness holds the token in its environment: {holders:?}"
+        );
+        Ok(())
+    })?;
+    ends_with(end, RunEnd::Exited(0))?;
+    let seen = read_text(&worktree_file(&fixture, "seen-token"));
+    ensure!(
+        seen.trim_end() == TOKEN,
+        "the harness's environment holds {seen:?}"
+    );
+    fs::remove_file(worktree_file(&fixture, "seen-token")).expect("the harness's own file");
+    let log = fixture.log_text();
+    ensure!(
+        log.contains("the token is [login]\n") && log.contains("and again [login]\n"),
+        "the log does not hold [login] where the token was printed: {log:?}"
+    );
+    ensure!(!log.contains(TOKEN), "the log holds the token");
+    let holding = files_holding(&fixture, TOKEN);
+    ensure!(
+        holding.is_empty(),
+        "the token is in the run's files {holding:?}"
+    );
+    ensure!(
+        !present(&hand_over_file(&fixture)),
+        "the hand-over file is left after the run"
+    );
+    Ok(())
+}
+
+/// K-5's token table: the token replaced between the run's start and the
+/// harness stage (the harness gets, and the redaction knows, the first); a
+/// profile variable whose value is `--args`; a token as long as K-7 allows.
+fn the_token_is_the_one_read_at_the_start(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let long: String = "aB1_-.".repeat(683)[..4096].to_owned();
+    ensure!(long.len() == 4096, "the long token is {}", long.len());
+    let token = keep(&fixture, HARNESS, "token", long.as_bytes());
+    let script = "echo \"$CLAUDE_CODE_OAUTH_TOKEN\" > seen-token\n\
+                  echo \"$X\" > seen-x\necho \"$Y\" > seen-y\necho \"$Z\" > seen-z\n\
+                  echo \"printed $CLAUDE_CODE_OAUTH_TOKEN\"\nexit 0";
+    let mut host = login_host(&fixture, HARNESS, script, token_login(), |spec| {
+        spec.environment = vec![
+            ("X".to_owned(), "--args".to_owned()),
+            ("Y".to_owned(), "{home}/y".to_owned()),
+            ("Z".to_owned(), "--secret".to_owned()),
+        ];
+    });
+    let mut run = begin(&mut host, &fixture.request(HARNESS))?;
+    // `factory login` leaves another token behind the host's back.
+    fs::remove_file(&token).expect("the old token");
+    keep(&fixture, HARNESS, "token", NEW_TOKEN.as_bytes());
+    let end = drive(run.as_mut(), &mut || Ok(()))?;
+    ends_with(end, RunEnd::Exited(0))?;
+    let seen = read_text(&worktree_file(&fixture, "seen-token"));
+    ensure!(
+        seen.trim_end() == long,
+        "the harness did not get the token read at the start"
+    );
+    ensure!(
+        read_text(&worktree_file(&fixture, "seen-x")).trim_end() == "--args",
+        "a variable whose value is --args did not reach the harness as it is"
+    );
+    ensure!(
+        read_text(&worktree_file(&fixture, "seen-y")).trim_end()
+            == format!("{}/y", fixture.home().display()),
+        "{{home}} was not filled in"
+    );
+    ensure!(
+        read_text(&worktree_file(&fixture, "seen-z")).trim_end() == "--secret",
+        "a variable whose value is --secret did not reach the harness as it is"
+    );
+    for name in ["seen-token", "seen-x", "seen-y", "seen-z"] {
+        fs::remove_file(worktree_file(&fixture, name)).expect("the harness's own file");
+    }
+    let log = fixture.log_text();
+    ensure!(
+        log.contains("printed [login]\n") && !log.contains(&long) && !log.contains(NEW_TOKEN),
+        "the log is not redacted of the token read at the start: {log:?}"
+    );
+    ensure!(
+        files_holding(&fixture, &long[..64]).is_empty(),
+        "the token is in the run's files"
+    );
+    Ok(())
+}
+
+/// K-5's token table, the file that carried the token: a file an earlier run
+/// left (a link, here) is gone after a run that ended before the harness
+/// stage, and after one whose harness stage could not start or was never
+/// reached by `launch`.
+fn the_hand_over_file_does_not_outlive_the_run(tools: &Tools) -> Result<(), String> {
+    for how in [
+        "prepare fails",
+        "pasta cannot be started",
+        "pasta starts but cannot set itself up",
+    ] {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, HARNESS, "token", TOKEN.as_bytes());
+        let mut options = scripted(": > \"$HOME/ran\"");
+        match how {
+            "prepare fails" => {
+                fs::remove_file(fixture.folders.input.join("pack")).expect("the pack in");
+            }
+            "pasta cannot be started" => {
+                options.tools = Some(Tools {
+                    pasta: PathBuf::from("/nonexistent/pasta"),
+                    ..fixture.tools.clone()
+                });
+            }
+            _ => {
+                options.tools = Some(Tools {
+                    pasta: fixture
+                        .tool_script("pasta-fails", "echo 'pasta: no namespace' >&2\nexit 1"),
+                    ..fixture.tools.clone()
+                });
+            }
+        }
+        let mut settings = fixture.settings(options);
+        settings
+            .harnesses
+            .get_mut(HARNESS)
+            .expect("the harness")
+            .login = Some(token_login());
+        let mut host = SandboxHost::new(settings);
+        symlink("/nonexistent", hand_over_file(&fixture)).expect("an earlier run's file");
+        let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+        let wanted = if how == "prepare fails" {
+            HostFailure::PrepareFailed
+        } else {
+            HostFailure::HarnessFailed
+        };
+        ends_with(end, RunEnd::Failed(wanted)).map_err(|reason| format!("{how}: {reason}"))?;
+        ensure!(
+            !present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is left after the run"
+        );
+        ensure!(
+            !present(&fixture.home().join("ran")),
+            "{how}: the harness ran"
+        );
+        let holding = files_holding(&fixture, TOKEN);
+        ensure!(
+            holding.is_empty(),
+            "{how}: the token is in the run's files {holding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A start the host refuses (R-12): `failed:harness_failed` before anything
+/// starts, whatever is wrong with the kept login; none of them blocks.
+fn an_unusable_login_stops_the_run(tools: &Tools) -> Result<(), String> {
+    fn codex() -> Login {
+        shared_login(&[".codex/auth.json"], &[".codex/auth.json"])
+    }
+    fn custom() -> Login {
+        shared_login(&["auth.json"], &["auth.json"])
+    }
+    fn imported() -> Login {
+        imported_login("exit 0")
+    }
+    fn token() -> Login {
+        token_login()
+    }
+    let over_a_mebibyte = format!(
+        "{{\"tokens\":{{}},\"pad\":\"{}\"}}",
+        "a".repeat(1024 * 1024)
+    );
+    let long_valid = "a".repeat(4097);
+    let too_big = "a".repeat(16 * 1024 + 1);
+    let cases: Vec<(String, &'static str, Login, &'static str, Vec<u8>)> = vec![
+        (
+            "an empty token".into(),
+            HARNESS,
+            token(),
+            "token",
+            Vec::new(),
+        ),
+        (
+            "a line break only".into(),
+            HARNESS,
+            token(),
+            "token",
+            b"\n".to_vec(),
+        ),
+        (
+            "a token too short".into(),
+            HARNESS,
+            token(),
+            "token",
+            b"abcdefghij0123456789"[..19].to_vec(),
+        ),
+        (
+            "a token too long".into(),
+            HARNESS,
+            token(),
+            "token",
+            long_valid.into_bytes(),
+        ),
+        (
+            "a token over the bound".into(),
+            HARNESS,
+            token(),
+            "token",
+            too_big.into_bytes(),
+        ),
+        (
+            "a token with a space".into(),
+            HARNESS,
+            token(),
+            "token",
+            b"made-up-token with-a-space-in-it".to_vec(),
+        ),
+        (
+            "a token with a line break inside".into(),
+            HARNESS,
+            token(),
+            "token",
+            b"made-up-token-0123456789\nand-another-line".to_vec(),
+        ),
+        (
+            "a token with a carriage return".into(),
+            HARNESS,
+            token(),
+            "token",
+            b"made-up-token-0123456789-ab\r\n".to_vec(),
+        ),
+        (
+            "a token with a quote".into(),
+            HARNESS,
+            token(),
+            "token",
+            b"made-up-token-0123456789-'ab".to_vec(),
+        ),
+        (
+            "a Codex file that is not JSON".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            b"not json".to_vec(),
+        ),
+        (
+            "a Codex file that is not an object".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            b"[]".to_vec(),
+        ),
+        (
+            "a Codex file with neither tokens nor a key".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            b"{}".to_vec(),
+        ),
+        (
+            "a Codex file whose tokens are not an object".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            b"{\"tokens\":\"x\"}".to_vec(),
+        ),
+        (
+            "a Codex file whose key is not a string".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            b"{\"OPENAI_API_KEY\":null}".to_vec(),
+        ),
+        (
+            "a Codex file over 1 MiB".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            over_a_mebibyte.clone().into_bytes(),
+        ),
+        (
+            "an OpenCode export over 1 MiB".into(),
+            "opencode",
+            imported(),
+            "auth.json",
+            over_a_mebibyte.into_bytes(),
+        ),
+        (
+            "an empty Codex file".into(),
+            "codex",
+            codex(),
+            "auth.json",
+            Vec::new(),
+        ),
+        (
+            "an OpenCode export that is not JSON".into(),
+            "opencode",
+            imported(),
+            "auth.json",
+            b"nope".to_vec(),
+        ),
+        (
+            "an OpenCode export that is not an object".into(),
+            "opencode",
+            imported(),
+            "auth.json",
+            b"[1]".to_vec(),
+        ),
+        (
+            "an empty OpenCode export".into(),
+            "opencode",
+            imported(),
+            "auth.json",
+            Vec::new(),
+        ),
+        (
+            "a custom shared file that is empty".into(),
+            HARNESS,
+            custom(),
+            "auth.json",
+            Vec::new(),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, harness, login, file, bytes) in cases {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, harness, file, &bytes);
+        let mut host = login_host(&fixture, harness, "exit 0", login, |_| {});
+        if let Err(reason) = refused_before_anything(&fixture, &mut host, harness) {
+            failures.push(format!("{name}: {reason}"));
+        }
+    }
+    // Nothing kept, a link, a folder and a FIFO at the kept name.
+    for (name, harness, login) in [
+        ("no token", HARNESS, token()),
+        ("no Codex file", "codex", codex()),
+        ("no OpenCode export", "opencode", imported()),
+        ("no custom shared file", HARNESS, custom()),
+    ] {
+        let fixture = Fixture::new(tools);
+        logins_folder(&fixture, harness);
+        let mut host = login_host(&fixture, harness, "exit 0", login, |_| {});
+        if let Err(reason) = refused_before_anything(&fixture, &mut host, harness) {
+            failures.push(format!("{name}: {reason}"));
+        }
+    }
+    for (name, harness, login, file) in [
+        ("a token that is a link", HARNESS, token(), "token"),
+        ("a Codex file that is a link", "codex", codex(), "auth.json"),
+        (
+            "an export that is a link",
+            "opencode",
+            imported(),
+            "auth.json",
+        ),
+    ] {
+        let fixture = Fixture::new(tools);
+        let elsewhere = fixture.scratch.path().join("elsewhere");
+        fs::write(
+            &elsewhere,
+            if harness == HARNESS {
+                TOKEN.as_bytes()
+            } else {
+                b"{\"tokens\":{}}"
+            },
+        )
+        .expect("a file to link to");
+        let folder = logins_folder(&fixture, harness);
+        symlink(&elsewhere, folder.join(file)).expect("the link");
+        let mut host = login_host(&fixture, harness, "exit 0", login, |_| {});
+        if let Err(reason) = refused_before_anything(&fixture, &mut host, harness) {
+            failures.push(format!("{name}: {reason}"));
+        }
+    }
+    {
+        let fixture = Fixture::new(tools);
+        let folder = logins_folder(&fixture, HARNESS);
+        fs::create_dir(folder.join("token")).expect("a folder at the name");
+        let mut host = login_host(&fixture, HARNESS, "exit 0", token_login(), |_| {});
+        if let Err(reason) = refused_before_anything(&fixture, &mut host, HARNESS) {
+            failures.push(format!("a folder at the token's name: {reason}"));
+        }
+    }
+    // A FIFO, swapped in after the run's own settings are made and with no
+    // writer: a host that blocks on it is let go by a watchdog, and fails.
+    for (name, harness, login, file) in [
+        ("a FIFO token", HARNESS, token(), "token"),
+        ("a FIFO Codex file", "codex", codex(), "auth.json"),
+        ("a FIFO export", "opencode", imported(), "auth.json"),
+    ] {
+        let fixture = Fixture::new(tools);
+        let kept = keep(&fixture, harness, file, TOKEN.as_bytes());
+        let mut host = login_host(&fixture, harness, "exit 0", login, |_| {});
+        fs::remove_file(&kept).expect("the kept file goes");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&kept)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let fifo = kept.clone();
+        let watchdog = std::thread::spawn(move || {
+            let timed_out = waiting
+                .recv_timeout(Duration::from_secs(60))
+                .is_err_and(|error| error == std::sync::mpsc::RecvTimeoutError::Timeout);
+            if timed_out {
+                // Gives a reader that waits for a writer its end of file.
+                let _ = OpenOptions::new().write(true).open(&fifo);
+            }
+            timed_out
+        });
+        let refused = refused_before_anything(&fixture, &mut host, harness);
+        let _ = done.send(());
+        let blocked = watchdog.join().unwrap_or(true);
+        if blocked {
+            failures.push(format!("{name}: the host blocked on the FIFO"));
+        } else if let Err(reason) = refused {
+            failures.push(format!("{name}: {reason}"));
+        }
+    }
+    ensure!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// What a login of each kind that is usable does start: Codex's file with a
+/// key or an object `tokens`, an OpenCode export that is an object.
+fn a_usable_login_starts_the_run(tools: &Tools) -> Result<(), String> {
+    for (name, harness, login, file, bytes) in [
+        (
+            "a Codex key",
+            "codex",
+            shared_login(&[".codex/auth.json"], &[".codex/auth.json"]),
+            "auth.json",
+            &b"{\"OPENAI_API_KEY\":\"sk-made-up-key-0123456789\"}"[..],
+        ),
+        (
+            "Codex's tokens",
+            "codex",
+            shared_login(&[".codex/auth.json"], &[".codex/auth.json"]),
+            "auth.json",
+            &b"{\"tokens\":{}}"[..],
+        ),
+        (
+            "an OpenCode export",
+            "opencode",
+            imported_login("exit 0"),
+            "auth.json",
+            &b"{}"[..],
+        ),
+        (
+            "the shortest token",
+            HARNESS,
+            token_login(),
+            "token",
+            &b"abcdefghij0123456789"[..],
+        ),
+    ] {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, harness, file, bytes);
+        let mut host = login_host(&fixture, harness, "exit 0", login, |_| {});
+        let end = run_to_end(&mut host, &fixture.request(harness))?;
+        ends_with(end, RunEnd::Exited(0)).map_err(|reason| format!("{name}: {reason}"))?;
+    }
+    Ok(())
+}
+
+/// A shared login's folder is in the harness's sandbox, read-write, and the
+/// home's link leads into it: a renewal by a temporary file and a rename
+/// there shows through the link and in `logins/<harness>/` afterwards; the
+/// values the login held are redacted from the log, a short one and the
+/// other keys are not.
+fn a_shared_login_is_written_through(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let first = "first-secret-value-0123456789abcdef";
+    let second = "second-secret-value-fedcba9876543210";
+    keep(
+        &fixture,
+        HARNESS,
+        "auth.json",
+        format!("{{\"access_token\":\"{first}\",\"other\":\"{second}\",\"note\":\"short\"}}")
+            .as_bytes(),
+    );
+    let renewed = "{\"access_token\":\"renewed-value\",\"note\":\"renewed\"}";
+    let script = format!(
+        "cat \"$HOME/.codex/auth.json\"; echo\n\
+         printf '%s' '{renewed}' > /run/manyhands/login/auth.json.tmp\n\
+         mv /run/manyhands/login/auth.json.tmp /run/manyhands/login/auth.json\n\
+         cat \"$HOME/.codex/auth.json\" > seen-after\nexit 0"
+    );
+    let mut host = login_host(
+        &fixture,
+        HARNESS,
+        &script,
+        shared_login(&["auth.json"], &[".codex/auth.json"]),
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(0),
+    )?;
+    ensure!(
+        read_text(&worktree_file(&fixture, "seen-after")) == renewed,
+        "the link did not lead to the renewed file"
+    );
+    ensure!(
+        read_text(
+            &fixture
+                .factory
+                .join("logins")
+                .join(HARNESS)
+                .join("auth.json")
+        ) == renewed,
+        "the renewal is not in logins/<harness>/ after the run"
+    );
+    let log = fixture.log_text();
+    ensure!(
+        !log.contains(first) && !log.contains(second),
+        "the log holds a value of the login: {log:?}"
+    );
+    ensure!(
+        log.contains("\"access_token\":\"[login]\"")
+            && log.contains("\"other\":\"[login]\"")
+            && log.contains("\"note\":\"short\""),
+        "the log does not show the values redacted and the short one kept: {log:?}"
+    );
+    Ok(())
+}
+
+/// Codex's redaction takes its own token fields only: `OPENAI_API_KEY` and
+/// `tokens`' three, not another long value of the file, which workers could
+/// have written there.
+fn codex_redaction_takes_its_token_fields(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let [id, access, refresh, account, other] = [
+        "id-token-value-0123456789abcdefghij",
+        "access-token-value-0123456789abcdefghij",
+        "refresh-token-value-0123456789abcdefghij",
+        "account-identifier-0123456789abcdefghij",
+        "some-other-long-value-0123456789abcdefghijklmnop",
+    ];
+    keep(
+        &fixture,
+        "codex",
+        "auth.json",
+        format!(
+            "{{\"OPENAI_API_KEY\":null,\"tokens\":{{\"id_token\":\"{id}\",\
+             \"access_token\":\"{access}\",\"refresh_token\":\"{refresh}\",\
+             \"account_id\":\"{account}\"}},\"other\":\"{other}\"}}"
+        )
+        .as_bytes(),
+    );
+    let mut host = login_host(
+        &fixture,
+        "codex",
+        "cat \"$HOME/.codex/auth.json\"; echo\nexit 0",
+        shared_login(
+            &[".codex/auth.json"],
+            &[".codex/auth.json", ".codex/auth.lock"],
+        ),
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request("codex"))?,
+        RunEnd::Exited(0),
+    )?;
+    let log = fixture.log_text();
+    ensure!(
+        log.contains("\"account_id\""),
+        "the harness did not print the login's file: {log:?}"
+    );
+    ensure!(
+        !log.contains(id) && !log.contains(access) && !log.contains(refresh),
+        "the log holds a token field: {log:?}"
+    );
+    ensure!(
+        log.contains(account) && log.contains(other),
+        "a value that is not a token field was redacted: {log:?}"
+    );
+    // A key is redacted too. (One fixture at a time: the seam is the process's.)
+    drop(host);
+    drop(fixture);
+    let fixture = Fixture::new(tools);
+    let key = "sk-made-up-api-key-0123456789abcdefghij";
+    keep(
+        &fixture,
+        "codex",
+        "auth.json",
+        format!("{{\"OPENAI_API_KEY\":\"{key}\"}}").as_bytes(),
+    );
+    let mut host = login_host(
+        &fixture,
+        "codex",
+        "cat \"$HOME/.codex/auth.json\"; echo\nexit 0",
+        shared_login(&[".codex/auth.json"], &[".codex/auth.json"]),
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request("codex"))?,
+        RunEnd::Exited(0),
+    )?;
+    ensure!(
+        !fixture.log_text().contains(key) && fixture.log_text().contains("[login]"),
+        "the key is not redacted: {:?}",
+        fixture.log_text()
+    );
+    Ok(())
+}
+
+/// An imported login is imported in `prepare` (its output is the run's log
+/// too, redacted), the harness's sandbox has nothing of it, and a failing
+/// import fails `prepare`.
+fn an_imported_login_is_imported_in_prepare(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let long = "opencode-secret-value-0123456789abcdef";
+    keep(
+        &fixture,
+        "opencode",
+        "auth.json",
+        format!(
+            "{{\"openai\":{{\"key\":\"{long}\",\"kind\":\"api\",\"short\":\"0123456789abcde\"}}}}"
+        )
+        .as_bytes(),
+    );
+    let mut host = login_host(
+        &fixture,
+        "opencode",
+        "cat \"$HOME/imported\"; echo\n\
+         ls /run/manyhands/login > seen-login 2>&1\nexit 0",
+        imported_login(
+            "cat \"$1\" > \"$HOME/imported\"; cat \"$1\"; echo\n\
+             if (echo more >> \"$1\") 2>/dev/null; then : > \"$HOME/writable\"; fi",
+        ),
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request("opencode"))?,
+        RunEnd::Exited(0),
+    )?;
+    ensure!(
+        read_text(&fixture.home().join("imported")).contains(long),
+        "the import did not read the login"
+    );
+    ensure!(
+        !present(&fixture.home().join("writable")),
+        "the imported login's file is writable in prepare"
+    );
+    ensure!(
+        read_text(&worktree_file(&fixture, "seen-login")).trim_end() != "auth.json",
+        "the harness's sandbox holds the imported login"
+    );
+    let log = fixture.log_text();
+    ensure!(!log.contains(long), "the log holds a value of the export");
+    ensure!(
+        log.matches("\"key\":\"[login]\"").count() == 2
+            && log.contains("\"kind\":\"api\"")
+            && log.contains("\"short\":\"0123456789abcde\""),
+        "the log does not show prepare's and the harness's output redacted: {log:?}"
+    );
+    // A failing import fails `prepare`: never counted.
+    drop(host);
+    drop(fixture);
+    let fixture = Fixture::new(tools);
+    keep(&fixture, "opencode", "auth.json", b"{\"kept\":true}");
+    let mut host = login_host(
+        &fixture,
+        "opencode",
+        "exit 0",
+        imported_login("exit 5"),
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request("opencode"))?,
+        RunEnd::Failed(HostFailure::PrepareFailed),
+    )
+}
+
+/// A token login's host with `pasta` replaced by a script that runs `before`
+/// and then `rest`; the harness's script is `: > $HOME/ran`.
+fn token_host_with_pasta(fixture: &Fixture, before: &str, rest: &str) -> SandboxHost {
+    let mut options = scripted(": > \"$HOME/ran\"");
+    options.tools = Some(Tools {
+        pasta: fixture.tool_script("pasta", &format!("{before}\n{rest}")),
+        ..fixture.tools.clone()
+    });
+    let mut settings = fixture.settings(options);
+    settings
+        .harnesses
+        .get_mut(HARNESS)
+        .expect("the harness")
+        .login = Some(token_login());
+    SandboxHost::new(settings)
+}
+
+/// K-5's token table, row 5: `launch` cannot get the token, or gets one not
+/// of K-7's form, and the run ends `failed:harness_failed` with `launch`'s
+/// marker, the harness never run, nothing hanging and the file gone. A pasta
+/// of the test's own changes the hand-over file and then runs the real one.
+fn a_launch_that_cannot_get_the_token(tools: &Tools) -> Result<(), String> {
+    for how in [
+        "the file is gone",
+        "the file holds a token that is not of K-7's form",
+        "the file is a FIFO with no writer",
+        "the file is a link to a token",
+    ] {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, HARNESS, "token", TOKEN.as_bytes());
+        let file = hand_over_file(&fixture);
+        let file = file.display();
+        let elsewhere = fixture.scratch.path().join("elsewhere");
+        fs::write(&elsewhere, TOKEN).expect("a file to link to");
+        let change = match how {
+            "the file is gone" => format!("rm -f '{file}'"),
+            "the file holds a token that is not of K-7's form" => {
+                format!("printf 'a token with a space' > '{file}'")
+            }
+            "the file is a FIFO with no writer" => format!("rm -f '{file}'; mkfifo '{file}'"),
+            _ => format!("rm -f '{file}'; ln -s '{}' '{file}'", elsewhere.display()),
+        };
+        let real = fixture.tools.pasta.display().to_string();
+        let mut host = token_host_with_pasta(&fixture, &change, &format!("exec '{real}' \"$@\""));
+        let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+        ends_with(end, RunEnd::Failed(HostFailure::HarnessFailed))
+            .map_err(|reason| format!("{how}: {reason}"))?;
+        ensure!(
+            present(&fixture.control().join("launch-failed-harness")),
+            "{how}: launch wrote no marker"
+        );
+        ensure!(
+            !present(&fixture.home().join("ran")),
+            "{how}: the harness ran"
+        );
+        ensure!(
+            !present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is left"
+        );
+        let holding = files_holding(&fixture, TOKEN);
+        ensure!(
+            holding.is_empty(),
+            "{how}: the token is in the run's files {holding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// K-5's token table, the file's end: a run that the host ends (`end`,
+/// `pack_out`, dropping the host) while pasta has not yet reached `launch`
+/// leaves no hand-over file once it has ended. A pasta of the test's own
+/// says that it started and waits at a FIFO, never running `launch`.
+fn the_host_ending_a_run_removes_the_hand_over_file(tools: &Tools) -> Result<(), String> {
+    for how in ["end", "pack_out", "the host is dropped"] {
+        let fixture = Fixture::new(tools);
+        keep(&fixture, HARNESS, "token", TOKEN.as_bytes());
+        let started = fixture.scratch.path().join("pasta-started");
+        let gate = fixture.scratch.path().join("pasta-gate");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&gate)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        let rest = format!(
+            ": > '{}'\nread -r _ < '{}'\nexit 1",
+            started.display(),
+            gate.display()
+        );
+        let mut host = token_host_with_pasta(&fixture, "", &rest);
+        let request = fixture.request(HARNESS);
+        let mut run = start_run(&mut host, &request)?;
+        until_there(&mut run, &started)?;
+        ensure!(
+            present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is not there while pasta waits"
+        );
+        match how {
+            "end" => {
+                end_at_once(&mut run, Duration::from_secs(1))?;
+                settle(&mut run)?;
+            }
+            "pack_out" => {
+                let _ = host.pack_out(&request);
+            }
+            _ => drop(host),
+        }
+        ensure!(
+            !present(&hand_over_file(&fixture)),
+            "{how}: the hand-over file is left once the run has ended"
+        );
+    }
+    Ok(())
+}
+
+type LoginRow = (&'static str, fn(&Tools) -> Result<(), String>);
+
+/// K-5, in real sandboxes: how each kind of login reaches the harness, the
+/// host's look before a run, the redaction, and the token's hand-over row by
+/// row. Each row has factory folders of its own.
+#[test]
+fn the_login_reaches_the_harness() {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::the_login_reaches_the_harness") else {
+        return;
+    };
+    let rows: [LoginRow; 10] = [
+        (
+            "the token reaches the harness and nothing else, redacted",
+            the_token_reaches_the_harness,
+        ),
+        (
+            "the token read at the start, a variable --args, the longest token",
+            the_token_is_the_one_read_at_the_start,
+        ),
+        (
+            "the hand-over file does not outlive the run",
+            the_hand_over_file_does_not_outlive_the_run,
+        ),
+        (
+            "a launch that cannot get the token fails the run",
+            a_launch_that_cannot_get_the_token,
+        ),
+        (
+            "a host that ends a run removes the hand-over file",
+            the_host_ending_a_run_removes_the_hand_over_file,
+        ),
+        (
+            "an unusable login stops the run before it starts",
+            an_unusable_login_stops_the_run,
+        ),
+        (
+            "a usable login starts the run",
+            a_usable_login_starts_the_run,
+        ),
+        (
+            "a shared login is written through",
+            a_shared_login_is_written_through,
+        ),
+        (
+            "Codex's redaction takes its token fields",
+            codex_redaction_takes_its_token_fields,
+        ),
+        (
+            "an imported login is imported in prepare",
+            an_imported_login_is_imported_in_prepare,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, row) in rows {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| row(&kit.tools))) {
+            Ok(Ok(())) => eprintln!("passed: {name}"),
+            Ok(Err(reason)) => failures.push(format!("{name}: {reason}")),
+            Err(_) => failures.push(format!("{name}: the row panicked")),
+        }
+    }
+    assert!(failures.is_empty(), "rows failed:\n{}", failures.join("\n"));
+}
+
+// Rate limits (K-6) -----------------------------------------------------------
+
+/// A Claude `result` event that is an error and carries a limit's message
+/// (K-2's error event; one of the built-in's patterns matches the message).
+const LIMIT_EVENT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#;
+/// The same event with a message no pattern matches.
+const OTHER_EVENT: &str =
+    r#"{"type":"result","subtype":"success","is_error":true,"result":"The request failed"}"#;
+
+/// The script that prints `line` to the harness's standard output.
+fn prints(line: &str) -> String {
+    format!("printf '%s\\n' '{line}'\n")
+}
+
+/// A script that prints `count` ordinary lines to a stream (`>&2` for the
+/// standard error).
+fn filler(count: usize, stream: &str) -> String {
+    format!("n=0\nwhile [ $n -lt {count} ]; do echo \"line $n\"{stream}; n=$((n+1)); done\n")
+}
+
+/// A host whose one harness has the built-in Claude's rules (its error event
+/// and its patterns) and runs `script`; `hooks` are the worker child's.
+fn claude_host(
+    fixture: &Fixture,
+    script: &str,
+    hooks: Vec<(&'static str, String)>,
+    adjust: impl FnOnce(&mut HarnessSpec),
+) -> SandboxHost {
+    let mut options = scripted(script);
+    options.hooks = hooks;
+    let mut settings = fixture.settings(options);
+    let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
+    let claude = super::harness::built_in("claude").expect("the built-in");
+    spec.rate_limit_patterns = claude.rate_limit_patterns;
+    spec.error_event = claude.error_event;
+    adjust(spec);
+    SandboxHost::new(settings)
+}
+
+/// A run of the Claude-shaped harness `script` ends `wanted`.
+fn claude_run_ends(tools: &Tools, script: &str, wanted: RunEnd) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let mut host = claude_host(&fixture, script, Vec::new(), |_| {});
+    ends_with(run_to_end(&mut host, &fixture.request(HARNESS))?, wanted)?;
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    Ok(())
+}
+
+/// A tool's output carries the limit message, as a line of its own that is
+/// not the harness's error event and as a field of another event.
+fn a_limit_message_in_a_tools_output(tools: &Tools) -> Result<(), String> {
+    let script = format!(
+        "{}{}echo 'usage limit reached'\nexit 1\n",
+        prints(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"Claude AI usage limit reached|1700000000"}]}}"#
+        ),
+        prints(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"usage limit reached"}"#
+        ),
+    );
+    claude_run_ends(tools, &script, RunEnd::Exited(1))
+}
+
+/// The event is on standard output; the same words on standard error are no
+/// event, for a harness that has one.
+fn the_words_on_standard_error(tools: &Tools) -> Result<(), String> {
+    claude_run_ends(
+        tools,
+        "echo 'Claude AI usage limit reached|1700000000' >&2\nexit 1\n",
+        RunEnd::Exited(1),
+    )
+}
+
+/// The event and the host's `end`: the harness waits until it is ended, so
+/// the run ends as `end_during_the_harness` has it, never `RateLimited`.
+fn the_host_ends_the_harness(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let marker = marker_for("rate-limit");
+    let script = format!("{}{}", prints(LIMIT_EVENT), waiting_harness(&marker, ""));
+    let mut host = claude_host(&fixture, &script, Vec::new(), |_| {});
+    let mut run = start_run(&mut host, &fixture.request(HARNESS))?;
+    until_there(&mut run, &fixture.home().join("ready"))?;
+    end_at_once(&mut run, GRACE)?;
+    let end = settle(&mut run)?;
+    ends_with(end, RunEnd::Exited(143))?;
+    nothing_marked(&marker)?;
+    ensure!(fixture.packed(), "pack did not run after the harness");
+    Ok(())
+}
+
+/// The event and a `pack` that is the worker's fault: the run ends as the
+/// fault does, an empty pack in `out/`.
+fn the_pack_is_the_workers_fault(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let script = format!("{}exit 1\n", prints(LIMIT_EVENT));
+    let mut host = claude_host(
+        &fixture,
+        &script,
+        vec![(PACK_HOOK, "abort".to_owned())],
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(1),
+    )?;
+    an_empty_pack(&fixture)
+}
+
+/// A `result` event past 4 KiB (a `modelUsage` section makes it long) is
+/// held whole on standard output, whose lines are kept to 64 KiB.
+fn a_long_event(tools: &Tools) -> Result<(), String> {
+    let padding = "m".repeat(20_000);
+    let event = format!(
+        r#"{{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000","modelUsage":{{"model":"{padding}"}}}}"#
+    );
+    ensure!(event.len() > 4096, "the event is {} bytes", event.len());
+    claude_run_ends(
+        tools,
+        &format!("{}exit 1\n", prints(&event)),
+        RunEnd::RateLimited,
+    )
+}
+
+/// The event's message holds a value of the run's login: the log shows
+/// `[login]` there, and the tail, which sees the bytes before redaction, still
+/// matches.
+fn a_redacted_value_in_the_event(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    keep(&fixture, HARNESS, "token", format!("{TOKEN}\n").as_bytes());
+    let script = "echo \"{\\\"type\\\":\\\"result\\\",\\\"is_error\\\":true,\\\"result\\\":\\\"usage limit reached for $CLAUDE_CODE_OAUTH_TOKEN\\\"}\"\nexit 1\n";
+    let mut host = login_host(&fixture, HARNESS, script, token_login(), |spec| {
+        // Only the bytes before redaction hold the pattern's words.
+        spec.rate_limit_patterns = vec!["limit reached for made-up-token".to_owned()];
+        spec.error_event = Some(ErrorEvent::Claude);
+    });
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::RateLimited,
+    )?;
+    let log = fixture.log_text();
+    ensure!(
+        log.contains("usage limit reached for [login]") && !log.contains(TOKEN),
+        "the log is not redacted where the event printed the token: {log:?}"
+    );
+    Ok(())
+}
+
+/// What `prepare` prints is never matched: the event comes from `prepare`'s
+/// own output, and the harness only exits 1.
+fn the_message_comes_from_prepare(tools: &Tools) -> Result<(), String> {
+    let fixture = Fixture::new(tools);
+    let mut host = claude_host(
+        &fixture,
+        "exit 1\n",
+        vec![(PREPARE_PRINT_HOOK, LIMIT_EVENT.to_owned())],
+        |_| {},
+    );
+    ends_with(
+        run_to_end(&mut host, &fixture.request(HARNESS))?,
+        RunEnd::Exited(1),
+    )?;
+    ensure!(
+        fixture.log_text().contains("usage limit reached"),
+        "prepare's output is not in the log, so the row proves nothing"
+    );
+    Ok(())
+}
+
+/// A custom harness (no error event) with a raw-line pattern: a line of
+/// either stream that the pattern matches.
+fn a_custom_harness(tools: &Tools) -> Result<(), String> {
+    for stream in [" >&2", ""] {
+        let fixture = Fixture::new(tools);
+        let script = format!("echo 'please Slow   Down now'{stream}\nexit 1\n");
+        let mut settings = fixture.settings(scripted(&script));
+        let spec = settings.harnesses.get_mut(HARNESS).expect("the harness");
+        spec.rate_limit_patterns = vec!["slow\\s+down".to_owned()];
+        let mut host = SandboxHost::new(settings);
+        let end = run_to_end(&mut host, &fixture.request(HARNESS))?;
+        ends_with(end, RunEnd::RateLimited)
+            .map_err(|reason| format!("on the stream {stream:?}: {reason}"))?;
+    }
+    Ok(())
+}
+
+type RateRow = (&'static str, fn(&Tools) -> Result<(), String>);
+
+/// K-6, in real sandboxes: a run whose harness exits with a status other than
+/// 0 on its own and whose error event (or, for a custom harness, a line) is a
+/// rate limit ends `RateLimited`, after `pack` has packed; every other run
+/// ends as before.
+#[test]
+fn a_rate_limit_ends_the_run() {
+    let Some(kit) = sandbox_or_skip("factory::host_tests::a_rate_limit_ends_the_run") else {
+        return;
+    };
+    let rows: [RateRow; 16] = [
+        ("the event and exit 1 end RateLimited", |tools| {
+            claude_run_ends(
+                tools,
+                &format!("{}exit 1\n", prints(LIMIT_EVENT)),
+                RunEnd::RateLimited,
+            )
+        }),
+        ("the event and exit 0 end Exited(0)", |tools| {
+            claude_run_ends(
+                tools,
+                &format!("{}exit 0\n", prints(LIMIT_EVENT)),
+                RunEnd::Exited(0),
+            )
+        }),
+        ("another error event and exit 1 end Exited(1)", |tools| {
+            claude_run_ends(
+                tools,
+                &format!("{}exit 1\n", prints(OTHER_EVENT)),
+                RunEnd::Exited(1),
+            )
+        }),
+        (
+            "the message only in a tool's output ends Exited(1)",
+            a_limit_message_in_a_tools_output,
+        ),
+        (
+            "the message only on standard error ends Exited(1)",
+            the_words_on_standard_error,
+        ),
+        (
+            "the event and 40 more lines on its stream end Exited(1)",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(40, "")),
+                    RunEnd::Exited(1),
+                )
+            },
+        ),
+        (
+            "the event and 39 more lines, 40 kept, end RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(39, "")),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+        (
+            "the event and 100 lines on standard error end RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(100, " >&2")),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+        (
+            "the event and a signal the harness sends itself end RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("{}kill -KILL $$\n", prints(LIMIT_EVENT)),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+        (
+            "the event and the host's end end as today",
+            the_host_ends_the_harness,
+        ),
+        (
+            "the event and a pack fault end as the fault does",
+            the_pack_is_the_workers_fault,
+        ),
+        ("an event over 4 KiB ends RateLimited", a_long_event),
+        (
+            "an event whose message holds a redacted value ends RateLimited",
+            a_redacted_value_in_the_event,
+        ),
+        (
+            "the message printed by prepare ends Exited(1)",
+            the_message_comes_from_prepare,
+        ),
+        (
+            "a custom harness's raw-line pattern ends RateLimited",
+            a_custom_harness,
+        ),
+        (
+            "the event in a line in progress when the harness exits ends RateLimited",
+            |tools| {
+                claude_run_ends(
+                    tools,
+                    &format!("printf '%s' '{LIMIT_EVENT}'\nexit 1\n"),
+                    RunEnd::RateLimited,
+                )
+            },
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, row) in rows {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| row(&kit.tools))) {
+            Ok(Ok(())) => eprintln!("passed: {name}"),
+            Ok(Err(reason)) => failures.push(format!("{name}: {reason}")),
+            Err(_) => failures.push(format!("{name}: the row panicked")),
+        }
+    }
+    assert!(failures.is_empty(), "rows failed:\n{}", failures.join("\n"));
 }

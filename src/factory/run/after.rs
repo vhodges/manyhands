@@ -12,10 +12,10 @@ use super::super::dispatcher::EventKind;
 use super::super::rails;
 use super::super::{
     ActionResult, ExchangeBounds, ExchangeFailure, FactoryIdentity, FlagSubject, GuardInput,
-    GuardPass, GuardReason, GuardRefusal, GuardSubject, HostFailure, OwedKind, PassRecords,
-    RunAction, RunEnd, RunEnded, RunKind, RunOutcome, RunProgress, RunRequest, RunStep, RunWindow,
-    StepChange, TicketChange, TicketFlag, TicketStuck, WorkerFolders, index_returned,
-    read_returned,
+    GuardPass, GuardReason, GuardRefusal, GuardSubject, HomePlan, HostFailure, OwedKind,
+    PassRecords, RunAction, RunEnd, RunEnded, RunKind, RunOutcome, RunProgress, RunRequest,
+    RunStep, RunWindow, StepChange, TicketChange, TicketFlag, TicketStuck, WorkerFolders,
+    index_returned, read_returned,
 };
 use super::{
     Brought, Candidacy, Flow, Published, Recorded, Repo, Report, RunEnv, bring_in, candidacy,
@@ -66,6 +66,7 @@ fn request_of(env: &RunEnv<'_>, run: &RunProgress, repo: &Repo) -> RunRequest {
             .map(|found| found.harness.clone())
             .unwrap_or_default(),
         model: definition.and_then(|found| found.model.clone()),
+        home: HomePlan::default(),
     }
 }
 

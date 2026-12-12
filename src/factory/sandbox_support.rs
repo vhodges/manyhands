@@ -123,6 +123,8 @@ mod linux {
             tools: tools.clone(),
             program: program.clone(),
             harnesses: BTreeMap::new(),
+            operator_home: std::path::PathBuf::new(),
+            home_sources: BTreeMap::new(),
             read_only: Vec::new(),
             nix: NixSetting::Off,
             uid: own.uid(),
