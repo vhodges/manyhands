@@ -122,6 +122,11 @@
         "name": "login:opencode",
         "reason": "no login is kept; run factory login --harness opencode",
         "state": "missing"
+      },
+      {
+        "name": "key",
+        "reason": "the factory is not set up: run factory setup",
+        "state": "skipped"
       }
     ],
     "ready": false

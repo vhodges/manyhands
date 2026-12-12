@@ -2848,7 +2848,8 @@ fn factory_clear_records_a_request() {
 
 /// `factory check` with a `PATH` that holds no tool (Wave 07 Cycle 07, K-13):
 /// it answers `ok` and `ready` false, the three tools `missing` and every
-/// check after them `skipped`, and creates nothing, in a factory directory
+/// check after them `skipped` (the harness rows `missing`), the setup rows
+/// `skipped` as the factory is not set up, and creates nothing, in a factory directory
 /// that is not there. The answer is the golden that carries the schema's root.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2906,14 +2907,16 @@ fn factory_check_without_the_tools() {
             "harness:codex",
             "login:codex",
             "harness:opencode",
-            "login:opencode"
+            "login:opencode",
+            "key"
         ]
     );
     for (index, check) in checks.iter().enumerate() {
         // With no tools on `PATH` no program is found either, and no login is
-        // kept in a factory directory that is not there.
+        // kept in a factory directory that is not there. `key` follows the
+        // harness rows and, with the factory not set up, is `skipped`.
         let expected = match index {
-            0..3 | 18.. => "missing",
+            0..3 | 18..24 => "missing",
             _ => "skipped",
         };
         assert_eq!(check["state"], expected, "{}: {answered}", check["name"]);

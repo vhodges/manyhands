@@ -4,12 +4,12 @@ use manyhands::{
     canonical::ItemId,
     factory::{
         BackoffStatus, Candidate, ClearStatus, ConfigProblem, ConfigProblemCode, FactoryStatus,
-        FactoryStore, FlagDetail, FlagSubjectStatus, IdleReason, NixTrust, PauseReason,
+        FactoryStore, FlagDetail, FlagSubjectStatus, HostState, IdleReason, NixTrust, PauseReason,
         RepositoryState, RepositoryStatus, RepositoryUrl, RunDetail, RunEnded, RunKind, RunOutcome,
-        RunStatus, RunStep, SkipReason, StepChange, StopKind, TicketChange, TicketCounts,
+        RunStatus, RunStep, Serving, SkipReason, StepChange, StopKind, TicketChange, TicketCounts,
         TicketPark, TicketStatus, TicketStuck, WorkerStatus,
     },
-    repository::ProcessProbe,
+    repository::{KeyReadiness, ProcessProbe},
 };
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -996,13 +996,27 @@ fn check_of(
 }
 
 /// [`check_of`] with the `PATH` the check is given and the answer the Nix
-/// daemon gives, and how often it was asked.
+/// daemon gives, and how often it was asked. The factory is not set up: the
+/// setup closure answers `None`.
 fn check_with(
     service: &RepositoryService,
     json: bool,
     home: Option<PathBuf>,
     path: OsString,
     answer: NixTrust,
+) -> (Output, Vec<CheckInput>, usize) {
+    check_setting_up(service, json, home, path, answer, &|_, _| None)
+}
+
+/// [`check_with`] with the facts the setup rows are made from, as the closure
+/// answers them for the configuration and the factory directory.
+fn check_setting_up(
+    service: &RepositoryService,
+    json: bool,
+    home: Option<PathBuf>,
+    path: OsString,
+    answer: NixTrust,
+    setup: &dyn Fn(&FactoryConfig, &Path) -> Option<SetupFacts>,
 ) -> (Output, Vec<CheckInput>, usize) {
     use manyhands::factory::{Check, CheckState, HarnessCheck, HarnessCheckInput};
     let given = std::cell::RefCell::new(Vec::new());
@@ -1053,6 +1067,7 @@ fn check_with(
             nix: &mut nix,
             run: &mut run,
             harnesses: &mut harnesses,
+            setup,
         },
     );
     (output, given.into_inner(), asked.get())
@@ -1127,6 +1142,11 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
                         "state": "skipped",
                         "reason": "passed false, harnesses claude,codex,opencode",
                     },
+                    {
+                        "name": "key",
+                        "state": "skipped",
+                        "reason": "the factory is not set up: run factory setup",
+                    },
                 ],
             }),
             "{value}"
@@ -1157,6 +1177,7 @@ fn check_answers_before_it_runs_and_reports_what_the_checks_found() {
                 "bwrap                ok       bwrap was found on PATH",
                 "pasta                missing  pasta was not found on PATH",
                 "harness:claude       skipped  passed false, harnesses claude,codex,opencode",
+                "key                  skipped  the factory is not set up: run factory setup",
             ]
         );
     }
@@ -1199,11 +1220,334 @@ fn check_is_ready_when_the_sandbox_and_one_harness_pass() {
         ("no harness at all", sandbox(true), &Vec::new(), false),
         ("the sandbox failed", sandbox(false), &usable, false),
     ] {
-        let data = check_data(&report, harnesses);
+        // Before setup: `key` alone, `skipped`, which leaves `ready` as it was.
+        let setup = setup_checks(&FactoryConfig::without_file(), None);
+        let data = check_data(&report, harnesses, &setup);
         assert_eq!(data.ready, ready, "{label}");
-        assert_eq!(data.checks.len(), 1 + harnesses.len(), "{label}");
+        assert_eq!(data.checks.len(), 2 + harnesses.len(), "{label}");
         assert_eq!(data.checks[0].name, "bwrap", "{label}");
     }
+}
+
+/// A `factory.toml` of two repositories, for the setup rows.
+const TWO_REPOSITORIES: &str = "operator = \"Ada Lovelace <ada@example.com>\"\n\
+    [[repository]]\nname = \"alpha\"\nurl = \"git@example.com:org/alpha.git\"\n\
+    [[repository]]\nname = \"beta\"\nurl = \"git@example.com:org/beta.git\"\n\
+    [agents.implementer]\nworkers = [\"Ada\"]\n";
+
+/// Facts for alpha and beta: `key`, alpha's host pinned, and what is served.
+fn facts_of(key: KeyReadiness, serving: Serving) -> SetupFacts {
+    SetupFacts {
+        key: Ok(key),
+        hosts: vec![("alpha".to_owned(), HostState::Pinned)],
+        serving: Ok(serving),
+    }
+}
+
+/// Alpha is served by `implementer`; beta's clone is missing.
+fn alpha_served() -> Serving {
+    let agent = "---\nharness: claude\ntake:\n  - queue: [build]\n---\nWork on {ticket}.\n";
+    let definition = manyhands::factory::parse_agent(
+        &format!("{}/implementer.md", manyhands::factory::AGENTS_DIRECTORY),
+        agent,
+    )
+    .unwrap();
+    let mut serving = Serving::default();
+    serving.serves.insert(
+        "implementer".to_owned(),
+        vec![("alpha".to_owned(), definition)],
+    );
+    serving
+        .skipped
+        .insert("beta".to_owned(), SkipReason::CloneMissing);
+    serving
+}
+
+/// Once the factory is set up, `factory check` appends `key` and a
+/// `definitions:<name>` row for each repository of `factory.toml` after the
+/// harness rows, from the facts its setup closure gives, and `ready` also
+/// wants `key` `ok` and a repository served (K-5, K-6). Before setup the
+/// rows are `skipped` and `ready` is what it was.
+#[test]
+fn check_reports_the_setup_checks_once_set_up() {
+    use manyhands::factory::{Check, CheckState, HarnessCheck, HarnessCheckInput};
+    let own = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("factory.toml"), TWO_REPOSITORIES).unwrap();
+    let service = service_for(own.path(), directory.path());
+    let config = read_factory_config(directory.path()).unwrap();
+    let plain = |facts: &SetupFacts| setup_checks(&config, Some(facts));
+
+    let answer = |sandbox_ready: bool,
+                  harness_ok: bool,
+                  facts: Option<SetupFacts>|
+     -> (Value, Vec<(String, String)>) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut run = |_: &CheckInput| CheckReport {
+            ready: sandbox_ready,
+            checks: vec![Check {
+                name: "bwrap",
+                state: CheckState::Ok,
+                reason: String::new(),
+            }],
+        };
+        let mut harnesses = |_: &HarnessCheckInput, _: bool| {
+            vec![HarnessCheck {
+                name: "harness:claude".to_owned(),
+                state: if harness_ok {
+                    CheckState::Ok
+                } else {
+                    CheckState::Missing
+                },
+                reason: String::new(),
+            }]
+        };
+        let mut nix = |_: bool, _: &OsStr| NixTrust::NoDaemon;
+        let output = answer_check(
+            &service,
+            &session(true),
+            &mut CheckEnvironment {
+                path: "/tools".into(),
+                passed: Vec::new(),
+                home: Some(home.path().to_owned()),
+                program: PathBuf::from("/bin/the-program"),
+                nix: &mut nix,
+                run: &mut run,
+                harnesses: &mut harnesses,
+                setup: &|config, given| {
+                    asked.borrow_mut().push((
+                        config.repositories.len().to_string(),
+                        given.display().to_string(),
+                    ));
+                    facts.clone()
+                },
+            },
+        );
+        (envelope(&output), asked.into_inner())
+    };
+    let rows = |value: &Value| -> Vec<(String, String)> {
+        value["data"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap().to_owned(),
+                    row["state"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let names = |expected: &[(&str, &str)]| -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(name, state)| ((*name).to_owned(), (*state).to_owned()))
+            .collect()
+    };
+
+    // Set up, with a key and alpha served: the rows follow the harness's, in
+    // `factory.toml`'s order, each as `setup_checks` words it; `ready`.
+    let good = facts_of(KeyReadiness::Unattended, alpha_served());
+    let (value, asked) = answer(true, true, Some(good.clone()));
+    assert_eq!(
+        rows(&value),
+        names(&[
+            ("bwrap", "ok"),
+            ("harness:claude", "ok"),
+            ("key", "ok"),
+            ("definitions:alpha", "ok"),
+            ("definitions:beta", "missing"),
+        ]),
+        "{value}"
+    );
+    assert_eq!(value["data"]["ready"], true, "{value}");
+    let reasons: Vec<&str> = value["data"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(2)
+        .map(|row| row["reason"].as_str().unwrap())
+        .collect();
+    let expected = plain(&good);
+    assert_eq!(
+        reasons,
+        expected
+            .iter()
+            .map(|row| row.reason.as_str())
+            .collect::<Vec<_>>()
+    );
+    // The closure is asked once, with the configuration and the directory.
+    assert_eq!(
+        asked,
+        [(
+            "2".to_owned(),
+            std::path::absolute(directory.path())
+                .unwrap()
+                .display()
+                .to_string()
+        )]
+    );
+
+    // Not ready: no key, nothing served, a sandbox or harness that failed,
+    // facts that could not be read.
+    let unserved = {
+        let mut serving = alpha_served();
+        serving.serves.clear();
+        serving
+    };
+    for (label, sandbox, harness, facts) in [
+        (
+            "no key is selected",
+            true,
+            true,
+            facts_of(KeyReadiness::NoneSelected, alpha_served()),
+        ),
+        (
+            "nothing is served",
+            true,
+            true,
+            facts_of(KeyReadiness::Unattended, unserved),
+        ),
+        ("the sandbox failed", false, true, good.clone()),
+        ("no harness is usable", true, false, good.clone()),
+        (
+            "the records could not be read",
+            true,
+            true,
+            SetupFacts {
+                key: Err(()),
+                hosts: Vec::new(),
+                serving: Err(()),
+            },
+        ),
+    ] {
+        let (value, _) = answer(sandbox, harness, Some(facts));
+        assert_eq!(value["data"]["ready"], false, "{label}: {value}");
+    }
+    // A key that needs its passphrase at the terminal still reads `ok`.
+    let (value, _) = answer(
+        true,
+        true,
+        Some(facts_of(KeyReadiness::NeedsPassphrase, alpha_served())),
+    );
+    assert_eq!(value["data"]["ready"], true, "{value}");
+
+    // Not set up: every setup row `skipped`, `ready` as the sandbox and the
+    // harnesses leave it.
+    let (value, _) = answer(true, true, None);
+    assert_eq!(
+        rows(&value),
+        names(&[
+            ("bwrap", "ok"),
+            ("harness:claude", "ok"),
+            ("key", "skipped"),
+            ("definitions:alpha", "skipped"),
+            ("definitions:beta", "skipped"),
+        ]),
+        "{value}"
+    );
+    assert_eq!(value["data"]["ready"], true, "{value}");
+}
+
+/// The binary's own setup closure: nothing before the factory is set up (its
+/// registry and its store both files), and then the facts of the factory's
+/// own data, never the operator's. A store it cannot open gives facts that
+/// say so. The factory here selects no key, so no agent is asked.
+#[test]
+fn the_setup_rows_read_the_factory_s_own_data() {
+    let operator = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let path = OsString::from("/tools");
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let facts = |directory: &Path| {
+        let config = {
+            std::fs::write(directory.join("factory.toml"), TWO_REPOSITORIES).unwrap();
+            read_factory_config(directory).unwrap()
+        };
+        own_setup_facts(
+            &config,
+            directory,
+            operator.path(),
+            Some(home.path()),
+            &path,
+            now,
+        )
+    };
+
+    // Neither file, only the store, only the registry: `None`, nothing made.
+    for (label, store, registry) in [
+        ("neither", false, false),
+        ("only the store", true, false),
+        ("only the registry", false, true),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("factory.toml"), TWO_REPOSITORIES).unwrap();
+        if store {
+            FactoryStore::open_or_create(directory.path()).unwrap();
+        }
+        if registry {
+            std::fs::create_dir(directory.path().join("data")).unwrap();
+            RepositoryService::open_at(&directory.path().join("data")).unwrap();
+        }
+        let before = tree(directory.path());
+        assert!(facts(directory.path()).is_none(), "{label}");
+        assert_eq!(
+            tree(directory.path()),
+            before,
+            "{label}: something was made"
+        );
+    }
+
+    // Both: the facts of `<factory>/data`, and the operator's directory is
+    // not opened.
+    let directory = tempfile::tempdir().unwrap();
+    FactoryStore::open_or_create(directory.path()).unwrap();
+    std::fs::create_dir(directory.path().join("data")).unwrap();
+    RepositoryService::open_at(&directory.path().join("data")).unwrap();
+    let found = facts(directory.path()).expect("the factory is set up");
+    assert_eq!(found.key, Ok(KeyReadiness::NoneSelected));
+    let serving = found.serving.expect("the survey is read");
+    assert_eq!(
+        serving
+            .skipped
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["alpha", "beta"]
+    );
+    assert!(found.hosts.is_empty(), "{:?}", found.hosts);
+    assert!(
+        entries(operator.path()).is_empty(),
+        "the operator's data directory was opened: {:?}",
+        entries(operator.path())
+    );
+
+    // A store that holds no records: the survey cannot be read.
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::create_dir(broken.path().join("data")).unwrap();
+    RepositoryService::open_at(&broken.path().join("data")).unwrap();
+    std::fs::write(broken.path().join("store.sqlite3"), "not a database").unwrap();
+    let found = facts(broken.path()).expect("both files are there");
+    assert_eq!(found.serving, Err(()));
+    assert!(found.hosts.is_empty());
+}
+
+/// Every file under `directory`, relative, sorted.
+fn tree(directory: &Path) -> Vec<String> {
+    fn walk(base: &Path, at: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            found.push(path.strip_prefix(base).unwrap().display().to_string());
+            if path.is_dir() {
+                walk(base, &path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(directory, directory, &mut found);
+    found.sort();
+    found
 }
 
 /// The Nix daemon is asked only when `nix_daemon` is true and the three tools
