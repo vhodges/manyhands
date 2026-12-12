@@ -1,0 +1,83 @@
+# Wave 07 Cycle 08 Execution Ledger
+
+Ticket: vh-pv168 (`01M91AMDW6D69V6X1Z3MVZVDBR`), branch `manyhands/ticket/01M91AMDW6D69V6X1Z3MVZVDBR`. Plan: managed document `01M9N9CD0PWWAE1BZ51ZDMHTJB` (`docs/plans/2026-12-12-wave-07-cycle-08-project-factory-implementation.md`, approved revision 3, status edits in revision 4 at `7baea100`); design `01M9N9C7Z6RTP0WJ4SBKADQ9WK` (`3695e2d2`); Cycle document `01M9N9C2WCV8P1SW6ZHKQJKYV5` (`77a27336`). This ledger is not a managed document; it lives on the ticket branch.
+
+## Baseline
+
+- Precondition (Task 0 Step 1): the Cycle document records decisions 12 (documents approved), 13 (E-1 to E-13 and additive edits), 14 (subagent-driven, Sonnet 5.5 high implementers, the most capable model for Task 1's design checkpoint and the final review), 15 (the gate's SSH tier) and 16 (implementation authorized), all 2026-12-12.
+- Main: `origin/main` `140682f3` (the Wave 07 document's promote); the ticket branch already held it at `68e77c8f` (merged by the approval comment's publication, not rebased); `git merge origin/main` answered "Already up to date". No file under `src/`, `tests/`, `schemas/`, `skills/`, `.agents/`, AGENTS.md, `devenv.nix` or `.github/` changed since the planning citations were checked at `42201e93`, so design F-1 to F-20 stand as checked in planning and by both review rounds.
+- Baseline: `devenv shell -- cargo check --all-features --locked` at `68e77c8f` finished in 62 s (2026-12-12), clean.
+
+## Corrections
+
+- C-1. Production code builds a `CheckEnvironment` (`src/bin/manyhands-cli/dispatcher.rs:2433`, in `factory_check`) and destructures `SandboxSettings` exhaustively (`src/factory/host.rs:173`): both change with their structs in Tasks 5 and 1 (production edits, not test edits). No decision or ruling changes.
+
+Literal inventory at `68e77c8f` (`grep -n 'SandboxSpec {\|SandboxSettings {\|ScratchBuild {\|CheckInput {\|ProbeTargets {\|FactoryConfig {\|CheckEnvironment {'`):
+
+- `SandboxSpec`: `host.rs:1014`, `host.rs:1900`, `login.rs:678`, `login_tests.rs:944`, `host_tests.rs:2774`, `sandbox_tests.rs:376` and `:1395` (full); `sandbox_tests.rs:572, 581, 587, 627, 751, 773, 792, 814, 837, 843, 853, 875, 971, 1083, 1157, 1252` (struct update or full: each checked when Task 1 adds the field).
+- `SandboxSettings`: `dispatcher.rs:659`, `dispatcher_tests.rs:1587`, `end_to_end_tests.rs:1194`, `host_tests.rs:331`, `sandbox_support.rs:121`; the destructure at `host.rs:173`.
+- `ScratchBuild`: `host.rs:2117`, `check.rs:428`, `check.rs:571`, `check_tests.rs:286`.
+- `CheckInput`: `dispatcher.rs:633`, `dispatcher.rs:2363`, `check_tests.rs:102`.
+- `ProbeTargets`: `stage.rs:117`, `check.rs:1118`, `stage_tests.rs:1425`.
+- `FactoryConfig`: `config.rs:148`, `config.rs:1129`, `config_tests.rs:81`, `config_tests.rs:109`.
+- `CheckEnvironment`: `dispatcher.rs:2433` (production), `dispatcher_tests.rs:1048` (`check_with`, E-7).
+
+## Pre-flight Scan
+
+| Tasks | Shared file or interface | Found |
+| --- | --- | --- |
+| 1 → 2 | `CheckInput.tun`, `ScratchBuild.tun` (Task 1) read by `probe_targets` (Task 2) | consistent |
+| 1 → 5 | the binary's `dispatcher.rs`: Task 1 edits `sandbox_settings` and both `CheckInput` literals, Task 5 `answer_check`, `check_data` and `CheckEnvironment`; E-12 (Task 1) edits a test that uses `check_with`, which Task 5 changes (E-7) | consistent: Task 1 does not touch `check_with` |
+| 2 → 5 | the `factory_check` golden and `tests/cli/factory.rs`'s names: 25 rows after Task 2, 26 after Task 5 | consistent, sequential |
+| 2, 4 | `check_tests.rs`: `the_tun_probe` and `NAMES` (2), `the_setup_checks` and `the_setup_facts_are_gathered` (4) | consistent, sequential |
+| 3 → 4 | `KeyReadiness`, `selected_key_readiness`, `publication_authorities` read by `gather_setup_facts` | consistent |
+| 4 → 5 | `SetupFacts`, `SetupCheck`, `setup_checks`, `setup_ready`, `gather_setup_facts` used by the binary | consistent |
+| 7 → 8 | Task 8's project test reads the "Factory mode" heading Task 7 writes | consistent |
+| 8 → 9 | Task 9's example names Task 8's four files | consistent |
+| 6 | `worker.rs`, `worker_tests.rs` only | independent |
+| 10 | the RFC and the CLI contract, against the code as built | consistent |
+| 1 (self) | Step 1's rows red then green; Step 2's real test red before Step 3's bind; Step 3b stops for the owner | agrees with itself |
+| 2 (self) | `the_tun_probe` written before the probe; the golden regenerated from the row | agrees |
+| 3 (self) | tests in `registry_tests.rs` (`mod tests` of `registry.rs`) and a new `credentials_tests.rs` attached as `mod tests` | agrees |
+| 4 (self) | the pure rows and the gathering, both tested | agrees |
+| 5 (self) | the binary's own closure tested with a factory that selects no key or an unencrypted one | agrees |
+| 6 (self) | E-13 extends an existing test, red first | agrees |
+| 7 (self) | no Rust, no gate; each rule checked against the code | agrees |
+| 8 (self) | red with no files, green with them | agrees |
+| 9 (self) | E-9 red first, then the skill | agrees |
+
+No test the plan mandates asserts nothing, and no task duplicates another's logic.
+
+## Rulings
+
+- Ruling P-1: tests run by these exact paths: library `--lib factory::<module>_tests::<name>` (e.g. `factory::config_tests::the_settings_parse`), `repository::keys::registry::tests::<name>`, `repository::read::credentials::tests::<name>`; the binary's `--bin manyhands-cli dispatcher::tests::<name>`; the CLI target's `--test cli factory::<name>` and `--test cli skills::<name>`; each with `-- --exact` — the plan names tests by module, and these are the module paths at `68e77c8f` — cost if wrong: a filter that runs nothing, which the "more than zero tests" rule catches.
+- Ruling P-2: an edit that only adds a field to a struct literal (E-4's and E-10's literals, `sandbox_support.rs`, the `settings` helpers) is checked by `cargo clippy --all-targets` compiling it, not by running every test that uses the literal; the tests a step wrote or changed run by name — AGENTS.md's Testing Strategy — cost if wrong: a literal that compiles with a wrong value, which the tests that read the field catch.
+- Ruling P-3: Task 2 also runs `factory::check_tests::a_weakened_sandbox_shows_its_hazards` and `factory::check_tests::a_probe_that_found_a_hazard_fails_its_check` by name: they are generic over `PROBES`, whose code Task 2 changes — cost if wrong: two real-sandbox runs.
+
+## Tests By Task
+
+Pre-existing tests each task runs by exact name (beyond the tests it writes):
+
+- Task 1: `factory::config_tests::the_settings_parse`, `factory::config_tests::harnesses_and_sandbox_paths` (E-1); `factory::sandbox_tests::the_arguments`, `factory::sandbox_tests::the_environment` (E-2); the binary's `dispatcher::tests::the_production_sandbox_check_names_only_the_check_that_failed` (E-11) and `dispatcher::tests::check_is_given_the_sandbox_paths_the_configuration_names` (E-12). New: `factory::host_tests::a_nested_sandbox_needs_tun`.
+- Task 2: `factory::stage_tests::the_probe_sees_the_host` (E-3); `factory::check_tests::the_sandbox_hides_the_host`, `factory::check_tests::a_check_is_skipped_when_one_it_needs_did_not_pass` (E-4); `factory::check_tests::a_weakened_sandbox_shows_its_hazards`, `factory::check_tests::a_probe_that_found_a_hazard_fails_its_check` (P-3); the CLI's `factory::factory_check_without_the_tools`, `factory::factory_worker_probe_reports_as_its_last_line` (E-8). New: `factory::check_tests::the_tun_probe`.
+- Task 3: new `repository::keys::registry::tests::the_selected_key_readiness`, `repository::read::credentials::tests::the_publication_authorities`.
+- Task 4: new `factory::check_tests::the_setup_checks`, `factory::check_tests::the_setup_facts_are_gathered`.
+- Task 5: the binary's `dispatcher::tests::check_answers_before_it_runs_and_reports_what_the_checks_found` (E-5), `dispatcher::tests::check_is_ready_when_the_sandbox_and_one_harness_pass` (E-6), `dispatcher::tests::check_asks_the_nix_daemon_only_when_the_checks_will_run` and `dispatcher::tests::check_is_given_the_sandbox_paths_the_configuration_names` (E-7, `check_with`); the CLI's `factory::factory_check_without_the_tools` (E-8). New: `dispatcher::tests::check_reports_the_setup_checks_once_set_up`, `dispatcher::tests::the_setup_rows_read_the_factory_s_own_data`.
+- Task 6: `factory::worker_tests::the_clone_is_local_only_and_commits_as_the_worker` (E-13), `factory::worker_tests::a_workers_fault_packs_nothing`, `factory::worker_tests::the_run_file_names_the_run` (the other callers of `prepare_worker`).
+- Task 8: new `factory::project_tests::this_projects_definitions`.
+- Task 9: the CLI's `skills::skills_are_well_formed`, `skills::skill_links_stay_inside_the_set_and_resolve`, `skills::skill_commands_are_catalogued`, `skills::skill_json_examples_match_their_input_schema`, `skills::readme_lists_every_skill_and_states_the_minimum_version`, `skills::the_set_is_the_designed_skills` (renamed from `the_set_is_the_eleven_designed_skills`, E-9), `skills::a_pre_release_suffix_does_not_break_the_version_comparison`, `skills::every_mutation_sits_in_one_autonomy_column`.
+- Task 11 (the gate): the static gates; AGENTS.md's fast tier with `--no-fail-fast`; the eleven SSH-harness targets one by one: `cli_remote`, `comment_publication`, `document_promotion`, `mutation_remote`, `remote_merge_recovery`, `remote_observation`, `remote_polling`, `remote_synchronization`, `ssh_fixture`, `ssh_transport`, `ticket_closure`.
+
+## Tasks
+
+- Task 0: complete (ledger commit below; status `in_progress`; Task 0 comment).
+
+## Dead code
+
+## Red runs
+
+## Design checkpoint
+
+## Gate runs
+
+## Review and closure
