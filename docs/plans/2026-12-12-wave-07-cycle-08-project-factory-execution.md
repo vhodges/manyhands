@@ -105,6 +105,10 @@ Pre-existing tests each task runs by exact name (beyond the tests it writes):
 
 ## Gate runs
 
+- Review-ready gate at `6d78451b` (Task 10's head; the fix wave after it is documentation and the schema's description only), through Devenv, one command at a time: `cargo check --all-features --locked`, `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings` clean. Fast tier (AGENTS.md's list, with `--no-fail-fast`, `--skip repository::local_sync::`): 7,249 passed, 4 failed, 2 ignored, in 2 h 36 min; the four are the desktop scheduler tests known to fail under load (`attention_answer_tests::check_now_failure_becomes_attention`, `attention_tests::unlock_after_cancelled_prompt`, `entity_tests::the_stored_outcome_and_shared_copy_are_kept`, `loop_tests::user_job_waits_for_retirement`), and all four passed when rerun alone by exact name (4 passed). SSH tier (decision 15, since Task 3 touched `src/repository/keys/` and `src/repository/transport/`): all eleven targets green (`cli_remote`, `comment_publication`, `document_promotion`, `mutation_remote`, `remote_merge_recovery`, `remote_observation`, `remote_polling`, `remote_synchronization`, `ssh_fixture`, `ssh_transport`, `ticket_closure`), about 1 h 39 min.
+- After the fix wave (`538161d6`), the tests that read the changed files were rerun: `--test cli` `skills::`, `inventory::`, `recovery_tables::` and `factory::factory_check_without_the_tools` (20 passed); `--lib` `factory::project_tests::`, `factory::workflow_tests::` and `factory::agent_tests::` (9 passed); `--test read_contract` and `--test mutation_contract` whole, for the schema (74 and 53 passed).
+- `git merge-tree --write-tree HEAD origin/main`: clean; main (`140682f3`) is already merged into the branch.
+
 ## Review and closure
 
 - Final whole-branch review (most capable model, Opus 5.5), 140682f3..4ae64882, code read at HEAD file by file: **ready with fixes**; no Critical; 1 Important; 8 Minor. Strengths: the setup rows are pure, outside `CheckReport`, from a small tested read; the start check untouched; no `tun` in code; no new `unsafe`; every new item builds on every platform.
