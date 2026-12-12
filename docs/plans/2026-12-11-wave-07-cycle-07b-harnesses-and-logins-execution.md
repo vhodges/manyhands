@@ -120,6 +120,7 @@ Path forms: `--lib factory::…`; the binary `--bin manyhands-cli dispatcher::te
 
 - Static gates at 36800427 (2026-12-11 16:52): `cargo check --all-features --locked`, `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings` clean. The fast tier with `--no-fail-fast` started 16:53 at 36800427 (Task 9's fix 32cbbbc5 changes documents only and not the taxonomy table the inventory test reads).
 - Fast tier at 36800427 (`--no-fail-fast`, under Devenv): 7,239 passed, 5 failed, 2 ignored, in 150 min 21 s (16:53 to 19:23). The five pass alone by exact name: the four desktop scheduler tests known to fail under load (`attention_answer_tests::check_now_failure_becomes_attention`, `attention_tests::unlock_after_cancelled_prompt`, `entity_tests::the_stored_outcome_and_shared_copy_are_kept`, `loop_tests::user_job_waits_for_retirement`) and `desktop::view::keyboard_tests::editing::edit_the_mode_key_save_and_done_by_keyboard_alone`, a desktop test this Cycle does not touch, seen failing under load for the first time. Every real-sandbox test of the factory passed in the tier.
+- After the fix wave: its tests by exact name and the static gates (the fix wave's report). `cli_remote` at a1b7b480 (the CLI's `factory` verbs and `tests/support/cli.rs` changed): 167 SSH cases passed in 13 min 24 s. `mutation_remote` not run: no result code changed. `git merge-tree --write-tree HEAD origin/main` (main `6a8734a8`): no conflict.
 
 ## The real run
 
