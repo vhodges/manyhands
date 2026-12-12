@@ -606,11 +606,18 @@ fn kill(pid: u32) -> Result<(), String> {
 fn an_unknown_harness(tools: &Tools) -> Result<(), String> {
     let fixture = Fixture::new(tools);
     let mut host = fixture.host(scripted("exit 0"));
+    // An earlier run's hand-over file, left by a dispatcher that was killed:
+    // a start refused for its harness removes it too.
+    fs::write(hand_over_file(&fixture), b"an earlier run's token").expect("a leftover file");
     match host.start(&fixture.request("nonesuch")) {
         Err(HostFailure::HarnessFailed) => {}
         Err(other) => return Err(format!("start answered {other}, not harness_failed")),
         Ok(_) => return Err("start returned a run".to_owned()),
     }
+    ensure!(
+        !present(&hand_over_file(&fixture)),
+        "an earlier run's hand-over file is left"
+    );
     ensure!(
         !present(&fixture.folders.input.join("request")),
         "a request was written"

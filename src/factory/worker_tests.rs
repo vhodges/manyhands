@@ -853,11 +853,11 @@ fn the_home_is_filled() {
     // The login's links, their parents made.
     let rig = HomeRig::new();
     let mut plan = rig.plan(&[]);
-    plan.links = vec![".codex/auth.json".into(), "deep/er/auth.lock".into()];
+    plan.links = vec![".codex/auth.json".into(), "deep/er/session.json".into()];
     rig.fill(&plan).unwrap();
     for (path, name) in [
         (".codex/auth.json", "auth.json"),
-        ("deep/er/auth.lock", "auth.lock"),
+        ("deep/er/session.json", "session.json"),
     ] {
         assert_eq!(
             fs::read_link(rig.home().join(path)).unwrap(),

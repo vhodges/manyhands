@@ -2545,27 +2545,33 @@ pub fn login_text(data: &FactoryLoginDto) -> Human {
 
 /// What the human form of `factory login` says in place of the registry's
 /// message for `unlock_failed` and `busy`, which are about a key and a
-/// repository (the JSON keeps the registry's).
+/// repository (the JSON keeps the registry's). A run of the harness can hold
+/// only a shared login, so only that kind's `busy` names one; a token or an
+/// imported login says that the login could not be kept.
 #[cfg(target_os = "linux")]
-fn login_headline(code: ResultCode) -> Option<&'static str> {
-    match code {
-        ResultCode::UnlockFailed => Some("The sign-in did not finish."),
-        ResultCode::Busy => {
-            Some("A sign-in of this harness is in progress, or a Codex run holds its login.")
+fn login_headline(code: ResultCode, kind: &str) -> Option<&'static str> {
+    match (code, kind) {
+        (ResultCode::UnlockFailed, _) => Some("The sign-in did not finish."),
+        (ResultCode::Busy, "shared") => Some(
+            "A sign-in of this harness is in progress, or a run of this harness holds its login.",
+        ),
+        (ResultCode::Busy, _) => {
+            Some("A sign-in of this harness is in progress, or its login could not be kept.")
         }
         _ => None,
     }
 }
 
 /// `envelope` of `factory login` as the answer, with the human form's own
-/// headline for its code where it has one.
+/// headline for its code and the login's `kind` where it has one.
 #[cfg(target_os = "linux")]
 fn login_failure(
     json: bool,
+    kind: &str,
     mut envelope: Envelope<serde_json::Value>,
     extra: Option<String>,
 ) -> Output {
-    if !json && let Some(headline) = login_headline(envelope.code) {
+    if !json && let Some(headline) = login_headline(envelope.code, kind) {
         headline.clone_into(&mut envelope.message);
     }
     failure_output(json, &envelope, extra)
@@ -2583,7 +2589,12 @@ fn login_answer(
     let envelope =
         Envelope::<serde_json::Value>::failure("factory login", Scope::default(), code, Vec::new())
             .with_data(serde_json::to_value(data).unwrap_or(serde_json::Value::Null));
-    login_failure(json, envelope, reason.map(|reason| format!("{reason}\n")))
+    login_failure(
+        json,
+        data.kind,
+        envelope,
+        reason.map(|reason| format!("{reason}\n")),
+    )
 }
 
 /// The answer to a refusal of the sign-in or of the keeping of its login.
@@ -2592,6 +2603,7 @@ fn login_refusal(json: bool, refusal: LoginRefusal, data: &FactoryLoginDto) -> O
     match refusal {
         LoginRefusal::Busy(reason) => login_failure(
             json,
+            data.kind,
             Envelope::failure(
                 "factory login",
                 Scope::default(),

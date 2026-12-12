@@ -3943,40 +3943,58 @@ fn login_answers_each_case_of_its_design() {
     // In the human form `factory login` heads `unlock_failed` and `busy` with
     // words about the sign-in, not the key's or the repository's; the JSON
     // keeps the registry's message per code.
-    for (refusal, code, headline, registry) in [
+    // The `busy` headline names a run holding the login only for a shared
+    // login (Codex's); a token or imported login says that a sign-in is in
+    // progress or the login could not be kept.
+    let in_progress =
+        "error: A sign-in of this harness is in progress, or its login could not be kept.\n";
+    let held = "error: A sign-in of this harness is in progress, or a run of this harness holds its login.\n";
+    for (refusal, code, headlines, registry) in [
         (
             LoginRefusal::Failed("the sign-in did not complete"),
             "unlock_failed",
-            "error: The sign-in did not finish.\n",
+            [
+                ("claude", "error: The sign-in did not finish.\n"),
+                ("codex", "error: The sign-in did not finish.\n"),
+                ("opencode", "error: The sign-in did not finish.\n"),
+            ],
             "The key could not be unlocked.",
         ),
         (
             LoginRefusal::Busy("another sign-in of this harness is in progress"),
             "busy",
-            "error: A sign-in of this harness is in progress, or a Codex run holds its login.\n",
+            [
+                ("claude", in_progress),
+                ("codex", held),
+                ("opencode", in_progress),
+            ],
             "The repository is busy; try again.",
         ),
     ] {
-        for (via_sign_in, json) in [(true, false), (false, false), (true, true), (false, true)] {
-            let mut row = login_row(with_tools.clone());
-            row.json = json;
-            if via_sign_in {
-                row.signs_in = Some(Err(refusal));
-            } else {
-                row.keeps = Some(Err(refusal));
-            }
-            let (output, _, _) = login_of(&service, row, &device);
-            if json {
-                let value = envelope(&output);
-                assert_eq!(value["code"], code, "{value}");
-                assert_eq!(value["message"], registry, "{value}");
-            } else {
-                let text = String::from_utf8_lossy(&output.stderr).into_owned();
-                assert!(
-                    text.starts_with(headline) && text.contains(&format!("code: {code}\n")),
-                    "{text}"
-                );
-                assert!(!text.contains(registry), "{text}");
+        for (harness, headline) in headlines {
+            for (via_sign_in, json) in [(true, false), (false, false), (true, true), (false, true)]
+            {
+                let mut row = login_row(with_tools.clone());
+                row.harness = harness;
+                row.json = json;
+                if via_sign_in {
+                    row.signs_in = Some(Err(refusal));
+                } else {
+                    row.keeps = Some(Err(refusal));
+                }
+                let (output, _, _) = login_of(&service, row, &device);
+                if json {
+                    let value = envelope(&output);
+                    assert_eq!(value["code"], code, "{value}");
+                    assert_eq!(value["message"], registry, "{value}");
+                } else {
+                    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                    assert!(
+                        text.starts_with(headline) && text.contains(&format!("code: {code}\n")),
+                        "{harness}: {text}"
+                    );
+                    assert!(!text.contains(registry), "{text}");
+                }
             }
         }
     }

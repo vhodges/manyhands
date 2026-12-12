@@ -1619,15 +1619,15 @@ impl SandboxHost {
     /// rather than a boxed [`WorkerRun`], which the host's own tests need to
     /// reach the run's state and to end it through [`SandboxRun::end`].
     pub fn start_run(&mut self, run: &RunRequest) -> Result<SandboxRun, HostFailure> {
+        if let Some(folders) = Folders::of(run) {
+            // An earlier run's leftover, if the dispatcher was killed: removed
+            // before the harness or its login is looked at, so that a start
+            // refused for either leaves no token behind.
+            remove_leftover(&folders.control);
+        }
         let Some(spec) = self.shared.config.harnesses.get(&run.harness) else {
             return Err(HostFailure::HarnessFailed);
         };
-        if let Some(folders) = Folders::of(run) {
-            // An earlier run's leftover, if the dispatcher was killed: removed
-            // before the login is looked at, so that a start refused for it
-            // leaves no token behind.
-            remove_leftover(&folders.control);
-        }
         // The login is looked at before anything starts, and read once: what
         // the run hands over and redacts is what it read here (R-12, R-32).
         let Some(login) = self.shared.config.run_login(spec) else {

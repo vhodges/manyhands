@@ -390,9 +390,10 @@ const STEP: Duration = Duration::from_millis(50);
 const EXPORT_FILE: &str = ".manyhands-export";
 /// What a Codex run in progress may cause (R-36).
 const HELD_BY_A_RUN: &str = "a Codex run may hold the login; stop Codex runs first and try again";
-/// What a failed rename of a token or imported login may be: the file was
-/// changed under the keeping.
-const RENAME_FAILED: &str = "the login's file was changed while it was being kept; try again";
+/// What a failed rename of a token or imported login may be: the kept file
+/// could not be replaced, which a run of the harness holding it or something
+/// standing at its name may cause, so no promise that a retry helps.
+const RENAME_FAILED: &str = "the kept login file could not be replaced; a run of this harness may hold it, or something stands at its name";
 
 /// The kind a harness's login is, as `factory_login` data names it.
 pub fn login_kind(login: &Login) -> &'static str {
