@@ -39,7 +39,20 @@ use super::{
     sandbox_support::sandbox_or_skip,
     stage::{PROBES, ProbeReport, ProbeResult},
 };
-use crate::repository::{Clock, SystemClock};
+use crate::repository::transport::{HostKeyIdentity, SshAuthority};
+use crate::repository::{
+    Clock, KeyReadiness, RegisterSharedKeyOutcome, RegisterSharedKeyRequest, RepositoryService,
+    SharedKeyOwnership, SystemClock,
+};
+use ssh_key::{Algorithm, LineEnding, PrivateKey, rand_core::OsRng};
+use std::collections::BTreeSet;
+
+use super::dispatcher_tests::{AGENT, Kind, TestClock, World};
+use super::table_tests::Rows;
+use super::{
+    AGENTS_DIRECTORY, AgentDefinition, HostState, PauseReason, Serving, SetupCheck, SetupFacts,
+    SkipReason, gather_setup_facts, parse_agent, parse_factory_config, setup_checks, setup_ready,
+};
 
 /// The names of every check, in order.
 const NAMES: [&str; 18] = [
@@ -1188,4 +1201,734 @@ fn the_harness_checks() {
         ],
         "{checks:#?}"
     );
+}
+
+// -- the setup rows (K-3 to K-6) ----------------------------------------------
+
+/// A `factory.toml` of the repositories alpha and beta and the agents
+/// implementer, reviewer and closer.
+fn config() -> FactoryConfig {
+    parse_factory_config(
+        "operator = \"Olive Operator <olive@example.com>\"\n\
+         [[repository]]\nname = \"alpha\"\nurl = \"ssh://git@example.invalid/alpha.git\"\n\
+         [[repository]]\nname = \"beta\"\nurl = \"ssh://git@example.invalid/beta.git\"\n\
+         [agents.implementer]\nworkers = [\"Ada\"]\n\
+         [agents.reviewer]\nworkers = [\"Bea\"]\n\
+         [agents.closer]\nworkers = [\"Cyd\"]\n",
+    )
+    .expect("a valid factory.toml")
+}
+
+fn definition(name: &str) -> AgentDefinition {
+    parse_agent(&format!("{AGENTS_DIRECTORY}/{name}.md"), AGENT).expect("a valid agent")
+}
+
+/// Facts with a key, the hosts of alpha and beta, and what is served.
+fn known(
+    key: Result<KeyReadiness, ()>,
+    hosts: &[(&str, HostState)],
+    serving: Result<Serving, ()>,
+) -> SetupFacts {
+    SetupFacts {
+        key,
+        hosts: hosts
+            .iter()
+            .map(|(name, state)| ((*name).to_owned(), *state))
+            .collect(),
+        serving,
+    }
+}
+
+/// `serves`: agents that serve a repository; `paused`: agent, repository
+/// and why; `skipped`: repository and why.
+fn serving(
+    serves: &[(&str, &str)],
+    paused: &[(&str, &str, PauseReason)],
+    skipped: &[(&str, SkipReason)],
+) -> Serving {
+    let mut serving = Serving::default();
+    for (agent, repository) in serves {
+        serving
+            .serves
+            .entry((*agent).to_owned())
+            .or_default()
+            .push(((*repository).to_owned(), definition(agent)));
+    }
+    for (agent, repository, reason) in paused {
+        serving
+            .paused
+            .insert(((*agent).to_owned(), (*repository).to_owned()), *reason);
+    }
+    for (repository, reason) in skipped {
+        serving.skipped.insert((*repository).to_owned(), *reason);
+    }
+    serving
+}
+
+fn row<'a>(rows: &'a [SetupCheck], name: &str) -> &'a SetupCheck {
+    rows.iter()
+        .find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("a row named {name}: {rows:#?}"))
+}
+
+const PINNED: [(&str, HostState); 2] = [("alpha", HostState::Pinned), ("beta", HostState::Pinned)];
+const NOT_SET_UP: &str = "the factory is not set up: run factory setup";
+const UNREADABLE: &str = "the factory's records could not be read";
+
+/// K-3 to K-6: the rows, their order, their states and their sentences,
+/// the first finding winning, and `ready`'s part.
+#[test]
+fn the_setup_checks() {
+    use CheckState::{Failed, Missing, Skipped};
+    const GOOD: CheckState = CheckState::Ok;
+    let config = config();
+    let mut rows = Rows::new();
+    let mut every_reason: Vec<String> = Vec::new();
+
+    // Before setup: every row skipped, the key first, then each
+    // repository in the file's order.
+    let before = setup_checks(&config, None);
+    rows.equal(
+        "before setup: the names, in order",
+        before
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["key", "definitions:alpha", "definitions:beta"],
+    );
+    rows.row(
+        "before setup: every row is skipped, for the same sentence",
+        before
+            .iter()
+            .all(|row| row.state == Skipped && row.reason == NOT_SET_UP),
+    );
+    every_reason.extend(before.iter().map(|row| row.reason.clone()));
+
+    // K-3: the key row, the first finding winning.
+    let held = serving(&[("implementer", "alpha")], &[], &[]);
+    let key_rows: Vec<(&str, SetupFacts, CheckState, &str)> = vec![
+        (
+            "the key cannot be read",
+            known(Err(()), &PINNED, Ok(held.clone())),
+            Failed,
+            UNREADABLE,
+        ),
+        (
+            "the survey cannot be read",
+            known(Ok(KeyReadiness::HeldByAgent), &[], Err(())),
+            Failed,
+            UNREADABLE,
+        ),
+        (
+            "no key is selected",
+            known(Ok(KeyReadiness::NoneSelected), &PINNED, Ok(held.clone())),
+            Missing,
+            "no key is selected: run factory setup --key",
+        ),
+        (
+            "no key beats an unreadable host",
+            known(
+                Ok(KeyReadiness::NoneSelected),
+                &[("alpha", HostState::Unknown)],
+                Ok(held.clone()),
+            ),
+            Missing,
+            "no key is selected: run factory setup --key",
+        ),
+        (
+            "the key's file is gone",
+            known(Ok(KeyReadiness::Unreadable), &PINNED, Ok(held.clone())),
+            Failed,
+            "the selected key cannot be read",
+        ),
+        (
+            "an unreadable key beats an unapproved host",
+            known(
+                Ok(KeyReadiness::Unreadable),
+                &[("alpha", HostState::Unpinned)],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the selected key cannot be read",
+        ),
+        (
+            "a host that cannot be told",
+            known(
+                Ok(KeyReadiness::Unattended),
+                &[("alpha", HostState::Pinned), ("beta", HostState::Unknown)],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the publication host of beta could not be read",
+        ),
+        (
+            "a host that cannot be told beats an unapproved one, whichever comes first",
+            known(
+                Ok(KeyReadiness::Unattended),
+                &[("alpha", HostState::Unpinned), ("beta", HostState::Unknown)],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the publication host of beta could not be read",
+        ),
+        (
+            "a host with no pin names the first repository without one",
+            known(
+                Ok(KeyReadiness::Unattended),
+                &[("alpha", HostState::Pinned), ("beta", HostState::Unpinned)],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the host of beta is not approved: run factory setup",
+        ),
+        (
+            "an unapproved host beats the reset",
+            known(
+                Ok(KeyReadiness::HeldByAgent),
+                &[
+                    ("alpha", HostState::Reapproval),
+                    ("beta", HostState::Unpinned),
+                ],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the host of beta is not approved: run factory setup",
+        ),
+        (
+            "the approvals were reset",
+            known(
+                Ok(KeyReadiness::HeldByAgent),
+                &[
+                    ("alpha", HostState::Pinned),
+                    ("beta", HostState::Reapproval),
+                ],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the factory's host approvals were reset: approve each host again",
+        ),
+        (
+            "no passphrase",
+            known(Ok(KeyReadiness::Unattended), &PINNED, Ok(held.clone())),
+            GOOD,
+            "the key needs no passphrase, and every repository's host is approved",
+        ),
+        (
+            "ssh-agent holds it",
+            known(Ok(KeyReadiness::HeldByAgent), &PINNED, Ok(held.clone())),
+            GOOD,
+            "ssh-agent holds the key, and every repository's host is approved",
+        ),
+        (
+            "a passphrase key that ssh-agent does not hold is ok too (decision 8)",
+            known(Ok(KeyReadiness::NeedsPassphrase), &PINNED, Ok(held.clone())),
+            GOOD,
+            "factory run will ask for the key's passphrase once, at its terminal; every \
+             repository's host is approved",
+        ),
+        (
+            "a repository the survey skipped has no host to look at",
+            known(
+                Ok(KeyReadiness::Unattended),
+                &[("alpha", HostState::Pinned)],
+                Ok(serving(
+                    &[("implementer", "alpha")],
+                    &[],
+                    &[("beta", SkipReason::CloneMissing)],
+                )),
+            ),
+            GOOD,
+            "the key needs no passphrase, and every repository's host is approved",
+        ),
+        (
+            "the key row does not wait on what is served",
+            known(
+                Ok(KeyReadiness::Unattended),
+                &PINNED,
+                Ok(serving(&[], &[], &[])),
+            ),
+            GOOD,
+            "the key needs no passphrase, and every repository's host is approved",
+        ),
+        (
+            "an unreadable host is named by its repository's factory.toml name",
+            known(
+                Ok(KeyReadiness::Unattended),
+                &[("alpha", HostState::Unknown)],
+                Ok(held.clone()),
+            ),
+            Failed,
+            "the publication host of alpha could not be read",
+        ),
+    ];
+    for (label, facts, state, reason) in key_rows {
+        let checks = setup_checks(&config, Some(&facts));
+        let key = row(&checks, "key");
+        rows.equal(
+            &format!("key: {label}"),
+            (key.state, key.reason.as_str()),
+            (state, reason),
+        );
+        every_reason.extend(checks.iter().map(|row| row.reason.clone()));
+    }
+
+    // K-4: the definitions rows. One row for each `SkipReason`.
+    let skip_rows = [
+        (
+            SkipReason::CloneMissing,
+            Missing,
+            "its clone is missing: run factory setup",
+        ),
+        (
+            SkipReason::NotRegistered,
+            Failed,
+            "its clone is not registered with the factory: run factory setup",
+        ),
+        (
+            SkipReason::CloneChanged,
+            Failed,
+            "its clone has changed and no longer matches factory.toml",
+        ),
+        (
+            SkipReason::CiUnconfirmed,
+            Failed,
+            "its CI rule is not confirmed: run factory setup",
+        ),
+        (
+            SkipReason::NotSetUp,
+            Failed,
+            "its setup did not finish: run factory setup",
+        ),
+        (
+            SkipReason::PullRequestMode,
+            Failed,
+            "it is in pull-request mode, which the factory does not serve",
+        ),
+        (
+            SkipReason::RecoveryRequired,
+            Failed,
+            "its last poll found that it needs recovery",
+        ),
+    ];
+    rows.equal(
+        "every SkipReason has a row",
+        skip_rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+        SkipReason::ALL.to_vec(),
+    );
+    for (reason, state, sentence) in skip_rows {
+        let facts = known(
+            Ok(KeyReadiness::Unattended),
+            &[("beta", HostState::Pinned)],
+            Ok(serving(
+                &[("implementer", "beta")],
+                &[],
+                &[("alpha", reason)],
+            )),
+        );
+        let checks = setup_checks(&config, Some(&facts));
+        let alpha = row(&checks, "definitions:alpha");
+        rows.equal(
+            &format!("definitions: skipped, {}", reason.as_str()),
+            (alpha.state, alpha.reason.as_str()),
+            (state, sentence),
+        );
+        every_reason.extend(checks.iter().map(|row| row.reason.clone()));
+    }
+
+    // One row for each `PauseReason`: the only agent that is defined is
+    // paused, so nothing serves the repository.
+    let pause_rows = [
+        (PauseReason::Conflict, "its definitions conflict"),
+        (PauseReason::Unreadable, "its definitions could not be read"),
+        (
+            PauseReason::Incomplete,
+            "the factory's registrations are incomplete",
+        ),
+        (
+            PauseReason::HubPullRequest,
+            "the repository that governs it is in pull-request mode",
+        ),
+        (PauseReason::WorkflowMissing, "it has no workflow"),
+        (PauseReason::WorkflowInvalid, "its workflow is invalid"),
+        (
+            PauseReason::WorkflowWaiting,
+            "its workflow is waiting for approval",
+        ),
+        (
+            PauseReason::WorkflowHidden,
+            "its workflow holds a hidden character",
+        ),
+        (PauseReason::AgentInvalid, "its definition is invalid"),
+        (
+            PauseReason::AgentWaiting,
+            "its definition is waiting for approval",
+        ),
+        (
+            PauseReason::AgentHidden,
+            "its definition holds a hidden character",
+        ),
+        (
+            PauseReason::HarnessUnavailable,
+            "its harness is not one this machine can run",
+        ),
+    ];
+    rows.equal(
+        "every PauseReason has a row",
+        pause_rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+        PauseReason::ALL.to_vec(),
+    );
+    for (reason, sentence) in pause_rows {
+        let facts = known(
+            Ok(KeyReadiness::Unattended),
+            &PINNED,
+            Ok(serving(&[], &[("implementer", "alpha", reason)], &[])),
+        );
+        let checks = setup_checks(&config, Some(&facts));
+        let alpha = row(&checks, "definitions:alpha");
+        rows.equal(
+            &format!("definitions: paused, {}", reason.as_str()),
+            (alpha.state, alpha.reason.clone()),
+            (
+                Failed,
+                format!(
+                    "no agent serves it: implementer is paused, {sentence}; reviewer is not \
+                     defined for it; closer is not defined for it"
+                ),
+            ),
+        );
+        every_reason.extend(checks.iter().map(|row| row.reason.clone()));
+    }
+
+    // The other sentences of K-4's last two rows.
+    let mixed = known(
+        Ok(KeyReadiness::Unattended),
+        &PINNED,
+        Ok(serving(
+            &[("implementer", "alpha"), ("reviewer", "alpha")],
+            &[("closer", "beta", PauseReason::AgentInvalid)],
+            &[],
+        )),
+    );
+    let checks = setup_checks(&config, Some(&mixed));
+    rows.equal(
+        "an agent serves it: the agents in factory.toml's order",
+        {
+            let alpha = row(&checks, "definitions:alpha");
+            (alpha.state, alpha.reason.clone())
+        },
+        (
+            GOOD,
+            "served by implementer, reviewer; closer is not defined for it".to_owned(),
+        ),
+    );
+    rows.equal(
+        "nothing serves it, one agent paused and two not defined",
+        {
+            let beta = row(&checks, "definitions:beta");
+            (beta.state, beta.reason.clone())
+        },
+        (
+            Failed,
+            "no agent serves it: closer is paused, its definition is invalid; implementer is \
+             not defined for it; reviewer is not defined for it"
+                .to_owned(),
+        ),
+    );
+    every_reason.extend(checks.iter().map(|row| row.reason.clone()));
+    let paused_beside = known(
+        Ok(KeyReadiness::Unattended),
+        &PINNED,
+        Ok(serving(
+            &[("implementer", "alpha")],
+            &[
+                ("reviewer", "alpha", PauseReason::HarnessUnavailable),
+                ("closer", "alpha", PauseReason::AgentWaiting),
+            ],
+            &[],
+        )),
+    );
+    let checks = setup_checks(&config, Some(&paused_beside));
+    rows.equal(
+        "an agent serves it and two others are paused for it",
+        {
+            let alpha = row(&checks, "definitions:alpha");
+            (alpha.state, alpha.reason.clone())
+        },
+        (
+            GOOD,
+            "served by implementer; reviewer is paused, its harness is not one this machine \
+             can run; closer is paused, its definition is waiting for approval"
+                .to_owned(),
+        ),
+    );
+    every_reason.extend(checks.iter().map(|row| row.reason.clone()));
+    let nothing = known(
+        Ok(KeyReadiness::Unattended),
+        &PINNED,
+        Ok(serving(&[], &[], &[])),
+    );
+    let checks = setup_checks(&config, Some(&nothing));
+    rows.equal(
+        "nothing served, paused or skipped: no agent is defined for it",
+        {
+            let alpha = row(&checks, "definitions:alpha");
+            (alpha.state, alpha.reason.clone())
+        },
+        (
+            Failed,
+            "no agent of factory.toml is defined for it".to_owned(),
+        ),
+    );
+    every_reason.extend(checks.iter().map(|row| row.reason.clone()));
+
+    // Unreadable facts: the key and every repository say so.
+    let unreadable = known(Err(()), &[], Err(()));
+    let checks = setup_checks(&config, Some(&unreadable));
+    rows.equal(
+        "unreadable facts: every row failed, for one sentence",
+        checks
+            .iter()
+            .map(|row| (row.name.as_str(), row.state, row.reason.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("key", Failed, UNREADABLE),
+            ("definitions:alpha", Failed, UNREADABLE),
+            ("definitions:beta", Failed, UNREADABLE),
+        ],
+    );
+
+    // Reasons are plain words: no path, in any row of any table.
+    rows.row(
+        "no reason holds a path",
+        every_reason.iter().all(|reason| !reason.contains('/')),
+    );
+    rows.row(
+        "every reason is one line of plain words",
+        every_reason
+            .iter()
+            .all(|reason| !reason.is_empty() && !reason.contains(['\n', '{', '}', '\\'])),
+    );
+
+    // K-6: `ready`'s part.
+    let served = known(
+        Ok(KeyReadiness::Unattended),
+        &PINNED,
+        Ok(serving(&[("implementer", "alpha")], &[], &[])),
+    );
+    let ready = |facts: Option<&SetupFacts>| setup_ready(&setup_checks(&config, facts));
+    rows.equal("ready: not set up", ready(None), true);
+    rows.equal(
+        "ready: key ok and one repository served",
+        ready(Some(&served)),
+        true,
+    );
+    rows.equal(
+        "ready: key ok and no repository served",
+        ready(Some(&known(
+            Ok(KeyReadiness::Unattended),
+            &PINNED,
+            Ok(serving(&[], &[], &[])),
+        ))),
+        false,
+    );
+    rows.equal(
+        "ready: a repository served and the key missing",
+        ready(Some(&known(
+            Ok(KeyReadiness::NoneSelected),
+            &PINNED,
+            Ok(serving(&[("implementer", "alpha")], &[], &[])),
+        ))),
+        false,
+    );
+    rows.equal(
+        "ready: a repository served and the records unreadable",
+        ready(Some(&known(Err(()), &[], Err(())))),
+        false,
+    );
+    let row_of = |name: &str, state| SetupCheck {
+        name: name.to_owned(),
+        state,
+        reason: "x".to_owned(),
+    };
+    rows.equal(
+        "ready: key ok, one definitions row ok among failed ones",
+        setup_ready(&[
+            row_of("key", GOOD),
+            row_of("definitions:alpha", Failed),
+            row_of("definitions:beta", GOOD),
+        ]),
+        true,
+    );
+    rows.equal(
+        "ready: a definitions row ok and the key failed",
+        setup_ready(&[row_of("key", Failed), row_of("definitions:alpha", GOOD)]),
+        false,
+    );
+    rows.equal(
+        "ready: the key ok and every definitions row failed",
+        setup_ready(&[row_of("key", GOOD), row_of("definitions:alpha", Missing)]),
+        false,
+    );
+    rows.finish();
+}
+
+/// Part D: what `gather_setup_facts` reads from a factory's own data, its
+/// store and the survey: the key, a host for each repository the survey
+/// does not skip, and what is served. Nothing connects, no agent is asked.
+#[test]
+fn the_setup_facts_are_gathered() {
+    let world = World::build(
+        &[
+            ("alpha", Kind::Ready),
+            ("beta", Kind::Ready),
+            ("gamma", Kind::Missing),
+        ],
+        &[("implementer", &["Ada"])],
+        None,
+    );
+    // The factory's own data, opened as `factory status` opens it, with
+    // no agent socket: never the developer's.
+    let service = RepositoryService::open_at(&world.data())
+        .unwrap()
+        .with_factory_directory(Some(world.directory.clone()))
+        .with_agent_socket_for_testing(None);
+    let now = TestClock::at(0);
+    let gather = |harnesses: Option<&BTreeSet<String>>| {
+        gather_setup_facts(
+            &service,
+            &world.store,
+            &world.config,
+            &world.directory,
+            now,
+            harnesses,
+        )
+    };
+    let mut rows = Rows::new();
+    let both = |state| vec![("alpha".to_owned(), state), ("beta".to_owned(), state)];
+
+    // No key, no pin: the survey's serving as `factory status` has it,
+    // and a host to look at for each repository it does not skip.
+    let facts = gather(None);
+    rows.equal(
+        "no key is selected",
+        facts.key,
+        Ok(KeyReadiness::NoneSelected),
+    );
+    rows.equal(
+        "an unpinned host for each repository the survey keeps; none for gamma",
+        facts.hosts.clone(),
+        both(HostState::Unpinned),
+    );
+    let serving = facts.serving.clone().expect("the survey is read");
+    rows.equal(
+        "the survey skips the repository with no clone",
+        serving.skipped.into_iter().collect::<Vec<_>>(),
+        vec![("gamma".to_owned(), SkipReason::CloneMissing)],
+    );
+    rows.equal(
+        "implementer serves the other two",
+        serving
+            .serves
+            .get("implementer")
+            .map(|served| served.iter().map(|(name, _)| name.as_str()).collect())
+            .unwrap_or_else(Vec::<&str>::new),
+        vec!["alpha", "beta"],
+    );
+    rows.row("nothing is paused", serving.paused.is_empty());
+    let checks = setup_checks(&world.config, Some(&facts));
+    rows.equal(
+        "the rows say so, in plain words",
+        checks
+            .iter()
+            .map(|row| (row.name.as_str(), row.state))
+            .collect::<Vec<_>>(),
+        vec![
+            ("key", CheckState::Missing),
+            ("definitions:alpha", CheckState::Ok),
+            ("definitions:beta", CheckState::Ok),
+            ("definitions:gamma", CheckState::Missing),
+        ],
+    );
+
+    // A key with no passphrase is selected; the host is pinned, without
+    // contacting it.
+    let path = world.root.path().join("key");
+    let plain = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+    std::fs::write(&path, &*plain.to_openssh(LineEnding::LF).unwrap()).unwrap();
+    let RegisterSharedKeyOutcome::Registered(registration) = service
+        .register_shared_key(RegisterSharedKeyRequest {
+            label: "fixture".into(),
+            ownership: SharedKeyOwnership::Imported,
+            private_key_path: path,
+            public_key_path: None,
+        })
+        .unwrap()
+    else {
+        panic!("the key is registered once");
+    };
+    service.select_shared_key(registration.id).unwrap();
+    let public = plain.public_key();
+    service
+        .approve_host_pin_for_testing(
+            &SshAuthority {
+                host: "example.invalid".to_owned(),
+                port: 22,
+            },
+            &HostKeyIdentity {
+                algorithm: public.algorithm().to_string(),
+                sha256: public.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
+            },
+        )
+        .unwrap();
+    let facts = gather(None);
+    rows.equal(
+        "the key needs no passphrase",
+        facts.key,
+        Ok(KeyReadiness::Unattended),
+    );
+    rows.equal(
+        "both hosts are pinned",
+        facts.hosts.clone(),
+        both(HostState::Pinned),
+    );
+    let checks = setup_checks(&world.config, Some(&facts));
+    rows.equal(
+        "the key row is ok",
+        {
+            let key = row(&checks, "key");
+            (key.state, key.reason.clone())
+        },
+        (
+            CheckState::Ok,
+            "the key needs no passphrase, and every repository's host is approved".to_owned(),
+        ),
+    );
+
+    // The registry's reset marker: every pin reads as reset.
+    service.require_host_reapproval_for_testing().unwrap();
+    rows.equal(
+        "a reset marker makes both hosts reapproval",
+        gather(None).hosts,
+        both(HostState::Reapproval),
+    );
+
+    // The harnesses this machine can run reach the survey: an agent whose
+    // harness is not among them is paused.
+    let none: BTreeSet<String> = BTreeSet::new();
+    let serving = gather(Some(&none)).serving.expect("the survey is read");
+    rows.equal(
+        "an agent whose harness cannot run is paused for each repository",
+        serving.paused.into_iter().collect::<Vec<_>>(),
+        vec![
+            (
+                ("implementer".to_owned(), "alpha".to_owned()),
+                PauseReason::HarnessUnavailable,
+            ),
+            (
+                ("implementer".to_owned(), "beta".to_owned()),
+                PauseReason::HarnessUnavailable,
+            ),
+        ],
+    );
+    rows.finish();
 }
