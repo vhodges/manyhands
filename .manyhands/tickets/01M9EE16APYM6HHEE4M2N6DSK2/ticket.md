@@ -8,7 +8,7 @@ wave: '07'
 id: 01M9EE16APYM6HHEE4M2N6DSK2
 title: 'Wave 07 Cycle 07b: Workers: harnesses, harness homes and logins'
 type: cycle
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
