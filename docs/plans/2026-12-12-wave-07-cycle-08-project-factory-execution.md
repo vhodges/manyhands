@@ -75,6 +75,7 @@ Pre-existing tests each task runs by exact name (beyond the tests it writes):
 - Task 0: complete (ledger commit below; status `in_progress`; Task 0 comment).
 - Task 1: withdrawn by decision 17 after its design checkpoint failed (below). Its implementer's work (Steps 1 to 3, uncommitted, 14 files) was reverted with `git checkout -- src/`; the diff is kept in the controller's scratchpad as `task1-tun-withdrawn.diff`, not in the repository.
 - Task 2: withdrawn by decision 17.
+- Task 3: complete (commits 2d9ff4bf..e18c2028, review clean). Tests by exact name: `repository::keys::registry::tests::the_selected_key_readiness`, `repository::read::credentials::tests::the_publication_authorities` (both red by not compiling, then green, 1 test each); static gates clean. Minor findings carried to the final review: `publication_authorities` drops the endpoint error's source (`read/credentials.rs:467-468`); its other error branches untested; no `FakeAgent` row holds an unencrypted key; a doc note on `selected_key_readiness` pointing at the Known Limit for RSA keys.
 
 ## Dead code
 
