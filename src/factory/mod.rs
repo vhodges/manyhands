@@ -236,6 +236,8 @@ mod pause_tests;
 #[cfg(test)]
 mod problems_tests;
 #[cfg(test)]
+mod project_tests;
+#[cfg(test)]
 mod prompt_gate_tests;
 #[cfg(test)]
 mod prompt_tests;

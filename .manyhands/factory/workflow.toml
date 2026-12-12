@@ -1,0 +1,24 @@
+# This project's factory workflow (PRD MH-WORKFLOW-003). The dispatcher reads
+# it from the published primary; the manyhands-factory skill explains each key.
+statuses = [
+  "open",
+  "implementing",
+  "waiting",
+  "review_ready",
+  "changes_requested",
+  "review_passed",
+  "merge_approved",
+  "merge_ready",
+]
+approval = "merge_approved"
+reserved_statuses = []
+reserved_fields = ["priority"]
+
+[[queue]]
+name = "implementation"
+owner = "Vince Hodges <vince@imbas.ca>"
+
+[actions]
+waiting = "notify"
+review_passed = "notify"
+merge_ready = "close"
