@@ -21,6 +21,7 @@ Revision history:
 - Revision 4 (`10939956`, `fd4f4bd5`, `c49303b7`) was approved by the owner (decision 17), with the named edits (decision 18), the execution method (decision 19) and implementation authorized (decision 20).
 - Revision 5: the approval's edits only: decisions 17 to 20 and the status lines. Not independently reviewed.
 - Revision 6, at review-ready: the acceptance table filled; decision 21 (made during execution); K-7 worded as built after the final review's fix wave (the pasted token trimmed of surrounding white space, a quit ending the sign-in as a termination does, the human headlines of its refusals); the Known Limits execution found; the Review Record's execution rows. Not independently reviewed.
+- Revision 7, at the close: decision 22 and the residual fixes. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -151,12 +152,12 @@ Run on the ticket branch on 2026-12-11; every task reviewed by a fresh reviewer 
 | A8 | K-10 | `factory::follow_tests::{which_run, following, rendering}`; the `factory follow` rows, with its golden |Met: the choice, the follow, the idle end at exactly 10 seconds, the rendering and the filter on every printed line (Task 8, one fix round; Claude's `rate_limit_event` rendered as one line in the fix wave); the real run's `factory follow`. |
 | A9 | K-11 | the inventory, taxonomy, help, schema and contract tests (E-7, E-8) |Met: 103 verbs, 96 data roots, 23 problem codes; the inventory, taxonomy, help, schema and contract tests (Tasks 6 to 8). |
 | A10 | K-12 | the real run, recorded in the ticket |Met: run 1, worker Ada on the built-in `claude`, `exited:0`, outcome `published`, in about 18 seconds: `cf49e93` "Add HELLO.md" and the move to `review_ready` on the remote's ticket branch, `main` unchanged; recorded in the ticket (comment of 2026-12-11). |
-| A11 | Scope 8 | The amendments D-1 to D-5 |Met: D-1 to D-5 against the code as built (Task 9, one fix round; the fix wave's documents pass). One residual sentence (ruling F-1 of the ledger): the RFC's `login.files` sentence does not yet name the refusal of a file named `auth.lock`. |
+| A11 | Scope 8 | The amendments D-1 to D-5 |Met: D-1 to D-5 against the code as built (Task 9, one fix round; the fix wave's documents pass; the residual sentences fixed before the close at `52461d08`, decision 22). |
 | A12 | AGENTS.md gates | Static gates; the fast tier under Devenv; `cli_remote` once (the CLI's `factory` verbs) |Static gates clean. Fast tier at `36800427`: 7,239 passed, 5 failed of 7,244 in 150 min; the five pass alone: the four desktop scheduler tests known to fail under load and a desktop keyboard test, none touched by this Cycle. After the fix wave, its tests by exact name and the static gates. `cli_remote` at `a1b7b480`: 167 SSH cases passed in 13 min 24 s; `mutation_remote` not run, no result code having changed; `git merge-tree` against main `6a8734a8` shows no conflict. |
 
 ## Product-Owner Decisions
 
-Decisions 1 to 8 of 2026-12-11, answering the planning questions; decision 9 of 2026-12-11, the design outline; decisions 10 to 15 of 2026-12-11, answering the first reviews; decision 16 of 2026-12-11, answering the second; decisions 17 to 20 of 2026-12-11, the approval; decision 21 of 2026-12-11, during execution:
+Decisions 1 to 8 of 2026-12-11, answering the planning questions; decision 9 of 2026-12-11, the design outline; decisions 10 to 15 of 2026-12-11, answering the first reviews; decision 16 of 2026-12-11, answering the second; decisions 17 to 20 of 2026-12-11, the approval; decision 21 of 2026-12-11, during execution; decision 22 of 2026-12-12, at review:
 
 1. **Claude's login is a long-lived token.** `factory login --harness claude` runs `claude setup-token` in the sandbox; the operator signs in on another device, pastes the code, then pastes the printed token, which the factory keeps in `logins/claude/` and gives each run as `CLAUDE_CODE_OAUTH_TOKEN`. It never refreshes, so any number of workers share it; it lasts a year. This amends the RFC's bind-mounted file for Claude.
 2. **OpenCode's login is exported and imported.** OpenCode 2 keeps logins in its session database: the operator signs in with `opencode auth login` in the sandbox, the factory keeps `opencode auth export`'s file and imports it at the start of every run. OAuth refreshes made during a run are lost.
@@ -179,6 +180,7 @@ Decisions 1 to 8 of 2026-12-11, answering the planning questions; decision 9 of 
 19. **Execution is subagent-driven**: Sonnet 5.5 at high effort as the implementer, the most capable model for the design checkpoints of Tasks 4 and 6 and the final review.
 20. **Implementation authorized.** The owner runs U-1 in Task 6 and the real run's sign-in, host approval and `authorized_keys` line in Task 10.
 21. **OpenCode with a ChatGPT sign-in keeps decision 2.** The owner uses OpenCode with a ChatGPT sign-in and does not use the Codex harness. An exported ChatGPT login works until the first renewal during a run (ChatGPT replaces its refresh token), after which runs fail and count until `factory login --harness opencode` again (decision 16). Cycle 08's real OpenCode runs record how long a ChatGPT export lasts; if it is short, a follow-up adds a write-back. U-1 ran for Claude Code and OpenCode only.
+22. **Review approved; the residuals fixed before the close; the close approved** ("Fix them now, okay to delete the scratch directories. Otherwise it all looks good, close is approved."). The six residual findings of the fix wave's re-review were fixed before the close (`52461d08`: the RFC's `login.files` sentence names the refusal of `auth.lock`; `factory login`'s `busy` heading chosen by the login's kind; the kept-file reason no longer promises that a retry helps; `Ctrl-\` rendered; an earlier run's hand-over file removed before an unknown harness's refusal too; a test's link renamed). The real run's scratch repository and directories are deleted; the owner removes its `authorized_keys` line and revokes the day's setup tokens.
 
 ## Known Limits
 
