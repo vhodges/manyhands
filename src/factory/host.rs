@@ -1622,15 +1622,17 @@ impl SandboxHost {
         let Some(spec) = self.shared.config.harnesses.get(&run.harness) else {
             return Err(HostFailure::HarnessFailed);
         };
+        if let Some(folders) = Folders::of(run) {
+            // An earlier run's leftover, if the dispatcher was killed: removed
+            // before the login is looked at, so that a start refused for it
+            // leaves no token behind.
+            remove_leftover(&folders.control);
+        }
         // The login is looked at before anything starts, and read once: what
         // the run hands over and redacts is what it read here (R-12, R-32).
         let Some(login) = self.shared.config.run_login(spec) else {
             return Err(HostFailure::HarnessFailed);
         };
-        if let Some(folders) = Folders::of(run) {
-            // An earlier run's leftover, if the dispatcher was killed.
-            remove_leftover(&folders.control);
-        }
         // The plan is the host's, whatever the request carried.
         let (home, mounts) = self.shared.config.home_of(spec);
         let mut filled = run.clone();

@@ -30,7 +30,7 @@
             "type": "string"
           },
           "state": {
-            "description": "ok: it passed. failed: it ran and did not pass. missing: a tool was not found. skipped: a check it needs did not pass.",
+            "description": "ok: it passed. failed: it ran and did not pass. missing: something it needs was not found: a tool, a harness's program, or a login that was not kept. skipped: a check it needs did not pass.",
             "type": "string",
             "enum": [
               "ok",

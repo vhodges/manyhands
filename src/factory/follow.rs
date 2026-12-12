@@ -159,9 +159,10 @@ fn push_text(lines: &mut Vec<String>, text: &str) {
 }
 
 /// `line` as Claude's turns when it is a stream-json object whose `type` is
-/// `assistant`, `user`, `system` or `result`: each text block's text, `tool:
-/// <name>` for each tool use, and for the result `result: <subtype>` and its
-/// text. Any other line is as it is. The lines are not cleared of
+/// `assistant`, `user`, `system`, `rate_limit_event` or `result`: each text
+/// block's text, `tool: <name>` for each tool use, `rate limit: <status>` for a
+/// rate-limit event, and for the result `result: <subtype>` and its text. Any
+/// other line is as it is. The lines are not cleared of
 /// characters: [`printable`] does that.
 pub fn render(line: &str) -> Vec<String> {
     let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line) else {
@@ -191,6 +192,15 @@ pub fn render(line: &str) -> Vec<String> {
         },
         // A system line says nothing of a turn.
         Some("system") => {}
+        // Claude's rate-limit event: its status, and nothing of the account's
+        // utilization that it carries.
+        Some("rate_limit_event") => {
+            let status = object
+                .get("rate_limit_info")
+                .and_then(|info| info.get("status"))
+                .and_then(Value::as_str);
+            lines.push(format!("rate limit: {}", status.unwrap_or("unknown")));
+        }
         Some("result") => {
             let subtype = object.get("subtype").and_then(Value::as_str);
             lines.push(format!("result: {}", subtype.unwrap_or("unknown")));
@@ -288,12 +298,15 @@ impl LogTail {
     }
 }
 
-/// Opens the log for reading: a link is not followed (a link planted in its
-/// place is refused) and a FIFO is not waited on. `None` when it is not
-/// there.
+/// Opens the log for reading: what is not a regular file (a link planted in
+/// its place, a folder, a FIFO) is refused before the open, and a link is not
+/// followed and a FIFO is not waited on if one is swapped in after it. `None`
+/// when it is not there.
 fn open_log(path: &Path) -> Result<Option<File>, FollowFault> {
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => return Err(FollowFault::NotRegular),
+        // A link, a folder, a FIFO: whatever is not a regular file is refused
+        // here, as a folder cannot be opened on every platform.
+        Ok(metadata) if !metadata.is_file() => return Err(FollowFault::NotRegular),
         Ok(_) => {}
         Err(error) if absent(&error) => return Ok(None),
         Err(error) => return Err(FollowFault::Log(error)),

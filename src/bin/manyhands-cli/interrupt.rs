@@ -129,11 +129,11 @@ impl Drop for Window {
 // The login window (design R-35) ------------------------------------------
 //
 // While `factory login`'s sign-in runs, `SIGINT` asks it to end (a second one
-// ends it at once instead of ending the CLI), `SIGTERM` and `SIGHUP` end it at
-// once, and `SIGTSTP` is ignored. The handler only does atomic stores. When
-// the window closes the dispositions are put back, and a termination or
-// hang-up that came meanwhile is raised again, so that it ends the CLI as it
-// would have.
+// ends it at once instead of ending the CLI), `SIGTERM`, `SIGHUP` and `SIGQUIT`
+// (Ctrl-\) end it at once, and `SIGTSTP` is ignored. The handler only does
+// atomic stores. When the window closes the dispositions are put back, and a
+// termination, hang-up or quit that came meanwhile is raised again, so that it
+// ends the CLI as it would have.
 
 /// What the signals of the login window ask of the sign-in.
 #[cfg(target_os = "linux")]
@@ -143,7 +143,7 @@ pub(crate) enum LoginSignal {
     None,
     /// The first `SIGINT`.
     End,
-    /// A second `SIGINT`, a `SIGTERM` or a `SIGHUP`.
+    /// A second `SIGINT`, a `SIGTERM`, a `SIGHUP` or a `SIGQUIT`.
     EndNow,
 }
 
@@ -156,7 +156,8 @@ const LOGIN_END_NOW: u8 = 2;
 /// What the signals of the open login window have asked.
 #[cfg(target_os = "linux")]
 static LOGIN_STATE: AtomicU8 = AtomicU8::new(LOGIN_NONE);
-/// The `SIGTERM` or `SIGHUP` that came in the open window; 0 when none did.
+/// The `SIGTERM`, `SIGHUP` or `SIGQUIT` that came in the open window; 0 when
+/// none did.
 #[cfg(target_os = "linux")]
 static LOGIN_ENDED_BY: AtomicI32 = AtomicI32::new(0);
 
@@ -187,7 +188,7 @@ fn login_signal() -> LoginSignal {
 }
 
 /// An open login window: closing it, on return or unwind, puts the
-/// dispositions back and raises a termination or hang-up again.
+/// dispositions back and raises a termination, hang-up or quit again.
 #[cfg(target_os = "linux")]
 struct LoginWindow(Option<platform::LoginSaved>);
 

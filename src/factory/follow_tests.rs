@@ -513,6 +513,20 @@ fn rendering() {
             vec!["result: success", "done", "  all good"],
         ),
         (r#"{"type":"result"}"#.to_owned(), vec!["result: unknown"]),
+        // Claude's rate-limit event: one line, its status.
+        (
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1700000000,"rateLimitType":"five_hour"},"uuid":"u","session_id":"s"}"#.to_owned(),
+            vec!["rate limit: allowed_warning"],
+        ),
+        (
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"re\u001bjected"}}"#.to_owned(),
+            vec!["rate limit: rejected"],
+        ),
+        (r#"{"type":"rate_limit_event"}"#.to_owned(), vec!["rate limit: unknown"]),
+        (
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":4}}"#.to_owned(),
+            vec!["rate limit: unknown"],
+        ),
         // A system line has no turn to show.
         (r#"{"type":"system","subtype":"init"}"#.to_owned(), vec![]),
         // Any other line as it is: another type, no type, not an object, a

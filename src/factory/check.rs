@@ -327,14 +327,14 @@ mod linux {
     use super::{
         super::{
             config::{
-                HarnessSpec, Login, RefusedRoots, credential_paths, kept_names, program_is_mounted,
-                refuse_home_sources,
+                HarnessSpec, Login, RefusedRoots, SHARED_LOCK, credential_paths, kept_names,
+                program_is_mounted, refuse_home_sources,
             },
             host::{
                 HostAddress, ScratchBuild, ScratchEnd, ScratchError, ScratchWorker,
                 own_variable_names, read_host_addresses, run_scratch,
             },
-            login::{KeptLogin, SHARED_LOCK},
+            login::KeptLogin,
             process::signal_group,
             sandbox::{
                 Blocked, Mask, MissingTool, SandboxCommand, Shape, Tools, first_executable, masks,

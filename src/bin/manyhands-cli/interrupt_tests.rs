@@ -387,7 +387,13 @@ fn send(signal: libc::c_int) {
 }
 
 #[cfg(target_os = "linux")]
-const LOGIN_SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGTSTP];
+const LOGIN_SIGNALS: [libc::c_int; 5] = [
+    libc::SIGINT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGTSTP,
+];
 
 /// `SIGINT` asks the sign-in to end and a second one ends it at once, instead
 /// of ending the CLI; `SIGTSTP` is ignored, so a stop request leaves the
@@ -422,11 +428,13 @@ fn the_login_window_ends_the_sign_in_on_interrupts_and_ignores_a_stop() {
     passed(&output);
 }
 
-/// A termination or a hang-up ends the sign-in at once, and ends the CLI as
+/// A termination, a hang-up or a quit ends the sign-in at once, and ends the CLI as
 /// it would have, once the window is closed.
 #[cfg(target_os = "linux")]
 fn ends_the_process_after_the_login_window(name: &str, signal: libc::c_int) {
     let Some(output) = child(name) else {
+        // `SIGQUIT` ends a process with a core dump.
+        platform::no_core_dump();
         during_login(|state| {
             send(signal);
             assert_eq!(state(), LoginSignal::EndNow);
@@ -454,6 +462,16 @@ fn a_hang_up_in_the_login_window_ends_the_process_after_the_window() {
     ends_the_process_after_the_login_window(
         "a_hang_up_in_the_login_window_ends_the_process_after_the_window",
         libc::SIGHUP,
+    );
+}
+
+/// Ctrl-\ ends the sign-in at once too, and the CLI after the window.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quit_in_the_login_window_ends_the_process_after_the_window() {
+    ends_the_process_after_the_login_window(
+        "a_quit_in_the_login_window_ends_the_process_after_the_window",
+        libc::SIGQUIT,
     );
 }
 

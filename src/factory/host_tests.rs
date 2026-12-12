@@ -119,6 +119,7 @@ fn stage_child() {
     let words: Vec<String> =
         serde_json::from_str(&json.to_string_lossy()).expect("the variable holds a JSON array");
     let stage = words.first().cloned().unwrap_or_default();
+
     let stdin_hook = match stage.as_str() {
         "prepare" => std::env::var_os(STDIN_PREPARE_HOOK),
         "pack" => std::env::var_os(STDIN_PACK_HOOK),
@@ -4901,11 +4902,18 @@ fn refused_before_anything(
     host: &mut SandboxHost,
     harness: &str,
 ) -> Result<(), String> {
+    // An earlier run's hand-over file, left by a dispatcher that was killed:
+    // a start that is refused for its login removes it too.
+    fs::write(hand_over_file(fixture), b"an earlier run's token").expect("a leftover file");
     match host.start(&fixture.request(harness)) {
         Err(HostFailure::HarnessFailed) => {}
         Err(other) => return Err(format!("start answered {other}, not harness_failed")),
         Ok(_) => return Err("start returned a run".to_owned()),
     }
+    ensure!(
+        !present(&hand_over_file(fixture)),
+        "an earlier run's hand-over file is left"
+    );
     ensure!(
         !present(&fixture.folders.input.join("request")),
         "a request was written"
@@ -6114,11 +6122,11 @@ fn a_rate_limit_ends_the_run() {
             the_words_on_standard_error,
         ),
         (
-            "the event and 41 more lines on its stream end Exited(1)",
+            "the event and 40 more lines on its stream end Exited(1)",
             |tools| {
                 claude_run_ends(
                     tools,
-                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(41, "")),
+                    &format!("{}{}exit 1\n", prints(LIMIT_EVENT), filler(40, "")),
                     RunEnd::Exited(1),
                 )
             },

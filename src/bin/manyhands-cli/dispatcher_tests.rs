@@ -3653,6 +3653,36 @@ fn login_of(
     (output, seen, written)
 }
 
+/// The screen's reset is written after a sign-in that returns and after one
+/// that panics, which leaves the terminal as it would otherwise have been.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_is_reset_when_the_sign_in_returns_or_panics() {
+    let folder = tempfile::tempdir().unwrap();
+    let reset = b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h";
+    for panics in [false, true] {
+        let path = folder.path().join(format!("device-{panics}"));
+        let device = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_terminal_restored(&device, || {
+                assert_eq!(std::fs::read(&path).unwrap(), b"", "nothing before");
+                if panics {
+                    panic!("the sign-in panicked");
+                }
+                7
+            })
+        }));
+        assert_eq!(outcome.is_err(), panics);
+        assert_eq!(std::fs::read(&path).unwrap(), reset, "panics: {panics}");
+    }
+}
+
 /// `factory login`'s answers, in the order of design Part E, each with its
 /// data (K-7, decision 13).
 #[cfg(target_os = "linux")]
@@ -3798,7 +3828,7 @@ fn login_answers_each_case_of_its_design() {
     assert_eq!(
         seen.asked,
         [(
-            "Paste the token `claude setup-token` printed: ".to_owned(),
+            "Paste the long-lived token `claude setup-token` printed after you signed in (not the code from the sign-in page): ".to_owned(),
             false
         )]
     );
@@ -3845,6 +3875,110 @@ fn login_answers_each_case_of_its_design() {
             "{typed:?}: {value}"
         );
         assert!(!directory.join("logins/claude/token").exists(), "{typed:?}");
+    }
+
+    // White space around a pasted token, with or without the paste markers
+    // and on either side of them, is not part of it: the kept token is what
+    // is between.
+    for (typed, kept) in [
+        (
+            &b"  made-up-token-0123456789  \r"[..],
+            "made-up-token-0123456789",
+        ),
+        (
+            &b"\x1b[200~ made-up-token-0123456789 \x1b[201~\r"[..],
+            "made-up-token-0123456789",
+        ),
+        (
+            &b" \x1b[200~made-up-token-0123456789\x1b[201~ \r"[..],
+            "made-up-token-0123456789",
+        ),
+    ] {
+        std::fs::remove_dir_all(directory.join("logins/claude")).ok();
+        let row = LoginRow {
+            typed: Some(typed.to_vec()),
+            ..login_row(with_tools.clone())
+        };
+        let (output, seen, _) = login_of(&service, row, &device);
+        let value = envelope(&output);
+        assert_eq!(value["code"], "ok", "{typed:?}: {value}");
+        assert_eq!(seen.kept, [Some(kept.as_bytes().to_vec())], "{typed:?}");
+        assert_eq!(
+            std::fs::read(directory.join("logins/claude/token")).unwrap(),
+            kept.as_bytes(),
+            "{typed:?}"
+        );
+    }
+    for (answer, trimmed) in [
+        ("  tok  ", "tok"),
+        ("[200~tok[201~", "tok"),
+        (" [200~ tok [201~ ", "tok"),
+        ("[200~[201~", ""),
+        ("   ", ""),
+        ("a b", "a b"),
+    ] {
+        assert_eq!(pasted_token(answer), trimmed, "{answer:?}");
+    }
+
+    // A malformed answer says what it is, in the human form, in words that
+    // do not repeat it; the sign-in page's code is one.
+    std::fs::remove_dir_all(directory.join("logins/claude")).ok();
+    let row = LoginRow {
+        typed: Some(b"4bC9x-Lq#Zm81QWE0aBcDeFgH\r".to_vec()),
+        json: false,
+        ..login_row(with_tools.clone())
+    };
+    let (output, _, _) = login_of(&service, row, &device);
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status, 3, "{text}");
+    assert!(
+        text.contains("code: unlock_failed\n")
+            && text.contains("that is not a token")
+            && text.contains("the code on the sign-in page is not one"),
+        "{text}"
+    );
+    assert!(!text.contains("4bC9x-Lq#Zm81QWE0aBcDeFgH"), "{text}");
+    assert!(!directory.join("logins/claude/token").exists());
+
+    // In the human form `factory login` heads `unlock_failed` and `busy` with
+    // words about the sign-in, not the key's or the repository's; the JSON
+    // keeps the registry's message per code.
+    for (refusal, code, headline, registry) in [
+        (
+            LoginRefusal::Failed("the sign-in did not complete"),
+            "unlock_failed",
+            "error: The sign-in did not finish.\n",
+            "The key could not be unlocked.",
+        ),
+        (
+            LoginRefusal::Busy("another sign-in of this harness is in progress"),
+            "busy",
+            "error: A sign-in of this harness is in progress, or a Codex run holds its login.\n",
+            "The repository is busy; try again.",
+        ),
+    ] {
+        for (via_sign_in, json) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut row = login_row(with_tools.clone());
+            row.json = json;
+            if via_sign_in {
+                row.signs_in = Some(Err(refusal));
+            } else {
+                row.keeps = Some(Err(refusal));
+            }
+            let (output, _, _) = login_of(&service, row, &device);
+            if json {
+                let value = envelope(&output);
+                assert_eq!(value["code"], code, "{value}");
+                assert_eq!(value["message"], registry, "{value}");
+            } else {
+                let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                assert!(
+                    text.starts_with(headline) && text.contains(&format!("code: {code}\n")),
+                    "{text}"
+                );
+                assert!(!text.contains(registry), "{text}");
+            }
+        }
     }
 
     // The sign-in's refusals: a program that exited non-zero is

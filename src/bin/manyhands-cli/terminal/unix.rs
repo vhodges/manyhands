@@ -136,14 +136,15 @@ mod tests {
     fn a_terminal_mode_is_restored_as_it_was_saved() {
         let (mut master, mut slave) = (0, 0);
         // SAFETY: openpty fills the two descriptors it is given and takes
-        // null for the name, the mode and the size.
+        // null for the name, the mode and the size. The mode and the size are
+        // `*mut` on Apple and `*const` on Linux, which a `*mut` null fits.
         let opened = unsafe {
             libc::openpty(
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
         assert_eq!(opened, 0, "a pseudo-terminal can be made");

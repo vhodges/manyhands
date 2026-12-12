@@ -1309,6 +1309,7 @@ fn harnesses_and_sandbox_paths() {
                     "[harness.f]\ncommand = [\"f\", \"{prompt}\"]\nlogin = \"f login\"\n",
                     "[harness.g]\ncommand = [\"g\", \"{prompt}\"]\nlogin = { command = \"g\", files = \"x\" }\n",
                     "[harness.h]\ncommand = [\"h\", \"{prompt}\"]\nlogin = { command = [\"h\", \"{model}\"], files = [\"a/\", \"b\"] }\n",
+                    "[harness.i]\ncommand = [\"i\", \"{prompt}\"]\nlogin = { command = [\"i\"], files = [\"auth.lock\", \"x/auth.lock\", \"auth.lock.json\", \"auth.lock\"] }\n",
                 ),
             ),
             Problems(vec![
@@ -1327,6 +1328,9 @@ fn harnesses_and_sandbox_paths() {
                 ("harness.g.login.command", "wrong_type"),
                 ("harness.g.login.files", "wrong_type"),
                 ("harness.h.login.command[1]", "invalid_command"),
+                ("harness.i.login.files[0]", "invalid_sandbox_path"),
+                ("harness.i.login.files[1]", "invalid_sandbox_path"),
+                ("harness.i.login.files[3]", "invalid_sandbox_path"),
             ]),
         ),
         (

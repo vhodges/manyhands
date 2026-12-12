@@ -29,6 +29,10 @@ use crate::canonical::is_valid_identity;
 /// The settings file's name in the factory directory.
 pub const CONFIG_FILE: &str = "factory.toml";
 
+/// The shared login's lock file in its folder (R-2); no `login.files` entry
+/// may be named so.
+pub(super) const SHARED_LOCK: &str = "auth.lock";
+
 /// The most `factory.toml` may hold, in bytes.
 const SIZE_LIMIT: u64 = 64 * 1024;
 /// The longest a worker's name may be, in bytes.
@@ -1650,7 +1654,7 @@ impl Reader {
 
     /// A list of relative paths with no `..` (`rewrite`, `login.files`), or
     /// the problems of the list. `distinct_names` also refuses a file name
-    /// that an earlier entry has.
+    /// that an earlier entry has, and the name of the shared login's lock.
     fn relative_paths(
         &mut self,
         at: &str,
@@ -1677,9 +1681,10 @@ impl Reader {
                 Some(text)
                     if valid_relative_path(text)
                         && !(distinct_names
-                            && paths
-                                .iter()
-                                .any(|path| path.file_name() == Path::new(text).file_name())) =>
+                            && (Path::new(text).file_name() == Some(OsStr::new(SHARED_LOCK))
+                                || paths.iter().any(|path| {
+                                    path.file_name() == Path::new(text).file_name()
+                                }))) =>
                 {
                     paths.push(PathBuf::from(text));
                 }

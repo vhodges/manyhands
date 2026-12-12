@@ -2527,13 +2527,48 @@ const PASTE_END: &str = "[201~";
 
 #[cfg(target_os = "linux")]
 pub fn login_text(data: &FactoryLoginDto) -> Human {
+    // A shared login is read in place: a running worker reads the new one at
+    // its next read, where the others take effect at the next run.
+    let when = if data.kind == "shared" {
+        "a running worker reads it at its next read"
+    } else {
+        "it takes effect at the next run"
+    };
     Human {
         stdout: format!(
-            "Signed in to {} ({} login kept); it takes effect at the next run.\n",
+            "Signed in to {} ({} login kept); {when}.\n",
             data.harness, data.kind
         ),
         notes: Vec::new(),
     }
+}
+
+/// What the human form of `factory login` says in place of the registry's
+/// message for `unlock_failed` and `busy`, which are about a key and a
+/// repository (the JSON keeps the registry's).
+#[cfg(target_os = "linux")]
+fn login_headline(code: ResultCode) -> Option<&'static str> {
+    match code {
+        ResultCode::UnlockFailed => Some("The sign-in did not finish."),
+        ResultCode::Busy => {
+            Some("A sign-in of this harness is in progress, or a Codex run holds its login.")
+        }
+        _ => None,
+    }
+}
+
+/// `envelope` of `factory login` as the answer, with the human form's own
+/// headline for its code where it has one.
+#[cfg(target_os = "linux")]
+fn login_failure(
+    json: bool,
+    mut envelope: Envelope<serde_json::Value>,
+    extra: Option<String>,
+) -> Output {
+    if !json && let Some(headline) = login_headline(envelope.code) {
+        headline.clone_into(&mut envelope.message);
+    }
+    failure_output(json, &envelope, extra)
 }
 
 #[cfg(target_os = "linux")]
@@ -2548,17 +2583,21 @@ fn login_answer(
     let envelope =
         Envelope::<serde_json::Value>::failure("factory login", Scope::default(), code, Vec::new())
             .with_data(serde_json::to_value(data).unwrap_or(serde_json::Value::Null));
-    failure_output(json, &envelope, reason.map(|reason| format!("{reason}\n")))
+    login_failure(json, envelope, reason.map(|reason| format!("{reason}\n")))
 }
 
 /// The answer to a refusal of the sign-in or of the keeping of its login.
 #[cfg(target_os = "linux")]
 fn login_refusal(json: bool, refusal: LoginRefusal, data: &FactoryLoginDto) -> Output {
     match refusal {
-        LoginRefusal::Busy(reason) => self::refusal(
+        LoginRefusal::Busy(reason) => login_failure(
             json,
-            "factory login",
-            ResultCode::Busy,
+            Envelope::failure(
+                "factory login",
+                Scope::default(),
+                ResultCode::Busy,
+                Vec::new(),
+            ),
             Some(format!("{reason}\n")),
         ),
         LoginRefusal::Cancelled => login_answer(json, ResultCode::Cancelled, data, None),
@@ -2568,12 +2607,46 @@ fn login_refusal(json: bool, refusal: LoginRefusal, data: &FactoryLoginDto) -> O
     }
 }
 
-/// The token the operator pasted, as K-7 has it: what a terminal's bracketed
-/// paste leaves of its markers removed.
+/// The token the operator pasted, as K-7 has it: surrounding ASCII white
+/// space removed, then what a terminal's bracketed paste leaves of its
+/// markers, then white space again, which a paste may have left inside them.
 #[cfg(target_os = "linux")]
 fn pasted_token(answer: &str) -> &str {
+    let answer = answer.trim_ascii();
     let answer = answer.strip_prefix(PASTE_START).unwrap_or(answer);
-    answer.strip_suffix(PASTE_END).unwrap_or(answer)
+    let answer = answer.strip_suffix(PASTE_END).unwrap_or(answer);
+    answer.trim_ascii()
+}
+
+/// The terminal's mode as it was before the sign-in, which is put back, and
+/// the sequences that reset what the sign-in's screen may have turned on,
+/// which are written, when this is dropped: on return and on unwind (R-28).
+#[cfg(target_os = "linux")]
+struct TerminalRestored<'a> {
+    mode: Option<crate::terminal::TerminalMode>,
+    device: &'a std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TerminalRestored<'_> {
+    fn drop(&mut self) {
+        use std::io::Write;
+        if let Some(mode) = &self.mode {
+            let _ = mode.restore();
+        }
+        let _ = self.device.write_all(TERMINAL_RESET);
+    }
+}
+
+/// Runs `work` with the mode of `device` saved before and put back after it,
+/// whether it returns or panics.
+#[cfg(target_os = "linux")]
+fn with_terminal_restored<R>(device: &std::fs::File, work: impl FnOnce() -> R) -> R {
+    let _restored = TerminalRestored {
+        mode: crate::terminal::TerminalMode::save(device).ok(),
+        device,
+    };
+    work()
 }
 
 /// `factory login`, past the platform check, in the order of design Part E.
@@ -2584,7 +2657,6 @@ fn answer_login(
     args: &ArgMatches,
     environment: &mut LoginEnvironment<'_>,
 ) -> Output {
-    use std::io::Write;
     use std::os::unix::fs::MetadataExt;
 
     let command = "factory login";
@@ -2709,13 +2781,7 @@ fn answer_login(
         ..
     } = environment;
     let outcome = window(&mut |interrupt| {
-        let mode = crate::terminal::TerminalMode::save(&device).ok();
-        let result = sign_in(&input, harness, &device, interrupt);
-        if let Some(mode) = &mode {
-            let _ = mode.restore();
-        }
-        let _ = (&device).write_all(TERMINAL_RESET);
-        result
+        with_terminal_restored(&device, || sign_in(&input, harness, &device, interrupt))
     });
     let signed_in = match outcome {
         Ok(signed_in) => signed_in,
@@ -2725,7 +2791,10 @@ fn answer_login(
     // A token login: the token is the operator's to paste, with echo off.
     let token = match (&signed_in, login) {
         (SignedIn::Token, manyhands::factory::Login::Token { command: words, .. }) => {
-            let prompt = format!("Paste the token `{}` printed: ", words.join(" "));
+            let prompt = format!(
+                "Paste the long-lived token `{}` printed after you signed in (not the code from the sign-in page): ",
+                words.join(" ")
+            );
             match terminal.ask(&prompt, false) {
                 Ok(Some(answer)) if !pasted_token(&answer).is_empty() => Some(answer),
                 _ => return login_refusal(json, LoginRefusal::Cancelled, &data(false)),

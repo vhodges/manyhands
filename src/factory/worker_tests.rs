@@ -18,10 +18,12 @@ use std::{
 use git2::{BranchType, Oid, Repository, Signature, Time, TreeWalkMode};
 use tempfile::TempDir;
 
+#[cfg(target_os = "linux")]
+use super::home::{HomeBounds, fill_home};
 use super::run_tests::PatientHost;
 use super::{
     ExchangeBounds, FactoryIdentity, WorkerFolders,
-    home::{HomeBounds, HomePlan, fill_home},
+    home::HomePlan,
     prepare_folders, read_returned,
     worker::{
         FailAt, FakeHarness, HarnessEnd, HostFailure, RunEnd, RunRequest, SlowHost, TestHost,
@@ -631,6 +633,15 @@ struct HomeRig {
     root: TempDir,
     work: std::path::PathBuf,
     mounts: std::path::PathBuf,
+}
+
+/// The folder a test of the copy makes unremovable (see `plant_sources`) is
+/// put back, with the test's assertions passed or not.
+#[cfg(target_os = "linux")]
+impl Drop for HomeRig {
+    fn drop(&mut self) {
+        unplant_sources(self);
+    }
 }
 
 #[cfg(target_os = "linux")]

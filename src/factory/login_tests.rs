@@ -813,6 +813,23 @@ fn the_login_is_kept() {
         keep_login(&mut plain(&one), &codex, &signed, None).unwrap();
         assert_eq!(fs::read(folder.join("auth.json")).unwrap(), b"{\"kept\":1}");
     }
+
+    // A rename that fails for a token login is `Busy` too, and its reason does
+    // not blame a Codex run, which a token login has none of.
+    {
+        let one = row(&|| Interrupt::None);
+        let token = Some(&b"made-up-token-0123456789"[..]);
+        keep_login(&mut plain(&one), &claude, &SignedIn::Token, token).unwrap();
+        let kept = one.folder("claude").join("token");
+        fs::remove_file(&kept).unwrap();
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("inside"), b"x").unwrap();
+        let refused = keep_login(&mut plain(&one), &claude, &SignedIn::Token, token);
+        let Err(LoginRefusal::Busy(reason)) = refused else {
+            panic!("a rename that fails is busy: {refused:?}");
+        };
+        assert!(!reason.contains("Codex"), "{reason}");
+    }
     let _ = none;
 }
 

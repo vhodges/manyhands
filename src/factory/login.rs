@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use super::{
     ErrorEvent, HarnessSpec, Login, WorkerProgram,
+    config::SHARED_LOCK,
     host::{RESOLV_CONF, Stage, end_stage, host_addresses, poll_stage, start_on_terminal},
     sandbox::{Mount, SandboxSpec, Shape, Tools, WorkerMounts, command, masks, resolv_target},
     setup::{Inspected, inspect, make_private_directory},
@@ -75,17 +76,22 @@ pub(super) fn read_login(path: &Path, bound: u64) -> Result<Zeroizing<Vec<u8>>, 
     if metadata.len() == 0 {
         return Err(ReadProblem::Empty);
     }
-    if metadata.len() > bound {
+    let length = metadata.len();
+    if length > bound {
         return Err(ReadProblem::TooLarge);
     }
-    // Room for the whole file and one byte more, so that the buffer is never
-    // reallocated, which would leave a copy of the login behind.
-    let room = usize::try_from(bound.min(metadata.len()) + 1).unwrap_or(usize::MAX);
-    let mut bytes = Zeroizing::new(Vec::with_capacity(room));
-    file.take(bound + 1)
+    // Room for the whole file and one byte more, and no read of more than
+    // that, so that the buffer is never reallocated, which would leave a copy
+    // of the login behind. A file that grew after `fstat` reads one byte
+    // over its length: it changed under the read, and is refused as too large.
+    let room = length + 1;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(
+        usize::try_from(room).unwrap_or(usize::MAX),
+    ));
+    file.take(room)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadProblem::Unreadable)?;
-    if bytes.len() as u64 > bound {
+    if bytes.len() as u64 > length {
         return Err(ReadProblem::TooLarge);
     }
     if bytes.is_empty() {
@@ -382,10 +388,11 @@ const END_GRACE: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(50);
 /// The file in the login's home that an imported login's export is written to.
 const EXPORT_FILE: &str = ".manyhands-export";
-/// The shared login's lock file in its folder (R-2).
-pub(super) const SHARED_LOCK: &str = "auth.lock";
 /// What a Codex run in progress may cause (R-36).
 const HELD_BY_A_RUN: &str = "a Codex run may hold the login; stop Codex runs first and try again";
+/// What a failed rename of a token or imported login may be: the file was
+/// changed under the keeping.
+const RENAME_FAILED: &str = "the login's file was changed while it was being kept; try again";
 
 /// The kind a harness's login is, as `factory_login` data names it.
 pub fn login_kind(login: &Login) -> &'static str {
@@ -710,7 +717,7 @@ pub fn keep(
         (SignedIn::Token, Some(token)) if is_token(token) => vec![("token", token)],
         (SignedIn::Token, _) => {
             return Err(LoginRefusal::Failed(
-                "the token is not of the form that is allowed",
+                "that is not a token: a token is 20 to 4,096 letters, digits, dashes, underscores or dots, and the code on the sign-in page is not one",
             ));
         }
         (SignedIn::Shared(files), _) => files
@@ -780,7 +787,13 @@ pub fn keep(
         }
         if fs::rename(&fresh, folder_path.join(name)).is_err() {
             let _ = remove_as_it_is(&fresh);
-            return Err(LoginRefusal::Busy(HELD_BY_A_RUN));
+            return Err(LoginRefusal::Busy(
+                if matches!(signed_in, SignedIn::Shared(_)) {
+                    HELD_BY_A_RUN
+                } else {
+                    RENAME_FAILED
+                },
+            ));
         }
     }
     folder
