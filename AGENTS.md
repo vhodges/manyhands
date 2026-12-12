@@ -24,7 +24,7 @@
   devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warnings
   ```
   The fast tier's sandbox tests (Wave 07 Cycle 07) need Devenv's bubblewrap, passt and iproute2 and unprivileged user namespaces; under Devenv they fail rather than skip when the sandbox cannot start.
-  Sessions inside the box of `scripts/ticket-loop` get `/dev/net/tun` from it, so the sandbox tests run there too.
+  They cannot start inside another bubblewrap sandbox, `scripts/ticket-loop`'s box or a factory worker's, even with `/dev/net/tun` (Wave 07 Cycle 08's decision 17): there run them with `MANYHANDS_REQUIRE_SANDBOX=0`, and they skip.
 - Then run the local test gate (owner decision, 2026-11-02). The full suite
   takes over two hours, and about 1 h 36 min of that is the SSH-harness
   targets, so a change runs the fast tier always and the SSH tier only where
@@ -214,6 +214,35 @@ pushed, so never rebase them: a rebase rewrites published history. Never rebase
 main onto the ticket branch either. Repeat the fetch and merge whenever main
 moves during the Cycle, and check `git merge-tree --write-tree HEAD
 origin/main` before calling the work review-ready.
+
+## Factory workers
+
+This project's factory runs agents on tickets in its queue
+(`.manyhands/factory/`, the `manyhands-factory` skill). Each runs in a sandbox
+with its own clone and data directory and no remote or key. When your prompt
+says "Factory mode":
+
+- Follow the working-on-a-ticket skill's factory mode. "Dogfooding Workflow"
+  and "Working on a ticket" above do not apply: there is no registered main
+  checkout, nothing is fetched or published, and the dispatcher closes the
+  ticket. Pass your clone as `--repo`.
+- Cargo still runs through Devenv: the factory gives workers the Nix daemon
+  (`nix_daemon = true`). Run tests as
+  `devenv shell -- env MANYHANDS_REQUIRE_SANDBOX=0 cargo test …`: no Manyhands
+  sandbox can start inside a worker's, so the real-sandbox tests (those that
+  begin with `sandbox_or_skip`) skip there instead of failing. Name the
+  skipped tests in your evidence. A ticket that changes the factory's sandbox
+  code (`src/factory/{sandbox,host,stage,check,login}*`) has those tests run
+  outside the factory before its approval: say so in the review-ready
+  comment.
+- The checks of each role (owner decision, 2026-12-12): the implementer, at
+  review_ready, runs the static gates across the whole tree, the tests
+  relevant to its change and the SSH targets the Development table selects by
+  path; the reviewer reads the diff and the implementer's evidence and reruns
+  by exact name only what it doubts; the closer runs the static gates and
+  `git merge-tree`, and the relevant tests again only if main brought code
+  since the review. The full suite and native CI run after merge.
+- Never dispatch native CI or push.
 
 ## Linux Toolchain
 

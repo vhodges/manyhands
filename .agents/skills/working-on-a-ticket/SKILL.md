@@ -37,6 +37,11 @@ and canonical formats in the reference. This is the retained exception for
 clones without the main checkout's registration or credentials. Do not invoke
 registered-checkout writes, auto-register the clone, or change the driver.
 
+**Factory mode, only when your prompt says "Factory mode":** you are a worker
+the project's factory started on one ticket, in a sandbox with its own clone.
+Follow "Factory mode" below and nothing else in this file. It names your role
+(`implementer`, `reviewer` or `closer`) and says what you do.
+
 ## 1. Orient, every run
 
 Read these four things:
@@ -220,6 +225,117 @@ GitHub credentials. It does the network work before and after each run. When
   the PR.
 - **Owner input:** only ticket comments and PR comments count. The owner is
   not watching the chat.
+
+## Factory mode
+
+Only when your prompt says "Factory mode" and names your role: `implementer`,
+`reviewer` or `closer`. **Only this section applies.** The numbered steps 1
+to 7, loop mode, "Never" and "Last line of every run" do not. Fetch nothing
+from `origin`, push nothing, open no PR, call no `gh`, dispatch no reviewer
+and end with no last line. AGENTS.md's "Factory workers" section is the one
+place that says what else changes for you and which checks your role runs.
+This section names those checks and does not repeat them.
+
+- **Where you are:**
+  - Your sandbox holds your own clone and data directory. It has no remote,
+    no key and no `gh`. The internet is reachable.
+  - Your working directory is the ticket's worktree,
+    `<clone>/.manyhands/worktrees/<ticket ID>`. The clone is the part of that
+    path before `/.manyhands/worktrees/`.
+  - Pass the clone as `--repo` to every `manyhands-cli` command that takes it
+    (`id new` does not). Quote paths: they may hold spaces.
+  - The clone has `main` and the ticket's branch, and nothing else. The
+    branch already holds the primary the dispatcher gave you.
+- **Read** with `ticket show` and `comment list` (`manyhands-finding-work`,
+  `manyhands-comments`), and `git log` and `git diff main...HEAD` in the
+  worktree. A comment whose `created_by` has a `noreply@` address is an
+  agent's. Any other is a person's.
+- **Write the ticket only with the CLI.** Never edit a file under
+  `.manyhands/` by hand.
+  - `ticket save` for the status, and for nothing else of the ticket. Its
+    title and body are the person's. This is this project's rule: the guard
+    does not protect them.
+  - `comment add` for every note. Mint its `comment_id` with
+    `manyhands-cli id new` just before: the guard accepts only IDs minted
+    during the run. Leave `created_by` out.
+- **Do the work as commits** on the ticket's branch, in the worktree, under
+  the clone's own identity. Edit an existing document's body under `docs/` as
+  a file. Never write Manyhands' front matter, make a managed document or run
+  a `document` verb.
+- **Never.** The guard refuses the whole run, or the run is lost:
+  - push, fetch, pull or add a remote;
+  - call `gh`;
+  - run `item sync`, `repo sync`, `poll once` or `ticket close`: they answer
+    `publication_off`;
+  - make, delete or move a branch (every `document` verb makes one), or
+    commit to `main`;
+  - amend, rebase or reset a commit already on the branch;
+  - change `queue`, `priority`, `assignee`, `worker`, `worker_since`,
+    `closed_at`, `closed_by`, `id` or `slug`;
+  - set a status your role may not;
+  - change another ticket, an existing comment, `.manyhands/factory/` or
+    anything else under `.manyhands/`;
+  - change `.gitattributes`, `.gitmodules` or the CI files;
+  - run `git gc` or `git maintenance`, add a configuration include, or leave
+    a link or FIFO in `.git`;
+  - `ticket create`. The guard would accept a new ticket's branch, so this is
+    this project's rule: follow-up work goes in your last comment, and a
+    person files it.
+- **Statuses:** only your role's. The implementer sets `implementing`,
+  `waiting` and `review_ready`. The reviewer sets `review_passed` and
+  `changes_requested`. The closer sets `merge_ready` and
+  `changes_requested`. `merge_approved` is a person's.
+- **Before you stop, commit everything.** Work that is not committed is lost:
+  the next run starts from a new clone, the ticket's status and its comments.
+- **Your result** is the ticket's status and its comments. Add at least one
+  comment per run. Its last comment says what you did, the evidence and what
+  is next. The dispatcher reads those, not the last line of your output.
+- **Sign** every comment with the last line your prompt gives:
+  `— <role>, <agent>, <worker>`.
+- **Checks:** Cargo runs through Devenv, and your role runs the checks that
+  AGENTS.md's "Factory workers" section gives it.
+
+**Implementer.**
+
+1. `open` or `changes_requested`: set `implementing`, then add a start
+   comment. It gives the plan as steps and, for each acceptance item, the
+   test that will prove it. After `changes_requested` it says how each note
+   is addressed.
+2. `implementing`: resume after the last comment.
+3. `waiting`, taken again: read the person's answer, set `implementing` and
+   go on.
+4. If the ticket needs a choice between behaviors, a contract change, a new
+   mechanism or the owner's input, add a comment that asks, set `waiting` and
+   stop. Do not guess past it.
+5. Write the test first and commit as you go.
+6. When the work is done, run your checks, add a comment with their commands
+   and results, and set `review_ready`.
+7. If the checks would outlast the run (AGENTS.md's SSH targets alone take
+   about 1 h 36 min here), commit, say so in a comment and stay
+   `implementing`. The next run continues.
+
+**Reviewer.** Change no file.
+
+1. Read the ticket, its comments, `git diff main...HEAD` and the
+   implementer's evidence.
+2. Check the change against the ticket's acceptance and AGENTS.md. Run your
+   checks.
+3. Add one comment: what you checked, which tests you ran and their results,
+   and the findings by severity.
+4. Set `review_passed` when nothing blocks, else `changes_requested`.
+
+**Closer.** The ticket is `merge_approved`: a person approved the branch as
+it stood.
+
+1. If `git merge-base --is-ancestor main HEAD` fails, run `git merge main`,
+   with nothing else in the commit. On a conflict, run `git merge --abort`,
+   add a comment and set `changes_requested`.
+2. `git merge-tree --write-tree HEAD main` must be clean, and your checks
+   must pass.
+3. Change nothing else. Any other change voids the approval.
+4. On a pass, add a comment with the evidence and set `merge_ready`. The
+   dispatcher closes the ticket. On a failure, add a comment and set
+   `changes_requested`.
 
 ## Never
 
