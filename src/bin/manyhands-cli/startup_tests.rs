@@ -700,7 +700,7 @@ fn unlocking_reads_decide_mode_without_mutation_arguments() {
 /// changes: the other tests here keep `--json` from opening a terminal.
 #[test]
 fn factory_setup_and_run_open_the_terminal_with_json_unless_non_interactive() {
-    for verb in ["setup", "run"] {
+    for verb in ["setup", "run", "login"] {
         let command = catalog::find("factory", verb).unwrap();
         for (json, args, opens) in [
             (false, vec![], true),

@@ -26,6 +26,7 @@ use std::{
 };
 
 use super::{
+    config::HarnessSpec,
     sandbox::{Tools, WorkerProgram},
     stage::PROBES,
 };
@@ -120,6 +121,65 @@ impl CheckReport {
         self.checks
             .iter()
             .find(|check| check.state != CheckState::Ok)
+    }
+}
+
+/// One harness check, after the sandbox's own (K-8): `harness:<name>` or
+/// `login:<name>`, how it came out and why, in plain words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessCheck {
+    pub name: String,
+    pub state: CheckState,
+    pub reason: String,
+}
+
+/// What the harness checks are given: the sandbox's own input (the factory
+/// directory with its `logins`, `PATH`, the allowed `sandbox_paths`, the home)
+/// and the harnesses of `factory.toml`, the built-ins first.
+#[derive(Clone, Debug)]
+pub struct HarnessCheckInput {
+    pub sandbox: CheckInput,
+    pub harnesses: Vec<HarnessSpec>,
+}
+
+/// Whether `<program> --version` of a harness runs in a scratch harness
+/// sandbox (R-23); tests give their own. Only Linux runs the harness checks.
+#[cfg(target_os = "linux")]
+pub trait HarnessProbe {
+    /// `true` when the harness's program exits 0 within the time allowed.
+    fn version(&mut self, harness: &HarnessSpec) -> bool;
+}
+
+/// Whether some harness has every one of its checks `Ok` (R-13): the checks
+/// of one harness share the name after the colon.
+pub fn a_harness_is_usable(checks: &[HarnessCheck]) -> bool {
+    checks.iter().any(|check| {
+        let harness = check.name.split_once(':').map(|(_, name)| name);
+        checks
+            .iter()
+            .filter(|other| other.name.split_once(':').map(|(_, name)| name) == harness)
+            .all(|other| other.state == CheckState::Ok)
+    })
+}
+
+/// The harness checks on this machine: `<program> --version` is run in a
+/// scratch harness sandbox, through `sleep` and `clock`. Off Linux there are
+/// none.
+pub fn machine_harness_checks(
+    input: &HarnessCheckInput,
+    sandbox_passed: bool,
+    sleep: &mut dyn FnMut(Duration),
+    clock: &dyn Clock,
+) -> Vec<HarnessCheck> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut probe = linux::SandboxProbe::new(&input.sandbox, sleep, clock);
+        linux::harness_checks(input, sandbox_passed, &mut probe, clock)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (input, sandbox_passed, sleep, clock);
+        Vec::new()
     }
 }
 
@@ -235,13 +295,15 @@ pub fn nix_trust(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use linux::{Bait, InboundTries, probe_check, probe_targets};
+pub(super) use linux::{
+    Bait, InboundTries, SandboxProbe, harness_checks, probe_check, probe_targets,
+};
 
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
         collections::BTreeMap,
-        ffi::OsStr,
+        ffi::{OsStr, OsString},
         fs,
         io::Read,
         net::{
@@ -264,19 +326,23 @@ mod linux {
 
     use super::{
         super::{
-            config::credential_paths,
+            config::{
+                HarnessSpec, Login, RefusedRoots, SHARED_LOCK, credential_paths, kept_names,
+                program_is_mounted, refuse_home_sources,
+            },
             host::{
                 HostAddress, ScratchBuild, ScratchEnd, ScratchError, ScratchWorker,
                 own_variable_names, read_host_addresses, run_scratch,
             },
+            login::KeptLogin,
             process::signal_group,
             sandbox::{
                 Blocked, Mask, MissingTool, SandboxCommand, Shape, Tools, first_executable, masks,
             },
             stage::{ProbeReport, ProbeTargets},
         },
-        Check, CheckInput, CheckReport, CheckState, NixTrust, PROBES, parse_nix_trust,
-        skipped_after,
+        Check, CheckInput, CheckReport, CheckState, HarnessCheck, HarnessCheckInput, HarnessProbe,
+        NixTrust, PROBES, parse_nix_trust, skipped_after,
     };
     use crate::repository::Clock;
 
@@ -413,13 +479,7 @@ mod linux {
             checks.push(failed("network", "the host's addresses could not be read"));
             return skipped_after(checks);
         };
-        let blocked: Vec<Blocked> = addresses
-            .iter()
-            .map(|host| Blocked {
-                address: host.address,
-                prefix: if host.address.is_ipv4() { 32 } else { 128 },
-            })
-            .collect();
+        let blocked = blocked_from(&addresses);
         let network = match worker
             .harness_command(&build, &masked, &ProbeTargets::default(), &blocked)
             .ok_or("the scratch worker's targets could not be written")
@@ -464,6 +524,238 @@ mod linux {
             None => return all_probes(checks, "the probes did not report from the sandbox"),
         }
         CheckReport::new(checks)
+    }
+
+    // The harness checks (K-8) -------------------------------------------------------------
+
+    /// How long `<program> --version` may take.
+    const VERSION_LIMIT: Duration = Duration::from_secs(10);
+    /// A token older than this fails its check (R-14).
+    const TOKEN_LIFE_DAYS: i64 = 365;
+
+    /// The production probe: `<program> --version` in a scratch harness
+    /// sandbox, with the host's addresses prohibited as a real harness start
+    /// has them.
+    pub(in super::super) struct SandboxProbe<'a> {
+        input: &'a CheckInput,
+        sleep: &'a mut dyn FnMut(Duration),
+        clock: &'a dyn Clock,
+        /// [`VERSION_LIMIT`] in production; a test may allow for load.
+        pub(in super::super) limit: Duration,
+    }
+
+    impl<'a> SandboxProbe<'a> {
+        pub(in super::super) fn new(
+            input: &'a CheckInput,
+            sleep: &'a mut dyn FnMut(Duration),
+            clock: &'a dyn Clock,
+        ) -> SandboxProbe<'a> {
+            SandboxProbe {
+                input,
+                sleep,
+                clock,
+                limit: VERSION_LIMIT,
+            }
+        }
+
+        /// Whether the program exited 0; `None` when the sandbox could not be
+        /// started, which counts as no.
+        fn exits_zero(&mut self, harness: &HarnessSpec) -> Option<bool> {
+            let program = harness.command.first()?;
+            let tools = Tools::find(&self.input.path).ok()?;
+            let allowed = self.input.allowed.clone()?;
+            let masked = masks(&allowed).ok()?;
+            let scratch = tempfile::TempDir::new().ok()?;
+            let worker = ScratchWorker::make(scratch.path(), &self.input.directory)?;
+            let own = fs::metadata("/proc/self").ok()?;
+            let build = ScratchBuild {
+                tools: &tools,
+                program: &self.input.program,
+                read_only: &allowed,
+                nix_daemon: self.input.nix_daemon && self.input.nix == NixTrust::Untrusted,
+                uid: own.uid(),
+                gid: own.gid(),
+                passed: &self.input.passed,
+            };
+            let blocked = blocked_from(&read_host_addresses(&tools.ip)?);
+            let inner = [OsString::from(program), OsString::from("--version")];
+            let built = worker.command(&build, &masked, &inner, &blocked)?;
+            let deadline = self.clock.now() + self.limit;
+            let end = run_scratch(
+                &worker,
+                &built,
+                Shape::Harness,
+                deadline,
+                self.clock,
+                &mut *self.sleep,
+                &mut |_| {},
+            )
+            .ok()?;
+            Some(end.status.success())
+        }
+    }
+
+    impl HarnessProbe for SandboxProbe<'_> {
+        fn version(&mut self, harness: &HarnessSpec) -> bool {
+            self.exits_zero(harness).unwrap_or(false)
+        }
+    }
+
+    /// The harness checks (K-8): for each harness in order, `harness:<name>`
+    /// and then, for a harness with a login, `login:<name>`. Every reason is
+    /// plain words that name no path and quote no tool's output.
+    pub(in super::super) fn harness_checks(
+        input: &HarnessCheckInput,
+        sandbox_passed: bool,
+        probe: &mut dyn HarnessProbe,
+        clock: &dyn Clock,
+    ) -> Vec<HarnessCheck> {
+        let roots = RefusedRoots {
+            factory_directory: input.sandbox.directory.clone(),
+            home: input.sandbox.home.clone(),
+            data_directory: input.sandbox.data_directory.clone(),
+        };
+        let allowed = input.sandbox.allowed.clone().unwrap_or_default();
+        let mut checks = Vec::new();
+        for harness in &input.harnesses {
+            let found = harness
+                .command
+                .first()
+                .is_some_and(|program| program_is_mounted(program, &allowed, &input.sandbox.path));
+            let (state, reason) = if !found {
+                (
+                    CheckState::Missing,
+                    "the program was not found where the sandbox finds it".to_owned(),
+                )
+            } else if !sandbox_passed {
+                (
+                    CheckState::Skipped,
+                    "a sandbox check did not pass".to_owned(),
+                )
+            } else if let Err(problems) = refuse_home_sources(harness, &roots) {
+                (
+                    CheckState::Failed,
+                    format!(
+                        "{} {} of home_sources {} refused",
+                        problems.len(),
+                        if problems.len() == 1 {
+                            "entry"
+                        } else {
+                            "entries"
+                        },
+                        if problems.len() == 1 { "is" } else { "are" },
+                    ),
+                )
+            } else if !probe.version(harness) {
+                (
+                    CheckState::Failed,
+                    "the program's --version did not exit 0 in a harness sandbox within 10 seconds"
+                        .to_owned(),
+                )
+            } else {
+                (
+                    CheckState::Ok,
+                    "the program answered --version in a harness sandbox".to_owned(),
+                )
+            };
+            checks.push(HarnessCheck {
+                name: format!("harness:{}", harness.name),
+                state,
+                reason,
+            });
+            if harness.login.is_some() {
+                let (state, reason) = login_check(&input.sandbox.directory, harness, clock);
+                checks.push(HarnessCheck {
+                    name: format!("login:{}", harness.name),
+                    state,
+                    reason,
+                });
+            }
+        }
+        checks
+    }
+
+    /// A harness's login as kept under `logins/<harness>/` (K-8): `Missing`
+    /// when none of its files is there; `Failed` when one is not a regular
+    /// file, a shared login's lock is not, the host's own reading of it
+    /// (the one a run starts with) refuses it, or a token is over a year old by
+    /// its file's modification time; `Ok` otherwise, with its age.
+    fn login_check(
+        directory: &Path,
+        harness: &HarnessSpec,
+        clock: &dyn Clock,
+    ) -> (CheckState, String) {
+        let failure = |reason: &str| (CheckState::Failed, reason.to_owned());
+        let Some(login) = &harness.login else {
+            return (CheckState::Ok, "the harness has no login".to_owned());
+        };
+        let folder = directory.join("logins").join(&harness.name);
+        let names = kept_names(login);
+        if names.is_empty() || names.iter().any(Option::is_none) {
+            return failure("the login names no file to keep");
+        }
+        let kept: Vec<Option<fs::Metadata>> = names
+            .iter()
+            .flatten()
+            .map(|name| fs::symlink_metadata(folder.join(name)).ok())
+            .collect();
+        if kept.iter().all(Option::is_none) {
+            return (
+                CheckState::Missing,
+                format!(
+                    "no login is kept; run factory login --harness {}",
+                    harness.name
+                ),
+            );
+        }
+        if kept
+            .iter()
+            .flatten()
+            .any(|metadata| !metadata.file_type().is_file())
+        {
+            return failure("a kept file of the login is not a regular file");
+        }
+        if matches!(login, Login::Shared { .. })
+            && fs::symlink_metadata(folder.join(SHARED_LOCK))
+                .is_ok_and(|lock| !lock.file_type().is_file())
+        {
+            return failure("the login's lock is not a regular file");
+        }
+        if KeptLogin::read(directory, harness).is_none() {
+            return failure(
+                "the kept login is empty, too large or not of the shape its harness needs",
+            );
+        }
+        let oldest = kept
+            .iter()
+            .flatten()
+            .filter_map(|metadata| metadata.modified().ok())
+            .min();
+        let Some(oldest) = oldest else {
+            return failure("the login's age could not be read");
+        };
+        let age = (clock.now() - OffsetDateTime::from(oldest)).max(time::Duration::ZERO);
+        let days = age.whole_days();
+        if matches!(login, Login::Token { .. }) && age > time::Duration::days(TOKEN_LIFE_DAYS) {
+            return (
+                CheckState::Failed,
+                format!(
+                    "the token was kept {days} days ago, over {TOKEN_LIFE_DAYS}; sign in again"
+                ),
+            );
+        }
+        (CheckState::Ok, format!("kept {days} days ago"))
+    }
+
+    /// The host's addresses as `launch` prohibits them.
+    fn blocked_from(addresses: &[HostAddress]) -> Vec<Blocked> {
+        addresses
+            .iter()
+            .map(|host| Blocked {
+                address: host.address,
+                prefix: if host.address.is_ipv4() { 32 } else { 128 },
+            })
+            .collect()
     }
 
     fn failed(name: &'static str, reason: &str) -> Check {

@@ -1,6 +1,6 @@
 //! The factory's dispatcher verbs (Wave 07 Cycle 06, design Part H):
 //! `factory setup`, `factory run`, `factory stop`, `factory status` and, from
-//! Cycle 06c, `factory clear`.
+//! Cycle 06c, `factory clear` and, from Cycle 07b, `factory follow`.
 //!
 //! `factory stop`, `factory status` and `factory clear` are catalogued as
 //! reads, as `factory approve` is. `status` writes nothing; `stop` and `clear`
@@ -24,18 +24,24 @@ use std::{
 
 use clap::ArgMatches;
 #[cfg(target_os = "linux")]
-use manyhands::factory::{CheckState, NixSetting, SandboxHost, SandboxSettings, Tools};
+use manyhands::factory::{
+    CheckState, HarnessSpec, Interrupt, LoginRefusal, LoginSettings, NixSetting, SandboxHost,
+    SandboxSettings, SignedIn, Tools, check_directory_itself, keep, login_kind, make_directory,
+    sign_in,
+};
 use manyhands::{
     canonical::ItemId,
     factory::{
         Candidate, CheckInput, CheckReport, ClearListing, ClearRefusal, ConfigProblem,
         ConfigProblemCode, Consent as SetupConsent, ConsentRequest, Dispatcher, DispatcherOptions,
-        Event, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, INBOUND_MILLIS, LOCK_PATH,
-        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, PromptGate, RefusedRoots, ServicePolls,
-        ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason, TicketDetail,
-        Until, Unused, WorkerHost, WorkerProgram, check, check_directory, nix_trust, quote_text,
-        read_factory_config, refuse_sandbox_paths, request_clear, runnable_harnesses, running,
-        setup, status_of, tools_found,
+        Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
+        FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
+        LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
+        ServicePolls, ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason,
+        TicketDetail, Until, Unused, WorkerHost, WorkerProgram, a_harness_is_usable, check,
+        check_directory, choose_run, follow, machine_harness_checks, nix_trust, quote_text,
+        read_factory_config, refuse_home_sources, refuse_sandbox_paths, request_clear,
+        runnable_harnesses, running, setup, status_of, tools_found,
     },
     repository::{
         CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
@@ -569,7 +575,13 @@ fn runnable_set(
     }
     let roots = refused_roots(directory, home, data_directory);
     let allowed = refuse_sandbox_paths(config, &roots).unwrap_or_default();
-    Some(runnable_harnesses(config, &allowed, path))
+    Some(runnable_harnesses(
+        config,
+        &allowed,
+        path,
+        &directory.join("logins"),
+        &|harness| refuse_home_sources(harness, &roots).is_ok(),
+    ))
 }
 
 /// Why `check` is the first that did not pass, in plain words that name no
@@ -652,6 +664,15 @@ fn sandbox_settings(
             .harnesses
             .iter()
             .map(|harness| (harness.name.clone(), harness.clone()))
+            .collect(),
+        operator_home: home.to_owned(),
+        home_sources: config
+            .harnesses
+            .iter()
+            .filter_map(|harness| {
+                let sources = refuse_home_sources(harness, &roots).ok()?;
+                Some((harness.name.clone(), sources))
+            })
             .collect(),
         read_only: allowed.unwrap_or_default(),
         nix: if config.nix_daemon && trust == NixTrust::Untrusted {
@@ -1999,6 +2020,234 @@ pub fn factory_clear(
     }
 }
 
+/// What `factory follow` takes of the machine, so that its unit tests give it
+/// their own: where it prints, how it waits, whether Ctrl-C was pressed and
+/// whether a dispatcher runs by the store's record.
+pub struct FollowEnvironment<'a> {
+    pub out: &'a mut dyn Write,
+    pub sleep: &'a mut dyn FnMut(Duration),
+    pub interrupted: &'a dyn Fn() -> bool,
+    pub running: &'a dyn Fn(&FactoryStore) -> bool,
+}
+
+/// The data of `factory follow`: the run followed and its worker, the text of
+/// the log this envelope adds, as the log has it, and whether the run had
+/// ended when the answer was given.
+#[derive(Debug, Serialize)]
+pub struct FactoryFollowDto {
+    pub run: Option<i64>,
+    pub worker: Option<String>,
+    pub text: String,
+    pub ended: bool,
+}
+
+/// The worker `factory.toml` names as `name`, in the file's spelling, or the
+/// answer that says it names none (a file that does not read answers with its
+/// problems, as the other verbs of the factory do).
+fn named_worker(directory: &Path, name: &str, json: bool) -> Result<String, Output> {
+    let command = "factory follow";
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => {
+            return Err(refusal_with_data(
+                command,
+                json,
+                ResultCode::InvalidConfiguration,
+                None,
+                None,
+                &problems,
+            ));
+        }
+    };
+    config
+        .agents
+        .iter()
+        .flat_map(|agent| &agent.workers)
+        .find(|worker| worker.eq_ignore_ascii_case(name))
+        .cloned()
+        .ok_or_else(|| {
+            refusal(
+                json,
+                command,
+                ResultCode::UsageError,
+                Some("factory.toml names no such worker.\n".to_owned()),
+            )
+        })
+}
+
+/// `factory follow` past the choice of the directory: picks the run, prints
+/// its log and follows it (K-10, R-21, R-30). A part is the rendered lines in
+/// human mode and one `factory_follow` envelope in JSON mode.
+fn answer_follow(
+    service: &RepositoryService,
+    json: bool,
+    args: &ArgMatches,
+    environment: &mut FollowEnvironment<'_>,
+) -> Output {
+    let command = "factory follow";
+    let scope = Scope::default;
+    let Some(directory) = service.factory_directory() else {
+        return refusal(json, command, ResultCode::InvalidPath, None);
+    };
+    let worker = match args.get_one::<String>("worker") {
+        Some(name) => match named_worker(directory, name, json) {
+            Ok(worker) => Some(worker),
+            Err(output) => return output,
+        },
+        None => None,
+    };
+    let internal = || refusal(json, command, ResultCode::InternalError, None);
+    let followed = match FactoryStore::open_existing(directory) {
+        Ok(Some(store)) => match choose_run(&store, worker.as_deref()) {
+            Ok(Some(followed)) => Some((store, followed)),
+            Ok(None) => None,
+            Err(_) => return internal(),
+        },
+        Ok(None) => None,
+        Err(_) => return internal(),
+    };
+    let Some((store, followed)) = followed else {
+        let data = FactoryFollowDto {
+            run: None,
+            worker: None,
+            text: String::new(),
+            ended: true,
+        };
+        let envelope = Envelope::read_success(command, scope(), data);
+        return envelope_output(json, &envelope, |_| Human {
+            stdout: String::new(),
+            notes: vec!["There is no run to follow.".to_owned()],
+        });
+    };
+    let FollowEnvironment {
+        out,
+        sleep,
+        interrupted,
+        running,
+    } = environment;
+    let dto = |text: String, ended: bool| FactoryFollowDto {
+        run: Some(followed.run),
+        worker: Some(followed.worker.clone()),
+        text,
+        ended,
+    };
+    let print_envelope = |out: &mut dyn Write, text: String, ended: bool| {
+        let envelope = Envelope::read_success(command, scope(), dto(text, ended));
+        let printed = envelope_output(true, &envelope, |_| Human {
+            stdout: String::new(),
+            notes: Vec::new(),
+        });
+        out.write_all(&printed.stdout).and_then(|()| out.flush())
+    };
+    let result = follow(
+        directory,
+        &store,
+        &followed,
+        &mut FollowSession {
+            out: &mut |part: Part| {
+                if json {
+                    print_envelope(&mut **out, part.text, false)
+                } else {
+                    let mut lines = String::new();
+                    for line in &part.lines {
+                        lines.push_str(line);
+                        lines.push('\n');
+                    }
+                    out.write_all(lines.as_bytes()).and_then(|()| out.flush())
+                }
+            },
+            sleep: &mut **sleep,
+            interrupted: &**interrupted,
+            running: &|| running(&store),
+        },
+    );
+    let ended = |note: Option<String>| Output {
+        stdout: Vec::new(),
+        stderr: note
+            .map(|note| format!("note: {note}\n").into_bytes())
+            .unwrap_or_default(),
+        status: 0,
+    };
+    match result {
+        Ok(FollowEnd::Interrupted) => ended(None),
+        Ok(FollowEnd::Ended) => {
+            if json && print_envelope(&mut **out, String::new(), true).is_err() {
+                return internal_output();
+            }
+            ended(None)
+        }
+        Ok(FollowEnd::Idle) => {
+            if json && print_envelope(&mut **out, String::new(), false).is_err() {
+                return internal_output();
+            }
+            ended((!json).then(|| {
+                format!(
+                    "No dispatcher is running and the log has not grown for {} seconds: the run had not ended.",
+                    FOLLOW_IDLE.as_secs()
+                )
+            }))
+        }
+        Err(FollowFault::NotRegular) => refusal(
+            json,
+            command,
+            ResultCode::InvalidPath,
+            Some("The run's log is not a regular file.\n".to_owned()),
+        ),
+        Err(FollowFault::Output(_)) => internal_output(),
+        Err(FollowFault::Log(_) | FollowFault::Store(_)) => internal(),
+    }
+}
+
+/// The end of a follow whose output could not be written: an internal error,
+/// with nothing more to print, as a watch's is.
+fn internal_output() -> Output {
+    Output {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        status: render::exit_status(ResultCode::InternalError.failure_class()),
+    }
+}
+
+/// `factory follow [--worker <name>]`: prints the log of a run and follows it
+/// until the run has ended and its log is read to the end, or no dispatcher
+/// runs and the log stands still for ten seconds, or Ctrl-C (K-10). It reads
+/// the factory's store and the log, and writes nothing.
+pub fn factory_follow(
+    service: &RepositoryService,
+    session: &Session,
+    args: &ArgMatches,
+    probe: &dyn ProcessProbe,
+) -> Output {
+    interrupt::reset();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut sleep = std::thread::sleep;
+    interrupt::during(|token| {
+        answer_follow(
+            service,
+            session.json,
+            args,
+            &mut FollowEnvironment {
+                out: &mut out,
+                sleep: &mut sleep,
+                interrupted: &|| token.is_cancelled(),
+                running: &|store| running(store, probe),
+            },
+        )
+    })
+}
+
 /// What `factory check` takes of the machine, so that its unit tests give it
 /// their own: the dispatcher's `PATH` and environment, the operator's home,
 /// the program that is run as the worker's stages, and the check itself.
@@ -2014,6 +2263,9 @@ pub struct CheckEnvironment<'a> {
     pub nix: &'a mut dyn FnMut(bool, &OsStr) -> NixTrust,
     /// Runs the checks.
     pub run: &'a mut dyn FnMut(&CheckInput) -> CheckReport,
+    /// Runs the harness and login checks that follow them (K-8), given
+    /// whether every sandbox check passed.
+    pub harnesses: &'a mut dyn FnMut(&HarnessCheckInput, bool) -> Vec<HarnessCheck>,
 }
 
 /// The data of `factory check`.
@@ -2025,22 +2277,29 @@ pub struct FactoryCheckDto {
 
 #[derive(Debug, Serialize)]
 pub struct CheckDto {
-    pub name: &'static str,
+    pub name: String,
     pub state: &'static str,
     pub reason: String,
 }
 
-pub fn check_data(report: &CheckReport) -> FactoryCheckDto {
+/// The sandbox's checks and then the harness and login checks. `ready` is
+/// the sandbox's and at least one harness whose every check is `ok` (R-13).
+pub fn check_data(report: &CheckReport, harnesses: &[HarnessCheck]) -> FactoryCheckDto {
     FactoryCheckDto {
-        ready: report.ready,
+        ready: report.ready && a_harness_is_usable(harnesses),
         checks: report
             .checks
             .iter()
             .map(|check| CheckDto {
-                name: check.name,
+                name: check.name.to_owned(),
                 state: check.state.as_str(),
                 reason: check.reason.clone(),
             })
+            .chain(harnesses.iter().map(|check| CheckDto {
+                name: check.name.clone(),
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            }))
             .collect(),
     }
 }
@@ -2051,7 +2310,7 @@ pub fn check_text(data: &FactoryCheckDto) -> Human {
         stdout: data
             .checks
             .iter()
-            .map(|check| format!("{:<14} {:<8} {}\n", check.name, check.state, check.reason))
+            .map(|check| format!("{:<20} {:<8} {}\n", check.name, check.state, check.reason))
             .collect(),
         notes: Vec::new(),
     }
@@ -2116,7 +2375,17 @@ fn answer_check(
         inbound_millis: INBOUND_MILLIS,
     };
     let report = (environment.run)(&input);
-    let envelope = Envelope::read_success(command, Scope::default(), check_data(&report));
+    // The harness checks follow the sandbox's and never gate `factory run`'s
+    // start check (K-8).
+    let harnesses = (environment.harnesses)(
+        &HarnessCheckInput {
+            sandbox: input,
+            harnesses: config.harnesses.clone(),
+        },
+        report.ready,
+    );
+    let envelope =
+        Envelope::read_success(command, Scope::default(), check_data(&report, &harnesses));
     envelope_output(json, &envelope, check_text)
 }
 
@@ -2155,6 +2424,9 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
         )
     };
     let mut run = |input: &CheckInput| check(input, &mut std::thread::sleep, &SystemClock);
+    let mut harnesses = |input: &HarnessCheckInput, passed: bool| {
+        machine_harness_checks(input, passed, &mut std::thread::sleep, &SystemClock)
+    };
     answer_check(
         service,
         session,
@@ -2165,8 +2437,500 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
             program,
             nix: &mut nix,
             run: &mut run,
+            harnesses: &mut harnesses,
         },
     )
+}
+
+// factory login ------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+/// The data of `factory login`: the harness, the kind of its login and whether
+/// a login was kept.
+#[derive(Debug, Serialize)]
+pub struct FactoryLoginDto {
+    pub harness: String,
+    pub kind: &'static str,
+    pub kept: bool,
+}
+
+/// What the sign-in and the keeping of its login are made from: the machine's
+/// tools and the factory directory (design Part E).
+#[cfg(target_os = "linux")]
+pub struct LoginInput {
+    /// The factory directory, absolute.
+    pub directory: PathBuf,
+    pub tools: Tools,
+    /// The program that runs the worker's stages.
+    pub program: PathBuf,
+    /// The allowed `sandbox_paths`.
+    pub read_only: Vec<PathBuf>,
+    pub uid: u32,
+    pub gid: u32,
+    pub passed: Vec<(OsString, OsString)>,
+}
+
+/// What a sign-in does inside the login window: it is given what the
+/// window's signals have asked so far.
+#[cfg(target_os = "linux")]
+pub type LoginWork<'a> = dyn FnMut(&dyn Fn() -> Interrupt) -> Result<SignedIn, LoginRefusal> + 'a;
+
+/// The sign-in as the environment gives it: the input, the harness, the
+/// terminal device and what the window's signals have asked so far.
+#[cfg(target_os = "linux")]
+pub type SignInOn<'a> = dyn FnMut(
+        &LoginInput,
+        &HarnessSpec,
+        &std::fs::File,
+        &dyn Fn() -> Interrupt,
+    ) -> Result<SignedIn, LoginRefusal>
+    + 'a;
+
+/// The keeping of a login as the environment gives it: the input, the harness,
+/// what the sign-in left and the token the operator pasted.
+#[cfg(target_os = "linux")]
+pub type KeepOn<'a> =
+    dyn FnMut(&LoginInput, &HarnessSpec, &SignedIn, Option<&[u8]>) -> Result<(), LoginRefusal> + 'a;
+
+/// What `factory login` takes of the machine, so that its unit tests give it
+/// their own: the environment the tools are looked for in, the terminal
+/// device, the window the signals are handled in, the sign-in and the keeping
+/// of its login (design Part E).
+#[cfg(target_os = "linux")]
+pub struct LoginEnvironment<'a> {
+    pub path: OsString,
+    pub passed: Vec<(OsString, OsString)>,
+    /// The operator's home; `None` when it cannot be determined.
+    pub home: Option<PathBuf>,
+    pub program: PathBuf,
+    /// Opens the terminal device, not to become the controlling terminal.
+    pub open_terminal: &'a dyn Fn() -> Option<std::fs::File>,
+    /// Opens the login window around the sign-in, with the terminal's mode
+    /// saved and restored inside it.
+    pub window: &'a dyn Fn(&mut LoginWork<'_>) -> Result<SignedIn, LoginRefusal>,
+    pub sign_in: &'a mut SignInOn<'a>,
+    pub keep: &'a mut KeepOn<'a>,
+}
+
+/// What the terminal is left at after a sign-in whose screen may have turned
+/// on bracketed paste, the alternate screen or mouse reporting, or hidden the
+/// cursor (R-35).
+#[cfg(target_os = "linux")]
+const TERMINAL_RESET: &[u8] = b"\x1b[?2004l\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h";
+
+/// The paste markers that `LineEditor` leaves of a bracketed paste, once it
+/// has dropped the escape characters.
+#[cfg(target_os = "linux")]
+const PASTE_START: &str = "[200~";
+#[cfg(target_os = "linux")]
+const PASTE_END: &str = "[201~";
+
+#[cfg(target_os = "linux")]
+pub fn login_text(data: &FactoryLoginDto) -> Human {
+    // A shared login is read in place: a running worker reads the new one at
+    // its next read, where the others take effect at the next run.
+    let when = if data.kind == "shared" {
+        "a running worker reads it at its next read"
+    } else {
+        "it takes effect at the next run"
+    };
+    Human {
+        stdout: format!(
+            "Signed in to {} ({} login kept); {when}.\n",
+            data.harness, data.kind
+        ),
+        notes: Vec::new(),
+    }
+}
+
+/// What the human form of `factory login` says in place of the registry's
+/// message for `unlock_failed` and `busy`, which are about a key and a
+/// repository (the JSON keeps the registry's). A run of the harness can hold
+/// only a shared login, so only that kind's `busy` names one; a token or an
+/// imported login says that the login could not be kept.
+#[cfg(target_os = "linux")]
+fn login_headline(code: ResultCode, kind: &str) -> Option<&'static str> {
+    match (code, kind) {
+        (ResultCode::UnlockFailed, _) => Some("The sign-in did not finish."),
+        (ResultCode::Busy, "shared") => Some(
+            "A sign-in of this harness is in progress, or a run of this harness holds its login.",
+        ),
+        (ResultCode::Busy, _) => {
+            Some("A sign-in of this harness is in progress, or its login could not be kept.")
+        }
+        _ => None,
+    }
+}
+
+/// `envelope` of `factory login` as the answer, with the human form's own
+/// headline for its code and the login's `kind` where it has one.
+#[cfg(target_os = "linux")]
+fn login_failure(
+    json: bool,
+    kind: &str,
+    mut envelope: Envelope<serde_json::Value>,
+    extra: Option<String>,
+) -> Output {
+    if !json && let Some(headline) = login_headline(envelope.code, kind) {
+        headline.clone_into(&mut envelope.message);
+    }
+    failure_output(json, &envelope, extra)
+}
+
+#[cfg(target_os = "linux")]
+/// An answer of `factory login` with `factory_login` data: `kept` false for
+/// every refusal that carries it.
+fn login_answer(
+    json: bool,
+    code: ResultCode,
+    data: &FactoryLoginDto,
+    reason: Option<&str>,
+) -> Output {
+    let envelope =
+        Envelope::<serde_json::Value>::failure("factory login", Scope::default(), code, Vec::new())
+            .with_data(serde_json::to_value(data).unwrap_or(serde_json::Value::Null));
+    login_failure(
+        json,
+        data.kind,
+        envelope,
+        reason.map(|reason| format!("{reason}\n")),
+    )
+}
+
+/// The answer to a refusal of the sign-in or of the keeping of its login.
+#[cfg(target_os = "linux")]
+fn login_refusal(json: bool, refusal: LoginRefusal, data: &FactoryLoginDto) -> Output {
+    match refusal {
+        LoginRefusal::Busy(reason) => login_failure(
+            json,
+            data.kind,
+            Envelope::failure(
+                "factory login",
+                Scope::default(),
+                ResultCode::Busy,
+                Vec::new(),
+            ),
+            Some(format!("{reason}\n")),
+        ),
+        LoginRefusal::Cancelled => login_answer(json, ResultCode::Cancelled, data, None),
+        LoginRefusal::Failed(reason) => {
+            login_answer(json, ResultCode::UnlockFailed, data, Some(reason))
+        }
+    }
+}
+
+/// The token the operator pasted, as K-7 has it: surrounding ASCII white
+/// space removed, then what a terminal's bracketed paste leaves of its
+/// markers, then white space again, which a paste may have left inside them.
+#[cfg(target_os = "linux")]
+fn pasted_token(answer: &str) -> &str {
+    let answer = answer.trim_ascii();
+    let answer = answer.strip_prefix(PASTE_START).unwrap_or(answer);
+    let answer = answer.strip_suffix(PASTE_END).unwrap_or(answer);
+    answer.trim_ascii()
+}
+
+/// The terminal's mode as it was before the sign-in, which is put back, and
+/// the sequences that reset what the sign-in's screen may have turned on,
+/// which are written, when this is dropped: on return and on unwind (R-28).
+#[cfg(target_os = "linux")]
+struct TerminalRestored<'a> {
+    mode: Option<crate::terminal::TerminalMode>,
+    device: &'a std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TerminalRestored<'_> {
+    fn drop(&mut self) {
+        use std::io::Write;
+        if let Some(mode) = &self.mode {
+            let _ = mode.restore();
+        }
+        let _ = self.device.write_all(TERMINAL_RESET);
+    }
+}
+
+/// Runs `work` with the mode of `device` saved before and put back after it,
+/// whether it returns or panics.
+#[cfg(target_os = "linux")]
+fn with_terminal_restored<R>(device: &std::fs::File, work: impl FnOnce() -> R) -> R {
+    let _restored = TerminalRestored {
+        mode: crate::terminal::TerminalMode::save(device).ok(),
+        device,
+    };
+    work()
+}
+
+/// `factory login`, past the platform check, in the order of design Part E.
+#[cfg(target_os = "linux")]
+fn answer_login(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+    environment: &mut LoginEnvironment<'_>,
+) -> Output {
+    use std::os::unix::fs::MetadataExt;
+
+    let command = "factory login";
+    let json = session.json;
+    let Some(directory) = service.factory_directory() else {
+        return refusal_with_data(command, json, ResultCode::InvalidPath, None, None, &[]);
+    };
+    let config = match read_factory_config(directory) {
+        Ok(config) => config,
+        Err(problems)
+            if matches!(
+                problems.as_slice(),
+                [ConfigProblem {
+                    code: ConfigProblemCode::MissingFile,
+                    ..
+                }]
+            ) =>
+        {
+            FactoryConfig::without_file()
+        }
+        Err(problems) => {
+            return refusal_with_data(
+                command,
+                json,
+                ResultCode::InvalidConfiguration,
+                None,
+                None,
+                &problems,
+            );
+        }
+    };
+    if let Err(refused) = check_directory_itself(directory) {
+        return refusal_with_data(
+            command,
+            json,
+            ResultCode::InvalidPath,
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
+            &[],
+        );
+    }
+    let name = args
+        .get_one::<String>("harness")
+        .cloned()
+        .unwrap_or_default();
+    let Some((harness, login)) = config
+        .harnesses
+        .iter()
+        .find(|harness| harness.name == name)
+        .and_then(|harness| Some((harness, harness.login.as_ref()?)))
+    else {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some("The harness is not defined, or it has no login.\n".to_owned()),
+        );
+    };
+    let data = |kept: bool| FactoryLoginDto {
+        harness: harness.name.clone(),
+        kind: login_kind(login),
+        kept,
+    };
+    let tools = match Tools::find(&environment.path) {
+        Ok(tools) => tools,
+        Err(missing) => {
+            return login_answer(
+                json,
+                ResultCode::SandboxUnavailable,
+                &data(false),
+                Some(&format!("{} was not found on PATH", missing.name())),
+            );
+        }
+    };
+    let (Some(terminal), Some(device)) = (session.terminal.as_mut(), (environment.open_terminal)())
+    else {
+        return refusal(
+            json,
+            command,
+            ResultCode::UsageError,
+            Some(
+                "factory login needs a terminal; run it at one, without --non-interactive.\n"
+                    .to_owned(),
+            ),
+        );
+    };
+    if let Err(refused) = make_directory(directory) {
+        return refusal_with_data(
+            command,
+            json,
+            ResultCode::InvalidPath,
+            Some(refused.path.to_string_lossy().into_owned()),
+            Some(refused.reason),
+            &[],
+        );
+    }
+    let Ok(own) = std::fs::metadata("/proc/self") else {
+        return refusal_with_data(command, json, ResultCode::InternalError, None, None, &[]);
+    };
+    let absolute = std::path::absolute(directory).unwrap_or_else(|_| directory.to_owned());
+    let roots = refused_roots(
+        &absolute,
+        environment.home.as_deref(),
+        service.data_directory(),
+    );
+    let input = LoginInput {
+        directory: absolute.clone(),
+        tools,
+        program: environment.program.clone(),
+        read_only: refuse_sandbox_paths(&config, &roots).unwrap_or_default(),
+        uid: own.uid(),
+        gid: own.gid(),
+        passed: environment.passed.clone(),
+    };
+
+    // The sign-in, on the terminal device, with its mode saved before and put
+    // back on every path, and the screen's modes reset after.
+    let LoginEnvironment {
+        window,
+        sign_in,
+        keep,
+        ..
+    } = environment;
+    let outcome = window(&mut |interrupt| {
+        with_terminal_restored(&device, || sign_in(&input, harness, &device, interrupt))
+    });
+    let signed_in = match outcome {
+        Ok(signed_in) => signed_in,
+        Err(refusal) => return login_refusal(json, refusal, &data(false)),
+    };
+
+    // A token login: the token is the operator's to paste, with echo off.
+    let token = match (&signed_in, login) {
+        (SignedIn::Token, manyhands::factory::Login::Token { command: words, .. }) => {
+            let prompt = format!(
+                "Paste the long-lived token `{}` printed after you signed in (not the code from the sign-in page): ",
+                words.join(" ")
+            );
+            match terminal.ask(&prompt, false) {
+                Ok(Some(answer)) if !pasted_token(&answer).is_empty() => Some(answer),
+                _ => return login_refusal(json, LoginRefusal::Cancelled, &data(false)),
+            }
+        }
+        _ => None,
+    };
+    let token_bytes = token.as_ref().map(|answer| pasted_token(answer).as_bytes());
+    match keep(&input, harness, &signed_in, token_bytes) {
+        Ok(()) => {
+            let envelope = Envelope::read_success(command, Scope::default(), data(true));
+            envelope_output(json, &envelope, login_text)
+        }
+        Err(refusal) => login_refusal(json, refusal, &data(false)),
+    }
+}
+
+/// The library's settings for `input`: the machine's clock and sleeper and
+/// the 10 seconds `keep` waits for a shared login's lock.
+#[cfg(target_os = "linux")]
+fn login_settings<'a>(
+    input: &LoginInput,
+    interrupt: &'a dyn Fn() -> Interrupt,
+) -> LoginSettings<'a> {
+    LoginSettings {
+        directory: input.directory.clone(),
+        tools: input.tools.clone(),
+        program: WorkerProgram::production(input.program.clone()),
+        read_only: input.read_only.clone(),
+        uid: input.uid,
+        gid: input.gid,
+        passed: input.passed.clone(),
+        clock: Arc::new(SystemClock),
+        sleep: Box::new(std::thread::sleep),
+        lock_wait: Duration::from_secs(10),
+        interrupt,
+    }
+}
+
+/// `factory login --harness <name>`: signs the harness in, at the operator's
+/// terminal, in a login sandbox, and keeps what the sign-in leaves (K-7).
+/// Linux only. It prompts, even with `--json`, and with `--non-interactive`
+/// answers `usage_error`.
+pub fn factory_login(
+    service: &RepositoryService,
+    session: &mut Session,
+    args: &ArgMatches,
+) -> Output {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (service, args);
+        refusal_with_data(
+            "factory login",
+            session.json,
+            ResultCode::PlatformUnsupported,
+            None,
+            None,
+            &[],
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(program) = std::env::current_exe() else {
+            return refusal_with_data(
+                "factory login",
+                session.json,
+                ResultCode::InternalError,
+                None,
+                None,
+                &[],
+            );
+        };
+        let open_terminal = || {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                // Opening it must not make it the CLI's controlling terminal.
+                .custom_flags(libc::O_NOCTTY)
+                .open("/dev/tty")
+                .ok()
+        };
+        let window = |work: &mut LoginWork<'_>| {
+            interrupt::during_login(|state| {
+                work(&|| match state() {
+                    interrupt::LoginSignal::None => Interrupt::None,
+                    interrupt::LoginSignal::End => Interrupt::End,
+                    interrupt::LoginSignal::EndNow => Interrupt::EndNow,
+                })
+            })
+        };
+        let mut sign_in_on = |input: &LoginInput,
+                              harness: &HarnessSpec,
+                              device: &std::fs::File,
+                              interrupt: &dyn Fn() -> Interrupt| {
+            sign_in(&mut login_settings(input, interrupt), harness, device)
+        };
+        let mut keep_on = |input: &LoginInput,
+                           harness: &HarnessSpec,
+                           signed_in: &SignedIn,
+                           token: Option<&[u8]>| {
+            keep(
+                &mut login_settings(input, &|| Interrupt::None),
+                harness,
+                signed_in,
+                token,
+            )
+        };
+        answer_login(
+            service,
+            session,
+            args,
+            &mut LoginEnvironment {
+                path: std::env::var_os("PATH").unwrap_or_default(),
+                passed: std::env::vars_os().collect(),
+                home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()),
+                program,
+                open_terminal: &open_terminal,
+                window: &window,
+                sign_in: &mut sign_in_on,
+                keep: &mut keep_on,
+            },
+        )
+    }
 }
 
 #[cfg(test)]
