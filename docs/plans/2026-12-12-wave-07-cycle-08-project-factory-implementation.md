@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 08 design](2026-12-12-wave-07-cycle-08-project-factory-design.md), under the [Cycle document](../Cycles/wave-07-cycle-08-project-factory.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 3, 2026-12-12 (revision 1 at `ad15dbc1`, revision 2 at `1313fdf7`; the Cycle document's revision history says what changed). Not approved. Nothing has been built or run for this Cycle.
+Status: **approved**, 2026-12-12 (decision 12): revision 3 (Cycle document `6ab5ef73`, design `efd73779`, plan `b156b588`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Execution: subagent-driven, with Sonnet 5.5 at high effort as the implementer and the most capable model for Task 1's design checkpoint and the final review (decision 14). Implementation: authorized, 2026-12-12 (decision 16). Named edits E-1 to E-13 are approved, and in advance any edit that only adds this Cycle's names, fields, rows or configuration to what a test pins (decision 13); any other edit to an existing test stops for the owner. Nothing has been run yet. The Cycle document's revision history says what each revision changed.
 
 ## Global Constraints
 
