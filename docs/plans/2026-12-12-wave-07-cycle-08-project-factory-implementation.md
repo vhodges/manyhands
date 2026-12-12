@@ -16,11 +16,11 @@ manyhands_kind: document
 
 **Spec:** [Cycle 08 design](2026-12-12-wave-07-cycle-08-project-factory-design.md), under the [Cycle document](../Cycles/wave-07-cycle-08-project-factory.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, revision 2, 2026-12-12 (revision 1 at `ad15dbc1`; the Cycle document's revision history says what changed). Not approved. Nothing has been built or run for this Cycle.
+Status: **draft**, revision 3, 2026-12-12 (revision 1 at `ad15dbc1`, revision 2 at `1313fdf7`; the Cycle document's revision history says what changed). Not approved. Nothing has been built or run for this Cycle.
 
 ## Global Constraints
 
-**Precondition.** The owner has approved the three documents, the named test edits (design E-1 to E-11) and the execution method, and authorized implementation. Task 0 does not start before that.
+**Precondition.** The owner has approved the three documents, the named test edits (design E-1 to E-13) and the execution method, and authorized implementation. Task 0 does not start before that.
 
 **Roles.** The orchestrator runs the tasks, or dispatches one implementer per task and then a fresh reviewer, one at a time. It alone writes the ledger and ticket comments and publishes the ticket branch. Implementers never dispatch subagents and never edit ticket, comment or ledger files.
 
@@ -28,7 +28,7 @@ Status: **draft**, revision 2, 2026-12-12 (revision 1 at `ad15dbc1`; the Cycle d
 
 **Cargo.** Every Rust command is `devenv shell -- cargo …` with `--locked`. One cargo command at a time on this machine (memory pressure ends the whole session); before each task's cargo work the orchestrator asks any other session working in this repository whether it is building, and waits if it is.
 
-**Registry, data and the lock.** No test opens the developer's registry, data directory, factory directory, harness logins, ssh-agent or `/tmp/manyhands-factory.lock`; tests pass paths in temporary directories, and every service a test opens gets its agent socket from `with_agent_socket_for_testing` (`None`, or a `FakeAgent`'s), never from `SSH_AUTH_SOCK`. No test runs a real harness. Ticket and document operations run only from the up-to-date main checkout, with a CLI built from main.
+**Registry, data and the lock.** No test opens the developer's registry, data directory, factory directory, harness logins, ssh-agent or `/tmp/manyhands-factory.lock`; tests pass paths in temporary directories, and every service a test opens gets its agent socket from `with_agent_socket_for_testing` (`None`, or a `FakeAgent`'s), never from `SSH_AUTH_SOCK`; the one test of the binary's own setup closure, which opens its service from the environment, gives its factory no key or an unencrypted one, so no agent is asked. No test runs a real harness. Ticket and document operations run only from the up-to-date main checkout, with a CLI built from main.
 
 **Tests (AGENTS.md Testing Strategy).**
 
@@ -43,7 +43,7 @@ Status: **draft**, revision 2, 2026-12-12 (revision 1 at `ad15dbc1`; the Cycle d
 
 **Fixtures.** Factory directories, data directories, keys and repositories in temporary directories; scripted harnesses through `host_tests.rs`'s `scripted` (`/bin/sh -c`, with absolute paths to anything they run), never `tool_script`, whose folder the sandbox does not mount; keys made in the test; no test sets an environment variable in its own process; real-sandbox tests begin with `sandbox_or_skip`.
 
-**Test edits.** Only the named edits E-1 to E-11 of the design, as Task 0 confirms them, each in the task its change breaks it, and any edit that only adds this Cycle's names, fields, rows or configuration to a list, literal, table or test-written file a test pins (asked of the owner at approval), each logged in the ledger. Any other pre-existing test that fails is logged as E-12 onward with its reason, and its edit waits for the owner's approval.
+**Test edits.** Only the named edits E-1 to E-13 of the design, as Task 0 confirms them, each in the task its change breaks it, and any edit that only adds this Cycle's names, fields, rows or configuration to a list, literal, table or test-written file a test pins (asked of the owner at approval), each logged in the ledger. Any other pre-existing test that fails is logged as E-14 onward with its reason, and its edit waits for the owner's approval.
 
 **Intermediate commits.** Every commit compiles and passes the static gates and the tests it changed. New public items are re-exported where the design says (R-23), so they are reachable and need no dead-code attribute; an item that is private and only a later task calls carries `#[cfg_attr(not(test), expect(dead_code))]`, with a ledger line naming the task that removes the attribute.
 
@@ -86,12 +86,12 @@ devenv shell -- cargo clippy --all-targets --all-features --locked -- -D warning
 
 | File | Task | Responsibility |
 | --- | --- | --- |
-| `src/factory/config.rs` (`tun`, the reader, the template), `config_tests.rs` (E-1); `src/factory/host.rs` (`SandboxSettings`, `Config`, `ScratchBuild`, `spawn_stage`, `ScratchWorker::spec`); `src/factory/sandbox.rs` (`SandboxSpec.tun`, `TUN_DEVICE`, the `Harness` arm); `src/factory/login.rs`; `src/factory/check.rs` (`CheckInput.tun`, the `ScratchBuild` literals); the binary's `dispatcher.rs` (`sandbox_settings`, both `CheckInput` literals), `dispatcher_tests.rs` (E-11); `sandbox_tests.rs` (E-2); `host_tests.rs` (the new real test, E-10); every literal of design F-6 and F-7 (E-4, E-10) | 1 | The `tun` setting (Part A) |
+| `src/factory/config.rs` (`tun`, the reader, the template), `config_tests.rs` (E-1); `src/factory/host.rs` (`SandboxSettings`, `Config`, `ScratchBuild`, `spawn_stage`, `ScratchWorker::spec`); `src/factory/sandbox.rs` (`SandboxSpec.tun`, `TUN_DEVICE`, the `Harness` arm); `src/factory/login.rs`; `src/factory/check.rs` (`CheckInput.tun`, the `ScratchBuild` literals); the binary's `dispatcher.rs` (`sandbox_settings`, both `CheckInput` literals), `dispatcher_tests.rs` (E-11, E-12); `sandbox_tests.rs` (E-2); `host_tests.rs` (the new real test, E-10); every literal of design F-6 and F-7 (E-4, E-10) | 1 | The `tun` setting (Part A) |
 | `src/factory/stage.rs` (`PROBES`, `ProbeTargets.tun`, the runner, the probe), `stage_tests.rs` (E-3); `src/factory/check.rs` (`probe_targets`, `ok_reason`, the module doc), `check_tests.rs` (E-4, `the_tun_probe`); `tests/cli/factory.rs` and the `factory_check` golden (E-8, the probe) | 2 | The `tun` probe (Part B) |
 | `src/repository/transport/agent.rs` (`agent_holds`), `transport/mod.rs` (the re-export); `src/repository/keys/registry.rs` (`KeyReadiness`, `selected_key_readiness`), `keys/mod.rs` (the re-export), `registry_tests.rs`; `src/repository/read/credentials.rs` (`publication_authorities`), `credentials_tests.rs` | 3 | The key's readiness and the hosts (Part C) |
 | `src/factory/check.rs` (`SetupFacts`, `HostState`, `gather_setup_facts`, `SetupCheck`, `setup_checks`, `setup_ready`), `src/factory/mod.rs` (the re-exports), `check_tests.rs` (`the_setup_checks`, `the_setup_facts_are_gathered`) | 4 | The setup rows (Parts C and D) |
 | the binary's `dispatcher.rs` (`CheckEnvironment.setup`, `answer_check`, `check_data`), `dispatcher_tests.rs` (E-5, E-6, E-7, `check_reports_the_setup_checks_once_set_up`, `the_setup_rows_read_the_factory_s_own_data`); `schemas/v1/factory_check.schema.json`; `tests/cli/factory.rs` and the golden (E-8, `key`) | 5 | The CLI (Part E) |
-| `src/factory/worker.rs` (`prepare_worker`), `worker_tests.rs` | 6 | Worker clones (Part J) |
+| `src/factory/worker.rs` (`prepare_worker`), `worker_tests.rs` (E-13) | 6 | Worker clones (Part J) |
 | `.agents/skills/working-on-a-ticket/SKILL.md`; `AGENTS.md` | 7 | Factory mode and the worker rules (Parts G and I) |
 | `.manyhands/factory/workflow.toml`, `.manyhands/factory/agents/{implementer,reviewer,closer}.md`; `src/factory/project_tests.rs`, `src/factory/mod.rs` | 8 | This project's definitions (Part F) |
 | `skills/manyhands-factory/SKILL.md` and `.agents/skills/manyhands-factory/SKILL.md`; in each tree, `manyhands-overview/SKILL.md` and `manyhands-overview/references/autonomy.md`; `skills/README.md`; `tests/cli/skills.rs` (E-9) | 9 | The `manyhands-factory` skill (Part H) |
@@ -105,14 +105,14 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 
 - [ ] **Step 1:** Confirm the precondition: the approvals and the authorization are recorded in the Cycle document.
 - [ ] **Step 2:** In the worktree, `git fetch origin` and `git merge origin/main` (never rebase); record the merge commit; publish.
-- [ ] **Step 3:** Re-check every citation of design F-1 to F-20 at the merged HEAD. Confirm E-1 to E-11 by reading the tests, and list every literal E-4 and E-10 name by file and line, found by `grep -n 'SandboxSpec {\|SandboxSettings {\|ScratchBuild {\|CheckInput {\|ProbeTargets {\|FactoryConfig {\|CheckEnvironment {'` and not from the design. List, with exact names, every pre-existing test each task runs, and every SSH-harness target (each test target that uses `tests/support/ssh_harness.rs`; eleven at planning) for Task 11. Record each correction as C-n; a correction that changes a decision or a ruling stops for the owner.
+- [ ] **Step 3:** Re-check every citation of design F-1 to F-20 at the merged HEAD. Confirm E-1 to E-13 by reading the tests, and list every literal E-4 and E-10 name by file and line, found by `grep -n 'SandboxSpec {\|SandboxSettings {\|ScratchBuild {\|CheckInput {\|ProbeTargets {\|FactoryConfig {\|CheckEnvironment {'` and not from the design. List, with exact names, every pre-existing test each task runs, and every SSH-harness target (each test target that uses `tests/support/ssh_harness.rs`; eleven at planning) for Task 11. Record each correction as C-n; a correction that changes a decision or a ruling stops for the owner.
 - [ ] **Step 4:** Create the ledger with sections Baseline, Corrections, Tasks, Rulings, Dead code, Red runs, Design checkpoint, Gate runs, Review and closure.
 - [ ] **Step 5:** Run `devenv shell -- cargo check --all-features --locked` once as the baseline and record its time.
 - [ ] **Step 6:** Commit the ledger, publish, set the ticket's status to `in_progress` (then `item sync`), and add the Task 0 ticket comment.
 
 ### Task 1: The `tun` Setting (test first, design checkpoint)
 
-- [ ] **Step 1:** Write E-1's `tun` rows and E-11's `tun` rows first (red: they name a field that is not there). Carry the setting without binding anything: `FactoryConfig.tun`, the reader, the template's two lines (design Part A); `SandboxSettings.tun`, `Config.tun`, `ScratchBuild.tun`, `CheckInput.tun` and `SandboxSpec.tun`, set from the configuration in `sandbox_settings` and both of the binary's `CheckInput` literals; every literal updated (E-4's literals, E-10). Run E-1 and E-11 by exact name: green.
+- [ ] **Step 1:** Write E-1's, E-11's and E-12's `tun` rows first (red: they name a field that is not there). Carry the setting without binding anything: `FactoryConfig.tun`, the reader, the template's two lines (design Part A); `SandboxSettings.tun`, `Config.tun`, `ScratchBuild.tun`, `CheckInput.tun` and `SandboxSpec.tun`, set from the configuration in `sandbox_settings` and both of the binary's `CheckInput` literals; every literal updated (E-4's literals, E-10). Run E-1, E-11 and E-12 by exact name: green.
 - [ ] **Step 2:** Write `factory::host_tests::a_nested_sandbox_needs_tun` (real; design Testing): two harness sandboxes, `tun` off and on, each running a `scripted` harness that starts the host's `pasta` with nested `bwrap` and `true` by absolute paths and writes the exit status and the start of the error output to its worktree. Run it: the `tun` off row passes (it fails, naming `/dev/net/tun`), the `tun` on row is red. Record the red run.
 - [ ] **Step 3:** Write `the_arguments`' `tun` rows (E-2): red. Add the bind to the `Harness` arm (design Part A, R-1). Run E-2 and Step 2's test: green.
 - [ ] **Step 3b (design checkpoint):** if the `tun` on row stays red with the bind in place, nested sandboxes cannot start in the factory's harness sandbox; record what the harness wrote in the ledger and stop for the owner (design U-1; decision 3 rests on it).
@@ -120,7 +120,7 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 
 ### Task 2: The `tun` Probe
 
-- [ ] **Step 1:** Write `factory::check_tests::the_tun_probe` (real; design Testing): the probe stage in a scratch sandbox built with `tun` off and targets `tun: Some(true)`, and the full check with `tun` on. Red.
+- [ ] **Step 1:** Write `factory::check_tests::the_tun_probe` (real; design Testing): the probe stage in a scratch sandbox built with `tun` off and targets `tun: Some(true)`, and in one built with `tun` and targets `tun: Some(false)`, and the full check with `tun` on. Red.
 - [ ] **Step 2:** The probe (design Part B): `PROBES`, `ProbeTargets.tun` and its `Default`, the runner's twelfth `ran` and `findings` entries, `tun(targets)`, `probe_targets`, `ok_reason`, the module doc. Update E-3, E-4 (`NAMES`) and E-8's probe half (the CLI's names, its states by index, `factory_worker_probe_reports_as_its_last_line`, the golden regenerated from the row). Run Step 1's test and E-3, E-4 and E-8 by exact name: green.
 - [ ] **Step 3:** Static gates; commit; Task 2 ticket comment (Tasks 1 and 2, with the design checkpoint's record).
 
@@ -144,8 +144,8 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 
 ### Task 6: Worker Clones
 
-- [ ] **Step 1:** Write `factory::worker_tests::the_clone_turns_off_git_maintenance` (after `prepare_worker`, the clone's local configuration holds `gc.auto = 0` and `maintenance.auto`, `gc.writeCommitGraph` and `fetch.writeCommitGraph` false). Red.
-- [ ] **Step 2:** The four settings in `prepare_worker` (design Part J). Green, and `factory::worker_tests`' existing tests that call `prepare_worker` by exact name (Task 0 lists them).
+- [ ] **Step 1:** E-13: extend `factory::worker_tests::the_clone_is_local_only_and_commits_as_the_worker` to check that, after `prepare_worker`, the clone's local configuration holds `gc.auto = 0` and `maintenance.auto`, `gc.writeCommitGraph` and `fetch.writeCommitGraph` false. Red.
+- [ ] **Step 2:** The four settings in `prepare_worker` (design Part J). Green, with E-13 and `factory::worker_tests`' other tests that call `prepare_worker`, by exact name (Task 0 lists them).
 - [ ] **Step 3:** Static gates; commit; Task 6 ticket comment (Tasks 3 to 6).
 
 ### Task 7: Factory Mode And The Worker Rules
@@ -185,8 +185,8 @@ Dependencies: Task 2 uses Task 1's `CheckInput.tun` and `ScratchBuild.tun`; Task
 | --- | --- |
 | K-1; A1, A2, A3's path; decision 3; R-1, R-20; U-1 | 1 |
 | K-2; A3; R-2, R-3 | 2 |
-| K-3's reads; A4; decision 8; R-7, R-8, R-21 | 3 |
-| K-3, K-4, K-6's rule; A4, A5; decisions 6, 9; R-4, R-5, R-6, R-22, R-23 | 4 |
+| K-3's reads; A4; R-7, R-8, R-21 | 3 |
+| K-3, K-4, K-6's rule; A4, A5; decisions 6, 8, 9; R-4, R-5, R-6, R-22, R-23 | 4 |
 | K-5, K-6; A5, A6 | 5 |
 | K-12; A11; decision 10 | 6 |
 | K-8, K-10; A8; decisions 2, 5; R-12, R-13, R-14, R-17 | 7 |
