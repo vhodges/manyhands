@@ -1,5 +1,8 @@
 ---
 slug: vh-bctbr
+queue: implementation
+priority: 2
+assignee: Vince Hodges <vince@imbas.ca>
 id: 01M98Y320YWRV7NWKMAR3STDR8
 title: validate_context spreads a comment's invalidity down its reply chain in quadratic time
 type: defect
