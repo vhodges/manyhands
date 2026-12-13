@@ -3,8 +3,6 @@ slug: vh-bctbr
 queue: implementation
 priority: 2
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-13T22:10:50Z
 id: 01M98Y320YWRV7NWKMAR3STDR8
 title: validate_context spreads a comment's invalidity down its reply chain in quadratic time
 type: defect
