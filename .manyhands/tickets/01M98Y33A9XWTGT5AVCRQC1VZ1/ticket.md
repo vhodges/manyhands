@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M98Y33A9XWTGT5AVCRQC1VZ1
 title: Human comment list output grows with the square of reply depth
 type: defect
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
