@@ -8,7 +8,7 @@ worker_since: 2026-12-13T15:59:33Z
 id: 01M98Y320YWRV7NWKMAR3STDR8
 title: validate_context spreads a comment's invalidity down its reply chain in quadratic time
 type: defect
-status: implementing
+status: review_ready
 project: manyhands
 team: core
 manyhands_managed: true
