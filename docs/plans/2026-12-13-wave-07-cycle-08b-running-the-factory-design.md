@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-w8n63 (`01M9N86QJSJ10BE2TRAESHVF84`). Cycle document: [Cycle 08b](../Cycles/wave-07-cycle-08b-running-the-factory.md). Plan: [Cycle 08b implementation plan](2026-12-13-wave-07-cycle-08b-running-the-factory-implementation.md).
 
-Status: **draft**, 2026-12-13: revision 3, after two independent reviews of revision 1, the owner's decisions 11 to 17 and a scoped re-review of revision 2 (the Cycle document's revision history); revision 3 has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-13 (decision 18): revision 3 (Cycle document `156dbf3f`, design `b7662749`, plan `8835e894`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Named edit E-1 is approved (decision 19). Execution: inline, operated by the planning session with the owner (decision 20). Implementation: authorized, 2026-12-13 (decision 21). Nothing has been run yet. The Cycle document's revision history says what each revision changed.
 
 ## Intent And Approval Boundary
 
