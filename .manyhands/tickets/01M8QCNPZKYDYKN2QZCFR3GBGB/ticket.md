@@ -7,7 +7,7 @@ worker: Hopper <noreply@manyhands.invalid>
 worker_since: 2026-12-13T22:01:52Z
 id: 01M8QCNPZKYDYKN2QZCFR3GBGB
 title: Bitbucket Cloud's ssh.bitbucket.org remote is not recognised, so pull-request mode builds no link
-type: defect
+type: gap
 status: open
 project: manyhands
 team: core
