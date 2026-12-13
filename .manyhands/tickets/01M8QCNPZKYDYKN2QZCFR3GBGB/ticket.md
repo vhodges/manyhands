@@ -6,7 +6,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M8QCNPZKYDYKN2QZCFR3GBGB
 title: Bitbucket Cloud's ssh.bitbucket.org remote is not recognised, so pull-request mode builds no link
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
