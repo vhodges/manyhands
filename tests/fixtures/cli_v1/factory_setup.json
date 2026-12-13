@@ -1,0 +1,49 @@
+{
+  "code": "invalid_configuration",
+  "command": "factory setup",
+  "data": {
+    "created": true,
+    "directory": "<factory>",
+    "key": null,
+    "modes_ok": true,
+    "repositories": [],
+    "stop": {
+      "code": "invalid_configuration",
+      "path": null,
+      "problems": [
+        {
+          "code": "missing_key",
+          "key": "operator"
+        },
+        {
+          "code": "missing_key",
+          "key": "repository"
+        }
+      ],
+      "reason": null
+    },
+    "template_written": true
+  },
+  "effects": {
+    "checkpoint": "not_requested",
+    "cleanup": "not_requested",
+    "commit_oid": null,
+    "discovery": "not_requested",
+    "integration": "not_requested",
+    "publication": "not_requested",
+    "write": "not_requested"
+  },
+  "message": "The Manyhands configuration is not valid.",
+  "operation_id": null,
+  "outcome": "blocked",
+  "recovery": [],
+  "request_id": null,
+  "schema_version": 1,
+  "scope": {
+    "branch": null,
+    "item_id": null,
+    "remote": null,
+    "repository": null,
+    "worktree": null
+  }
+}

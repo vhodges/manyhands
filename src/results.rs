@@ -716,6 +716,12 @@ result_codes! {
         "Publication is off for this registration.";
     PullRequestMode => "pull_request_mode", Some(FailureClass::Blocked),
         "This repository works by pull requests; the command needs a direct repository.";
+    PlatformUnsupported => "platform_unsupported", Some(FailureClass::Blocked),
+        "The factory runs only on Linux in this release.";
+    FactoryRunning => "factory_running", Some(FailureClass::Blocked),
+        "A factory dispatcher is already running on this machine.";
+    SandboxUnavailable => "sandbox_unavailable", Some(FailureClass::Blocked),
+        "The sandbox's tools are missing or cannot start.";
 }
 
 impl ResultCode {

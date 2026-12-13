@@ -1014,7 +1014,8 @@ fn c5_poll_once_with_an_unopenable_data_directory_is_internal_error() {
 
 /// The CLI's own codes beside C5's library union: `usage_error` and
 /// `invalid_id`, which the union does not hold, and `command_unavailable`,
-/// which no verb reaches once nothing is planned (R-8).
+/// which only a planned verb or flag reaches, and none of the catalog is
+/// planned now (`factory run --once` and `--until-idle` were, until Cycle 07).
 const C5_CLI_ONLY: &[&str] = &["usage_error", "invalid_id", "command_unavailable"];
 
 /// C5's library union, expanded from the audit's C5 result-set table
@@ -1306,7 +1307,7 @@ const C5_REASONS: &[Row] = &[
     reason(
         "command_unavailable",
         2,
-        "No verb stays planned once poll once is bound (R-8, E-21); startup_tests.rs pins its answer on a test-only planned spec.",
+        "Only a planned verb or flag reaches it, and none of the catalog is planned now (`factory run --once` and `--until-idle` were, until Cycle 07); startup_tests.rs pins its answer on a test-only planned spec.",
     ),
     #[cfg(not(unix))]
     reason(

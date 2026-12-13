@@ -64,7 +64,7 @@ mod execute;
 mod identity;
 pub(super) mod local_control;
 mod observe;
-mod outcome;
+pub(super) mod outcome;
 mod progress;
 mod publication_gate;
 mod records;

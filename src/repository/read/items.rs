@@ -992,9 +992,19 @@ fn observed_comments(
     threads: &[ObservedCommentThread],
     into: &mut Vec<(i64, String)>,
 ) {
-    for thread in threads {
-        into.push((row_id, thread.id.to_string()));
-        observed_comments(row_id, &thread.replies, into);
+    // The comments still to list at each depth, the deepest last, so that
+    // no depth of replies uses the call stack.
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(thread) => {
+                into.push((row_id, thread.id.to_string()));
+                pending.push(thread.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
     }
 }
 

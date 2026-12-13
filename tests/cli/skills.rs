@@ -373,6 +373,7 @@ fn readme_lists_every_skill_and_states_the_minimum_version() {
 const DESIGNED_SKILLS: &[&str] = &[
     "manyhands-comments",
     "manyhands-documents",
+    "manyhands-factory",
     "manyhands-finding-work",
     "manyhands-getting-started",
     "manyhands-keys-and-hosts",
@@ -385,7 +386,7 @@ const DESIGNED_SKILLS: &[&str] = &[
 ];
 
 #[test]
-fn the_set_is_the_eleven_designed_skills() {
+fn the_set_is_the_designed_skills() {
     let found: Vec<String> = skill_dirs()
         .iter()
         .map(|dir| dir.file_name().unwrap().to_str().unwrap().to_owned())
@@ -453,6 +454,14 @@ const AUTONOMY: &[(&str, usize, &str)] = &[
     ("agent save", 1, "`agent save`"),
     ("queue add", 1, "`queue add`"),
     ("queue save", 1, "`queue save`"),
+    // Decision 11: the operating verbs. A stop and a clear show then wait; a
+    // setup, a login and a run (the operator's standing consent to publish)
+    // are the person's.
+    ("factory stop", 1, "`factory stop`"),
+    ("factory clear", 1, "`factory clear`"),
+    ("factory setup", 2, "`factory setup`"),
+    ("factory login", 2, "`factory login`"),
+    ("factory run", 2, "`factory run`"),
     ("key delete", 2, "`key delete`"),
     ("key remove", 2, "`key remove`"),
     ("repo remove", 2, "`repo remove`"),

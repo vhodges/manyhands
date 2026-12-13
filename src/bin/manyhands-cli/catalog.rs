@@ -106,6 +106,66 @@ const DIGEST: OptionSpec = option(
     false,
     "The digest of the waiting definition files to approve, as the listing shows it: 64 lowercase hexadecimal characters.",
 );
+const KEY_PATH: OptionSpec = option(
+    "--key",
+    Some("path"),
+    false,
+    "The private key file the factory registers as its shared key and selects.",
+);
+const DRY_RUN: OptionSpec = option(
+    "--dry-run",
+    None,
+    false,
+    "Run one tick, record what it sees, write no dispatcher state and tell nobody, then stop.",
+);
+const ONCE: OptionSpec = option(
+    "--once",
+    None,
+    false,
+    "Run until one run that reached the host has ended, then stop.",
+);
+const UNTIL_IDLE: OptionSpec = option(
+    "--until-idle",
+    None,
+    false,
+    "Run until nothing is left to do, then stop.",
+);
+const NOW: OptionSpec = option(
+    "--now",
+    None,
+    false,
+    "Stop as stop does, and end the runs in progress, each with a grace of 60 seconds.",
+);
+const WATCH: OptionSpec = option(
+    "--watch",
+    None,
+    false,
+    "Keep showing the status as it changes, until interrupted.",
+);
+const FACTORY_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    false,
+    "Show one ticket's holder, marks, counted runs and runs in the factory.",
+);
+const CLEAR_TICKET: OptionSpec = option(
+    "--id",
+    Some("ticket"),
+    true,
+    "The ticket whose flag, park, stuck mark and waiting runs in the factory's store are to be cleared: its canonical ULID.",
+);
+const HARNESS: OptionSpec = option(
+    "--harness",
+    Some("name"),
+    true,
+    "The harness to sign in: a built-in's name or a [harness.<name>] table of factory.toml that has a login.",
+);
+const WORKER: OptionSpec = option(
+    "--worker",
+    Some("name"),
+    false,
+    "Follow this worker's run, as factory.toml names it: the run in progress, else its latest.",
+);
 const KEY_ID: OptionSpec = option("--key-id", Some("ULID"), true, "Canonical key ULID.");
 pub const OPERATION_ID: OptionSpec = option(
     "--operation-id",
@@ -1477,6 +1537,78 @@ pub const COMMANDS: &[CommandSpec] = &[
         availability: Availability::Available("C5"),
         repo: Some(Refused),
         options: &[DIGEST],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "setup",
+        summary: "Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[KEY_PATH],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "run",
+        summary: "Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[DRY_RUN, ONCE, UNTIL_IDLE],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "stop",
+        summary: "Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[NOW],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "status",
+        summary: "Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[WATCH, FACTORY_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "check",
+        summary: "Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "login",
+        summary: "Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[HARNESS],
+        kind: Kind::UnlockingRead,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "clear",
+        summary: "List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[CLEAR_TICKET],
+        kind: Kind::Read,
+    },
+    CommandSpec {
+        resource: "factory",
+        verb: "follow",
+        summary: "Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed.",
+        availability: Availability::Available("C5"),
+        repo: Some(Refused),
+        options: &[WORKER],
         kind: Kind::Read,
     },
 ];
