@@ -8,7 +8,7 @@ worker_since: 2026-12-13T22:02:20Z
 id: 01M98Y33A9XWTGT5AVCRQC1VZ1
 title: Human comment list output grows with the square of reply depth
 type: defect
-status: merge_approved
+status: merge_ready
 project: manyhands
 team: core
 manyhands_managed: true
