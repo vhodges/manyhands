@@ -9,6 +9,8 @@ type: defect
 status: merge_ready
 project: manyhands
 team: core
+closed_at: 2026-12-13T22:19:09Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
