@@ -100,6 +100,10 @@ const ROWS: &[Row] = &[
         3,
         "a_pull_request_enable_without_a_key_stops_with_no_selected_key",
     ),
+    // `item sync`, `repo sync`, `item republish`, `conflict resolve` and
+    // `operation resume` meet a registration with publication off (Wave 07
+    // Cycle 03).
+    binary("publication_off", 3, "the_local_only_journey"),
     binary(
         "invalid_input",
         2,
@@ -333,9 +337,9 @@ fn union() -> BTreeSet<&'static str> {
 #[test]
 fn the_c4_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = union();
-    assert_eq!(library.len(), 50);
+    assert_eq!(library.len(), 51);
     let expected = set(library.iter().copied().chain(CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 52);
+    assert_eq!(expected.len(), 53);
     let covered = set(ROWS.iter().map(|row| row.code));
     let reasons = set(REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), ROWS.len(), "a code appears twice");
@@ -1010,7 +1014,8 @@ fn c5_poll_once_with_an_unopenable_data_directory_is_internal_error() {
 
 /// The CLI's own codes beside C5's library union: `usage_error` and
 /// `invalid_id`, which the union does not hold, and `command_unavailable`,
-/// which no verb reaches once nothing is planned (R-8).
+/// which only a planned verb or flag reaches, and none of the catalog is
+/// planned now (`factory run --once` and `--until-idle` were, until Cycle 07).
 const C5_CLI_ONLY: &[&str] = &["usage_error", "invalid_id", "command_unavailable"];
 
 /// C5's library union, expanded from the audit's C5 result-set table
@@ -1094,6 +1099,15 @@ const C5_ROWS: &[Row] = &[
         "already_applied",
         0,
         "a_contained_primary_is_already_applied_and_equal_too",
+    ),
+    // The definition writes (Wave 07 Cycle 04), each through the binary.
+    binary("wrong_branch", 3, "every_write_refusal_answers_its_code"),
+    binary("occupied_path", 2, "every_write_refusal_answers_its_code"),
+    binary("path_not_found", 2, "every_write_refusal_answers_its_code"),
+    binary(
+        "pull_request_mode",
+        3,
+        "every_write_refusal_answers_its_code",
     ),
     binary(
         "usage_error",
@@ -1193,6 +1207,9 @@ const C5_ROWS: &[Row] = &[
         "a_closed_ticket_is_ticket_closed_at_prepare",
     ),
     remote("publication_remote_required", 3, "c5_polling_no_remote"),
+    // `ticket close`, `ticket withdraw-closure`, `document promote` and
+    // `poll once` meet a registration with publication off (Wave 07 Cycle 03).
+    binary("publication_off", 3, "the_local_only_journey"),
     binary(
         "no_selected_key",
         3,
@@ -1290,7 +1307,7 @@ const C5_REASONS: &[Row] = &[
     reason(
         "command_unavailable",
         2,
-        "No verb stays planned once poll once is bound (R-8, E-21); startup_tests.rs pins its answer on a test-only planned spec.",
+        "Only a planned verb or flag reaches it, and none of the catalog is planned now (`factory run --once` and `--until-idle` were, until Cycle 07); startup_tests.rs pins its answer on a test-only planned spec.",
     ),
     #[cfg(not(unix))]
     reason(
@@ -1303,9 +1320,9 @@ const C5_REASONS: &[Row] = &[
 #[test]
 fn the_c5_table_and_reasons_account_for_every_code_of_the_audit() {
     let library = c5_union();
-    assert_eq!(library.len(), 48);
+    assert_eq!(library.len(), 53);
     let expected = set(library.iter().copied().chain(C5_CLI_ONLY.iter().copied()));
-    assert_eq!(expected.len(), 51);
+    assert_eq!(expected.len(), 56);
     let covered = set(C5_ROWS.iter().map(|row| row.code));
     let reasons = set(C5_REASONS.iter().map(|row| row.code));
     assert_eq!(covered.len(), C5_ROWS.len(), "a code appears twice");

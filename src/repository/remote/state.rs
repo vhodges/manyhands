@@ -990,7 +990,7 @@ fn migrate_poll_materializations(tx: &Transaction<'_>) -> Result<(), RepositoryE
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MaterializationStep {
+pub(in super::super) enum MaterializationStep {
     Intended,
     BranchCreated,
     Complete,
@@ -1006,7 +1006,7 @@ impl MaterializationStep {
     }
 }
 
-pub(super) struct MaterializationIntent {
+pub(in super::super) struct MaterializationIntent {
     pub kind: AuthoringKind,
     pub item_id: ItemId,
     pub operation_id: crate::repository::OperationId,
@@ -1045,8 +1045,7 @@ fn parse_materialization(
     })
 }
 
-#[allow(dead_code)] // Task 6 calls this through materialization's local stage.
-pub(super) fn materialization_intents(
+pub(in super::super) fn materialization_intents(
     connection: &Connection,
     repository_id: i64,
     item_id: &ItemId,

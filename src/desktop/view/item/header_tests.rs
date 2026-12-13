@@ -244,6 +244,43 @@ fn ticket_chips_show_type_status_project_team_and_parent(cx: &mut TestAppContext
     assert!(shell.present(ChipField::All.id(), cx));
 }
 
+/// A ticket's queue, priority, assignee and worker show as chips when it
+/// has them, the last two by name without the address; one without them has
+/// none of the four.
+#[gpui_kit::test]
+fn the_ticket_field_chips_show_when_present(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |fixture, root| {
+        fixture.commit_ticket(
+            root,
+            CHILD,
+            "Fielded",
+            "queue: implementation\npriority: 2\nassignee: Ada Lovelace <ada@example.com>\n\
+             worker: Grace Hopper <grace@example.com>\nworker_since: 2026-12-05T10:00:00Z\n",
+        );
+        fixture.commit_ticket(root, UNCODED, "Bare", "");
+    });
+    open(&shell, ticket(&root, CHILD), cx);
+    for (field, label) in [
+        (ChipField::Queue, "Queue implementation"),
+        (ChipField::Priority, "Priority 2"),
+        (ChipField::Assignee, "Assignee Ada Lovelace"),
+        (ChipField::Worker, "Worker Grace Hopper"),
+    ] {
+        assert_eq!(shell.label(field.id(), cx).as_deref(), Some(label));
+        assert!(in_header(&shell, field.id(), cx), "{label}");
+    }
+
+    open(&shell, ticket(&root, UNCODED), cx);
+    for field in [
+        ChipField::Queue,
+        ChipField::Priority,
+        ChipField::Assignee,
+        ChipField::Worker,
+    ] {
+        assert!(!shell.present(field.id(), cx), "{field:?}");
+    }
+}
+
 /// Waiting on shows while the ticket is blocked, naming the open
 /// dependency; a ticket whose only dependency is closed, and one with
 /// none, show no Waiting on.

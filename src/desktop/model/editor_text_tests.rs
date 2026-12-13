@@ -11,7 +11,7 @@ use std::{fs, path::PathBuf};
 
 use manyhands::repository::{
     DependencyDto, DependencyState, IndexState, IndexStateDto, ItemContextDto, ItemContextKind,
-    ItemDto, ItemDtoKind,
+    ItemDto, ItemDtoKind, TicketFieldsDto,
 };
 
 use super::{crlf_to_lf, load, normalized};
@@ -183,6 +183,7 @@ fn item(kind: ItemDtoKind, body: &str, deps: Vec<DependencyDto>) -> ItemDto {
         status: ticket.then(|| "open".to_owned()),
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,

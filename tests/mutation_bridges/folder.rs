@@ -682,17 +682,18 @@ mod boundary {
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 
-    // Discovery reads 1,024 entries under `docs/`. A folder is made as
-    // the 1,024th and refused as the 1,025th, and one whose path would
+    // Discovery reads 100,000 entries under `docs/`
+    // (MAX_DOCUMENT_DIRECTORY_ENTRIES). A folder is made as the
+    // 100,000th and refused as the 100,001st, and one whose path would
     // take two is refused with neither made.
     #[test]
     fn a_folder_that_would_cross_a_limit_of_discovery_is_refused_and_nothing_is_made() {
         git_home::isolated();
         let world = World::new();
-        // `docs/guide.md`, `docs/bulk` and 1,021 files in it: 1,023.
+        // `docs/guide.md`, `docs/bulk` and 99,997 files in it: 99,999.
         fs::create_dir(world.root.join("docs/bulk")).unwrap();
-        for entry in 0..1021 {
-            fs::write(world.root.join(format!("docs/bulk/{entry:04}.txt")), "").unwrap();
+        for entry in 0..99_997 {
+            fs::write(world.root.join(format!("docs/bulk/{entry:05}.txt")), "").unwrap();
         }
 
         let two = world.execute(REQUEST_1, create(&world, "docs/outer/inner"));

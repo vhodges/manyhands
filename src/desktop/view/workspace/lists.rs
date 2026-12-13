@@ -12,7 +12,7 @@ use crate::desktop::{
         navigation::{Pane, Resolution},
         polling::retire_loop::Held,
         stamp::{RepoKey, Stamp, ViewScope},
-        tickets::{SortColumn, TicketQuery, read_filter},
+        tickets::{FieldChoice, SortColumn, TicketQuery, read_filter},
         unreadable::split_status,
     },
     services::{ReadKind, ReadResult},
@@ -70,6 +70,7 @@ impl Workspace {
         self.status_read = None;
         self.tickets.clear();
         self.ticket_read = None;
+        self.declared_queues_read = None;
         // A Retry or a reload of the same repository keeps the filter text
         // and a held ID read; only another repository drops both (R-35).
         let to = self.navigation.selected().cloned();
@@ -208,6 +209,22 @@ impl Workspace {
     #[allow(clippy::result_large_err)]
     fn read_tickets(&mut self, stamp: Stamp, resolved: ResolvedRepository, cx: &mut Context<Self>) {
         let filter = read_filter();
+        // The queue names the repository's workflows declare, read beside the
+        // tickets under the same stamp: the details sheet suggests them
+        // (Cycle 04, R-17). A failed read leaves none; the list never waits
+        // on it.
+        let repo = resolved.clone();
+        self.declared_queues_read = Some(self.services.read(
+            ReadKind::DeclaredQueues,
+            stamp.clone(),
+            move |service| service.declared_queue_names(&repo),
+            cx,
+            |this: &mut Self, stamp, result, cx| {
+                if this.tickets.apply_declared_queues(stamp, result) {
+                    cx.notify();
+                }
+            },
+        ));
         self.ticket_read = Some(self.services.read(
             ReadKind::Tickets,
             stamp,
@@ -247,6 +264,20 @@ impl Workspace {
         self.show_tickets(query, cx);
     }
 
+    /// Lists the tickets `choice` admits by queue.
+    pub(crate) fn set_queue(&mut self, choice: FieldChoice, cx: &mut Context<Self>) {
+        let mut query = self.tickets.query().clone();
+        query.queue = choice;
+        self.show_tickets(query, cx);
+    }
+
+    /// Lists the tickets `choice` admits by assignee.
+    pub(crate) fn set_assignee(&mut self, choice: FieldChoice, cx: &mut Context<Self>) {
+        let mut query = self.tickets.query().clone();
+        query.assignee = choice;
+        self.show_tickets(query, cx);
+    }
+
     /// Sorts by `column`: a new column ascending, the active one reversed.
     pub(crate) fn set_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
         let mut query = self.tickets.query().clone();
@@ -278,25 +309,29 @@ impl Workspace {
         self.filter_text_changed(cx);
     }
 
-    /// Clear filters: no text, Any readiness, and focus in the input
-    /// (R-28). The lifecycle stays.
+    /// Clear filters: no text, Any readiness, any queue and any assignee,
+    /// and focus in the input (R-28). The lifecycle stays.
     pub(crate) fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.tickets.query().clone().with_readiness(None);
+        let mut query = self.tickets.query().clone().with_readiness(None);
+        query.queue = FieldChoice::Any;
+        query.assignee = FieldChoice::Any;
         self.show_tickets(query, cx);
         self.set_filter_text("", window, cx);
         self.find_input
             .update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// Show all: every ticket, ready or not, matching the text, and focus
-    /// in the input (R-28).
+    /// Show all: every ticket, ready or not, of any queue and assignee,
+    /// matching the text, and focus in the input (R-28).
     pub(crate) fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self
+        let mut query = self
             .tickets
             .query()
             .clone()
             .with_readiness(None)
             .with_closure(ClosureFilter::All);
+        query.queue = FieldChoice::Any;
+        query.assignee = FieldChoice::Any;
         self.show_tickets(query, cx);
         self.find_input
             .update(cx, |input, cx| input.focus(window, cx));

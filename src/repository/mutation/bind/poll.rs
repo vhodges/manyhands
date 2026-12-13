@@ -737,6 +737,7 @@ impl PollOnceBinding {
             RemotePollError::Busy => plain(ResultCode::Busy),
             RemotePollError::PollYielding => plain(ResultCode::PollYielding),
             RemotePollError::ConflictPending => plain(ResultCode::RecoveryRequired),
+            RemotePollError::PublicationOff => plain(ResultCode::PublicationOff),
             RemotePollError::Interrupted => Ran {
                 answer: Answer::stopped(ResultCode::RecoveryRequired),
                 standing: Standing::Owed,

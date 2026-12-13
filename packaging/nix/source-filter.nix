@@ -29,12 +29,15 @@ let
     "packaging/linux/dynamic-libraries.txt"
   ] ++ lib.optionals desktop supplementalFiles;
   font = desktop && (relative == "assets/fonts" || lib.hasPrefix "assets/fonts/" relative);
+  # Data the code compiles in with include_str! or include_bytes!.
+  included = lib.hasPrefix "src/" relative && (lib.hasSuffix ".json" relative
+    || (lib.hasPrefix "src/desktop/brand/" relative && lib.hasSuffix ".png" relative));
   ancestor = lib.any (file: lib.hasPrefix "${relative}/" file) files
     || (desktop && (relative == "assets"));
 in
 type != "symlink" && !hidden && (
   (toString path == toString root)
-  || (code && (!desktopCode || desktop) && (type == "directory" || lib.hasSuffix ".rs" relative))
+  || (code && (!desktopCode || desktop) && (type == "directory" || lib.hasSuffix ".rs" relative || included))
   || font
   || builtins.elem relative files
   || (type == "directory" && ancestor)

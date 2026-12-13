@@ -10,7 +10,8 @@
     "configuration",
     "setup",
     "index",
-    "problem_count"
+    "problem_count",
+    "publication"
   ],
   "properties": {
     "root": {
@@ -34,6 +35,11 @@
     },
     "problem_count": {
       "type": "integer"
+    },
+    "publication": {
+      "description": "Whether the registration may publish to its remote. off for one enabled with --local-only.",
+      "type": "string",
+      "enum": ["on", "off"]
     }
   }
 }
