@@ -34,7 +34,13 @@ None yet beyond the design's R-1 to R-26.
 - Independent review (Sonnet): no Blocking; Important: the pinned build shadows a bare `manyhands-cli` in the Devenv shell (answered by `42bf13ff`: AGENTS.md says not to run it on this machine's own registry), and the pin needs the branch closed by a true merge; Minor: the filter's `src/` prefix is redundant, only positive cases were added (the approved edit), the desktop package was not built.
 - The owner approved on 2026-12-13; status `done`; `ticket close` merged it into main at `ea5d85c0` (published, cleanup complete); `cbdee0e4` is reachable from main.
 
-Tasks 2 and 3 follow.
+### Task 2: the account's checkout and Devenv
+
+- The owner, as `deckhand`: `git clone git@github.com:vhodges/manyhands.git ~/manyhands` (at `ea5d85c0`), `tmux new -s factory`, `devenv shell`. The first shell took under a minute: it downloaded the `devenv-nixpkgs` (`c2f38fe7`), `nixpkgs` (`c7def046`) and `devenv` tarballs and built only the shell's small derivations; the pinned CLI was already in the store. Design U-1 settled.
+- Over SSH, inside the checkout's shell: `manyhands-cli` is `/nix/store/kk17nznyha9a1c6k5bbmcisvw74g6lvx-manyhands-cli-0.2.2/bin/manyhands-cli` (the pin); Claude Code 2.1.291; OpenCode v2.2.1; `bwrap`, `pasta`, `ip`, `devenv` (2.4.1), `opencode` and `claude` all resolve under `/nix/store`.
+- `factory check` before setup ([evidence](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task2-factory-check-before-setup.json)): every sandbox row and the eleven probes `ok`; `harness:claude`, `harness:codex` and `harness:opencode` `ok` (each program answered `--version` in a harness sandbox: design U-5 settled for the dispatcher's `PATH`); the three logins `missing`; `key` `skipped` (not set up); `nix_daemon` `ok` because no `factory.toml` says `true` yet; `ready` false.
+
+Task 3 follows.
 
 ## Runs
 
