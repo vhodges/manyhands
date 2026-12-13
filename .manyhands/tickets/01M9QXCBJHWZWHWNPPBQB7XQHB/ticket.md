@@ -8,6 +8,8 @@ type: defect
 status: done
 project: manyhands
 team: core
+closed_at: 2026-12-13T14:55:39Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
