@@ -128,12 +128,12 @@ Planned on 2026-12-11, with the documents the owner approved the same day (its d
 
 Split on 2026-12-12 by the owner's decision, made while the Cycle was planned (its decision 1): this Cycle builds and lands what this project's factory needs, since the dispatcher runs only the definitions on the published primary and workers follow the skills of the ticket branches cut from it; Cycle 08b sets the factory up, runs this project's tickets and the journeys through it, and retires the loop. Planned the same day, with the documents the owner approved (its decision 12): [Cycle 08](../Cycles/wave-07-cycle-08-project-factory.md), [design](../plans/2026-12-12-wave-07-cycle-08-project-factory-design.md) and [plan](../plans/2026-12-12-wave-07-cycle-08-project-factory-implementation.md).
 
-- [ ] `tun = true` and its `factory check` probe
-- [ ] `factory check`'s key and definition checks
-- [ ] Worker clones without Git's own maintenance
-- [ ] This project's definitions
-- [ ] Factory mode in the working-on-a-ticket skill, the `manyhands-factory` skill, and AGENTS.md's rules for factory workers
-- [ ] Reviewed and closed
+- [x] `tun = true` and its `factory check` probe (withdrawn by decision 17: no sandbox that uses the network starts inside another bubblewrap sandbox, so workers skip the real-sandbox tests)
+- [x] `factory check`'s key and definition checks
+- [x] Worker clones without Git's own maintenance
+- [x] This project's definitions
+- [x] Factory mode in the working-on-a-ticket skill, the `manyhands-factory` skill, and AGENTS.md's rules for factory workers
+- [x] Reviewed and closed (merged 2026-12-12 at `9bddbe1a`)
 
 ### Cycle 08b, vh-w8n63: Running this project's factory, the journeys, and retiring the ticket loop
 

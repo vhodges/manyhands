@@ -106,6 +106,14 @@ pub(super) fn lookup(
     lookup_with_timeouts(socket, private_key_path, LIST_TIMEOUT, SIGN_TIMEOUT)
 }
 
+/// Whether the agent behind `socket` holds the key whose private key file is
+/// `private_key_path`. Asks the agent for its identities and nothing else:
+/// no remote is contacted and nothing is signed. False for every reason
+/// `lookup` gives, and always off Unix, where `lookup` answers unsupported.
+pub(crate) fn agent_holds(socket: Option<&Path>, private_key_path: &Path) -> bool {
+    lookup(socket, private_key_path).is_ok()
+}
+
 fn lookup_with_timeouts(
     socket: Option<&Path>,
     private_key_path: &Path,
