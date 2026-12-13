@@ -22,7 +22,19 @@ None yet beyond the design's R-1 to R-26.
 
 ## Setup
 
-Tasks 1 to 3.
+### Task 1: the stable build (vh-v8ktz, `01M9QRSTZ0WAXBS3GVBD8RDFZ2`)
+
+- Ticket created 2026-12-13, a child of this ticket, worked in normal mode in `.manyhands/worktrees/01M9QRSTZ0WAXBS3GVBD8RDFZ2` (cut from main `e70c5f73`).
+- Red: with E-1's two cases added to `packaging/nix/tests/source-filter.nix`, `nix build .#checks.x86_64-linux.source-policy` failed at evaluation (`assertion '(valid && allListedFiles)' failed`); the same check of the committed revision evaluated (`nix eval` of its `drvPath`), so the two cases are what turned it red.
+- Green: after the filter change (`included`: `.json` under `src/`, and `.png` under `src/desktop/brand/` for the desktop), the policy check built (`/nix/store/g3pb0gdn…-manyhands-source-policy`, 41 s) and `nix build .#manyhands-cli` succeeded in 2 min 48 s (13:18:40 to 13:21:28 UTC), licence-notices step included: `/nix/store/kk17nznyha9a1c6k5bbmcisvw74g6lvx-manyhands-cli-0.2.2`, whose `factory --help` lists the nine factory verbs. Design U-2 settled: nothing else was missing.
+- Commit 1 `cbdee0e4` (the filter and E-1), published on the ticket's branch.
+- Commit 2 `cc034398`: `devenv.yaml` input `manyhands` at `github:vhodges/manyhands/cbdee0e4e68e1493c4e091468fc0c3a724359982`; `devenv.nix` adds its `manyhands-cli` under `lib.optionals pkgs.stdenv.isLinux`; AGENTS.md's Development bullet; `devenv update manyhands`. `devenv.lock`: new nodes `manyhands` (`cbdee0e4`) and `nixpkgs_2`; no locked revision moved (the shell's `devenv-nixpkgs` `c2f38fe7` is now node `nixpkgs_2`, and node `nixpkgs` is the flake's `c7def046`, already in the lock).
+- Checks: in the worktree's Devenv shell, `readlink -f "$(command -v manyhands-cli)"` is `/nix/store/kk17nznyha9a1c6k5bbmcisvw74g6lvx-manyhands-cli-0.2.2/bin/manyhands-cli`, the same path as the build of the dirty tree; `devenv shell -- cargo check --all-features --locked` passed (62 s, cold `target/` in the worktree).
+- Published at `cc034398`.
+- Independent review (Sonnet): no Blocking; Important: the pinned build shadows a bare `manyhands-cli` in the Devenv shell (answered by `42bf13ff`: AGENTS.md says not to run it on this machine's own registry), and the pin needs the branch closed by a true merge; Minor: the filter's `src/` prefix is redundant, only positive cases were added (the approved edit), the desktop package was not built.
+- The owner approved on 2026-12-13; status `done`; `ticket close` merged it into main at `ea5d85c0` (published, cleanup complete); `cbdee0e4` is reachable from main.
+
+Tasks 2 and 3 follow.
 
 ## Runs
 
