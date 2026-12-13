@@ -2,6 +2,9 @@
 slug: vh-dbkt0
 deps:
 - 01M87685PKX0TF007VW1MB1RGJ
+queue: implementation
+priority: 4
+assignee: Vince Hodges <vince@imbas.ca>
 id: 01M8PS0TPK4CSRECKJF9DSMD9J
 title: Split the lifecycle dialog's canned-answer tests into model tables
 type: techdebt
