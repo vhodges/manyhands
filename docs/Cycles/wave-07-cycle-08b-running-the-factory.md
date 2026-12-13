@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-w8n63 (`01M9N86QJSJ10BE2TRAESHVF84`), branch `manyhands/ticket/01M9N86QJSJ10BE2TRAESHVF84`. Wave: [Wave 07](../Waves/wave-07-implementation-queues.md). Design: [Cycle 08b design](../plans/2026-12-13-wave-07-cycle-08b-running-the-factory-design.md). Plan: [Cycle 08b implementation plan](../plans/2026-12-13-wave-07-cycle-08b-running-the-factory-implementation.md). Predecessor: Cycle 08, vh-pv168 (`01M91AMDW6D69V6X1Z3MVZVDBR`), merged at `9bddbe1a`.
 
-Status: **draft**, 2026-12-13: revision 3, after two independent reviews of revision 1, the owner's decisions 11 to 17 and a scoped re-review of revision 2; revision 3 has not been independently reviewed. Nothing has been run.
+Status: **approved**, 2026-12-13 (decision 18): revision 3 (Cycle document `156dbf3f`, design `b7662749`, plan `8835e894`), with the approval's edits in revision 4. Revision 1 had two independent reviews and revision 2 a scoped re-review; revisions 3 and 4 have not been independently reviewed. Named edit E-1 is approved (decision 19). Execution: inline, operated by the planning session with the owner (decision 20). Implementation: authorized, 2026-12-13 (decision 21). Nothing has been run yet.
 
 Revision history:
 
@@ -16,6 +16,8 @@ Revision history:
 - Revision 2: two independent reviews of revision 1 (source and feasibility: 3 Blocking, 8 Important, 11 Minor; contract, consistency and completeness: 3 Blocking, 16 Important, 16 Minor, 11 owner questions), each finding checked against the source before it was applied, and the owner's decisions 11 to 17. The flake does not build `manyhands-cli` (its source filter leaves out the JSON the CLI compiles in), so the stable build's ticket fixes the filter first (K-1); OpenCode stays the system's 2.2.1 (the pinned `nixpkgs-unstable` holds 1.18.34; R-17 withdrawn); journey 2's closer half is a check that fails after a clean merge, since a conflict parks the ticket before the closer runs and voids the approval (R-22); journey 4 (decision 11), journey 7's restart (decision 12), the operator's identity (decision 13), the after-merge suite (decision 14), the fast tier in a worker (decision 15), approvals (decision 16) and `factory.toml` (decision 17); assignees, the readiness rows, raw logs as the measurements' source, the stops' timing, the park's resolution, the pin's update order, SSH hygiene, the agent's own CLI build, evidence captured as files, and the plan split into smaller tasks.
 - Revision 2 (Cycle document `b4b3033e`, design `14d497db`, plan `4aafe3ca`).
 - Revision 3: a scoped re-review of revision 2 (0 Blocking, 3 Important, 10 Minor; round 1's Blocking and Important findings resolved in substance, three partly), each finding checked against the source before it was applied. `factory stop --now` ends runs at `started` as well as `running`, so a stop waits for the target to be the only live run, re-checked after the owner's OK, and the `kill -9` for the only unended run with no clear pending, with the dispatcher's process named; the pin's ticket is closed only after the factory has stopped and exited; S-1 must close before S-2; the after-merge suite is the whole `cargo test`; the loop search no longer matches the recovery skill's "in a loop"; vh-gpypt's type is `defect`; Part D's fallback goes to the owner (decision 10); the evidence's secret patterns; the agent rebuilds its CLI whenever main changes `src/`. Not independently reviewed.
+- Revision 3 (`156dbf3f`, `b7662749`, `8835e894`) was approved by the owner (decision 18), with named edit E-1 (decision 19), the execution method (decision 20) and implementation authorized (decision 21).
+- Revision 4: the approval's edits only: decisions 18 to 21 and the status lines. Not independently reviewed.
 
 ## Purpose And Authority
 
@@ -141,6 +143,10 @@ K-10. **Amendments** (design D-1 to D-4): the RFC's "Required evidence", "Skills
 15. **One staged run measures the fast tier in a worker** (2026-12-13): a staged ticket asks the implementer to run the whole fast tier in its worker with `MANYHANDS_REQUIRE_SANDBOX=0` and `--no-fail-fast` and to report what passed, skipped and failed. Rejected: recording only what implementers happen to run.
 16. **Only the owner approves, by their own act** (2026-12-13): `merge_approved` is set by the owner from the desktop or a command they run; the agent never sets it, even on the owner's word, though the `manyhands-factory` skill would allow that. Rejected: the agent setting it on the owner's word.
 17. **The agent writes `factory.toml` over SSH** (2026-12-13), after the owner's OK on its text. Rejected: the owner pasting it.
+18. **The documents are approved** (2026-12-13): revision 3 of the Cycle document, the design and the plan.
+19. **Named edit E-1 is approved** (2026-12-13): two cases added to `packaging/nix/tests/source-filter.nix`; any other edit to an existing test stops for the owner.
+20. **Execution is inline** (2026-12-13): the planning session operates the plan with the owner; no subagent implementers, and independent reviewers only where the plan names them.
+21. **Implementation is authorized** (2026-12-13).
 
 The planning documents are managed documents, by the owner's standing preference (Cycle 08's decision 7).
 
@@ -158,7 +164,7 @@ The planning documents are managed documents, by the owner's standing preference
 
 ## Open Questions
 
-None. The worker names (R-6), `factory.toml` (decision 17) and the staged tickets' texts (R-8) are shown to the owner before use; the execution method is asked at approval.
+None. The approval's asks were answered by decisions 18 to 21. The worker names (R-6), `factory.toml` (decision 17) and the staged tickets' texts (R-8) are shown to the owner before use.
 
 ## Notes For Other Records At Approval
 
