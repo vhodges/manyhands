@@ -16,7 +16,7 @@ manyhands_kind: document
 
 **Spec:** [Cycle 08b design](2026-12-13-wave-07-cycle-08b-running-the-factory-design.md), under the [Cycle document](../Cycles/wave-07-cycle-08b-running-the-factory.md) and the [Implementation Queues RFC](../RFC/implementation-queues.md).
 
-Status: **draft**, 2026-12-13: revision 2, after two independent reviews of revision 1 and the owner's decisions 11 to 17 (the Cycle document's revision history); revision 2 has not been independently reviewed. Nothing has been run.
+Status: **draft**, 2026-12-13: revision 3, after two independent reviews of revision 1, the owner's decisions 11 to 17 and a scoped re-review of revision 2 (the Cycle document's revision history); revision 3 has not been independently reviewed. Nothing has been run.
 
 ## Global Constraints
 
@@ -28,9 +28,9 @@ Status: **draft**, 2026-12-13: revision 2, after two independent reviews of revi
 
 **Approvals and publication.** The agent never sets `merge_approved`, never pushes except through Manyhands (`item sync`, `comment add`, and `ticket close` or `document promote` after the owner's go-ahead), and never dispatches native CI without the owner's approval for that run.
 
-**Where.** This Cycle's ledger, evidence files and RFC amendments go on `manyhands/ticket/01M9N86QJSJ10BE2TRAESHVF84` in `.manyhands/worktrees/01M9N86QJSJ10BE2TRAESHVF84`. The three planning documents and the Wave document change only through `document save` from the main checkout. Each ticket the agent works in normal mode (Tasks 1, 13 and, if needed, 15) is worked in its own Manyhands worktree, reviewed by an independent reviewer and the owner, and closed with `ticket close`, with no GitHub pull request (design R-26). Never run Git, or write anything, in the factory directory or its clones; the owner's park resolution is the one exception (design R-24).
+**Where.** This Cycle's ledger, evidence files and RFC amendments go on `manyhands/ticket/01M9N86QJSJ10BE2TRAESHVF84` in `.manyhands/worktrees/01M9N86QJSJ10BE2TRAESHVF84`. The three planning documents and the Wave document change only through `document save` from the main checkout. Each ticket the agent works in normal mode (Tasks 1, 13 and, if needed, 15) is worked in its own Manyhands worktree, reviewed by an independent reviewer and the owner, and closed with `ticket close`, with no GitHub pull request (design R-26). Never run Git in the factory directory or its clones, the owner's park resolution excepted (design R-24); the agent writes nothing there but `factory.toml` (decision 17), and the requests `factory stop` and `factory clear` record.
 
-**The agent's CLI.** Ticket, comment and item writes use `target/debug/manyhands-cli` in the owner's main checkout, built from current main; it is rebuilt (`devenv shell -- cargo build --locked --bin manyhands-cli`) only when main has brought CLI changes and no factory run is building (design R-19).
+**The agent's CLI.** Ticket, comment and item writes use `target/debug/manyhands-cli` in the owner's main checkout, built from current main; it is rebuilt (`devenv shell -- cargo build --locked --bin manyhands-cli`) whenever main has changed `src/` and no factory run is building (design R-19).
 
 **Cargo and memory.** Every Rust command is `devenv shell -- cargo … --locked`, one at a time on this machine, and none while a factory run is building: before any cargo command the agent reads `factory status` and waits for an idle factory or a reviewer's run. The after-merge suite runs with the factory stopped.
 
@@ -38,7 +38,7 @@ Status: **draft**, 2026-12-13: revision 2, after two independent reviews of revi
 
 **Registry, data and the lock.** The agent never opens the factory's data directory except through the factory verbs over SSH, never runs `factory run` or `factory setup` from its own account (design R-15), runs no SSH read between a pin's `git pull` and the restart (design R-20), and resumes or abandons only operations its own request IDs name.
 
-**Evidence.** Each event's raw output is captured when it happens into `docs/plans/2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/` (`factory status --id --json`, `factory check --json`, `notices.log` lines, raw run-log excerpts), checked first for a login token or key material, then the task's ledger entry and its ticket comment name the files (design R-13). Nothing simulated or fabricated is recorded as evidence.
+**Evidence.** Each event's raw output is captured when it happens into `docs/plans/2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/` (`factory status --id --json`, `factory check --json`, `notices.log` lines, raw run-log excerpts), searched first for the patterns the design's "Evidence And Its Privacy" names and cut of any hit, then the task's ledger entry and its ticket comment name the files (design R-13). This Cycle's branch is public. Nothing simulated or fabricated is recorded as evidence.
 
 **Staged tickets.** Every staged ticket does real, small work, names what it stages in its body, has the owner as assignee and a priority after the first four, and is filed only after the owner has seen its text (design R-8).
 
@@ -88,8 +88,8 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 
 - [ ] **Step 1 (agent):** Create the prerequisite ticket ("Fix the flake's source filter and pin a stable Manyhands build in Devenv for the factory"), with Part A in its body.
 - [ ] **Step 2 (agent, test first):** In its worktree, add E-1's two cases to `packaging/nix/tests/source-filter.nix`; `nix build .#checks.x86_64-linux.source-policy` fails (red); fix `packaging/nix/source-filter.nix`; the check passes; `nix build .#manyhands-cli --print-out-paths` succeeds (U-2; no factory is running yet). Commit and publish; record `<fix>` and the store path.
-- [ ] **Step 3 (agent):** Add the `manyhands` input at `github:vhodges/manyhands/<fix>` to `devenv.yaml`, the Linux-only package to `devenv.nix` and the sentence to AGENTS.md; `devenv update manyhands`; check that `devenv.lock`'s diff is that input alone; commit.
-- [ ] **Step 4 (agent):** Part A step 3's checks: the shell's `manyhands-cli` resolves to Step 2's store path; `devenv shell -- cargo check --all-features --locked` passes. Record them.
+- [ ] **Step 3 (agent):** Add the `manyhands` input at `github:vhodges/manyhands/<fix>` to `devenv.yaml`, the Linux-only package to `devenv.nix` and the sentence to AGENTS.md; `devenv update manyhands`; check that `devenv.lock`'s diff is that input and its flake's `nixpkgs` and nothing else; commit.
+- [ ] **Step 4 (agent):** Part A step 3's checks: the last line of `devenv shell -- sh -c 'readlink -f "$(command -v manyhands-cli)"'` is Step 2's store path; `devenv shell -- cargo check --all-features --locked` passes. Record them.
 - [ ] **Step 5 (agent):** Publish; an independent reviewer reads the diff; set the ticket review-ready with a comment giving the checks and that no Rust changed.
 - [ ] **Step 6 (owner):** Review and approve. **(agent)** On the go-ahead, set its status `done` and `ticket close` it (prepare, show, confirm). Record the merge. Ticket comment on this Cycle.
 
@@ -105,7 +105,7 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 - [ ] **Step 3 (owner):** `factory setup --key ~/.ssh/id_ed25519`; run the `git clone` it prints; `factory setup` again (and once more on `discovery_pending`), approving `github.com`'s key and confirming the CI rule.
 - [ ] **Step 4 (owner):** `factory login --harness claude` (a token from `claude setup-token`) and `factory login --harness opencode` (device code). **(agent)** Record the OpenCode sign-in time.
 - [ ] **Step 5 (agent):** `factory approve` (the list): exactly the four definition files on main, four digests; give the owner the four commands. **(owner)** `factory approve --digest <digest>` for each.
-- [ ] **Step 6 (agent):** `factory check --json`: every row K-3 names; if `harness:claude` is not found, Part D's fallback. Capture it. Ledger Setup; ticket comment.
+- [ ] **Step 6 (agent):** `factory check --json`: every row K-3 names; if `harness:claude` is not found, stop and ask the owner (Part D). Capture it. Ledger Setup; ticket comment.
 
 ### Task 4: Journey 1 On vh-yh1jn (design Part E, steps 1 to 5)
 
@@ -124,13 +124,13 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 
 ### Task 6: Journey 7's Stop And Stuck Mark (design Part F)
 
-- [ ] **Step 1 (agent):** When vh-dbkt0's run is the only one at `running` and its raw log shows a commit, show `factory stop --now`; on the owner's OK run it. **(owner)** Restart `factory run`. Capture: the run's `stopped` end, its commits on the published branch (nothing lost), the drain before exit.
+- [ ] **Step 1 (agent):** When vh-dbkt0's run is the only live run (at `started` or `running`) and its raw log shows a commit, show `factory stop --now`; on the owner's OK re-read `factory status`, and run it only if that still holds. **(owner)** Restart `factory run`. Capture: the run's `stopped` end, its commits on the published branch (nothing lost), the drain before exit.
 - [ ] **Step 2 (agent and owner):** The same on vh-dbkt0's next run: the ticket is marked stuck (`no_commits`); capture the `stuck` event and notices; show `factory clear`, run it on the OK. If runs end without a commit on their own first, use those (R-10).
 - [ ] **Step 3 (agent and owner):** vh-dbkt0 reaches `review_passed`, is approved by the owner and closed. Ticket comment.
 
 ### Task 7: Journey 7's Abrupt End (decision 12)
 
-- [ ] **Step 1 (agent):** Tell the owner when a run is the only one at `running`. **(owner)** `kill -9` the dispatcher's process, then restart `factory run`.
+- [ ] **Step 1 (agent):** Tell the owner when a run is the only unended run of any kind and no clear is pending. **(owner)** Check that with `factory status` just before, find the dispatcher's process (`pgrep -a -u deckhand -f 'manyhands-cli.* factory run'`, not a sandbox's `/run/manyhands/bin/manyhands-cli`), `kill -9` it, then restart `factory run`.
 - [ ] **Step 2 (agent):** Capture what the restart found (the run's sandbox and harness, U-3), the `interrupted` path, and that the run's work was checked before anything of it was published. Ticket comment.
 
 ### Task 8: The Staged Tickets
@@ -141,7 +141,7 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 ### Task 9: Journeys 3 And 2 (S-1, S-2)
 
 - [ ] **Step 1 (agent):** Capture S-1's implementer question, `waiting`, the notice to the assignee. **(owner)** Answer in a comment and publish. **(agent)** Capture the next run.
-- [ ] **Step 2 (owner):** When S-1 and S-2 are both at `review_passed`, approve both. **(agent)** Capture: the first closed; the second's closer, after a clean merge of main, finding the failing check, its note and `changes_requested`; the implementer's fix; a second review; the owner's new approval; the close. Ticket comment.
+- [ ] **Step 2 (owner):** When S-1 and S-2 are both at `review_passed`, approve both. **(agent)** Check that the closer takes S-1 first (if S-2 closes first, tell the owner before S-1's close, design Part F); capture: S-1 closed; S-2's closer, after a clean merge of main, finding its own test failing, its note and `changes_requested`; the implementer's fix; a second review; the owner's new approval; the close. Ticket comment.
 
 ### Task 10: Journey 4 (S-3)
 
@@ -154,7 +154,7 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 
 ### Task 12: Journey 2's Reviewer Half, If Needed
 
-- [ ] **Step 1 (agent):** If no reviewer `changes_requested` has happened on its own by now, ask the owner to add, at one ticket's `review_ready`, a real requirement in a published comment before the reviewer runs (R-12); capture the reviewer's `changes_requested` and the implementer's return. Ticket comment.
+- [ ] **Step 1 (agent):** If no reviewer `changes_requested` has happened on its own by now, ask the owner to add a real requirement in a published comment while one ticket's implementer is in its last run, so that the reviewer finds it unmet (R-12); capture the reviewer's `changes_requested` and the implementer's return. Ticket comment.
 
 ### Task 13: Journey 5 (design Part F, R-11)
 
@@ -166,12 +166,12 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 
 - [ ] **Step 1 (agent):** With the four first tickets closed, draft the loop's ticket from Part H; show it to the owner; file and queue it.
 - [ ] **Step 2 (agent and owner):** Follow its runs; at `review_passed` the owner reads the reviewer's comment and approves; the closer and the dispatcher close it.
-- [ ] **Step 3 (agent):** On main, check that `scripts/ticket-loop` is gone and that `grep -rniE "ticket-loop|MANYHANDS_LOOP|loop mode|loop-friendly|sandbox loop|in a loop" AGENTS.md .agents/skills` finds nothing; record. Tell the owner that `~/work/src/manyhands-loop` and its cache and harness folders are theirs to delete. Ticket comment.
+- [ ] **Step 3 (agent):** On main, check that `scripts/ticket-loop` is gone and that `grep -rniE "ticket-loop|MANYHANDS_LOOP|loop mode|loop-friendly|sandbox loop|run repeatedly in a loop" AGENTS.md .agents/skills` finds nothing; record. Tell the owner that `~/work/src/manyhands-loop` and its cache and harness folders are theirs to delete. Ticket comment.
 
 ### Task 15: Measurements, The Other Tickets And The Follow-Ups (design Parts G and I)
 
 - [ ] **Step 1 (agent):** Complete the ledger's Measurements section from every run, each row with its runs and evidence files.
-- [ ] **Step 2 (agent):** If a usage limit ended a Claude run: a ticket for the rule (Part G), worked in normal mode, test first, reviewed, approved and closed; then the pin moves (design Part B, R-20). Otherwise add Cycle 07b's U-2 to the hub follow-up.
+- [ ] **Step 2 (agent):** If a usage limit ended a Claude run: a ticket for the rule (Part G), worked in normal mode, test first, reviewed and approved, and its pin moved in the same ticket; before it is closed, the factory is stopped and has exited; then the close, the owner's pull and restart (design Part B, R-20). Otherwise add Cycle 07b's U-2 to the hub follow-up.
 - [ ] **Step 3 (agent):** Comment on vh-0ry0a (proposed closure, RFC decision 18) and vh-0tcrp (Part I); ask the owner about vh-0ry0a.
 - [ ] **Step 4 (agent):** File each finding not fixed (the skill's two sentences on Git in the factory's clones among them); add journey 4 to the follow-up if decision 11 left it there; list the IDs in the ledger. Ticket comment.
 
@@ -183,8 +183,8 @@ Dependencies: Task 2 needs Task 1 merged; Task 3 needs Task 2; Tasks 4 to 7 need
 
 ### Task 17: The After-Merge Suite (decision 14)
 
-- [ ] **Step 1 (agent):** After the Cycle's last factory merge, show the owner `factory stop`; on their OK run it; `poll once`; update the main checkout.
-- [ ] **Step 2 (agent):** Run AGENTS.md's fast tier there with `--no-fail-fast`, the known load failures rerun alone by exact name, then every SSH-harness target, one at a time; record each in the ledger.
+- [ ] **Step 1 (agent):** After the Cycle's last factory merge, show the owner `factory stop`; on their OK run it; wait until the dispatcher has exited; `poll once`; update the main checkout.
+- [ ] **Step 2 (agent):** Run the full suite there, `devenv shell -- cargo test --all-features --locked --no-fail-fast` (the fast tier, every SSH-harness target, the `repository::local_sync::` tests, `editor_feasibility` and the doctests), the known load failures rerun alone by exact name; record it in the ledger.
 - [ ] **Step 3 (agent):** Ask the owner whether to dispatch native CI on main, and whether to restart the factory (R-25). Ticket comment.
 
 ### Task 18: Evidence Review, Review-Ready, Closure
