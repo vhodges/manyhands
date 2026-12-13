@@ -5,7 +5,7 @@ wave: '07'
 id: 01M9QXCBJHWZWHWNPPBQB7XQHB
 title: 'OpenCode''s exported login is a JSON list: keep it'
 type: defect
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
