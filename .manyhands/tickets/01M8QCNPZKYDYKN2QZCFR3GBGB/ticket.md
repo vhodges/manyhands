@@ -8,7 +8,7 @@ worker_since: 2026-12-13T23:20:52Z
 id: 01M8QCNPZKYDYKN2QZCFR3GBGB
 title: Bitbucket Cloud's ssh.bitbucket.org remote is not recognised, so pull-request mode builds no link
 type: gap
-status: merge_approved
+status: merge_ready
 project: manyhands
 team: core
 manyhands_managed: true
