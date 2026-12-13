@@ -777,20 +777,32 @@ pub fn validate_context(sources: impl IntoIterator<Item = (PathBuf, String)>) ->
         }
     }
 
-    loop {
-        let newly_invalid = comments
-            .iter()
-            .filter_map(|(_, path, comment)| {
-                let parent_id = comment.parent_id.as_ref()?;
-                (!invalid_comments.contains(&comment.id) && invalid_comments.contains(parent_id))
-                    .then_some((path, comment))
-            })
-            .collect::<Vec<_>>();
-        if newly_invalid.is_empty() {
-            break;
+    // Every reply under an invalid comment is invalid. Walk outward from the
+    // invalid comments one level of replies at a time, over a map from each
+    // comment to its replies: each comment is visited once, so a chain of any
+    // length takes linear time. A level is reported in the order of
+    // `comments`.
+    let mut replies = BTreeMap::<&ItemId, Vec<usize>>::new();
+    for (position, (_, _, comment)) in comments.iter().enumerate() {
+        if let Some(parent_id) = &comment.parent_id {
+            replies.entry(parent_id).or_default().push(position);
         }
-        for (path, comment) in newly_invalid {
+    }
+    let mut level = invalid_comments.iter().cloned().collect::<Vec<_>>();
+    while !level.is_empty() {
+        let mut positions = level
+            .iter()
+            .filter_map(|id| replies.get(id))
+            .flatten()
+            .copied()
+            .filter(|&position| !invalid_comments.contains(&comments[position].2.id))
+            .collect::<Vec<_>>();
+        positions.sort_unstable();
+        level.clear();
+        for position in positions {
+            let (_, path, comment) = &comments[position];
             invalid_comments.insert(comment.id.clone());
+            level.push(comment.id.clone());
             problems.push(item_problem(
                 path,
                 ValidationCode::MissingParent,
