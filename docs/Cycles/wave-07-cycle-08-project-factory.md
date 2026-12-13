@@ -163,7 +163,7 @@ K-12. **Worker clones without Git's own maintenance** (decision 10). `prepare_wo
 | A11 | K-12 | `factory::worker_tests::the_clone_is_local_only_and_commits_as_the_worker`, extended with the four settings (E-13) | passed: red (`gc.auto` not found), then green, with the other callers of `prepare_worker` (Task 6) |
 | A12 | AGENTS.md's gates | the static gates; the fast tier under Devenv; every SSH-harness target (the change reaches `src/repository/keys/` and `src/repository/transport/`); `git merge-tree --write-tree HEAD origin/main` clean | passed at `6d78451b`: static gates clean; fast tier 7,249 passed, its 4 failures the desktop scheduler tests known to fail under load, which passed alone; all eleven SSH targets green; merge-tree clean against `140682f3` (ledger, Gate runs) |
 | A13 | Review | the final whole-branch review on the most capable model, with a security lens on K-3 and K-12; one fix wave; its scoped re-review | passed: ready with fixes, no Critical, 1 Important (F-1), 8 Minor; one fix wave of ten documentation fixes; its scoped re-review found all ten addressed |
-| A14 | Closure | the owner's approval; status `done`; `ticket close` | pending: the owner's review |
+| A14 | Closure | the owner's approval; status `done`; `ticket close` | passed: approved by the owner on 2026-12-12; status `done`; closed and merged at `9bddbe1a` |
 
 ## Product-Owner Decisions
 
