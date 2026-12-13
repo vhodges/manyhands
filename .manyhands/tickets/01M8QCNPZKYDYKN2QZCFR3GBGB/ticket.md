@@ -3,8 +3,6 @@ slug: vh-gpypt
 queue: implementation
 priority: 3
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-13T23:13:58Z
 id: 01M8QCNPZKYDYKN2QZCFR3GBGB
 title: Bitbucket Cloud's ssh.bitbucket.org remote is not recognised, so pull-request mode builds no link
 type: gap
