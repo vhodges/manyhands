@@ -679,6 +679,45 @@ fn content_comment_list_indents_each_depth_and_never_prints_bodies() {
 }
 
 #[test]
+fn content_comment_list_caps_indentation_and_shows_deeper_levels_as_numbers() {
+    let comment = CommentDto {
+        id: Some("01ARZ3NDEKTSV4RRFFQ69G5FE0".into()),
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".into(),
+        parent_id: None,
+        author: Some("Ada".into()),
+        created_at: Some("2026-10-19T12:00:00Z".into()),
+        body: None,
+        path: ".manyhands/comments/comment.md".into(),
+        unknown_metadata: serde_json::Map::new(),
+        problems: vec![],
+        depth: 0,
+    };
+    let depths = [COMMENT_INDENT_LEVELS, COMMENT_INDENT_LEVELS + 1, 20_000];
+    let data = CommentListDto {
+        items: depths
+            .iter()
+            .map(|&depth| CommentDto {
+                depth,
+                ..comment.clone()
+            })
+            .collect(),
+        complete: true,
+        context: content_context(),
+        index: content_index(IndexState::Current),
+    };
+    let output = comment_list(&data);
+    let lines: Vec<_> = output.stdout.lines().collect();
+    let indent = " ".repeat(2 * COMMENT_INDENT_LEVELS as usize);
+    assert!(lines[0].starts_with(&format!("{indent}01ARZ")));
+    assert!(lines[1].starts_with(&format!(
+        "{indent}[depth {}] 01ARZ",
+        COMMENT_INDENT_LEVELS + 1
+    )));
+    assert!(lines[2].starts_with(&format!("{indent}[depth 20000] 01ARZ")));
+    assert!(lines.iter().all(|line| line.len() < 200));
+}
+
+#[test]
 fn content_empty_lists_and_each_index_and_incomplete_condition_have_exact_notes() {
     for (state, note) in [
         (IndexState::Current, None),
