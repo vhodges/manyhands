@@ -5,7 +5,7 @@ wave: '07'
 id: 01M9QRSTZ0WAXBS3GVBD8RDFZ2
 title: Fix the flake's source filter and pin a stable Manyhands build in Devenv for the factory
 type: task
-status: in_progress
+status: review
 project: manyhands
 team: core
 manyhands_managed: true
