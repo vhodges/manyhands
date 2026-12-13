@@ -171,7 +171,7 @@ This repository's own factory is the workflow that its prompts and skills assume
 | Agent | Harness, model | May set | Takes, from the `implementation` queue |
 | --- | --- | --- | --- |
 | `implementer` | `claude`, `sonnet` | `implementing`, `waiting`, `review_ready` | `open`, `implementing` and `changes_requested`; `waiting` once the dispatcher has seen a person's comment since this agent's last run on it |
-| `reviewer` | `opencode`, `openai/gpt-6.2-sol` | `review_passed`, `changes_requested` | `review_ready` |
+| `reviewer` | `opencode`, `openai/gpt-6.1-sol` | `review_passed`, `changes_requested` | `review_ready` |
 | `closer` | `claude`, `sonnet` | `merge_ready`, `changes_requested` | `merge_approved` |
 
 A ticket goes `open`, `implementing` (or `waiting`, when the implementer needs a person), `review_ready`, `review_passed`, then a person sets `merge_approved`, the closer checks and sets `merge_ready`, and the dispatcher closes the ticket. Each prompt names the role, the ticket, the worktree, `AGENTS.md`, the `working-on-a-ticket` skill's "Factory mode" by its path, and a signature line the agent ends each comment with. The workflow file, whole:
