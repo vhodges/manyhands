@@ -15,6 +15,8 @@ type: cycle
 status: done
 project: manyhands
 team: core
+closed_at: 2026-12-13T00:41:28Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
