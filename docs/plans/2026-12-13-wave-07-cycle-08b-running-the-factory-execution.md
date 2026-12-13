@@ -40,7 +40,21 @@ None yet beyond the design's R-1 to R-26.
 - Over SSH, inside the checkout's shell: `manyhands-cli` is `/nix/store/kk17nznyha9a1c6k5bbmcisvw74g6lvx-manyhands-cli-0.2.2/bin/manyhands-cli` (the pin); Claude Code 2.1.291; OpenCode v2.2.1; `bwrap`, `pasta`, `ip`, `devenv` (2.4.1), `opencode` and `claude` all resolve under `/nix/store`.
 - `factory check` before setup ([evidence](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task2-factory-check-before-setup.json)): every sandbox row and the eleven probes `ok`; `harness:claude`, `harness:codex` and `harness:opencode` `ok` (each program answered `--version` in a harness sandbox: design U-5 settled for the dispatcher's `PATH`); the three logins `missing`; `key` `skipped` (not set up); `nix_daemon` `ok` because no `factory.toml` says `true` yet; `ready` false.
 
-Task 3 follows.
+### Task 3: `factory.toml`, setup, logins and approval
+
+- The owner ran `factory setup` once: the factory directory and its `clones`, `data`, `logs` folders made 0700 and a commented `factory.toml` written 0600; it stopped at `invalid_configuration` (`operator`, `repository` missing), as expected.
+- Worker names chosen by the owner, 2026-12-13: computing pioneers, without spaces; the agent picked `Hopper` (implementer), `Dijkstra` (reviewer) and `Lovelace` (closer) (R-6 amended).
+- The agent wrote `factory.toml` over SSH after the owner's OK (decision 17), keeping mode 0600 ([evidence](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task3-factory.toml)). `factory check` then read `nix_daemon` `ok` because "the Nix daemon says the operator is not trusted".
+- The owner: `factory login --harness claude` kept a token (`login:claude` `ok`). `factory login --harness opencode` (method "Codex device code (legacy)") answered `unlock_failed`, "the sign-in left no login that can be kept": see Findings, F-1.
+- The owner: `factory setup --key ~/.ssh/id_ed25519` registered and selected key `01M9QX8ZYPP5EX1HHRNX63NYYQ` and stopped at `clone_missing` with the `git clone` command; the owner ran it; setup again (host and CI rule approved at the terminal): repository `manyhands` `state=ready`.
+- `factory approve` listed exactly the four definition files, each `added` ([evidence](2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/task3-factory-approve-list.json)); each digest equals the BLAKE3 of the file on main (`b3sum` of `git show origin/main:<path>`): closer `6709b4c7…`, implementer `9f0ab842…`, reviewer `38b2c3f6…`, workflow `1362ffe7…`. The owner approved all four with `--digest`; the list is then empty.
+- `factory check` after approval: `ready` true; `key` `ok` ("the key needs no passphrase, and every repository's host is approved"); `login:claude` `ok`; `login:opencode` `missing`; `definitions:manyhands` `ok`, "served by implementer, closer; reviewer is paused, its harness is not one this machine can run" (no OpenCode login yet).
+
+### Owner decisions in execution
+
+- 22 (2026-12-13): named edits E-2 and E-3 approved (`factory::login_tests::the_host_keeps_what_it_redacts` and `::the_login_is_kept`, rows and cases added).
+- 23 (2026-12-13): the OpenCode fix's test gate is the static gates and the login tests by name, not the whole fast tier; the end-of-Cycle full suite covers the rest.
+- 24 (2026-12-13): finish setup and approval, and start the factory only once OpenCode is signed in.
 
 ## Runs
 
@@ -67,6 +81,8 @@ The design's Part G, one row per item, filled as the runs show it.
 Defects and gaps the runs and this Cycle's planning show, each with its ticket ID once filed.
 
 - Planning: the flake's source filter leaves out the JSON the CLI compiles in (fixed in Task 1's ticket).
+- F-1, Task 3: every real OpenCode login is refused. Root cause (systematic debugging): the login stage's sign-in and export both exited 0, and `factory login` refused the export because it was not a JSON object (`src/factory/login.rs:641`). OpenCode 2.2.1's `--standalone auth export` prints a JSON list of credential records (`[]` with none stored, checked in a scratch home; a real sign-in by the owner in a throwaway home printed `list` of 1 record with keys `id`, `integrationID`, `label`, `active`, `value` {`type`, `methodID`, `refresh`, `access`, `expires`, `metadata`}). `KeptLogin::read` (`:162`) and the RFC's Cycle 07b amendment assumed an object too; Cycle 07b's scripted tests printed an object and its real run never kept an OpenCode login. Fixed by vh-dwg5b (`01M9QXCBJHWZWHWNPPBQB7XQHB`, R-7): red (E-2 refused the list shape, E-3's sign-in errored), fix `19fe891d`, green (`factory::login_tests::` 5 passed, `login_answers_each_case_of_its_design` passed; fmt, clippy and check clean). Pin moved in the same ticket (`921a646f`: `devenv.yaml` to `19fe891d`; `devenv.lock` changed that revision only; the shell's `manyhands-cli` is `/nix/store/2q5yncsd6dmfdzfpl8j2qm0gj3qzd990-manyhands-cli-0.2.2`, which holds the new refusal text, the old pin not); a test comment corrected after review (`510f4e7f`). Independent review (Sonnet): no Blocking or Important; Minor: the stale comment (fixed), a non-credential list pinned only through `KeptLogin::read` (left; same function). The owner approved; `ticket close` merged it at `4790b8fb` (published); `19fe891d` is reachable from main. Open until the first reviewer run: that OpenCode's `auth import` takes the list it exports.
+- Task 3: the owner's own OpenCode service held its managed port (49374) and a plain `opencode auth export` could not start it; `--standalone` works. Not a factory problem.
 - Planning: `skills/manyhands-factory/SKILL.md:286` (the operator resolves a park in the factory clone) and `:299` (never run Git in the factory's clones) disagree (design R-24); to file in Task 15.
 
 ## After-merge suite
