@@ -583,6 +583,27 @@ pub(in super::super) fn end_parent_row(
     }
     Ok(())
 }
+/// Ends the parent's own reservation row, when it has one, `interrupted`, for
+/// a parent that is not ended: a stop for the operator past the checkpoint
+/// leaves the operation unfinished and its slot holding nothing, as a process
+/// lost at the stop would. Its identity is checked and its epoch raised, as
+/// `end_parent_row` does; `restart_remote_lifecycle` takes the slot again for
+/// the same operation. Only the parent's own slot, never a child's.
+pub(in super::super) fn interrupt_parent_row(
+    tx: &Transaction<'_>,
+    id: i64,
+    op: OperationId,
+) -> Result<(), RepositoryError> {
+    if let Some(remote) = state::read_operation(tx, id, op)? {
+        validate_remote_identity(tx, id, op, &remote.target, remote.priority)?;
+        let epoch = remote
+            .owner_epoch
+            .checked_add(1)
+            .ok_or_else(state::recovery_required)?;
+        tx.execute("UPDATE remote_operation_records SET phase='interrupted',outcome='repository_unavailable',owner_epoch=?2,cancel_requested=0,yield_requested=0,updated_at=max(updated_at,?3) WHERE id=?1",params![remote.id,epoch,now()]).map_err(|_|state::recovery_required())?;
+    }
+    Ok(())
+}
 /// Supersedes `old`, which the caller has proved supersedable. Supersession
 /// is terminal for its owner: only the parent's own slot is released,
 /// atomically with replacing the parent, never a child's slot.

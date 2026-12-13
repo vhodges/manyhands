@@ -9,8 +9,9 @@
 use std::path::PathBuf;
 
 use manyhands::{
-    drafts::{DraftBase, DraftFields, DraftTarget, ItemKind},
-    repository::{ItemDto, RelationshipWrite},
+    canonical,
+    drafts::{DraftBase, DraftFields, DraftTarget, ItemKind, priority_of},
+    repository::{ItemDto, RelationshipWrite, TicketFieldsWrite},
     results::{CheckpointEffect, Outcome, ResultCode},
 };
 
@@ -88,6 +89,72 @@ pub(crate) fn parent_write(
     }
 }
 
+/// A ticket's `queue`, `priority` and `assignee` writes (Part C, R-7).
+///
+/// With a `base` (a save), each field follows `parent_write`'s rule over
+/// the two values: `Unchanged` when equal, `Clear` when mine is `None`,
+/// `Set` otherwise. Without one (a create) a present field is `Set` and an
+/// absent one `Unchanged`, never `Clear`. `None` when a value to be set
+/// fails its check, so no command is built; nothing invalid reaches the
+/// library. A document's or a comment's fields write nothing; a base of
+/// another kind than `mine` builds nothing.
+pub(crate) fn fields_write(
+    mine: &DraftFields,
+    base: Option<&DraftFields>,
+) -> Option<TicketFieldsWrite> {
+    let DraftFields::Ticket {
+        queue,
+        priority,
+        assignee,
+        ..
+    } = mine
+    else {
+        return Some(TicketFieldsWrite::default());
+    };
+    let before = match base {
+        None => None,
+        Some(DraftFields::Ticket {
+            queue,
+            priority,
+            assignee,
+            ..
+        }) => Some((queue, priority, assignee)),
+        Some(_) => return None,
+    };
+    Some(TicketFieldsWrite {
+        queue: field_write(
+            queue.as_deref(),
+            before.map(|(queue, ..)| queue.as_deref()),
+            |text| canonical::is_valid_queue(text).then(|| text.to_owned()),
+        )?,
+        priority: field_write(
+            priority.as_deref(),
+            before.map(|(_, priority, _)| priority.as_deref()),
+            priority_of,
+        )?,
+        assignee: field_write(
+            assignee.as_deref(),
+            before.map(|(.., assignee)| assignee.as_deref()),
+            |text| canonical::is_valid_identity(text).then(|| text.to_owned()),
+        )?,
+    })
+}
+
+/// One field's write: `before` is `None` for a create, else the base's
+/// text. `None` when the text to set fails `parse`.
+fn field_write<T>(
+    mine: Option<&str>,
+    before: Option<Option<&str>>,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<RelationshipWrite<T>> {
+    match (mine, before) {
+        (None, None) => Some(RelationshipWrite::Unchanged),
+        (_, Some(base)) if mine == base => Some(RelationshipWrite::Unchanged),
+        (None, Some(_)) => Some(RelationshipWrite::Clear),
+        (Some(text), _) => parse(text).map(RelationshipWrite::Set),
+    }
+}
+
 /// The command that saves `fields` over `base`, for `target`. `None` when
 /// the base is unverified (it has no observation to send), for a
 /// comment's draft, and for fields of another kind than the target's.
@@ -120,6 +187,9 @@ pub(crate) fn save_intent(
                 status,
                 project,
                 team,
+                queue: _,
+                priority: _,
+                assignee: _,
                 deps,
                 parent,
                 body,
@@ -140,6 +210,7 @@ pub(crate) fn save_intent(
             body: body.clone(),
             deps: deps_write(deps, base_deps),
             parent: parent_write(parent.as_ref(), base_parent.as_ref()),
+            fields: fields_write(fields, Some(&base.fields))?,
             observation,
         }),
         _ => None,

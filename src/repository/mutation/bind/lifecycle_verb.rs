@@ -22,7 +22,7 @@ use super::super::super::{
     super::{
         AuthoringKind, BranchAnswer, BranchClosureOutcome, BranchPromotionOutcome,
         CloseTicketRequest, ClosureAction, ClosureBlocker, ClosureExpectation, ClosureRecording,
-        ClosureWithdrawalPreflight, ConfigurationInspection, DocumentPromotionError,
+        ClosureTips, ClosureWithdrawalPreflight, ConfigurationInspection, DocumentPromotionError,
         DocumentPromotionOutcome, DocumentPromotionPreflight, DocumentPromotionPreview,
         DocumentPromotionResult, ItemDtoKind, OperationId, PathChange, PlannedCleanup,
         PlannedClosure, PlannedIntegration, PlannedPublication, PreviewDocumentPromotionRequest,
@@ -476,6 +476,38 @@ fn called_of(result: Result<TicketClosureResult, TicketClosureError>) -> Result<
             TicketClosureError::RecoveryRequired => Stop::RecoveryRequired,
         }),
     }
+}
+
+/// The factory's close: `Close::call` against `tips` and no other commits.
+/// Only the factory's binding calls it (the verb's `call` has fixed
+/// parameters).
+#[allow(clippy::too_many_arguments)] // `LifecycleVerb::call`'s, with the tips.
+pub(super) fn close_expecting(
+    session: &dyn Session,
+    service: &RepositoryService,
+    root: PathBuf,
+    operation_id: OperationId,
+    item_id: ItemId,
+    expected: [u8; 32],
+    tips: ClosureTips,
+    request_id: RequestId,
+    progress: &mut dyn RunObserver,
+) -> Option<Result<Called, Stop>> {
+    let result = session.close_ticket_expecting(
+        service,
+        CloseTicketRequest {
+            root,
+            operation_id,
+            item_id,
+            expected: ClosureExpectation::from_bytes(expected),
+            approval: None,
+            confirmed_identity: None,
+        },
+        tips,
+        request_id,
+        progress,
+    )?;
+    Some(called_of(result))
 }
 
 impl LifecycleVerb for Promote {

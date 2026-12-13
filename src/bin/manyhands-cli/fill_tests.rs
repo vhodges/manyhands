@@ -1,6 +1,8 @@
 use super::*;
 use crate::input::Tristate;
-use manyhands::repository::{IndexState, IndexStateDto, ItemContextDto, ItemContextKind};
+use manyhands::repository::{
+    IndexState, IndexStateDto, ItemContextDto, ItemContextKind, TicketFieldsDto,
+};
 
 fn item() -> ItemDto {
     ItemDto {
@@ -12,6 +14,7 @@ fn item() -> ItemDto {
         status: None,
         project: None,
         team: None,
+        fields: TicketFieldsDto::default(),
         closure: None,
         slug: None,
         parent: None,

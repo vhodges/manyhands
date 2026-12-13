@@ -13,13 +13,14 @@ use super::super::{
     RepositoryErrorKind, RepositoryOperation, RepositoryService, cache_read_guard,
     cache_write_guard, open_registry_read_only,
     recovery::{FinalKind, JournalRow, KEY_REGISTRY_CHANGES_TABLE, PendingOperation, has_table},
+    transport::agent_holds,
 };
 use super::{
-    GeneratedKeyDeletionPreflight, KeyMaterialPhase, KeyRegistryAction, KeyRegistryChange,
-    KeyRegistryMark, KeyRegistrySetting, MarkedRegistryChange, PrivateKeySourceState,
-    PublicKeyMetadataState, RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId,
-    SharedKeyOwnership, SharedKeyRegistration, SharedKeySelectionOutcome,
-    UnregisterSharedKeyOutcome,
+    GeneratedKeyDeletionPreflight, KeyMaterialPhase, KeyReadiness, KeyRegistryAction,
+    KeyRegistryChange, KeyRegistryMark, KeyRegistrySetting, MarkedRegistryChange,
+    PrivateKeySourceState, PublicKeyMetadataState, RegisterSharedKeyOutcome,
+    RegisterSharedKeyRequest, SharedKeyId, SharedKeyOwnership, SharedKeyRegistration,
+    SharedKeySelectionOutcome, UnregisterSharedKeyOutcome, source_may_need_passphrase,
 };
 
 const MAX_OPENSSH_PUBLIC_KEY_FILE_BYTES: u64 = 16 * 1024;
@@ -363,6 +364,38 @@ impl RepositoryService {
             Ok(registrations)
         })
         .map_err(|_| unavailable())?
+    }
+
+    /// Whether the selected key can be used without a prompt, judged now:
+    /// the key's file is looked at as it is at this call, not as it was when
+    /// the key was registered.
+    ///
+    /// `Unreadable` when the file is not a file; `Unattended` when it is an
+    /// OpenSSH key without a passphrase; otherwise `HeldByAgent` when the
+    /// service's agent holds it, else `NeedsPassphrase`. The agent is asked
+    /// only about a key that may have a passphrase, and only for its
+    /// identities: no remote is contacted, nothing is signed and nothing is
+    /// written. The key file is read for its cipher name only.
+    pub fn selected_key_readiness(&self) -> Result<KeyReadiness, RepositoryError> {
+        let Some(selected) = self
+            .list_shared_keys()?
+            .into_iter()
+            .find(|registration| registration.selected)
+        else {
+            return Ok(KeyReadiness::NoneSelected);
+        };
+        let path = selected.private_key_path;
+        Ok(
+            if private_key_source_state(&path) != PrivateKeySourceState::Available {
+                KeyReadiness::Unreadable
+            } else if !source_may_need_passphrase(&path) {
+                KeyReadiness::Unattended
+            } else if agent_holds(self.agent_socket.as_deref(), &path) {
+                KeyReadiness::HeldByAgent
+            } else {
+                KeyReadiness::NeedsPassphrase
+            },
+        )
     }
 
     pub fn preflight_generated_key_deletion(

@@ -18,6 +18,7 @@ use std::{
 
 use gpui_kit::{Context, Task};
 use manyhands::{canonical::ItemId, repository::ItemListDto, results::ResultCode};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::Workspace;
 use crate::desktop::{
@@ -55,6 +56,9 @@ type Key = (RepoKey, ItemId);
 #[derive(Default)]
 pub(super) struct ShareTitles {
     titles: BTreeMap<Key, String>,
+    /// The latest `changed_at` any list read showed of an item, which a
+    /// Clean up… offer for it does not outlive (LP6).
+    changed: BTreeMap<Key, OffsetDateTime>,
     tries: BTreeMap<Key, Tries>,
     /// One running job per repository.
     reads: HashMap<RepoKey, Task<()>>,
@@ -62,6 +66,33 @@ pub(super) struct ShareTitles {
 }
 
 impl ShareTitles {
+    /// Keeps what a list read of `root` showed: each item's title, and its
+    /// `changed_at`, which only moves later (LP6).
+    pub(super) fn learn(&mut self, root: &RepoKey, list: &ItemListDto) {
+        for item in &list.items {
+            let Some(id) = item.id.as_deref().and_then(|id| id.parse::<ItemId>().ok()) else {
+                continue;
+            };
+            if let Some(at) = item
+                .changed_at
+                .as_deref()
+                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+            {
+                let held = self.changed.entry((root.clone(), id.clone())).or_insert(at);
+                *held = (*held).max(at);
+            }
+            if let Some(title) = &item.title {
+                self.titles.insert((root.clone(), id), title.clone());
+            }
+        }
+    }
+
+    /// The latest `changed_at` a list read showed of the item `id` of
+    /// `root`, when one did.
+    pub(super) fn changed_of(&self, root: &str, id: &ItemId) -> Option<OffsetDateTime> {
+        self.changed.get(&(root.to_owned(), id.clone())).copied()
+    }
+
     /// Whether a read of `key` is worth making.
     fn unknown(&self, key: &Key) -> bool {
         !self.titles.contains_key(key)
@@ -82,19 +113,21 @@ impl Workspace {
             .cloned()
     }
 
-    /// Remembers the titles of the items a list read of `root` gave. A
-    /// title is a fact, so a list that is no longer wanted teaches it too.
+    /// The latest `changed_at` a list read of `root` showed of the item
+    /// `id`, when one did (LP6).
+    pub(in crate::desktop::view) fn changed_at(
+        &self,
+        root: &str,
+        id: &ItemId,
+    ) -> Option<OffsetDateTime> {
+        self.share_titles.changed_of(root, id)
+    }
+
+    /// Remembers the titles of the items a list read of `root` gave, and
+    /// when each last changed. A title is a fact, so a list that is no longer
+    /// wanted teaches it too.
     pub(super) fn learn_titles(&mut self, root: &RepoKey, list: &ItemListDto) {
-        for item in &list.items {
-            let (Some(id), Some(title)) = (item.id.as_deref(), &item.title) else {
-                continue;
-            };
-            if let Ok(id) = id.parse::<ItemId>() {
-                self.share_titles
-                    .titles
-                    .insert((root.clone(), id), title.clone());
-            }
-        }
+        self.share_titles.learn(root, list);
     }
 
     /// Forgets every repository not in `roots`: its titles and tries, and
@@ -102,6 +135,7 @@ impl Workspace {
     pub(super) fn retain_titles(&mut self, roots: &[RepoKey]) {
         let titles = &mut self.share_titles;
         titles.titles.retain(|(root, _), _| roots.contains(root));
+        titles.changed.retain(|(root, _), _| roots.contains(root));
         titles.tries.retain(|(root, _), _| roots.contains(root));
         titles.reads.retain(|root, _| roots.contains(root));
     }

@@ -1166,6 +1166,52 @@ fn context_reports_invalid_comment_relationships_and_cycles() {
     assert_eq!(context.items.len(), 3);
 }
 
+/// Every reader of a comment thread recurses once per level of replies, or
+/// did, and each run of the factory can lengthen a chain by a thousand. The
+/// sources are given tip first, the order in which the cycle detector's walk
+/// is longest. On a stack that small a recursion per comment aborts the
+/// process, so a red run is a crash, not a failed assertion.
+#[test]
+fn a_reply_chain_twenty_thousand_deep_is_validated_and_ordered_on_a_small_stack() {
+    const LENGTH: usize = 20_000;
+    let ticket = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    let id = |index: usize| format!("01ARZ3NDEK{index:016}");
+    let mut sources = vec![(PathBuf::from(ticket_path(ticket)), ticket_source(ticket))];
+    for index in (0..LENGTH).rev() {
+        let parent = index.checked_sub(1).map(id);
+        sources.push((
+            PathBuf::from(comment_path(ticket, &id(index))),
+            comment(
+                &id(index),
+                ticket,
+                parent.as_deref(),
+                "2026-09-30T12:00:00Z",
+            ),
+        ));
+    }
+
+    let (problems, order) = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let context = validate_context(sources);
+            let threads = ordered_comment_threads(&context);
+            let mut order = Vec::new();
+            let mut level = &threads;
+            while let Some(thread) = level.first() {
+                assert_eq!(level.len(), 1);
+                order.push(thread.comment.id.to_string());
+                level = &thread.replies;
+            }
+            (context.problems.len(), order)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    assert_eq!(problems, 0);
+    assert_eq!(order, (0..LENGTH).map(id).collect::<Vec<_>>());
+}
+
 #[test]
 fn context_excludes_descendants_of_nonconforming_comments() {
     let document = "01ARZ3NDEKTSV4RRFFQ69G5FAV";

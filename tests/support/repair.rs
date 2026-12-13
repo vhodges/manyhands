@@ -338,6 +338,7 @@ pub fn repair_data(envelope: &Envelope<MutationDataDto>) -> &RepairMutationDto {
         Some(MutationDataDto::Setup(_)) => panic!("a setup's data"),
         Some(MutationDataDto::SetupPoll(_)) => panic!("a setup poll's data"),
         Some(MutationDataDto::SetupCancel(_)) => panic!("a setup cancellation's data"),
+        Some(MutationDataDto::DefinitionWrite(_)) => panic!("a definition write's data"),
         Some(MutationDataDto::PollPolicy(_))
         | Some(MutationDataDto::Poll(_))
         | Some(MutationDataDto::PollRetirement(_)) => {

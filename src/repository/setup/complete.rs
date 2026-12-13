@@ -219,6 +219,7 @@ fn finish_record(
                 repository,
                 root,
                 RepositoryOperation::SetPublicationRemote,
+                crate::repository::Publication::On,
             )?;
         }
         // 3. One registry transaction: the request, if still accepted, then

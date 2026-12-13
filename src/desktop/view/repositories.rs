@@ -39,8 +39,8 @@ use crate::desktop::{
         navigation::RepositoryEntry,
         polling::{Phase, Reason},
         repository_state::{
-            MenuItem, RepoFacts, RepoState, check_all_applies, menu_items, repository_state,
-            repository_tooltip,
+            MenuItem, RepoFacts, RepoState, check_all_applies, menu_items, offered_link,
+            repository_state, repository_tooltip,
         },
         stamp::RepoKey,
     },
@@ -165,6 +165,23 @@ pub(crate) fn each_repository<R>(
             f(&facts)
         })
         .collect()
+}
+
+/// The pull request link the row of `root` offers: its pending setup's, as
+/// the scheduler's last inspection read it, while the setup is the list's own.
+pub(crate) fn setup_link(
+    workspace: &Workspace,
+    root: &RepoKey,
+    cx: &App,
+) -> Option<manyhands::repository::PullRequestDto> {
+    each_repository(workspace, cx, |facts| {
+        (facts.entry.key() == root)
+            .then(|| offered_link(facts.entry, facts.schedule).cloned())
+            .flatten()
+    })
+    .into_iter()
+    .flatten()
+    .next()
 }
 
 /// The repositories Check all takes, in list order (R-13): the roots of
