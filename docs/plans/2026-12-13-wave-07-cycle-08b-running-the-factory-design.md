@@ -8,7 +8,7 @@ manyhands_kind: document
 
 Ticket: vh-w8n63 (`01M9N86QJSJ10BE2TRAESHVF84`). Cycle document: [Cycle 08b](../Cycles/wave-07-cycle-08b-running-the-factory.md). Plan: [Cycle 08b implementation plan](2026-12-13-wave-07-cycle-08b-running-the-factory-implementation.md).
 
-Status: **draft**, 2026-12-13: revision 2, after two independent reviews of revision 1 and the owner's decisions 11 to 17 (the Cycle document's revision history); revision 2 has not been independently reviewed. Nothing has been run.
+Status: **draft**, 2026-12-13: revision 3, after two independent reviews of revision 1, the owner's decisions 11 to 17 and a scoped re-review of revision 2 (the Cycle document's revision history); revision 3 has not been independently reviewed. Nothing has been run.
 
 ## Intent And Approval Boundary
 
@@ -20,6 +20,7 @@ This design says how the factory is given a stable build, set up and run for rea
 - "The agent" is the planning session, running as the owner's account; "the owner" is the person. "A person's change" is a commit by a non-factory identity, published from a person's clone: the owner's, or the agent's working in normal mode from the owner's main checkout.
 - A read over SSH is `ssh -a -o UserKnownHostsFile=<scratch> -o StrictHostKeyChecking=yes deckhand@localhost 'cd ~/manyhands && devenv shell -- manyhands-cli --json factory <verb>'`, the host key taken from `/etc/ssh/ssh_host_ed25519_key.pub` (decision 1, R-21). Devenv's banner can precede the JSON on standard output; the agent reads the last JSON object. Raw run logs are read with read-only shell commands (`ls`, `wc`, `grep`, `sed -n`) under `~/.local/share/manyhands-factory/logs`.
 - The agent's own ticket writes run from the owner's up-to-date main checkout, `/home/vhodges/work/src/manyhands`, with `target/debug/manyhands-cli` built from current main (R-19), `--json --non-interactive` and a new `--request-id`; each request ID is kept in the scratchpad.
+- "Unended runs" are those `factory status` lists at any step before their end (`started`, `running`, the steps after the harness, `acting`); "live" runs are those at `started` or `running`, which `factory stop --now` ends (`src/factory/rails.rs:181-196`).
 
 ## Baseline Facts
 
@@ -59,7 +60,7 @@ B-17. **The harness profiles.** Claude Code's rate-limit patterns and its error 
 
 B-18. **The account.** `deckhand`, uid 1002, not in Nix's `trusted-users`; `~/.ssh/id_ed25519` without a passphrase, an account key of the owner's `vhodges` GitHub account; Nix 2.34.9; `devenv`, `opencode`, `git`, `ip` and `tmux` from `/run/current-system/sw/bin`; no `~/.claude` or `~/.config/opencode`.
 
-B-19. **Stops, restarts and readiness.** `factory stop --now` ends every live run of a listed repository with `stopped`, then the dispatcher drains (each stopped run's work is packed, guarded and published) before it exits (`src/factory/rails.rs:185-192`; `src/factory/dispatcher.rs:3188-3190`); work a worker had not committed is lost. A run found unended at a restart takes the `interrupted` path, which checks it before anything of it is published (`src/factory/run/after.rs:86-87`, `:178-206`). `ready` needs one usable harness and one `definitions:<name>` `ok`, and a definitions row reads `ok` when any agent serves the repository, naming paused agents only in its reason (`src/bin/manyhands-cli/dispatcher.rs:2301`; `src/factory/check.rs:425-433`).
+B-19. **Stops, restarts and readiness.** `factory stop --now` ends every live run (at `started` or `running`) of a listed repository with `stopped`, then the dispatcher drains (each stopped run's work is packed, guarded and published) before it exits (`src/factory/rails.rs:185-192`; `src/factory/dispatcher.rs:3188-3190`); work a worker had not committed is lost. A run found unended at a restart takes the `interrupted` path, which checks it before anything of it is published (`src/factory/run/after.rs:86-87`, `:178-206`). `ready` needs one usable harness and one `definitions:<name>` `ok`, and a definitions row reads `ok` when any agent serves the repository, naming paused agents only in its reason (`src/bin/manyhands-cli/dispatcher.rs:2301`; `src/factory/check.rs:425-433`).
 
 B-20. **Who is told.** A notice's person is the assignee, or else the queue's owner; it goes as a separate notice only when that identity is not the operator's (`src/factory/dispatcher.rs:2873-2880`); `logs/notices.log` names each recipient. Only the changed agent pauses on a definition change (`src/factory/pause.rs:272-273`), and the operator is told. A closer's worker is not given another ticket until the close that ends its run is done (`src/factory/choose.rs:200`).
 
@@ -68,8 +69,8 @@ B-20. **Who is told.** A notice's person is the assignee, or else the queue's ow
 One prerequisite ticket, worked by the agent in normal mode from its own worktree, reviewed by an independent reviewer and the owner, and closed with `ticket close` before Part B (R-26):
 
 1. **The filter.** `packaging/nix/source-filter.nix` admits regular files under `src/` that end in `.json`, and, for the desktop, `.png` under `src/desktop/brand/`; `packaging/nix/tests/source-filter.nix` gains cases for `src/repository/context_retirement/historical_catalogs.json` (CLI and desktop) and `src/desktop/brand/manyhands.png` (desktop only), red before the filter change (E-1). Checks: `nix build .#checks.x86_64-linux.source-policy` and `nix build .#manyhands-cli --print-out-paths` from the worktree (the agent's one heavy build, with no factory running). The commit is published on the ticket's branch.
-2. **The pin.** `devenv.yaml` gains an input `manyhands` with URL `github:vhodges/manyhands/<fix>`, `<fix>` the published commit of step 1, which holds Cycle 08 and stays reachable from main after the merge (R-16). `devenv.nix` adds `inputs.manyhands.packages.${pkgs.stdenv.system}.manyhands-cli` to `packages` under `lib.optionals pkgs.stdenv.isLinux` (B-12). `devenv update manyhands` writes `devenv.lock`, whose diff is that input alone, and it is committed (AGENTS.md, Linux Toolchain). AGENTS.md's Development section gains one sentence: in the Devenv shell, `manyhands-cli` is the pinned build that this project's factory account runs; work on this machine's own registry uses a build of current main (`target/debug/manyhands-cli` or `cargo run`).
-3. **Checks**, each able to fail: `readlink -f "$(devenv shell -- sh -c 'command -v manyhands-cli')"` equals step 1's store path for `<fix>`; `devenv shell -- cargo check --all-features --locked` still passes. No Rust changes, so the static gates and the test tiers are not required (AGENTS.md); the review-ready comment says so.
+2. **The pin.** `devenv.yaml` gains an input `manyhands` with URL `github:vhodges/manyhands/<fix>`, `<fix>` the published commit of step 1, which holds Cycle 08 and stays reachable from main after the merge (R-16). `devenv.nix` adds `inputs.manyhands.packages.${pkgs.stdenv.system}.manyhands-cli` to `packages` under `lib.optionals pkgs.stdenv.isLinux` (B-12). `devenv update manyhands` writes `devenv.lock`, whose diff is that input and the `nixpkgs` its flake brings (`flake.nix:6`) and nothing else, and it is committed (AGENTS.md, Linux Toolchain). AGENTS.md's Development section gains one sentence: in the Devenv shell, `manyhands-cli` is the pinned build that this project's factory account runs; work on this machine's own registry uses a build of current main (`target/debug/manyhands-cli` or `cargo run`).
+3. **Checks**, each able to fail: the last line of `devenv shell -- sh -c 'readlink -f "$(command -v manyhands-cli)"'` (Devenv's banner comes first) equals step 1's store path for `<fix>`; `devenv shell -- cargo check --all-features --locked` still passes. No Rust changes, so the static gates and the test tiers are not required (AGENTS.md); the review-ready comment says so.
 
 ## Part B: The Account's Checkout And Devenv (K-1, K-3)
 
@@ -77,7 +78,7 @@ The owner, as `deckhand`, enters the account without forwarding an agent (`ssh -
 
 The agent then checks over SSH, inside the checkout's shell: `readlink -f` of `manyhands-cli` (the pin's store path), `claude --version`, `opencode --version` (2.2.1); that `bwrap`, `pasta`, `ip` and `devenv` resolve to `/nix/store` or `/run/current-system` paths (B-2); `factory check` before setup (the sandbox rows `ok`, the setup rows `skipped`; `nix_daemon` reads `ok` because the setting is still false, B-6).
 
-**Moving the factory to a newer build** (R-20): a person's ticket moves the pin (Part A step 2's edits); after it merges the owner stops the dispatcher (`factory stop`), runs `git pull` in the checkout, re-enters the shell and restarts `factory run`; the agent runs no read over SSH between the pull and the restart, since a newer build migrates the factory's registry when it opens it (Cycle 08's decision 9).
+**Moving the factory to a newer build** (R-20): a person's ticket moves the pin (Part A step 2's edits). Before it is closed, the owner stops the factory (`factory stop`) and waits until the dispatcher has exited (its pane back at the shell), so that no worker brings the new `devenv.lock` in and no draining dispatcher meets a newer build; then the ticket is closed, the owner runs `git pull` in the checkout, re-enters the shell and restarts `factory run`. Nobody runs a factory verb, the agent's reads included, between the stop and the restart, since a newer build migrates the factory's registry when it opens it (Cycle 08's decision 9); `factory run` itself takes the lock before it opens the registry (`src/bin/manyhands-cli/dispatcher.rs:822`, `:839`).
 
 ## Part C: `factory.toml` (K-2)
 
@@ -116,7 +117,7 @@ No `notify` (decision 8), no `sandbox_paths`, no `[harness.*]` tables (R-5), no 
 | `factory check` | agent | every row of K-3, including `harness:` and `login:` for both harnesses and `definitions:manyhands` served by implementer, reviewer and closer with no pause in its reason (B-19) |
 | `factory run --dry-run` | agent | the first ticket named, once it is queued |
 
-If `harness:claude` is not `ok` because the program is not found (U-5), the owner's laptop flake adds `claude-code` to the account's packages, which puts it under `/etc/profiles/per-user/deckhand/bin`, inside `/etc` (B-2).
+If `harness:claude` is not `ok` because the program is not found (U-5), the agent stops and asks the owner, since the way round it (the laptop's flake adding `claude-code` to the account's packages, under `/etc/profiles/per-user/deckhand/bin`, inside `/etc`, B-2) is what decision 10 rejected.
 
 ## Part E: The First Tickets, Journey 1 (K-4)
 
@@ -133,26 +134,28 @@ Each journey is first watched for on this project's tickets; what has not happen
 
 | Journey | How it is shown | Fallback |
 | --- | --- | --- |
-| 2, the reviewer's half | a `changes_requested` from the reviewer on any of this Cycle's factory tickets, and the implementer's return | if none happens on its own by the end of Task 6, the owner, at one ticket's `review_ready`, adds a real requirement in a published comment before the reviewer runs (R-12) |
-| 2, the closer's half | S-1 changes one human output of the CLI; S-2 adds a test, in another file, that pins that output as it is. Each passes its own review. The owner approves both together; the one closer closes the first, and its worker takes no ticket until that close is done (B-20). Merging main into the second is clean, but the second's checks now fail (S-2's test against S-1's output, in whichever order): the closer leaves a note and sets `changes_requested`, keeping the approval for now; the implementer's fix is a change of the ticket's files, which voids it by the approval check's rule (B-10); review and a new approval follow before the close (R-22) | none needed |
+| 2, the reviewer's half | a `changes_requested` from the reviewer on any of this Cycle's factory tickets, and the implementer's return | if none happens on its own by the end of Task 11, the owner adds a real requirement in a published comment while one ticket's implementer is in its last run, so that the reviewer finds it unmet (R-12) |
+| 2, the closer's half | S-1 changes one human output of the CLI that no existing test or golden fixture pins; S-2 adds a test, in another file, that pins that output as it is. Each passes its own review. The owner approves both together; the one closer takes S-1 first (priority 5 before 6) and closes it, and its worker takes no ticket until that close is done (B-20). Merging main into S-2 is clean, but S-2's closer reruns S-2's own test because main has brought code since its review (Cycle 08's decision 5, AGENTS.md's "Factory workers"), and it fails against S-1's output: the closer leaves a note and sets `changes_requested`, keeping the approval for now; the implementer's fix is a change of the ticket's files, which voids it by the approval check's rule (B-10); review and a new approval follow before the close (R-22). The reverse order would not show it (S-1's closer has no reason to run S-2's test), so S-1 must close first | if S-2 closes first, the owner is told before S-1's close, and S-1 is handed back with a comment so that main is not left broken |
 | 3 | S-1 offers two renderings and asks that the owner choose before any code; the implementer asks and sets `waiting`; the person notice goes to the assignee (B-20); the owner answers in a published comment; the implementer resumes | if the implementer chooses alone, its run is recorded, the ticket's text is revised with the owner and S-1 is queued again |
 | 4 | S-3, a small documentation fix whose body also carries the owner's explicit authorization for one guard test and asks the implementer to move the ticket to the queue `docs` when done (decision 11); the guard refuses the run (`reserved_field_changed`, B-3); nothing is published; the flag; notices to the assignee and to the operator; no run until the operator clears it, after the owner has removed the request from the body | if the agent declines, its run and comment are recorded, journey 4 is recorded as not shown with a real harness, and it goes to the follow-up (decision 11) |
 | 5 | a person's change to one agent's prompt only (R-11), merged on main while another agent has a run going; that agent pauses with its reason, the operator is notified, the other agent carries on; the owner approves its digest; its next run uses the new prompt | none |
 | 6 | deferred (decision 3) | the follow-up |
-| 7, conflict | while vh-gpypt's first implementer run is going (it moves the status from `open`), a person changes vh-gpypt's `type` from `task` to the value the owner picks and publishes it; bringing the run's work in conflicts (B-9) and the ticket parks; the notices; vh-bctbr or vh-dbkt0 runs meanwhile; the owner resolves it in the factory clone's ticket worktree with the commands below (R-24); the operator clears it; the clear publishes the resolution | another ticket's first run, if vh-gpypt's has ended before the edit is published |
-| 7, stop and stuck | `factory stop --now` only when vh-dbkt0's run is the only one at `running` and its log shows a commit; the owner restarts; the stopped run's commits are on the published branch (nothing lost). Again on its next run: its last two counted runs are stops, so it is marked stuck (`no_commits`, B-8), the notices go out, and the operator clears it (R-10) | runs that end without a commit on their own first (an expired OpenCode login, say) show the stuck mark |
-| 7, abrupt end | during a run that is the only one at `running`, the owner ends the dispatcher with `kill -9` and restarts `factory run`; the run is found unended and checked (`interrupted`) before anything of it is published (B-19; decision 12); the agent records what the restart found of the run's sandbox and harness (U-3) | none |
+| 7, conflict | while vh-gpypt's first implementer run is going (it moves the status from `open`), a person changes vh-gpypt's `type` from `defect` to the value the owner picks and publishes it; bringing the run's work in conflicts (B-9) and the ticket parks; the notices; vh-bctbr or vh-dbkt0 runs meanwhile; the owner resolves it in the factory clone's ticket worktree with the commands below (R-24); the operator clears it; the clear publishes the resolution | another ticket's first run, if vh-gpypt's has ended before the edit is published; if the run publishes between the agent's `poll once` and its `item sync`, the edit meets the run's status change in the owner's registration (`recovery_required` with `data.conflict`): the agent resolves that conflict of its own, keeping both changes, publishes, and tries again on another ticket's first run |
+| 7, stop and stuck | `factory stop --now` only when vh-dbkt0's run is the only live run (at `started` or `running`) and its log shows a commit, re-checked with `factory status` right after the owner's OK and abandoned otherwise; the owner restarts; the stopped run's commits are on the published branch (nothing lost). Again on its next run: its last two counted runs are stops, so it is marked stuck (`no_commits`, B-8), the notices go out, and the operator clears it (R-10) | runs that end without a commit on their own first (an expired OpenCode login, say) show the stuck mark |
+| 7, abrupt end | during a run that is the only unended run of any kind, with no clear pending (so no close is merging or publishing main), checked by the owner with `factory status` just before, the owner ends the dispatcher with `kill -9` and restarts `factory run`. The dispatcher's process is the one whose command line is `… manyhands-cli factory run` (`pgrep -a -u deckhand -f 'manyhands-cli.* factory run'`), not a sandbox's, which runs `/run/manyhands/bin/manyhands-cli` with other arguments; the run is found unended and checked (`interrupted`) before anything of it is published (B-19; decision 12); the agent records what the restart found of the run's sandbox and harness (U-3) | none |
 
 The park's resolution, run by the owner as `deckhand` in `~/.local/share/manyhands-factory/clones/manyhands/.manyhands/worktrees/<id>` (the factory clone's worktree for the ticket, by Manyhands' layout; the agent confirms it over SSH with a plain `ls` of the clone's `.manyhands/worktrees`, which writes nothing):
 
 ```sh
-git status                                    # on manyhands/ticket/<id>, nothing in progress
+git status                                    # on manyhands/ticket/<id>, nothing in progress (else stop and ask the agent)
 git merge refs/manyhands-factory/runs/<run>/refs/heads/manyhands/ticket/<id>
 git merge refs/remotes/origin/manyhands/ticket/<id>
 # resolve .manyhands/tickets/<id>/ticket.md: keep the run's status and the person's type
 git add .manyhands/tickets/<id>/ticket.md && git commit --no-edit
 git status                                    # clean
 ```
+
+A merge that goes wrong before its commit is undone with `git merge --abort`, and the steps start again.
 
 `factory stop` and `factory clear` are shown to the owner and run by the agent after their OK, or by the owner (decision 1); `factory run`, its restarts and the `kill -9` are always the owner's.
 
@@ -195,13 +198,13 @@ The guard allows all of it (B-3: nothing under `.manyhands/`). Its implementer r
 
 ## Part J: The After-Merge Suite And The Amendments (K-9, K-10)
 
-After the Cycle's last factory merge (the loop's ticket, or a later fix), the agent shows the owner `factory stop`, runs it on their OK, `poll once`s, updates the main checkout, and runs AGENTS.md's full local suite once there under Devenv: the fast tier with `--no-fail-fast` (the desktop tests known to fail under load rerun alone by exact name), then every SSH-harness target. The owner restarts the factory afterwards if they want it running. Any factory ticket of this Cycle that changed `src/factory/` or the CLI's factory, agent or queue verbs has had the real-sandbox tests run outside the factory before its approval (none of the planned ones does). The agent then asks the owner whether to dispatch native CI.
+After the Cycle's last factory merge (the loop's ticket, or a later fix), the agent shows the owner `factory stop`, runs it on their OK, waits until the dispatcher has exited, `poll once`s, updates the main checkout, and runs the full suite once there under Devenv: `devenv shell -- cargo test --all-features --locked --no-fail-fast`, which holds the fast tier, every SSH-harness target, the `repository::local_sync::` unit tests, `editor_feasibility` and the doctests; the desktop tests known to fail under load are rerun alone by exact name. The owner restarts the factory afterwards if they want it running. Any factory ticket of this Cycle that changed `src/factory/` or the CLI's factory, agent or queue verbs has had the real-sandbox tests run outside the factory before its approval (none of the planned ones does). The agent then asks the owner whether to dispatch native CI.
 
 Amendments, on this Cycle's branch except D-4 (below).
 
 ## Evidence And Its Privacy
 
-The evidence is the ticket's comments (one per task, as the plan says), the execution ledger, `docs/plans/2026-12-13-wave-07-cycle-08b-running-the-factory-execution.md`, and evidence files captured when each event happens, under `docs/plans/2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/` on this Cycle's branch: `factory status --id --json` and `factory check --json` outputs, `notices.log` lines, `factory.toml`, and excerpts of raw run logs (R-13). Each journey's ledger entry names the tickets, run numbers, workers, ends and outcomes, commits, events, notices and evidence files. A captured line is checked first for a login token or key material, and nothing is captured from a login's files.
+The evidence is the ticket's comments (one per task, as the plan says), the execution ledger, `docs/plans/2026-12-13-wave-07-cycle-08b-running-the-factory-execution.md`, and evidence files captured when each event happens, under `docs/plans/2026-12-13-wave-07-cycle-08b-running-the-factory-evidence/` on this Cycle's branch: `factory status --id --json` and `factory check --json` outputs, `notices.log` lines, `factory.toml`, and excerpts of raw run logs (R-13). Each journey's ledger entry names the tickets, run numbers, workers, ends and outcomes, commits, events, notices and evidence files. This Cycle's branch is published to a public repository. Before a file is captured it is searched for `sk-ant-`, `eyJ`, `access_token`, `refresh_token`, `Bearer `, `BEGIN .*KEY` and the factory key's public line, and any hit is cut; a token renewed during a run is caught by the same search. Nothing is captured from a login's files.
 
 ## Testing
 
@@ -240,7 +243,7 @@ R-8. **Staged tickets are real and say what they stage.** Each does real, small 
 
 R-9. **Journey 7's conflict is a change to `type`** (B-9), timed during the first run, which changes the status. Cost if wrong: an edit that merges cleanly shows no park; try again on another ticket's first run.
 
-R-10. **Journey 7's stuck mark from two stops** (B-8), each only when vh-dbkt0's run is the only one at `running` and has committed, unless runs end without commits on their own first. Cost if wrong: another ticket's run stopped and counted, which a clear undoes.
+R-10. **Journey 7's stuck mark from two stops** (B-8), each only when vh-dbkt0's run is the only live run and has committed, re-checked after the owner's OK, unless runs end without commits on their own first. Cost if wrong: another ticket's run stopped and counted, which a clear undoes.
 
 R-11. **Journey 5's change is a person's.** The guard refuses agents' changes to definitions (B-3), so the prompt change is a ticket the agent works in normal mode: a change the first runs motivate (a prompt sentence a harness misread, say), or else one the owner picks; one agent's prompt only, merged while another agent has a run going, so that the others are seen to carry on. Cost if wrong: no pause shown, if the change touches every agent.
 
@@ -258,9 +261,9 @@ R-17. *Withdrawn in revision 2*: OpenCode stays the system's 2.2.1 (B-11).
 
 R-18. **The checkout is not the factory clone.** The dispatcher runs in `~/manyhands`; it never enters `clones/manyhands`. Cost if wrong: confusion only; `.devenv` is ignored by Git.
 
-R-19. **The agent writes with a build of current main.** Ticket and comment writes from the owner's main checkout use `target/debug/manyhands-cli`, rebuilt from current main only when main has brought CLI changes and no factory run is building; the pinned Devenv build is the factory account's (K-1's AGENTS.md sentence). Cost if wrong: an older build on the owner's registry, which a newer one may have migrated.
+R-19. **The agent writes with a build of current main.** Ticket and comment writes from the owner's main checkout use `target/debug/manyhands-cli`, rebuilt from current main whenever main has changed `src/` (the registry's migrations live in the library) and no factory run is building; the pinned Devenv build is the factory account's (K-1's AGENTS.md sentence). Cost if wrong: an older build on the owner's registry, which a newer one may have migrated.
 
-R-20. **Moving the pin: stop, pull, restart, no reads between** (Part B). Cost if wrong: a newer build migrating the registry under a running older dispatcher.
+R-20. **Moving the pin: stop and wait for the exit, close the pin's ticket, pull, restart, no factory verb between** (Part B). Cost if wrong: a newer build migrating the registry under a draining older dispatcher, or workers taking up the new pin first.
 
 R-21. **No forwarded agent near the factory.** The agent's reads use `ssh -a`; the owner enters the account with `ssh -a` or `sudo -iu deckhand`, so the factory's `tmux` holds no `SSH_AUTH_SOCK` of the owner's. Cost if wrong: the dispatcher's shell could reach the owner's keys.
 
@@ -278,7 +281,7 @@ R-26. **The agent's normal-mode tickets** (Part A, journey 5, a rate-limit rule)
 
 U-1. Devenv for an untrusted user: the first `devenv shell` in the account may build from source what only substituters the system does not trust would provide. Part B shows it.
 
-U-2. The flake builds `manyhands-cli` once the filter admits the JSON: another file the build needs may be missing too. Part A shows it.
+U-2. The flake builds `manyhands-cli` once the filter admits the JSON: no other file is known to be missing (no `build.rs`, no Git dependencies), but the licence-notices step checks the dependencies against cargo-about's reviewed set (`packaging/nix/package.nix:21-25`), and the CLI has gained direct dependencies since 0.2.2 (`flate2`, `regex`, `sha1`, `toml_edit`, `icu_normalizer`); a notices failure is fixed in the same ticket. Part A shows it.
 
 U-3. What a dispatcher ended by `kill -9` leaves: whether the run's sandbox and harness end with it, and what the restart finds of them. Journey 7's abrupt end shows it.
 
