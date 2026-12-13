@@ -40,6 +40,10 @@
     codex
     pi-coding-agent
     inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.system}.claude-code
+  ] ++ lib.optionals pkgs.stdenv.isLinux [
+    # The pinned Manyhands build this project's factory runs (devenv.yaml);
+    # the flake builds only for Linux.
+    inputs.manyhands.packages.${pkgs.stdenv.system}.manyhands-cli
   ];
 
   # https://devenv.sh/languages/

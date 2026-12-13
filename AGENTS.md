@@ -17,6 +17,12 @@
 - Run local and agent Rust commands through Devenv: `devenv shell -- cargo <command>`.
   Existing GitHub Actions native runners may run Cargo directly for builds and
   tests (user-approved exception, 2026-10-05).
+- In the Devenv shell, `manyhands-cli` is the pinned build of this
+  repository's flake (`devenv.yaml`'s `manyhands` input) that this project's
+  factory account runs. Do not run it on this machine's own registry, which
+  an older build may not read: use a build of current main there,
+  `target/debug/manyhands-cli`, or
+  `devenv shell -- cargo run --locked --bin manyhands-cli -- …`.
 - Before submitting Rust changes, run the static gates across the whole tree:
   ```sh
   devenv shell -- cargo check --all-features --locked
