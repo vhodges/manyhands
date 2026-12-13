@@ -614,8 +614,8 @@ fn the_login_is_kept() {
     }
 
     // An imported login: the command exits 0, then the export's output is
-    // the login; an export that fails, or prints what is not a JSON object,
-    // is a failed sign-in.
+    // the login; an export that fails, or prints neither a JSON object nor a
+    // non-empty list of objects, is a failed sign-in.
     let export_ok = script(
         &tools_folder,
         "export-ok",
