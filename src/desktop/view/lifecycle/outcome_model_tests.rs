@@ -23,14 +23,14 @@ use super::{
     Heading, LifecycleDialog, Opening, Phase, Plan,
     outcome_canned_tests::{
         Action, BUTTONS, LINKS, Seen, Want, branch_answer, details, effects, finish,
-        list_lifecycle_row, pull_request_rows,
+        list_lifecycle_row, no_data_rows, pull_request_rows,
     },
     running::Shown,
     short_id,
     tests::{DOCUMENT, TICKET, saved_ticket, shell},
 };
 use crate::desktop::{
-    model::{link_actions::LinkActions, operations::HISTORY_UNRESOLVED_GUIDANCE},
+    model::link_actions::LinkActions,
     services::requests::Intent,
     view::{harness::Shell, lifecycle::privacy_promote_tests::saved_document},
 };
@@ -46,15 +46,18 @@ enum Way {
     Resumed,
 }
 
-/// What the dialog shows of a cleanup's stop, besides `Seen` (F7-45 to
-/// F7-49, Ruling 11-1).
+/// What the dialog shows of an answer, besides `Seen`.
 #[derive(PartialEq, Eq, Debug)]
 pub(super) struct Cause {
     /// It says the cancellation finished, or which steps completed: a stop
-    /// that no cleanup makes.
+    /// that no cleanup makes (F7-45 to F7-49, Ruling 11-1).
     pub says_cancelled: bool,
+    /// The steps a stop says completed (F7-6).
+    pub completed: Option<String>,
     /// The message and the code it shows, where it shows them.
     pub reads: (Option<String>, Option<String>),
+    /// The blockers of the answer's data it lists.
+    pub blockers: usize,
 }
 
 /// A dialog on the finished request `request` of `action`'s run, built and
@@ -201,6 +204,12 @@ pub(super) fn read(dialog: &LifecycleDialog, cx: &gpui_kit::App) -> (Seen, Cause
     };
     let cause = Cause {
         says_cancelled: ended.completed.is_some(),
+        completed: ended
+            .completed
+            .as_ref()
+            .filter(|steps| !steps.is_empty())
+            .map(|steps| format!("Completed: {}.", steps.join(", "))),
+        blockers: ended.blockers.len(),
         reads: (
             (ended.says_code && ended.failed.is_none()).then_some(ended.message),
             ended.says_code.then(|| envelope.code.as_str().to_owned()),
@@ -220,6 +229,8 @@ fn expected_cause(action: Action, envelope: &Envelope<MutationDataDto>, want: &W
         && envelope.code != ResultCode::RecoveryRequired;
     Cause {
         says_cancelled: false,
+        completed: None,
+        blockers: 0,
         reads: if caused {
             (
                 Some(envelope.code.message().to_owned()),
@@ -306,115 +317,12 @@ async fn pull_request_outcomes_by_model(cx: &mut TestAppContext) {
 /// so that a withheld offer shows.
 #[gpui_kit::test]
 async fn stops_with_no_data_by_model(cx: &mut TestAppContext) {
-    use super::stages::Stage;
-
     let (shell, root) = shell(cx, |fixture, root| {
         saved_ticket(fixture, root, "Stops", "");
         saved_document(fixture, root);
     });
     shell.set_mode(true, cx);
-    let nothing = || manyhands::results::Effects::not_requested();
-    let again = |no_record: bool| Want {
-        stage: Stage::Failed,
-        title: "Couldn't finish closing",
-        lines: vec![],
-        guidance: vec![],
-        buttons: vec!["lifecycle-prepare-again"],
-        link: super::outcome_canned_tests::Link::None,
-        no_record,
-    };
-    let plain = |title: &'static str, guidance: Vec<&'static str>| Want {
-        stage: Stage::Failed,
-        title,
-        lines: vec![],
-        guidance,
-        buttons: vec![],
-        link: super::outcome_canned_tests::Link::None,
-        no_record: false,
-    };
-    let rows = [
-        (
-            "F7-16a a close, its preview held, nothing written",
-            Action::Close,
-            true,
-            nothing(),
-            plain("Couldn't finish closing", vec![HISTORY_UNRESOLVED_GUIDANCE]),
-        ),
-        (
-            "F7-23 a new branch, its preview held, commit written",
-            Action::NewBranch,
-            true,
-            effects(true, false),
-            plain("Couldn't finish closing", vec![]),
-        ),
-        (
-            "F7-23 a close, no preview held, commit written",
-            Action::Close,
-            false,
-            effects(true, false),
-            plain("Couldn't finish closing", vec![]),
-        ),
-        (
-            "F7-23 a close, its preview held, commit written",
-            Action::Close,
-            true,
-            effects(true, false),
-            plain("Couldn't finish closing", vec![]),
-        ),
-        (
-            "F7-18 a close, no preview held, nothing written: as today",
-            Action::Close,
-            false,
-            nothing(),
-            again(true),
-        ),
-        (
-            "F7-18 a new branch, its preview held, nothing written: as today",
-            Action::NewBranch,
-            true,
-            nothing(),
-            again(true),
-        ),
-        // Ruling 9-1: a withdraw's context child runs at `confirmed`, before
-        // its record, as a close's does.
-        (
-            "F7-39a a withdraw, its preview held, nothing written",
-            Action::Withdraw,
-            true,
-            nothing(),
-            plain(
-                "Couldn't withdraw the closure",
-                vec![HISTORY_UNRESOLVED_GUIDANCE],
-            ),
-        ),
-        (
-            "F7-23 a withdraw, its preview held, commit written",
-            Action::Withdraw,
-            true,
-            effects(true, false),
-            plain("Couldn't withdraw the closure", vec![]),
-        ),
-        (
-            "F7-18 a withdraw, no preview held, nothing written: as today",
-            Action::Withdraw,
-            false,
-            nothing(),
-            Want {
-                title: "Couldn't withdraw the closure",
-                ..again(true)
-            },
-        ),
-        (
-            "F7-18 a promote, its preview held, nothing written: as today",
-            Action::Promote,
-            true,
-            nothing(),
-            Want {
-                title: "Couldn't finish approving",
-                ..again(true)
-            },
-        ),
-    ];
+    let rows = no_data_rows();
     let mut failures = Vec::new();
     for (n, (name, action, held, effects, want)) in rows.into_iter().enumerate() {
         let mut stopped = branch_answer(
@@ -430,6 +338,343 @@ async fn stops_with_no_data_by_model(cx: &mut TestAppContext) {
         let way = if held { Way::Held } else { Way::Reopened };
         let (found, _) = modelled(&shell, &root, 700 + n as u64, action, way, stopped, cx);
         let want = want.seen("origin");
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// F7-6: a stop at a safe point is Stopped, naming the steps that completed,
+/// and no merge.
+#[gpui_kit::test]
+async fn a_stop_at_a_safe_point_names_the_completed_steps(cx: &mut TestAppContext) {
+    use super::outcome_canned_tests::{Link, closure};
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Stops", "");
+    });
+    shell.set_mode(true, cx);
+    let mut failures = Vec::new();
+    for (n, (name, action, data, completed)) in [
+        (
+            "F7-6 a stopped close",
+            Action::Close,
+            closure("close", "recorded", None, true, false, Link::None, &[]),
+            "Completed: Save your latest edits, Bring in main and share with origin, Record the closure.",
+        ),
+        (
+            "F7-6 a stopped withdraw",
+            Action::Withdraw,
+            closure("withdraw", "withdrawn", None, true, false, Link::None, &[]),
+            "Completed: Bring in main and share with origin.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut stopped = branch_answer(
+            &root,
+            action.kind(),
+            ResultCode::Cancelled,
+            Outcome::Cancelled,
+            Some(data),
+            effects(true, false),
+            vec![],
+        );
+        stopped.command = action.command().to_owned();
+        let (seen, cause) = modelled(&shell, &root, 800 + n as u64, action, Way::Held, stopped, cx);
+        // Nothing is said of a merge, or of a sharing not asked.
+        let found = (seen.stage, seen.title, cause.completed, seen.lines);
+        let want = (
+            super::stages::Stage::Stopped,
+            "Stopped at a safe point".to_owned(),
+            Some(completed.to_owned()),
+            Vec::<String>::new(),
+        );
+        if found != want {
+            failures.push(format!("{name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// F7-18a, decision 11: a resumed close, withdraw, approval or cleanup, with
+/// no preview, that stops on its child's conflict or on a host shows the stop
+/// as its own run does: Review changes… and Check host.
+#[gpui_kit::test]
+async fn a_resumed_stop_offers_its_conflict_or_host(cx: &mut TestAppContext) {
+    use super::{outcome_canned_tests::resumed_stops, stages::Stage};
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Resumed", "");
+        saved_document(fixture, root);
+    });
+    shell.set_mode(true, cx);
+    let mut failures = Vec::new();
+    for (n, (name, action, envelope, conflict)) in resumed_stops(&root).into_iter().enumerate() {
+        let (seen, _) = modelled(
+            &shell,
+            &root,
+            900 + n as u64,
+            action,
+            Way::Resumed,
+            envelope,
+            cx,
+        );
+        let found = (
+            seen.stage,
+            seen.title,
+            seen.buttons.contains(&"lifecycle-resolve-conflict"),
+            seen.buttons.contains(&"lifecycle-check-host"),
+            seen.no_record,
+        );
+        let want = (
+            Stage::Failed,
+            super::outcome_canned_tests::resumed_stop_title(action).to_owned(),
+            conflict,
+            !conflict,
+            false,
+        );
+        if found != want {
+            failures.push(format!("F7-18a {name}: found {found:?}, expected {want:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// F7-18: the stops of a pull-request close's, withdraw's and promote's own
+/// run that carry no outcome of their own: a child's conflict, a locked key,
+/// the transport and a blocker.
+#[gpui_kit::test]
+async fn the_stops_of_a_run_with_no_outcome_of_its_own(cx: &mut TestAppContext) {
+    use super::outcome_canned_tests::own_run_stops;
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Own stops", "");
+        saved_document(fixture, root);
+    });
+    shell.set_mode(true, cx);
+    let mut failures = Vec::new();
+    for (n, stop) in own_run_stops(&root).into_iter().enumerate() {
+        let (seen, cause) = modelled(
+            &shell,
+            &root,
+            1000 + n as u64,
+            stop.action,
+            Way::Held,
+            stop.answer,
+            cx,
+        );
+        let found = (seen, cause.blockers);
+        let want = (stop.want, stop.blockers);
+        if found != want {
+            failures.push(format!("{}: found {found:?}, expected {want:?}", stop.name));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// F7-5, F7-30: a refused consent is Stale, whose header is its path's Ask
+/// title: a close's and a new branch's name the ticket, a withdraw's, a
+/// promote's and a cleanup's their own.
+#[gpui_kit::test]
+async fn a_stale_run_is_titled_by_its_path(cx: &mut TestAppContext) {
+    use crate::desktop::model::activity::copy::{
+        approve_for_pull_request_title, clean_up_title, withdraw_title,
+    };
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Stale", "");
+        saved_document(fixture, root);
+    });
+    let (ticket, document) = (short_id(TICKET), short_id(DOCUMENT));
+    let mut failures = Vec::new();
+    for (n, (name, action, title)) in [
+        ("close", Action::Close, super::close_title(&ticket)),
+        ("new branch", Action::NewBranch, super::close_title(&ticket)),
+        ("withdraw", Action::Withdraw, withdraw_title(&ticket)),
+        (
+            "promote",
+            Action::Promote,
+            approve_for_pull_request_title(&document),
+        ),
+        ("cleanup", Action::Cleanup, clean_up_title(&ticket)),
+        (
+            "document cleanup",
+            Action::CleanupDocument,
+            clean_up_title(&document),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = finish(
+            &shell,
+            1100 + n as u64,
+            action.intent(&root),
+            RequestId::new(),
+            branch_answer(
+                &root,
+                action.kind(),
+                ResultCode::ExternalChange,
+                Outcome::Blocked,
+                None,
+                effects(false, false),
+                vec![],
+            ),
+            cx,
+        );
+        let dialog = dialog_on(&shell, &root, action, request, true, cx);
+        let found = dialog.update(cx, |dialog, cx| {
+            dialog.phase = Phase::Stale {
+                code: ResultCode::ExternalChange,
+                message: String::new(),
+            };
+            (dialog.stage(cx), dialog.header(cx).title.to_string())
+        });
+        let want = (super::stages::Stage::Ask, title);
+        if found != want {
+            failures.push(format!(
+                "F7-5 a stale {name}: found {found:?}, expected {want:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// F7-41: a blocked cleanup lists each blocker in its own words.
+#[test]
+fn a_blocker_is_worded_by_its_own_words() {
+    use manyhands::repository::LifecycleBlocker as B;
+
+    use super::prepare::blocker_words;
+
+    for (blocker, words) in [
+        (
+            B::NotDoneOnPrimary,
+            "This item is not on the primary branch in this repository yet.",
+        ),
+        (
+            B::ContextBehindRemote,
+            "This item's working copy is behind its shared copy.",
+        ),
+        (
+            B::ContextDirty,
+            "This item's working copy has changes that are not saved.",
+        ),
+    ] {
+        assert_eq!(blocker_words(blocker, Some("main")), words, "{blocker:?}");
+    }
+}
+
+/// The Ask stage of each pull-request path (Part F item 6, R-35, F7-33,
+/// F7-40): the steps, the branch, the remote and the tip that is shared; for
+/// a new branch what the old copy holds that the primary does not, and the
+/// old copy that goes; for a cleanup what the primary does not hold.
+#[test]
+fn asks_say_their_lists() {
+    use super::outcome_canned_tests::ask_rows;
+
+    let root = Path::new("/repository");
+    for ask in ask_rows() {
+        let plan = Plan::of(&details(root, ask.action)).expect("a plan");
+        let found = plan.ask();
+        let got = (
+            found
+                .steps
+                .iter()
+                .map(|step| step.title.clone())
+                .collect::<Vec<_>>(),
+            found.branch,
+            found.remote,
+            found.tip,
+            found
+                .unheld
+                .iter()
+                .map(|change| change.path.clone())
+                .collect::<Vec<_>>(),
+            found.unheld_heading,
+            found.old_copy,
+        );
+        let want = (
+            ask.steps,
+            ask.branch,
+            ask.remote,
+            ask.tip,
+            ask.unheld,
+            ask.heading,
+            ask.old_copy,
+        );
+        assert_eq!(got, want, "Ask, {}", ask.name);
+    }
+}
+
+/// F7-28, F7-34, F7-34a: a prepare that gave no preview says its own words
+/// for a promote of a document the primary already holds and for a withdraw
+/// of a branch that holds no closure; any other answer keeps its path's Ask
+/// title and the library's message.
+#[gpui_kit::test]
+async fn a_prepare_with_no_preview_says_its_own_words(cx: &mut TestAppContext) {
+    use crate::desktop::{
+        model::activity::copy::withdraw_title, services::requests::DesktopRequestId,
+    };
+
+    let (shell, root) = shell(cx, |fixture, root| {
+        saved_ticket(fixture, root, "Answered", "");
+        saved_document(fixture, root);
+    });
+    shell.set_mode(true, cx);
+    let mut failures = Vec::new();
+    for (name, action, code, own) in [
+        (
+            "F7-28 a promote of a document the primary holds",
+            Action::Promote,
+            ResultCode::AlreadyApplied,
+            Some(("Already in main", "main already holds this document.")),
+        ),
+        (
+            "F7-34 nothing to withdraw",
+            Action::Withdraw,
+            ResultCode::AlreadyApplied,
+            Some(("Nothing to withdraw", "The branch holds no closure.")),
+        ),
+        (
+            "F7-34a no publication remote",
+            Action::Withdraw,
+            ResultCode::PublicationRemoteRequired,
+            None,
+        ),
+    ] {
+        let dialog = dialog_on(
+            &shell,
+            &root,
+            action,
+            DesktopRequestId(super::outcome_canned_tests::FABRICATED),
+            false,
+            cx,
+        );
+        let found = dialog.update(cx, |dialog, cx| {
+            dialog.phase = Phase::Answered {
+                code,
+                message: code.message().to_owned(),
+            };
+            (
+                dialog.stage(cx),
+                dialog.header(cx).title.to_string(),
+                dialog.answered_words(cx),
+                dialog.message_of(code, code.message()),
+            )
+        });
+        let want = (
+            super::stages::Stage::Ask,
+            own.map_or_else(
+                || withdraw_title(&short_id(TICKET)),
+                |(header, _)| header.to_owned(),
+            ),
+            own.map(|(header, line)| (header.to_owned(), line.to_owned())),
+            code.message().to_owned(),
+        );
         if found != want {
             failures.push(format!("{name}: found {found:?}, expected {want:?}"));
         }
