@@ -945,6 +945,13 @@ pub(crate) trait Binding {
     /// The command. Its name is what the envelope gives.
     fn command(&self) -> Command;
 
+    /// Whether a request of this binding runs only with a confirmation: its
+    /// command's answer, except for the one binding that carries the
+    /// operator's standing consent in place of one (R-5).
+    fn needs_confirmation(&self) -> bool {
+        self.command().needs_confirmation()
+    }
+
     /// What a final row of this command's operation that never reached a
     /// checkpoint says of the request, when the request is entered again.
     ///
@@ -1326,3 +1333,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "naming_tests.rs"]
 mod naming_tests;
+
+#[cfg(test)]
+#[path = "factory_close_tests.rs"]
+mod factory_close_tests;

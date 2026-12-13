@@ -32,7 +32,7 @@ mod cleanup;
 mod closure;
 pub use closure::{
     BranchAnswer, BranchClosureOutcome, BranchRecording, CloseTicketRequest, ClosureAction,
-    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureWithdrawalPreflight,
+    ClosureBlocker, ClosureExpectation, ClosureRecording, ClosureTips, ClosureWithdrawalPreflight,
     PlannedClosure, PreviewTicketClosureRequest, TicketClosureError, TicketClosureOutcome,
     TicketClosurePreflight, TicketClosurePreview, TicketClosureResult,
 };
@@ -52,6 +52,9 @@ mod coordination;
 mod definition_write;
 #[cfg(test)]
 mod definition_write_tests;
+mod factory_writes;
+#[cfg(test)]
+mod factory_writes_tests;
 pub use comment_publication::*;
 mod blocker;
 #[cfg(test)]
@@ -74,7 +77,7 @@ pub use blocker::{Blocker, Sleeper, WaitPolicy};
 pub(crate) use blocker::{BlockerRow, LiveHolder};
 mod liveness;
 #[doc(hidden)]
-pub use liveness::{ProcessProbe, this_host};
+pub use liveness::{ProcessProbe, SystemProbe, this_host};
 mod local_sync;
 mod mutation;
 #[cfg(unix)]
@@ -83,6 +86,7 @@ mod native_resolution;
 #[path = "repository/native_resolution/windows.rs"]
 mod native_resolution;
 mod promotion;
+pub(crate) use promotion::run::transient_code;
 mod publication;
 pub use publication::Publication;
 mod pull_request_links;
@@ -119,8 +123,13 @@ use discovery::{
     ObservedContexts, RootConfiguration, RootObservation, RootObservationProblem, migrate_registry,
     observe_contexts, open_registry, open_registry_read_only,
 };
+use factory_writes::WorkerWrite;
+pub(crate) use factory_writes::{
+    BringIn, BringInApplied, BringInPlan, WorkerRecordOutcome, WorkerRecordRequest,
+    WorkerRecordValue,
+};
 pub use keys::{
-    GeneratedKeyDeletionPreflight, PrivateKeySourceState, PublicKeyMetadataState,
+    GeneratedKeyDeletionPreflight, KeyReadiness, PrivateKeySourceState, PublicKeyMetadataState,
     RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId, SharedKeyIdParseError,
     SharedKeyOwnership, SharedKeyRegistration, SharedKeySelectionOutcome,
     UnregisterSharedKeyOutcome,
@@ -183,6 +192,11 @@ pub(crate) use remote::conflict_read::{
 #[cfg(test)]
 #[allow(unused_imports)] // Used by the source-included isolated SSH test runner.
 pub(crate) use remote::observation_tests;
+/// The poll's test seam, for the dispatcher's tests in `crate::factory` (Wave 07
+/// Cycle 06, design R-7).
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use remote::synthetic_fetch;
 const INDEX_OWNER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const INDEX_OWNER_STALE_AFTER: i64 = 3;
 const REGISTRY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -255,7 +269,11 @@ fn authoring_write_target(target: &AuthoringTarget, paths: &[&Path]) -> String {
 ///
 /// The short code is written once: only where the metadata has no `slug`
 /// key or has it as null. Any other value, valid or not, stays.
-fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: TicketWriteOptions) {
+fn apply_ticket_write_options(
+    unknown: &mut serde_yaml::Mapping,
+    options: TicketWriteOptions,
+    worker: WorkerWrite,
+) {
     if let Some(slug) = options.slug
         && unknown.get("slug").is_none_or(serde_yaml::Value::is_null)
     {
@@ -282,6 +300,7 @@ fn apply_ticket_write_options(unknown: &mut serde_yaml::Mapping, options: Ticket
     write_field(unknown, "assignee", options.fields.assignee, |assignee| {
         assignee.into()
     });
+    worker.apply(unknown);
     options.metadata.apply(unknown);
 }
 
@@ -1205,6 +1224,17 @@ pub struct DiscoveredCommentThread {
     pub path: PathBuf,
     pub created_at: OffsetDateTime,
     pub replies: Vec<DiscoveredCommentThread>,
+}
+
+impl Drop for DiscoveredCommentThread {
+    /// Drops the replies without recursion, however long a chain of them
+    /// is: the drop glue would use a stack frame for each level.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.replies);
+        while let Some(mut thread) = pending.pop() {
+            pending.append(&mut thread.replies);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2844,6 +2874,22 @@ impl RepositoryService {
         item_id: &canonical::ItemId,
         commit: git2::Oid,
     ) -> Result<ItemContext, RepositoryError> {
+        self.context_at_commit_or_ahead(root, kind, item_id, commit, false)
+    }
+
+    /// `context_at_commit`, which with `ahead_ok` also keeps a branch that is
+    /// ahead of `commit` (one that has `commit` in its history): the worktree
+    /// is then made at the branch's tip, and a worktree already made must be
+    /// at it. A branch that is behind `commit` or has diverged from it is
+    /// refused as the branch anywhere else is.
+    fn context_at_commit_or_ahead(
+        &self,
+        root: &Path,
+        kind: AuthoringKind,
+        item_id: &canonical::ItemId,
+        commit: git2::Oid,
+        ahead_ok: bool,
+    ) -> Result<ItemContext, RepositoryError> {
         let operation = RepositoryOperation::PrepareContext;
         let (repository, root) = canonical_repository_root(root, operation)?;
         let configuration = match read_configuration_for(&root, operation)? {
@@ -2919,13 +2965,22 @@ impl RepositoryService {
             Err(error) if error.code() == git2::ErrorCode::NotFound => None,
             Err(error) => return Err(git(error)),
         };
-        if existing
-            .as_ref()
-            .is_some_and(|existing| existing.get().target() != Some(commit))
-        {
-            return Err(mismatched(
-                "the deterministic authoring branch exists at another commit",
-            ));
+        // Where the branch must be for the context to be this call's: at
+        // `commit`, or with `ahead_ok` anywhere that holds it.
+        let mut expected = commit;
+        if let Some(existing) = existing.as_ref() {
+            let at = existing.get().target();
+            let keeps = at == Some(commit)
+                || (ahead_ok
+                    && at.is_some_and(|tip| {
+                        repository.graph_descendant_of(tip, commit).unwrap_or(false)
+                    }));
+            if !keeps {
+                return Err(mismatched(
+                    "the deterministic authoring branch exists at another commit",
+                ));
+            }
+            expected = at.unwrap_or(commit);
         }
         if directory != registered {
             return Err(mismatched(
@@ -2946,7 +3001,7 @@ impl RepositoryService {
                 .head()
                 .and_then(|head| head.peel_to_commit())
                 .map_err(git)?;
-            if head.id() != commit {
+            if head.id() != expected {
                 return Err(mismatched(
                     "the deterministic worktree is not at the commit",
                 ));
@@ -3428,7 +3483,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
     ) -> Result<SaveOutcome, RepositoryError> {
-        self.save_ticket_with_effective_config(request, options, None)
+        self.save_ticket_with_effective_config(request, options, None, WorkerWrite::Unchanged)
     }
 
     #[doc(hidden)]
@@ -3441,6 +3496,7 @@ impl RepositoryService {
             request,
             TicketWriteOptions::default(),
             Some(effective_config),
+            WorkerWrite::Unchanged,
         )
     }
 
@@ -3449,6 +3505,7 @@ impl RepositoryService {
         request: SaveTicketRequest,
         options: TicketWriteOptions,
         effective_config: Option<&Config>,
+        worker: WorkerWrite,
     ) -> Result<SaveOutcome, RepositoryError> {
         let operation = RepositoryOperation::SaveTicket;
         self.require_index_available(operation, Some(&request.target.root))?;
@@ -3597,7 +3654,7 @@ impl RepositoryService {
                     {
                         unknown.insert("slug".into(), slug.clone());
                     }
-                    apply_ticket_write_options(&mut unknown, options);
+                    apply_ticket_write_options(&mut unknown, options, worker);
                     canonical::Ticket {
                         id: context.item_id.clone(),
                         title: request.draft.title,
@@ -3636,7 +3693,7 @@ impl RepositoryService {
                     ticket.project = request.draft.project;
                     ticket.team = request.draft.team;
                     ticket.body = request.draft.body;
-                    apply_ticket_write_options(&mut ticket.unknown, options);
+                    apply_ticket_write_options(&mut ticket.unknown, options, worker);
                     ticket
                 }
                 // Refused before the operation began.
@@ -8937,6 +8994,9 @@ fn persist_field_problems(
     Ok(())
 }
 
+/// Stores each comment of `comments`, a comment before its replies, each
+/// with its parent's ID. The replies are kept on a stack of their own, so
+/// that no depth of replies uses the call stack.
 fn persist_comments(
     transaction: &rusqlite::Transaction<'_>,
     item_id: i64,
@@ -8944,16 +9004,18 @@ fn persist_comments(
     parent: Option<&canonical::ItemId>,
     root: &Path,
 ) -> Result<(), RepositoryError> {
-    for comment in comments {
+    // The comments still to store at each depth, with their parent's ID,
+    // the deepest last.
+    let mut pending = vec![(comments.iter(), parent)];
+    while let Some((level, parent)) = pending.last_mut() {
+        let parent = *parent;
+        let Some(comment) = level.next() else {
+            pending.pop();
+            continue;
+        };
         transaction.execute("INSERT INTO discovered_comments (item_id, comment_id, parent_comment_id, canonical_path, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![item_id, comment.id.to_string(), parent.map(ToString::to_string), comment.path.to_str(), comment.created_at.unix_timestamp()])
             .map_err(|error| RepositoryError::sqlite(error).for_operation(RepositoryOperation::RefreshRepository, root))?;
-        persist_comments(
-            transaction,
-            item_id,
-            &comment.replies,
-            Some(&comment.id),
-            root,
-        )?;
+        pending.push((comment.replies.iter(), Some(&comment.id)));
     }
     Ok(())
 }
@@ -9451,49 +9513,122 @@ fn read_stored_comments(
     }) {
         return Err(snapshot_index_error(root, "comment parent is missing"));
     }
-    let mut ancestors = BTreeSet::new();
-    let threads = stored_comment_children(&comments, None, &mut ancestors, root)?;
-    if threads.iter().map(comment_thread_len).sum::<usize>() != comments.len() {
+    let threads = stored_comment_children(&comments, root)?;
+    if comment_threads_len(&threads) != comments.len() {
         return Err(snapshot_index_error(root, "comment tree is cyclic"));
     }
     Ok(threads)
 }
 
-fn stored_comment_children(
-    comments: &[StoredComment],
-    parent: Option<&canonical::ItemId>,
-    ancestors: &mut BTreeSet<canonical::ItemId>,
-    root: &Path,
-) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
-    comments
-        .iter()
-        .filter(|comment| comment.parent_id.as_ref() == parent)
-        .map(|comment| {
-            if !ancestors.insert(comment.id.clone()) {
-                return Err(snapshot_index_error(root, "comment tree is cyclic"));
-            }
-            let replies = stored_comment_children(comments, Some(&comment.id), ancestors, root)?;
-            ancestors.remove(&comment.id);
-            Ok(DiscoveredCommentThread {
-                id: comment.id.clone(),
-                path: comment.path.clone(),
-                created_at: comment.created_at,
-                replies,
-            })
-        })
-        .collect()
+/// A stored comment whose replies are being read: those done, and those
+/// still to read.
+struct StoredInProgress<'comments> {
+    comment: &'comments StoredComment,
+    replies: Vec<DiscoveredCommentThread>,
+    pending: std::slice::Iter<'comments, &'comments StoredComment>,
 }
 
-fn comment_thread_len(thread: &DiscoveredCommentThread) -> usize {
-    1 + thread.replies.iter().map(comment_thread_len).sum::<usize>()
+/// The stored comments as threads, from the root comments down, each
+/// level in the order `comments` has them. A comment that is its own
+/// ancestor is an error. The comments still to read at each level are kept
+/// on a stack of their own, so that no depth of replies uses the call
+/// stack.
+fn stored_comment_children(
+    comments: &[StoredComment],
+    root: &Path,
+) -> Result<Vec<DiscoveredCommentThread>, RepositoryError> {
+    let mut by_parent = BTreeMap::<Option<canonical::ItemId>, Vec<&StoredComment>>::new();
+    for comment in comments {
+        by_parent
+            .entry(comment.parent_id.clone())
+            .or_default()
+            .push(comment);
+    }
+    let children_of = |parent: Option<&canonical::ItemId>| {
+        by_parent
+            .get(&parent.cloned())
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+    };
+    let mut ancestors = BTreeSet::new();
+    let mut roots = Vec::new();
+    let mut root_pending = children_of(None);
+    let mut open: Vec<StoredInProgress<'_>> = Vec::new();
+    loop {
+        let next = match open.last_mut() {
+            Some(top) => top.pending.next(),
+            None => root_pending.next(),
+        };
+        match next {
+            Some(&comment) => {
+                if !ancestors.insert(comment.id.clone()) {
+                    return Err(snapshot_index_error(root, "comment tree is cyclic"));
+                }
+                open.push(StoredInProgress {
+                    comment,
+                    replies: Vec::new(),
+                    pending: children_of(Some(&comment.id)),
+                });
+            }
+            None => {
+                let Some(done) = open.pop() else {
+                    return Ok(roots);
+                };
+                ancestors.remove(&done.comment.id);
+                let thread = DiscoveredCommentThread {
+                    id: done.comment.id.clone(),
+                    path: done.comment.path.clone(),
+                    created_at: done.comment.created_at,
+                    replies: done.replies,
+                };
+                match open.last_mut() {
+                    Some(parent) => parent.replies.push(thread),
+                    None => roots.push(thread),
+                }
+            }
+        }
+    }
 }
+
+/// How many comments there are in `threads`, replies included.
+fn comment_threads_len(threads: &[DiscoveredCommentThread]) -> usize {
+    let mut count = 0;
+    let mut pending = vec![threads.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(thread) => {
+                count += 1;
+                pending.push(thread.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    count
+}
+
+/// Adds the ID of each comment of `comments`, a comment before its replies,
+/// to `ids`; false at the first that `ids` already has.
 fn insert_comment_ids(
     comments: &[DiscoveredCommentThread],
     ids: &mut BTreeSet<canonical::ItemId>,
 ) -> bool {
-    comments
-        .iter()
-        .all(|comment| ids.insert(comment.id.clone()) && insert_comment_ids(&comment.replies, ids))
+    let mut pending = vec![comments.iter()];
+    while let Some(level) = pending.last_mut() {
+        match level.next() {
+            Some(comment) => {
+                if !ids.insert(comment.id.clone()) {
+                    return false;
+                }
+                pending.push(comment.replies.iter());
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    true
 }
 
 fn stored_item_id(value: &str, root: &Path) -> Result<canonical::ItemId, RepositoryError> {

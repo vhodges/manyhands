@@ -24,6 +24,16 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// The migration that creates `definition_approvals`.
 const APPROVALS_MIGRATION: &str = "definition_approvals";
 
+/// The migration that creates the dispatcher's tables.
+pub(super) const DISPATCHER_MIGRATION: &str = "dispatcher";
+
+/// The migration that creates the runs' progress and owed writes (Cycle 06b).
+pub(super) const RUNS_MIGRATION: &str = "runs";
+
+/// The migration that adds the rails, the notices per recipient and the clear
+/// requests (Cycle 06c).
+pub(super) const RAILS_MIGRATION: &str = "rails";
+
 /// What can go wrong with the store.
 #[derive(Debug)]
 pub enum FactoryStoreError {
@@ -37,6 +47,20 @@ pub enum FactoryStoreError {
     Conflict {
         path: String,
     },
+}
+
+impl FactoryStoreError {
+    /// What could not be done, in a phrase an operator reads: no database or
+    /// file system text.
+    pub(crate) fn describe(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "the factory's store file cannot be read or written",
+            Self::Sqlite(_) => "the factory's store cannot be read or written",
+            Self::Corrupt(_) => "the factory's store holds something it cannot read",
+            Self::Diff(_) => "the change of a waiting file cannot be worked out",
+            Self::Conflict { .. } => "a file changed in the factory's store since it was read",
+        }
+    }
 }
 
 impl fmt::Display for FactoryStoreError {
@@ -253,7 +277,7 @@ pub struct WaitingFile {
 
 /// The factory's store over `<dir>/store.sqlite3`.
 pub struct FactoryStore {
-    connection: Connection,
+    pub(super) connection: Connection,
 }
 
 impl FactoryStore {
@@ -505,7 +529,7 @@ impl Row {
 }
 
 /// Whether the migration `name` is recorded.
-fn migrated(connection: &Connection, name: &str) -> Result<bool, FactoryStoreError> {
+pub(super) fn migrated(connection: &Connection, name: &str) -> Result<bool, FactoryStoreError> {
     let table: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master
                        WHERE type = 'table' AND name = 'store_migrations')",
@@ -522,16 +546,8 @@ fn migrated(connection: &Connection, name: &str) -> Result<bool, FactoryStoreErr
     )?)
 }
 
-/// Creates what is missing: check, then take the write lock, check again,
-/// create, as the registry does.
-fn migrate(connection: &mut Connection) -> Result<(), FactoryStoreError> {
-    if migrated(connection, APPROVALS_MIGRATION)? {
-        return Ok(());
-    }
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !migrated(&transaction, APPROVALS_MIGRATION)? {
-        transaction.execute_batch(
-            "CREATE TABLE IF NOT EXISTS store_migrations (name TEXT PRIMARY KEY);
+/// The SQL of the `definition_approvals` migration, with its own record.
+const APPROVALS_SQL: &str = "CREATE TABLE IF NOT EXISTS store_migrations (name TEXT PRIMARY KEY);
              CREATE TABLE definition_approvals (
                source TEXT NOT NULL,
                path TEXT NOT NULL,
@@ -542,10 +558,200 @@ fn migrate(connection: &mut Connection) -> Result<(), FactoryStoreError> {
                removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
                PRIMARY KEY (source, path)
              );
-             INSERT INTO store_migrations (name) VALUES ('definition_approvals');",
-        )?;
+             INSERT INTO store_migrations (name) VALUES ('definition_approvals');";
+
+/// The SQL of the `dispatcher` migration (Cycle 06), with its own record.
+pub(super) const DISPATCHER_SQL: &str = "CREATE TABLE factory_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL);
+             INSERT INTO factory_sequence (id, value) VALUES (1, 0);
+             CREATE TABLE factory_repositories (
+               source TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL,
+               registered_at TEXT NOT NULL, set_up_at TEXT, baseline INTEGER,
+               ci_confirmed_at TEXT, ci_confirmed_by TEXT);
+             CREATE TABLE seen_commits (source TEXT NOT NULL, oid TEXT NOT NULL, sequence INTEGER NOT NULL,
+               PRIMARY KEY (source, oid));
+             CREATE TABLE seen_tips (source TEXT NOT NULL, ref TEXT NOT NULL, oid TEXT NOT NULL,
+               PRIMARY KEY (source, ref));
+             CREATE TABLE seen_comments (source TEXT NOT NULL, ticket TEXT NOT NULL, comment TEXT NOT NULL,
+               sequence INTEGER NOT NULL, PRIMARY KEY (source, ticket, comment));
+             CREATE TABLE ticket_events (id INTEGER PRIMARY KEY, source TEXT NOT NULL, ticket TEXT NOT NULL,
+               kind TEXT NOT NULL CHECK (kind IN ('comment', 'change')), subject TEXT NOT NULL,
+               sequence INTEGER NOT NULL);
+             CREATE TABLE runs (id INTEGER PRIMARY KEY, source TEXT NOT NULL, ticket TEXT NOT NULL,
+               agent TEXT NOT NULL, worker TEXT NOT NULL, began_at TEXT NOT NULL, began_sequence INTEGER NOT NULL,
+               ended_at TEXT, result TEXT);
+             CREATE TABLE published_commits (source TEXT NOT NULL, oid TEXT NOT NULL, run INTEGER,
+               began TEXT, began_conflict INTEGER NOT NULL DEFAULT 0 CHECK (began_conflict IN (0, 1)),
+               PRIMARY KEY (source, oid));
+             CREATE TABLE published_comments (source TEXT NOT NULL, ticket TEXT NOT NULL, comment TEXT NOT NULL,
+               run INTEGER, PRIMARY KEY (source, ticket, comment));
+             CREATE TABLE ticket_state (source TEXT NOT NULL, ticket TEXT NOT NULL, worker TEXT,
+               worker_since TEXT, flagged TEXT, parked TEXT, stuck TEXT, PRIMARY KEY (source, ticket));
+             CREATE TABLE control_requests (id INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN ('stop', 'stop_now')), requested_at INTEGER NOT NULL, taken_at INTEGER);
+             CREATE TABLE notices_told (subject TEXT PRIMARY KEY, reason TEXT NOT NULL, told_at TEXT NOT NULL);
+             CREATE TABLE dispatcher_state (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL,
+               started_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, stopped_at TEXT, stop_reason TEXT);
+             CREATE TABLE repository_polls (source TEXT PRIMARY KEY, polled_at TEXT NOT NULL, code TEXT NOT NULL);
+             CREATE TABLE pending_polls (source TEXT PRIMARY KEY, request_id TEXT NOT NULL, started_at TEXT NOT NULL);
+             INSERT INTO store_migrations (name) VALUES ('dispatcher');";
+
+/// The SQL of the `runs` migration (Cycle 06b, R-6): a run's progress and the
+/// writes it owes, in tables of their own so that Cycle 06's rows stay as they
+/// were. `ended` is `exited:<status>`, `failed:<reason>`, `interrupted` or
+/// `not_started`; `given` is a JSON object of full ref name to object ID and
+/// `pass` the persisted guard pass; an owed write's `arguments` are JSON.
+pub(super) const RUNS_SQL: &str = "CREATE TABLE run_progress (
+               run INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN ('run', 'release')),
+               step TEXT NOT NULL CHECK (step IN ('holding', 'started', 'running', 'returned', 'passed',
+                 'refused', 'integrated', 'parked', 'published', 'letting_go', 'ended')),
+               ended TEXT,
+               outcome TEXT CHECK (outcome IS NULL OR outcome IN
+                 ('published', 'no_change', 'refused', 'parked', 'released')),
+               window_began TEXT,
+               pack_owed INTEGER NOT NULL DEFAULT 0 CHECK (pack_owed IN (0, 1)),
+               window_ended TEXT,
+               given TEXT,
+               pass TEXT,
+               updated_at TEXT NOT NULL);
+             CREATE TABLE run_owed (
+               run INTEGER NOT NULL,
+               seq INTEGER NOT NULL,
+               kind TEXT NOT NULL CHECK (kind IN ('sync', 'worker_record', 'bring_in')),
+               id TEXT NOT NULL,
+               arguments TEXT NOT NULL,
+               paid_at TEXT,
+               PRIMARY KEY (run, seq));
+             INSERT INTO store_migrations (name) VALUES ('runs');";
+
+/// The SQL of the `rails` migration (Cycle 06c, K-3), in its one transaction.
+/// It rebuilds the three tables whose CHECKs or keys change, copying every row
+/// (the store has no foreign keys): `run_progress` gains the run kind `clear`,
+/// the steps `acting` and `clearing`, the outcome `cleared` and the columns
+/// `action`, `ending` and `reached_host`, which is 1 for an ended run whose end
+/// reached the host as `RunEnded::reached_host` counts it (so not for
+/// `failed:harness_failed`, which Cycle 06b's ruling 5-1 counted, since the
+/// owner's ruling of 2026-12-11) and for an unended run at `running` or a later
+/// step (R-35); `run_owed` gains the kind `close`; and
+/// `notices_told` gains the recipient, which every old row has as `operator`.
+/// It adds the notice outbox and attempts, the workers' backoffs, the clear
+/// requests, the ticket's counting mark and the operator's resolutions of parks.
+const RAILS_SQL: &str = "CREATE TABLE run_progress_rails (
+               run INTEGER PRIMARY KEY,
+               kind TEXT NOT NULL CHECK (kind IN ('run', 'release', 'clear')),
+               step TEXT NOT NULL CHECK (step IN ('holding', 'started', 'running', 'returned', 'passed',
+                 'refused', 'integrated', 'parked', 'published', 'acting', 'clearing', 'letting_go', 'ended')),
+               ended TEXT,
+               outcome TEXT CHECK (outcome IS NULL OR outcome IN
+                 ('published', 'no_change', 'refused', 'parked', 'released', 'cleared')),
+               window_began TEXT,
+               pack_owed INTEGER NOT NULL DEFAULT 0 CHECK (pack_owed IN (0, 1)),
+               window_ended TEXT,
+               given TEXT,
+               pass TEXT,
+               updated_at TEXT NOT NULL,
+               action TEXT,
+               ending TEXT CHECK (ending IS NULL OR ending IN ('timed_out', 'stopped')),
+               reached_host INTEGER NOT NULL DEFAULT 0 CHECK (reached_host IN (0, 1)));
+             INSERT INTO run_progress_rails
+               (run, kind, step, ended, outcome, window_began, pack_owed, window_ended, given, pass,
+                updated_at, action, ending, reached_host)
+             SELECT run, kind, step, ended, outcome, window_began, pack_owed, window_ended, given, pass,
+                    updated_at, NULL, NULL,
+                    CASE
+                      WHEN ended LIKE 'exited:%'
+                        OR ended IN ('interrupted', 'failed:pack_failed') THEN 1
+                      WHEN ended IS NULL
+                        AND step IN ('running', 'returned', 'passed', 'refused', 'integrated', 'parked',
+                                     'published', 'letting_go', 'ended') THEN 1
+                      ELSE 0
+                    END
+             FROM run_progress;
+             DROP TABLE run_progress;
+             ALTER TABLE run_progress_rails RENAME TO run_progress;
+             CREATE TABLE run_owed_rails (
+               run INTEGER NOT NULL,
+               seq INTEGER NOT NULL,
+               kind TEXT NOT NULL CHECK (kind IN ('sync', 'worker_record', 'bring_in', 'close')),
+               id TEXT NOT NULL,
+               arguments TEXT NOT NULL,
+               paid_at TEXT,
+               PRIMARY KEY (run, seq));
+             INSERT INTO run_owed_rails (run, seq, kind, id, arguments, paid_at)
+               SELECT run, seq, kind, id, arguments, paid_at FROM run_owed;
+             DROP TABLE run_owed;
+             ALTER TABLE run_owed_rails RENAME TO run_owed;
+             CREATE TABLE notices_told_rails (
+               subject TEXT NOT NULL,
+               recipient TEXT NOT NULL DEFAULT 'operator',
+               reason TEXT NOT NULL,
+               told_at TEXT NOT NULL,
+               PRIMARY KEY (subject, recipient));
+             INSERT INTO notices_told_rails (subject, recipient, reason, told_at)
+               SELECT subject, 'operator', reason, told_at FROM notices_told;
+             DROP TABLE notices_told;
+             ALTER TABLE notices_told_rails RENAME TO notices_told;
+             CREATE TABLE notice_outbox (
+               subject TEXT PRIMARY KEY,
+               source TEXT NOT NULL,
+               ticket TEXT NOT NULL,
+               audience TEXT NOT NULL CHECK (audience IN ('operator', 'person', 'person_and_operator')),
+               reason TEXT NOT NULL,
+               detail TEXT,
+               created_at TEXT NOT NULL);
+             CREATE TABLE notice_attempts (
+               subject TEXT NOT NULL,
+               recipient TEXT NOT NULL,
+               last_attempt_at TEXT NOT NULL,
+               failed INTEGER NOT NULL CHECK (failed IN (0, 1)),
+               PRIMARY KEY (subject, recipient));
+             CREATE TABLE worker_backoffs (
+               worker TEXT PRIMARY KEY,
+               reason TEXT NOT NULL,
+               since TEXT NOT NULL,
+               until TEXT NOT NULL);
+             CREATE TABLE clear_requests (
+               id INTEGER PRIMARY KEY,
+               ticket TEXT NOT NULL,
+               listed TEXT NOT NULL,
+               requested_at TEXT NOT NULL,
+               taken_at TEXT,
+               result TEXT);
+             CREATE TABLE ticket_counts (
+               source TEXT NOT NULL,
+               ticket TEXT NOT NULL,
+               counted_after INTEGER NOT NULL,
+               PRIMARY KEY (source, ticket));
+             CREATE TABLE park_resolutions (
+               source TEXT NOT NULL,
+               ticket TEXT NOT NULL,
+               run INTEGER NOT NULL,
+               tip TEXT NOT NULL,
+               resolved_at TEXT NOT NULL,
+               PRIMARY KEY (source, ticket, run));
+             INSERT INTO store_migrations (name) VALUES ('rails');";
+
+/// The migrations in the order they apply (R-2). Each one's SQL records it.
+const MIGRATIONS: [(&str, &str); 4] = [
+    (APPROVALS_MIGRATION, APPROVALS_SQL),
+    (DISPATCHER_MIGRATION, DISPATCHER_SQL),
+    (RUNS_MIGRATION, RUNS_SQL),
+    (RAILS_MIGRATION, RAILS_SQL),
+];
+
+/// Creates what is missing, one migration at a time: check, then take the
+/// write lock, check again, create, as the registry does.
+fn migrate(connection: &mut Connection) -> Result<(), FactoryStoreError> {
+    for (name, sql) in MIGRATIONS {
+        if migrated(connection, name)? {
+            continue;
+        }
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !migrated(&transaction, name)? {
+            transaction.execute_batch(sql)?;
+        }
+        transaction.commit()?;
     }
-    transaction.commit()?;
     Ok(())
 }
 

@@ -6369,7 +6369,7 @@ impl RepositoryService {
         settings: SynchronizationSettings,
         observer: &mut dyn SynchronizationObserver,
     ) -> Result<SynchronizationResult, SynchronizationError> {
-        self.synchronize_remote_observed_inner(request, session, settings, observer, None)
+        self.synchronize_remote_observed_inner(request, session, settings, observer, None, false)
     }
     /// Parent-issued attempt identity never disappears into the ordinary-sync
     /// path. The reservation/restart transaction revalidates it atomically.
@@ -6380,13 +6380,38 @@ impl RepositoryService {
         observer: &mut dyn SynchronizationObserver,
         execution: &ChildExecution,
     ) -> Result<SynchronizationResult, SynchronizationError> {
+        self.synchronize_promotion_child_with(
+            request,
+            session,
+            SynchronizationSettings::default(),
+            false,
+            observer,
+            execution,
+        )
+    }
+    /// `synchronize_promotion_child_observed`, as `settings` say, and, with
+    /// `refuse_local_update`, refusing any update of the local branch: a plan
+    /// that would fast-forward it answers `ExternalChange` before anything of
+    /// the update is recorded or pushed. The close with expected tips asks
+    /// for both on its children (a context child is the only one with a
+    /// local update to refuse; a primary child's divergence is refused).
+    pub(in super::super) fn synchronize_promotion_child_with<P: SessionCredentialProvider>(
+        &self,
+        request: SynchronizeRemoteRequest,
+        session: &mut SessionCredentials<P>,
+        settings: SynchronizationSettings,
+        refuse_local_update: bool,
+        observer: &mut dyn SynchronizationObserver,
+        execution: &ChildExecution,
+    ) -> Result<SynchronizationResult, SynchronizationError> {
         execution.validate_request(&request)?;
         self.synchronize_remote_observed_inner(
             request,
             session,
-            SynchronizationSettings::default(),
+            settings,
             observer,
             Some(execution),
+            refuse_local_update,
         )
     }
     fn synchronize_remote_observed_inner<P: SessionCredentialProvider>(
@@ -6396,6 +6421,7 @@ impl RepositoryService {
         settings: SynchronizationSettings,
         observer: &mut dyn SynchronizationObserver,
         execution: Option<&ChildExecution>,
+        refuse_local_update: bool,
     ) -> Result<SynchronizationResult, SynchronizationError> {
         let existing = match self.open_synchronization(&mut request, execution)? {
             Opened::Replayed(result) => return Ok(result),
@@ -7230,6 +7256,12 @@ impl RepositoryService {
                 // The head is the initial one, so this is the plan that
                 // deferred the absence check: it makes no local update.
                 if integration.local_update && absence_deferred {
+                    return Err(SynchronizationError::ExternalChange);
+                }
+                // The close with expected tips never takes in what moved
+                // after its tips: no local update, a fast-forward included,
+                // is recorded or pushed.
+                if integration.local_update && refuse_local_update {
                     return Err(SynchronizationError::ExternalChange);
                 }
                 if integration.local_update {

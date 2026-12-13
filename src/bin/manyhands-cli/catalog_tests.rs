@@ -130,6 +130,19 @@ const DESIGN: &[(&str, &[&str])] = &[
             "queue show",
             // ... and the owner's approval of what waits.
             "factory approve",
+            // Wave 07 Cycle 06: the dispatcher's four verbs.
+            "factory setup",
+            "factory run",
+            "factory stop",
+            "factory status",
+            // Wave 07 Cycle 07: the sandbox's check.
+            "factory check",
+            // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
+            "factory clear",
+            // Wave 07 Cycle 07b: the sign-in of a harness.
+            "factory login",
+            // Wave 07 Cycle 07b: the following of a run's log.
+            "factory follow",
         ],
     ),
 ];
@@ -174,7 +187,18 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("id", "new")
                         | ("request", "show" | "cancel")
                         | ("queue", "list" | "show")
-                        | ("factory", "approve")
+                        | (
+                            "factory",
+                            "approve"
+                                | "setup"
+                                | "run"
+                                | "stop"
+                                | "status"
+                                | "check"
+                                | "clear"
+                                | "login"
+                                | "follow"
+                        )
                 );
                 assert_eq!(
                     command.repo,
