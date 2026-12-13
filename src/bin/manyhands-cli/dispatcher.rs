@@ -37,14 +37,15 @@ use manyhands::{
         Event, FOLLOW_IDLE, FactoryConfig, FactoryLock, FactoryStatus, FactoryStore, FollowEnd,
         FollowFault, FollowSession, HarnessCheck, HarnessCheckInput, INBOUND_MILLIS, LOCK_PATH,
         LockError, MarkStatus, NIX_DAEMON_SOCKET, NixTrust, Part, PromptGate, RefusedRoots,
-        ServicePolls, ServiceSteps, SetupOptions, SetupReport, SetupStop, StopKind, StopReason,
-        TicketDetail, Until, Unused, WorkerHost, WorkerProgram, a_harness_is_usable, check,
-        check_directory, choose_run, follow, machine_harness_checks, nix_trust, quote_text,
-        read_factory_config, refuse_home_sources, refuse_sandbox_paths, request_clear,
-        runnable_harnesses, running, setup, status_of, tools_found,
+        ServicePolls, ServiceSteps, SetupCheck, SetupFacts, SetupOptions, SetupReport, SetupStop,
+        StopKind, StopReason, TicketDetail, Until, Unused, WorkerHost, WorkerProgram,
+        a_harness_is_usable, check, check_directory, choose_run, follow, gather_setup_facts,
+        machine_harness_checks, nix_trust, quote_text, read_factory_config, refuse_home_sources,
+        refuse_sandbox_paths, request_clear, runnable_harnesses, running, setup, setup_checks,
+        setup_ready, status_of, tools_found,
     },
     repository::{
-        CancellationToken, ProcessProbe, ReadError, RepositoryService, SystemClock,
+        CancellationToken, ProcessProbe, REGISTRY_FILE, ReadError, RepositoryService, SystemClock,
         keys::{PassphraseResponse, SessionCredentialProvider, SessionCredentials, UnlockRequest},
     },
     results::{Envelope, ResultCode, Scope},
@@ -2266,6 +2267,11 @@ pub struct CheckEnvironment<'a> {
     /// Runs the harness and login checks that follow them (K-8), given
     /// whether every sandbox check passed.
     pub harnesses: &'a mut dyn FnMut(&HarnessCheckInput, bool) -> Vec<HarnessCheck>,
+    /// Reads what `key` and the `definitions:<name>` rows are made from
+    /// (K-3 to K-5), given the configuration and the absolute factory
+    /// directory: `None` while the factory is not set up, when the rows are
+    /// `skipped` and nothing has been opened or made.
+    pub setup: &'a dyn Fn(&FactoryConfig, &Path) -> Option<SetupFacts>,
 }
 
 /// The data of `factory check`.
@@ -2282,11 +2288,17 @@ pub struct CheckDto {
     pub reason: String,
 }
 
-/// The sandbox's checks and then the harness and login checks. `ready` is
-/// the sandbox's and at least one harness whose every check is `ok` (R-13).
-pub fn check_data(report: &CheckReport, harnesses: &[HarnessCheck]) -> FactoryCheckDto {
+/// The sandbox's checks, the harness and login checks, and then the setup
+/// checks (`key` and `definitions:<name>`). `ready` is the sandbox's, at least
+/// one harness whose every check is `ok` (R-13), and the setup's rule
+/// ([`setup_ready`], K-6).
+pub fn check_data(
+    report: &CheckReport,
+    harnesses: &[HarnessCheck],
+    setup: &[SetupCheck],
+) -> FactoryCheckDto {
     FactoryCheckDto {
-        ready: report.ready && a_harness_is_usable(harnesses),
+        ready: report.ready && a_harness_is_usable(harnesses) && setup_ready(setup),
         checks: report
             .checks
             .iter()
@@ -2296,6 +2308,11 @@ pub fn check_data(report: &CheckReport, harnesses: &[HarnessCheck]) -> FactoryCh
                 reason: check.reason.clone(),
             })
             .chain(harnesses.iter().map(|check| CheckDto {
+                name: check.name.clone(),
+                state: check.state.as_str(),
+                reason: check.reason.clone(),
+            }))
+            .chain(setup.iter().map(|check| CheckDto {
                 name: check.name.clone(),
                 state: check.state.as_str(),
                 reason: check.reason.clone(),
@@ -2375,6 +2392,11 @@ fn answer_check(
         inbound_millis: INBOUND_MILLIS,
     };
     let report = (environment.run)(&input);
+    // The setup checks, which follow the harness checks, read the factory's
+    // own data once it is set up (K-5) and, like them, never gate `factory
+    // run`'s start check (K-8, R-4).
+    let facts = (environment.setup)(&config, &input.directory);
+    let setup = setup_checks(&config, facts.as_ref());
     // The harness checks follow the sandbox's and never gate `factory run`'s
     // start check (K-8).
     let harnesses = (environment.harnesses)(
@@ -2384,8 +2406,11 @@ fn answer_check(
         },
         report.ready,
     );
-    let envelope =
-        Envelope::read_success(command, Scope::default(), check_data(&report, &harnesses));
+    let envelope = Envelope::read_success(
+        command,
+        Scope::default(),
+        check_data(&report, &harnesses, &setup),
+    );
     envelope_output(json, &envelope, check_text)
 }
 
@@ -2427,19 +2452,78 @@ pub fn factory_check(service: &RepositoryService, session: &Session) -> Output {
     let mut harnesses = |input: &HarnessCheckInput, passed: bool| {
         machine_harness_checks(input, passed, &mut std::thread::sleep, &SystemClock)
     };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned());
+    let operator_data = service.data_directory().to_owned();
+    let setup = |config: &FactoryConfig, directory: &Path| {
+        own_setup_facts(
+            config,
+            directory,
+            &operator_data,
+            home.as_deref(),
+            &path,
+            OffsetDateTime::now_utc(),
+        )
+    };
     answer_check(
         service,
         session,
         &mut CheckEnvironment {
-            path: std::env::var_os("PATH").unwrap_or_default(),
+            path: path.clone(),
             passed: std::env::vars_os().collect(),
-            home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()),
+            home: home.clone(),
             program,
             nix: &mut nix,
             run: &mut run,
             harnesses: &mut harnesses,
+            setup: &setup,
         },
     )
+}
+
+/// What `key` and the `definitions:<name>` rows are made from, read from the
+/// factory's own data as `factory status` reads it (K-5, R-5): `None` unless
+/// `<directory>/data/manyhands.sqlite3` and the factory's store are both
+/// files, having made nothing; then the registry is opened (which migrates and
+/// audits it, as the status's open does), the store, the harnesses this
+/// machine can run and [`gather_setup_facts`]. A failure to open either gives
+/// facts whose `key` and `serving` say the records could not be read. The
+/// operator's own data directory, `operator_data`, only names what
+/// `sandbox_paths` may not hold; it is never opened.
+fn own_setup_facts(
+    config: &FactoryConfig,
+    directory: &Path,
+    operator_data: &Path,
+    home: Option<&Path>,
+    path: &OsStr,
+    now: OffsetDateTime,
+) -> Option<SetupFacts> {
+    let data = directory.join("data");
+    if !data.join(REGISTRY_FILE).is_file() {
+        return None;
+    }
+    let unreadable = || SetupFacts {
+        key: Err(()),
+        hosts: Vec::new(),
+        serving: Err(()),
+    };
+    let store = match FactoryStore::open_existing(directory) {
+        Ok(Some(store)) => store,
+        Ok(None) => return None,
+        Err(_) => return Some(unreadable()),
+    };
+    let Ok(service) = RepositoryService::open_at(&data) else {
+        return Some(unreadable());
+    };
+    let harnesses = runnable_set(config, directory, operator_data, home, path);
+    Some(gather_setup_facts(
+        &service,
+        &store,
+        config,
+        directory,
+        now,
+        harnesses.as_ref(),
+    ))
 }
 
 // factory login ------------------------------------------------------------

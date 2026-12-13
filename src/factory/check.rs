@@ -20,17 +20,23 @@
 //! as a whole is bounded by [`CheckInput::limit`].
 
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     time::Duration,
 };
 
+use time::OffsetDateTime;
+
 use super::{
+    FactoryConfig, FactoryStore, PauseReason, Serving, SkipReason,
     config::HarnessSpec,
     sandbox::{Tools, WorkerProgram},
     stage::PROBES,
+    survey_at,
 };
-use crate::repository::Clock;
+use crate::repository::{Clock, KeyReadiness, RepositoryService};
+use crate::results::ResultCode;
 
 /// Where the Nix daemon listens.
 pub const NIX_DAEMON_SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
@@ -291,6 +297,284 @@ pub fn nix_trust(
     {
         let _ = (nix_daemon, socket, path, sleep, clock);
         NixTrust::NoDaemon
+    }
+}
+
+// -- the key and definitions rows (K-3 to K-6) -----------------------------------
+
+/// Where the publication host of a repository of `factory.toml` stands in the
+/// factory's own data directory. The variants are ordered from the best to the
+/// worst, so that a repository with several hosts takes the worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HostState {
+    /// Every host of its publication remote has a pin.
+    Pinned,
+    /// The registry's reapproval marker is set (a replaced registry sets it
+    /// for every pin): the approvals were reset.
+    Reapproval,
+    /// A host has no pin.
+    Unpinned,
+    /// The remote's hosts or a pin could not be read: no publication remote,
+    /// an endpoint that is not SSH, a configuration or pin that cannot be read.
+    Unknown,
+}
+
+/// What `key` and `definitions:<name>` read from the factory's own data, once
+/// the factory is set up (K-5). Gathered with I/O by [`gather_setup_facts`];
+/// [`setup_checks`] turns it into rows without any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupFacts {
+    /// The selected key's readiness, or `Err` when the registry cannot be read.
+    pub key: Result<KeyReadiness, ()>,
+    /// By `factory.toml` repository name, in its order, for each one the survey
+    /// does not skip.
+    pub hosts: Vec<(String, HostState)>,
+    /// What the survey says the factory serves, skips and pauses, as `factory
+    /// status` gets it; `Err` when the survey cannot be read.
+    pub serving: Result<Serving, ()>,
+}
+
+/// One of the key and definitions rows: `key` or `definitions:<name>`, how it
+/// came out and why, in plain words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupCheck {
+    pub name: String,
+    pub state: CheckState,
+    pub reason: String,
+}
+
+const NOT_SET_UP: &str = "the factory is not set up: run factory setup";
+const UNREADABLE: &str = "the factory's records could not be read";
+
+/// Reads the facts of the key and definitions rows from the factory's own
+/// `service`, `store` and `directory`, as `factory status` reads them (R-6):
+/// a survey at `now` with the runnable `harnesses`, which takes no lock and
+/// fetches nothing, then the key's readiness and the host pins of each
+/// repository the survey does not skip. Nothing connects, nothing asks the
+/// agent about a key that has no passphrase, and no record is written.
+pub fn gather_setup_facts(
+    service: &RepositoryService,
+    store: &FactoryStore,
+    config: &FactoryConfig,
+    directory: &Path,
+    now: OffsetDateTime,
+    harnesses: Option<&BTreeSet<String>>,
+) -> SetupFacts {
+    let key = service.selected_key_readiness().map_err(|_| ());
+    let (hosts, serving) = match survey_at(service, store, config, directory, now, harnesses) {
+        Ok(survey) => {
+            let hosts = survey
+                .facts
+                .iter()
+                .filter(|facts| !survey.serving.skipped.contains_key(&facts.name))
+                .map(|facts| (facts.name.clone(), host_state(service, &facts.root)))
+                .collect();
+            (hosts, Ok(survey.serving))
+        }
+        Err(_) => (Vec::new(), Err(())),
+    };
+    SetupFacts {
+        key,
+        hosts,
+        serving,
+    }
+}
+
+/// The worst state of the hosts of the publication remote of the repository at
+/// `root`.
+fn host_state(service: &RepositoryService, root: &Path) -> HostState {
+    let Ok(authorities) = service.publication_authorities(root) else {
+        return HostState::Unknown;
+    };
+    authorities
+        .iter()
+        .map(|authority| match service.inspect_host(authority) {
+            Ok(pin) if pin.reapproval_required => HostState::Reapproval,
+            Ok(_) => HostState::Pinned,
+            Err(error) if error.code() == ResultCode::AuthorityNotFound => HostState::Unpinned,
+            Err(_) => HostState::Unknown,
+        })
+        .max()
+        .unwrap_or(HostState::Unknown)
+}
+
+/// `key`, then `definitions:<name>` for each repository of `factory.toml` in
+/// its order (K-3, K-4). With no `facts` the factory is not set up (K-5) and
+/// every row is skipped. Every reason is a sentence of a fixed table, naming
+/// repositories and agents by their `factory.toml` names and never a path.
+pub fn setup_checks(config: &FactoryConfig, facts: Option<&SetupFacts>) -> Vec<SetupCheck> {
+    let (state, reason) = key_row(facts);
+    let mut rows = vec![SetupCheck {
+        name: "key".to_owned(),
+        state,
+        reason,
+    }];
+    for entry in &config.repositories {
+        let (state, reason) = definitions_row(config, &entry.name, facts);
+        rows.push(SetupCheck {
+            name: format!("definitions:{}", entry.name),
+            state,
+            reason,
+        });
+    }
+    rows
+}
+
+/// Whether the key and definitions rows leave the factory ready (K-6): every
+/// row is skipped (the factory is not set up), or `key` is `ok` and some
+/// `definitions:<name>` is.
+pub fn setup_ready(rows: &[SetupCheck]) -> bool {
+    let ok = |row: &SetupCheck| row.state == CheckState::Ok;
+    rows.iter().all(|row| row.state == CheckState::Skipped)
+        || (rows.iter().any(|row| row.name == "key" && ok(row))
+            && rows
+                .iter()
+                .any(|row| row.name.starts_with("definitions:") && ok(row)))
+}
+
+/// K-3's table, the first finding first.
+fn key_row(facts: Option<&SetupFacts>) -> (CheckState, String) {
+    let Some(facts) = facts else {
+        return (CheckState::Skipped, NOT_SET_UP.to_owned());
+    };
+    let (Ok(key), Ok(_)) = (&facts.key, &facts.serving) else {
+        return (CheckState::Failed, UNREADABLE.to_owned());
+    };
+    match key {
+        KeyReadiness::NoneSelected => {
+            return (
+                CheckState::Missing,
+                "no key is selected: run factory setup --key".to_owned(),
+            );
+        }
+        KeyReadiness::Unreadable => {
+            return (
+                CheckState::Failed,
+                "the selected key cannot be read".to_owned(),
+            );
+        }
+        KeyReadiness::Unattended | KeyReadiness::HeldByAgent | KeyReadiness::NeedsPassphrase => {}
+    }
+    for worst in [
+        HostState::Unknown,
+        HostState::Unpinned,
+        HostState::Reapproval,
+    ] {
+        let Some((name, _)) = facts.hosts.iter().find(|(_, state)| *state == worst) else {
+            continue;
+        };
+        let reason = match worst {
+            HostState::Unknown => format!("the publication host of {name} could not be read"),
+            HostState::Unpinned => format!("the host of {name} is not approved: run factory setup"),
+            HostState::Reapproval | HostState::Pinned => {
+                "the factory's host approvals were reset: approve each host again".to_owned()
+            }
+        };
+        return (CheckState::Failed, reason);
+    }
+    let reason = match key {
+        KeyReadiness::HeldByAgent => {
+            "ssh-agent holds the key, and every repository's host is approved"
+        }
+        KeyReadiness::NeedsPassphrase => {
+            "factory run will ask for the key's passphrase once, at its terminal; every \
+             repository's host is approved"
+        }
+        KeyReadiness::NoneSelected | KeyReadiness::Unreadable | KeyReadiness::Unattended => {
+            "the key needs no passphrase, and every repository's host is approved"
+        }
+    };
+    (CheckState::Ok, reason.to_owned())
+}
+
+/// K-4's table for the repository `name`.
+fn definitions_row(
+    config: &FactoryConfig,
+    name: &str,
+    facts: Option<&SetupFacts>,
+) -> (CheckState, String) {
+    let Some(facts) = facts else {
+        return (CheckState::Skipped, NOT_SET_UP.to_owned());
+    };
+    let Ok(serving) = &facts.serving else {
+        return (CheckState::Failed, UNREADABLE.to_owned());
+    };
+    if let Some(reason) = serving.skipped.get(name) {
+        let state = match reason {
+            SkipReason::CloneMissing => CheckState::Missing,
+            _ => CheckState::Failed,
+        };
+        return (state, skip_sentence(*reason).to_owned());
+    }
+    let serves = |agent: &str| {
+        serving
+            .serves
+            .get(agent)
+            .is_some_and(|served| served.iter().any(|(repository, _)| repository == name))
+    };
+    let paused = |agent: &str| serving.paused.get(&(agent.to_owned(), name.to_owned()));
+    let agents = || config.agents.iter().map(|workers| workers.agent.as_str());
+    let serving_agents: Vec<&str> = agents().filter(|agent| serves(agent)).collect();
+    let mut notes: Vec<String> = agents()
+        .filter_map(|agent| {
+            paused(agent).map(|reason| format!("{agent} is paused, {}", pause_sentence(*reason)))
+        })
+        .collect();
+    if serving_agents.is_empty() && notes.is_empty() {
+        return (
+            CheckState::Failed,
+            "no agent of factory.toml is defined for it".to_owned(),
+        );
+    }
+    notes.extend(
+        agents()
+            .filter(|agent| !serves(agent) && paused(agent).is_none())
+            .map(|agent| format!("{agent} is not defined for it")),
+    );
+    if serving_agents.is_empty() {
+        (
+            CheckState::Failed,
+            format!("no agent serves it: {}", notes.join("; ")),
+        )
+    } else {
+        let mut parts = vec![format!("served by {}", serving_agents.join(", "))];
+        parts.extend(notes);
+        (CheckState::Ok, parts.join("; "))
+    }
+}
+
+/// Why a repository is skipped, in plain words (K-4).
+fn skip_sentence(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::CloneMissing => "its clone is missing: run factory setup",
+        SkipReason::NotRegistered => {
+            "its clone is not registered with the factory: run factory setup"
+        }
+        SkipReason::CloneChanged => "its clone has changed and no longer matches factory.toml",
+        SkipReason::CiUnconfirmed => "its CI rule is not confirmed: run factory setup",
+        SkipReason::NotSetUp => "its setup did not finish: run factory setup",
+        SkipReason::PullRequestMode => {
+            "it is in pull-request mode, which the factory does not serve"
+        }
+        SkipReason::RecoveryRequired => "its last poll found that it needs recovery",
+    }
+}
+
+/// Why an agent is paused for a repository, in plain words (K-4).
+fn pause_sentence(reason: PauseReason) -> &'static str {
+    match reason {
+        PauseReason::Conflict => "its definitions conflict",
+        PauseReason::Unreadable => "its definitions could not be read",
+        PauseReason::Incomplete => "the factory's registrations are incomplete",
+        PauseReason::HubPullRequest => "the repository that governs it is in pull-request mode",
+        PauseReason::WorkflowMissing => "it has no workflow",
+        PauseReason::WorkflowInvalid => "its workflow is invalid",
+        PauseReason::WorkflowWaiting => "its workflow is waiting for approval",
+        PauseReason::WorkflowHidden => "its workflow holds a hidden character",
+        PauseReason::AgentInvalid => "its definition is invalid",
+        PauseReason::AgentWaiting => "its definition is waiting for approval",
+        PauseReason::AgentHidden => "its definition holds a hidden character",
+        PauseReason::HarnessUnavailable => "its harness is not one this machine can run",
     }
 }
 

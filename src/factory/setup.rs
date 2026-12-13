@@ -939,20 +939,29 @@ impl Adopter<'_> {
             .config()
             .and_then(|config| config.open_level(ConfigLevel::Local))
             .map_err(git)?;
-        if local.get_i64("gc.auto").ok() != Some(0) {
-            local.set_i64("gc.auto", 0).map_err(git)?;
-        }
-        for key in [
-            "maintenance.auto",
-            "gc.writeCommitGraph",
-            "fetch.writeCommitGraph",
-        ] {
-            if local.get_bool(key).ok() != Some(false) {
-                local.set_bool(key, false).map_err(git)?;
-            }
-        }
-        Ok(())
+        keep_git_from_the_commit_graph(&mut local).map_err(git)
     }
+}
+
+/// The four settings that keep Git from collecting or writing a commit-graph
+/// in a clone (the pack refuses one): `gc.auto` 0, and `maintenance.auto`,
+/// `gc.writeCommitGraph` and `fetch.writeCommitGraph` false, in `local`, the
+/// clone's own configuration level. A setting already so is left unwritten.
+/// Shared by `factory setup` and the worker's clone (K-12).
+pub(super) fn keep_git_from_the_commit_graph(local: &mut git2::Config) -> Result<(), git2::Error> {
+    if local.get_i64("gc.auto").ok() != Some(0) {
+        local.set_i64("gc.auto", 0)?;
+    }
+    for key in [
+        "maintenance.auto",
+        "gc.writeCommitGraph",
+        "fetch.writeCommitGraph",
+    ] {
+        if local.get_bool(key).ok() != Some(false) {
+            local.set_bool(key, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// What the dispatcher needs of a clone that passes step 1's checks.

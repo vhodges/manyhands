@@ -11,19 +11,21 @@ use rusqlite::Connection;
 
 use super::{
     HostPinDto, HostPinListDto, KeyDto, KeyListDto, KeyOwnership, KeyPrivateSourceState,
-    KeyPublicMetadataState, PublicKeyDto, ReadError,
+    KeyPublicMetadataState, PublicKeyDto, ReadError, resolve::open_exactly,
 };
 use crate::{
     repository::{
-        PrivateKeySourceState, PublicKeyMetadataState, RepositoryOperation, RepositoryService,
-        SharedKeyId, SharedKeyOwnership, SharedKeyRegistration,
+        ConfigurationInspection, PrivateKeySourceState, PublicKeyMetadataState,
+        RepositoryOperation, RepositoryService, SharedKeyId, SharedKeyOwnership,
+        SharedKeyRegistration,
         keys::{
             StoredSharedKeysError, bounded_public_key_contents, openssh_public_key,
             public_key_fingerprint, stored_shared_key_registrations,
         },
+        read_configuration_guarded,
         transport::{
-            HostKeyIdentity, SshAuthority,
-            endpoint::parse_ssh_endpoint,
+            HostKeyIdentity, SshAuthority, SshDirection,
+            endpoint::{configured_remote_endpoint, parse_ssh_endpoint},
             trust::{read_reapproval_marker, valid_authority, valid_identity},
         },
     },
@@ -269,6 +271,50 @@ impl RepositoryService {
         pins.into_iter().next().ok_or_else(not_found)
     }
 
+    /// The authorities the repository at `root` connects to for its
+    /// publication remote: the fetch endpoint's, then the push endpoint's
+    /// when that is another one, as the transport resolves them (`url` and
+    /// `pushurl`, and the default port 22 for an address that names none).
+    ///
+    /// Nothing is contacted and no pin is read; the repository's
+    /// configuration and Git's remote settings are all that is looked at.
+    /// An error when the repository cannot be opened, has no valid
+    /// configuration, names no publication remote (`publication_remote_required`),
+    /// or when an endpoint of that remote is missing or is not SSH
+    /// (`invalid_remote`).
+    pub fn publication_authorities(&self, root: &Path) -> Result<Vec<SshAuthority>, ReadError> {
+        let operation = RepositoryOperation::Read;
+        let configuration = match read_configuration_guarded(root, operation)? {
+            ConfigurationInspection::Valid(configuration) => configuration,
+            ConfigurationInspection::Missing => {
+                return Err(ReadError::new(ResultCode::RepositoryNotEnabled));
+            }
+            ConfigurationInspection::Invalid(_) => {
+                return Err(ReadError::new(ResultCode::InvalidConfiguration));
+            }
+        };
+        let remote = configuration
+            .publication_remote
+            .as_deref()
+            .ok_or_else(|| ReadError::new(ResultCode::PublicationRemoteRequired))?;
+        let repository = open_exactly(root).map_err(|error| {
+            let code = match error.code() {
+                git2::ErrorCode::NotFound => ResultCode::NotRepository,
+                _ => ResultCode::RepositoryInaccessible,
+            };
+            ReadError::new(code).with_source(error)
+        })?;
+        let mut authorities: Vec<SshAuthority> = Vec::new();
+        for direction in [SshDirection::Fetch, SshDirection::Push] {
+            let endpoint = configured_remote_endpoint(&repository, remote, direction)
+                .map_err(|_| ReadError::new(ResultCode::InvalidRemote))?;
+            if !authorities.contains(&endpoint.authority) {
+                authorities.push(endpoint.authority);
+            }
+        }
+        Ok(authorities)
+    }
+
     /// The data directory the service was opened at: where the index is,
     /// the reapproval marker beside it, and the stores the desktop keeps
     /// beside them.
@@ -313,3 +359,7 @@ impl RepositoryService {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "credentials_tests.rs"]
+mod tests;
