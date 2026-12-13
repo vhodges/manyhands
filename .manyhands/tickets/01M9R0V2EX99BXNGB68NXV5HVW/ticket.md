@@ -5,7 +5,7 @@ wave: '07'
 id: 01M9R0V2EX99BXNGB68NXV5HVW
 title: Factory reviewer on openai/gpt-6.1-sol
 type: task
-status: review
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
