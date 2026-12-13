@@ -3,6 +3,7 @@
 #![allow(clippy::result_large_err)]
 
 mod agent;
+pub(crate) use agent::agent_holds;
 mod agent_credential;
 mod callbacks;
 pub(super) mod endpoint;

@@ -129,7 +129,7 @@ pub(crate) use factory_writes::{
     WorkerRecordValue,
 };
 pub use keys::{
-    GeneratedKeyDeletionPreflight, PrivateKeySourceState, PublicKeyMetadataState,
+    GeneratedKeyDeletionPreflight, KeyReadiness, PrivateKeySourceState, PublicKeyMetadataState,
     RegisterSharedKeyOutcome, RegisterSharedKeyRequest, SharedKeyId, SharedKeyIdParseError,
     SharedKeyOwnership, SharedKeyRegistration, SharedKeySelectionOutcome,
     UnregisterSharedKeyOutcome,
