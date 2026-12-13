@@ -289,7 +289,14 @@ fn the_host_keeps_what_it_redacts() {
     let values = values_of(&KeptLogin::read(directory, &opencode).unwrap());
     assert_eq!(values.len(), 64);
     assert!(values.iter().all(|value| value.len() >= 16));
-    for (file, usable) in [("[1]", false), ("nope", false), ("{}", true)] {
+    for (file, usable) in [
+        ("[1]", false),
+        ("nope", false),
+        ("{}", true),
+        ("[]", false),
+        ("[{\"id\":\"a\"},2]", false),
+        ("[{\"id\":\"a\",\"value\":{\"type\":\"oauth\"}}]", true),
+    ] {
         keep(directory, "opencode", "auth.json", file.as_bytes());
         assert_eq!(
             KeptLogin::read(directory, &opencode).is_some(),
@@ -297,6 +304,23 @@ fn the_host_keeps_what_it_redacts() {
             "{file}"
         );
     }
+    // OpenCode 2's export is a list of credential records: their long strings
+    // are what is redacted.
+    keep(
+        directory,
+        "opencode",
+        "auth.json",
+        format!(
+            "[{{\"id\":\"cred\",\"integrationID\":\"openai\",\"active\":true,\
+             \"value\":{{\"type\":\"oauth\",\"access\":\"{}\",\"refresh\":\"{}\",\"expires\":1}}}}]",
+            long('a', 20),
+            long('r', 18)
+        )
+        .as_bytes(),
+    );
+    let values = values_of(&KeptLogin::read(directory, &opencode).unwrap());
+    assert!(values.contains(&long('a', 20)), "{values:?}");
+    assert!(values.contains(&long('r', 18)), "{values:?}");
 
     // A custom shared login: every string of 16 characters of each file that
     // parses, at most 8 in all; a file that does not parse is kept as it is
@@ -603,6 +627,14 @@ fn the_login_is_kept() {
         "printf '%s' 'not json'; exit 0",
     );
     let export_fails = script(&tools_folder, "export-fails", "echo half; exit 3");
+    // OpenCode 2 prints a list of credential records, and `[]` when the
+    // sign-in stored none.
+    let export_list = script(
+        &tools_folder,
+        "export-list",
+        "printf '%s' '[{\"id\":\"made-up\",\"value\":{\"type\":\"oauth\"}}]'",
+    );
+    let export_empty = script(&tools_folder, "export-empty", "printf '%s' '[]'");
     let mut opencode = built_in("opencode").unwrap();
     let signed_in_by = |export: &str| Login::Imported {
         command: vec![script(&tools_folder, "opencode-login", on_a_terminal)],
@@ -635,6 +667,25 @@ fn the_login_is_kept() {
             );
             assert!(!one.signing("opencode").exists(), "{name}");
         }
+        opencode.login = Some(signed_in_by(&export_list));
+        let signed = sign_in(&mut plain(&one), &opencode, &terminal.slave).unwrap();
+        let SignedIn::Imported(bytes) = &signed else {
+            panic!("a list of credential records signs in as an export: {signed:?}");
+        };
+        assert_eq!(
+            &bytes[..],
+            b"[{\"id\":\"made-up\",\"value\":{\"type\":\"oauth\"}}]"
+        );
+        opencode.login = Some(signed_in_by(&export_empty));
+        let refused = sign_in(&mut plain(&one), &opencode, &terminal.slave);
+        assert!(
+            matches!(
+                refused,
+                Err(LoginRefusal::Failed("the sign-in stored no credential"))
+            ),
+            "an empty list: {refused:?}"
+        );
+        assert!(!one.signing("opencode").exists(), "an empty list");
     }
 
     // A program that exits 1 keeps nothing, and a program that never saw a
