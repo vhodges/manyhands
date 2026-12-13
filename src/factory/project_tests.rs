@@ -141,7 +141,7 @@ fn this_projects_definitions() {
         (
             "reviewer",
             "opencode",
-            "openai/gpt-6.2-sol",
+            "openai/gpt-6.1-sol",
             &["review_passed", "changes_requested"],
             vec![(queue.clone(), strings(&["review_ready"]), false)],
         ),
