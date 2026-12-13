@@ -1,6 +1,6 @@
 ---
 harness: opencode
-model: openai/gpt-6.2-sol
+model: openai/gpt-6.1-sol
 may_set: [review_passed, changes_requested]
 take:
   - queue: [implementation]
