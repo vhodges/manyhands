@@ -216,6 +216,22 @@ pub(super) fn finished(
     envelope: Envelope<MutationDataDto>,
     cx: &mut TestAppContext,
 ) -> DesktopRequestId {
+    let id = finish(shell, n, intent, request_id, envelope, cx);
+    shell.operations(cx).update(cx, |_, cx| cx.notify());
+    shell.run(cx);
+    id
+}
+
+/// `finished`, without telling the views of it or letting their reads run:
+/// for a test that reads the model and draws nothing.
+pub(super) fn finish(
+    shell: &Shell,
+    n: u64,
+    intent: Intent,
+    request_id: RequestId,
+    envelope: Envelope<MutationDataDto>,
+    cx: &mut TestAppContext,
+) -> DesktopRequestId {
     let id = DesktopRequestId(FABRICATED + n);
     let request = DesktopRequest {
         id,
@@ -227,13 +243,11 @@ pub(super) fn finished(
         state: RequestState::Queued,
         registered_root: None,
     };
-    shell.operations(cx).update(cx, |operations, cx| {
+    shell.operations(cx).update(cx, |operations, _| {
         operations.apply(WorkerEvent::Queued(request));
         operations.apply(WorkerEvent::Started(id));
         operations.apply(WorkerEvent::Finished(id, Box::new(envelope)));
-        cx.notify();
     });
-    shell.run(cx);
     id
 }
 
@@ -1305,7 +1319,7 @@ pub(super) struct Seen {
 }
 
 /// Every button a pull-request outcome may offer, by ID.
-const BUTTONS: [&str; 14] = [
+pub(super) const BUTTONS: [&str; 14] = [
     "lifecycle-retry",
     "lifecycle-repair-locally",
     "lifecycle-resolve-conflict",
@@ -1321,7 +1335,7 @@ const BUTTONS: [&str; 14] = [
     "lifecycle-republish",
     "lifecycle-confirm",
 ];
-const LINKS: [&str; 3] = [
+pub(super) const LINKS: [&str; 3] = [
     "lifecycle-open-pull-request",
     "lifecycle-copy-link",
     "lifecycle-copy-branch-name",
@@ -1417,7 +1431,9 @@ impl Want {
 /// through a new branch (N) and a pull-request promote (P): the dialog's
 /// stage, its header, its outcome lines, its way out and its link box, from
 /// each answer.
-fn pull_request_rows(root: &Path) -> Vec<(&'static str, Action, Envelope<MutationDataDto>, Want)> {
+pub(super) fn pull_request_rows(
+    root: &Path,
+) -> Vec<(&'static str, Action, Envelope<MutationDataDto>, Want)> {
     let prepare = || RecoveryAction::new(RecoveryActionKind::RequestPrepare, []);
     let inspect_ = || inspect(root);
     let retry_ = || retry(RequestId::new());
@@ -3090,12 +3106,17 @@ pub(super) fn follow_resume_of(
 }
 
 /// The operation a canned resume names, and the lifecycle row that lists it.
-const RESUMED_OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
+pub(super) const RESUMED_OPERATION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY1";
 
 /// The pending list of `root` lists the lifecycle row of the run `action`
 /// sends (a withdraw's names its command, LP3), which `RESUMED_OPERATION` is, so that an answer of its resume that carries
 /// data is kept (decision 11, Ruling 6a-7).
-fn list_lifecycle_row(shell: &Shell, root: &Path, action: Action, cx: &mut TestAppContext) {
+pub(super) fn list_lifecycle_row(
+    shell: &Shell,
+    root: &Path,
+    action: Action,
+    cx: &mut TestAppContext,
+) {
     use manyhands::repository::{
         OperationAction, OperationAttributionDto, OperationDto, OperationFamily, OperationListDto,
         OperationNextAction, OperationOwner,
