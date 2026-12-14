@@ -1,6 +1,6 @@
 ---
 name: working-on-a-ticket
-description: Use when told to work on a Manyhands ticket by ID ("work on ticket <id>"), including when that prompt is run repeatedly in a loop, or when resuming a ticket that may already be in progress, waiting for the owner, or in review.
+description: Use when told to work on a Manyhands ticket by ID ("work on ticket <id>"), or when resuming a ticket that may already be in progress, waiting for the owner, or in review.
 ---
 
 # Working on a Ticket
@@ -15,10 +15,10 @@ every run:
 3. leaves everything committed and pushed;
 4. ends with one line saying where it stopped.
 
-This is the loop-friendly variant of `implementing-a-cycle`. AGENTS.md
+This is the ticket-sized variant of `implementing-a-cycle`. AGENTS.md
 governs, including the exception it records for this skill's targeted
-testing. Formats for comments, the reviewer brief and the PR body, plus
-sandbox-only canonical edits, are in [references/formats.md](references/formats.md).
+testing. Formats for comments, the reviewer brief and the PR body are in
+[references/formats.md](references/formats.md).
 
 ## Choose the operating mode
 
@@ -32,18 +32,17 @@ blocked or partial operations. Writes run from the registered main checkout,
 not the ticket worktree. If registration or a command is missing, pause for
 the owner; do not silently switch to manual edits or enable a repository.
 
-**Sandbox loop, only when `MANYHANDS_LOOP=1`:** use the loop overrides below
-and canonical formats in the reference. This is the retained exception for
-clones without the main checkout's registration or credentials. Do not invoke
-registered-checkout writes, auto-register the clone, or change the driver.
+**Factory mode, only when your prompt says "Factory mode":** you are a worker
+the project's factory started on one ticket, in a sandbox with its own clone.
+Follow "Factory mode" below and nothing else in this file. It names your role
+(`implementer`, `reviewer` or `closer`) and says what you do.
 
 ## 1. Orient, every run
 
 Read these four things:
 
-- the ticket (`manyhands-finding-work` in normal mode; the canonical file in
-  `.manyhands/worktrees/<id>` in loop mode);
-- its comments, newest last (`manyhands-comments` in normal mode);
+- the ticket (`manyhands-finding-work`);
+- its comments, newest last (`manyhands-comments`);
 - the ticket branch log;
 - the PR: `gh pr view manyhands/ticket/<id> --json number,state,url,comments,reviews,commits`.
   A non-zero exit with "no pull requests found" means there is no PR yet.
@@ -105,8 +104,7 @@ Before any run changes anything, and that includes resume runs:
 - **Worktree:** use the existing one. If it is missing in normal mode, inspect
   `ticket show` and use `manyhands-tickets` to establish the existing ticket's
   context with an appropriate save; never create a duplicate ticket or a manual
-  branch/worktree. If the context cannot be restored safely, pause. In loop
-  mode the driver supplies the worktree; if it is missing, report that and stop.
+  branch/worktree. If the context cannot be restored safely, pause.
 
 ## 3. Start
 
@@ -119,7 +117,6 @@ implementation changes before adding a start comment with `manyhands-comments`:
 
 Check the resulting branch and publication state, then push any remaining
 authorized ticket-branch commits. `comment add` itself saves and publishes.
-Loop mode uses canonical edits and driver publication instead.
 
 ## 4. Implement, test first
 
@@ -180,8 +177,7 @@ subagent is available, say so in the PR.
    merge it and re-run the affected tests.
 2. Commit intended implementation changes, set the status to `review_ready`,
    then add the review-ready comment. Inspect the resulting branch/HEAD and
-   publication state before pushing remaining authorized commits. Loop mode
-   makes these metadata/comment edits canonically and commits for the driver.
+   publication state before pushing remaining authorized commits.
 3. If no PR exists, create one:
    `gh pr create --base main --head manyhands/ticket/<id> --title "<ticket title>" --body-file <file>`.
    Stop: `review_ready PR #n`.
@@ -189,37 +185,130 @@ subagent is available, say so in the PR.
    prepare close. Show the lifecycle preview and wait for approval before
    confirming. Close merges into main, publishes and removes the context; do
    not merge the PR separately. Verify the result and PR state from outside
-   the removed worktree. Stop: `closed`. Loop mode replaces this step below.
+   the removed worktree. Stop: `closed`.
 
-## Loop mode (`MANYHANDS_LOOP=1`)
+## Factory mode
 
-`scripts/ticket-loop` runs you in a sandbox inside its own clone, with no
-GitHub credentials. It does the network work before and after each run. When
-`MANYHANDS_LOOP=1` is set, these rules replace the matching steps above:
+Only when your prompt says "Factory mode" and names your role: `implementer`,
+`reviewer` or `closer`. **Only this section applies.** The numbered steps 1
+to 7, "Never" and "Last line of every run" do not. Fetch nothing
+from `origin`, push nothing, open no PR, call no `gh`, dispatch no reviewer
+and end with no last line. AGENTS.md's "Factory workers" section is the one
+place that says what else changes for you and which checks your role runs.
+This section names those checks and does not repeat them.
 
-- **Before the run:**
-  - The driver has fetched `origin`, created the ticket's worktree in the
-    clone, and fast-forwarded the worktree where it could.
-  - Don't fetch.
-  - Merge `origin/manyhands/ticket/<id>`, which carries the owner's pushed
-    comments, and `origin/main`, both as they stand.
-- **PR state:** read it from the JSON file named by `MANYHANDS_LOOP_PR_STATE`.
-  `[]` means there is no PR. Don't call `gh`.
-- **Pushing:** commit, but don't push. The driver pushes the ticket branch
-  after the run.
-- **Ticket/status/comments:** read canonical files and use the manual formats
-  in the reference for all status saves and comments, including start, pause
-  and review-ready checkpoints. Do not call CLI writes against the sandbox
-  clone or the registered main checkout.
-- **Closure (§7, step 4):** after approval, set the resolution and closure
-  fields in canonical form, commit, and stop: `closed, awaiting merge PR #n`.
-  The driver pushes; the owner merges. Do not run `ticket close`, merge into
-  main, or remove the worktree or branch in the sandbox.
-- **Opening the PR (§7, step 3):** write the PR body to the file named by
-  `MANYHANDS_LOOP_PR_BODY`, then stop with `review_ready`. The driver opens
-  the PR.
-- **Owner input:** only ticket comments and PR comments count. The owner is
-  not watching the chat.
+- **Where you are:**
+  - Your sandbox holds your own clone and data directory. It has no remote,
+    no key and no `gh`. The internet is reachable.
+  - Your working directory is the ticket's worktree,
+    `<clone>/.manyhands/worktrees/<ticket ID>`. The clone is the part of that
+    path before `/.manyhands/worktrees/`.
+  - Pass the clone as `--repo` to every `manyhands-cli` command that takes it
+    (`id new` does not). Quote paths: they may hold spaces.
+  - The clone has `main` and the ticket's branch, and nothing else. The
+    branch already holds the primary the dispatcher gave you.
+- **Read** with `ticket show` and `comment list` (`manyhands-finding-work`,
+  `manyhands-comments`), and `git log` and `git diff main...HEAD` in the
+  worktree. A comment whose `created_by` is at `manyhands.invalid`
+  (`<name> <noreply@manyhands.invalid>`) is the factory's or a worker's. Any
+  other, or none, is a person's.
+- **Write the ticket only with the CLI.** Never edit a file under
+  `.manyhands/` by hand.
+  - `ticket save` for the status, and for nothing else of the ticket. Its
+    title and body are the person's. This is this project's rule: the guard
+    does not protect them.
+  - `comment add` for every note. Mint its `comment_id` with
+    `manyhands-cli id new` just before: the guard accepts only IDs minted
+    during the run. Leave `created_by` out.
+- **Do the work as commits** on the ticket's branch, in the worktree, under
+  the clone's own identity. Edit an existing document's body under `docs/` as
+  a file. Never write Manyhands' front matter, make a managed document or run
+  a `document` verb.
+- **Never.** The guard refuses the whole run, or the run is lost:
+  - push, fetch, pull or add a remote;
+  - call `gh`;
+  - run `item sync`, `repo sync`, `poll once` or `ticket close`: they answer
+    `publication_off`;
+  - make, delete or move a branch (every `document` verb makes one), or
+    commit to `main`;
+  - amend, rebase or reset a commit already on the branch;
+  - change `queue`, `priority`, `assignee`, `worker`, `worker_since`,
+    `closed_at`, `closed_by`, `id` or `slug`;
+  - set a status your role may not;
+  - change another ticket, an existing comment, `.manyhands/factory/` or
+    anything else under `.manyhands/`;
+  - change `.gitattributes`, `.gitmodules` or the CI files;
+  - run `git gc` or `git maintenance`, add a configuration include, or leave
+    a link or FIFO in `.git`;
+  - `ticket create`. The guard would accept a new ticket's branch, so this is
+    this project's rule: follow-up work goes in your last comment, and a
+    person files it.
+- **Statuses:** only your role's. The implementer sets `implementing`,
+  `waiting` and `review_ready`. The reviewer sets `review_passed` and
+  `changes_requested`. The closer sets `merge_ready` and
+  `changes_requested`. `merge_approved` is a person's.
+- **Before you stop, commit everything you changed.** Work that is not
+  committed is lost: the next run starts from a new clone, the ticket's status
+  and its comments. The reviewer and the closer change no file themselves (the
+  CLI commits their status and comments).
+- **Your result** is the ticket's status and its comments. Add at least one
+  comment per run: this is this project's rule, which the dispatcher does not
+  enforce. Its last comment says what you did, the evidence and what
+  is next. The dispatcher reads those, not the last line of your output.
+- **Sign** every comment with the last line your prompt gives:
+  `— <role>, <agent>, <worker>`.
+- **Checks:** Cargo runs through Devenv, and your role runs the checks that
+  AGENTS.md's "Factory workers" section gives it.
+
+**Implementer.**
+
+1. `open` or `changes_requested`: set `implementing`, then add a start
+   comment. It gives the plan as steps and, for each acceptance item, the
+   test that will prove it. After `changes_requested` it says how each note
+   is addressed.
+2. `implementing`: resume after the last comment.
+3. `waiting`, taken again: read the person's answer, set `implementing` and
+   go on.
+4. If the ticket needs a choice between behaviors, a contract change, a new
+   mechanism or the owner's input, add a comment that asks, set `waiting` and
+   stop. Do not guess past it.
+5. Write the test first and commit as you go.
+6. When the work is done, run your checks, add a comment with their commands
+   and results, and set `review_ready`. Your checks are the static gates across
+   the whole tree and only the tests relevant to your change, selected by exact
+   name or module filter, plus the SSH targets the Development table selects by
+   path. Never start the whole fast tier or a whole SSH target between steps or
+   to "make sure": the fast tier is not yours to run, and in earlier runs it
+   used up half a run and finished nothing. Run any long command in the
+   foreground with a timeout, never in the background: a background command
+   that outlives the run is killed with nothing to show.
+7. If the checks would outlast the run (AGENTS.md's SSH targets alone take
+   about 1 h 36 min here), commit, say so in a comment and stay
+   `implementing`. The next run continues.
+
+**Reviewer.** Change no file of the work.
+
+1. Read the ticket, its comments, `git diff main...HEAD` and the
+   implementer's evidence.
+2. Check the change against the ticket's acceptance and AGENTS.md. Run your
+   checks.
+3. Add one comment: what you checked, which tests you ran and their results,
+   and the findings by severity.
+4. Set `review_passed` when nothing blocks, else `changes_requested`.
+
+**Closer.** The ticket is `merge_approved`: a person approved the branch as
+it stood.
+
+1. If `git merge-base --is-ancestor main HEAD` fails, run
+   `git merge --no-edit main`, with nothing else in the commit. On a
+   conflict, run `git merge --abort`, add a comment and set
+   `changes_requested`.
+2. `git merge-tree --write-tree HEAD main` must be clean, and your checks
+   must pass.
+3. Change nothing else. Any other change voids the approval.
+4. On a pass, add a comment with the evidence and set `merge_ready`. The
+   dispatcher closes the ticket. On a failure, add a comment and set
+   `changes_requested`.
 
 ## Never
 
@@ -231,7 +320,7 @@ GitHub credentials. It does the network work before and after each run. When
 - post PR comments;
 - edit another ticket's worktree;
 - remove the worktree or branches manually (normal-mode `ticket close` owns
-  its approved cleanup; loop mode leaves all cleanup to the owner/driver).
+  its approved cleanup).
 
 ## Last line of every run
 
@@ -240,7 +329,5 @@ GitHub credentials. It does the network work before and after each run. When
 - `implementing, next: <step>`
 - `waiting`
 - `blocked by <id>`
-- `review_ready PR #n`, or plain `review_ready` in loop mode before the PR
-  exists
-- `closed, awaiting merge PR #n`
+- `review_ready PR #n`
 - `closed`

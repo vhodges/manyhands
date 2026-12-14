@@ -157,6 +157,7 @@ fn add(w: &World) -> Mutation {
         parent_id: None,
         body: COMMENT_BODY.to_owned(),
         created_by: None,
+        metadata: Default::default(),
     })
 }
 

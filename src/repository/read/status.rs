@@ -254,6 +254,7 @@ pub(crate) fn local_action(stored: &str) -> Option<OperationAction> {
         "submit_comment" => Some(OperationAction::SubmitComment),
         "repair_item" => Some(OperationAction::RepairItem),
         "context_sync_local" => Some(OperationAction::ContextSyncLocal),
+        "write_definition" => Some(OperationAction::WriteDefinition),
         _ => None,
     }
 }

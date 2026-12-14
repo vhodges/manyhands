@@ -17,6 +17,7 @@ Every verb here except `repo list` takes `--repo <repo-root>`, the repository's 
 | A Git repository that is not Manyhands-enabled | `repo enable` |
 | A clone of a repository that already uses Manyhands (it has `.manyhands/config.toml`) | `repo enable`, then check the identity: see "Onboarding a clone" |
 | Only an SSH URL | "Onboarding from an SSH URL" |
+| A repository the person wants kept local: nothing published, synchronized or polled, as for a worker's clone | `repo enable --local-only`: "Local-only registrations" |
 | A repository whose setup must reach the main branch through a pull request (and the person asked for that) | `repo enable` with `integration` `pull_request`: "Enable in pull-request mode" |
 | A repository that shows a `data.setup` in `repo inspect`, or a write answering `setup_pending` | "A pending setup" and "Cancel a setup" |
 | A repository they believe is enabled | `repo inspect`, then `repo list` |
@@ -238,6 +239,8 @@ Manyhands has no verb for these. They are the person's Git work, and you say wha
 
 A repository with no remote works fully on its own; sharing waits (`publication_remote_required`).
 
+A registration with publication off (`repo enable --local-only`) is a different thing: it has no sharing at all, whatever its configuration names, and the sharing verbs answer `publication_off`. See "Local-only registrations".
+
 ## Onboarding a clone
 
 A clone of a repository that already uses Manyhands has `.manyhands/config.toml`, but is not registered on this machine and has no identity in its local Git configuration. After `repo enable` the identity is still `required`: enabling a repository that already has a Manyhands configuration does not write the identity you supply (verified, even though `repo enable` accepted it). So:
@@ -246,6 +249,32 @@ A clone of a repository that already uses Manyhands has `.manyhands/config.toml`
 2. `repo identity` shows `Source: none`. Run `repo identity-set` (prepare, show, wait, confirm) with the same name and email the person already gave for `repo enable`; ask again only if you never had them.
 3. `remote list`. If the config already selects a remote, `repo inspect` shows `Publication remote: <name>`. If not, `remote select`.
 4. Host trust, if it will share: [keys and hosts](../manyhands-keys-and-hosts/SKILL.md).
+
+## Local-only registrations
+
+`repo enable --local-only` registers a repository with publication off: this clone never publishes, synchronizes or polls, and nothing it writes is ever pending. Do it only when the person asks for it (a worker's clone, a machine that must not reach the remote), and say what it means first. It is a flag, not an input field, and it goes on the prepare and on the confirm alike, since the confirmation binds it. It is a confirmed verb, so show the prepare and wait ([autonomy](../manyhands-overview/references/autonomy.md)).
+
+```sh
+manyhands-cli --json --non-interactive repo enable --repo <repo-root> --input enable.json --local-only --prepare
+manyhands-cli --json --non-interactive repo enable --repo <repo-root> --input enable.json --local-only --confirm <CONFIRMATION_ID> --request-id <REQUEST_ID>
+```
+
+- The prepare's `data.details.publication` is `off`; an ordinary enable's prepare, and a `repo create` prepare, hold it as `null`. `repo inspect` and `repo list` then show `data.publication` `off` (`on` for every other registration, and null in `repo inspect` of a repository that is not registered).
+- For a clone that already has `.manyhands/config.toml` the remote checks are skipped, so a configuration that names a remote this clone lacks (a worker's clone, say) registers; without the flag the same enable answers `invalid_remote`. For a repository with no configuration every remote check stays, because that enable commits the configuration every clone reads: a named remote must exist and be SSH. It never sets up pull-request mode: `integration` `pull_request` with the flag is `invalid_input`, and nothing is written.
+- Saving, creating, commenting, `index refresh` and `rebuild`, `repo remove` and the rest of the local work run as before. A comment answers `ok` with `publication` `not_requested` and nothing pending; `operation list` stays empty.
+- Everything that would reach the remote or reserve its row answers `publication_off` (exit 3, `blocked`, empty `recovery`, nothing written, no request recorded): `item sync`, `repo sync`, `poll once`, `item republish`, `item resolve-history`, `conflict resolve`, `host approve`, `host replace`, `host observe`, `remote select`, `remote history`, `context retire`, `context cleanup`, `ticket close`, `ticket withdraw-closure` and `document promote`, and `operation resume` of a comment, a close, a synchronization or a remote row. The same request sent again gets the same answer. The desktop never polls such a registration, and `poll status` still shows a stored policy that nothing uses. There is nothing to fix in that registration: tell the person the verb needs publication, and do not look for a remote to add.
+- A close or a promote has no way through in such a registration, so work finishes by Git outside Manyhands, or the person changes the setting (below).
+- **Publication off is not a trust boundary.** It stops these commands from reaching the remote and says nothing about what Git, another tool or the person can do with the clone. Do not offer it as protection.
+
+To create the worktree of an item whose branch already exists locally (`manyhands/ticket/<ID>` or `manyhands/document/<ID>`, made by Git or fetched by the person) with no worktree, use `context materialize`. It works in any registration, ahead of a first `ticket show` or `ticket save` on that item. It is not confirmable (`--prepare` answers `not_confirmable`), but describe it and wait for the person's OK ([autonomy](../manyhands-overview/references/autonomy.md)).
+
+```sh
+manyhands-cli --json --non-interactive context materialize --repo <repo-root> --id <ITEM_ID> --request-id <REQUEST_ID>
+```
+
+`ok` (`data.created` true) means the worktree was made, and the item is listed and can be read and saved. `already_applied` (`data.created` false) means the worktree was already there, and it is also what the same request answers when its first answer was lost. `discovery_pending` (exit 4) means the index step is owed: send the same request again. `item_not_found` means no local branch of that ID exists. `ticket_closed` means the ticket is closed on the main branch or on its own branch. `recovery_required` means both a ticket's and a document's branch exist, the branch's content is not a valid item, an unfinished close, promote, cleanup, retirement or poll materialization holds the item, or the branch is checked out in another worktree; `wrong_branch` means the root is not on its main branch, and `worktree_not_clean` that `.manyhands/config.toml` has uncommitted changes. Nothing is created in any of them. It never writes a remote or a remote-tracking ref. If you abandon an unfinished `context materialize` (`operation abandon`), run `index refresh` before you rely on the item's listing: the index is not told until then.
+
+The setting does not change in place. `repo enable` with the other setting is `invalid_input` before any other check, so to switch a registration, `repo remove` (the person's: "Remove a repository: hand-over" below) and then `repo enable` again, with or without the flag. Let running work finish first: a poll, a `host observe` or a synchronization already past its check when the setting changes is not stopped. The setting lives in this machine's registry and no commit holds it, so a clone made from this one starts with publication on, and `index rebuild` of a registration that `repo remove` took out registers it as on: after any `index rebuild` of a local-only registration, run `repo inspect` and check that `data.publication` is still `off`.
 
 ## Onboarding from an SSH URL
 
@@ -310,6 +339,7 @@ manyhands-cli --json --non-interactive repo remove --repo <repo-root> --prepare
 | `invalid_remote` (2) | A remote that cannot be selected (not SSH). |
 | `publication_remote_in_use` (3) | The remote to remove is selected. Select null first, after asking. |
 | `publication_remote_required` (3) | Sharing or host trust needs a selected remote. |
+| `publication_off` (3) | The registration was made with `repo enable --local-only`, and this verb would reach the remote. Nothing was written and `recovery` is empty. "Local-only registrations" above: do not look for a remote, and tell the person the verb needs publication. |
 | `setup_pending` (3) | The repository has a setup that has not merged yet, and this verb waits for it. Nothing was written. "A pending setup" above; [recovery](../manyhands-recovery/SKILL.md), "A pending setup". |
 | `remote_primary_missing` (3) | A pull-request `repo enable` or `remote select` found no main branch on the remote to set up from. The setup ended. The person pushes one first. |
 | `remote_already_set_up` (3) | The remote's main branch already holds a Manyhands configuration. The setup ended. Update the checkout and `repo enable` again, which registers a clone. |

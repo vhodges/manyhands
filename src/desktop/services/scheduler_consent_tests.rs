@@ -39,7 +39,9 @@
 //! - **Scheduler reads, which contact nothing:** `polling_status` and
 //!   `resolve` again (C1, A4), `publication_remotes` (B6, U-2),
 //!   `pending_operations` (Amendment 12, R-31), `pending_setup` (Part J, a
-//!   local read that contacts nothing: registration reads it), `inspected`
+//!   local read that contacts nothing: registration reads it), `publication`
+//!   (Wave 07 Cycle 03, R-12: the registration's setting, a local read that
+//!   contacts nothing, which registration reads first), `inspected`
 //!   (Wave 06 Cycle 06, R-39: a second local read of `repo inspect`, at each
 //!   registration read and after each poll's answer, never inside the poll),
 //!   `selected_key`
@@ -107,6 +109,7 @@ use crate::desktop::{
         retire::answer,
     },
 };
+use manyhands::repository::Publication;
 
 /// One call the desktop made on the backend.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +120,7 @@ enum Call {
     Resolve,
     PollingStatus,
     PendingSetup,
+    Publication,
     Inspected,
     PollSetup,
     PublicationRemotes,
@@ -237,6 +241,12 @@ impl Backend for Recorder {
         self.inner.pending_setup(root)
     }
 
+    #[allow(clippy::result_large_err)] // The library's `ReadError`.
+    fn publication(&self, root: &Path) -> Result<Option<Publication>, ReadError> {
+        self.heard(Call::Publication);
+        self.inner.publication(root)
+    }
+
     fn inspected(&self, root: &Path) -> Option<Inspected> {
         self.heard(Call::Inspected);
         self.inner.inspected(root)
@@ -318,14 +328,15 @@ const POLL: [Call; 7] = [
 
 /// What may be called from any thread but the worker's: the scheduler's
 /// reads (`resolve` and `polling_status` again, `publication_remotes`,
-/// `pending_operations`, `pending_setup`, `inspected`, `selected_key`, the
-/// draft listing) and the cancel. `inspected` is a local read that contacts
+/// `pending_operations`, `pending_setup`, `publication`, `inspected`,
+/// `selected_key`, the draft listing) and the cancel. `inspected` is a local read that contacts
 /// nothing (Wave 06 Cycle 06, R-39): registration reads it, and the scheduler
 /// reads it again after each poll's answer, so it is not in `POLL`.
-const OFF_THE_WORKER: [Call; 9] = [
+const OFF_THE_WORKER: [Call; 10] = [
     Call::Resolve,
     Call::PollingStatus,
     Call::PendingSetup,
+    Call::Publication,
     Call::Inspected,
     Call::PublicationRemotes,
     Call::PendingOperations,
@@ -581,6 +592,9 @@ fn keep_draft(day: &Day, root: &str, n: usize) {
         status: "open".to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: "Words".to_owned(),

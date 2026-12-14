@@ -28,11 +28,11 @@ use crate::results::{Effects, Envelope, ResultCode, Scope, contract_enum};
 
 use super::{
     super::{
-        CloseTicketRequest, DocumentPromotionError, DocumentPromotionResult, OperationFamily,
-        PollPublicationRemoteRequest, PromoteDocumentRequest, ReadError, RemotePollError,
-        RemotePollResult, RepositoryError, RepositoryService, SynchronizationError,
-        SynchronizationObserver, SynchronizationResult, SynchronizationSettings,
-        SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
+        CloseTicketRequest, ClosureTips, DocumentPromotionError, DocumentPromotionResult,
+        OperationFamily, PollPublicationRemoteRequest, PromoteDocumentRequest, ReadError,
+        RemotePollError, RemotePollResult, RepositoryError, RepositoryService,
+        SynchronizationError, SynchronizationObserver, SynchronizationResult,
+        SynchronizationSettings, SynchronizeRemoteRequest, TicketClosureError, TicketClosureResult,
         keys::{SessionCredentialProvider, SessionCredentials},
         promotion::{
             cleanup_run::{CleanupContextRequest, ContextCleanupError, ContextCleanupResult},
@@ -290,6 +290,22 @@ pub(crate) trait Session {
         progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>>;
 
+    /// The factory's close (Cycle 06c): `close_ticket`, closing against `tips`
+    /// and no other commits; see `RepositoryService::close_ticket_expecting`.
+    /// `None` when the session has no credentials, or they are in use. Only
+    /// the two production sessions are the factory's: any other session
+    /// panics, since no binding but the factory's asks it.
+    fn close_ticket_expecting(
+        &self,
+        _service: &RepositoryService,
+        _request: CloseTicketRequest,
+        _tips: ClosureTips,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        panic!("not a factory session")
+    }
+
     /// Withdraws a ticket's provisional closure with the session's
     /// credentials, as `close_ticket` closes it; see
     /// `RepositoryService::withdraw_ticket_closure`. `None` when the session
@@ -537,6 +553,26 @@ impl<P: SessionCredentialProvider> Session for CallSession<'_, P> {
         ))
     }
 
+    fn close_ticket_expecting(
+        &self,
+        service: &RepositoryService,
+        request: CloseTicketRequest,
+        tips: ClosureTips,
+        asked_of: RequestId,
+        progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        let mut credentials = self.credentials.try_borrow_mut().ok()?;
+        let probe = CancellationProbe::new(self.cancel.clone(), asked_of);
+        Some(service.close_ticket_expecting(
+            request,
+            tips,
+            &mut credentials,
+            probe,
+            progress,
+            time::OffsetDateTime::now_utc,
+        ))
+    }
+
     fn withdraw_closure(
         &self,
         service: &RepositoryService,
@@ -709,6 +745,17 @@ impl Session for NoSession {
         &self,
         _service: &RepositoryService,
         _request: CloseTicketRequest,
+        _asked_of: RequestId,
+        _progress: &mut dyn RunObserver,
+    ) -> Option<Result<TicketClosureResult, TicketClosureError>> {
+        None
+    }
+
+    fn close_ticket_expecting(
+        &self,
+        _service: &RepositoryService,
+        _request: CloseTicketRequest,
+        _tips: ClosureTips,
         _asked_of: RequestId,
         _progress: &mut dyn RunObserver,
     ) -> Option<Result<TicketClosureResult, TicketClosureError>> {

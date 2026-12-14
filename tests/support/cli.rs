@@ -22,6 +22,11 @@ pub struct CliEnv {
     current_dir: Option<PathBuf>,
     use_data_dir: bool,
     columns: Option<u16>,
+    /// The factory directory a test gives the CLI. None: a path that is not
+    /// there, so that no run reaches a real factory directory.
+    factory: Option<PathBuf>,
+    /// The `PATH` a test gives the CLI. None: the test process's own.
+    path: Option<std::ffi::OsString>,
 }
 
 impl CliEnv {
@@ -32,6 +37,8 @@ impl CliEnv {
             current_dir: None,
             use_data_dir: true,
             columns: None,
+            factory: None,
+            path: None,
         }
     }
 
@@ -47,6 +54,19 @@ impl CliEnv {
 
     pub fn with_columns(mut self, columns: u16) -> Self {
         self.columns = Some(columns);
+        self
+    }
+
+    /// The directory the CLI keeps the factory's approvals in.
+    pub fn with_factory_dir(mut self, directory: PathBuf) -> Self {
+        self.factory = Some(directory);
+        self
+    }
+
+    /// The `PATH` the CLI is run with, where a test gives it tools of its own.
+    #[allow(dead_code)]
+    pub fn with_path(mut self, path: std::ffi::OsString) -> Self {
+        self.path = Some(path);
         self
     }
 }
@@ -89,8 +109,20 @@ pub fn cli_environment(command: &mut Command, env: &CliEnv) {
     if env.use_data_dir {
         command.env("MANYHANDS_DATA_DIR", &env.data);
     }
+    // The factory directory is never the developer's: by default it is a path
+    // under the environment's own directory that nothing creates.
+    command.env_remove("MANYHANDS_FACTORY_DIR");
+    command.env(
+        "MANYHANDS_FACTORY_DIR",
+        env.factory
+            .clone()
+            .unwrap_or_else(|| env.home.path().join("no-factory-directory")),
+    );
     if let Some(columns) = env.columns {
         command.env("COLUMNS", columns.to_string());
+    }
+    if let Some(path) = &env.path {
+        command.env("PATH", path);
     }
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy().to_ascii_uppercase();
@@ -436,8 +468,25 @@ pub const CLI_CASES: &[&str] = &[
     "context_cleanup_preview",
     "context_cleanup_blocked",
     "context_cleanup_ok_no_remote",
+    "agent_list",
+    "agent_show",
+    "agent_check",
+    "queue_list",
+    "queue_show",
+    "factory_approve_list",
+    "factory_approve",
+    "factory_check",
+    "factory_clear",
+    "factory_follow",
+    "factory_login",
+    "factory_run",
+    "factory_run_sandbox_unavailable",
+    "factory_setup",
+    "factory_status",
+    "factory_stop",
 ];
 pub const CLI_TEXT_CASES: &[&str] = &[
+    "factory_approve_list_text",
     "context_cleanup_blocked_text",
     "poll_once_retirement_stopped_text",
     "context_observe_local_text",
@@ -534,6 +583,7 @@ pub const CLI_TEXT_CASES: &[&str] = &[
     "ticket_close_prepare_primary_missing_text",
     "ticket_close_prepare_primary_ahead_text",
     "ticket_close_prepare_remote_unknown_text",
+    "agent_list_text",
 ];
 pub const CLI_REPOSITORY_VALUES: &[&str] = &["required", "refused"];
 

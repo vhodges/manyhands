@@ -80,6 +80,7 @@ impl Intent {
                 publication_remote: publication_remote.clone(),
                 integration: *integration,
                 forge: forge.clone(),
+                local_only: false,
             }),
             Self::RepoRemove { root } => {
                 Mutation::RepoRemove(RepoRemoveInput { root: root.clone() })
@@ -209,6 +210,7 @@ impl Intent {
                     body: body.clone(),
                 },
                 observation: observation.clone(),
+                metadata: Default::default(),
             }),
             Self::TicketSave {
                 root,
@@ -221,6 +223,7 @@ impl Intent {
                 body,
                 deps,
                 parent,
+                fields,
                 observation,
             } => Mutation::TicketSave(TicketSaveInput {
                 root: root.clone(),
@@ -236,6 +239,8 @@ impl Intent {
                 deps: deps.clone(),
                 parent: parent.clone(),
                 observation: observation.clone(),
+                metadata: Default::default(),
+                fields: fields.clone(),
             }),
             Self::ContextPrepare {
                 root,
@@ -274,6 +279,7 @@ impl Intent {
                     title: title.clone(),
                     body: body.clone(),
                 },
+                metadata: Default::default(),
             }),
             Self::TicketCreate {
                 root,
@@ -286,6 +292,7 @@ impl Intent {
                 body,
                 deps,
                 parent,
+                fields,
             } => Mutation::TicketCreate(TicketCreateInput {
                 root: root.clone(),
                 id: id.clone(),
@@ -300,6 +307,8 @@ impl Intent {
                 deps: deps.clone(),
                 parent: parent.clone(),
                 initials: None,
+                metadata: Default::default(),
+                fields: fields.clone(),
             }),
             Self::DocumentMove {
                 root,
@@ -355,6 +364,7 @@ impl Intent {
                 parent_id: parent_id.clone(),
                 body: body.0.clone(),
                 created_by: None,
+                metadata: Default::default(),
             }),
             Self::ItemSync { root, kind, id } => Mutation::ItemSync(ItemSyncInput {
                 root: root.clone(),

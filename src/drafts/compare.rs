@@ -12,6 +12,25 @@ use crate::repository::{
 };
 use crate::results::ResultCode;
 
+/// A priority as the draft holds it: `Some` exactly when `text` is `0`, or
+/// a digit from 1 to 9 followed by at most nine ASCII digits, and its value
+/// is at most [`PRIORITY_MAX`](crate::canonical::PRIORITY_MAX). No sign,
+/// space, leading zero or other character, so that a saved priority reads
+/// back as the text submitted. It is the one priority parser: the export,
+/// the sheet's check and the save's write use it.
+pub fn priority_of(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    let whole = match bytes {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.len() <= 9 && rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    };
+    whole
+        .then(|| text.parse::<u32>().ok())
+        .flatten()
+        .filter(|priority| *priority <= crate::canonical::PRIORITY_MAX)
+}
+
 impl DraftFields {
     /// The editable fields of a conforming item; `None` for a
     /// nonconforming entry. A ticket's `deps` are its dependencies' IDs in
@@ -29,6 +48,9 @@ impl DraftFields {
                 status: item.status.clone()?,
                 project: item.project.clone(),
                 team: item.team.clone(),
+                queue: item.fields.queue.clone(),
+                priority: item.fields.priority.map(|priority| priority.to_string()),
+                assignee: item.fields.assignee.clone(),
                 deps: item.deps.iter().map(|dep| dep.id.clone()).collect(),
                 parent: item.parent.as_ref().map(|parent| parent.id.clone()),
                 body,
@@ -72,17 +94,23 @@ pub enum Field {
     Status,
     Project,
     Team,
+    Queue,
+    Priority,
+    Assignee,
     Deps,
     Parent,
     Body,
 }
 
-const FIELDS: [Field; 8] = [
+const FIELDS: [Field; 11] = [
     Field::Title,
     Field::Type,
     Field::Status,
     Field::Project,
     Field::Team,
+    Field::Queue,
+    Field::Priority,
+    Field::Assignee,
     Field::Deps,
     Field::Parent,
     Field::Body,
@@ -131,6 +159,15 @@ fn value(fields: &DraftFields, field: Field) -> Option<Value<'_>> {
             Some(Value::Optional(project.as_deref()))
         }
         (DraftFields::Ticket { team, .. }, Field::Team) => Some(Value::Optional(team.as_deref())),
+        (DraftFields::Ticket { queue, .. }, Field::Queue) => {
+            Some(Value::Optional(queue.as_deref()))
+        }
+        (DraftFields::Ticket { priority, .. }, Field::Priority) => {
+            Some(Value::Optional(priority.as_deref()))
+        }
+        (DraftFields::Ticket { assignee, .. }, Field::Assignee) => {
+            Some(Value::Optional(assignee.as_deref()))
+        }
         (DraftFields::Ticket { deps, .. }, Field::Deps) => Some(Value::List(deps)),
         (DraftFields::Ticket { parent, .. }, Field::Parent) => {
             Some(Value::Optional(parent.as_deref()))
