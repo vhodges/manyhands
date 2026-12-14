@@ -147,6 +147,7 @@ pub(super) fn post_through(
                 parent_id: None,
                 body: body.to_owned(),
                 created_by: None,
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),
@@ -235,6 +236,13 @@ pub(super) fn saved_conflict(comment: &ItemId) -> Envelope<MutationDataDto> {
             }),
         },
     ))
+}
+
+/// Row 6: written and committed, its publication needs the key unlocked.
+pub(super) fn saved_needs_unlock() -> Envelope<MutationDataDto> {
+    let mut effects = effects(WriteEffect::Written, CheckpointEffect::Committed);
+    effects.publication = PublicationEffect::Pending;
+    answer(ResultCode::UnlockRequired, effects)
 }
 
 /// Nothing written or committed, answered `code`.

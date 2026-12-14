@@ -17,6 +17,10 @@ Commands:
   path       
   item       
   conflict   
+  context    
+  agent      
+  queue      
+  factory    
 
 Options:
       --json             Write a JSON result.
@@ -56,6 +60,7 @@ Command catalog:
   repo create  Create a repository. Available now.
   repo enable  Enable Manyhands in a repository. Available now.
   repo remove  Remove a repository registration. Available now.
+  repo setup-cancel  Cancel the repository's pending setup. Available now.
   repo identity-set  Set repository identity. Available now.
   remote add  Add a repository remote. Available now.
   remote remove  Remove a repository remote. Available now.
@@ -88,15 +93,44 @@ Command catalog:
   item sync  Synchronize an item. Available now.
   repo sync  Synchronize a repository. Available now.
   item republish  Republish a deleted item branch. Available now.
+  item resolve-history  Record a context whose publication history is unknown as never published. Available now.
+  remote history  Poll the publication remote and list the contexts whose publication history is unknown. Available now.
+  remote resolve-history  Clear the repository's lost-history flag once no context reads unknown. Available now.
   conflict show  Show a conflict. Available now.
   conflict resolve  Resolve a conflict. Available now.
   operation resume  Resume an operation. Available now.
   operation abandon  Abandon an operation. Available now.
-  document promote  Promote a document. Arrives with C5.
-  ticket close  Close a ticket. Arrives with C5.
-  poll once  Poll a repository once. Arrives with C5.
-  poll configure  Configure polling. Arrives with C5.
-  poll pause  Pause polling. Arrives with C5.
-  poll resume  Resume polling. Arrives with C5.
+  document promote  Promote a document. Available now.
+  ticket close  Close a ticket. Available now.
+  ticket withdraw-closure  Withdraw a ticket's closure from its branch. Available now.
+  poll once  Poll a repository once. Available now.
+  poll configure  Configure polling. Available now.
+  poll pause  Pause polling. Available now.
+  poll resume  Resume polling. Available now.
+  context retire  Retire a proven-safe completed local context, after a fresh remote observation. Available now.
+  context materialize  Create an item's worktree from its existing local branch. Available now.
+  context cleanup  Retire the context of an item whose work reached the primary another way, and delete its remote branch. Available now.
+  context observe-local  Observe an item's context for a local synchronization. Available now.
+  context show-local  Show a local synchronization, or a conflict's sides with --token and --json. Available now.
+  context sync-local  Bring primary into an item's context, locally. Available now.
+  context resolve-local  Resolve a local synchronization's conflict with a source for each path. Available now.
+  agent add  Commit a new agent definition to the primary branch. Available now.
+  agent save  Commit a change to an agent definition on the primary branch. Available now.
+  queue add  Commit a new queue to the workflow on the primary branch. Available now.
+  queue save  Commit a change to a queue of the workflow on the primary branch. Available now.
+  agent list  List the factory's definition files at the primary branch, each marked published or not, with the repository's governance. Available now.
+  agent show  Show one agent definition at the primary branch, with the observation agent save takes. Available now.
+  agent check  Check the factory's definition files at the primary branch and report every problem and the repository's governance. Available now.
+  queue list  List the queues the workflows declare or open tickets name, over every registered repository. Available now.
+  queue show  Show a queue's open tickets from every registered repository in ready order, with its owners. Available now.
+  factory approve  List the factory's definition files waiting for approval, each with its diff, or approve the ones with a digest. Available now.
+  factory setup  Set the factory up: its directory, its configuration template, the checks of each repository's clone, the host and the CI rule. Available now.
+  factory run  Run the factory's dispatcher in the foreground, polling the repositories and writing one event per line, until it is stopped. Available now.
+  factory stop  Ask the running dispatcher to stop after the tick in progress; with --now, also end the runs in progress. Available now.
+  factory status  Show the factory: its repositories, workers, pauses, notices told and whether a dispatcher is running. Available now.
+  factory check  Start a scratch worker's sandboxes on this machine and report, check by check, whether the sandbox hides the host, whether the Nix daemon is trusted, and whether each harness's program starts in a sandbox and its login is kept and sound. Available now.
+  factory login  Sign a harness in, at this terminal and in a login sandbox, and keep its login for the factory's runs. Available now.
+  factory clear  List what can be cleared of a ticket in the factory's store and record a request for the running dispatcher to clear it. Available now.
+  factory follow  Print the log of a factory run and follow it as it grows, with Claude's output rendered and every control character removed. Available now.
 
 MANYHANDS_DATA_DIR: advanced/testing data-directory override; relative paths use the invocation directory.

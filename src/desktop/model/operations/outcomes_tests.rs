@@ -49,6 +49,7 @@ fn put(operations: &mut Operations, n: u64, intent: Intent, code: Option<ResultC
         lane: Lane::User,
         attempt: 1,
         state: RequestState::Queued,
+        registered_root: None,
     }));
     operations.apply(WorkerEvent::Started(id));
     if let Some(code) = code {
@@ -99,14 +100,14 @@ fn busy_may_name_an_accepted_holder_of_this_session() {
         Some(DesktopRequestId(2)),
         "the newest holder"
     );
+    // The holder is named as `label_in` calls its command, here a direct
+    // repository whose primary branch is `main`.
+    let share = Intent::RepoSync { root: root("a") }.label_in(Some("main"), false);
     assert_eq!(
-        sync_text(&SyncOutcome::Busy, Some("Share main")).as_deref(),
-        Some(may_be_waiting_for("Share main").as_str())
+        sync_text(&SyncOutcome::Busy, Some(&share)).as_deref(),
+        Some(may_be_waiting_for(&share).as_str())
     );
-    assert_eq!(
-        may_be_waiting_for("Share main"),
-        "May be waiting for Share main"
-    );
+    assert_eq!(may_be_waiting_for(&share), "May be waiting for Share main");
 }
 
 /// A request holds no reservation when its record is finished or not
