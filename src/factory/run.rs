@@ -537,9 +537,6 @@ fn candidacy(
             .is_some_and(|record| record.worker == FactoryIdentity::worker(holder).text())
             && definition.take_status.as_deref() == Some(file.status.as_str())
     });
-    if own_take {
-        return Candidacy::Yes;
-    }
     let state = StoreChoiceState::new(env.store, env.config);
     let conditions = |alternative: &TakeAlternative| {
         (!alternative.person_commented_since
@@ -549,11 +546,18 @@ fn candidacy(
                 .as_ref()
                 .is_none_or(|other| state.changed_since(&repo.name, ticket, other))
     };
-    if definition
-        .take
-        .iter()
-        .any(|alternative| matches_take(&file, ready, &conditions, alternative))
-    {
+    // The run's own take moved only the status: every other predicate still
+    // holds, so a person's later change to the queue, assignee or readiness
+    // still unseats the run.
+    if definition.take.iter().any(|alternative| {
+        if own_take {
+            let mut unstatused = alternative.clone();
+            unstatused.filter.status.clear();
+            matches_take(&file, ready, &conditions, &unstatused)
+        } else {
+            matches_take(&file, ready, &conditions, alternative)
+        }
+    }) {
         Candidacy::Yes
     } else {
         Candidacy::No

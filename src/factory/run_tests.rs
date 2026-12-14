@@ -1770,25 +1770,33 @@ fn a_published_take_does_not_unseat_its_run(checks: &mut Checks) {
         "may_set: [review_ready]\n",
         "may_set: [review_ready]\ntake_status: review_ready\n",
     );
-    let rw = RunWorld::with_agent(&["Ada"], &taking);
-    let ticket = rw.ticket(0);
-    rw.with_branch(&ticket, "build", Some("Ada"));
-    let text = ticket_text(&ticket, "build", "Body.\n", Some("Ada"))
-        .replace("status: open", "status: review_ready");
-    checks.that(
-        "the fixture's take changed the status",
-        text.contains("status: review_ready"),
+    // The ticket as the run's own take left it, then a person's change.
+    let starts_with = |queue: &str| {
+        let rw = RunWorld::with_agent(&["Ada"], &taking);
+        let ticket = rw.ticket(0);
+        rw.with_branch(&ticket, "build", Some("Ada"));
+        let text = ticket_text(&ticket, queue, "Body.\n", Some("Ada"))
+            .replace("status: open", "status: review_ready");
+        rw.person()
+            .commit(&branch_ref(&ticket), &[(ticket_file(&ticket), text)]);
+        rw.poll();
+        let run = rw.seed_run("Ada", &ticket);
+        let starts = Rc::default();
+        drive(&rw, Opts::new().starts(&starts), |dispatcher| {
+            dispatcher.tick();
+        });
+        let started = starts.borrow().len();
+        (started, rw.run(run).step != RunStep::Ended)
+    };
+    let (started, went_on) = starts_with("build");
+    checks.equal("the own take: the host was started", started, 1);
+    checks.that("the own take: the run went on", went_on);
+    let (started, _) = starts_with("elsewhere");
+    checks.equal(
+        "a person's move of the queue after the take: no host started",
+        started,
+        0,
     );
-    rw.person()
-        .commit(&branch_ref(&ticket), &[(ticket_file(&ticket), text)]);
-    rw.poll();
-    let run = rw.seed_run("Ada", &ticket);
-    let starts = Rc::default();
-    drive(&rw, Opts::new().starts(&starts), |dispatcher| {
-        dispatcher.tick();
-    });
-    checks.equal("the host was started", starts.borrow().len(), 1);
-    checks.that("the run went on", rw.run(run).step != RunStep::Ended);
 }
 
 fn owed_sync_before_the_polls(checks: &mut Checks) {
