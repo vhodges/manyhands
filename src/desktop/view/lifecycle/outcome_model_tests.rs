@@ -146,7 +146,7 @@ fn modelled(
         }
     };
     let dialog = dialog_on(shell, root, action, request, way == Way::Held, cx);
-    dialog.read_with(cx, |dialog, cx| read(dialog, cx))
+    dialog.read_with(cx, read)
 }
 
 /// What the dialog's model says of the answer it shows.
