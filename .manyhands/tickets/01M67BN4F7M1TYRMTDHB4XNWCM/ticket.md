@@ -2,8 +2,6 @@
 slug: vh-d78af
 queue: implementation
 priority: 20
-worker: Dijkstra <noreply@manyhands.invalid>
-worker_since: 2026-12-14T16:27:39Z
 id: 01M67BN4F7M1TYRMTDHB4XNWCM
 title: Move C4's exit-evidence cases into their own cli_remote module
 type: task
