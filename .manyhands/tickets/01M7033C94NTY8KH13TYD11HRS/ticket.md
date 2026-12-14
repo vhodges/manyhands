@@ -1,5 +1,7 @@
 ---
 slug: vh-6c6r6
+queue: implementation
+priority: 14
 id: 01M7033C94NTY8KH13TYD11HRS
 title: Handle submodule gitlinks without requiring their commits in the superproject
 type: defect
@@ -34,3 +36,5 @@ Treat gitlinks as opaque path/mode/OID entries for preservation comparison, with
 - Gitlink path, mode and OID remain represented in preservation comparison; changed gitlinks must not be silently ignored.
 - Validation of superproject-owned blobs and trees remains intact.
 - Separate worktree/submodule cleanup safeguards remain unchanged.
+
+Decided (owner, 2026-12-14): authorized now; the deferral above no longer holds for this fix. Skip the object look-up for a gitlink (mode 160000) while keeping its path, mode and OID in the comparison, with the unit test the acceptance names.
