@@ -1333,6 +1333,41 @@ fn queue_show_merges_two_repositories_in_ready_order() {
     assert!(text.contains("\\u{1b}[31m"), "{text}");
 }
 
+/// The human `queue show` row of a ticket is pinned whole, so that a change
+/// to its text fails here and is made here with it.
+#[test]
+fn queue_show_human_ticket_row_is_pinned() {
+    let world = World::new();
+    world.tickets(
+        &world.fixture.repo,
+        &[(
+            items::TICKET_A,
+            "Pinned",
+            "queue: build\npriority: 3\nassignee: Ada Lovelace <ada@example.invalid>\nworker: Hopper <noreply@manyhands.invalid>\nworker_since: 2026-12-14T00:31:35Z\n",
+        )],
+    );
+    let human = run(
+        &["queue", "show", "--name", "build"],
+        &world.fixture.env,
+        &[],
+    );
+    assert_eq!(human.status, 0);
+    let text = cli::stdout(&human);
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("ticket  "))
+        .unwrap_or_else(|| panic!("no ticket row in {text}"));
+    let root = canonical(&world.fixture.repo.root);
+    assert_eq!(
+        row,
+        format!(
+            "ticket  {}  -  open  ready  priority=3  assignee=Ada Lovelace <ada@example.invalid>  worker=Hopper <noreply@manyhands.invalid>  closing=false  {root}  Pinned",
+            items::TICKET_A
+        ),
+        "{text}"
+    );
+}
+
 /// Each queue appears once with, per repository, the owners the covering
 /// workflows give it (several in a conflict, none when nothing declares it)
 /// and its count of open tickets.
