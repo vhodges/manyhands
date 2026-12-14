@@ -1,5 +1,7 @@
 ---
 slug: vh-5qq1g
+queue: implementation
+priority: 19
 id: 01M8M2Y06QV19AY13M601VD8B9
 title: repo inspect lists the outstanding pull request links this clone has given
 type: gap
@@ -15,3 +17,5 @@ What is there, as of main `05b73b56`: the links are rows of `pull_request_links`
 To do: a `repo inspect` field that lists each item whose link is outstanding, by the same rule `show_item` uses, with the item's ID, kind and slug and its `{source, target, forge, url}`; its JSON schema, human output and golden; the skills' description of `repo inspect` (manyhands-finding-work, manyhands-repositories); and dated amendments to the RFC and Cycle 04's decision 12 and K-10. Planning decides whether a withdrawn ticket's kept link counts as outstanding, and whether the desktop's repository view shows the list.
 
 Acceptance: a table-driven library unit test of the outstanding rule (a closing ticket, a withdrawn one, a closed one, a document promoted by pull request, one the main branch holds, one edited again after its merge); the `read_repository` integration target's `repo inspect` contract; one golden for the new field. No SSH case: nothing here depends on the transport.
+
+Decided (owner, 2026-12-14): a withdrawn ticket's kept link counts as outstanding, by the same rule `show_item` uses. The desktop repository view does not show the list in this ticket: library, CLI, schema, golden and skills only; the desktop is a follow-up.
