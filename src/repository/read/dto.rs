@@ -1068,6 +1068,12 @@ pub struct OperationDto {
     /// had written was left where it was, and its ID is never begun
     /// again.
     pub completed_step: Option<String>,
+    /// Whether a pending local operation owes nothing but its index
+    /// hand-off: its own work is recorded as done and it has handed off to
+    /// indexing, so `operation resume` finishes it without the original
+    /// request. Always false for a remote or key-material operation, and
+    /// for a local one that is completed or still mid-write.
+    pub owes_only_index_hand_off: bool,
     /// Null when nothing is left to do. Also null for a remote operation
     /// that holds the reservation, whose store does not say whether
     /// anything is still running it, and for one that cannot be resumed.

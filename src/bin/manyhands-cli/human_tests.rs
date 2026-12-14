@@ -801,6 +801,7 @@ fn pin() -> HostPinDto {
 
 fn operation() -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FA0".into()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,

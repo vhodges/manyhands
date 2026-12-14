@@ -174,6 +174,7 @@ fn pull_request_request_words() {
         operation_id: OperationId::parse(operation).unwrap(),
     };
     let listed = |(action, command): (OperationAction, Option<&'static str>)| OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(LISTED.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
@@ -615,6 +616,7 @@ fn pull_request_answer_lines() {
             stamp,
             ReadResult::Ok(OperationListDto {
                 items: vec![OperationDto {
+                    owes_only_index_hand_off: false,
                     operation_id: Some(LISTED.to_owned()),
                     family: OperationFamily::Remote,
                     owner: OperationOwner::Repository,
