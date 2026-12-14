@@ -7,7 +7,7 @@ worker_since: 2026-12-14T17:19:26Z
 id: 01M73V4F416W347GPCNAYRTXB0
 title: Expose whether a pending retirement owes only its index hand-off
 type: gap
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
