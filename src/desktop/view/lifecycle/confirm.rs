@@ -203,6 +203,60 @@ impl Plan {
     }
 }
 
+/// What the Ask stage of a pull-request path says (Part F item 6, R-35),
+/// decided apart from its elements: the steps, the branch, the remote and
+/// the tip that is shared; for a new branch also what the old copy holds that
+/// the primary does not, and the old copy that goes. It lists no paths of a
+/// merge, because nothing is integrated.
+pub(super) struct Ask {
+    pub steps: Vec<Step>,
+    pub branch: String,
+    pub remote: String,
+    pub tip: Option<String>,
+    /// What the primary does not hold, and the heading that says so.
+    pub unheld: Vec<LifecyclePathChangeDto>,
+    pub unheld_heading: Option<String>,
+    pub old_copy: Option<String>,
+}
+
+impl Plan {
+    /// The Ask stage of this plan, a pull-request path's.
+    pub(super) fn ask(&self) -> Ask {
+        let (tip, unheld, retired) = match self {
+            // A new branch's `context_oid` is the old copy's tip, which its
+            // old-copy line names (F7-19).
+            Plan::PullRequestClose(details) => (
+                details
+                    .context_oid
+                    .as_deref()
+                    .filter(|_| details.action != PullRequestClosureAction::NewBranch),
+                details.unheld.as_slice(),
+                details.retired_context.as_deref(),
+            ),
+            Plan::PullRequestPromote(details) => {
+                (Some(details.context_oid.as_str()), &[][..], None)
+            }
+            // The remote branch's tip is what goes; what the primary does
+            // not hold is listed (F7-40).
+            Plan::Cleanup(details) => (
+                details.remote_context_oid.as_deref(),
+                details.unheld.as_slice(),
+                None,
+            ),
+            Plan::Direct(_) => (None, &[][..], None),
+        };
+        Ask {
+            steps: self.steps(),
+            branch: branch_line(self.branch()),
+            remote: remote_line(self.remote()),
+            tip: tip.map(tip_line),
+            unheld: unheld.to_vec(),
+            unheld_heading: (!unheld.is_empty()).then(|| primary_lacks(self.primary_branch())),
+            old_copy: retired.map(old_copy_line),
+        }
+    }
+}
+
 /// A cleanup's one step (Table F3): the branch on the remote deleted and the
 /// copy on this computer removed, naming `branch` where it is known. `remote`
 /// is `None` where the workspace knows none, and `Some(None)` where the
@@ -605,8 +659,9 @@ impl LifecycleDialog {
             theme.mono_font_family.clone(),
             theme.info,
         );
+        let ask = plan.ask();
         let list = step_rows(
-            plan.steps()
+            ask.steps
                 .iter()
                 .map(|step| StepRow {
                     title: &step.title,
@@ -616,53 +671,30 @@ impl LifecycleDialog {
                 .collect(),
             cx,
         );
-        let (tip, unheld, retired) = match plan {
-            // A new branch's `context_oid` is the old copy's tip, which its
-            // old-copy line names (F7-19).
-            Plan::PullRequestClose(details) => (
-                details
-                    .context_oid
-                    .as_deref()
-                    .filter(|_| details.action != PullRequestClosureAction::NewBranch),
-                details.unheld.as_slice(),
-                details.retired_context.as_deref(),
-            ),
-            Plan::PullRequestPromote(details) => {
-                (Some(details.context_oid.as_str()), &[][..], None)
-            }
-            // The remote branch's tip is what goes; what the primary does
-            // not hold is listed (F7-40).
-            Plan::Cleanup(details) => (
-                details.remote_context_oid.as_deref(),
-                details.unheld.as_slice(),
-                None,
-            ),
-            Plan::Direct(_) => (None, &[][..], None),
-        };
         v_flex()
             .gap_2()
             .child(list)
             .child(
                 v_flex()
                     .gap_1()
-                    .child(text("lifecycle-branch", branch_line(plan.branch())).text_sm())
-                    .child(text("lifecycle-remote", remote_line(plan.remote())).text_sm())
-                    .children(tip.map(|tip| text("lifecycle-tip", tip_line(tip)).text_sm())),
+                    .child(text("lifecycle-branch", ask.branch).text_sm())
+                    .child(text("lifecycle-remote", ask.remote).text_sm())
+                    .children(ask.tip.map(|tip| text("lifecycle-tip", tip).text_sm())),
             )
-            .children((!unheld.is_empty()).then(|| {
+            .children(ask.unheld_heading.map(|heading| {
                 v_flex()
                     .gap_1()
                     .child(
-                        text(
-                            "lifecycle-unheld-heading",
-                            primary_lacks(plan.primary_branch()),
-                        )
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD),
+                        text("lifecycle-unheld-heading", heading)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(change_rows(unheld, mono, muted, info))
+                    .child(change_rows(&ask.unheld, mono, muted, info))
             }))
-            .children(retired.map(|oid| text("lifecycle-old-copy", old_copy_line(oid)).text_sm()))
+            .children(
+                ask.old_copy
+                    .map(|line| text("lifecycle-old-copy", line).text_sm()),
+            )
             .into_any_element()
     }
 
