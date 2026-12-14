@@ -10,7 +10,7 @@ worker_since: 2026-12-14T14:12:42Z
 id: 01M9T44AVT4E9KEJDXJXCFAYY6
 title: Factory mode lets an implementer start the whole fast tier
 type: defect
-status: review_ready
+status: review_passed
 manyhands_managed: true
 manyhands_kind: ticket
 ---
