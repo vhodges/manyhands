@@ -6,7 +6,7 @@ priority: 11
 id: 01M9TFF3X1VWJXZV0KW2Q5N3XE
 title: 'harnesses_and_sandbox_paths fails inside a factory worker: it assumes /sys exists'
 type: defect
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
