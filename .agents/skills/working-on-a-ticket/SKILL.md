@@ -245,7 +245,7 @@ This section names those checks and does not repeat them.
     person files it.
 - **Statuses:** only your role's. The implementer sets `implementing`,
   `waiting` and `review_ready`. The reviewer sets `review_passed` and
-  `changes_requested`. The closer sets `merge_ready` and
+  `changes_requested`. The closer sets `done` and
   `changes_requested`. `merge_approved` is a person's.
 - **Before you stop, commit everything you changed.** Work that is not
   committed is lost: the next run starts from a new clone, the ticket's status
@@ -306,7 +306,7 @@ it stood.
 2. `git merge-tree --write-tree HEAD main` must be clean, and your checks
    must pass.
 3. Change nothing else. Any other change voids the approval.
-4. On a pass, add a comment with the evidence and set `merge_ready`. The
+4. On a pass, add a comment with the evidence and set `done`. The
    dispatcher closes the ticket. On a failure, add a comment and set
    `changes_requested`.
 
