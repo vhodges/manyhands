@@ -2,6 +2,7 @@
 slug: vh-wvhfz
 priority: 7
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
 id: 01M9RPKQ22D6763HX50HN28X9E
 title: The factory skill forbids Git in the factory's clones but has the person resolve a park there
 type: defect
