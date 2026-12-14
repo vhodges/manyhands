@@ -18,9 +18,9 @@ use time::OffsetDateTime;
 use super::{
     ChangeSource, ClosureDto, ClosurePublication, ClosureState, DependencyDto, DependencyState,
     DocumentFolderDto, DocumentFolderListDto, IndexState, IndexStateDto, ItemContextDto,
-    ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, PathObservationDto, ProblemDto,
-    PullRequestDto, ReadError, ReadinessState, RelationshipCheckDto, RelationshipRejectionDto,
-    ResolvedRepository, TicketFieldsDto,
+    ItemContextKind, ItemDto, ItemDtoKind, ItemListDto, OutstandingPullRequestDto,
+    PathObservationDto, ProblemDto, PullRequestDto, ReadError, ReadinessState,
+    RelationshipCheckDto, RelationshipRejectionDto, ResolvedRepository, TicketFieldsDto,
     graph::{MovedContexts, TicketGraph, TicketNode},
     index_state,
     resolve::open_exactly,
@@ -1900,6 +1900,84 @@ fn closure(
     }
 }
 
+/// The items whose link this clone gave and which `show_item` still gives it
+/// for, ordered by kind (`document`, then `ticket`) and ID. Each is read as
+/// `show_item` reads it, so the rule is that one: a closed ticket, a document
+/// the primary holds and one with no active context give none. A row whose
+/// item the index does not hold has nothing to offer and is left out.
+pub(super) fn outstanding_pull_requests(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+) -> Result<Vec<OutstandingPullRequestDto>, ReadError> {
+    let mut outstanding = Vec::new();
+    for (_, id) in pull_request_links::linked_items(connection, repo.registration_id())? {
+        let item = match show_item_in(connection, repo, &id) {
+            Ok(item) => item,
+            Err(error) if error.code() == ResultCode::ItemNotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some(pull_request) = item.pull_request {
+            outstanding.push(OutstandingPullRequestDto {
+                id,
+                kind: item.kind,
+                slug: item.slug,
+                pull_request,
+            });
+        }
+    }
+    Ok(outstanding)
+}
+
+/// `show_item` in the caller's read session.
+pub(super) fn show_item_in(
+    connection: &Connection,
+    repo: &ResolvedRepository,
+    id: &str,
+) -> Result<ItemDto, ReadError> {
+    let owed = DirtyContexts::read(connection, repo.registration_id())?;
+    let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
+    let stored = stored_items(connection, repo)?;
+    let EffectiveCopy { row, file, index } = effective_copy(repo, &stored, id, index)?;
+    let observation = observation_token(row.context.branch.as_deref(), &row.path, &file.bytes);
+    let freshness = ContextFreshness::read(connection, repo, &row.context.worktree, &owed)?;
+    let newer = freshness.is_behind(&file, refreshed_at);
+    let read = ReadSource::of(file.bytes, &row.path);
+    let rows = effective_rows(repo, &stored).0;
+    let comments = comment_targets(connection, repo, &rows, &read)?;
+    let related = Related::of(&rows, PrimaryClosures::of(&stored), &comments);
+    let listed = stored_item_dto(row, &related, &index);
+    let mut item = match parse_file(read, &row.path, &row.context, &index, &related) {
+        ParsedFile::Item { dto, source } => {
+            // Another item is now where this one was.
+            if dto.id != listed.id || dto.kind != listed.kind {
+                return Err(item_not_found(repo, true));
+            }
+            let mut item = *dto;
+            if newer || !same_indexed_metadata(&item, &listed) {
+                item.index = behind(&index);
+            }
+            item.changed_at = listed.changed_at;
+            item.change_source = listed.change_source;
+            item.source = Some(source);
+            item
+        }
+        // The index holds an item here, and the file is not one.
+        ParsedFile::Nonconforming { code, source } => ItemDto {
+            source,
+            ..bare_item(
+                row.kind,
+                &row.path,
+                &row.context,
+                vec![problem(code, &row.path)],
+                &behind(&index),
+            )
+        },
+    };
+    item.observation = Some(observation);
+    fill_complete_read(connection, repo, &mut item)?;
+    Ok(item)
+}
+
 /// What a complete read adds to what the index lists: the pull request link
 /// this clone gave the item and, for a closing ticket in a pull-request
 /// repository, whether its closure is on the remote yet, and when the item
@@ -3009,49 +3087,7 @@ impl RepositoryService {
     pub fn show_item(&self, repo: &ResolvedRepository, id: &ItemId) -> Result<ItemDto, ReadError> {
         let id = id.to_string();
         self.read_session(RepositoryOperation::Read, |connection| {
-            let owed = DirtyContexts::read(connection, repo.registration_id())?;
-            let (index, refreshed_at) = stored_index_state_with(connection, repo, &owed)?;
-            let stored = stored_items(connection, repo)?;
-            let EffectiveCopy { row, file, index } = effective_copy(repo, &stored, &id, index)?;
-            let observation =
-                observation_token(row.context.branch.as_deref(), &row.path, &file.bytes);
-            let freshness = ContextFreshness::read(connection, repo, &row.context.worktree, &owed)?;
-            let newer = freshness.is_behind(&file, refreshed_at);
-            let read = ReadSource::of(file.bytes, &row.path);
-            let rows = effective_rows(repo, &stored).0;
-            let comments = comment_targets(connection, repo, &rows, &read)?;
-            let related = Related::of(&rows, PrimaryClosures::of(&stored), &comments);
-            let listed = stored_item_dto(row, &related, &index);
-            let mut item = match parse_file(read, &row.path, &row.context, &index, &related) {
-                ParsedFile::Item { dto, source } => {
-                    // Another item is now where this one was.
-                    if dto.id != listed.id || dto.kind != listed.kind {
-                        return Err(item_not_found(repo, true));
-                    }
-                    let mut item = *dto;
-                    if newer || !same_indexed_metadata(&item, &listed) {
-                        item.index = behind(&index);
-                    }
-                    item.changed_at = listed.changed_at;
-                    item.change_source = listed.change_source;
-                    item.source = Some(source);
-                    item
-                }
-                // The index holds an item here, and the file is not one.
-                ParsedFile::Nonconforming { code, source } => ItemDto {
-                    source,
-                    ..bare_item(
-                        row.kind,
-                        &row.path,
-                        &row.context,
-                        vec![problem(code, &row.path)],
-                        &behind(&index),
-                    )
-                },
-            };
-            item.observation = Some(observation);
-            fill_complete_read(connection, repo, &mut item)?;
-            Ok(item)
+            show_item_in(connection, repo, &id)
         })
         .map_err(|error| {
             let mut error = repo.failure(error);

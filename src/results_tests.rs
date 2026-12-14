@@ -1140,6 +1140,7 @@ fn problem_codes_have_unique_snake_case_strings_and_fixed_guidance() {
             "dependency_cycle",
             "parent_cycle",
             "operations_unreadable",
+            "pull_requests_unreadable",
             "setup_unreadable",
             "primary_not_checked_out",
             "primary_dirty",
