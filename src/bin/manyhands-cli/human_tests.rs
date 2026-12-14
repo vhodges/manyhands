@@ -679,6 +679,45 @@ fn content_comment_list_indents_each_depth_and_never_prints_bodies() {
 }
 
 #[test]
+fn content_comment_list_caps_indentation_and_shows_deeper_levels_as_numbers() {
+    let comment = CommentDto {
+        id: Some("01ARZ3NDEKTSV4RRFFQ69G5FE0".into()),
+        item_id: "01ARZ3NDEKTSV4RRFFQ69G5FC0".into(),
+        parent_id: None,
+        author: Some("Ada".into()),
+        created_at: Some("2026-10-19T12:00:00Z".into()),
+        body: None,
+        path: ".manyhands/comments/comment.md".into(),
+        unknown_metadata: serde_json::Map::new(),
+        problems: vec![],
+        depth: 0,
+    };
+    let depths = [COMMENT_INDENT_LEVELS, COMMENT_INDENT_LEVELS + 1, 20_000];
+    let data = CommentListDto {
+        items: depths
+            .iter()
+            .map(|&depth| CommentDto {
+                depth,
+                ..comment.clone()
+            })
+            .collect(),
+        complete: true,
+        context: content_context(),
+        index: content_index(IndexState::Current),
+    };
+    let output = comment_list(&data);
+    let lines: Vec<_> = output.stdout.lines().collect();
+    let indent = " ".repeat(2 * COMMENT_INDENT_LEVELS as usize);
+    assert!(lines[0].starts_with(&format!("{indent}01ARZ")));
+    assert!(lines[1].starts_with(&format!(
+        "{indent}[depth {}] 01ARZ",
+        COMMENT_INDENT_LEVELS + 1
+    )));
+    assert!(lines[2].starts_with(&format!("{indent}[depth 20000] 01ARZ")));
+    assert!(lines.iter().all(|line| line.len() < 200));
+}
+
+#[test]
 fn content_empty_lists_and_each_index_and_incomplete_condition_have_exact_notes() {
     for (state, note) in [
         (IndexState::Current, None),
@@ -1461,4 +1500,136 @@ fn an_off_registration_says_so() {
     assert!(list(Publication::On).ends_with("problems=0\n"));
     assert!(!inspect(Some(Publication::On)).contains("Publication:"));
     assert!(!inspect(None).contains("Publication:"));
+}
+
+/// `factory approve`'s diff prints line by line with every control character
+/// escaped, a carriage return before a newline included (a change of a line's
+/// ending is not a pair of identical lines), and `already_applied` says so.
+#[test]
+fn factory_approve_escapes_each_diff_line_and_says_when_nothing_is_to_do() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "@@ -1 +1 @@\n-a\n+a\r\n+\u{1b}[31m\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    assert!(!listed.contains("Already approved"), "{listed}");
+    assert!(
+        !listed.contains('\r') && !listed.contains('\u{1b}'),
+        "{listed:?}"
+    );
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  @@ -1 +1 @@", "  -a", "  +a\\r", "  +\\u{1b}[31m"],
+        "{listed}"
+    );
+    let applied = factory_approve(&data, ResultCode::AlreadyApplied).stdout;
+    assert!(
+        applied
+            .lines()
+            .any(|line| line == "Already approved: nothing to do."),
+        "{applied}"
+    );
+}
+
+/// A Unicode format character (a tag character, a right-to-left override)
+/// is not a control character, yet it hides text from the operator who
+/// reads a diff or a prompt, so the definition renderers print it escaped.
+#[test]
+fn definition_text_escapes_format_characters_in_the_approve_diff() {
+    let data = crate::approve::FactoryApproveDto {
+        factory_directory: crate::approve::FactoryDirectoryDto {
+            path: Some("/factory".into()),
+            exists: true,
+        },
+        waiting: vec![crate::approve::WaitingFileDto {
+            source: "host:org/hub".into(),
+            path: "a.md".into(),
+            digest: "d".repeat(64),
+            approved_digest: None,
+            change: "changed",
+            diff: "+a\u{e0041}b\n+c\u{202e}d\n+caf\u{e9}\n".into(),
+            roots: vec!["/r".into()],
+        }],
+        unread: Vec::new(),
+        approved: Vec::new(),
+    };
+    let listed = factory_approve(&data, ResultCode::Ok).stdout;
+    let lines: Vec<&str> = listed.lines().skip(2).collect();
+    assert_eq!(
+        lines,
+        vec!["  +a\\u{e0041}b", "  +c\\u{202e}d", "  +café"],
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn definition_text_escapes_format_characters_in_the_agent_show_body() {
+    let data = AgentShowDto {
+        name: "worker".into(),
+        harness: Some("claude".into()),
+        model: None,
+        may_set: None,
+        take: None,
+        body: Some("do a\u{e0041}b\nthen c\u{202e}d\n".into()),
+        digest: None,
+        observation: None,
+        published: None,
+        valid: true,
+        problems: Vec::new(),
+    };
+    let shown = agent_show(&data).stdout;
+    assert!(
+        shown.contains("\n  do a\\u{e0041}b\n  then c\\u{202e}d\n"),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.contains('\u{e0041}') && !shown.contains('\u{202e}'),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn queue_show_marks_only_a_closing_ticket() {
+    let ticket = |id: &str, closing: bool| QueueTicketDto {
+        root: "/repo".into(),
+        id: id.into(),
+        slug: Some(format!("vh-{id}")),
+        title: Some("A title".into()),
+        status: Some("open".into()),
+        readiness: ReadinessState::Ready,
+        priority: Some(5),
+        assignee: None,
+        worker: Some("Hopper".into()),
+        closing,
+    };
+    let data = QueueShowDto {
+        name: "implementation".into(),
+        tickets: vec![ticket("A", false), ticket("B", true)],
+        repositories: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    let stdout = queue_show(&data).stdout;
+    let rows: Vec<&str> = stdout.lines().filter(|l| l.starts_with("ticket")).collect();
+    assert_eq!(
+        rows,
+        [
+            "ticket  A  vh-A  open  ready  priority=5  assignee=-  worker=Hopper  /repo  A title",
+            "ticket  B  vh-B  open  ready  priority=5  assignee=-  worker=Hopper  closing  /repo  A title",
+        ]
+    );
+    assert!(!stdout.contains("closing="));
 }

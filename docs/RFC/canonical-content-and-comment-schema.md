@@ -126,6 +126,8 @@ content of the primary context. The primary-context scan MUST NOT recurse into
 it. Active Manyhands worktrees MUST instead be enumerated and scanned
 independently as editing contexts.
 
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr; the Cycle's design D-2): `.manyhands/factory/` holds tracked definition files, `workflow.toml` and `agents/<name>.md`, that are not items: discovery neither indexes nor validates them as items, so a committed definition file makes nothing nonconforming, and they have no ID, no `manyhands_kind` and no place in the primary-context scan's canonical paths above. An agent file is a Markdown file outside the canonical directories, and discovery would read it as an out-of-path managed document if its front matter declared `manyhands_managed`, so an agent file must not carry that key: the definitions reader refuses it as an unknown key (`unknown_key`) and the agent is invalid. The files are read from Git objects at a branch tip by the [Implementation Queues RFC](implementation-queues.md)'s reader, which validates them as definitions and not as items (regular blobs of mode `100644`, valid UTF-8, at most 256 KiB), and the CLI's `agent` and `queue` commands write them. No canonical path, schema or `format_version` changes, and no migration is needed.
+
 ## Identifiers
 
 Every document, ticket, and comment uses a canonical ULID. The serialized form

@@ -536,7 +536,7 @@ fn c5_codes() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
         }
         verbs.insert(cells[1].trim_matches('`'), codes);
     }
-    assert_eq!(verbs.len(), 11, "{verbs:?}");
+    assert_eq!(verbs.len(), 15, "{verbs:?}");
     verbs
 }
 

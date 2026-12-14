@@ -125,6 +125,9 @@ pub(crate) struct Workspace {
     tickets: Tickets,
     tickets_pane: TicketsPane,
     ticket_read: Option<Task<()>>,
+    /// The read of the queue names the repository's workflows declare,
+    /// made beside `ticket_read` (Cycle 04, R-17).
+    declared_queues_read: Option<Task<()>>,
     /// The filter input, which was Find's: its text is the query's text
     /// (R-30).
     find_input: Entity<InputState>,
@@ -360,6 +363,7 @@ impl Workspace {
             tickets: Tickets::default(),
             tickets_pane,
             ticket_read: None,
+            declared_queues_read: None,
             find_input,
             find: Find::default(),
             find_read: None,

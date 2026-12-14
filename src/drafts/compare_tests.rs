@@ -30,6 +30,9 @@ fn ticket(title: &str, body: &str) -> DraftFields {
         status: "open".to_owned(),
         project: None,
         team: Some("core".to_owned()),
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: vec![DEP.to_owned()],
         parent: Some(PARENT.to_owned()),
         body: body.to_owned(),
@@ -235,6 +238,9 @@ fn the_fields_of_a_ticket_are_its_named_fields_with_relationship_ids_in_file_ord
             status,
             project,
             team,
+            queue: None,
+            priority: None,
+            assignee: None,
             deps,
             parent,
             body,
@@ -296,6 +302,61 @@ fn the_base_of_an_item_is_its_observation_path_context_source_and_fields() {
     assert!(base.fields == ticket("Base", "Body\n"));
 }
 
+#[test]
+fn a_priority_is_written_one_way() {
+    let cases: [(&str, Option<u32>); 15] = [
+        ("0", Some(0)),
+        ("7", Some(7)),
+        ("2147483647", Some(2_147_483_647)),
+        ("", None),
+        ("01", None),
+        ("00", None),
+        ("+1", None),
+        ("-1", None),
+        (" 1", None),
+        ("1 ", None),
+        ("1.0", None),
+        ("2147483648", None),
+        ("99999999999", None),
+        ("abc", None),
+        ("\u{661}", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(priority_of(text), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn the_fields_of_an_item_include_its_queue_priority_and_assignee() {
+    let mut read = item("Base", "obs-1", "main");
+    read.fields.queue = Some("implementation".to_owned());
+    read.fields.priority = Some(7);
+    read.fields.assignee = Some("Ada Lovelace <ada@example.com>".to_owned());
+    match DraftFields::of(&read).expect("a conforming ticket has fields") {
+        DraftFields::Ticket {
+            queue,
+            priority,
+            assignee,
+            ..
+        } => {
+            assert_eq!(queue.as_deref(), Some("implementation"));
+            assert_eq!(priority.as_deref(), Some("7"));
+            assert_eq!(priority_of("7"), Some(7));
+            assert_eq!(assignee.as_deref(), Some("Ada Lovelace <ada@example.com>"));
+        }
+        _ => panic!("a ticket gives ticket fields"),
+    }
+    match DraftFields::of(&item("Base", "obs-1", "main")).expect("fields") {
+        DraftFields::Ticket {
+            queue,
+            priority,
+            assignee,
+            ..
+        } => assert_eq!((queue, priority, assignee), (None, None, None)),
+        _ => panic!("a ticket gives ticket fields"),
+    }
+}
+
 // ---- three-way comparison ----
 
 #[test]
@@ -310,6 +371,9 @@ fn every_field_of_a_ticket_is_compared_in_a_fixed_order_with_the_body_last() {
             Field::Status,
             Field::Project,
             Field::Team,
+            Field::Queue,
+            Field::Priority,
+            Field::Assignee,
             Field::Deps,
             Field::Parent,
             Field::Body,
@@ -340,6 +404,9 @@ fn each_change_is_told_apart_per_field() {
             status: status.to_owned(),
             project: None,
             team: team.map(str::to_owned),
+            queue: None,
+            priority: None,
+            assignee: None,
             deps: deps.iter().map(|d| (*d).to_owned()).collect(),
             parent: None,
             body: body.to_owned(),
@@ -359,11 +426,94 @@ fn each_change_is_told_apart_per_field() {
             (Field::Status, Change::Theirs),
             (Field::Project, Change::None),
             (Field::Team, Change::BothSame),
+            (Field::Queue, Change::None),
+            (Field::Priority, Change::None),
+            (Field::Assignee, Change::None),
             (Field::Deps, Change::Both),
             (Field::Parent, Change::None),
             (Field::Body, Change::Both),
         ]
     );
+}
+
+/// A ticket draft with the three new fields as given of a ticket draft.
+fn with_fields(queue: Option<&str>, priority: Option<&str>, assignee: Option<&str>) -> DraftFields {
+    match ticket("t", "b") {
+        DraftFields::Ticket {
+            title,
+            ticket_type,
+            status,
+            project,
+            team,
+            deps,
+            parent,
+            body,
+            ..
+        } => DraftFields::Ticket {
+            title,
+            ticket_type,
+            status,
+            project,
+            team,
+            queue: queue.map(str::to_owned),
+            priority: priority.map(str::to_owned),
+            assignee: assignee.map(str::to_owned),
+            deps,
+            parent,
+            body,
+        },
+        _ => unreachable!("ticket builds a ticket"),
+    }
+}
+
+#[test]
+fn each_new_field_is_compared() {
+    const ADA: &str = "Ada Lovelace <ada@example.com>";
+    // (field, base, theirs, mine, change): queue changed by mine, priority
+    // by theirs, assignee by both, to the same value.
+    let cases = [
+        (
+            Field::Queue,
+            with_fields(None, None, None),
+            with_fields(None, None, None),
+            with_fields(Some("implementation"), None, None),
+            Change::Mine,
+        ),
+        (
+            Field::Priority,
+            with_fields(None, None, None),
+            with_fields(None, Some("2"), None),
+            with_fields(None, None, None),
+            Change::Theirs,
+        ),
+        (
+            Field::Assignee,
+            with_fields(None, None, None),
+            with_fields(None, None, Some(ADA)),
+            with_fields(None, None, Some(ADA)),
+            Change::BothSame,
+        ),
+    ];
+    for (field, base, theirs, mine, expected) in cases {
+        let comparison = compare(&base, &theirs, &mine);
+        let found: Vec<Change> = comparison
+            .fields
+            .iter()
+            .filter(|(listed, _)| *listed == field)
+            .map(|(_, change)| *change)
+            .collect();
+        assert_eq!(found, [expected], "{field:?}");
+        let others: Vec<Change> = comparison
+            .fields
+            .iter()
+            .filter(|(listed, _)| *listed != field)
+            .map(|(_, change)| *change)
+            .collect();
+        assert!(
+            others.iter().all(|change| *change == Change::None),
+            "{field:?} changes no other field"
+        );
+    }
 }
 
 #[test]

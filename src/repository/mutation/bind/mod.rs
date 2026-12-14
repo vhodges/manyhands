@@ -40,6 +40,7 @@ pub(crate) mod cleanup;
 pub(crate) mod comment;
 pub(crate) mod conflict;
 pub(crate) mod context;
+pub(crate) mod definition;
 pub(crate) mod document;
 pub(crate) mod folder;
 pub(crate) mod host;
@@ -944,6 +945,13 @@ pub(crate) trait Binding {
     /// The command. Its name is what the envelope gives.
     fn command(&self) -> Command;
 
+    /// Whether a request of this binding runs only with a confirmation: its
+    /// command's answer, except for the one binding that carries the
+    /// operator's standing consent in place of one (R-5).
+    fn needs_confirmation(&self) -> bool {
+        self.command().needs_confirmation()
+    }
+
     /// What a final row of this command's operation that never reached a
     /// checkpoint says of the request, when the request is entered again.
     ///
@@ -1177,6 +1185,16 @@ pub(crate) fn recorded_effects(service: &RepositoryService, record: &RequestReco
             local_change: remote::changed_and_unfinished(journal.as_ref()),
         },
         Some(Command::RemoteSelect) => Recorded::of(remote::recorded_effects(record, &accepted)),
+        // A definition file is shown by no effect before the commit's
+        // answer is given. The row says whether its commit was made with
+        // the operation not yet ended.
+        Some(Command::AgentAdd | Command::AgentSave | Command::QueueAdd | Command::QueueSave) => {
+            let (effects, local_change) = definition::recorded(journal.as_ref());
+            Recorded {
+                effects,
+                local_change,
+            }
+        }
         // A refresh or a rebuild in flight has made no durable effect.
         Some(Command::IndexRefresh | Command::IndexRebuild) => Recorded::nothing(),
         // A change to the key registry is shown by no effect, and one
@@ -1315,3 +1333,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "naming_tests.rs"]
 mod naming_tests;
+
+#[cfg(test)]
+#[path = "factory_close_tests.rs"]
+mod factory_close_tests;

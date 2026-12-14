@@ -1,13 +1,14 @@
 //! The Tickets panel's filter bar (Part C): the lifecycle segments, the
-//! readiness menu and the filter input, and under it the hint that other
-//! filters hold more matches.
+//! readiness, queue and assignee menus and the filter input, and under it
+//! the hint that other filters hold more matches.
 //!
 //! The segments are the app's own, restyled from the choice controls they
 //! replace: the Kit's segmented controls have no keyboard path (R-4). Each
 //! is a tab stop that Enter or Space activates, with `Role::Tab`,
 //! `aria_selected` and a name that says its count. The readiness menu is a
 //! button with a dropdown menu (R-5); its name says the choice, since the
-//! Kit does not expose the checked item.
+//! Kit does not expose the checked item. The queue and assignee menus are
+//! the same, each choosing one value, any or none (Part F).
 
 use gpui_kit::{
     App, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
@@ -29,9 +30,10 @@ use super::columns::SORT_IDS;
 use crate::desktop::{
     assets::icon_path,
     model::{
+        discussion::display_name,
         list_view::SHOW_ALL,
-        ticket_view::{SegmentCounts, hint},
-        tickets::TicketQuery,
+        ticket_view::{SegmentCounts, filter_values, hint},
+        tickets::{FieldChoice, TicketQuery, TicketRow},
     },
     view::{shell::tokens::chrome_colors, workspace::Workspace},
 };
@@ -41,6 +43,15 @@ pub(crate) const FILTER_PLACEHOLDER: &str = "Filter by title or code";
 pub(crate) const READINESS_TOOLTIP: &str = "Show ready or blocked tickets";
 /// The readiness choice that asks for none.
 pub(crate) const ANY_READINESS: &str = "Any readiness";
+
+/// The queue button's tooltip, and its menu's first and last items.
+pub(crate) const QUEUE_TOOLTIP: &str = "Show the tickets of one queue";
+pub(crate) const ANY_QUEUE: &str = "Any queue";
+pub(crate) const NO_QUEUE: &str = "No queue";
+/// The assignee button's tooltip, and its menu's first and last items.
+pub(crate) const ASSIGNEE_TOOLTIP: &str = "Show the tickets assigned to one person";
+pub(crate) const ANYONE: &str = "Anyone";
+pub(crate) const UNASSIGNED: &str = "Unassigned";
 
 /// The lifecycle segments, in the order they are offered: their element
 /// id, label and the closure they show.
@@ -84,6 +95,42 @@ pub(crate) fn readiness_name(readiness: Option<ReadinessFilter>) -> &'static str
         Some(ReadinessFilter::Ready) => "Readiness: ready",
         Some(ReadinessFilter::Blocked) => "Readiness: blocked",
     }
+}
+
+/// A field menu's button name: "Queue: any", "Queue: {queue}" or "Queue:
+/// none", and the same for "Assignee".
+pub(crate) fn field_name(field: &str, choice: &FieldChoice) -> String {
+    match choice {
+        FieldChoice::Any => format!("{field}: any"),
+        FieldChoice::Value(value) => format!("{field}: {value}"),
+        FieldChoice::Absent => format!("{field}: none"),
+    }
+}
+
+/// What differs between the Queue and the Assignee menu.
+struct FieldMenu {
+    /// The button's element id and its name's first word.
+    id: &'static str,
+    field: &'static str,
+    icon: &'static str,
+    tooltip: &'static str,
+    /// The menu's first item (Any) and last (Absent).
+    any: &'static str,
+    absent: &'static str,
+    choice: FieldChoice,
+    /// The values the menu offers between them.
+    values: Vec<String>,
+    /// The word the button shows for a value.
+    word: fn(&str) -> String,
+    set: fn(&mut Workspace, FieldChoice, &mut gpui_kit::Context<Workspace>),
+}
+
+fn queue_of(row: &TicketRow) -> Option<&str> {
+    row.queue.as_deref()
+}
+
+fn assignee_of(row: &TicketRow) -> Option<&str> {
+    row.assignee.as_deref()
 }
 
 /// The segment's count among the counts, when there are any.
@@ -183,6 +230,8 @@ impl Workspace {
             .border_color(colors.border)
             .child(segments)
             .child(self.readiness_menu(&query, cx))
+            .child(self.queue_menu(&query, cx))
+            .child(self.assignee_menu(&query, cx))
             .child(input)
     }
 
@@ -219,6 +268,111 @@ impl Workspace {
                                     workspace.update(cx, |this, cx| this.set_readiness(choice, cx));
                             }),
                     )
+                })
+            })
+    }
+
+    /// The Queue button: an icon, and the word when a choice is made, with a
+    /// menu of Any queue, every queue the loaded tickets have and No queue.
+    fn queue_menu(
+        &self,
+        query: &TicketQuery,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rows = self.tickets().list().rows().map(Vec::as_slice);
+        self.field_menu(
+            FieldMenu {
+                id: "filter-queue",
+                field: "Queue",
+                icon: "list-todo",
+                tooltip: QUEUE_TOOLTIP,
+                any: ANY_QUEUE,
+                absent: NO_QUEUE,
+                choice: query.queue.clone(),
+                values: filter_values(rows, queue_of, &query.queue),
+                word: str::to_owned,
+                set: Workspace::set_queue,
+            },
+            cx,
+        )
+    }
+
+    /// The Assignee button, as the Queue button is: the word is the
+    /// identity's name, and the menu offers whole identities.
+    fn assignee_menu(
+        &self,
+        query: &TicketQuery,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rows = self.tickets().list().rows().map(Vec::as_slice);
+        self.field_menu(
+            FieldMenu {
+                id: "filter-assignee",
+                field: "Assignee",
+                icon: "users",
+                tooltip: ASSIGNEE_TOOLTIP,
+                any: ANYONE,
+                absent: UNASSIGNED,
+                choice: query.assignee.clone(),
+                values: filter_values(rows, assignee_of, &query.assignee),
+                word: |identity| display_name(Some(identity)),
+                set: Workspace::set_assignee,
+            },
+            cx,
+        )
+    }
+
+    /// A button with a dropdown menu of Any, the values and Absent, as the
+    /// readiness button has one. Focus comes back to the button when the
+    /// menu closes.
+    fn field_menu(
+        &self,
+        menu: FieldMenu,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let FieldMenu {
+            id,
+            field,
+            icon,
+            tooltip,
+            any,
+            absent,
+            choice,
+            values,
+            word,
+            set,
+        } = menu;
+        let button_word = match &choice {
+            FieldChoice::Any => None,
+            FieldChoice::Value(value) => Some(word(value)),
+            FieldChoice::Absent => Some(absent.to_owned()),
+        };
+        let name = field_name(field, &choice);
+        let workspace = cx.entity().downgrade();
+        Button::new(id)
+            .small()
+            .ghost()
+            .icon(Icon::default().path(icon_path(icon)))
+            .when_some(button_word, |button, word| button.label(word))
+            .accessibility_label(name)
+            .tooltip(tooltip)
+            .dropdown_menu(move |menu, _, _| {
+                let items = std::iter::once((any.to_owned(), FieldChoice::Any))
+                    .chain(
+                        values
+                            .iter()
+                            .map(|value| (value.clone(), FieldChoice::Value(value.clone()))),
+                    )
+                    .chain([(absent.to_owned(), FieldChoice::Absent)]);
+                items.fold(menu, |menu, (label, item)| {
+                    let workspace = workspace.clone();
+                    let checked = item == choice;
+                    menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let item = item.clone();
+                            let _ = workspace.update(cx, |this, cx| set(this, item, cx));
+                        },
+                    ))
                 })
             })
     }

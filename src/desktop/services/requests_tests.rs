@@ -7,7 +7,7 @@ use manyhands::{
     canonical::{ForgeKind, ForgeSetting, Integration},
     repository::{
         AuthoringKind, ContextPrepareIntent, InitialsChange, ItemDtoKind, Mutation, OperationId,
-        RelationshipWrite, SharedKeyId,
+        RelationshipWrite, SharedKeyId, TicketFieldsWrite,
         keys::{KeyStore, SecretPassphrase},
         transport::SshAuthority,
     },
@@ -131,6 +131,7 @@ fn every_intent(root: &Path) -> Vec<Intent> {
             body: "Body".to_owned(),
             deps: RelationshipWrite::Unchanged,
             parent: RelationshipWrite::Unchanged,
+            fields: TicketFieldsWrite::default(),
             observation: "observation".to_owned(),
         },
         Intent::ContextPrepare {
@@ -162,6 +163,7 @@ fn every_intent(root: &Path) -> Vec<Intent> {
             body: "Body".to_owned(),
             deps: Vec::new(),
             parent: None,
+            fields: TicketFieldsWrite::default(),
         },
         Intent::DocumentMove {
             root: root.clone(),

@@ -85,6 +85,10 @@ commands! {
     ItemResolveHistory => "item resolve-history",
     RemoteResolveHistory => "remote resolve-history",
     RepoSetupCancel => "repo setup-cancel",
+    AgentAdd => "agent add",
+    AgentSave => "agent save",
+    QueueAdd => "queue add",
+    QueueSave => "queue save",
 }
 
 /// What a pending setup does to a command (Wave 06 Cycle 02, design Part B).
@@ -145,6 +149,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -249,6 +257,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -306,6 +318,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::KeyGenerate
             | Self::KeyImport
@@ -349,6 +365,10 @@ impl Command {
             | Self::ContextCleanup
             | Self::DocumentPromote
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::RemoteRemove
             | Self::RepoEnable => SetupGate::Refused,
             Self::DocumentCreate
@@ -451,6 +471,13 @@ impl Command {
             | Self::ContextRelease
             | Self::PollConfigure
             | Self::PollPause
+            // A definition write commits to the primary and publishes
+            // nothing (`repo sync` does), so a registration that publishes
+            // nothing does not refuse it.
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::PollResume => PublicationGate::Carries,
         }
     }
@@ -480,6 +507,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -549,6 +580,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -628,6 +663,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -693,6 +732,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::KeyGenerate
             | Self::KeyImport
             | Self::KeySelect
@@ -763,6 +806,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -855,6 +902,10 @@ impl Command {
             | Self::TicketSlugAssign
             | Self::RemoteAdd
             | Self::RemoteSelect
+            | Self::AgentAdd
+            | Self::AgentSave
+            | Self::QueueAdd
+            | Self::QueueSave
             | Self::IndexRefresh
             | Self::IndexRebuild
             | Self::KeyGenerate
@@ -957,6 +1008,10 @@ mod tests {
         assert_eq!(Command::PollResume.name(), "poll resume");
         assert_eq!(Command::PollOnce.name(), "poll once");
         assert_eq!(Command::ContextRetire.name(), "context retire");
+        assert_eq!(Command::AgentAdd.name(), "agent add");
+        assert_eq!(Command::AgentSave.name(), "agent save");
+        assert_eq!(Command::QueueAdd.name(), "queue add");
+        assert_eq!(Command::QueueSave.name(), "queue save");
     }
 
     #[test]
@@ -1302,6 +1357,10 @@ mod tests {
                     "remote select",
                     "remote remove",
                     "repo enable",
+                    "agent add",
+                    "agent save",
+                    "queue add",
+                    "queue save",
                 ][..],
             ),
             (
@@ -1437,6 +1496,10 @@ mod tests {
                     "context release",
                     "context sync-local",
                     "context resolve-local",
+                    "agent add",
+                    "agent save",
+                    "queue add",
+                    "queue save",
                 ][..],
             ),
         ];

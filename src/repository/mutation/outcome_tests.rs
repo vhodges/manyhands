@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Every repository error kind and the code a mutation reports for it.
-const KINDS: [(RepositoryErrorKind, ResultCode); 41] = [
+const KINDS: [(RepositoryErrorKind, ResultCode); 43] = [
     (
         RepositoryErrorKind::InvalidSharedKeyMetadata,
         ResultCode::InvalidInput,
@@ -144,6 +144,7 @@ const KINDS: [(RepositoryErrorKind, ResultCode); 41] = [
         ResultCode::InvalidInput,
     ),
     (RepositoryErrorKind::TicketClosed, ResultCode::TicketClosed),
+    (RepositoryErrorKind::PathNotFound, ResultCode::PathNotFound),
     (RepositoryErrorKind::Io, ResultCode::InternalError),
     (RepositoryErrorKind::Sqlite, ResultCode::InternalError),
     (RepositoryErrorKind::Git, ResultCode::InternalError),
@@ -154,6 +155,10 @@ const KINDS: [(RepositoryErrorKind, ResultCode); 41] = [
     (
         RepositoryErrorKind::PublicationSettingDiffers,
         ResultCode::InvalidInput,
+    ),
+    (
+        RepositoryErrorKind::PullRequestMode,
+        ResultCode::PullRequestMode,
     ),
 ];
 
@@ -198,12 +203,14 @@ fn kind_count(kind: RepositoryErrorKind) -> usize {
         | Kind::AmbiguousIdentity
         | Kind::InvalidItemSource
         | Kind::TicketClosed
+        | Kind::PathNotFound
         | Kind::RollbackIncomplete
         | Kind::Io
         | Kind::Sqlite
         | Kind::Git
         | Kind::InjectedFailure
-        | Kind::PublicationSettingDiffers => 41,
+        | Kind::PublicationSettingDiffers
+        | Kind::PullRequestMode => 43,
     }
 }
 

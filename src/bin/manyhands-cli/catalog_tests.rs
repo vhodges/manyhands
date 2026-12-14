@@ -116,6 +116,33 @@ const DESIGN: &[(&str, &[&str])] = &[
             "context cleanup",
             // Wave 07 Cycle 03: the worktree of an existing local branch.
             "context materialize",
+            // Wave 07 Cycle 04: the factory's definition writes.
+            "agent add",
+            "agent save",
+            "queue add",
+            "queue save",
+            // ... and its reads of the definition files.
+            "agent list",
+            "agent show",
+            "agent check",
+            // ... and its reads of the queues.
+            "queue list",
+            "queue show",
+            // ... and the owner's approval of what waits.
+            "factory approve",
+            // Wave 07 Cycle 06: the dispatcher's four verbs.
+            "factory setup",
+            "factory run",
+            "factory stop",
+            "factory status",
+            // Wave 07 Cycle 07: the sandbox's check.
+            "factory check",
+            // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
+            "factory clear",
+            // Wave 07 Cycle 07b: the sign-in of a harness.
+            "factory login",
+            // Wave 07 Cycle 07b: the following of a run's log.
+            "factory follow",
         ],
     ),
 ];
@@ -159,6 +186,19 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("host", "list" | "inspect")
                         | ("id", "new")
                         | ("request", "show" | "cancel")
+                        | ("queue", "list" | "show")
+                        | (
+                            "factory",
+                            "approve"
+                                | "setup"
+                                | "run"
+                                | "stop"
+                                | "status"
+                                | "check"
+                                | "clear"
+                                | "login"
+                                | "follow"
+                        )
                 );
                 assert_eq!(
                     command.repo,

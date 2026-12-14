@@ -24,7 +24,7 @@ use manyhands::{
     drafts::{Draft, DraftStore, Entry, Held, ItemKind, is_new_item_base},
     repository::{
         CancellationToken, ClosureState, DocumentDraft, DocumentSaveInput, ItemDto, ItemDtoKind,
-        Mutation, MutationCall, NoProgress, RequestId, keys::SessionCredentials,
+        Mutation, MutationCall, NoProgress, RelationshipWrite, RequestId, keys::SessionCredentials,
     },
     results::ResultCode,
 };
@@ -722,6 +722,67 @@ async fn new_ticket_creates_with_its_fields_and_dependency(cx: &mut TestAppConte
     assert!(file.contains("status: closed\n"), "the text is saved");
     assert!(!file.contains("project:"), "no project key");
     assert!(!file.contains("closed_at") && !file.contains("closed_by"));
+}
+
+/// A new ticket takes a Queue, Priority and Assignee typed in its sheet:
+/// Save sends `TicketCreate` with them set, and the committed file holds
+/// them (a priority as an integer).
+#[gpui_kit::test]
+async fn a_new_ticket_is_created_with_its_fields(cx: &mut TestAppContext) {
+    let (shell, root) = shell(cx, |_, _| ());
+    shell.use_list(Pane::Tickets, cx);
+    shell.keys("secondary-2", cx);
+    shell.keys("secondary-n", cx);
+    assert!(dialog_open(&shell, cx), "secondary-n opens New ticket…");
+    shell.visual(cx).simulate_input("Fielded");
+    shell.run(cx);
+    shell.keys("enter", cx);
+    let _host = until_editing(&shell, cx).await;
+    let id = opened_id(&shell, cx);
+
+    shell.click(ChipField::All.id(), cx);
+    shell.frame(cx, |_, _| ());
+    sheet_retype(&shell, Field::Queue, "triage", cx);
+    sheet_retype(&shell, Field::Priority, "3", cx);
+    sheet_retype(
+        &shell,
+        Field::Assignee,
+        "Ada Lovelace <ada@example.com>",
+        cx,
+    );
+    shell.keys("secondary-s", cx);
+    let sent = creates(&shell, cx);
+    assert_eq!(sent.len(), 1, "Save sent one create");
+    assert!(matches!(
+        intent(&shell, sent[0], cx),
+        Intent::TicketCreate { ref fields, .. }
+            if fields.queue == RelationshipWrite::Set("triage".to_owned())
+                && fields.priority == RelationshipWrite::Set(3)
+                && fields.assignee
+                    == RelationshipWrite::Set("Ada Lovelace <ada@example.com>".to_owned())
+    ));
+    assert_eq!(answered(&shell, sent[0], cx).await, ResultCode::Ok);
+
+    let shown = show(&shell, &root, &id).expect("the ticket is created");
+    assert_eq!(shown.fields.queue.as_deref(), Some("triage"));
+    assert_eq!(shown.fields.priority, Some(3));
+    assert_eq!(
+        shown.fields.assignee.as_deref(),
+        Some("Ada Lovelace <ada@example.com>")
+    );
+    let branch = shown.context.branch.clone().expect("its branch");
+    let file = committed(
+        &root,
+        &branch,
+        &format!(".manyhands/tickets/{id}/ticket.md"),
+    )
+    .expect("the ticket's file is committed");
+    assert!(file.contains("queue: triage\n"), "{file}");
+    assert!(file.contains("priority: 3\n"), "{file}");
+    assert!(
+        file.contains("assignee: Ada Lovelace <ada@example.com>\n"),
+        "{file}"
+    );
 }
 
 /// The design's Create: the new tab opens editing, with its header built

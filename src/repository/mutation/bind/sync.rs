@@ -11,6 +11,12 @@
 //! synchronization refuses `repo sync` before it would merge or push the
 //! primary, which it only fast-forwards there.
 //!
+//! The factory's binding (`SyncBinding::factory`) is the exception: it
+//! makes the same request as `item sync` but does not merge. It refuses
+//! divergent history, which is answered `merge_required`, and the
+//! dispatcher brings the branch up to date itself before it publishes
+//! with a new request (K-2, K-12, R-2).
+//!
 //! A merge that conflicts is left in the target worktree, with the
 //! branch where the merge began and the reservation released. The
 //! request is `recovery_required` with the integration pending, and its
@@ -91,7 +97,7 @@ use super::{
             SynchronizationMutationDto,
         },
         evidence::Position,
-        identity::{IntentDigestBuilder, RequestId},
+        identity::{FieldValue, IntentDigestBuilder, RequestId},
         outcome,
         progress::{ProgressStage, Subject},
     },
@@ -120,6 +126,9 @@ pub(crate) struct SyncBinding {
     /// call of (R-18): the push-only path is called with it in place of
     /// the synchronization. `None` for every synchronization.
     republish: Option<RepublishConsent>,
+    /// How the synchronization treats divergent history: `MERGING` for
+    /// every binding but the factory's (R-2), which refuses it.
+    settings: SynchronizationSettings,
 }
 
 impl From<ItemSyncInput> for SyncBinding {
@@ -131,6 +140,7 @@ impl From<ItemSyncInput> for SyncBinding {
             root,
             target: SynchronizationTarget::Context { kind, item_id: id },
             republish: None,
+            settings: MERGING,
         }
     }
 }
@@ -142,12 +152,15 @@ impl From<RepoSyncInput> for SyncBinding {
             root,
             target: SynchronizationTarget::Primary,
             republish: None,
+            settings: MERGING,
         }
     }
 }
 
-/// How the bindings synchronize: divergent history is merged, and a
-/// synchronization that holds a merge of its own is continued.
+/// How `item sync` and `repo sync` synchronize: divergent history is
+/// merged, and a synchronization that holds a merge of its own is
+/// continued. The factory's binding (`SyncBinding::factory`) does not use
+/// it: it refuses divergence, and is answered `merge_required`.
 pub(super) const MERGING: SynchronizationSettings = SynchronizationSettings {
     refuse_divergence: false,
 };
@@ -610,6 +623,7 @@ pub(crate) fn resumed(
         root: accepted.root(),
         target,
         republish: None,
+        settings: MERGING,
     }
     .taken_up(call, accepted, subject, owner, None)
 }
@@ -633,6 +647,7 @@ pub(super) fn continued(
         root: accepted.root(),
         target,
         republish: None,
+        settings: MERGING,
     }
     .taken_up(call, accepted, subject, owner, holder)
 }
@@ -677,6 +692,7 @@ pub(super) fn of_a_comment(
         root: accepted.root(),
         target,
         republish: None,
+        settings: MERGING,
     }
     .observed(call, accepted, subject, owner, holder, restart)
 }
@@ -703,6 +719,7 @@ pub(super) fn republished(
         root: accepted.root(),
         target,
         republish: Some(consent),
+        settings: MERGING,
     }
     .observed(
         call,
@@ -727,12 +744,30 @@ pub(crate) fn resumed_position(
         root: root.to_owned(),
         target,
         republish: None,
+        settings: MERGING,
     };
     let configured = binding.configured(service)?;
     binding.position(&configured)
 }
 
 impl SyncBinding {
+    /// The factory's synchronization of `ticket`'s branch (K-2): `item
+    /// sync`'s command and target, which refuses divergent history
+    /// instead of merging it. Only the factory's dispatcher builds it.
+    pub(crate) fn factory(root: PathBuf, ticket: ItemId) -> Self {
+        Self {
+            root,
+            target: SynchronizationTarget::Context {
+                kind: AuthoringKind::Ticket,
+                item_id: ticket,
+            },
+            republish: None,
+            settings: SynchronizationSettings {
+                refuse_divergence: true,
+            },
+        }
+    }
+
     /// Resolves the request's root and reads the repository's
     /// configuration.
     fn configured(&self, service: &RepositoryService) -> Result<Configured, Answer> {
@@ -841,7 +876,7 @@ impl SyncBinding {
         match &self.republish {
             None => call
                 .session
-                .synchronize(call.service, request, MERGING, watch),
+                .synchronize(call.service, request, self.settings, watch),
             Some(consent) => call
                 .session
                 .republish(call.service, request, consent, watch),
@@ -1640,14 +1675,22 @@ impl Binding for SyncBinding {
 
     fn fields(&self, builder: IntentDigestBuilder) -> IntentDigestBuilder {
         // The command, the repository and the target are what the digest
-        // is begun with, and the binding holds nothing else. A republish's
-        // consent is its own binding's, which never comes here.
+        // is begun with. A republish's consent is its own binding's, which
+        // never comes here.
         let Self {
             root: _,
             target: _,
             republish: _,
+            settings,
         } = self;
-        builder
+        // A field of the request only when it is set (R-2), as `repo`'s
+        // `local_only` is, so that every digest of the merging commands
+        // stays what it was; the factory's differs from `item sync`'s.
+        if settings.refuse_divergence {
+            builder.field("refuse_divergence", FieldValue::Flag(true))
+        } else {
+            builder
+        }
     }
 
     fn scope(&self, repository: Option<String>, position: Option<&Position>) -> Scope {

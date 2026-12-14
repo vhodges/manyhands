@@ -22,6 +22,28 @@ id: "01M48VZ76MZ72AQY9C7R4ZAWQV"
 
 ## Authority, revision and limits
 
+### Wave 07 Cycle 07 refresh (2026-12-10)
+
+Amended 2026-12-10 by Wave 07 Cycle 07 (vh-pwd36): the factory's sandbox host and worker stages add one verb, `factory check`, and one result code. The verb is not one of C5's request verbs: it is a read with no request record, the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verb, as the factory's other verbs are in none. The CLI contract's counts become 100 verbs, 52 of them mutating, 28 of them input-taking (`tests/cli/inventory.rs`).
+
+**New code.** `sandbox_unavailable`: blocked, exit 3, message "The sandbox's tools are missing or cannot start.", no recovery action. It is the answer of `factory run`, unless `--dry-run`, when the sandbox's start check fails, after the checks of the directory and its folders and before the lock, with `factory_run`'s data (`code`, `path` null, `reason`, `problems`) and nothing created; its reason names only the check that failed, and its `problems` are the `invalid_sandbox_path` problems of `factory.toml` when `sandbox_paths` is the cause. It is appended after `factory_running` in every ordered list, and a `factory_run` golden (`factory_run_sandbox_unavailable`) produces it, so `tests/mutation_contract.rs` lists it in `CODES_NO_MUTATION_GOLDEN_HAS` and not in `CODES_NO_FIXTURE_CAN_PRODUCE`. `platform_unsupported` is also the answer of `factory check` off Linux, with `factory_run`'s data.
+
+**New verb.** `factory check`: a read, refusing `--repo`, with no options, answering `ok` with the data `factory_check` (`ready` and `checks`, each with a `name`, a `state` of `ok`, `failed`, `missing` or `skipped`, and a `reason`) whatever the checks find; `invalid_path` and `invalid_configuration` as `factory run` answers them. Two enumerations grow with it: the `paused` reasons of `factory_status` gain `harness_unavailable` (twelve in all), and the `factory.toml` problem codes of `factory_run`, `factory_setup` and `factory_status` gain `invalid_sandbox_path` (twenty-one in all). `tests/read_contract.rs` pins `factory_check`'s `state` among the enumerations, and `tests/mutation_contract.rs` lists `factory_check` among the data roots.
+
+### Wave 07 Cycle 06 refresh (2026-12-07)
+
+Amended 2026-12-07 by Wave 07 Cycle 06 (vh-eqzn3): the factory's dispatcher foundations add four verbs, `factory setup`, `factory run`, `factory stop` and `factory status`, and two result codes. The verbs are not C5's request verbs: the C5 table below gains no row and its counts do not change, so `tests/cli/collaboration_exits.rs` still counts 53 library codes and 56 CLI-inclusive codes for C5, `tests/cli/exits.rs` still reads its published C2 union of 55 codes, and `tests/cli/recovery_tables.rs` still reads fifteen verbs. No recovery-table family gains the verbs, as Cycle 04's writes did not.
+
+**New codes.** `platform_unsupported` and `factory_running`: each blocked, exit 3, no recovery action. Their `data`: `factory setup`'s `factory_running` answer carries its report (the `factory_setup` data, whose `stop.code` is `factory_running`), as every answer of `factory setup` once setup has begun does, while its `platform_unsupported` answer, given before setup begins, carries `data` null; both of `factory run`'s answers carry the `factory_run` data (`code`, `path`, `reason`, `problems`), as does every answer of `factory run` before the dispatcher starts, a usage error from the parser apart. `platform_unsupported` ("The factory runs only on Linux in this release.") is the answer of `factory setup` and `factory run` off Linux. `factory_running` ("A factory dispatcher is already running on this machine.") is the answer of the same two when the machine's lock is held or the factory's store shows a dispatcher running. Both are appended after `pull_request_mode` in every ordered list. The CLI contract's amendment paragraph says where they are pinned.
+
+### Wave 07 Cycle 04 refresh (2026-12-06)
+
+Amended 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the factory's definitions (ticket `01M91AM397WJBTKNPQ4TMS3ZZ5`) add four verbs that write definition files, `agent add`, `agent save`, `queue add` and `queue save`, and one result code. The C5 table below gains a row for each, with its result set and exact count (design R-38), which brings four codes into the C5 union: `wrong_branch`, `occupied_path`, `path_not_found` and `pull_request_mode`. `tests/cli/collaboration_exits.rs` counts 53 library codes and 56 CLI-inclusive codes for C5 and names each new code's case in `tests/cli/factory.rs`; `tests/cli/recovery_tables.rs` reads fifteen verbs. No recovery-table family gains the writes, whose rows sit apart as `context cleanup`'s do.
+
+**New code.** `pull_request_mode`: blocked, exit 3, message "This repository works by pull requests; the command needs a direct repository.", no recovery action, no data. The four writes answer it before the request is accepted, from the configuration committed at HEAD (nothing is recorded), and again under the repository lease when the mode was changed since acceptance (the request is then finished with the answer, and nothing is committed). It is appended after `publication_off` in every ordered list.
+
+**New verbs.** The four writes: F2(`AgentAdd`, `AgentAddInput`), F2(`AgentSave`, `AgentSaveInput`), F2(`QueueAdd`, `QueueAddInput`) and F2(`QueueSave`, `QueueSaveInput`), one `DefinitionWriteBinding` in `bind/definition.rs` over `write_definition`, unconfirmed, with the setup gate `Refused` and the publication gate `Carries`. The data is `definition_write`; the new operation action is `write_definition`.
+
 ### Wave 07 Cycle 03 refresh (2026-12-04)
 
 Amended 2026-12-04 by Wave 07 Cycle 03 (vh-fz92n): local-only registrations (ticket `01M91AM0JEM7MB1FCV6CQ8P1WB`) add one verb, one result code, one setting and a publication gate, and this section says what each verb newly answers. The union blocks and result-set rows below are amended where the CLI audit tests read them.
@@ -608,7 +630,11 @@ Variant names marked *planned* follow the design and may be settled by the task
 that binds them. Groups **S**, **M**, **P**, **R**, **U**, **C**, **I**, **T** and
 **Y** are the [C4 refresh's](#c4-signatures-inputs-and-result-set-key). Each row is
 an upper bound, not a promise that a fixture can force the path. C5 adds no
-`ResultCode`.
+`ResultCode`; the one that joined later is `pull_request_mode`, added by Wave 07
+Cycle 04 for the four definition writes below, and `platform_unsupported` and
+`factory_running` joined after it with Wave 07 Cycle 06's factory verbs, and
+`sandbox_unavailable` after those with Wave 07 Cycle 07's start check of
+`factory run`; the factory's verbs are in no row of this table.
 
 | Verb | Codes | Count | Design anchor |
 | --- | --- | --- | --- |
@@ -623,6 +649,10 @@ an upper bound, not a promise that a fixture can force the path. C5 adds no
 | `context show-local` | S + P + `repository_not_registered operation_not_found invalid_input` | 12 | The same |
 | `context sync-local` | M + R + U + I + `already_applied discovery_pending invalid_input external_change worktree_not_clean identity_required recovery_required original_request_required setup_pending` | 24 | The same. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
 | `context resolve-local` | M + R + U + `operation_not_found invalid_input external_change worktree_not_clean recovery_required original_request_required identity_required discovery_pending setup_pending` | 23 | The same. Amended 2026-11-25 by Wave 06 Cycle 02 (vh-c97se): `setup_pending` is added. |
+| `agent add` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required` | 26 | Wave 07 Cycle 04's design, Part D, and the Cycle document's K-8 table. Added 2026-12-06 by Wave 07 Cycle 04 (vh-r0fxr): the verb is new, unconfirmed, and commits one definition file to the primary branch. |
+| `agent save` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is an absent agent, `external_change` an observation that no longer matches the file. |
+| `queue add` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is a repository with no `workflow.toml`, `occupied_path` a queue the workflow has with another owner. |
+| `queue save` | M + R + U + `setup_pending invalid_input pull_request_mode invalid_configuration wrong_branch worktree_not_clean occupied_path external_change identity_required already_applied discovery_pending recovery_required path_not_found` | 27 | The same; `path_not_found` is no `workflow.toml` or a queue the workflow lacks. |
 
 `operation resume` keeps its C4 row, and gains the union of the `document promote`
 and `ticket close` rows for the lifecycle routes (Task 3), with

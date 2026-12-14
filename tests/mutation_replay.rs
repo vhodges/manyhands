@@ -2269,6 +2269,9 @@ mod key_generation;
 #[path = "mutation_replay/resume.rs"]
 mod resume;
 
+#[path = "mutation_replay/definitions.rs"]
+mod definitions;
+
 #[path = "mutation_replay/conformance.rs"]
 mod conformance;
 

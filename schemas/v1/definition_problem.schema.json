@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manyhands JSON v1 definition problem",
+  "description": "One fault in a definition file of the factory: the file's path, the code of a closed enumeration, and the dotted location in the file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "path",
+    "code",
+    "key"
+  ],
+  "properties": {
+    "path": {
+      "description": "The definition file's path in the repository, or the factory's agents directory for a set-level problem.",
+      "type": "string"
+    },
+    "code": {
+      "description": "What is wrong. unexpected_path and unmatched_url invalidate nothing; every other code makes its file invalid (workflow_missing, its set).",
+      "type": "string",
+      "enum": [
+        "not_regular",
+        "too_large",
+        "not_utf8",
+        "unexpected_path",
+        "malformed_toml",
+        "missing_front_matter",
+        "malformed_front_matter",
+        "blank_prompt",
+        "invalid_agent_name",
+        "unknown_key",
+        "missing_key",
+        "empty_list",
+        "invalid_value",
+        "duplicate_value",
+        "unknown_status",
+        "invalid_queue",
+        "invalid_identity",
+        "invalid_priority",
+        "invalid_url",
+        "close_on_reserved",
+        "duplicate_close",
+        "reserved_status",
+        "owned_key",
+        "conflicting_conditions",
+        "unknown_agent",
+        "invalid_placeholder",
+        "workflow_missing",
+        "unmatched_url"
+      ]
+    },
+    "key": {
+      "description": "The location in the file, such as take[1].status, or the offending text of an invalid_placeholder. Null for the whole file.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

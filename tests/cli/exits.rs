@@ -26,7 +26,7 @@ const CLI_ONLY: &[&str] = &["usage_error", "command_unavailable", "invalid_id"];
 const REASONS: &[(&str, &str)] = &[
     (
         "command_unavailable",
-        "No verb is planned once poll once is bound (R-8). A test-only planned spec pins the answer in startup_tests.rs.",
+        "Only a planned verb or flag reaches it, and none of the catalog is planned now (`factory run --once` and `--until-idle` were, until Cycle 07). A test-only planned spec pins the answer in startup_tests.rs.",
     ),
     (
         "confirmation_expired",
