@@ -96,6 +96,7 @@ const DESIGN: &[(&str, &[&str])] = &[
         &[
             "document promote",
             "ticket close",
+            "ticket withdraw-closure",
             "poll once",
             "poll configure",
             "poll pause",
@@ -104,6 +105,44 @@ const DESIGN: &[(&str, &[&str])] = &[
             "context show-local",
             "context sync-local",
             "context resolve-local",
+            "context retire",
+            // The remote history repair (vh-hyksw) joined this row.
+            "item resolve-history",
+            "remote history",
+            "remote resolve-history",
+            // Wave 06 Cycle 02: a pending setup is cancelled.
+            "repo setup-cancel",
+            // Wave 06 Cycle 05: the cleanup after a merge.
+            "context cleanup",
+            // Wave 07 Cycle 03: the worktree of an existing local branch.
+            "context materialize",
+            // Wave 07 Cycle 04: the factory's definition writes.
+            "agent add",
+            "agent save",
+            "queue add",
+            "queue save",
+            // ... and its reads of the definition files.
+            "agent list",
+            "agent show",
+            "agent check",
+            // ... and its reads of the queues.
+            "queue list",
+            "queue show",
+            // ... and the owner's approval of what waits.
+            "factory approve",
+            // Wave 07 Cycle 06: the dispatcher's four verbs.
+            "factory setup",
+            "factory run",
+            "factory stop",
+            "factory status",
+            // Wave 07 Cycle 07: the sandbox's check.
+            "factory check",
+            // Wave 07 Cycle 06c: the clearing of what a ticket's runs left.
+            "factory clear",
+            // Wave 07 Cycle 07b: the sign-in of a harness.
+            "factory login",
+            // Wave 07 Cycle 07b: the following of a run's log.
+            "factory follow",
         ],
     ),
 ];
@@ -147,6 +186,19 @@ fn catalog_repository_rules_and_planned_metadata_match_the_design() {
                         | ("host", "list" | "inspect")
                         | ("id", "new")
                         | ("request", "show" | "cancel")
+                        | ("queue", "list" | "show")
+                        | (
+                            "factory",
+                            "approve"
+                                | "setup"
+                                | "run"
+                                | "stop"
+                                | "status"
+                                | "check"
+                                | "clear"
+                                | "login"
+                                | "follow"
+                        )
                 );
                 assert_eq!(
                     command.repo,
@@ -191,6 +243,7 @@ fn catalog_lookup_and_resource_selection_are_exact() {
 
 #[test]
 fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
+    let mut repeatable = BTreeSet::new();
     for name in DESIGN[0].1 {
         let (resource, verb) = name.split_once(' ').unwrap();
         let command = find(resource, verb).expect(name);
@@ -218,14 +271,26 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
                 ("--status", Some("text"), false),
                 ("--type", Some("text"), false),
                 ("--project", Some("text"), false),
+                ("--team", Some("text"), false),
+                ("--queue", Some("text"), false),
+                ("--no-queue", None, false),
+                ("--assignee", Some("text"), false),
+                ("--no-assignee", None, false),
+                ("--priority", Some("number"), false),
             ]);
+        }
+        if (resource, verb) == ("document", "list")
+            || (resource == "ticket" && matches!(verb, "list" | "ready" | "blocked" | "plan"))
+        {
+            expected.push(("--metadata", Some("key[=value]"), false));
         }
         if (resource, verb) == ("ticket", "list") {
             expected.extend([
-                ("--closure", Some("open|closed|all"), false),
+                ("--closure", Some("open|closed|closing|all"), false),
                 ("--slug", Some("code"), false),
                 ("--ready", None, false),
                 ("--blocked", None, false),
+                ("--order", Some("changed|priority"), false),
             ]);
         }
         if (resource, verb) == ("ticket", "deps") {
@@ -248,7 +313,29 @@ fn catalog_publishes_only_the_available_verbs_options_and_requirements() {
             "duplicate option for {name}"
         );
         assert_eq!(actual, expected.into_iter().collect(), "options for {name}");
+        repeatable.extend(
+            command
+                .options
+                .iter()
+                .filter(|option| option.repeatable)
+                .map(|option| option.name),
+        );
     }
+    // Every other option takes one value, `--slug`, `--closure` and `--id`
+    // among them.
+    assert_eq!(
+        repeatable,
+        BTreeSet::from([
+            "--status",
+            "--type",
+            "--project",
+            "--team",
+            "--queue",
+            "--assignee",
+            "--priority",
+            "--metadata",
+        ])
+    );
 }
 
 /// R-8: nothing stays planned, and the test-only spec has what a planned verb

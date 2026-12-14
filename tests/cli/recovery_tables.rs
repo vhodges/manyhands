@@ -29,6 +29,7 @@ const C2: &[&str] = &[
     "repo create",
     "repo enable",
     "repo remove",
+    "repo setup-cancel",
     "repo identity-set",
     "remote add",
     "remote remove",
@@ -70,7 +71,14 @@ const C4: &[&str] = &[
     "operation resume",
     "operation abandon",
 ];
-const LIFECYCLE: &[&str] = &["document promote", "ticket close"];
+const LIFECYCLE: &[&str] = &[
+    "document promote",
+    "ticket close",
+    "ticket withdraw-closure",
+];
+/// The two lifecycle verbs whose recoverable codes are the C5 design's outcome
+/// tables' (Wave 06 Cycle 03's withdraw has its own list below).
+const PROMOTE_AND_CLOSE: &[&str] = &["document promote", "ticket close"];
 const LOCAL_SYNC: &[&str] = &[
     "context observe-local",
     "context show-local",
@@ -95,7 +103,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
 /// outcomes.
 const C5_REQUIRED: &[(&[&str], &[&str])] = &[
     (
-        LIFECYCLE,
+        PROMOTE_AND_CLOSE,
         &[
             "recovery_required",
             "identity_required",
@@ -115,6 +123,18 @@ const C5_REQUIRED: &[(&[&str], &[&str])] = &[
         ],
     ),
     (&["ticket close"], &["ticket_closed"]),
+    // The withdraw's own rows (Wave 06 Cycle 03): its prepare's refusals, a
+    // held prepare, and a cancellation. Its other answers are the lifecycle
+    // binding's.
+    (
+        &["ticket withdraw-closure"],
+        &[
+            "recovery_required",
+            "ticket_closed",
+            "publication_remote_required",
+            "cancelled",
+        ],
+    ),
     (
         &["poll once"],
         &[
@@ -422,6 +442,29 @@ fn every_row_names_a_golden_that_holds_its_code_next_action_and_exit() {
     }
 }
 
+/// C5 follow-up: the ordinary item is the sole continuation owner. The broad
+/// governing tables are amended in Task 7; pin these delivered binary fixtures
+/// here without inventing a parent resume/abandon or an aggregate local journal.
+#[test]
+fn retirement_recovery_is_item_owned_and_stopped_pass_is_only_a_summary() {
+    let row = Row {
+        family: "Retirement".into(),
+        verbs: vec!["context retire".into()],
+        code: "discovery_pending".into(),
+        next: "operation.resume".into(),
+        exit: 4,
+        golden: "cli_v1/context_retire_index_pending.json".into(),
+    };
+    check_golden(&row);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli_v1");
+    let stopped = fs::read_to_string(root.join("poll_once_retirement_stopped_text.txt")).unwrap();
+    assert!(stopped.contains("as-of-pass"));
+    assert!(stopped.contains("never resumes the loop"));
+    assert!(!stopped.contains("operation.resume"));
+    assert!(!stopped.contains("operation.abandon"));
+    assert!(stopped.contains("--- exit 3"));
+}
+
 /// The codes the audit's `#### <cycle> exit-coverage union` block holds.
 fn union(cycle: &str) -> BTreeSet<&'static str> {
     AUDIT
@@ -493,7 +536,7 @@ fn c5_codes() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
         }
         verbs.insert(cells[1].trim_matches('`'), codes);
     }
-    assert_eq!(verbs.len(), 10, "{verbs:?}");
+    assert_eq!(verbs.len(), 15, "{verbs:?}");
     verbs
 }
 

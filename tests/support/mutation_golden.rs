@@ -19,12 +19,23 @@ use super::{golden, schema};
 /// fixture with no entry, or an entry with no fixture, fails
 /// `tests/mutation_contract.rs`.
 pub const CASES: &[&str] = &[
+    "agent_add",
+    "agent_add_pull_request_mode",
+    "agent_save",
+    "queue_add",
+    "queue_save",
+    "context_cleanup_ok",
+    "context_cleanup_preview",
+    "context_materialize",
     "context_prepare",
     "context_prepare_discovery_pending",
     "context_release",
+    "context_retirement",
+    "poll_retirement",
     "local_sync_noop",
     "local_sync_partial",
     "local_sync_refused",
+    "local_sync_setup_pending",
     "local_sync_identity_required",
     "local_resolve_success",
     "comment_add",
@@ -58,6 +69,8 @@ pub const CASES: &[&str] = &[
     "document_promote_local_only",
     "document_promote_ok",
     "document_promote_preview",
+    "document_promote_pull_request_ok",
+    "document_promote_pull_request_primary_holds",
     "document_promote_push_rejected",
     "document_promote_superseded",
     "document_save",
@@ -93,7 +106,13 @@ pub const CASES: &[&str] = &[
     "item_republish_preview",
     "item_republish_preview_noop",
     "item_republish_ticket_closed",
+    "item_resolve_history",
+    "item_resolve_history_already_applied",
+    "item_resolve_history_invalid_input",
+    "item_resolve_history_preview",
+    "item_sync_publication_off",
     "item_sync_publication_remote_required",
+    "item_sync_pull_request_link",
     "item_sync_remote_branch_deleted",
     "key_clear",
     "key_clear_noop",
@@ -121,6 +140,7 @@ pub const CASES: &[&str] = &[
     "operation_resume_noop",
     "operation_resume_not_found",
     "operation_resume_original_request_required",
+    "operation_resume_busy_blocked",
     "poll_once",
     "poll_once_busy",
     "poll_once_cancelled",
@@ -130,9 +150,13 @@ pub const CASES: &[&str] = &[
     "poll_once_invalid_remote",
     "poll_once_key_rejected",
     "poll_once_key_rejected_reentered",
+    "poll_once_merged",
     "poll_once_no_remote",
     "poll_once_poll_yielding",
+    "poll_once_publication_off",
     "poll_once_repository_inaccessible",
+    "poll_once_setup_activated",
+    "poll_once_setup_not_published",
     "poll_once_transport_unavailable",
     "poll_once_transport_with_no_row",
     "poll_once_unlock_required",
@@ -156,11 +180,19 @@ pub const CASES: &[&str] = &[
     "remote_remove_preview",
     "remote_remove_preview_noop",
     "remote_remove_publication_remote_in_use",
+    "remote_resolve_history",
+    "remote_resolve_history_already_applied",
+    "remote_resolve_history_preview",
+    "remote_resolve_history_recovery_required",
     "remote_select",
     "remote_select_cleared",
     "remote_select_discovery_pending",
     "remote_select_invalid",
     "remote_select_noop",
+    "remote_select_publication_off",
+    "remote_select_setup",
+    "remote_select_setup_pending",
+    "remote_select_setup_recorded",
     "repo_create",
     "repo_create_partial",
     "repo_create_preview",
@@ -175,6 +207,10 @@ pub const CASES: &[&str] = &[
     "repo_enable_preview",
     "repo_enable_preview_noop",
     "repo_enable_registration_pending",
+    "repo_enable_remote_primary_missing",
+    "repo_enable_setup",
+    "repo_enable_setup_preview",
+    "repo_enable_setup_recorded",
     "repo_enable_worktree_conflicted",
     "repo_enable_wrong_branch",
     "repo_identity_set",
@@ -187,15 +223,21 @@ pub const CASES: &[&str] = &[
     "repo_remove_missing_preview",
     "repo_remove_preview",
     "repo_remove_preview_noop",
+    "repo_setup_cancel",
+    "repo_setup_cancel_already_applied",
+    "repo_setup_cancel_preview",
+    "repo_setup_cancel_recorded",
     "repo_sync_host_approval_required",
     "repo_sync_host_replacement_required",
     "repo_sync_key_rejected",
     "repo_sync_key_unavailable",
     "repo_sync_no_selected_key",
     "repo_sync_poll_yielding",
+    "repo_sync_primary_has_local_commits",
     "repo_sync_publication_remote_required",
     "repo_sync_push_rejected",
     "repo_sync_recovery_required",
+    "repo_sync_setup_pending",
     "repo_sync_transport_unavailable",
     "repo_sync_unlock_failed",
     "repo_sync_unlock_required",
@@ -204,6 +246,7 @@ pub const CASES: &[&str] = &[
     "request_cancel_not_stoppable",
     "request_show_accepted",
     "request_show_finished",
+    "ticket_close_already_closing",
     "ticket_close_already_current",
     "ticket_close_blocked",
     "ticket_close_blocked_at_run",
@@ -224,10 +267,13 @@ pub const CASES: &[&str] = &[
     "ticket_close_made_ready",
     "ticket_close_ok",
     "ticket_close_poll_yielding",
+    "ticket_close_pull_request_ok",
     "ticket_close_preview",
     "ticket_close_primary_advanced",
+    "ticket_close_publication_off",
     "ticket_close_push_rejected",
     "ticket_close_remote_branch_deleted",
+    "ticket_close_setup_pending",
     "ticket_close_superseded",
     "ticket_close_ticket_closed",
     "ticket_close_transport_unavailable",
@@ -236,6 +282,7 @@ pub const CASES: &[&str] = &[
     "ticket_create_already_applied",
     "ticket_create_initials_required",
     "ticket_create_invalid_slug_configuration",
+    "ticket_create_setup_pending",
     "ticket_repair",
     "ticket_repair_not_repairable",
     "ticket_repair_preview",
@@ -263,6 +310,8 @@ pub const CASES: &[&str] = &[
     "ticket_save_worktree_not_clean",
     "ticket_slug_assign",
     "ticket_slug_assign_already_assigned",
+    "ticket_withdraw_closure_already_applied",
+    "ticket_withdraw_closure_ok",
 ];
 
 pub fn fixture_directory() -> PathBuf {
@@ -347,9 +396,9 @@ pub fn progress_fixture(name: &str) -> PathBuf {
 
 /// Checks an envelope against its fixture as `assert_contract` does, with
 /// what differs from run to run replaced: the repository's root, the
-/// commit and the operation ID of the envelope, and `replaced`.
-/// `data_schema` is the schema of the data the envelope carries, and
-/// `None` says it carries none.
+/// commit and the operation ID of the envelope, the local commits a
+/// pull-only refusal lists, and `replaced`. `data_schema` is the schema of
+/// the data the envelope carries, and `None` says it carries none.
 pub fn assert_contract_at(
     name: &str,
     root: &str,
@@ -366,6 +415,14 @@ pub fn assert_contract_at(
     ] {
         if let Some(found) = value.pointer(pointer).and_then(|found| found.as_str()) {
             placeholders.push((found, placeholder));
+        }
+    }
+    let local_commits = value
+        .pointer("/data/local_commits")
+        .and_then(|found| found.as_array());
+    for commit in local_commits.into_iter().flatten() {
+        if let Some(found) = commit.get("oid").and_then(|found| found.as_str()) {
+            placeholders.push((found, "<local-commit>"));
         }
     }
     assert_contract(

@@ -15,8 +15,9 @@
 use clap::ArgMatches;
 use manyhands::{
     repository::{
-        Mutation, MutationDataDto, PollConfigureInput, PollMutationDto, PollOnceInput,
-        PollPauseInput, PollResumeInput, RepositoryService,
+        Mutation, MutationDataDto, PollConfigureInput, PollMadeReadyState, PollMutationDto,
+        PollOnceInput, PollPauseInput, PollResumeInput, PollRetirementMutationDto,
+        RepositoryService, RootCheckout, SetupPollDto, root_checkout,
     },
     results::{Envelope, RecoveryActionKind, ResultCode},
 };
@@ -38,8 +39,7 @@ const SUSPENDED_NOTE: &str = "automatic polls are suspended for recovery, and po
 /// sending the same one gets this answer back, or is no help.
 const NEW_REQUEST_NOTE: &str = "polling again takes a new request.";
 const HOST_NOTE: &str = "once the host is approved or replaced, polling again takes a new request.";
-const UNLOCK_NOTE: &str =
-    "polling again takes a new request, made at a terminal, where it can ask for the passphrase.";
+const UNLOCK_NOTE: &str = "polling again takes a new request, made at a terminal, where it can ask for the passphrase, or once the key is loaded in ssh-agent (ssh-add), which needs no passphrase.";
 const KEY_NOTE: &str = "once a usable key is selected, polling again takes a new request.";
 const REMOTE_NOTE: &str =
     "once a publication remote is selected, polling again takes a new request.";
@@ -76,14 +76,28 @@ pub fn once(
         spec,
         flags,
         mutate::RETRYING,
-        &mut |_| Mutation::PollOnce(PollOnceInput { root: root.clone() }),
+        &mut |_| {
+            let input = PollOnceInput { root: root.clone() };
+            if args.get_flag("retire-completed") {
+                Mutation::PollOnceRetiring(input)
+            } else {
+                Mutation::PollOnce(input)
+            }
+        },
         &mut std::thread::sleep,
     );
     mutate::finish(
         session.json,
         driven,
         |envelope| render::prepare_output(false, envelope),
-        |envelope, supplied| once_output(envelope, supplied, root.to_string_lossy().as_ref()),
+        |envelope, supplied| {
+            let root = root.to_string_lossy();
+            if args.get_flag("retire-completed") {
+                once_output_in_mode(envelope, supplied, &root, true)
+            } else {
+                once_output(envelope, supplied, &root)
+            }
+        },
     )
 }
 
@@ -92,10 +106,29 @@ fn shown(value: Option<&str>) -> String {
     value.map_or_else(|| "none".to_owned(), field)
 }
 
-/// The report's fields, then a line per target with the domain's guidance. A
-/// slug isn't added: a poll names refs and items as the domain reports them.
-fn report(data: &PollMutationDto) -> String {
-    let mut out = human_admin::fields_without(data, &["targets"]);
+/// The line that follows the primary's own, when the root checkout is not on
+/// a clean primary (design Part F, R-18). It reads the checkout as it is now,
+/// not the disposition: `inaccessible` also comes from the obstruction scan,
+/// and the checkout may have changed since the poll, or the answer be a
+/// replay (R-44, K-19).
+fn checkout_warning(primary: &str, root: &str) -> Option<String> {
+    (root_checkout(std::path::Path::new(root), primary) != RootCheckout::OnCleanPrimary).then(
+        || {
+            let primary = field(primary);
+            format!(
+                "  merges into {primary} are not noticed until the root is on {primary} with no changes\n"
+            )
+        },
+    )
+}
+
+/// The report's fields, then a line per target with the domain's guidance, then
+/// a line per item the poll brought and, under a ticket's, the dependents it
+/// made ready. A slug isn't added to a target: a poll names refs and items as
+/// the domain reports them. With the `root` of a fresh answer, the primary
+/// target's lines are followed by `checkout_warning`.
+fn report(data: &PollMutationDto, root: Option<&str>) -> String {
+    let mut out = human_admin::fields_without(data, &["targets", "merged"]);
     if data.targets.is_empty() {
         out.push_str("targets: none\n");
     }
@@ -110,7 +143,123 @@ fn report(data: &PollMutationDto) -> String {
             shown(target.after_oid.as_deref()),
             target.disposition.guidance(),
         ));
+        // The primary is the one target of no kind and no item, named by a
+        // branch ref; a malformed target names nothing.
+        if let (Some(root), None, None, Some(name)) = (
+            root,
+            target.kind,
+            target.item_id.as_deref(),
+            target
+                .target
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/heads/")),
+        ) {
+            out.extend(checkout_warning(name, root));
+        }
     }
+    for merged in &data.merged {
+        out.push_str(&format!(
+            "merged: {} {} at {}\n",
+            merged.kind.as_str(),
+            field(&merged.item_id),
+            field(&merged.merged_at),
+        ));
+        match (&merged.made_ready, merged.made_ready_state) {
+            (Some(ready), Some(PollMadeReadyState::Current)) => {
+                for dependent in ready {
+                    out.push_str(&format!(
+                        "  made ready: {} {}\n",
+                        field(&dependent.id),
+                        shown(dependent.slug.as_deref()),
+                    ));
+                }
+            }
+            (_, Some(state)) => out.push_str(&format!("  made ready: {}\n", state.as_str())),
+            (_, None) => {}
+        }
+    }
+    out
+}
+
+/// A setup poll's answer in words (design Part G): what the poll saw, what
+/// the person does next, and the link that opens the pull request while the
+/// setup waits. Nothing the stored data holds is printed as a raw field.
+fn setup_poll_lines(data: &SetupPollDto) -> String {
+    let branch = field(&data.pull_request.source);
+    let primary = field(&data.pull_request.target);
+    let line = match data.outcome.as_str() {
+        "not_published" => "recorded, not published yet; send the same request that recorded the setup again to publish it".to_owned(),
+        "configuration_invalid" => format!(
+            "the configuration on the remote's {primary} cannot be read; fix it on the remote, or cancel the setup (repo setup-cancel)"
+        ),
+        "primary_differs" => format!(
+            "the configuration on the remote names another primary branch than {primary}; fix it on the remote, or cancel the setup (repo setup-cancel)"
+        ),
+        "branch_deleted" => format!(
+            "{branch} is gone from the remote and {primary} does not hold the setup; cancel it (repo setup-cancel) and start again"
+        ),
+        "waiting_for_merge" => format!("waiting for {branch} to merge into {primary}"),
+        "waiting_for_checkout" => format!(
+            "merged, waiting for {primary} to be checked out and clean; check it out with no changes or untracked files, and make sure no worktree has {branch} checked out, then poll again"
+        ),
+        "diverged" => format!(
+            "merged, but the local {primary} has commits the remote's {primary} lacks; push them or move them aside, then poll again"
+        ),
+        "activated" => format!(
+            "merged and active, in {} mode",
+            field(data.integration.as_deref().unwrap_or("direct"))
+        ),
+        other => field(other).to_string(),
+    };
+    let mut out = format!("Setup: {line}\n");
+    if data.outcome == "waiting_for_merge" {
+        let link = manyhands::forge::PullRequestLink {
+            source: data.pull_request.source.clone(),
+            target: data.pull_request.target.clone(),
+            forge: None,
+            url: data.pull_request.url.clone(),
+        };
+        out.push_str(&format!("{}\n", field(&link.human_line())));
+    }
+    if data.outcome == "activated" && data.differs {
+        out.push_str(
+            "The merged configuration differs from the one set up; the merged one is in effect.\n",
+        );
+    }
+    out
+}
+
+/// Historical results are immutable. Only the envelope's ordinary child
+/// recovery actions describe what can be done now; never reconstruct a loop.
+fn retirement_report(data: &PollRetirementMutationDto, root: &str) -> String {
+    let mut out = String::from("poll (original observation report):\n");
+    // The warning is read from the checkout as it is now (R-44), so the frozen
+    // report does not matter to it.
+    out.push_str(&report(&data.poll, Some(root)));
+    out.push_str(&format!(
+        "retirements (as-of-pass): completion={} stop_code={}\n",
+        data.completion.as_str(),
+        data.stop_code.map_or("none", ResultCode::as_str)
+    ));
+    if data.retirements.is_empty() {
+        out.push_str("retirements: none\n");
+    }
+    for target in &data.retirements {
+        out.push_str(&format!(
+            "retirement: kind={} item={} state={} code={} debt={} request={} operation={}\n",
+            target.kind.as_str(),
+            field(&target.item_id),
+            target.state.as_str(),
+            target.code.map_or("none", ResultCode::as_str),
+            target.debt.map_or("none", |d| d.as_str()),
+            field(&target.request_id),
+            shown(target.operation_id.as_deref())
+        ));
+        if let Some(result) = &target.result {
+            out.push_str(&format!("  {}\n", crate::retirement::removal(result)));
+        }
+    }
+    out.push_str("note: as-of-pass results stay unchanged; recovery actions describe current child standing. Replaying this pass never resumes the loop; a new explicit pass selects the remainder.\n");
     out
 }
 
@@ -165,11 +314,30 @@ fn busy_route(root: &str) -> String {
 /// The human output of a `poll once` answer. `root` is the one the command
 /// named, for an answer whose scope holds none.
 fn once_output(envelope: &Envelope<MutationDataDto>, supplied: bool, root: &str) -> Output {
+    once_output_in_mode(envelope, supplied, root, false)
+}
+
+fn once_output_in_mode(
+    envelope: &Envelope<MutationDataDto>,
+    supplied: bool,
+    root: &str,
+    retire_completed: bool,
+) -> Output {
     let mut plain = envelope.clone();
     let body = match &envelope.data {
         Some(MutationDataDto::Poll(data)) => {
             plain.data = None;
-            report(data)
+            // The checkout is read where the poll ran: the answer's own root.
+            let root = envelope.scope.repository.as_deref().unwrap_or(root);
+            report(data, Some(root))
+        }
+        Some(MutationDataDto::PollRetirement(data)) => {
+            plain.data = None;
+            retirement_report(data, envelope.scope.repository.as_deref().unwrap_or(root))
+        }
+        Some(MutationDataDto::SetupPoll(data)) => {
+            plain.data = None;
+            setup_poll_lines(data)
         }
         _ => String::new(),
     };
@@ -179,7 +347,11 @@ fn once_output(envelope: &Envelope<MutationDataDto>, supplied: bool, root: &str)
     } else {
         ""
     };
-    let mut output = render::compact(&plain, false, &body, after, envelope.recovery.clone(), "");
+    let mut output = if retire_completed {
+        crate::retirement::compact(&plain, false, &body, after)
+    } else {
+        render::compact(&plain, false, &body, after, envelope.recovery.clone(), "")
+    };
     if envelope.code == ResultCode::Busy {
         let root = envelope.scope.repository.as_deref().unwrap_or(root);
         output.stderr.extend(busy_route(root).into_bytes());
@@ -187,7 +359,9 @@ fn once_output(envelope: &Envelope<MutationDataDto>, supplied: bool, root: &str)
             .stderr
             .extend(render::note_line(BUSY_NOTE).into_bytes());
     }
-    if let Some(note) = final_note(envelope) {
+    if !matches!(envelope.data, Some(MutationDataDto::PollRetirement(_)))
+        && let Some(note) = final_note(envelope)
+    {
         output.stderr.extend(render::note_line(note).into_bytes());
     }
     output

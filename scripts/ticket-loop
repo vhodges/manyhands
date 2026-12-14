@@ -439,6 +439,8 @@ build_sandbox() {
     hidden+=("${HIDDEN_PATHS[@]}" "$OWNER_REPO")
     mapfile -t environment < <(harness_environment "$harness")
     box=("$bwrap" --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp)
+    # pasta, under the Manyhands sandbox tests, opens /dev/net/tun, which `--dev` does not make.
+    box+=(--dev-bind-try /dev/net/tun /dev/net/tun)
     runtime="/run/user/$(id -u)"
     [[ -d $runtime ]] && box+=(--tmpfs "$runtime")
     for path in "${hidden[@]}"; do

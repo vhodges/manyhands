@@ -2,6 +2,7 @@
   "code": "ok",
   "command": "document show",
   "data": {
+    "assignee": null,
     "body": null,
     "change_source": null,
     "changed_at": null,
@@ -19,9 +20,11 @@
       "state": "current"
     },
     "kind": "document",
+    "merged_at": null,
     "observation": "v1:947e87df7c41de916b7581dfa2e8683a03aa816781490f3fab1c6172e0580389",
     "parent": null,
     "path": "docs/broken.md",
+    "priority": null,
     "problems": [
       {
         "code": "missing_front_matter",
@@ -31,6 +34,8 @@
       }
     ],
     "project": null,
+    "pull_request": null,
+    "queue": null,
     "readiness": null,
     "slug": null,
     "source": "no front matter\n",
@@ -38,7 +43,9 @@
     "team": null,
     "title": null,
     "type": null,
-    "unknown_metadata": {}
+    "unknown_metadata": {},
+    "worker": null,
+    "worker_since": null
   },
   "effects": {
     "checkpoint": "not_requested",

@@ -18,7 +18,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use manyhands::{
     canonical::ItemId,
-    repository::{AuthoringKind, ItemDtoKind, MutationDataDto},
+    repository::{AuthoringKind, ItemDtoKind, LifecycleCleanupState, MutationDataDto},
     results::{CheckpointEffect, Envelope, ResultCode},
 };
 
@@ -130,12 +130,51 @@ impl CreatedContexts {
     /// commit, and its release would be refused. Any other answer, and any
     /// other request, changes nothing. True when the answer made the
     /// context: a tab that closed while it prepared releases it then
-    /// (R-37).
+    /// (R-37). A close or merge, or a resume of one, whose tidy-up is
+    /// complete takes its item's out: the context is retired (D5 A4).
     pub(crate) fn finished(
         &mut self,
         intent: &Intent,
         envelope: &Envelope<MutationDataDto>,
     ) -> bool {
+        // A close or merge tidied up retired the item's context (D5 A4).
+        if let Some(MutationDataDto::Lifecycle(data)) = &envelope.data
+            && data.cleanup == Some(LifecycleCleanupState::Complete)
+            && (intent.lifecycle_verb().is_some()
+                || matches!(intent, Intent::OperationResume { .. }))
+            && let Some(root) = intent.root().and_then(|root| root.to_str())
+        {
+            self.remove(&ContextKey::new(root, data.kind, &data.item_id));
+            return false;
+        }
+        // A cleanup that went past the remote's branch with nothing pending
+        // removed the item's copy, so no context of it stands (K78).
+        if let Some(MutationDataDto::ContextCleanup(data)) = &envelope.data
+            && data.remote_branch.is_some()
+            && data.pending.is_none()
+            && let Some(root) = intent.root().and_then(|root| root.to_str())
+        {
+            self.remove(&ContextKey::new(root, data.kind, &data.item_id));
+            return false;
+        }
+        // A branch record that committed took the item's context out as a
+        // save does, or its release on leaving would be refused (Ruling
+        // 6a-1): a pull-request close, a new branch or a withdraw, own or
+        // resumed. The data names no item: the answer's scope does, else
+        // the request's intent. One that wrote nothing changes nothing, and
+        // a promotion reports no checkpoint.
+        if let Some(MutationDataDto::PullRequestClosure(_)) = &envelope.data
+            && envelope.effects.checkpoint == CheckpointEffect::Committed
+            && let Some(root) = intent.root().and_then(|root| root.to_str())
+            && let Some(item) = envelope
+                .scope
+                .item_id
+                .clone()
+                .or_else(|| intent.lifecycle_item().map(|(_, _, item)| item.to_string()))
+        {
+            self.remove(&ContextKey::new(root, ItemDtoKind::Ticket, &item));
+            return false;
+        }
         let Some(key) = ContextKey::of(intent) else {
             return false;
         };
