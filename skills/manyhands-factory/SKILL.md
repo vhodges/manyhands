@@ -296,7 +296,7 @@ The factory works only on what a person puts in front of it, and only a person a
 
 ## Rules
 
-- Never run Git, or anything else, in a worker's folder or in the factory's clones. The dispatcher checks each clone at every tick and skips a repository whose clone changed (`clone_changed`), and a worker's folder is rebuilt for each run.
+- Never run Git, or anything else, in a worker's folder or in the factory's clones. The one exception is the person's resolution of a park, in that ticket's worktree in the clone, which is never the agent's: you do not do it, and `factory clear` then asks the dispatcher to look again. The dispatcher checks each clone at every tick and skips a repository whose clone changed (`clone_changed`), and a worker's folder is rebuilt for each run.
 - Never register the factory's clones in your own data directory. The factory has its own, `data/` in the factory directory, and its clones are the dispatcher's.
 - Never approve a definition, start the dispatcher or sign a harness in for the person, and never set the approval status unless the person has said, about this ticket, that they approve the branch as it stands. Never ask for or type a passphrase or a harness token.
 - Never work around `pull_request_mode` by editing a definition file by hand on the primary.
