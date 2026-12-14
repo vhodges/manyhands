@@ -24,6 +24,7 @@ const LOCAL: &str = "01ARZ3NDEKTSV4RRFFQ69G5FY3";
 
 fn row(id: &str, family: OperationFamily, action: OperationAction, item: &str) -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(id.to_owned()),
         family,
         owner: OperationOwner::Repository,

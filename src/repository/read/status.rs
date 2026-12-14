@@ -345,15 +345,16 @@ fn local_operations(
         {
             return Err(invalid_stored_data());
         }
-        let heartbeat = recovery::LocalRow {
+        let stored = recovery::LocalRow {
             id: row.get(8)?,
             action: action.clone(),
             target: target.clone(),
             state: state.clone(),
             step: completed_step.clone(),
             observed_at: row.get(6)?,
-        }
-        .has_live_heartbeat(holders.stale_before);
+        };
+        let heartbeat = stored.has_live_heartbeat(holders.stale_before);
+        let owes_only_index_hand_off = stored.owes_only_its_hand_off();
         let attribution = holders.attribution(
             StoredAttribution {
                 request_id: row.get(9)?,
@@ -391,6 +392,7 @@ fn local_operations(
                 action,
                 state: stored_name(&state)?,
                 completed_step: completed_step.as_deref().map(stored_name).transpose()?,
+                owes_only_index_hand_off,
                 // Recovery resumes a local operation by asking for the same
                 // action again under the same ID.
                 next_action: listed.then_some(OperationNextAction::Resume),
@@ -554,6 +556,7 @@ fn remote_operation(
     Ok(StoredOperation {
         listed,
         dto: OperationDto {
+            owes_only_index_hand_off: false,
             operation_id: Some(record.operation_id.to_string()),
             family: OperationFamily::Remote,
             owner: OperationOwner::Repository,
@@ -660,6 +663,7 @@ fn promotion_operations(
             StoredOperation {
                 listed,
                 dto: OperationDto {
+                    owes_only_index_hand_off: false,
                     operation_id: Some(r.operation_id.to_string()),
                     family: OperationFamily::Remote,
                     owner: OperationOwner::Repository,
@@ -722,6 +726,7 @@ fn closure_operations(
             StoredOperation {
                 listed,
                 dto: OperationDto {
+                    owes_only_index_hand_off: false,
                     operation_id: Some(r.operation_id.to_string()),
                     family: OperationFamily::Remote,
                     owner: OperationOwner::Repository,
@@ -864,6 +869,7 @@ fn key_material_operations(
         operations.push(StoredOperation {
             listed: state != "completed" || failure.is_some(),
             dto: OperationDto {
+                owes_only_index_hand_off: false,
                 operation_id: Some(operation_id),
                 family: OperationFamily::KeyMaterial,
                 owner: OperationOwner::Application,

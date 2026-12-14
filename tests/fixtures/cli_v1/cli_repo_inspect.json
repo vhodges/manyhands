@@ -30,6 +30,7 @@
         "live": null,
         "next_action": "resume",
         "operation_id": "01ARZ3NDEKTSV4RRFFQ69G5FA0",
+        "owes_only_index_hand_off": false,
         "owner": "repository",
         "pid": null,
         "request_id": null,
