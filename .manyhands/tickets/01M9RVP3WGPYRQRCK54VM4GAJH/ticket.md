@@ -4,6 +4,8 @@ id: 01M9RVP3WGPYRQRCK54VM4GAJH
 title: A factory close should set a done status just before it merges
 type: gap
 status: done
+closed_at: 2026-12-14T15:06:25Z
+closed_by: Vince Hodges <vince@imbas.ca>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
