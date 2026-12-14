@@ -75,6 +75,7 @@ None yet beyond the design's R-1 to R-26.
 - 42 (2026-12-14): vh-fc17c's question, Option B: keep the guidance match for `TRANSIENT_PROBLEM`, built from constants the discovery write sites share; no schema change. Posted as the owner's reply on the ticket, at the owner's word.
 - 43 (2026-12-14): queue vh-w4cqb too, at priority 21, with a note that the agent leaves `agents/implementer.md` to the owner (the guard refuses it).
 - 44 (2026-12-14): finding J's fix, both parts: `BASH_MAX_TIMEOUT_MS = "10800000"` (3 hours) in factory.toml's `[harness.claude]` environment, a plain stop to drain and the owner's restart; and a ticket to correct the skill's long-command rule, drafted for the owner first.
+- 45 (2026-12-14): the long-command ticket filed with Option 1 (the skill's step 6 only) and queued: vh-h461k (`01M9TTYZTKSEX55EMBKTFNFJQ6`, `defect`, queue `implementation`, priority 22, assignee the owner; published).
 
 ## Runs
 
