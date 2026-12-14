@@ -8,7 +8,7 @@ worker_since: 2026-12-14T00:31:35Z
 id: 01M9RPK6MTEVEVAXB53CRAP9D4
 title: Pin queue show's human ticket rows in a test
 type: techdebt
-status: implementing
+status: review_ready
 manyhands_managed: true
 manyhands_kind: ticket
 ---
