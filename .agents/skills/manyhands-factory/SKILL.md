@@ -161,20 +161,20 @@ This repository's own factory is the workflow that its prompts and skills assume
 
 | Workflow | |
 | --- | --- |
-| Statuses | `open`, `implementing`, `waiting`, `review_ready`, `changes_requested`, `review_passed`, `merge_approved`, `merge_ready` |
+| Statuses | `open`, `implementing`, `waiting`, `review_ready`, `changes_requested`, `review_passed`, `merge_approved`, `done` |
 | Approval | `merge_approved` |
 | Reserved | `priority`, with `queue`, `assignee` and the worker record always |
 | Queue | `implementation`, owned by `Vince Hodges <vince@imbas.ca>`, who is told about a ticket in it with no assignee |
-| Actions | `waiting` and `review_passed` notify; `merge_ready` closes |
+| Actions | `waiting` and `review_passed` notify; `done` closes |
 | `serves` | none |
 
 | Agent | Harness, model | May set | Takes, from the `implementation` queue |
 | --- | --- | --- | --- |
 | `implementer` | `claude`, `sonnet` | `implementing`, `waiting`, `review_ready` | `open`, `implementing` and `changes_requested`; `waiting` once the dispatcher has seen a person's comment since this agent's last run on it |
 | `reviewer` | `opencode`, `openai/gpt-6.1-sol` | `review_passed`, `changes_requested` | `review_ready` |
-| `closer` | `claude`, `sonnet` | `merge_ready`, `changes_requested` | `merge_approved` |
+| `closer` | `claude`, `sonnet` | `done`, `changes_requested` | `merge_approved` |
 
-A ticket goes `open`, `implementing` (or `waiting`, when the implementer needs a person), `review_ready`, `review_passed`, then a person sets `merge_approved`, the closer checks and sets `merge_ready`, and the dispatcher closes the ticket. Each prompt names the role, the ticket, the worktree, `AGENTS.md`, the `working-on-a-ticket` skill's "Factory mode" by its path, and a signature line the agent ends each comment with. The workflow file, whole:
+A ticket goes `open`, `implementing` (or `waiting`, when the implementer needs a person), `review_ready`, `review_passed`, then a person sets `merge_approved`, the closer checks and sets `done`, and the dispatcher closes the ticket. Each prompt names the role, the ticket, the worktree, `AGENTS.md`, the `working-on-a-ticket` skill's "Factory mode" by its path, and a signature line the agent ends each comment with. The workflow file, whole:
 
 ```toml
 statuses = [
@@ -185,7 +185,7 @@ statuses = [
   "changes_requested",
   "review_passed",
   "merge_approved",
-  "merge_ready",
+  "done",
 ]
 approval = "merge_approved"
 reserved_statuses = []
@@ -198,7 +198,7 @@ owner = "Vince Hodges <vince@imbas.ca>"
 [actions]
 waiting = "notify"
 review_passed = "notify"
-merge_ready = "close"
+done = "close"
 ```
 
 And the implementer, whole:
@@ -292,7 +292,7 @@ The factory works only on what a person puts in front of it, and only a person a
 
 1. **Put a ticket in a queue.** `ticket save` it with `queue` (and `priority`, a smaller number being more urgent) and a status an agent takes, such as `open`, then `item sync` it. The dispatcher sees it at its next poll. A blocked ticket is not taken.
 2. **Answer a `waiting` ticket.** The implementer sets `waiting` when it needs a choice or an answer, and the person is told. A `comment add` with the answer saves and publishes the ticket's branch. The implementer takes the ticket again once the dispatcher has seen that comment, a comment by a person and not by the factory.
-3. **Approve.** When the reviewer has set `review_passed`, the person looks at the branch, then `ticket save`s the approval status (`merge_approved` here) and `item sync`s. The closer then checks the branch and sets `merge_ready`, and the dispatcher closes the ticket, but only if its approval check holds: the approval must be a person's, published, and the ticket's branch must equal the approved commit merged cleanly with the primary since, apart from the ticket's fields and its comments. A later change to the branch voids the approval, and moving the status away revokes it; a void approval hands the ticket back with the reason, and the person is told. Set the approval status only when the person has said, about this ticket, that they approve the branch as it stands. A worker cannot set it.
+3. **Approve.** When the reviewer has set `review_passed`, the person looks at the branch, then `ticket save`s the approval status (`merge_approved` here) and `item sync`s. The closer then checks the branch and sets `done`, and the dispatcher closes the ticket, but only if its approval check holds: the approval must be a person's, published, and the ticket's branch must equal the approved commit merged cleanly with the primary since, apart from the ticket's fields and its comments. A later change to the branch voids the approval, and moving the status away revokes it; a void approval hands the ticket back with the reason, and the person is told. Set the approval status only when the person has said, about this ticket, that they approve the branch as it stands. A worker cannot set it.
 
 ## Rules
 
