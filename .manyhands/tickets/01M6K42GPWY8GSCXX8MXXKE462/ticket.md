@@ -3,7 +3,7 @@ slug: vh-0ry0a
 id: 01M6K42GPWY8GSCXX8MXXKE462
 title: Let agents act under their own registered identities
 type: exploration
-status: open
+status: done
 project: manyhands
 team: core
 manyhands_managed: true
