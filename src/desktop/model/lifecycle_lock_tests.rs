@@ -26,6 +26,7 @@ fn key() -> LockKey {
 /// A closure's row at `step`, last updated at `updated`.
 fn row(step: &str, updated: &str) -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some(OPERATION.to_owned()),
         family: OperationFamily::Remote,
         owner: OperationOwner::Repository,
