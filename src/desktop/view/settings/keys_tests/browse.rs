@@ -18,8 +18,13 @@ use super::super::{
     BROWSE_NOT_TEXT, BROWSE_PRIVATE, BROWSE_PROMPT, BROWSE_PUBLIC, BROWSE_UNAVAILABLE, CHOOSING,
     browse::public_sibling,
 };
-use super::{IMPORT_PRIVATE, IMPORT_PUBLIC, USE_EXISTING, keys, page, set, type_into, value};
-use crate::desktop::{test_support::fixtures::Fixture, view::harness::Shell};
+use super::{
+    IMPORT_LABEL, IMPORT_PRIVATE, IMPORT_PUBLIC, USE_EXISTING, keys, of, page, set, type_into,
+    value,
+};
+use crate::desktop::{
+    services::requests::Intent, test_support::fixtures::Fixture, view::harness::Shell,
+};
 
 const PRIVATE_BROWSE: &str = "key-import-private-browse";
 const PUBLIC_BROWSE: &str = "key-import-public-browse";
@@ -166,7 +171,7 @@ fn choosing_a_private_key_fills_its_public_key_file(cx: &mut TestAppContext) {
     let lone = shell.fixture.home().join("lone");
     shell.click(USE_EXISTING, cx);
 
-    let rows: [FillRow; 6] = [
+    let rows: [FillRow; 7] = [
         (
             "1: a private key with its .pub",
             &|cx| answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx),
@@ -214,12 +219,61 @@ fn choosing_a_private_key_fills_its_public_key_file(cx: &mut TestAppContext) {
             &mine,
             text(&other_pub),
         ),
+        (
+            "6: a public path typed over the page's fill stays",
+            &|cx| {
+                set(&shell, IMPORT_PUBLIC, "", cx);
+                answer(&shell, PRIVATE_BROWSE, Some(mine.clone()), cx);
+                assert_eq!(value(&shell, IMPORT_PUBLIC, cx), text(&mine_pub));
+                set(&shell, IMPORT_PUBLIC, "/typed.pub", cx);
+                answer(&shell, PRIVATE_BROWSE, Some(other.clone()), cx);
+            },
+            &other,
+            "/typed.pub",
+        ),
     ];
     for (row, act, private, public) in rows {
         act(cx);
         assert_eq!(value(&shell, IMPORT_PRIVATE, cx), text(private), "{row}");
         assert_eq!(value(&shell, IMPORT_PUBLIC, cx), public, "{row}");
     }
+}
+
+/// Submitting the Import form ends what Browse… left on it: the "cannot be
+/// used as text" note goes, and the path the page filled is forgotten, so
+/// the same path typed into the fresh form is not emptied with the private
+/// path.
+#[gpui_kit::test]
+async fn submitting_the_import_form_ends_its_browse_state(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let shell = keys(Fixture::new(), cx);
+    let (mine, mine_pub) = shell.fixture.external_key_files("mine");
+    shell.click(USE_EXISTING, cx);
+    set(&shell, IMPORT_LABEL, "mine", cx);
+    answer(&shell, PRIVATE_BROWSE, Some(mine), cx);
+    assert_eq!(value(&shell, IMPORT_PUBLIC, cx), text(&mine_pub));
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let odd = PathBuf::from(OsStr::from_bytes(b"/keys/\xff"));
+        answer(&shell, PUBLIC_BROWSE, Some(odd), cx);
+        assert_eq!(note(&shell, cx).as_deref(), Some(BROWSE_NOT_TEXT));
+    }
+
+    shell.click("key-import-submit", cx);
+    let import = of(&shell, cx, |intent| {
+        matches!(intent, Intent::KeyImport { .. })
+    })[0];
+    shell.until_ended(import, cx).await;
+    assert_eq!(note(&shell, cx), None, "the note ends with the submit");
+
+    // The page's fill was forgotten: the same path typed over the fresh
+    // form's empty field is the person's, and typing the private path
+    // leaves it.
+    set(&shell, IMPORT_PUBLIC, text(&mine_pub), cx);
+    type_into(&shell, IMPORT_PRIVATE, "/typed/key", cx);
+    assert_eq!(value(&shell, IMPORT_PUBLIC, cx), text(&mine_pub));
 }
 
 /// Each Browse… is a button whose accessible name says which file it

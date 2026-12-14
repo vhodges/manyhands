@@ -9,11 +9,14 @@
 //! while a read runs starts nothing and costs no try. An item is done once
 //! its read finds it or finds it gone; only a busy or failed answer counts a
 //! try, at most `TRIES` an item a session, after which it is named by its
-//! ID (K-3). Everything goes when a repository does.
+//! ID (K-3). A new try waits a minimum interval after the last (`BACKOFF`,
+//! on the scheduler's monotonic clock), so a run of notifies cannot spend
+//! them all. Everything goes when a repository does.
 
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{Context, Task};
@@ -32,11 +35,15 @@ use crate::desktop::{
 /// How many busy or failed reads an item has in a session.
 const TRIES: u8 = 3;
 
+/// The least wait after the 1st, then the 2nd, busy or failed read before
+/// the next try.
+const BACKOFF: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
+
 /// Where an item's read stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tries {
-    /// This many busy or failed reads so far.
-    Pending(u8),
+    /// This many busy or failed reads so far, the last answered at `.1`.
+    Pending(u8, Instant),
     /// Found, or found gone: never read again.
     Done,
 }
@@ -93,12 +100,18 @@ impl ShareTitles {
         self.changed.get(&(root.to_owned(), id.clone())).copied()
     }
 
-    /// Whether a read of `key` is worth making.
-    fn unknown(&self, key: &Key) -> bool {
+    /// Whether a read of `key` is worth making at `now`: not known, not
+    /// given up, and not too soon after the last try.
+    fn unknown(&self, key: &Key, now: Instant) -> bool {
         !self.titles.contains_key(key)
             && match self.tries.get(key) {
                 None => true,
-                Some(Tries::Pending(tried)) => *tried < TRIES,
+                Some(Tries::Pending(tried, last)) => {
+                    *tried < TRIES
+                        && BACKOFF
+                            .get(usize::from(*tried).saturating_sub(1))
+                            .is_none_or(|wait| now.saturating_duration_since(*last) >= *wait)
+                }
                 Some(Tries::Done) => false,
             }
     }
@@ -147,6 +160,7 @@ impl Workspace {
     pub(super) fn read_share_titles(&mut self, cx: &mut Context<Self>) {
         let asks: Vec<(RepoKey, Vec<ItemId>)> = {
             let scheduler = self.services.scheduler().read(cx);
+            let now = scheduler.mono();
             self.listed()
                 .unwrap_or_default()
                 .into_iter()
@@ -161,7 +175,7 @@ impl Workspace {
                         .take(NAMED_AT_MOST)
                         .filter(|target| !target.main && target.kind.is_some())
                         .filter_map(|target| target.item_id.clone())
-                        .filter(|id| self.share_titles.unknown(&(root.clone(), id.clone())))
+                        .filter(|id| self.share_titles.unknown(&(root.clone(), id.clone()), now))
                         .collect();
                     (!ids.is_empty()).then_some((root, ids))
                 })
@@ -227,6 +241,7 @@ impl Workspace {
         answers: Vec<(ItemId, Answer)>,
         cx: &mut Context<Self>,
     ) {
+        let now = self.services.scheduler().read(cx).mono();
         let titles = &mut self.share_titles;
         titles.reads.remove(&root);
         for (id, answer) in answers {
@@ -240,13 +255,56 @@ impl Workspace {
                 }
                 Answer::Gone => Tries::Done,
                 Answer::Retry => match titles.tries.get(&key) {
-                    Some(Tries::Pending(tried)) => Tries::Pending(tried + 1),
-                    _ => Tries::Pending(1),
+                    Some(Tries::Pending(tried, _)) => Tries::Pending(tried + 1, now),
+                    _ => Tries::Pending(1, now),
                 },
             };
             titles.tries.insert(key, tries);
         }
         cx.notify();
         self.refresh_activity(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wait between tries, on a clock the test moves by hand: a try is
+    /// not offered before its interval, the third is the last, and a known
+    /// title or a done item is never offered.
+    #[test]
+    fn backoff_between_tries() {
+        let start = Instant::now();
+        let key: Key = (
+            "r".to_owned(),
+            "01ARZ3NDEKTSV4RRFFQ69G5T11".parse().unwrap(),
+        );
+        let mut titles = ShareTitles::default();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(titles.unknown(&key, start), "never tried");
+        // (tries so far, answered at, [(now, offered)])
+        let table = [
+            (1, 0, vec![(0, false), (4, false), (5, true)]),
+            (2, 100, vec![(100, false), (129, false), (130, true)]),
+            (3, 200, vec![(200, false), (10_000, false)]),
+        ];
+        for (tried, answered, probes) in table {
+            titles
+                .tries
+                .insert(key.clone(), Tries::Pending(tried, at(answered)));
+            for (now, offered) in probes {
+                assert_eq!(
+                    titles.unknown(&key, at(now)),
+                    offered,
+                    "{tried} tries at {answered}, now {now}"
+                );
+            }
+        }
+        titles.tries.insert(key.clone(), Tries::Done);
+        assert!(!titles.unknown(&key, at(10_000)));
+        titles.tries.remove(&key);
+        titles.titles.insert(key.clone(), "T".to_owned());
+        assert!(!titles.unknown(&key, at(10_000)));
     }
 }
