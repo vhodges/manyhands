@@ -3,8 +3,6 @@ slug: vh-2r189
 queue: implementation
 priority: 5
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Lovelace <noreply@manyhands.invalid>
-worker_since: 2026-12-14T01:40:55Z
 id: 01M9RPJP6SKA915ASN97FH18PC
 title: queue show prints closing=false on every ticket row
 type: defect
