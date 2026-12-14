@@ -3,8 +3,6 @@ slug: vh-h461k
 queue: implementation
 priority: 22
 assignee: Vince Hodges <vince@imbas.ca>
-worker: Hopper <noreply@manyhands.invalid>
-worker_since: 2026-12-14T18:10:31Z
 id: 01M9TTYZTKSEX55EMBKTFNFJQ6
 title: Factory mode's long-command rule cannot hold a command longer than the harness's foreground limit
 type: defect
