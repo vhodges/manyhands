@@ -7,6 +7,8 @@ id: 01M9RPJP6SKA915ASN97FH18PC
 title: queue show prints closing=false on every ticket row
 type: defect
 status: merge_ready
+closed_at: 2026-12-14T01:45:40Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
