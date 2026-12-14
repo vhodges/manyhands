@@ -1790,6 +1790,7 @@ mod tests {
             let mut operations = Operations::default();
             operations.locks_mut().set_mode("/r", row.pull_request);
             let listed = |action, command: Option<&str>, item_id: &str| OperationDto {
+                owes_only_index_hand_off: false,
                 operation_id: Some(LISTED.to_owned()),
                 family: OperationFamily::Remote,
                 owner: OperationOwner::Repository,

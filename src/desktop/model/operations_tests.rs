@@ -446,6 +446,7 @@ fn operation(
     next: Option<OperationNextAction>,
 ) -> OperationDto {
     OperationDto {
+        owes_only_index_hand_off: false,
         operation_id: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
         family,
         owner: OperationOwner::Repository,
@@ -1095,7 +1096,8 @@ fn retirement_resume_needs_an_entry_or_only_a_hand_off() {
             "failed",
             "retry",
         ] {
-            let row = pending_row(&id, state, Some(step));
+            let mut row = pending_row(&id, state, Some(step));
+            row.owes_only_index_hand_off = true;
             for entries in [&none, &entered] {
                 assert_eq!(
                     resume_offer_among(&row, &other, entries),
