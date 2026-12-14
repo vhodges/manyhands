@@ -2,6 +2,8 @@
 slug: vh-755g0
 queue: implementation
 priority: 18
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-14T17:08:14Z
 id: 01M90SYXMY51VRHZSPFWC1Z3Z6
 title: 'Deferred minor findings from vh-bwrpp''s review: key file Browse… tests and polish'
 type: task
