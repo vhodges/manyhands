@@ -7,7 +7,7 @@ worker_since: 2026-12-14T17:43:08Z
 id: 01M67BN4F7M1TYRMTDHB4XNWCM
 title: Move C4's exit-evidence cases into their own cli_remote module
 type: task
-status: implementing
+status: waiting
 project: manyhands
 team: core
 manyhands_managed: true
