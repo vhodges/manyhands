@@ -119,9 +119,10 @@ use coordination::{
     cache_read_guard, cache_write_guard, leases_are_free, repository_lease,
 };
 use discovery::{
-    ContextKey, ContextObservation, ListedContext, ObservedActivity, ObservedCommentThread,
-    ObservedContexts, RootConfiguration, RootObservation, RootObservationProblem, migrate_registry,
-    observe_contexts, open_registry, open_registry_read_only,
+    CANNOT_BE_INSPECTED, CANNOT_BE_READ, ContextKey, ContextObservation, ListedContext,
+    ObservedActivity, ObservedCommentThread, ObservedContexts, RootConfiguration, RootObservation,
+    RootObservationProblem, migrate_registry, observe_contexts, open_registry,
+    open_registry_read_only,
 };
 use factory_writes::WorkerWrite;
 pub(crate) use factory_writes::{
@@ -8556,8 +8557,9 @@ fn stored_context_basis(
 ///
 /// A problem carries no kind that says it is transient. A read that failed
 /// is stored with the code of where it was met (`source` or `context`) and
-/// the I/O error in its guidance, so it is told by that text, which these
-/// sites in `discovery.rs` write: `collect_source` ("the source cannot be
+/// the I/O error in its guidance, so it is told by that text, not by a code.
+/// The text is `CANNOT_BE_READ` and `CANNOT_BE_INSPECTED`, which these sites in
+/// `discovery.rs` build their messages from: `collect_source` ("the source cannot be
 /// inspected", "the canonical source cannot be read as UTF-8"),
 /// `read_managed_directory` and `read_document_directory` ("a directory
 /// entry cannot be read"), `directory_exists`, `read_managed_directory` and
@@ -8565,16 +8567,20 @@ fn stored_context_basis(
 /// `collect_documents`, `collect_tickets`, `collect_comments`,
 /// `collect_comment_directory` and `collect_managed_out_of_path_sources`
 /// ("the directory entry type cannot be read"), and `list_item_contexts`
-/// ("the worktree entry type cannot be read"). A change to one of those
-/// texts must keep it matched here. A `retry-required` problem
+/// ("the worktree entry type cannot be read"). Rewording one of those
+/// messages keeps it matched, as long as it keeps the constant. A `retry-required` problem
 /// (`persist_retry_problem`, `persist_rebuild_retry`) is transient too. A
 /// configuration that cannot be read is not matched here: it is stored as
 /// a configuration that is not valid, which has the primary observed again
 /// on its own.
-const TRANSIENT_PROBLEM: &str = "(problems.code = 'retry-required'
+fn transient_problem_sql() -> String {
+    format!(
+        "(problems.code = 'retry-required'
      OR (problems.code IN ('source', 'context')
-         AND (problems.guidance LIKE '%cannot be read%'
-              OR problems.guidance LIKE '%cannot be inspected%')))";
+         AND (problems.guidance LIKE '%{CANNOT_BE_READ}%'
+              OR problems.guidance LIKE '%{CANNOT_BE_INSPECTED}%')))"
+    )
+}
 
 /// What the index stores of each context of one registration, as a refresh
 /// of the whole repository reads it, by context.
@@ -8626,11 +8632,12 @@ impl StoredContexts {
             [repository_id],
             |row| row.get(0),
         )?;
+        let transient = transient_problem_sql();
         let mut statement = connection.prepare(&format!(
             "SELECT item_id, basis, indexed_at, dirty != 0,
                     EXISTS(SELECT 1 FROM problems
                             WHERE problems.context_id = contexts.id
-                              AND ({TRANSIENT_PROBLEM}
+                              AND ({transient}
                                    OR (contexts.item_id IS NULL
                                        AND (problems.path = '.manyhands/worktrees'
                                             OR problems.path LIKE '.manyhands/worktrees/%'))))
