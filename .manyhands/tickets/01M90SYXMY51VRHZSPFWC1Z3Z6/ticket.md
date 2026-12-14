@@ -1,5 +1,7 @@
 ---
 slug: vh-755g0
+queue: implementation
+priority: 18
 id: 01M90SYXMY51VRHZSPFWC1Z3Z6
 title: 'Deferred minor findings from vh-bwrpp''s review: key file Browse… tests and polish'
 type: task
@@ -34,3 +36,5 @@ Follow-up to vh-bwrpp (`01M90DGN5GWQ2Q4WH0PQQAT96V`, closed 2026-12-04, merged a
 - Item 5 is decided by the owner on screen.
 
 - Desktop-only: the fast tier from `AGENTS.md`.
+
+Decided (owner, 2026-12-14): item 3, yes: a submit ends the browse state (`submit_import` also resets `browse_not_text`, `public_filled` and `public_check`), with a test, and the design's "until the next Browse…" is amended to say so. Item 5: use `text_xs`, as `IMPORT_NOTE` does, with no test; the owner looks at it on screen after the merge.
