@@ -886,6 +886,8 @@ problem_codes! {
         "Break the cycle between the tickets' parents.";
     OperationsUnreadable => "operations_unreadable", None,
         "The repository's unfinished operations could not be read; run operation list for the reason.";
+    PullRequestsUnreadable => "pull_requests_unreadable", None,
+        "The repository's outstanding pull request links could not be read; run ticket show or document show on a linked item for the reason.";
     SetupUnreadable => "setup_unreadable", None,
         "The repository's pending setup could not be read, and repo setup-cancel reads it too, so it cannot clear it; repo remove drops the record with the registration, and leaves the setup branches.";
     PrimaryNotCheckedOut => "primary_not_checked_out", None,

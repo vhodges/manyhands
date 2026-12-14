@@ -853,6 +853,28 @@ fn repository_list_reports_each_registration_and_index_notes() {
     assert!(repository_list(&data).stdout.is_empty());
 }
 
+fn outstanding(
+    kind: &str,
+    slug: Option<&str>,
+    url: Option<&str>,
+) -> manyhands::repository::OutstandingPullRequestDto {
+    manyhands::repository::OutstandingPullRequestDto {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FA1".into(),
+        kind: if kind == "ticket" {
+            ItemDtoKind::Ticket
+        } else {
+            ItemDtoKind::Document
+        },
+        slug: slug.map(str::to_owned),
+        pull_request: PullRequestDto {
+            source: "manyhands/branch".into(),
+            target: "main".into(),
+            forge: None,
+            url: url.map(str::to_owned),
+        },
+    }
+}
+
 #[test]
 fn repository_inspection_reports_registration_configuration_and_remotes() {
     let data = RepositoryInspectionDto {
@@ -866,11 +888,17 @@ fn repository_inspection_reports_registration_configuration_and_remotes() {
         identity_state: IdentityAvailability::Available,
         remotes: vec![remote()],
         operations: vec![operation()],
+        pull_requests: vec![
+            outstanding("ticket", Some("vh-1"), Some("https://forge.invalid/pr/1")),
+            outstanding("document", None, None),
+        ],
         publication: Some(Publication::On),
     };
     contains(
         repository_inspection(&data),
         &[
+            "Pull request: ticket 01ARZ3NDEKTSV4RRFFQ69G5FA1 vh-1: pull request: https://forge.invalid/pr/1",
+            "Pull request: document 01ARZ3NDEKTSV4RRFFQ69G5FA1 -: open a pull request from manyhands/branch into main",
             "Operation: 01ARZ3NDEKTSV4RRFFQ69G5FA0  remote  synchronize_primary  failed",
             "/linked",
             "/repository",
@@ -903,6 +931,7 @@ fn repository_inspection_names_mode_and_forge() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            pull_requests: vec![],
             publication: Some(Publication::On),
         })
         .stdout
@@ -1284,6 +1313,7 @@ fn repository_and_remote_metadata_escape_controls_at_field_boundaries() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![remote],
             operations: Vec::new(),
+            pull_requests: vec![],
             publication: Some(Publication::On),
         }),
         12,
@@ -1387,6 +1417,7 @@ fn repository_inspection_names_a_pending_setup() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            pull_requests: vec![],
             publication: Some(Publication::On),
         })
         .stdout
@@ -1487,6 +1518,7 @@ fn an_off_registration_says_so() {
             identity_state: IdentityAvailability::Available,
             remotes: vec![],
             operations: vec![],
+            pull_requests: vec![],
             publication,
         })
         .stdout
