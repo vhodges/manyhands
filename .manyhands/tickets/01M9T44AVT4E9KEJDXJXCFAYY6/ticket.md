@@ -9,6 +9,8 @@ id: 01M9T44AVT4E9KEJDXJXCFAYY6
 title: Factory mode lets an implementer start the whole fast tier
 type: defect
 status: merge_ready
+closed_at: 2026-12-14T14:37:28Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
