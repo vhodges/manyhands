@@ -1361,7 +1361,7 @@ fn queue_show_human_ticket_row_is_pinned() {
     assert_eq!(
         row,
         format!(
-            "ticket  {}  -  open  ready  priority=3  assignee=Ada Lovelace <ada@example.invalid>  worker=Hopper <noreply@manyhands.invalid>  closing=false  {root}  Pinned",
+            "ticket  {}  -  open  ready  priority=3  assignee=Ada Lovelace <ada@example.invalid>  worker=Hopper <noreply@manyhands.invalid>  {root}  Pinned",
             items::TICKET_A
         ),
         "{text}"
