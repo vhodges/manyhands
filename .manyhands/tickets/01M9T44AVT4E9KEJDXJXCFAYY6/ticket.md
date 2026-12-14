@@ -8,7 +8,7 @@ assignee: Vince Hodges <vince@imbas.ca>
 id: 01M9T44AVT4E9KEJDXJXCFAYY6
 title: Factory mode lets an implementer start the whole fast tier
 type: defect
-status: review_passed
+status: merge_approved
 manyhands_managed: true
 manyhands_kind: ticket
 ---
