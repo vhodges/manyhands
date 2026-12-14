@@ -79,6 +79,7 @@ Beyond the design's R-1 to R-26, rulings are recorded inline in Runs and Finding
 - 45 (2026-12-14): the long-command ticket filed with Option 1 (the skill's step 6 only) and queued: vh-h461k (`01M9TTYZTKSEX55EMBKTFNFJQ6`, `defect`, queue `implementation`, priority 22, assignee the owner; published).
 - 46 (2026-12-14): vh-d78af's question, Option A: no exception; `mutation_remote` runs whole in the worker, in the foreground with a 3-hour timeout. Posted as the owner's reply, at the owner's word.
 - 47 (2026-12-14): findings K, L and M filed with Option 1 each; N and O filed and queued; the factory stopped before the queueing (Task 17 step 1), so N and O wait for the next run of the factory.
+- 48 (2026-12-14): review finding I7 filed as vh-7dmf7 (`01M9V699HR62FK0HXKT2167F33`, `task`, no queue, normal mode; published): move the factory's pin to main after the full suite passes and add `take_status: implementing` to `agents/implementer.md` in the same ticket, the factory staying stopped until the owner pulls deckhand's checkout and restarts.
 
 ## Runs
 
