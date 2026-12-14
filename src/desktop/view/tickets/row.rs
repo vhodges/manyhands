@@ -23,7 +23,7 @@ use crate::desktop::{
         ticket_view::{
             CANT_BE_READ_PILL, CANT_BE_READ_TYPE, CLOSED_LINE, CLOSING_LINE, CONFLICT_MARKER,
             NEEDS_FIXING_PILL, NEEDS_FIXING_TYPE, NO_SHORT_CODE, TYPE_PREFIX, UNSAVED_MARKER,
-            UPDATED_PREFIX, age_label, ticket_tooltip,
+            UPDATED_PREFIX, age_label, ticket_tooltip, worked_line,
         },
         tickets::{Lifecycle, TicketRow},
     },
@@ -148,7 +148,11 @@ pub(super) fn ticket_row(
             )
         });
 
+    let worked = worked_line(row);
     let markers = [
+        worked
+            .as_deref()
+            .map(|line| ("ticket-worked", "loader-circle", colors.accent, line)),
         (shown.markers.unsaved).then_some((
             "ticket-unsaved",
             "pencil",
