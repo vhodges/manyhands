@@ -5,7 +5,7 @@ priority: 15
 id: 01M73V4F416W347GPCNAYRTXB0
 title: Expose whether a pending retirement owes only its index hand-off
 type: gap
-status: review_passed
+status: merge_approved
 project: manyhands
 team: core
 manyhands_managed: true
