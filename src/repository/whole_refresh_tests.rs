@@ -481,3 +481,51 @@ fn a_file_recorded_newer_than_its_context_s_indexed_time_is_observed_again() {
     let watched = f.watch(|| refreshed(&f));
     assert!(watched.observed.is_empty(), "{:?}", watched.observed);
 }
+
+/// A problem is transient by its code and the wording its discovery sites
+/// build from the shared constants: a reworded site keeps the constant, so it
+/// stays matched.
+#[test]
+fn transient_problem_sql_matches_the_discovery_wording() {
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection
+        .execute("CREATE TABLE problems (code TEXT, guidance TEXT)", [])
+        .unwrap();
+    let rows = [
+        ("retry-required", "try again".to_string(), true),
+        ("source", format!("the directory {CANNOT_BE_READ}: x"), true),
+        (
+            "context",
+            format!("the source {CANNOT_BE_INSPECTED}: x"),
+            true,
+        ),
+        (
+            "source",
+            "a symbolic link is not allowed".to_string(),
+            false,
+        ),
+        ("context", "the path is outside the root".to_string(), false),
+        ("config", format!("the file {CANNOT_BE_READ}"), false),
+    ];
+    for (code, guidance, _) in &rows {
+        connection
+            .execute(
+                "INSERT INTO problems VALUES (?1, ?2)",
+                [*code, guidance.as_str()],
+            )
+            .unwrap();
+    }
+    for (code, guidance, transient) in &rows {
+        let matched: bool = connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM problems WHERE code = ?1 AND guidance = ?2",
+                    transient_problem_sql()
+                ),
+                [*code, guidance.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(matched, *transient, "{code}: {guidance}");
+    }
+}
