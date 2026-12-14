@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 
 use super::super::{kit_button::wrapped_kit, wrapped};
-use super::render::{heading, text};
+use super::render::{heading, note, text};
 use super::{
     CONFIRMATION, CONFIRMATION_FIELD, GENERATE, GENERATE_HEADING, GENERATE_NOTE, GENERATE_SUBMIT,
     IMPORT, IMPORT_HEADING, IMPORT_LABEL_FIELD, IMPORT_NOTE, IMPORT_SUBMIT, KEYS_LOCATION,
@@ -198,7 +198,7 @@ impl KeysPage {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(text("key-import-location", KEYS_LOCATION)),
+                    .child(note("key-import-location", KEYS_LOCATION)),
             )
             .child(div().text_xs().text_color(muted).child(IMPORT_NOTE))
             .children(
