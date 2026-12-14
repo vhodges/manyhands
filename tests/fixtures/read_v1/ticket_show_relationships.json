@@ -2,6 +2,7 @@
   "code": "ok",
   "command": "ticket show",
   "data": {
+    "assignee": null,
     "body": "Body of Open ticket.\n",
     "change_source": "git_commit",
     "changed_at": "2023-11-14T22:15:00Z",
@@ -41,9 +42,11 @@
       "state": "closed"
     },
     "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FC0/ticket.md",
+    "priority": 2,
     "problems": [],
     "project": "manyhands",
     "pull_request": null,
+    "queue": null,
     "readiness": {
       "reasons": [
         {
@@ -66,9 +69,10 @@
       "labels": [
         "one",
         "two"
-      ],
-      "priority": 2
-    }
+      ]
+    },
+    "worker": null,
+    "worker_since": null
   },
   "effects": {
     "checkpoint": "not_requested",

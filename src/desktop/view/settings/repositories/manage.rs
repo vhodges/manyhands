@@ -183,6 +183,7 @@ fn concerns(intent: &Intent) -> bool {
         Intent::RepoCreate { .. }
             | Intent::RepoEnable { .. }
             | Intent::RepoRemove { .. }
+            | Intent::RepoSetupCancel { .. }
             | Intent::RepoIdentitySet { .. }
     )
 }

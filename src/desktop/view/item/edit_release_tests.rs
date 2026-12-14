@@ -18,7 +18,7 @@ use manyhands::{
     repository::{
         AuthoringKind, CancellationToken, ContextPrepareInput, ContextPrepareIntent, FailurePoint,
         Mutation, MutationCall, NoProgress, OperationAction, RelationshipWrite, RequestId,
-        keys::SessionCredentials,
+        TicketFieldsWrite, keys::SessionCredentials,
     },
     results::{Effects, Envelope, Outcome, RecoveryAction, RecoveryActionKind, Scope},
 };
@@ -774,6 +774,7 @@ async fn a_save_in_flight_prevents_release(cx: &mut TestAppContext) {
                 body: format!("{}x", item.body.clone().unwrap_or_default()),
                 deps: RelationshipWrite::Unchanged,
                 parent: RelationshipWrite::Unchanged,
+                fields: TicketFieldsWrite::default(),
                 observation: item.observation.clone().unwrap(),
             },
             Lane::User,

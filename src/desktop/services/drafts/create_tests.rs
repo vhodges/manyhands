@@ -245,6 +245,7 @@ fn retitled_by_another(fixture: &Fixture, root: &Path, title: &str) {
                     body: shown.body.clone().unwrap_or_default(),
                 },
                 observation: shown.observation.clone(),
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

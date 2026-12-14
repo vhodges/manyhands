@@ -36,6 +36,7 @@ use super::{
     observe::ObservationDigest,
     outcome,
     progress::NoSession,
+    publication_gate,
     records::{ConfirmationRecord, NewConfirmation},
     reply::Reply,
     setup_gate, stored_time,
@@ -195,7 +196,7 @@ pub(crate) enum Seen {
     },
 }
 
-/// The re-entry of a command that needs confirmation: every such
+/// The re-entry of a binding that needs confirmation: every such
 /// binding is entered again through here, with its three probes.
 ///
 /// In order:
@@ -347,6 +348,13 @@ impl RepositoryService {
         {
             return without_preview(command, scope, answer);
         }
+        // So does a registration with publication off: the envelope's own
+        // code, as the setup gate's.
+        if let Some(root) = setup_gate::root_of(binding.place())
+            && let Err(answer) = publication_gate::check(self, command, root)
+        {
+            return without_preview(command, scope, answer);
+        }
         let call = CallContext {
             service: self,
             session: &NoSession,
@@ -432,7 +440,7 @@ impl RepositoryService {
         presented: Option<ConfirmationId>,
     ) -> Result<Consent, Envelope<MutationDataDto>> {
         let binding = reply.binding;
-        let confirmation_id = match (binding.command().needs_confirmation(), presented) {
+        let confirmation_id = match (binding.needs_confirmation(), presented) {
             (false, None) => return Ok(Consent::NotNeeded),
             (false, Some(_)) => return Err(reply.stopped(ResultCode::NotConfirmable)),
             (true, None) => return Err(reply.stopped(ResultCode::ConfirmationRequired)),

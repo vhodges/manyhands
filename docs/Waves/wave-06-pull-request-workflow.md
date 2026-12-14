@@ -83,13 +83,13 @@ Filed 2026-11-24 from the approved RFC, one ticket per Cycle. Cycle 01's plan (a
 
 ### Cycle 06, vh-p7st2: Desktop for pull-request mode
 
-- [ ] Add repository: the mode, the forge fields and the remote in one sheet
-- [ ] Waiting for setup, Closing with Withdraw, and the pull request link actions
-- [ ] `merged_at`, the "Update <primary>" action and the checkout warning
-- [ ] The `context cleanup` action, with its preview of what the primary does not hold
-- [ ] The poll's dispositions `merged` and `unheld` (the desktop shows both as up to date until then, Cycle 05 execution Ruling P-3)
-- [ ] A closed ticket offers no pull request link
-- [ ] Reviewed and closed
+- [x] Add repository: the mode, the forge fields and the remote in one sheet
+- [x] Waiting for setup, Closing with Withdraw, and the pull request link actions
+- [x] `merged_at`, the "Update <primary>" action and the checkout warning
+- [x] The `context cleanup` action, with its preview of what the primary does not hold
+- [x] The poll's dispositions `merged` and `unheld` (the desktop shows both as up to date until then, Cycle 05 execution Ruling P-3)
+- [x] A closed ticket offers no pull request link
+- [x] Reviewed and closed (merged 2026-11-30 at `413fd62b`)
 
 ## Desktop copy
 
@@ -97,7 +97,7 @@ Filed 2026-11-24 from the approved RFC, one ticket per Cycle. Cycle 01's plan (a
 
 It touches the same labels as Cycle 06: whichever lands second merges with the other.
 
-- [ ] Repository menu, row sentence, sidebar and Activity use the configured primary branch name
-- [ ] Fallback decided for a primary branch whose name is not known yet
-- [ ] Desktop behaviour tests for a repository whose primary branch is not `main`
-- [ ] Reviewed and closed
+- [x] Repository menu, row sentence, sidebar and Activity use the configured primary branch name
+- [x] Fallback decided for a primary branch whose name is not known yet
+- [x] Desktop behaviour tests for a repository whose primary branch is not `main`
+- [x] Reviewed and closed (superseded 2026-11-29; its work merged with Cycle 06, vh-p7st2, 2026-11-30 at `413fd62b`)

@@ -2245,6 +2245,9 @@ mod slug_assign;
 #[path = "mutation_replay/documents.rs"]
 mod documents;
 
+#[path = "mutation_replay/comments.rs"]
+mod comments;
+
 #[path = "mutation_replay/live_calls.rs"]
 mod live_calls;
 
@@ -2265,6 +2268,9 @@ mod key_generation;
 
 #[path = "mutation_replay/resume.rs"]
 mod resume;
+
+#[path = "mutation_replay/definitions.rs"]
+mod definitions;
 
 #[path = "mutation_replay/conformance.rs"]
 mod conformance;

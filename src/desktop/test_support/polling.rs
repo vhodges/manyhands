@@ -37,6 +37,10 @@
 //!   `poll_setup` records its root and `automatic` and answers what was
 //!   queued. Neither is a `PollCall`, so a test of anything else sees the
 //!   calls it always did.
+//! - `answer_inspected` scripts the scheduler's second local read,
+//!   `inspected` (Wave 06 Cycle 06, R-39): what it answers for a root, one
+//!   answer per call. Not a `PollCall`; an unscripted root gets the library's
+//!   own read.
 //! - `answer_unanswered_polls` (opt-in) answers every poll nothing is queued
 //!   for with a stand-in, counted, instead of the library's call.
 
@@ -72,7 +76,7 @@ use crate::desktop::services::{
     poll_convert::Library,
     prompts::DesktopProvider,
     resolutions::{ResolutionStore, ResolutionStoreError},
-    setup_poll::PendingSetup,
+    setup_poll::{Inspected, PendingSetup},
 };
 
 /// One call the double heard, in the order made.
@@ -159,6 +163,10 @@ pub(crate) struct PollingBackend {
     /// The next check `polling_status` says a root has once a `poll_setup`
     /// of it was made (`record_setup_deadline`).
     setup_deadlines: Mutex<BTreeMap<String, Vec<time::OffsetDateTime>>>,
+    /// What `inspected` says for each root, in place of the library's: each
+    /// call takes the oldest (`answer_inspected`); `None` is a read that
+    /// failed.
+    inspections: Mutex<BTreeMap<String, VecDeque<Option<Inspected>>>>,
 }
 
 /// What a Check now's passphrase request was answered.
@@ -195,6 +203,7 @@ impl PollingBackend {
             setup_answers: Mutex::default(),
             setup_polls: Mutex::default(),
             setup_deadlines: Mutex::default(),
+            inspections: Mutex::default(),
         }
     }
 
@@ -298,6 +307,19 @@ impl PollingBackend {
     /// Makes `root` read as having `setup` published on another remote.
     pub(crate) fn publish_setup(&self, root: &str, setup: PendingSetup) {
         self.setups.lock().unwrap().insert(root.to_owned(), setup);
+    }
+
+    /// The next `inspected` of `root` answers `answer` (`None`: the read
+    /// failed), without asking the library. Answers queue, each call taking
+    /// the oldest; once they are used up the library's own read answers
+    /// (Wave 06 Cycle 06, E-11).
+    pub(crate) fn answer_inspected(&self, root: &str, answer: Option<Inspected>) {
+        self.inspections
+            .lock()
+            .unwrap()
+            .entry(root.to_owned())
+            .or_default()
+            .push_back(answer);
     }
 
     /// The next `poll_setup` answers `result`, without asking the library.
@@ -603,6 +625,19 @@ impl Backend for PollingBackend {
             .get(root.to_string_lossy().as_ref())
             .cloned();
         scripted.or_else(|| self.inner.pending_setup(root))
+    }
+
+    fn inspected(&self, root: &Path) -> Option<Inspected> {
+        let scripted = self
+            .inspections
+            .lock()
+            .unwrap()
+            .get_mut(root.to_string_lossy().as_ref())
+            .and_then(VecDeque::pop_front);
+        match scripted {
+            Some(answer) => answer,
+            None => self.inner.inspected(root),
+        }
     }
 
     fn poll_setup(

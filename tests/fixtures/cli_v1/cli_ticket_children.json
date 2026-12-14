@@ -9,6 +9,7 @@
     },
     "items": [
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:14:20Z",
@@ -44,9 +45,11 @@
           "state": "open"
         },
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR6/ticket.md",
+        "priority": null,
         "problems": [],
         "project": null,
         "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
@@ -65,9 +68,12 @@
         "team": null,
         "title": "G",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       },
       {
+        "assignee": null,
         "body": null,
         "change_source": "git_commit",
         "changed_at": "2023-11-14T22:13:40Z",
@@ -103,9 +109,11 @@
           "state": "open"
         },
         "path": ".manyhands/tickets/01ARZ3NDEKTSV4RRFFQ69G5FR2/ticket.md",
+        "priority": null,
         "problems": [],
         "project": null,
         "pull_request": null,
+        "queue": null,
         "readiness": {
           "reasons": [
             {
@@ -124,7 +132,9 @@
         "team": null,
         "title": "C",
         "type": "task",
-        "unknown_metadata": {}
+        "unknown_metadata": {},
+        "worker": null,
+        "worker_since": null
       }
     ]
   },

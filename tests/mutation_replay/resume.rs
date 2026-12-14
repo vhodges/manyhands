@@ -1233,6 +1233,7 @@ fn a_resume_of_a_comment_s_synchronization_is_the_comment_s_publication() {
             parent_id: None,
             body: "A comment whose publication a resume takes up.\n".to_owned(),
             created_by: None,
+            metadata: Default::default(),
         }),
     );
     assert_eq!(added.code, ResultCode::Ok, "{}", added.message);

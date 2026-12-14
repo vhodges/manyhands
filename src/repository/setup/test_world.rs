@@ -255,6 +255,7 @@ impl World {
                     &local,
                     &root,
                     crate::repository::RepositoryOperation::SetPublicationRemote,
+                    crate::repository::Publication::On,
                 )
                 .unwrap();
         }
@@ -688,6 +689,8 @@ pub(crate) fn create_ticket(
                     deps: Vec::new(),
                     parent: None,
                     initials: None,
+                    metadata: Default::default(),
+                    fields: Default::default(),
                 },
             ),
         },

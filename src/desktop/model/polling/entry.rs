@@ -20,10 +20,12 @@
 //! the library's fixed words.
 
 use manyhands::{canonical::ItemId, repository::PollDisposition};
+use time::OffsetDateTime;
 
 #[cfg(test)]
 use super::{AttemptSummary, status::changes};
 use super::{Disposition, TargetKind};
+use crate::desktop::model::activity::copy::disposition_sentence;
 
 /// Share…, the action `Unpublished` offers (R-20).
 pub(crate) const SHARE: &str = "Share\u{2026}";
@@ -96,6 +98,20 @@ pub(crate) struct RetireLine {
 pub(crate) struct RetireOffer {
     pub kind: TargetKind,
     pub item: ItemId,
+}
+
+/// A reported `Merged` or `Unheld` item whose branch is still on the
+/// publication remote, which Clean up… (Part I) takes up: its ID, its kind,
+/// what the poll said of it and when that attempt completed, never a title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CleanupOffer {
+    pub kind: TargetKind,
+    pub item: ItemId,
+    /// `Merged` or `Unheld`.
+    pub disposition: Disposition,
+    /// When the attempt that reported it completed: a list read that shows
+    /// the item changed after it leaves the offer out (LP6).
+    pub reported_at: Option<OffsetDateTime>,
 }
 
 /// The item by its short code: the last eight characters of its ULID (E3).
@@ -206,10 +222,14 @@ impl AttemptEntry {
 
 /// The library's words for `disposition`; `None` for the ones this entry
 /// does not list (`Closed`, `Promoted`: Part E; the ones that are counts).
+/// `Merged` and `Unheld` say why Clean up… is offered (Part I item 2).
 pub(crate) fn text_of(disposition: Disposition) -> Option<&'static str> {
     use Disposition::*;
     let library = match disposition {
         Unpublished => return Some(UNPUBLISHED),
+        // The desktop's own words: `guidance()` names the CLI's `context
+        // cleanup` (R-20).
+        Merged | Unheld => return disposition_sentence(disposition),
         Diverged => PollDisposition::Diverged,
         Dirty => PollDisposition::Dirty,
         Conflicted => PollDisposition::Conflicted,
@@ -221,8 +241,7 @@ pub(crate) fn text_of(disposition: Disposition) -> Option<&'static str> {
         RemotelyDeleted => PollDisposition::RemotelyDeleted,
         HistoryUnknown => PollDisposition::HistoryUnknown,
         NotReached => PollDisposition::NotReached,
-        Current | FastForwarded | LocalAhead | Materialized | Closed | Promoted | Merged
-        | Unheld => return None,
+        Current | FastForwarded | LocalAhead | Materialized | Closed | Promoted => return None,
     };
     Some(library.guidance())
 }

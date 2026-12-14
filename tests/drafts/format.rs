@@ -1,6 +1,7 @@
-//! The version 1 file format against committed golden files.
+//! The version 2 file format against committed golden files, and the
+//! version 1 reader against the version 1 files.
 
-use manyhands::drafts::{UnreadableReason, codec};
+use manyhands::drafts::{DraftFields, UnreadableReason, codec};
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -19,7 +20,7 @@ fn reason(bytes: &[u8]) -> UnreadableReason {
 
 #[test]
 fn golden_files_decode_and_encode_to_the_same_bytes() {
-    for name in ["v1-ticket.json", "v1-document.json", "v1-comment.json"] {
+    for name in ["v2-ticket.json", "v2-document.json", "v2-comment.json"] {
         let bytes = fixture(name);
         let draft = match codec::decode(&bytes) {
             Ok(draft) => draft,
@@ -29,11 +30,123 @@ fn golden_files_decode_and_encode_to_the_same_bytes() {
     }
 }
 
+/// A ticket draft's queue, priority and assignee.
+fn three(fields: &DraftFields) -> [Option<String>; 3] {
+    match fields {
+        DraftFields::Ticket {
+            queue,
+            priority,
+            assignee,
+            ..
+        } => [queue.clone(), priority.clone(), assignee.clone()],
+        _ => panic!("a ticket draft has ticket fields"),
+    }
+}
+
+fn some(text: &[Option<&str>; 3]) -> [Option<String>; 3] {
+    text.map(|value| value.map(str::to_owned))
+}
+
+#[test]
+fn version_1_files_are_read_and_written_as_version_2() {
+    for kind in ["document", "comment"] {
+        let draft = match codec::decode(&fixture(&format!("v1-{kind}.json"))) {
+            Ok(draft) => draft,
+            Err(_) => panic!("v1-{kind}.json must decode"),
+        };
+        assert!(
+            codec::encode(&draft) == fixture(&format!("v2-{kind}.json")),
+            "v1-{kind}.json is written as its v2 file"
+        );
+    }
+    // The ticket's base source is not a whole ticket, so nothing is taken
+    // from it: the three stay absent and the draft stays readable.
+    let draft = match codec::decode(&fixture("v1-ticket.json")) {
+        Ok(draft) => draft,
+        Err(_) => panic!("v1-ticket.json must decode"),
+    };
+    assert_eq!(three(&draft.current), [None, None, None]);
+    assert_eq!(
+        three(&draft.base.as_ref().expect("a base").fields),
+        [None, None, None]
+    );
+    let bytes = codec::encode(&draft);
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["version"], 2);
+    match codec::decode(&bytes) {
+        Ok(again) => assert!(again == draft, "version 2 reads back the same draft"),
+        Err(_) => panic!("the version 2 encoding must decode"),
+    }
+}
+
+/// A whole ticket file, as a base's source, holding `extra` front matter.
+fn ticket_source(extra: &str) -> String {
+    format!(
+        "---\nid: 01M5CS4MJ0G7B0MPJD0KN0QMYA\ntitle: Old\ntype: task\nstatus: open\n{extra}manyhands_managed: true\nmanyhands_kind: ticket\n---\n"
+    )
+}
+
+#[test]
+fn a_version_1_ticket_draft_takes_its_fields_from_its_base_source() {
+    let ada = "Ada Lovelace <ada@example.com>";
+    let held = format!("queue: implementation\npriority: 2\nassignee: {ada}\n");
+    let invalid = format!("queue: implementation\npriority: x\nassignee: {ada}\n");
+    // (label, version, source's front matter, base.fields keys, then the
+    // base's three and the current's three that the decode gives)
+    let cases = [
+        (
+            "held",
+            1,
+            held.clone(),
+            some(&[Some("implementation"), Some("2"), Some(ada)]),
+            some(&[Some("implementation"), Some("2"), Some(ada)]),
+        ),
+        (
+            "an invalid priority stays absent",
+            1,
+            invalid,
+            some(&[Some("implementation"), None, Some(ada)]),
+            some(&[Some("implementation"), None, Some(ada)]),
+        ),
+        (
+            "a version 2 file is never filled",
+            2,
+            held,
+            some(&[Some("implementation"), Some("2"), Some(ada)]),
+            some(&[None, None, None]),
+        ),
+    ];
+    for (label, version, front, base_three, current_three) in cases {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fixture("v1-ticket.json")).unwrap();
+        value["version"] = serde_json::json!(version);
+        value["base"]["source"] = serde_json::json!(ticket_source(&front));
+        if version == 2 {
+            // As a version 2 file holds them: the base's three and a current
+            // that cleared its queue.
+            value["base"]["fields"]["queue"] = serde_json::json!("implementation");
+            value["base"]["fields"]["priority"] = serde_json::json!("2");
+            value["base"]["fields"]["assignee"] = serde_json::json!(ada);
+            value["current"]["queue"] = serde_json::Value::Null;
+        }
+        let draft = match codec::decode(&serde_json::to_vec(&value).unwrap()) {
+            Ok(draft) => draft,
+            Err(_) => panic!("{label}: the file must decode"),
+        };
+        assert_eq!(
+            three(&draft.base.as_ref().expect("a base").fields),
+            base_three,
+            "{label}: base"
+        );
+        assert_eq!(three(&draft.current), current_three, "{label}: current");
+    }
+}
+
 #[test]
 fn a_newer_version_is_reported_with_its_number() {
     assert_eq!(
-        reason(&fixture("v2-ticket.json")),
-        UnreadableReason::NewerFormat { version: 2 }
+        reason(&fixture("v3-ticket.json")),
+        UnreadableReason::NewerFormat { version: 3 }
     );
 }
 
@@ -122,4 +235,35 @@ fn a_file_with_a_time_out_of_range_is_listed_damaged_and_kept() {
             "{time}: kept byte for byte"
         );
     }
+}
+
+/// A version 1 file is listed readable and left alone until the holder of
+/// its claim writes it, which writes version 2.
+#[test]
+fn a_version_1_file_is_kept_until_its_holder_writes_it() {
+    use crate::support::{claim, drafts, list, store};
+    use manyhands::drafts::Entry;
+
+    let original = fixture("v1-ticket.json");
+    let id = match codec::decode(&original) {
+        Ok(draft) => draft.id,
+        Err(_) => panic!("the fixture decodes"),
+    };
+    let data = tempfile::tempdir().unwrap();
+    let store = store(data.path());
+    let path = drafts(data.path()).join(format!("{id}.json"));
+    std::fs::write(&path, &original).unwrap();
+    let listed = list(&store);
+    assert_eq!(listed.len(), 1);
+    assert!(matches!(listed[0].entry, Entry::Draft(_)), "readable");
+    assert!(std::fs::read(&path).unwrap() == original, "kept by a list");
+    let mut claim = claim(&store, id);
+    assert!(std::fs::read(&path).unwrap() == original, "kept by a claim");
+    // The fixture's revision is 7; the holder writes it again, unchanged.
+    let (current, base) = (claim.draft().current.clone(), claim.draft().base.clone());
+    claim.write(7, current, base).expect("the holder writes");
+    let written = std::fs::read(&path).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(value["version"], 2);
+    assert!(codec::decode(&written).is_ok(), "it decodes as version 2");
 }

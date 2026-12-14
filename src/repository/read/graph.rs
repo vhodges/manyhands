@@ -27,7 +27,7 @@ use super::{
         ObservedRows, PrimaryClosures, Related, StoredItem, behind, effective_rows,
         is_completely_observed, item_not_found, presented_comments, stored_comment_targets,
         stored_comments_among, stored_index_state, stored_item_dto, stored_items, stored_problems,
-        substitute_observed, ticket_list_order,
+        substitute_observed, ticket_list_order, ticket_priority_order,
     },
 };
 use crate::{
@@ -906,14 +906,38 @@ impl Tickets<'_> {
 
     /// The tickets `keep` accepts, in the ticket list ordering.
     fn list(&self, keep: impl Fn(&StoredItem) -> bool) -> ItemListDto {
+        self.listed(keep, ticket_list_order)
+    }
+
+    /// The tickets `keep` accepts, in priority order: those with a priority
+    /// first, smallest first, and then ID.
+    fn list_by_priority(&self, keep: impl Fn(&StoredItem) -> bool) -> ItemListDto {
+        self.listed(keep, ticket_priority_order)
+    }
+
+    fn listed(
+        &self,
+        keep: impl Fn(&StoredItem) -> bool,
+        order: impl Fn(&mut [&StoredItem]),
+    ) -> ItemListDto {
         let mut rows: Vec<&StoredItem> = self
             .by_id
             .values()
             .copied()
             .filter(|row| keep(row))
             .collect();
-        ticket_list_order(&mut rows);
+        order(&mut rows);
         self.list_of(rows.into_iter().map(|row| row.id.as_str()))
+    }
+
+    /// The tickets with these IDs in the list form, in priority order.
+    fn items_by_priority<'b>(&self, ids: impl IntoIterator<Item = &'b str>) -> Vec<ItemDto> {
+        let mut rows: Vec<&StoredItem> = ids
+            .into_iter()
+            .filter_map(|id| self.by_id.get(id).copied())
+            .collect();
+        ticket_priority_order(&mut rows);
+        self.items(rows.into_iter().map(|row| row.id.as_str()))
     }
 
     fn list_of<'b>(&self, ids: impl IntoIterator<Item = &'b str>) -> ItemListDto {
@@ -1071,9 +1095,10 @@ impl RepositoryService {
         })
     }
 
-    /// The open tickets `filter` matches, in the ticket list ordering:
-    /// content-change time, latest first, and then ID. A closed ticket is
-    /// neither ready nor blocked and is never returned.
+    /// The open tickets `filter` matches, in priority order: those with a
+    /// priority first, smallest first, and then ID, so tickets without one
+    /// go by ID, oldest first. A closed ticket is neither ready nor blocked
+    /// and is never returned.
     ///
     /// `filter.readiness` chooses the ready tickets or the blocked ones,
     /// and unset it returns both. Each ticket's `readiness` says which it
@@ -1092,7 +1117,7 @@ impl RepositoryService {
             let graph = tickets.graph();
             // A closed ticket is neither ready nor blocked, and a closing
             // one, which reads as an open ticket does, is left out too.
-            Ok(tickets.list(|row| {
+            Ok(tickets.list_by_priority(|row| {
                 graph.readiness_state(&row.id) != Some(ReadinessState::Closed)
                     && !graph.is_closing(&row.id)
                     && tickets.related.matches(filter, row)
@@ -1240,8 +1265,9 @@ impl RepositoryService {
     /// reach is in `unplannable` with its reasons instead: it is on a
     /// cycle of open tickets, has an unresolved dependency, or depends on
     /// an open ticket that is unplannable. A closed dependency holds
-    /// nothing back, whatever it depends on. Batches and `unplannable`
-    /// are in ID order.
+    /// nothing back, whatever it depends on. A batch is in priority order:
+    /// the tickets with a priority first, smallest first, and then ID.
+    /// `unplannable` is in ID order.
     ///
     /// The plan is always made from every ticket. `filter` chooses which
     /// of them are returned: a batch keeps its number, and a batch left
@@ -1265,7 +1291,9 @@ impl RepositoryService {
                 .zip(1_u64..)
                 .map(|(ids, batch)| PlanBatchDto {
                     batch,
-                    items: tickets.items(ids.iter().copied().filter(|id| wanted(id))),
+                    // The graph gives a batch in ID order; its number and
+                    // members are the graph's, and its order is priority's.
+                    items: tickets.items_by_priority(ids.iter().copied().filter(|id| wanted(id))),
                 })
                 .filter(|batch| !batch.items.is_empty())
                 .collect();

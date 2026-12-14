@@ -43,6 +43,8 @@ use crate::desktop::{
     },
 };
 
+#[path = "keys_tests/browse.rs"]
+mod browse;
 #[path = "keys_tests/forms.rs"]
 mod forms;
 #[path = "keys_tests/rows.rs"]

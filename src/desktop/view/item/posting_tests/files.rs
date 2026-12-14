@@ -147,6 +147,7 @@ pub(super) fn post_through(
                 parent_id: None,
                 body: body.to_owned(),
                 created_by: None,
+                metadata: Default::default(),
             }),
         },
         &mut SessionCredentials::new(NoPassphrase),

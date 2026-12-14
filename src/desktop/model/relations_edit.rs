@@ -26,8 +26,8 @@ use manyhands::{
     canonical::ItemId,
     drafts::DraftFields,
     repository::{
-        ClosureState, IndexState, ItemDto, ItemListDto, ProposedRelationships,
-        RelationshipCheckDto, RelationshipRejectionDto,
+        IndexState, ItemDto, ItemListDto, ProposedRelationships, RelationshipCheckDto,
+        RelationshipRejectionDto,
     },
     results::ResultCode,
 };
@@ -324,10 +324,10 @@ impl Candidate {
             id: item.id.clone()?,
             slug: item.slug.clone(),
             title: item.title.clone(),
-            lifecycle: item.closure.as_ref().map(|closure| match closure.state {
-                ClosureState::Open | ClosureState::Closing => Lifecycle::Open,
-                ClosureState::Closed => Lifecycle::Closed,
-            }),
+            lifecycle: item
+                .closure
+                .as_ref()
+                .map(|closure| Lifecycle::of_closure(closure.state)),
         })
     }
 
