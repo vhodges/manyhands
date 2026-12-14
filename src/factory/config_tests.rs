@@ -1566,13 +1566,17 @@ fn refusals(wrong: &mut Vec<String>) {
             "the roots as links:\n  got  {got}\n  want {want:?}"
         ));
     }
-    // The system's own folders and a link into one, with the real list.
+    // The system's own folders and a link into one, with the real list. A
+    // folder the machine lacks (a factory worker's sandbox has no `/sys`) is
+    // left out by design, neither mounted nor refused, so only the ones that
+    // exist are given and expected.
     #[cfg(target_os = "linux")]
     {
         symlink("/proc", root.join("to-proc")).unwrap();
         let entries: Vec<PathBuf> = ["/proc", "/proc/self", "/sys", "/dev", "/run", "/tmp", "/"]
             .iter()
             .map(PathBuf::from)
+            .filter(|folder| folder.exists())
             .chain([root.join("to-proc")])
             .collect();
         let want: Vec<(String, &str)> = (0..entries.len())
