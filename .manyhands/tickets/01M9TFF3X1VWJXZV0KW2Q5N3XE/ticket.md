@@ -8,7 +8,7 @@ worker_since: 2026-12-14T15:32:24Z
 id: 01M9TFF3X1VWJXZV0KW2Q5N3XE
 title: 'harnesses_and_sandbox_paths fails inside a factory worker: it assumes /sys exists'
 type: defect
-status: merge_approved
+status: done
 manyhands_managed: true
 manyhands_kind: ticket
 ---
