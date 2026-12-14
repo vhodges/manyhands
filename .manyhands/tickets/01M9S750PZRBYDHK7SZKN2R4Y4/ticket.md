@@ -3,6 +3,8 @@ slug: vh-yqtms
 queue: implementation
 priority: 5
 assignee: Vince Hodges <vince@imbas.ca>
+worker: Lovelace <noreply@manyhands.invalid>
+worker_since: 2026-12-14T11:04:52Z
 id: 01M9S750PZRBYDHK7SZKN2R4Y4
 title: 'Retire the ticket loop: delete scripts/ticket-loop and the skill''s loop mode'
 type: task
