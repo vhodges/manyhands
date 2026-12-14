@@ -10,7 +10,7 @@ worker_since: 2026-12-14T14:09:50Z
 id: 01M9T46ZDH1GT9NM1BTDHK6BER
 title: A person's park resolution in the factory clone is committed under the factory's name
 type: defect
-status: review_ready
+status: review_passed
 manyhands_managed: true
 manyhands_kind: ticket
 ---
