@@ -1,6 +1,8 @@
 ---
 slug: vh-18wj1
 assignee: Vince Hodges <vince@imbas.ca>
+queue: implementation
+priority: 16
 id: 01M9T47MZME0WYWYZYV59Q8NEE
 title: 'factory stop: the dispatcher exits a poll interval late, and a stopped run keeps its ticket'
 type: gap
@@ -18,3 +20,5 @@ Options (the owner chooses one of 1 and 2, and one of 3 and 4; 1 and 3 are contr
 2. Keep the exit time and say it: `factory stop`'s answer and the skill say that the dispatcher exits at its next tick, up to `poll_interval_seconds` later.
 3. Let go on a stop: a run ended by a stop lets go of its ticket, so that the next choice follows priority again.
 4. Keep the hold and say it: a stopped run keeps its ticket, as now, so that the worker resumes the work it began, and the skill says so.
+
+Decided (owner, 2026-12-14): Options 1 and 4. The dispatcher exits as soon as the runs in flight have ended and their work is published, not at the next tick: a contract change, so amend the RFC first. A stopped run keeps its ticket, as now, and the RFC and the manyhands-factory skill (both copies, `skills/` and `.agents/skills/`) say so.
