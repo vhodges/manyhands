@@ -7,7 +7,7 @@ worker_since: 2026-12-14T15:16:14Z
 id: 01M6K07QZDEMXY1GTF6CC739Y6
 title: 'Flaky test: closure::checkpoint::tests::changed_identity_at_the_hook_is_external_change'
 type: defect
-status: review_ready
+status: review_passed
 project: manyhands
 team: core
 manyhands_managed: true
