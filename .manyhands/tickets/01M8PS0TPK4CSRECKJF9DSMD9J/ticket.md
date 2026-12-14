@@ -10,6 +10,8 @@ title: Split the lifecycle dialog's canned-answer tests into model tables
 type: techdebt
 status: merge_ready
 project: manyhands
+closed_at: 2026-12-14T01:39:57Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
