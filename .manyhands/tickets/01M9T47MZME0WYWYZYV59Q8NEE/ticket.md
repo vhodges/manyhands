@@ -3,6 +3,8 @@ slug: vh-18wj1
 assignee: Vince Hodges <vince@imbas.ca>
 queue: implementation
 priority: 16
+worker: Dijkstra <noreply@manyhands.invalid>
+worker_since: 2026-12-14T15:41:53Z
 id: 01M9T47MZME0WYWYZYV59Q8NEE
 title: 'factory stop: the dispatcher exits a poll interval late, and a stopped run keeps its ticket'
 type: gap
