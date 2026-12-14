@@ -16,7 +16,9 @@ use manyhands::repository::{
 };
 use time::{Duration, OffsetDateTime};
 
-use super::{Library, ReportParts, TargetParts, attempt_of, check_now_attempt, poll_attempt};
+use super::{
+    Library, ReportParts, TargetParts, attempt_of, check_now_attempt, classify, poll_attempt,
+};
 use crate::desktop::{
     model::polling::{
         Answer, AttemptTarget, Authority, CancelCause, Disposition, NotEligible, TargetKind,
@@ -81,6 +83,36 @@ fn answer_of(library: Library) -> Answer {
         CancelCause::Preemption
     })
     .answer
+}
+
+/// A poll begun on a read made before the root was made off ends as an
+/// ineligible poll, not a failure (design Part F item 2, R-12): the library's
+/// `PublicationOff` is `NotEligible` with no deadline, which the attempt
+/// turns into the model's `Disabled`, whether the poll or the eligibility
+/// said so.
+#[test]
+fn classify_maps_publication_off_to_not_eligible() {
+    let library = classify(&Err(RemotePollError::PublicationOff));
+    assert!(matches!(
+        library,
+        Library::NotEligible {
+            reason: PollIneligibility::PublicationOff,
+            next_eligible_at: None,
+            index_pending: false,
+        }
+    ));
+    assert_eq!(
+        answer_of(library),
+        Answer::NotEligible(NotEligible::Disabled)
+    );
+    let eligibility = RemotePollOutcome::NotEligible {
+        reason: PollIneligibility::PublicationOff,
+        next_eligible_at: None,
+    };
+    assert_eq!(
+        answer_of(classify(&Ok(RemotePollResult::Complete(eligibility)))),
+        Answer::NotEligible(NotEligible::Disabled)
+    );
 }
 
 /// Every library answer reaches the A4 row the design draws for it.
@@ -317,7 +349,7 @@ fn poll_attempt_conversion() {
         assert_eq!(attempt.completed_at, Some(at(100)), "{category:?}");
     }
 
-    // Targets: all 18 dispositions, with the item and kind when given.
+    // Targets: all 20 dispositions, with the item and kind when given.
     use Disposition as D;
     use PollDisposition as P;
     let all = [
@@ -339,8 +371,10 @@ fn poll_attempt_conversion() {
         (P::HistoryUnknown, D::HistoryUnknown),
         (P::Unpublished, D::Unpublished),
         (P::NotReached, D::NotReached),
+        (P::Merged, D::Merged),
+        (P::Unheld, D::Unheld),
     ];
-    assert_eq!(all.len(), 18);
+    assert_eq!(all.len(), 20);
     let report = |completion| {
         let mut report = parts(completion, Some(C::Completed));
         for (at, (disposition, _)) in all.iter().enumerate() {
@@ -353,6 +387,7 @@ fn poll_attempt_conversion() {
                 item_id: item.map(item_id),
                 kind,
                 disposition: *disposition,
+                main: false,
             });
         }
         report
@@ -372,6 +407,7 @@ fn poll_attempt_conversion() {
                 _ => None,
             },
             disposition: *disposition,
+            main: false,
         })
         .collect();
     // A cancelled or interrupted attempt reports what it brought in too
@@ -420,6 +456,8 @@ fn check_now_attempt_reads_the_report() {
         (Dto::HistoryUnknown, Disposition::HistoryUnknown),
         (Dto::Unpublished, Disposition::Unpublished),
         (Dto::NotReached, Disposition::NotReached),
+        (Dto::Merged, Disposition::Merged),
+        (Dto::Unheld, Disposition::Unheld),
     ];
     assert_eq!(pairs.len(), Dto::ALL.len(), "every disposition has a row");
     let operation = OperationId::new();
@@ -452,6 +490,7 @@ fn check_now_attempt_reads_the_report() {
             .enumerate()
             .map(|(ix, (dto, _))| target(ix, *dto))
             .collect(),
+        merged: Vec::new(),
     };
 
     let attempt = check_now_attempt(&root(), &data(PollMutationCompletion::Completed), false)
@@ -485,10 +524,34 @@ fn check_now_attempt_reads_the_report() {
                 item_id: item,
                 kind,
                 disposition: *disposition,
+                main: false,
             }
         })
         .collect();
     assert_eq!(attempt.targets, expected, "in report order");
+
+    // Main is the target that names a ref and no kind (fact 51); a null kind
+    // with no ref, or a ref with a kind, is not.
+    let mut main = data(PollMutationCompletion::Completed);
+    main.targets = vec![
+        manyhands::repository::PollTargetDto {
+            target: Some("main".to_owned()),
+            kind: None,
+            item_id: None,
+            ..target(0, Dto::LocalAhead)
+        },
+        manyhands::repository::PollTargetDto {
+            target: Some("manyhands/ticket/x".to_owned()),
+            ..target(0, Dto::LocalAhead)
+        },
+        manyhands::repository::PollTargetDto {
+            kind: None,
+            ..target(0, Dto::LocalAhead)
+        },
+    ];
+    let attempt = check_now_attempt(&root(), &main, false).expect("a completed Check now");
+    let mains: Vec<bool> = attempt.targets.iter().map(|target| target.main).collect();
+    assert_eq!(mains, [true, false, false], "main by its ref and no kind");
 
     // The index still catching up is the attempt's too (R-10).
     let pending = check_now_attempt(&root(), &data(PollMutationCompletion::Completed), true)

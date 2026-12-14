@@ -3,6 +3,7 @@
 {
   # https://devenv.sh/basics/
   env.GREET = "devenv";
+  env.MANYHANDS_REQUIRE_SANDBOX = "1";
   env.LD_LIBRARY_PATH = lib.makeLibraryPath (with pkgs; [
     wayland
     vulkan-loader
@@ -32,10 +33,17 @@
     glib
     gtk3
     gh
+    bubblewrap
+    passt
+    iproute2
     sprite
     codex
     pi-coding-agent
     inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.system}.claude-code
+  ] ++ lib.optionals pkgs.stdenv.isLinux [
+    # The pinned Manyhands build this project's factory runs (devenv.yaml);
+    # the flake builds only for Linux.
+    inputs.manyhands.packages.${pkgs.stdenv.system}.manyhands-cli
   ];
 
   # https://devenv.sh/languages/

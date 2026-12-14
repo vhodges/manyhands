@@ -41,6 +41,8 @@ pub(crate) struct TargetParts {
     pub item_id: Option<ItemId>,
     pub kind: Option<AuthoringKind>,
     pub disposition: PollDisposition,
+    /// The primary branch: a target with a target and no kind.
+    pub main: bool,
 }
 
 /// What the conversion reads of a `RemotePollReport`.
@@ -67,6 +69,7 @@ impl ReportParts {
                     item_id: target.item_id().cloned(),
                     kind: target.kind(),
                     disposition: target.disposition(),
+                    main: target.target().is_some() && target.kind().is_none(),
                 })
                 .collect(),
             outcome: report.outcome(),
@@ -127,6 +130,16 @@ pub(crate) fn classify(result: &Result<RemotePollResult, RemotePollError>) -> Li
         Err(RemotePollError::PollYielding) => return Library::PollYielding,
         Err(RemotePollError::Interrupted) => return Library::Interrupted,
         Err(RemotePollError::ConflictPending) => return Library::ConflictPending,
+        // A poll begun on a read made before the root was made off: it ends
+        // as an ineligible poll, not a failure, and the next read gives
+        // `NotPolled` (design Part F item 2).
+        Err(RemotePollError::PublicationOff) => {
+            return Library::NotEligible {
+                reason: PollIneligibility::PublicationOff,
+                next_eligible_at: None,
+                index_pending: false,
+            };
+        }
         Err(RemotePollError::Repository(error)) => {
             return match error.kind {
                 RepositoryErrorKind::OperationMismatch => Library::Mismatch,
@@ -253,6 +266,7 @@ pub(crate) fn check_now_attempt(
                     ItemDtoKind::Document => TargetKind::Document,
                 }),
                 disposition: target_disposition(target.disposition),
+                main: target.target.is_some() && target.kind.is_none(),
             })
             .collect(),
         index_pending,
@@ -281,6 +295,8 @@ fn target_disposition(disposition: PollTargetDisposition) -> Disposition {
         Dto::HistoryUnknown => Disposition::HistoryUnknown,
         Dto::Unpublished => Disposition::Unpublished,
         Dto::NotReached => Disposition::NotReached,
+        Dto::Merged => Disposition::Merged,
+        Dto::Unheld => Disposition::Unheld,
     }
 }
 
@@ -340,7 +356,9 @@ pub(crate) fn attempt_of(
             index_pending,
         } => {
             attempt.answer = Answer::NotEligible(match reason {
-                PollIneligibility::Disabled => NotEligible::Disabled,
+                PollIneligibility::Disabled | PollIneligibility::PublicationOff => {
+                    NotEligible::Disabled
+                }
                 PollIneligibility::Paused => NotEligible::Paused,
                 PollIneligibility::RecoverySuspended => NotEligible::RecoverySuspended,
                 PollIneligibility::NotDue => NotEligible::NotDue,
@@ -464,6 +482,7 @@ fn target(parts: &TargetParts) -> AttemptTarget {
             AuthoringKind::Document => TargetKind::Document,
         }),
         disposition: disposition(parts.disposition),
+        main: parts.main,
     }
 }
 
@@ -488,6 +507,8 @@ fn disposition(disposition: PollDisposition) -> Disposition {
         PollDisposition::HistoryUnknown => Disposition::HistoryUnknown,
         PollDisposition::Unpublished => Disposition::Unpublished,
         PollDisposition::NotReached => Disposition::NotReached,
+        PollDisposition::Merged => Disposition::Merged,
+        PollDisposition::Unheld => Disposition::Unheld,
     }
 }
 

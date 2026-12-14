@@ -61,6 +61,7 @@ fn closed(reported: &[usize]) -> Vec<TargetParts> {
             item_id: Some(IDS[n].parse().unwrap()),
             kind: Some(AuthoringKind::Ticket),
             disposition: PollDisposition::Closed,
+            main: false,
         })
         .collect()
 }
@@ -73,6 +74,7 @@ fn targets(reported: &[usize]) -> Vec<AttemptTarget> {
             item_id: Some(IDS[n].parse().unwrap()),
             kind: Some(TargetKind::Ticket),
             disposition: Disposition::Closed,
+            main: false,
         })
         .collect()
 }
@@ -145,6 +147,9 @@ fn store_draft(world: &World, root: &str, n: usize) {
         status: "open".to_owned(),
         project: None,
         team: None,
+        queue: None,
+        priority: None,
+        assignee: None,
         deps: Vec::new(),
         parent: None,
         body: "Words".to_owned(),
@@ -800,6 +805,7 @@ fn check_now_is_heard_with_its_attempt() {
                     after_oid: None,
                 })
                 .collect(),
+            merged: Vec::new(),
         })
     };
     let envelope = |outcome, code, data: Option<MutationDataDto>| {
@@ -864,6 +870,7 @@ fn check_now_is_heard_with_its_attempt() {
             lane: crate::desktop::services::requests::Lane::User,
             attempt: 1,
             state: RequestState::Queued,
+            registered_root: None,
         }));
         let event = WorkerEvent::Finished(id, Box::new(answer));
         let seen = heard(&event, &operations);

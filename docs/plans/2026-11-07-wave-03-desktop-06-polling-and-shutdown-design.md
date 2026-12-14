@@ -561,6 +561,8 @@ Per repository (`RepoSchedule`), in memory:
   lane empties, no time), `Attention`, `Retiring`, `Stopped`.
 - `last`: the last `AttemptSummary` (time, outcome, counts of brought-in items,
   problem dispositions), restored at launch from `remote_snapshot`.
+  *Amended 2026-11-12 by Wave 04 Cycle 03a (design fact 33): `last` is not
+  restored at launch; only `last_completed` is, from `latest_observed_at`.*
 - `preempted`: how many times in a row the repository's poll was preempted
   (R-34).
 
@@ -638,7 +640,12 @@ The summary's counts come from the attempt's targets:
 - `FastForwarded` and `Materialized` count as brought in, also in a cancelled
   or interrupted attempt that reports them, and mark the repository changed.
 - `Current` and `LocalAhead` are counted as up to date; `LocalAhead` adds
-  "N not shared yet".
+  "N not shared yet". *Amended 2026-11-12 by Wave 04 Cycle 03a (decisions
+  10, 19, 24): "N not shared yet" counts the repository's unshared list, the
+  `LocalAhead`, `Unpublished` and `Diverged` targets of the last completed
+  check that carried targets, kept across failed checks and followed by this
+  app's saves and shares; an item this app shared also leaves the attempt
+  entry's `listed`.*
 - `Dirty`, `Diverged`, `Conflicted`, `Inaccessible`, `BlockedByLocalState`,
   `MaterializationIncomplete`, `Nonconforming`, `Malformed`,
   `RemotelyDeleted`, `HistoryUnknown`, `Unpublished` and `NotReached` are
@@ -836,7 +843,9 @@ poll is running is a user job, so B2 cancels that poll and Check now runs.
 Check now is disabled only while this process's own Check now for that
 repository is queued or running. While a retirement of the repository is
 pending, Check now answers `recovery_required` like a poll (Fact 32), and the
-row shows the pending row's link instead.
+row shows the pending row's link instead. *Amended 2026-11-13 by Wave 04
+Cycle 04:* Settings is a sheet, so that link, "Show in Activity", closes
+Settings before it focuses Activity (Cycle 04 decision 5).
 
 ### C2: Settings page "Checking for updates"
 
@@ -916,8 +925,10 @@ through `attention()` (A3).
 
 ### C4: Status truthfulness (R-9)
 
-Text comes from the model's `last` and `phase`. At launch `last` is restored
-from the library (U-3). The page says "Checking…" only while this process's
+Text comes from the model's `last` and `phase`. At launch only
+`last_completed` is restored; the stored outcome speaks until this process
+checks (amended 2026-11-12 by Wave 04 Cycle 03a, decision 10; the text's
+sources also include the stored outcome and the unshared list). The page says "Checking…" only while this process's
 worker runs a poll; it does not infer that another process is polling. A poll
 by `manyhands-cli` appears only through the stored latest attempt.
 
@@ -1083,7 +1094,13 @@ refusals before its claim, Fact 32):
 | No `ContextRetirement` data, with the request `Finished` | The code, as for any failed request | Not in the refused set; the next completed attempt tries again |
 
 `{item}` is the short code the lists already read for that id, or the id. It
-is never a title. Rows wrap inside Activity (W-6). A request that is left
+is never a title. *Amended 2026-11-13 by Wave 04 Cycle 03b decisions 12 and
+21: a title may appear in an Activity row, its tooltip and menu, and the
+Needs attention popover; no body, comment, side, result text or path does.*
+Rows wrap inside Activity (W-6). *Amended 2026-11-13 by Wave 04 Cycle 03b
+decision 22: Activity's rows are one line; the message ends in an ellipsis
+and the button never leaves the row; the full text is the row's tooltip,
+accessible description and menu.* A request that is left
 `Accepted` whatever its answer (`busy` or `poll_yielding` after a claim, or
 no data) is handled as `pending`, never as a retry.
 
@@ -1248,6 +1265,10 @@ only, so Task 0 re-checks them.
   Open remote settings…, Share…, Resume checking, Retire… and the pending
   row's Resume and Abandon. No test measures appearance. Wave 04's Cycle 03 section
   records that it owns the three existing rows (Document Amendment 8).
+  *Amended 2026-11-13 by Wave 04 Cycle 03b decision 22: Activity's rows are
+  one line; the message ends in an ellipsis and the button never leaves the
+  row; the full text is the row's tooltip, accessible description and
+  menu.*
 - **W-7. Later quit work.** The owner's blocking quit dialog (Wave 04
   later work) replaces Quit now and Quit anyway. D6 keeps Quit now (decision
   7), and its still-stopping text is the wording that dialog inherits.
@@ -1517,6 +1538,10 @@ codes and removal flags. None holds a title, body, comment or key material.
 No type that can hold a passphrase derives `Debug` or `Display`. A sentinel
 test fails if a title or a passphrase appears in an operation entry, a Retire
 offer, ask or answer, status text or the in-flight record.
+
+*Amended 2026-11-13 by Wave 04 Cycle 03b decisions 12 and 21: a title may
+appear in an Activity row, its tooltip and menu, and the Needs attention
+popover; no body, comment, side, result text or path does.*
 
 ## Native Checklist (Linux Wayland, Release Build, Product Owner)
 

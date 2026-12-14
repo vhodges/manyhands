@@ -29,11 +29,14 @@ use crate::desktop::{
         fixtures::{Fixture, item_id},
     },
     view::{
+        activity_support::{act, pending_key},
         close_draft::{DISCARD, KEEP_DRAFT, SAVE},
         confirm::CANCEL,
         editor::host::EditorHost,
         harness::{Shell, WAIT, key},
         item::{NOT_REFRESHED, NOT_SAVED, PublicationRemote, tokens::colors},
+        operations::ABANDON,
+        sidebar::SELECTED,
         workspace::{REGIONS, Region},
     },
 };
@@ -195,7 +198,12 @@ fn opening_a_tab_does_not_change_the_selection(cx: &mut TestAppContext) {
         workspace.navigation().selected().cloned()
     });
     assert_eq!(selected, Some(key(&b)));
-    assert_eq!(shell.label("selection-name", cx).as_deref(), Some("b"));
+    // `b`'s row, the second, carries the chosen repository's mark.
+    assert_eq!(
+        shell.label(("repo-selected", 1usize), cx).as_deref(),
+        Some(SELECTED)
+    );
+    assert!(!shell.present(("repo-selected", 0usize), cx));
 }
 
 /// Refresh of `a` reads every open tab of `a` again, once, in place: the
@@ -488,7 +496,8 @@ fn the_tab_keys_do_nothing_while_a_dialog_is_open(cx: &mut TestAppContext) {
     open(&shell, ticket(&a, STRANDED), cx);
     assert_eq!(shown(&shell, cx), Some(1));
 
-    shell.click(("pending-abandon", 0usize), cx);
+    let pending = pending_key(&shell, &key(&a), "save_ticket", cx);
+    act(&shell, &pending, ABANDON, cx);
     assert!(shell.present("confirm-dialog", cx));
     shell.keys("ctrl-tab", cx);
     shell.keys("secondary-w", cx);

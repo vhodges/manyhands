@@ -5,7 +5,7 @@ use gpui_kit::AssetSource;
 use super::{DesktopAssets, icon_path};
 
 /// The item view's Lucide icons (design R-52).
-const ICONS: [&str; 47] = [
+const ICONS: [&str; 59] = [
     "folder-git-2",
     "ticket",
     "file-text",
@@ -53,6 +53,22 @@ const ICONS: [&str; 47] = [
     "arrow-up-down",
     "list-filter",
     "file-exclamation-point",
+    "lock",
+    "refresh-cw",
+    // Activity's rows and toolbar (Wave 04 Cycle 03b, A1 and C1).
+    "ellipsis",
+    "wifi-off",
+    "info",
+    "loader-circle",
+    // The Add repository sheet and the Unlock key dialog (Wave 04 Cycle 05a,
+    // fact 40, E-14).
+    "folder-input",
+    "key-round",
+    "git-branch",
+    "cloud",
+    // The lifecycle dialog's tiles (Wave 04 Cycle 05b, Part A, E-13).
+    "git-merge",
+    "circle-x",
 ];
 
 #[test]

@@ -43,9 +43,7 @@ use std::{
 
 use manyhands::{
     canonical::ItemId,
-    repository::{
-        ItemDtoKind, MutationDataDto, OperationAction, OperationFamily, OperationId, RequestId,
-    },
+    repository::{MutationDataDto, OperationAction, OperationFamily, OperationId, RequestId},
     results::{Envelope, Outcome, RecoveryActionKind, ResultCode},
 };
 
@@ -165,6 +163,17 @@ impl Resends {
     /// not what follows it now (last review, minor 1).
     pub(in crate::desktop::services) fn requeued(&self, id: DesktopRequestId) {
         self.lock().resent.remove(&id);
+    }
+
+    /// Whether dismissing the request `id` would make `forget` drop something:
+    /// a chain link from it or to it, or a republish waiting under its ID
+    /// (Activity's `RequestFacts.resend_waits`; R-47). A republish that waits
+    /// on `id` as its run stays through `forget`, so it does not count.
+    pub(crate) fn waits_on(&self, id: DesktopRequestId) -> bool {
+        let registry = self.lock();
+        registry.resent.contains_key(&id)
+            || registry.resent.values().any(|next| *next == id)
+            || registry.republishes.contains_key(&id)
     }
 
     /// The request `id` was dismissed: its link in a chain goes, and so
@@ -383,24 +392,20 @@ fn resend(
             root: root.to_path_buf(),
         }
     } else {
-        let (kind, item) = operations
+        let (verb, kind, item) = operations
             .locks()
             .item_of(root_text, &operation_id.to_string())?;
         let id: ItemId = item.parse().ok()?;
         let root = root.to_path_buf();
-        match kind {
-            ItemDtoKind::Ticket => Intent::TicketClose { root, id },
-            ItemDtoKind::Document => Intent::DocumentPromote { root, id },
-        }
+        // The row's verb rebuilds its request (LP3, R-42), a cleanup's
+        // included. A withdraw listed before its reservation row exists has
+        // no command, so its verb reads as a close (K-11).
+        verb.request(root, id, kind)
     };
     let held = operations.requests().iter().find(|request| {
         request.request_id == named
-            && matches!(
-                request.intent,
-                Intent::TicketClose { .. }
-                    | Intent::DocumentPromote { .. }
-                    | Intent::PollOnce { .. }
-            )
+            && (request.intent.lifecycle_verb().is_some()
+                || matches!(request.intent, Intent::PollOnce { .. }))
     });
     // Never a second desktop request under the same request ID (review M1).
     if let Some(held) = held {

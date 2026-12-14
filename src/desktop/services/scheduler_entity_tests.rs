@@ -160,6 +160,330 @@ async fn launch_polls_due_ssh_repos(cx: &mut TestAppContext) {
     assert!(world.scheduled(&plain, cx));
 }
 
+/// Wave 06 Cycle 02, Part J: a repository whose setup is published on another
+/// remote is polled through the library's `poll_setup` with the automatic
+/// policy, by its polling policy and the deadline the setup poll recorded; a
+/// first-time setup in place of today's poll (it has no publication remote
+/// yet), a change after today's poll of the current remote. An `activated`
+/// answer reads the repository again, as a poll that brought something in
+/// does; waiting for the merge changes nothing. A repository without a setup
+/// is read and polled as before (`launch_polls_due_ssh_repos` pins its
+/// counts).
+#[gpui_kit::test]
+async fn a_published_setup_on_another_remote_is_polled_on_the_setup_path(cx: &mut TestAppContext) {
+    use manyhands::repository::{SetupPollOutcome, transport::SshTransportErrorKind};
+
+    use crate::desktop::{
+        services::setup_poll::{PendingSetup, SetupPollPath},
+        test_support::polling::{PollCall, setup_report, setup_transport_failure},
+    };
+
+    let world = World::new(true, cx);
+    let changed = |cx: &mut TestAppContext| {
+        world
+            .services
+            .operations()
+            .update(cx, |operations, _| operations.take_changed().roots)
+    };
+
+    // A first-time setup: the repository has an SSH remote that is not its
+    // publication remote yet, and nothing of its own to check.
+    let first = world.fixture.create_repository("first-time");
+    world
+        .fixture
+        .add_remote(&first, "origin", "ssh://git@example.invalid/team/repo.git");
+    let first = first.to_str().unwrap().to_owned();
+    world.backend.publish_setup(
+        &first,
+        PendingSetup {
+            path: SetupPollPath::Replace,
+            remote: "origin".to_owned(),
+            current_ssh: false,
+        },
+    );
+    // The library records the setup poll's attempt and its next check.
+    let at = |seconds| world.clock.utc() + time::Duration::seconds(seconds);
+    world
+        .backend
+        .record_setup_deadlines(&first, vec![at(300), at(100_000)]);
+    world
+        .backend
+        .answer_setup_poll(setup_report(SetupPollOutcome::WaitingForMerge));
+    world
+        .backend
+        .answer_setup_poll(setup_report(SetupPollOutcome::Activated));
+    world.list(std::slice::from_ref(&first), cx);
+    World::settle(cx, "the first setup poll", |_| {
+        !world.backend.setup_polled().is_empty()
+    })
+    .await;
+    World::quiet(cx).await;
+    assert_eq!(world.backend.setup_polled(), [(first.clone(), true)]);
+    assert!(world.scheduled(&first, cx));
+    // Today's poll is not made, nor its eligibility asked; the merge being
+    // waited for changes nothing the views read.
+    assert!(world.backend.polled_roots().is_empty());
+    assert!(
+        !world.backend.calls().contains(&PollCall::PollAutomatic),
+        "{:?}",
+        world.backend.calls()
+    );
+    assert!(changed(cx).is_empty());
+
+    // By policy: not before the recorded deadline, then once.
+    world.advance(secs(299));
+    world.tick(cx);
+    World::quiet(cx).await;
+    assert_eq!(world.backend.setup_polled().len(), 1);
+    world.advance(secs(2));
+    world.tick(cx);
+    World::settle(cx, "the second setup poll", |_| {
+        world.backend.setup_polled().len() == 2
+    })
+    .await;
+    World::quiet(cx).await;
+    // It activated: the repository is read again (R-10).
+    assert_eq!(changed(cx), std::iter::once(first.clone()).collect());
+
+    // A change on another remote: today's poll of the current remote, then
+    // the setup's.
+    let change = world.ssh_repo("change");
+    world.backend.publish_setup(
+        &change,
+        PendingSetup {
+            path: SetupPollPath::After,
+            remote: "fork".to_owned(),
+            current_ssh: true,
+        },
+    );
+    world.backend.answer_poll(world.completed());
+    world
+        .backend
+        .answer_setup_poll(setup_report(SetupPollOutcome::WaitingForMerge));
+    world.list(std::slice::from_ref(&change), cx);
+    World::settle(cx, "the change's setup poll", |_| {
+        world.backend.setup_polled().len() == 3
+    })
+    .await;
+    World::quiet(cx).await;
+    assert_eq!(world.backend.polled_roots(), std::slice::from_ref(&change));
+    assert_eq!(world.backend.setup_polled()[2], (change.clone(), true));
+
+    // A change that adds a publication remote to a repository with none, and
+    // one on a repository whose publication remote is not SSH: nothing of
+    // today's to poll, so the setup alone is polled, by policy (once, then
+    // held for the interval, since a change records no deadline).
+    let bare = world.fixture.create_repository("bare");
+    world
+        .fixture
+        .add_remote(&bare, "fork", "ssh://git@example.invalid/team/repo.git");
+    let bare = bare.to_str().unwrap().to_owned();
+    let local = world.fixture.create_repository("local");
+    world.fixture.publish_over_ssh(&local);
+    world
+        .fixture
+        .set_remote_url(&local, "origin", "file:///srv/elsewhere.git");
+    world
+        .fixture
+        .add_remote(&local, "fork", "ssh://git@example.invalid/team/repo.git");
+    let local = local.to_str().unwrap().to_owned();
+    // The same when the setup poll fails: offline, or the remote's endpoint
+    // changed. Nothing is recorded for a change, so the repository must not
+    // be due again at once.
+    let failing = |name: &str| {
+        let root = world.fixture.create_repository(name);
+        world
+            .fixture
+            .add_remote(&root, "fork", "ssh://git@example.invalid/team/repo.git");
+        root.to_str().unwrap().to_owned()
+    };
+    let offline = failing("offline");
+    let moved = failing("moved");
+    for (polled, root) in [(4, &bare), (5, &local), (6, &offline), (7, &moved)] {
+        world.backend.publish_setup(
+            root,
+            PendingSetup {
+                path: SetupPollPath::After,
+                remote: "fork".to_owned(),
+                current_ssh: false,
+            },
+        );
+        world.backend.answer_setup_poll(match polled {
+            6 => setup_transport_failure(root, SshTransportErrorKind::TransportUnavailable),
+            7 => setup_transport_failure(root, SshTransportErrorKind::EndpointChanged),
+            _ => setup_report(SetupPollOutcome::WaitingForMerge),
+        });
+        world.list(std::slice::from_ref(root), cx);
+        World::settle(cx, "the setup-only poll", |_| {
+            world.backend.setup_polled().len() == polled
+        })
+        .await;
+        World::quiet(cx).await;
+        assert_eq!(
+            world.backend.setup_polled()[polled - 1],
+            (root.clone(), true)
+        );
+        assert_eq!(
+            world.backend.setup_polled().len(),
+            polled,
+            "held, not looped"
+        );
+        assert!(world.scheduled(root, cx));
+    }
+    assert_eq!(world.backend.polled_roots(), std::slice::from_ref(&change));
+}
+
+/// Wave 06 Cycle 06, Part C item 1 (R-8, R-39, R-44; E-11): the scheduler
+/// keeps the pending setup's link from `inspected` on the repository's
+/// schedule, whose registration read and automatic poll's answer both store
+/// it, under one sequence: an older read never replaces a newer one, and a
+/// read that failed keeps the last value. The reads are scripted through the
+/// double; no read reaches the network.
+#[gpui_kit::test]
+async fn the_scheduler_keeps_the_setup_link(cx: &mut TestAppContext) {
+    use manyhands::repository::PullRequestDto;
+
+    use crate::desktop::services::setup_poll::Inspected;
+
+    let world = World::new(true, cx);
+    let root = world.ssh_repo("a");
+    let inspected = |tag: &str| Inspected {
+        setup: Some((
+            format!("setup-{tag}"),
+            PullRequestDto {
+                source: format!("manyhands/setup/{tag}"),
+                target: "main".to_owned(),
+                forge: Some("github".to_owned()),
+                url: Some(format!("https://example.invalid/{tag}")),
+            },
+        )),
+        checkout: None,
+    };
+    let kept = |cx: &mut TestAppContext| {
+        world.services.scheduler().read_with(cx, |scheduler, _| {
+            scheduler
+                .schedule()
+                .repo(&root)
+                .and_then(|repo| repo.inspected.clone())
+        })
+    };
+
+    // A registration read stores it: the launch poll is held in flight, so
+    // only the registration read has been made.
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected("registration")));
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected("poll")));
+    let gate = world.backend.hold_poll();
+    world.backend.answer_poll(world.completed());
+    world.list(std::slice::from_ref(&root), cx);
+    World::settle(cx, "the registration read to be kept", |cx| {
+        kept(cx) == Some(inspected("registration"))
+    })
+    .await;
+
+    // An automatic poll's answer stores the read made after it.
+    drop(gate);
+    World::settle(cx, "the poll's answer to be kept", |cx| {
+        kept(cx) == Some(inspected("poll"))
+    })
+    .await;
+    World::quiet(cx).await;
+
+    // An older read never replaces a newer one, and a read that failed keeps
+    // the last value: the sequence is the schedule's, and both writers draw
+    // from the scheduler's one counter, so a read asked later (the answer's,
+    // above) is newer than the one asked before it.
+    let (older, newer) = (3, 4);
+    let keep = |sequence, read, cx: &mut TestAppContext| {
+        world.services.scheduler().update(cx, |scheduler, _| {
+            scheduler
+                .schedule_mut()
+                .keep_inspected(&root, sequence, read)
+        })
+    };
+    keep(newer, Some(inspected("newer")), cx);
+    assert_eq!(kept(cx), Some(inspected("newer")));
+    keep(older, Some(inspected("older")), cx);
+    assert_eq!(kept(cx), Some(inspected("newer")), "the older read");
+    keep(newer + 1, None, cx);
+    assert_eq!(kept(cx), Some(inspected("newer")), "the failed read");
+    // A repository with no schedule keeps nothing.
+    let plain = world.plain_repo("plain");
+    world.services.scheduler().update(cx, |scheduler, _| {
+        scheduler
+            .schedule_mut()
+            .keep_inspected(&plain, newer, Some(inspected("plain")));
+        assert!(scheduler.schedule().repo(&plain).is_none());
+    });
+}
+
+/// Wave 06 Cycle 06, Part D (R-8, R-39): the scheduler keeps the checkout
+/// problem of `inspected` as it keeps the setup's link: the registration
+/// read stores `primary_not_checked_out`, the automatic poll's answer stores
+/// the read made after it (`primary_dirty`), a read that failed keeps the
+/// last, and a later read that finds the root back on a clean primary clears
+/// it. The reads are scripted through the double.
+#[gpui_kit::test]
+async fn the_scheduler_keeps_the_checkout_problem(cx: &mut TestAppContext) {
+    use crate::desktop::services::setup_poll::{CheckoutProblem, Inspected};
+
+    let world = World::new(true, cx);
+    let root = world.ssh_repo("a");
+    let inspected = |checkout| Inspected {
+        setup: None,
+        checkout,
+    };
+    let kept = |cx: &mut TestAppContext| {
+        world.services.scheduler().read_with(cx, |scheduler, _| {
+            scheduler
+                .schedule()
+                .repo(&root)
+                .and_then(|repo| repo.inspected.as_ref().map(|read| read.checkout))
+        })
+    };
+
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected(Some(CheckoutProblem::NotOnPrimary))));
+    world
+        .backend
+        .answer_inspected(&root, Some(inspected(Some(CheckoutProblem::Dirty))));
+    let gate = world.backend.hold_poll();
+    world.backend.answer_poll(world.completed());
+    world.list(std::slice::from_ref(&root), cx);
+    World::settle(cx, "the registration read to be kept", |cx| {
+        kept(cx) == Some(Some(CheckoutProblem::NotOnPrimary))
+    })
+    .await;
+
+    drop(gate);
+    World::settle(cx, "the poll's answer to be kept", |cx| {
+        kept(cx) == Some(Some(CheckoutProblem::Dirty))
+    })
+    .await;
+    World::quiet(cx).await;
+
+    // A read that failed keeps the last; one that finds no problem clears it.
+    let keep = |sequence, read, cx: &mut TestAppContext| {
+        world.services.scheduler().update(cx, |scheduler, _| {
+            scheduler
+                .schedule_mut()
+                .keep_inspected(&root, sequence, read)
+        })
+    };
+    keep(100, None, cx);
+    assert_eq!(
+        kept(cx),
+        Some(Some(CheckoutProblem::Dirty)),
+        "the failed read"
+    );
+    keep(101, Some(inspected(None)), cx);
+    assert_eq!(kept(cx), Some(None), "the root is back on the primary");
+}
+
 /// The timer wakes at the model's next wake, and submits one poll at a
 /// time however many repositories are due (R-7).
 #[gpui_kit::test]
@@ -291,6 +615,7 @@ async fn result_marks_repository_changed(cx: &mut TestAppContext) {
         item_id: Some(item_id(ONE)),
         kind: Some(TargetKind::Ticket),
         disposition,
+        main: false,
     };
     let hear = |attempt: PollAttempt, cx: &mut TestAppContext| {
         services.polls().push(key_root.clone(), attempt);
@@ -453,4 +778,121 @@ async fn a_preempted_poll_returns_while_a_background_job_runs(cx: &mut TestAppCo
         "the poll is sent again behind the background job"
     );
     background.release();
+}
+
+/// Part A: the scheduler keeps each scheduled repository's stored outcome and
+/// its shared copy from the same read that places it; a later read replaces
+/// them; a read that fails leaves them; `reread` reads one repository again,
+/// including one whose read failed, and ignores a root it never listed; and
+/// the repository leaving the list drops both (P3, P26, P42).
+#[gpui_kit::test]
+async fn the_stored_outcome_and_shared_copy_are_kept(cx: &mut TestAppContext) {
+    use manyhands::repository::PollingOutcome;
+
+    let world = World::new(true, cx);
+    let a = world.ssh_repo("a");
+    world
+        .backend
+        .store_outcome(&a, PollingOutcome::TransportUnavailable);
+    world.backend.answer_poll(world.completed());
+    world.list(std::slice::from_ref(&a), cx);
+    let stored = |cx: &mut TestAppContext| {
+        world
+            .services
+            .scheduler()
+            .read_with(cx, |scheduler, _| scheduler.stored(&a))
+    };
+    World::settle(cx, "the registration to be read", |cx| stored(cx).is_some()).await;
+    World::quiet(cx).await;
+    assert_eq!(stored(cx), Some(PollingOutcome::TransportUnavailable));
+    let copy = world.services.scheduler().read_with(cx, |scheduler, _| {
+        scheduler
+            .shared_copy(&a)
+            .map(|copy| (copy.name.clone(), copy.location.clone()))
+    });
+    let (name, location) = copy.expect("the publication remote");
+    assert_eq!(name, "origin");
+    assert!(
+        location.contains("example.invalid/team/repo.git"),
+        "{location}"
+    );
+
+    // A later read replaces the stored outcome.
+    world.backend.store_outcome(&a, PollingOutcome::Completed);
+    world.activate(cx);
+    World::settle(cx, "the outcome to be replaced", |cx| {
+        stored(cx) == Some(PollingOutcome::Completed)
+    })
+    .await;
+    World::quiet(cx).await;
+
+    // The folder is renamed away: the read fails and leaves what was kept.
+    let away = format!("{a}.away");
+    std::fs::rename(&a, &away).unwrap();
+    world.activate(cx);
+    let failed = |cx: &mut TestAppContext| {
+        world
+            .services
+            .scheduler()
+            .read_with(cx, |scheduler, _| scheduler.failed_reads.contains(&a))
+    };
+    World::settle(cx, "the read to fail", |cx| failed(cx)).await;
+    World::quiet(cx).await;
+    assert_eq!(stored(cx), Some(PollingOutcome::Completed), "kept");
+    let kept = world
+        .services
+        .scheduler()
+        .read_with(cx, |scheduler, _| scheduler.shared_copy(&a).is_some());
+    assert!(kept, "the shared copy is kept");
+
+    // Renamed back, it is read again by `reread` alone: one more read of
+    // its remotes, and it is no longer a failed read.
+    std::fs::rename(&away, &a).unwrap();
+    let reads = world
+        .backend
+        .remote_read_roots()
+        .iter()
+        .filter(|root| **root == a)
+        .count();
+    // The row's facts changed as Retry was chosen, so the scheduler tells
+    // its observers at once, before the read lands.
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let observing = cx.update(|cx| {
+        let notified = notified.clone();
+        cx.observe(world.services.scheduler(), move |_, _| {
+            notified.set(notified.get() + 1)
+        })
+    });
+    world.services.scheduler().update(cx, |scheduler, cx| {
+        scheduler.reread(a.clone(), cx);
+    });
+    assert_eq!(notified.get(), 1, "Retry is felt at once");
+    drop(observing);
+    World::settle(cx, "the read to land", |cx| !failed(cx)).await;
+    World::quiet(cx).await;
+    let after = world
+        .backend
+        .remote_read_roots()
+        .iter()
+        .filter(|root| **root == a)
+        .count();
+    assert_eq!(after, reads + 1, "read again");
+
+    // A root the scheduler never listed is not read.
+    let never = world.ssh_repo("never");
+    let (reads, calls) = (world.backend.remote_reads(), world.backend.calls().len());
+    world.services.scheduler().update(cx, |scheduler, cx| {
+        scheduler.reread(never.clone(), cx);
+    });
+    World::quiet(cx).await;
+    assert_eq!(world.backend.remote_reads(), reads, "no read");
+    assert_eq!(world.backend.calls().len(), calls, "no call");
+
+    // The repository leaves the list: both are gone.
+    world.list(&[], cx);
+    World::quiet(cx).await;
+    let gone = world.services.scheduler().read_with(cx, |scheduler, _| {
+        (scheduler.stored(&a), scheduler.shared_copy(&a).is_none())
+    });
+    assert_eq!(gone, (None, true));
 }

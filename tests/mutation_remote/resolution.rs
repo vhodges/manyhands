@@ -1646,6 +1646,7 @@ fn comment_add(w: &World) -> Mutation {
         parent_id: None,
         body: "A comment of the resolution case.\n".to_owned(),
         created_by: None,
+        metadata: Default::default(),
     })
 }
 

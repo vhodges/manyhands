@@ -6,7 +6,8 @@ use crate::desktop::model::{
     navigation::Pane,
 };
 use gpui_kit::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, Styled, TestSupportExt, Window,
+    App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Styled,
+    TestSupportExt, Window,
     component::{ActiveTheme, WindowExt},
     div,
 };
@@ -97,7 +98,7 @@ impl Region {
 
     fn key_context(self) -> &'static str {
         match self {
-            Self::Repositories => "Repositories",
+            Self::Repositories => crate::desktop::keys::REPOSITORIES_CONTEXT,
             Self::Documents | Self::Tickets => crate::desktop::keys::NAVIGATION_CONTEXT,
             Self::Content => crate::desktop::keys::CONTENT_CONTEXT,
             Self::Operations => "Operations",
@@ -113,14 +114,26 @@ pub(in crate::desktop::view) enum ToolbarButton {
     NewDocument,
     NewFolder,
     CollapseAll,
+    AddRepository,
+    CheckAll,
+    RepositoriesMore,
+    /// Activity's filter (C1).
+    ActivityFilter,
+    /// Activity's ⋯ menu (C1).
+    ActivityMore,
 }
 
 impl ToolbarButton {
-    pub(in crate::desktop::view) const ALL: [Self; 4] = [
+    pub(in crate::desktop::view) const ALL: [Self; 9] = [
         Self::NewTicket,
         Self::NewDocument,
         Self::NewFolder,
         Self::CollapseAll,
+        Self::AddRepository,
+        Self::CheckAll,
+        Self::RepositoriesMore,
+        Self::ActivityFilter,
+        Self::ActivityMore,
     ];
 
     /// The element's id: the body buttons' ids for the three New buttons.
@@ -130,6 +143,11 @@ impl ToolbarButton {
             Self::NewDocument => "new-document-button",
             Self::NewFolder => "new-folder-button",
             Self::CollapseAll => "collapse-all-button",
+            Self::AddRepository => "add-repository-button",
+            Self::CheckAll => "check-all-button",
+            Self::RepositoriesMore => "repositories-more-button",
+            Self::ActivityFilter => "activity-filter-button",
+            Self::ActivityMore => "activity-more-button",
         }
     }
 
@@ -146,6 +164,8 @@ impl ToolbarButton {
         match self {
             Self::NewTicket => Region::Tickets,
             Self::NewDocument | Self::NewFolder | Self::CollapseAll => Region::Documents,
+            Self::AddRepository | Self::CheckAll | Self::RepositoriesMore => Region::Repositories,
+            Self::ActivityFilter | Self::ActivityMore => Region::Operations,
         }
     }
 }
@@ -191,6 +211,21 @@ impl Workspace {
             })
     }
 
+    /// The region whose handle holds `handle`, or whose toolbar button it
+    /// is; the item area otherwise.
+    pub(super) fn region_of(&self, handle: &FocusHandle, window: &Window) -> Region {
+        REGIONS
+            .into_iter()
+            .find(|region| self.regions[region.index()].contains(handle, window))
+            .or_else(|| {
+                ToolbarButton::ALL
+                    .into_iter()
+                    .find(|button| self.toolbar_focus(*button) == handle)
+                    .map(ToolbarButton::region)
+            })
+            .unwrap_or(Region::Content)
+    }
+
     /// `focused_region`, for the keyboard walk (E-14).
     #[cfg(all(test, feature = "desktop-test-support"))]
     pub(in crate::desktop::view) fn held_region(
@@ -217,12 +252,15 @@ impl Workspace {
             self.navigation.set_pane(pane);
         }
         match region {
+            // Whenever the panel draws a row, the kept one alone included,
+            // so its menu is reached by keyboard (decision 22).
             Region::Repositories
-                if self
-                    .navigation
-                    .repositories()
-                    .rows()
-                    .is_some_and(|rows| !rows.is_empty()) =>
+                if self.navigation.kept().is_some()
+                    || self
+                        .navigation
+                        .repositories()
+                        .rows()
+                        .is_some_and(|rows| !rows.is_empty()) =>
             {
                 self.repositories_pane.focus(window, cx)
             }
@@ -231,6 +269,7 @@ impl Workspace {
             }
             Region::Tickets if self.tickets.repo().is_some() => self.tickets_pane.focus(window, cx),
             Region::Content => self.focus_content(window, cx),
+            Region::Operations => self.activity.pane.focus(window, cx),
             _ => window.focus(&self.regions[region.index()], cx),
         }
         self.last_region = Some(region);
@@ -245,10 +284,40 @@ impl Workspace {
     /// working (A21).
     pub(super) fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = window.focus_lost_restore_target(cx);
+        // Settings or the Add repository sheet open, with no dialog over
+        // it: focus stays in the sheet.
+        if self.sheet_keeps_lost_focus(target.as_ref(), window, cx) {
+            return;
+        }
         if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
             if let Some(target) = target {
                 window.focus(&target, cx);
             }
+            return;
+        }
+        // Settings closed onto a control no longer drawn: its region.
+        if let Some(region) = self.settings_return.take() {
+            self.focus_region(region, window, cx);
+            return;
+        }
+        // A dialog or menu opened from the popover gave focus back to one of
+        // its handles, which are no longer drawn: focus goes to the footer
+        // item, or E1's control when it has hidden (R-50, U-8). The
+        // Workspace keeps the handles, so the lost focus is still known.
+        // While the popover is still open, the handle was lost with its row
+        // (scrolled out of the list, or gone): focus goes to the popover's
+        // list, so its keys keep working (E2, P25). Every way it closes
+        // clears it first.
+        if window
+            .focused(cx)
+            .is_some_and(|focused| self.attention.handles.owns(&focused))
+        {
+            let target = if self.attention.popover.is_some() {
+                self.attention.handles.list.clone()
+            } else {
+                self.attention_restore_target(cx)
+            };
+            window.focus(&target, cx);
             return;
         }
         // A region that is not displayed cannot take focus: the last
