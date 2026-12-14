@@ -7,6 +7,8 @@ id: 01M9RPM7RK0VC856GEV9WHWF6T
 title: Run the fast test tier inside a factory worker and report
 type: task
 status: merge_ready
+closed_at: 2026-12-14T14:33:24Z
+closed_by: Manyhands Factory <noreply@manyhands.invalid>
 manyhands_managed: true
 manyhands_kind: ticket
 ---
